@@ -42,7 +42,7 @@ pub fn find_di_input_port(override_port: &str) -> Result<String, String> {
 }
 
 pub fn pct_to_click_gain(pct: f32) -> f32 {
-    (pct.clamp(0.0, 100.0) / 100.0) * 3.0
+    (pct.clamp(0.0, 100.0) / 100.0) * 6.0
 }
 
 #[derive(Clone)]
@@ -735,13 +735,13 @@ mod tests {
     #[test]
     fn test_click_volume_scaling_and_mute() {
         assert!((pct_to_click_gain(0.0) - 0.0).abs() < 1e-6);
-        assert!((pct_to_click_gain(50.0) - 1.5).abs() < 1e-6);
-        assert!((pct_to_click_gain(100.0) - 3.0).abs() < 1e-6);
+        assert!((pct_to_click_gain(50.0) - 3.0).abs() < 1e-6);
+        assert!((pct_to_click_gain(100.0) - 6.0).abs() < 1e-6);
 
         let live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, 60.0, false);
-        assert!((live.effective_click_gain() - 1.8).abs() < 1e-5);
+        assert!((live.effective_click_gain() - 3.6).abs() < 1e-5);
         live.set_click_volume_pct(100.0);
-        assert!((live.effective_click_gain() - 3.0).abs() < 1e-5);
+        assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
         live.muted.store(true, Ordering::Relaxed);
         assert_eq!(live.effective_click_gain(), 0.0);
     }
