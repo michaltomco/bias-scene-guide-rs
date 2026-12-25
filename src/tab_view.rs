@@ -13,7 +13,6 @@ use std::rc::Rc;
 const BG_CANVAS: (f64, f64, f64, f64) = (0.086, 0.086, 0.086, 1.0);
 const BG_ROW_BAND: (f64, f64, f64, f64) = (0.106, 0.106, 0.106, 1.0);
 const BG_ACTIVE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 0.09);
-const BG_LOOP: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 0.14);
 const BG_HOVER: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.05);
 
 const COL_ORANGE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 1.0);
@@ -68,6 +67,8 @@ struct RowSig {
     active_col: i32,
     hover_col: i32,
     loop_mask: u32,
+    loop_start_col: i32,
+    loop_end_col: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,6 +311,8 @@ fn draw_row_static(
     active_col: i32,
     hover_col: i32,
     loop_mask: u32,
+    loop_start_col: i32,
+    loop_end_col: i32,
 ) {
     let first = &row[0];
     if is_fretted {
@@ -337,11 +340,6 @@ fn draw_row_static(
         cr.set_source_rgba(BG_ROW_BAND.0, BG_ROW_BAND.1, BG_ROW_BAND.2, BG_ROW_BAND.3);
         cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
         let _ = cr.fill();
-        if in_loop {
-            cr.set_source_rgba(BG_LOOP.0, BG_LOOP.1, BG_LOOP.2, BG_LOOP.3);
-            cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
-            let _ = cr.fill();
-        }
         if is_active {
             cr.set_source_rgba(BG_ACTIVE.0, BG_ACTIVE.1, BG_ACTIVE.2, BG_ACTIVE.3);
             cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
@@ -352,22 +350,13 @@ fn draw_row_static(
             cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
             let _ = cr.fill();
         }
-        if in_loop {
-            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.55);
-            cr.set_line_width(1.4);
-            cr.move_to(cell.x, cell.staff_y - BAND_PAD);
-            cr.line_to(cell.x + cell.w, cell.staff_y - BAND_PAD);
-            cr.move_to(cell.x, cell.staff_y + cell.staff_h + BAND_PAD);
-            cr.line_to(cell.x + cell.w, cell.staff_y + cell.staff_h + BAND_PAD);
-            let _ = cr.stroke();
-        }
 
         let bar_lbl = if unroll && cell.pass_num > 1 {
             format!("{}×{}", cell.bar_number, cell.pass_num)
         } else {
             format!("{}", cell.bar_number)
         };
-        let bar_col = if is_active { COL_ORANGE } else { COL_BAR_NUM };
+        let bar_col = if is_active || in_loop { COL_ORANGE } else { COL_BAR_NUM };
         let (tw_b, _) = draw_text(cr, layout, &bar_lbl, &fonts.meta, cell.x + 3.0, cell.y + 7.0, bar_col, 0, None, 0.0);
         let mut meta_x = cell.x + tw_b as f64 + 8.0;
 
@@ -457,6 +446,61 @@ fn draw_row_static(
             if m.repeat_end > 2 {
                 let rl = format!("×{}", m.repeat_end);
                 draw_text(cr, layout, &rl, &fonts.tech, rx - 4.0, cell.y + 7.0, COL_REPEAT_DOT, 2, None, 0.0);
+            }
+        }
+
+        // Variant E: Golden musical repeat signs (||: ... :||) for active/previewed loop
+        let is_loop_start = idx_in_row as i32 == loop_start_col;
+        let is_loop_end = idx_in_row as i32 == loop_end_col;
+        if is_loop_start || is_loop_end || (in_loop && (idx_in_row == 0 || idx_in_row + 1 == row.len())) {
+            let sy0 = cell.staff_y;
+            let sh = cell.staff_h;
+            let dot_y1 = sy0 + sh * 0.34;
+            let dot_y2 = sy0 + sh * 0.66;
+            let thick_w = 3.2;
+            let thin_w = 1.1;
+            let dot_r = 2.0;
+
+            if is_loop_start {
+                let lx = cell.x;
+                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
+                cr.rectangle(lx, sy0, thick_w, sh);
+                cr.rectangle(lx + thick_w + 2.8, sy0, thin_w, sh);
+                let _ = cr.fill();
+                let dx = lx + thick_w + 2.8 + thin_w + 3.8 + dot_r;
+                cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+                cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+            } else if in_loop && idx_in_row == 0 {
+                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
+                cr.set_line_width(1.4);
+                cr.set_dash(&[3.0, 3.0], 0.0);
+                cr.move_to(cell.x + 0.5, sy0);
+                cr.line_to(cell.x + 0.5, sy0 + sh);
+                let _ = cr.stroke();
+                cr.set_dash(&[], 0.0);
+            }
+
+            if is_loop_end {
+                let ex = cell.x + cell.w;
+                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
+                cr.rectangle(ex - thick_w, sy0, thick_w, sh);
+                cr.rectangle(ex - thick_w - 2.8 - thin_w, sy0, thin_w, sh);
+                let _ = cr.fill();
+                let dx = ex - thick_w - 2.8 - thin_w - 3.8 - dot_r;
+                cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+                cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+            } else if in_loop && idx_in_row + 1 == row.len() {
+                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
+                cr.set_line_width(1.4);
+                cr.set_dash(&[3.0, 3.0], 0.0);
+                cr.move_to(cell.x + cell.w - 0.5, sy0);
+                cr.line_to(cell.x + cell.w - 0.5, sy0 + sh);
+                let _ = cr.stroke();
+                cr.set_dash(&[], 0.0);
             }
         }
 
@@ -877,6 +921,22 @@ fn apply_crisp_font_options(cr: &Context) {
         .clamp(1.0, 4.0);
         let scale_centi = (scale * 100.0).round() as i32;
 
+        let (loop_first_vis, loop_last_vis) = if loop_range.is_some() {
+            let mut f = None;
+            let mut l = None;
+            for c in &self.cells {
+                if cell_in_loop(unroll, loop_range, slots_by_measure, c) {
+                    if f.is_none() {
+                        f = Some(c.visual_idx);
+                    }
+                    l = Some(c.visual_idx);
+                }
+            }
+            (f, l)
+        } else {
+            (None, None)
+        };
+
         let mut vis_bounds: Option<(usize, usize)> = None;
 
         for row in rows {
@@ -895,6 +955,8 @@ fn apply_crisp_font_options(cr: &Context) {
             let mut active_col = -1i32;
             let mut hover_col = -1i32;
             let mut loop_mask = 0u32;
+            let mut loop_start_col = -1i32;
+            let mut loop_end_col = -1i32;
             let mut row_playhead: Option<(CellBox, Option<CellBox>)> = None;
             for (ci, cell) in row.iter().enumerate() {
                 if Some(cell.visual_idx) == active_vis {
@@ -907,6 +969,12 @@ fn apply_crisp_font_options(cr: &Context) {
                 if cell_in_loop(unroll, loop_range, slots_by_measure, cell) && ci < 32 {
                     loop_mask |= 1u32 << ci;
                 }
+                if Some(cell.visual_idx) == loop_first_vis {
+                    loop_start_col = ci as i32;
+                }
+                if Some(cell.visual_idx) == loop_last_vis {
+                    loop_end_col = ci as i32;
+                }
             }
             let row_origin_y = (first.y - 2.0).floor();
             let surf_h = (first.h + 6.0).ceil().max(1.0) as i32;
@@ -917,6 +985,8 @@ fn apply_crisp_font_options(cr: &Context) {
                 active_col,
                 hover_col,
                 loop_mask,
+                loop_start_col,
+                loop_end_col,
             };
 
             let cache_hit = row_cache
@@ -962,6 +1032,8 @@ fn apply_crisp_font_options(cr: &Context) {
                             active_col,
                             hover_col,
                             loop_mask,
+                            loop_start_col,
+                            loop_end_col,
                         );
                     } else {
                         draw_row_static(
@@ -979,6 +1051,8 @@ fn apply_crisp_font_options(cr: &Context) {
                             active_col,
                             hover_col,
                             loop_mask,
+                            loop_start_col,
+                            loop_end_col,
                         );
                     }
                 }
