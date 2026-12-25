@@ -2865,14 +2865,25 @@ fn refresh_play_metronome_beats(a: &App) {
         a.song.as_ref().map(|s| s.duration).unwrap_or(180.0)
     };
     let fb_bpm = resolve_fallback_bpm(a);
-    let beats = metronome::build_beat_schedule(
+    let has_tabs = a.tab_score.is_some() && !a.tab_slots.is_empty();
+    let base_beats = metronome::build_beat_schedule(
         a.tab_score.as_ref(),
         &a.tab_slots,
         a.tab_part_idx,
         fb_bpm,
         dur,
     );
-    a.play_metro.set_beats(beats);
+    let slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
+    let tab_sig = a.tab_view_sig.clone().unwrap_or_default();
+    let cache_key = format!("{}|{}|{}", slug, has_tabs, tab_sig);
+    let audio_path = a.song.as_ref().and_then(|s| {
+        s.tracks
+            .get("drums")
+            .or_else(|| s.tracks.get("full"))
+            .map(PathBuf::from)
+    });
+    a.play_metro
+        .update_song_schedule(cache_key, base_beats, has_tabs, audio_path);
 }
 
 fn sync_play_metronome(a: &App) {

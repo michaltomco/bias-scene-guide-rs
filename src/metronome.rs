@@ -2,14 +2,19 @@ use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{make_stick_click, SR};
 use crate::rec_engine::LiveMixParams;
+use std::collections::BTreeMap;
 use std::io::Write;
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-const METRO_CHUNK_FRAMES: usize = 480; // 10 ms at 48 kHz
-const LOOKAHEAD_S: f64 = 0.020; // matches pw-cat --latency=20ms
+const METRO_CHUNK_FRAMES: usize = 240; // 5 ms at 48 kHz
+const LOOKAHEAD_S: f64 = 0.015; // matches pw-cat --latency=10ms + tiny pipe
+const ENV_HOP: usize = 480; // 10 ms onset envelope hop at 48 kHz
+const PIPE_SZ_BYTES: libc::c_int = 4096; // 10.67 ms max stereo f32 pipe buffer
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeatEvent {
@@ -115,9 +120,337 @@ pub fn build_beat_schedule(
     beats
 }
 
+/// Decode a 48 kHz FLAC stem (preferring drums.flac) into a normalized 10 ms log-flux onset envelope.
+pub fn compute_onset_envelope_from_flac(path: &Path) -> Result<(Vec<f32>, f64), String> {
+    let mut reader = claxon::FlacReader::open(path)
+        .map_err(|e| format!("open FLAC {}: {}", path.display(), e))?;
+    let info = reader.streaminfo();
+    let sr = info.sample_rate.max(1);
+    let hop = ((sr as usize) * ENV_HOP) / SR as usize;
+    let hop = hop.max(64);
+    let hop_s = hop as f64 / sr as f64;
+    let ch = info.channels as usize;
+    let bps = info.bits_per_sample;
+    if ch == 0 || (bps != 16 && bps != 24) {
+        return Err(format!("Unsupported FLAC format ch={} bps={} in {}", ch, bps, path.display()));
+    }
+    let scale = 1.0f32 / (1i64 << (bps - 1)) as f32;
+
+    let est_frames = info.samples.unwrap_or(sr as u64 * 240) as usize;
+    let mut energy = Vec::with_capacity(est_frames / hop + 16);
+    let mut acc_sq = 0.0f64;
+    let mut acc_cnt = 0usize;
+
+    let mut blocks = reader.blocks();
+    let mut buf = Vec::new();
+    loop {
+        match blocks.read_next_or_eof(buf) {
+            Ok(Some(block)) => {
+                let len = block.duration() as usize;
+                let c0 = block.channel(0);
+                if ch >= 2 {
+                    let c1 = block.channel(1);
+                    for i in 0..len {
+                        let m = 0.5 * ((c0[i] as f32 * scale) + (c1[i] as f32 * scale)) as f64;
+                        acc_sq += m * m;
+                        acc_cnt += 1;
+                        if acc_cnt == hop {
+                            energy.push((acc_sq / hop as f64).sqrt() as f32);
+                            acc_sq = 0.0;
+                            acc_cnt = 0;
+                        }
+                    }
+                } else {
+                    for &s in &c0[..len] {
+                        let m = (s as f32 * scale) as f64;
+                        acc_sq += m * m;
+                        acc_cnt += 1;
+                        if acc_cnt == hop {
+                            energy.push((acc_sq / hop as f64).sqrt() as f32);
+                            acc_sq = 0.0;
+                            acc_cnt = 0;
+                        }
+                    }
+                }
+                buf = block.into_buffer();
+            }
+            Ok(None) => break,
+            Err(e) => return Err(format!("decode FLAC {}: {}", path.display(), e)),
+        }
+    }
+
+    if energy.len() < 4 {
+        return Err("Audio too short for beat analysis".to_string());
+    }
+
+    let mut env = Vec::with_capacity(energy.len());
+    let mut prev_log = (1.0f32 + 50.0 * energy[0]).ln();
+    env.push(0.0f32);
+    let mut max_v = 0.0f32;
+    for &e in &energy[1..] {
+        let cur_log = (1.0f32 + 50.0 * e).ln();
+        let flux = (cur_log - prev_log).max(0.0);
+        prev_log = cur_log;
+        if flux > max_v {
+            max_v = flux;
+        }
+        env.push(flux);
+    }
+    if max_v > 1e-6 {
+        let inv = 1.0 / max_v;
+        for v in &mut env {
+            *v *= inv;
+        }
+    }
+    Ok((env, hop_s))
+}
+
+#[inline]
+fn env_peak_near(env: &[f32], hop_s: f64, t: f64, half_win_s: f64) -> f32 {
+    if env.is_empty() || t < 0.0 {
+        return 0.0;
+    }
+    let lo = ((t - half_win_s).max(0.0) / hop_s).floor() as usize;
+    let hi = ((t + half_win_s) / hop_s).ceil() as usize;
+    let hi = hi.min(env.len().saturating_sub(1));
+    if lo > hi || lo >= env.len() {
+        return 0.0;
+    }
+    let mut best = 0.0f32;
+    for &v in &env[lo..=hi] {
+        if v > best {
+            best = v;
+        }
+    }
+    best
+}
+
+/// Refine tab-derived beats against the real drum-stem onset envelope:
+/// 1. Detect half-time notation (e.g. 75 BPM tab on a 150 BPM rock beat) and insert midpoint beats.
+/// 2. Snap global phase offset within ±45 ms (2 ms steps) to lock straight onto real drum transients.
+pub fn refine_tab_beats_with_drums(mut beats: Vec<BeatEvent>, env: &[f32], hop_s: f64) -> Vec<BeatEvent> {
+    if beats.len() < 4 || env.len() < 50 {
+        return beats;
+    }
+
+    // 1. Auto double-time check for slow/half-time tabs
+    let mut dts: Vec<f64> = beats
+        .windows(2)
+        .map(|w| w[1].time_s - w[0].time_s)
+        .filter(|&d| d > 0.15 && d < 2.5)
+        .collect();
+    if !dts.is_empty() {
+        dts.sort_by(|a, b| a.total_cmp(b));
+        let med_dt = dts[dts.len() / 2];
+        if med_dt > 0.68 {
+            let mut on_sum = 0.0f64;
+            let mut mid_sum = 0.0f64;
+            let mut pairs = 0usize;
+            for w in beats.windows(2) {
+                let dt = w[1].time_s - w[0].time_s;
+                if dt > 0.50 && dt < 1.6 {
+                    let mid = 0.5 * (w[0].time_s + w[1].time_s);
+                    on_sum += env_peak_near(env, hop_s, w[0].time_s, 0.025) as f64;
+                    mid_sum += env_peak_near(env, hop_s, mid, 0.025) as f64;
+                    pairs += 1;
+                }
+            }
+            if pairs > 0 && on_sum > 1e-4 && (mid_sum / pairs as f64) >= 0.45 * (on_sum / pairs as f64) {
+                let mut expanded = Vec::with_capacity(beats.len() * 2);
+                for (i, &b) in beats.iter().enumerate() {
+                    expanded.push(b);
+                    if let Some(&next) = beats.get(i + 1) {
+                        let dt = next.time_s - b.time_s;
+                        if dt > 0.50 && dt < 1.6 {
+                            expanded.push(BeatEvent {
+                                time_s: 0.5 * (b.time_s + next.time_s),
+                                accent: false,
+                            });
+                        }
+                    }
+                }
+                beats = expanded;
+            }
+        }
+    }
+
+    // 2. Auto fine phase snap within [-45 ms, +45 ms] in 2 ms steps
+    let score_offset = |off: f64| -> f64 {
+        let mut s = 0.0f64;
+        for b in &beats {
+            let t = b.time_s + off;
+            if t >= 0.0 {
+                s += env_peak_near(env, hop_s, t, 0.012) as f64;
+            }
+        }
+        s
+    };
+    let base_score = score_offset(0.0);
+    let mut best_off = 0.0f64;
+    let mut best_score = base_score;
+    for step in -22i32..=22i32 {
+        let off = step as f64 * 0.002;
+        let sc = score_offset(off);
+        if sc > best_score {
+            best_score = sc;
+            best_off = off;
+        }
+    }
+    if best_off.abs() >= 0.002 && best_score > base_score * 1.10 {
+        for b in &mut beats {
+            b.time_s = (b.time_s + best_off).max(0.0);
+        }
+    }
+
+    beats
+}
+
+/// Ellis (2007) dynamic programming beat tracker for songs without Tabs.
+pub fn track_beats_from_onset_envelope(env: &[f32], hop_s: f64) -> Vec<BeatEvent> {
+    let n = env.len();
+    if n < 200 || hop_s <= 0.0 {
+        return Vec::new();
+    }
+
+    // 1. Tempo estimation via weighted autocorrelation across [0.30s, 0.78s] (~77-200 BPM)
+    let lo = (0.30 / hop_s).round() as usize;
+    let hi = (0.78 / hop_s).round().min((n / 2) as f64) as usize;
+    if hi <= lo {
+        return Vec::new();
+    }
+    let step = if n > 12_000 { 2 } else { 1 };
+    let mut best_lag = (0.50 / hop_s).round() as usize;
+    let mut best_score = f64::NEG_INFINITY;
+    let target_bpm = 120.0f64;
+    let sigma_oct = 0.60f64;
+
+    for lag in lo..=hi {
+        let mut sum = 0.0f64;
+        let limit = n - lag;
+        let mut i = 0usize;
+        while i < limit {
+            sum += (env[i] * env[i + lag]) as f64;
+            i += step;
+        }
+        let bpm = 60.0 / (lag as f64 * hop_s);
+        let log_dist = (bpm / target_bpm).log2() / sigma_oct;
+        let weight = (-0.5 * log_dist * log_dist).exp();
+        let sc = sum * weight;
+        if sc > best_score {
+            best_score = sc;
+            best_lag = lag;
+        }
+    }
+
+    let t_period = best_lag as f64;
+    let d_min = (t_period * 0.5).floor().max(10.0) as usize;
+    let d_max = (t_period * 2.0).ceil().min((n - 1) as f64) as usize;
+    if d_max <= d_min {
+        return Vec::new();
+    }
+
+    // Precompute transition penalty -alpha * (ln(d / T))^2
+    let alpha = 60.0f64;
+    let pen: Vec<f64> = (d_min..=d_max)
+        .map(|d| {
+            let lr = (d as f64 / t_period).ln();
+            -alpha * lr * lr
+        })
+        .collect();
+
+    // 2. Dynamic programming forward pass
+    let mut cum = vec![0.0f64; n];
+    let mut back = vec![0usize; n];
+    for t in 0..n {
+        let mut best_prev = 0.0f64;
+        let mut best_idx = 0usize;
+        if t >= d_min {
+            let upper = d_max.min(t);
+            let mut has = false;
+            for d in d_min..=upper {
+                let cand = cum[t - d] + pen[d - d_min];
+                if !has || cand > best_prev {
+                    has = true;
+                    best_prev = cand;
+                    best_idx = t - d;
+                }
+            }
+        }
+        cum[t] = env[t] as f64 + best_prev;
+        back[t] = best_idx;
+    }
+
+    // 3. Backtrack from highest-scoring tail frame
+    let tail_start = n.saturating_sub((t_period * 2.0).round() as usize);
+    let mut cur = tail_start;
+    let mut best_tail = f64::NEG_INFINITY;
+    for t in tail_start..n {
+        if cum[t] > best_tail {
+            best_tail = cum[t];
+            cur = t;
+        }
+    }
+
+    let mut frames = Vec::new();
+    let mut guard = 0usize;
+    while cur > 0 && guard < n {
+        frames.push(cur);
+        let prev = back[cur];
+        if prev >= cur {
+            break;
+        }
+        cur = prev;
+        guard += 1;
+    }
+    frames.reverse();
+
+    if frames.is_empty() {
+        return Vec::new();
+    }
+
+    let mut times: Vec<f64> = frames.into_iter().map(|f| f as f64 * hop_s).collect();
+
+    // Extrapolate backward to 0.0 if the first beat enters later
+    let med_dt = {
+        let mut dts: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        if dts.is_empty() {
+            t_period * hop_s
+        } else {
+            dts.sort_by(|a, b| a.total_cmp(b));
+            dts[dts.len() / 2]
+        }
+    };
+    if times[0] > med_dt * 0.8 {
+        let mut intro = Vec::new();
+        let mut k = 1usize;
+        loop {
+            let t = times[0] - k as f64 * med_dt;
+            if t < -0.001 {
+                break;
+            }
+            intro.push(t.max(0.0));
+            k += 1;
+        }
+        intro.reverse();
+        intro.extend(times);
+        times = intro;
+    }
+
+    times
+        .into_iter()
+        .enumerate()
+        .map(|(i, time_s)| BeatEvent {
+            time_s,
+            accent: i % 4 == 0,
+        })
+        .collect()
+}
+
 struct MetroState {
     enabled: bool,
     beats: Arc<Vec<BeatEvent>>,
+    cache: BTreeMap<String, Arc<Vec<BeatEvent>>>,
+    schedule_gen: u64,
     active_running: bool,
     stop_flag: Arc<AtomicBool>,
 }
@@ -142,6 +475,8 @@ impl PlayMetronome {
             state: Arc::new(Mutex::new(MetroState {
                 enabled: false,
                 beats: Arc::new(Vec::new()),
+                cache: BTreeMap::new(),
+                schedule_gen: 0,
                 active_running: false,
                 stop_flag: Arc::new(AtomicBool::new(false)),
             })),
@@ -157,10 +492,47 @@ impl PlayMetronome {
         }
     }
 
-    pub fn set_beats(&self, beats: Vec<BeatEvent>) {
-        if let Ok(mut st) = self.state.lock() {
-            st.beats = Arc::new(beats);
-        }
+    pub fn update_song_schedule(
+        &self,
+        cache_key: String,
+        base_beats: Vec<BeatEvent>,
+        has_tabs: bool,
+        audio_path: Option<PathBuf>,
+    ) {
+        let my_gen = {
+            let mut st = self.state.lock().unwrap();
+            st.schedule_gen = st.schedule_gen.wrapping_add(1);
+            let gen_id = st.schedule_gen;
+            if let Some(cached) = st.cache.get(&cache_key).cloned() {
+                st.beats = cached;
+                return;
+            }
+            st.beats = Arc::new(base_beats.clone());
+            gen_id
+        };
+
+        let Some(flac_path) = audio_path.filter(|p| p.is_file()) else {
+            return;
+        };
+
+        let state_ref = self.state.clone();
+        thread::spawn(move || {
+            let Ok((env, hop_s)) = compute_onset_envelope_from_flac(&flac_path) else {
+                return;
+            };
+            let refined = if has_tabs {
+                refine_tab_beats_with_drums(base_beats, &env, hop_s)
+            } else {
+                let tracked = track_beats_from_onset_envelope(&env, hop_s);
+                if tracked.is_empty() { base_beats } else { tracked }
+            };
+            let arc = Arc::new(refined);
+            let mut st = state_ref.lock().unwrap();
+            st.cache.insert(cache_key, arc.clone());
+            if st.schedule_gen == my_gen {
+                st.beats = arc;
+            }
+        });
     }
 
     pub fn stop(&self) {
@@ -202,7 +574,7 @@ impl PlayMetronome {
                     "--format=f32",
                     &format!("--rate={}", SR),
                     "--channels=2",
-                    "--latency=20ms",
+                    "--latency=10ms",
                     "-P",
                     &format!("node.name={}", node),
                     "-",
@@ -220,10 +592,17 @@ impl PlayMetronome {
             };
 
             let mut stdin = proc.stdin.take();
+            if let Some(ref s) = stdin {
+                unsafe {
+                    libc::fcntl(s.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_SZ_BYTES);
+                }
+            }
+
             let hi_click = make_stick_click(true, 0.68);
             let lo_click = make_stick_click(false, 0.58);
-            let mut voices: Vec<(bool, isize)> = Vec::new(); // (is_hi, sample_offset_neg_if_pending)
-            let mut prev_pos: Option<f64> = None;
+            let mut voices: Vec<(bool, isize)> = Vec::new();
+            let mut stream_pos: Option<f64> = None;
+            let mut clock_rate = 1.0f64;
             let mut byte_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 8);
             let chunk_s = METRO_CHUNK_FRAMES as f64 / SR as f64;
 
@@ -236,7 +615,7 @@ impl PlayMetronome {
                     Some(m) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
                     None => snap.pos,
                 };
-                let cur_pos = audio_now + LOOKAHEAD_S;
+                let target_pos = audio_now + LOOKAHEAD_S;
 
                 let beats = {
                     let st = state_ref.lock().unwrap();
@@ -246,33 +625,55 @@ impl PlayMetronome {
                     st.beats.clone()
                 };
 
-                let jumped = match prev_pos {
-                    None => true,
-                    Some(p) => cur_pos < p - 0.005 || cur_pos - p > 0.35,
-                };
-                if jumped {
-                    voices.clear();
-                    let lo_idx = beats.partition_point(|b| b.time_s < cur_pos - 0.012);
-                    if let Some(b) = beats.get(lo_idx) {
-                        if b.time_s <= cur_pos + 0.008 {
-                            voices.push((b.accent, 0));
+                let (win_start, win_end) = match stream_pos {
+                    None => {
+                        voices.clear();
+                        clock_rate = 1.0;
+                        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
+                        if let Some(b) = beats.get(lo_idx) {
+                            if b.time_s <= target_pos + 0.008 {
+                                voices.push((b.accent, 0));
+                            }
                         }
+                        (target_pos, target_pos + chunk_s)
                     }
-                } else if let Some(prev) = prev_pos {
-                    let mut idx = beats.partition_point(|b| b.time_s < prev);
-                    while idx < beats.len() && beats[idx].time_s < cur_pos {
-                        let b = &beats[idx];
-                        let span = (cur_pos - prev).max(chunk_s);
-                        let frac = ((b.time_s - prev) / span).clamp(0.0, 1.0);
-                        let start_off = (frac * METRO_CHUNK_FRAMES as f64)
-                            .round()
-                            .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64)
-                            as isize;
-                        voices.push((b.accent, -start_off));
-                        idx += 1;
+                    Some(sp) if (target_pos - sp).abs() > 0.08 => {
+                        // Seek or A-B loop wrap: snap immediately
+                        voices.clear();
+                        clock_rate = 1.0;
+                        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
+                        if let Some(b) = beats.get(lo_idx) {
+                            if b.time_s <= target_pos + 0.008 {
+                                voices.push((b.accent, 0));
+                            }
+                        }
+                        (target_pos, target_pos + chunk_s)
                     }
+                    Some(sp) => {
+                        let err = target_pos - sp;
+                        let desired_rate = if err.abs() <= 0.004 {
+                            1.0
+                        } else {
+                            (1.0 + 0.45 * err).clamp(0.985, 1.015)
+                        };
+                        clock_rate += 0.15 * (desired_rate - clock_rate);
+                        (sp, sp + chunk_s * clock_rate)
+                    }
+                };
+                stream_pos = Some(win_end);
+
+                let span = (win_end - win_start).max(1e-6);
+                let mut idx = beats.partition_point(|b| b.time_s < win_start);
+                while idx < beats.len() && beats[idx].time_s < win_end {
+                    let b = &beats[idx];
+                    let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
+                    let start_off = (frac * METRO_CHUNK_FRAMES as f64)
+                        .round()
+                        .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64)
+                        as isize;
+                    voices.push((b.accent, -start_off));
+                    idx += 1;
                 }
-                prev_pos = Some(cur_pos);
 
                 let click_gain = live.effective_click_gain();
                 byte_buf.clear();
@@ -323,7 +724,7 @@ fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gp_parser::{TabMeasure, TabPart};
+    use crate::gp_parser::{self, TabMeasure, TabPart};
 
     #[test]
     fn test_fallback_bpm_schedule() {
@@ -391,11 +792,76 @@ mod tests {
             },
         ];
         let beats = build_beat_schedule(Some(&score), &slots, 0, 120.0, 10.0);
-        // Intro (4 beats from 0.0..2.0) + Bar 1 (4 beats) + Bar 2 (7 beats) = 15 beats
         assert_eq!(beats.len(), 15);
         assert!(beats[0].accent && (beats[0].time_s - 0.0).abs() < 1e-6);
         assert!(beats[4].accent && (beats[4].time_s - 2.0).abs() < 1e-6);
         assert!(beats[8].accent && (beats[8].time_s - 4.0).abs() < 1e-6);
         assert!(!beats[9].accent && (beats[9].time_s - 4.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_pipe_sz_shrink() {
+        let mut fds: [libc::c_int; 2] = [0; 2];
+        let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        assert_eq!(rc, 0);
+        let new_sz = unsafe { libc::fcntl(fds[1], libc::F_SETPIPE_SZ, PIPE_SZ_BYTES) };
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        assert!(new_sz >= PIPE_SZ_BYTES, "F_SETPIPE_SZ returned {}", new_sz);
+    }
+
+    #[test]
+    fn test_dp_beat_tracker_synthetic() {
+        let hop_s = 0.010;
+        let total = 2000usize; // 20s
+        let mut env = vec![0.0f32; total];
+        let period_s = 60.0 / 128.0; // 0.46875s
+        let mut t = 0.30f64;
+        while t < 19.5 {
+            let idx = (t / hop_s).round() as usize;
+            if idx < total {
+                env[idx] = 1.0;
+            }
+            t += period_s;
+        }
+        let beats = track_beats_from_onset_envelope(&env, hop_s);
+        assert!(beats.len() >= 35, "got {} beats", beats.len());
+        let mut dts: Vec<f64> = beats.windows(2).map(|w| w[1].time_s - w[0].time_s).collect();
+        dts.sort_by(|a, b| a.total_cmp(b));
+        let med = dts[dts.len() / 2];
+        assert!((med - period_s).abs() < 0.015, "med={} expected={}", med, period_s);
+    }
+
+    #[test]
+    fn test_real_drums_sync() {
+        let mm_drums = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/drums.flac");
+        let mm_tab = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/tab.gp5");
+        if mm_drums.is_file() && mm_tab.is_file() {
+            let (env, hop_s) = compute_onset_envelope_from_flac(mm_drums).expect("env mm");
+            let score = gp_parser::parse_tab_file(mm_tab).expect("tab mm");
+            let base = gp_parser::build_playback_slots(&score);
+            let anchors = vec![
+                crate::tab_store::SyncAnchor { bar: 1, pass: 1, time: 12.63 },
+                crate::tab_store::SyncAnchor { bar: 53, pass: 1, time: 179.03 },
+            ];
+            let timed = gp_parser::compute_slot_timings(&base, &anchors, 0.0);
+            let raw_beats = build_beat_schedule(Some(&score), &timed, 3, 150.0, 210.0);
+            let refined = refine_tab_beats_with_drums(raw_beats, &env, hop_s);
+            let mid_beats: Vec<_> = refined.iter().filter(|b| b.time_s >= 47.0 && b.time_s <= 59.0).collect();
+            let mut dts: Vec<f64> = mid_beats.windows(2).map(|w| w[1].time_s - w[0].time_s).collect();
+            dts.sort_by(|a, b| a.total_cmp(b));
+            let med = dts[dts.len() / 2];
+            // Expect auto double-time from 0.80s (75 BPM) to 0.40s (150 BPM)!
+            assert!((med - 0.40).abs() < 0.015, "mm med_dt={}", med);
+        }
+
+        let sch_drums = Path::new("/home/mito/Documents/BIAS-FX2/songs/schism/drums.flac");
+        if sch_drums.is_file() {
+            let (env, hop_s) = compute_onset_envelope_from_flac(sch_drums).expect("env schism");
+            let beats = track_beats_from_onset_envelope(&env, hop_s);
+            assert!(beats.len() > 200, "schism beats={}", beats.len());
+        }
     }
 }
