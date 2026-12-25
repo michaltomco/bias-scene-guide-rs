@@ -1,0 +1,519 @@
+use gtk4::cairo::{Context, LineCap, LineJoin, Operator};
+use std::f64::consts::PI;
+
+pub fn rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI / 2.0, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, PI / 2.0);
+    cr.arc(x + r, y + h - r, r, PI / 2.0, PI);
+    cr.arc(x + r, y + r, r, PI, 1.5 * PI);
+    cr.close_path();
+}
+
+pub fn draw_mix_glyph(cr: &Context, w: f64, h: f64, kind: &str, col: (f64, f64, f64, f64)) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let _ = cr.save();
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    match kind {
+        "full" => {
+            // F2: Vinyl record disc with punched-out grooves & spindle hole
+            cr.push_group();
+            cr.set_source_rgba(col.0, col.1, col.2, col.3);
+            cr.arc(cx, cy, 7.5, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_operator(Operator::DestOut);
+            cr.set_line_cap(LineCap::Round);
+            cr.set_line_width(1.05);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.65);
+            cr.arc(cx, cy, 5.4, 205f64.to_radians(), 265f64.to_radians());
+            let _ = cr.stroke();
+            cr.arc(cx, cy, 5.4, 25f64.to_radians(), 85f64.to_radians());
+            let _ = cr.stroke();
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+            cr.arc(cx, cy, 2.1, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        }
+        "bass" => {
+            // B1: Fender 4-in-line bass headstock (4 big knobs)
+            cr.translate(cx - 12.0, cy - 9.0);
+            cr.move_to(10.4, 16.9);
+            cr.line_to(10.4, 9.5);
+            cr.curve_to(10.4, 6.2, 9.4, 4.2, 10.6, 2.1);
+            cr.curve_to(11.4, 0.8, 14.3, 0.9, 15.1, 2.4);
+            cr.curve_to(15.9, 4.0, 15.4, 6.0, 16.2, 8.2);
+            cr.curve_to(17.0, 10.3, 15.3, 12.6, 14.6, 14.4);
+            cr.line_to(14.4, 16.9);
+            cr.close_path();
+            let _ = cr.fill();
+            cr.set_line_width(1.35);
+            for py in [3.1, 6.7, 10.3, 13.9] {
+                cr.move_to(7.8, py);
+                cr.line_to(10.8, py);
+                let _ = cr.stroke();
+                cr.arc(6.5, py, 1.95, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+            }
+        }
+        "guitar" => {
+            // G2: Classic 3+3 open-book guitar headstock (6 compact knobs)
+            cr.translate(cx - 12.0, cy - 9.0);
+            cr.move_to(9.6, 17.0);
+            cr.line_to(8.5, 11.8);
+            cr.line_to(7.9, 2.9);
+            cr.curve_to(9.3, 1.9, 10.67, 1.77, 12.0, 2.5);
+            cr.curve_to(13.33, 1.77, 14.7, 1.9, 16.1, 2.9);
+            cr.line_to(15.5, 11.8);
+            cr.line_to(14.4, 17.0);
+            cr.close_path();
+            let _ = cr.fill();
+            cr.set_line_width(1.05);
+            for py in [4.4, 8.2, 12.0] {
+                cr.move_to(6.4, py);
+                cr.line_to(8.8, py);
+                let _ = cr.stroke();
+                cr.arc(5.4, py, 1.28, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+                cr.move_to(15.2, py);
+                cr.line_to(17.6, py);
+                let _ = cr.stroke();
+                cr.arc(18.6, py, 1.28, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+            }
+        }
+        "vocals" => {
+            rounded_rect(cr, cx - 2.7, cy - 7.1, 5.4, 8.6, 2.7);
+            let _ = cr.fill();
+            cr.set_line_width(1.55);
+            cr.arc(cx, cy - 1.1, 4.7, 0.05, PI - 0.05);
+            let _ = cr.stroke();
+            cr.move_to(cx, cy + 3.6);
+            cr.line_to(cx, cy + 6.5);
+            cr.move_to(cx - 3.3, cy + 6.5);
+            cr.line_to(cx + 3.3, cy + 6.5);
+            let _ = cr.stroke();
+        }
+        "drums" => {
+            cr.set_line_width(1.6);
+            cr.move_to(cx - 6.1, cy - 7.1);
+            cr.line_to(cx + 4.1, cy - 2.0);
+            cr.move_to(cx + 6.1, cy - 7.1);
+            cr.line_to(cx - 4.1, cy - 2.0);
+            let _ = cr.stroke();
+            let _ = cr.save();
+            cr.translate(cx, cy - 0.6);
+            cr.scale(6.6, 1.9);
+            cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
+            let _ = cr.restore();
+            cr.set_line_width(1.55);
+            let _ = cr.stroke();
+            cr.new_path();
+            let _ = cr.save();
+            cr.translate(cx, cy - 0.6);
+            cr.scale(6.6, 1.9);
+            cr.arc_negative(0.0, 0.0, 1.0, PI, 0.0);
+            let _ = cr.restore();
+            let _ = cr.save();
+            cr.translate(cx, cy + 4.8);
+            cr.scale(6.6, 2.2);
+            cr.arc(0.0, 0.0, 1.0, 0.0, PI);
+            let _ = cr.restore();
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        _ => {}
+    }
+    let _ = cr.restore();
+}
+
+pub fn draw_mix_icon(cr: &Context, w: f64, h: f64, mode_key: &str, active: bool, enabled: bool) {
+    let crossed = mode_key.starts_with("no_");
+    let kind = mode_key.strip_prefix("no_").unwrap_or(mode_key);
+    let (col, knockout, slash_col) = if active {
+        (
+            (0.08, 0.08, 0.08, 1.0),
+            (0.918, 0.620, 0.141, 1.0),
+            (0.08, 0.08, 0.08, 1.0),
+        )
+    } else if enabled {
+        (
+            (0.69, 0.69, 0.69, 1.0),
+            (0.086, 0.086, 0.086, 1.0),
+            (0.80, 0.80, 0.80, 1.0),
+        )
+    } else {
+        (
+            (0.33, 0.33, 0.33, 1.0),
+            (0.086, 0.086, 0.086, 1.0),
+            (0.33, 0.33, 0.33, 1.0),
+        )
+    };
+    let g_col = (col.0, col.1, col.2, col.3 * if crossed { 0.55 } else { 1.0 });
+    draw_mix_glyph(cr, w, h, kind, g_col);
+    if crossed {
+        let (cx, cy) = (w / 2.0, h / 2.0);
+        cr.set_line_cap(LineCap::Round);
+        cr.set_source_rgba(knockout.0, knockout.1, knockout.2, knockout.3);
+        cr.set_line_width(3.8);
+        cr.move_to(cx - 8.2, cy - 6.2);
+        cr.line_to(cx + 8.2, cy + 6.2);
+        let _ = cr.stroke();
+        cr.set_source_rgba(slash_col.0, slash_col.1, slash_col.2, slash_col.3);
+        cr.set_line_width(1.9);
+        cr.move_to(cx - 8.2, cy - 6.2);
+        cr.line_to(cx + 8.2, cy + 6.2);
+        let _ = cr.stroke();
+    }
+}
+
+pub fn draw_play_icon(cr: &Context, w: f64, h: f64, playing: bool) {
+    if playing {
+        cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+        let (bw, bh, gap, r) = (3.8, 11.4, 3.2, 1.1);
+        let x0 = (w - (bw * 2.0 + gap)) / 2.0;
+        let y0 = (h - bh) / 2.0;
+        rounded_rect(cr, x0, y0, bw, bh, r);
+        let _ = cr.fill();
+        rounded_rect(cr, x0 + bw + gap, y0, bw, bh, r);
+        let _ = cr.fill();
+    } else {
+        cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+        let (tw, th) = (9.6, 11.4);
+        let cy = h / 2.0;
+        let x0 = w / 2.0 - tw * 0.43;
+        cr.move_to(x0, cy - th / 2.0);
+        cr.line_to(x0 + tw, cy);
+        cr.line_to(x0, cy + th / 2.0);
+        cr.close_path();
+        let _ = cr.fill_preserve();
+        cr.set_line_join(LineJoin::Round);
+        cr.set_line_width(0.8);
+        let _ = cr.stroke();
+    }
+}
+
+pub fn draw_step_icon(cr: &Context, w: f64, h: f64, direction: i32) {
+    cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+    let (bw, bh, gap, tw, th) = (2.2, 9.6, 1.4, 7.2, 9.6);
+    let total_w = bw + gap + tw;
+    let x0 = (w - total_w) / 2.0;
+    let cy = h / 2.0;
+    cr.set_line_join(LineJoin::Round);
+    cr.set_line_width(0.7);
+    if direction < 0 {
+        rounded_rect(cr, x0, cy - bh / 2.0, bw, bh, 0.8);
+        let _ = cr.fill();
+        cr.move_to(x0 + bw + gap, cy);
+        cr.line_to(x0 + total_w, cy - th / 2.0);
+        cr.line_to(x0 + total_w, cy + th / 2.0);
+        cr.close_path();
+        let _ = cr.fill_preserve();
+        let _ = cr.stroke();
+    } else {
+        cr.move_to(x0, cy - th / 2.0);
+        cr.line_to(x0 + tw, cy);
+        cr.line_to(x0, cy + th / 2.0);
+        cr.close_path();
+        let _ = cr.fill_preserve();
+        let _ = cr.stroke();
+        rounded_rect(cr, x0 + tw + gap, cy - bh / 2.0, bw, bh, 0.8);
+        let _ = cr.fill();
+    }
+}
+
+pub fn draw_seek_icon(cr: &Context, w: f64, h: f64, direction: i32) {
+    cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+    let (tw, th, overlap) = (6.6, 9.0, 5.4);
+    let total_w = tw + overlap;
+    let x0 = (w - total_w) / 2.0;
+    let cy = h / 2.0;
+    cr.set_line_join(LineJoin::Round);
+    cr.set_line_width(0.7);
+    for dx in [0.0, overlap] {
+        if direction < 0 {
+            cr.move_to(x0 + dx, cy);
+            cr.line_to(x0 + dx + tw, cy - th / 2.0);
+            cr.line_to(x0 + dx + tw, cy + th / 2.0);
+        } else {
+            cr.move_to(x0 + dx, cy - th / 2.0);
+            cr.line_to(x0 + dx + tw, cy);
+            cr.line_to(x0 + dx, cy + th / 2.0);
+        }
+        cr.close_path();
+        let _ = cr.fill_preserve();
+        let _ = cr.stroke();
+    }
+}
+
+pub fn draw_vol_icon(cr: &Context, w: f64, h: f64, vol: f64, muted: bool) {
+    let is_muted = muted || vol <= 0.5;
+    let col = if is_muted {
+        (0.55, 0.55, 0.55, 1.0)
+    } else {
+        (0.74, 0.74, 0.74, 1.0)
+    };
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    let (ox, oy) = ((w - 16.0) / 2.0, (h - 14.0) / 2.0);
+    cr.move_to(ox + 1.0, oy + 4.8);
+    cr.line_to(ox + 4.0, oy + 4.8);
+    cr.line_to(ox + 7.6, oy + 1.6);
+    cr.line_to(ox + 7.6, oy + 12.4);
+    cr.line_to(ox + 4.0, oy + 9.2);
+    cr.line_to(ox + 1.0, oy + 9.2);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.set_line_width(1.6);
+    cr.set_line_cap(LineCap::Round);
+    if is_muted {
+        cr.set_source_rgba(0.88, 0.42, 0.40, 0.95);
+        cr.move_to(ox + 10.6, oy + 4.4);
+        cr.line_to(ox + 15.0, oy + 9.6);
+        cr.move_to(ox + 15.0, oy + 4.4);
+        cr.line_to(ox + 10.6, oy + 9.6);
+        let _ = cr.stroke();
+    } else {
+        cr.arc(ox + 7.4, oy + 7.0, 3.6, -0.75, 0.75);
+        let _ = cr.stroke();
+        if vol > 50.0 {
+            cr.arc(ox + 7.4, oy + 7.0, 6.4, -0.75, 0.75);
+            let _ = cr.stroke();
+        }
+    }
+}
+
+pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.move_to(cx + 1.4, cy - 6.8);
+    cr.line_to(cx - 4.7, cy + 0.8);
+    cr.line_to(cx - 0.1, cy + 0.8);
+    cr.line_to(cx - 1.5, cy + 6.8);
+    cr.line_to(cx + 4.8, cy - 1.0);
+    cr.line_to(cx + 0.2, cy - 1.0);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
+pub fn draw_edit_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let _ = cr.save();
+    cr.translate(w / 2.0, h / 2.0);
+    cr.rotate(-PI / 4.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.rectangle(-3.4, -1.65, 8.2, 3.3);
+    let _ = cr.fill();
+    cr.move_to(-3.8, -1.65);
+    cr.line_to(-7.4, 0.0);
+    cr.line_to(-3.8, 1.65);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.rectangle(5.3, -1.65, 1.8, 3.3);
+    let _ = cr.fill();
+    let _ = cr.restore();
+}
+
+pub fn draw_loop_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let r = 5.6;
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_width(1.7);
+    cr.set_line_cap(LineCap::Round);
+    cr.arc(cx, cy, r, -2.55, -0.35);
+    let _ = cr.stroke();
+    let (tx, ty) = (cx + r * (-0.35f64).cos(), cy + r * (-0.35f64).sin());
+    cr.move_to(tx + 1.2, ty + 1.5);
+    cr.line_to(tx - 3.0, ty - 0.1);
+    cr.line_to(tx + 1.2, ty - 2.9);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.arc(cx, cy, r, 0.59, 2.79);
+    let _ = cr.stroke();
+    let (bx, by) = (cx + r * 2.79f64.cos(), cy + r * 2.79f64.sin());
+    cr.move_to(bx - 1.2, by - 1.5);
+    cr.line_to(bx + 3.0, by + 0.1);
+    cr.line_to(bx - 1.2, by + 2.9);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
+pub fn draw_tabs_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (ox, oy) = ((w - 16.0) / 2.0, (h - 12.0) / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_width(1.3);
+    cr.set_line_cap(LineCap::Round);
+    let ys = [oy, oy + 3.8, oy + 7.6, oy + 11.4];
+    for &y in &ys {
+        cr.move_to(ox + 0.5, y);
+        cr.line_to(ox + 15.5, y);
+    }
+    let _ = cr.stroke();
+    for (dx, li) in [(3.6, 1), (8.2, 0), (12.6, 2)] {
+        cr.arc(ox + dx, ys[li], 2.05, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+}
+
+pub fn draw_follow_icon(cr: &Context, w: f64, h: f64, detached: bool) {
+    let col = if detached {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_width(1.5);
+    cr.arc(cx, cy, 4.5, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+    cr.arc(cx, cy, 1.6, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.set_line_cap(LineCap::Round);
+    for (dx, dy) in [(0.0, -6.5), (0.0, 6.5), (-6.5, 0.0), (6.5, 0.0)] {
+        cr.move_to(cx + dx * 0.65, cy + dy * 0.65);
+        cr.line_to(cx + dx, cy + dy);
+    }
+    let _ = cr.stroke();
+}
+
+pub fn draw_extlink_icon(cr: &Context, w: f64, h: f64, enabled: bool) {
+    let col = if enabled {
+        (0.69, 0.69, 0.69, 1.0)
+    } else {
+        (0.35, 0.35, 0.35, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_width(1.5);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    cr.move_to(cx - 0.5, cy - 4.5);
+    cr.line_to(cx - 5.0, cy - 4.5);
+    cr.line_to(cx - 5.0, cy + 4.8);
+    cr.line_to(cx + 4.3, cy + 4.8);
+    cr.line_to(cx + 4.3, cy + 0.5);
+    let _ = cr.stroke();
+    cr.move_to(cx + 0.6, cy - 4.5);
+    cr.line_to(cx + 5.0, cy - 4.5);
+    cr.line_to(cx + 5.0, cy - 0.1);
+    let _ = cr.stroke();
+    cr.move_to(cx - 1.0, cy + 1.0);
+    cr.line_to(cx + 4.8, cy - 4.3);
+    let _ = cr.stroke();
+}
+
+pub fn draw_gear_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_width(1.5);
+    cr.arc(cx, cy, 3.6, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_width(1.8);
+    for i in 0..6 {
+        let ang = i as f64 * (PI / 3.0);
+        cr.move_to(cx + ang.cos() * 4.4, cy + ang.sin() * 4.4);
+        cr.line_to(cx + ang.cos() * 6.0, cy + ang.sin() * 6.0);
+    }
+    let _ = cr.stroke();
+}
+
+pub fn draw_loop_mark_icon(cr: &Context, w: f64, h: f64, kind: &str) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    match kind {
+        "start" => {
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+            cr.set_line_width(2.0);
+            cr.move_to(cx + 2.6, cy - 4.5);
+            cr.line_to(cx - 2.6, cy - 4.5);
+            cr.line_to(cx - 2.6, cy + 4.5);
+            cr.line_to(cx + 2.6, cy + 4.5);
+            let _ = cr.stroke();
+        }
+        "end" => {
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+            cr.set_line_width(2.0);
+            cr.move_to(cx - 2.6, cy - 4.5);
+            cr.line_to(cx + 2.6, cy - 4.5);
+            cr.line_to(cx + 2.6, cy + 4.5);
+            cr.line_to(cx - 2.6, cy + 4.5);
+            let _ = cr.stroke();
+        }
+        "single" => {
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+            rounded_rect(cr, cx - 4.0, cy - 4.0, 8.0, 8.0, 1.4);
+            let _ = cr.fill();
+        }
+        _ => {
+            cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+            cr.set_line_width(1.4);
+            cr.arc(cx, cy, 4.0, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+        }
+    }
+}
+
+pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, visible: bool, hidden: bool, launching: bool) {
+    let col = if visible {
+        (0.08, 0.08, 0.08, 1.0)
+    } else if hidden {
+        (0.918, 0.620, 0.141, 1.0)
+    } else if launching {
+        (0.918, 0.620, 0.141, 0.55)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let _ = cr.save();
+    cr.push_group();
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    rounded_rect(cr, cx - 5.2, cy - 6.6, 10.4, 13.2, 2.0);
+    let _ = cr.fill();
+    rounded_rect(cr, cx - 6.4, cy - 1.6, 1.4, 2.6, 0.5);
+    let _ = cr.fill();
+    rounded_rect(cr, cx + 5.0, cy - 1.6, 1.4, 2.6, 0.5);
+    let _ = cr.fill();
+    cr.set_operator(Operator::DestOut);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+    cr.arc(cx - 2.2, cy - 3.4, 1.35, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.arc(cx + 2.2, cy - 3.4, 1.35, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.arc(cx, cy + 2.5, 2.3, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.set_operator(Operator::Over);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.arc(cx, cy + 2.5, 1.05, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint();
+    let _ = cr.restore();
+}

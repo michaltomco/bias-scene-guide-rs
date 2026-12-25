@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+state.json
+.DS_Store
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.f32
+thumbnail.png
+.jwt_token
+.license
+*.gp
+*.gp3
+*.gp4
+*.gp5
+*.gpx
