@@ -1,5 +1,5 @@
 use crate::rec_audio::WaveformPeaks;
-use gtk4::cairo::{Context, Format, ImageSurface};
+use gtk4::cairo::{Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, SurfaceType};
 use gtk4::prelude::*;
 use gtk4::{DrawingArea, GestureDrag};
 use std::cell::RefCell;
@@ -18,6 +18,7 @@ const CYAN: (f64, f64, f64) = (0.36, 0.74, 0.72);
 struct CacheSig {
     width: i32,
     height: i32,
+    scale_centi: i32,
     peaks_gen: u64,
     entry_ms: i64,
     total_ms: i64,
@@ -332,9 +333,24 @@ impl WaveformInner {
         if w <= 0 || h <= 0 {
             return;
         }
+        let target = cr.target();
+        let (ds_x, ds_y) = target.device_scale();
+        let m = cr.matrix();
+        let mx = (m.xx() * m.xx() + m.yx() * m.yx()).sqrt();
+        let my = (m.xy() * m.xy() + m.yy() * m.yy()).sqrt();
+        let target_scale = (ds_x * mx).max(ds_y * my);
+        let scale = if target.type_() == SurfaceType::Recording {
+            target_scale.max(self.area.scale_factor() as f64)
+        } else {
+            target_scale
+        }
+        .clamp(1.0, 4.0);
+        let scale_centi = (scale * 100.0).round() as i32;
+
         let sig = CacheSig {
             width: w,
             height: h,
+            scale_centi,
             peaks_gen: self.peaks_gen,
             entry_ms: (self.entry_s * 1000.0).round() as i64,
             total_ms: (self.total_s * 1000.0).round() as i64,
@@ -342,8 +358,17 @@ impl WaveformInner {
             count_in_enabled: self.count_in_enabled,
         };
         if self.cache_sig != Some(sig) || self.cache_surf.is_none() {
-            if let Ok(surf) = ImageSurface::create(Format::ARgb32, w, h) {
+            let phys_w = ((w as f64) * scale).ceil().max(1.0) as i32;
+            let phys_h = ((h as f64) * scale).ceil().max(1.0) as i32;
+            if let Ok(surf) = ImageSurface::create(Format::ARgb32, phys_w, phys_h) {
+                surf.set_device_scale(scale, scale);
                 if let Ok(scr) = Context::new(&surf) {
+                    if let Ok(mut opts) = FontOptions::new() {
+                        opts.set_antialias(Antialias::Gray);
+                        opts.set_hint_style(HintStyle::Slight);
+                        opts.set_hint_metrics(HintMetrics::On);
+                        scr.set_font_options(&opts);
+                    }
                     self.draw_static_layer(&scr, w as f64, h as f64);
                 }
                 self.cache_surf = Some(surf);

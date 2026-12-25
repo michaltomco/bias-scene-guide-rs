@@ -1,5 +1,5 @@
 use crate::gp_parser::{locate_time, pick_slot_for_measure, PlaybackSlot, TabPart};
-use gtk4::cairo::{Context, Format, ImageSurface, LinearGradient};
+use gtk4::cairo::{Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, LinearGradient, SurfaceType};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{DrawingArea, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags, GestureClick, PropagationPhase, ScrolledWindow, StateFlags};
@@ -64,6 +64,7 @@ struct CellBox {
 struct RowSig {
     width: i32,
     surf_h: i32,
+    scale_centi: i32,
     active_col: i32,
     hover_col: i32,
     loop_mask: u32,
@@ -790,7 +791,16 @@ impl TabCanvasInner {
         self.programmatic_scroll = false;
     }
 
-    /// Zero-allocation draw path on row cache hits (no part/rows/measure clones).
+fn apply_crisp_font_options(cr: &Context) {
+    if let Ok(mut opts) = FontOptions::new() {
+        opts.set_antialias(Antialias::Gray);
+        opts.set_hint_style(HintStyle::Slight);
+        opts.set_hint_metrics(HintMetrics::On);
+        cr.set_font_options(&opts);
+    }
+}
+
+/// Zero-allocation draw path on row cache hits (no part/rows/measure clones).
     pub fn draw(&mut self, cr: &Context, width: i32, height: i32) {
         cr.set_source_rgba(BG_CANVAS.0, BG_CANVAS.1, BG_CANVAS.2, BG_CANVAS.3);
         let _ = cr.paint();
@@ -829,6 +839,20 @@ impl TabCanvasInner {
         let rows = &self.rows;
         let row_cache = &mut self.row_cache;
 
+        let target = cr.target();
+        let (ds_x, ds_y) = target.device_scale();
+        let m = cr.matrix();
+        let mx = (m.xx() * m.xx() + m.yx() * m.yx()).sqrt();
+        let my = (m.xy() * m.xy() + m.yy() * m.yy()).sqrt();
+        let target_scale = (ds_x * mx).max(ds_y * my);
+        let scale = if target.type_() == SurfaceType::Recording {
+            target_scale.max(self.area.scale_factor() as f64)
+        } else {
+            target_scale
+        }
+        .clamp(1.0, 4.0);
+        let scale_centi = (scale * 100.0).round() as i32;
+
         let mut vis_bounds: Option<(usize, usize)> = None;
 
         for row in rows {
@@ -865,6 +889,7 @@ impl TabCanvasInner {
             let row_sig = RowSig {
                 width,
                 surf_h,
+                scale_centi,
                 active_col,
                 hover_col,
                 loop_mask,
@@ -875,20 +900,27 @@ impl TabCanvasInner {
                 .map(|c| c.sig == row_sig && (active_col < 0 || c.notes.is_some()))
                 .unwrap_or(false);
             if !cache_hit {
-                let rsurf = ImageSurface::create(Format::ARgb32, width, surf_h).unwrap();
+                let phys_w = ((width as f64) * scale).ceil().max(1.0) as i32;
+                let phys_h = ((surf_h as f64) * scale).ceil().max(1.0) as i32;
+                let rsurf = ImageSurface::create(Format::ARgb32, phys_w, phys_h).unwrap();
+                rsurf.set_device_scale(scale, scale);
                 let nsurf = if active_col >= 0 {
-                    Some(ImageSurface::create(Format::ARgb32, width, surf_h).unwrap())
+                    let ns = ImageSurface::create(Format::ARgb32, phys_w, phys_h).unwrap();
+                    ns.set_device_scale(scale, scale);
+                    Some(ns)
                 } else {
                     None
                 };
                 {
                     let rcr = Context::new(&rsurf).unwrap();
+                    Self::apply_crisp_font_options(&rcr);
                     rcr.set_source_rgba(BG_CANVAS.0, BG_CANVAS.1, BG_CANVAS.2, BG_CANVAS.3);
                     let _ = rcr.paint();
                     rcr.translate(0.0, -row_origin_y);
                     let rlayout = create_layout(&rcr);
                     if let Some(ref ns) = nsurf {
                         let ncr = Context::new(ns).unwrap();
+                        Self::apply_crisp_font_options(&ncr);
                         ncr.translate(0.0, -row_origin_y);
                         let nlayout = create_layout(&ncr);
                         draw_row_static(
@@ -1255,5 +1287,18 @@ mod tests {
             avg, p95, p99, mx, avg / 6.25 * 100.0, 1000.0 / avg
         );
         assert!(avg < 0.25);
+
+        // Verify 2.0x HiDPI row-cache rasterization on the same GTK test thread
+        let hsurf = ImageSurface::create(Format::ARgb32, 1600, 680).unwrap();
+        hsurf.set_device_scale(2.0, 2.0);
+        let hcr = Context::new(&hsurf).unwrap();
+        hcr.rectangle(0.0, 0.0, 800.0, 340.0);
+        hcr.clip();
+        tc.inner.borrow_mut().draw(&hcr, 800, 340);
+        let st = tc.inner.borrow();
+        let any_row = st.row_cache.values().next().expect("hidpi row cached");
+        assert_eq!(any_row.bg.width(), 1600);
+        assert_eq!(any_row.bg.device_scale(), (2.0, 2.0));
+        assert_eq!(any_row.sig.scale_centi, 200);
     }
 }
