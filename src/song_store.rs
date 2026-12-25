@@ -695,6 +695,7 @@ pub const MAX_CARD_W: i32 = 1600;
 pub const MIN_CARD_H: i32 = 420;
 pub const DEFAULT_CARD_H: i32 = 600;
 pub const MAX_CARD_H: i32 = 1000;
+pub const DEFAULT_METRO_VOL: i32 = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserPrefs {
@@ -704,6 +705,7 @@ pub struct UserPrefs {
     pub last_song: String,
     pub last_preset_uuid: String,
     pub rec_input_port: String,
+    pub metronome_volume: i32,
 }
 
 impl Default for UserPrefs {
@@ -715,6 +717,7 @@ impl Default for UserPrefs {
             last_song: String::new(),
             last_preset_uuid: String::new(),
             rec_input_port: String::new(),
+            metronome_volume: DEFAULT_METRO_VOL,
         }
     }
 }
@@ -755,6 +758,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let metronome_volume = raw
+        .get("metronome_volume")
+        .and_then(|v| v.as_i64())
+        .map(|v| (v as i32).clamp(0, 100))
+        .unwrap_or(DEFAULT_METRO_VOL);
     UserPrefs {
         auto_switch,
         card_width,
@@ -762,12 +770,14 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         last_song,
         last_preset_uuid,
         rec_input_port,
+        metronome_volume,
     }
 }
 
 pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) {
     let w = prefs.card_width.clamp(MIN_CARD_W, MAX_CARD_W);
     let h = prefs.card_height.clamp(MIN_CARD_H, MAX_CARD_H);
+    let mv = prefs.metronome_volume.clamp(0, 100);
     let _ = atomic_write_json(
         state_file,
         &json!({
@@ -777,6 +787,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) {
             "last_song": prefs.last_song,
             "last_preset_uuid": prefs.last_preset_uuid,
             "rec_input_port": prefs.rec_input_port,
+            "metronome_volume": mv,
         }),
     );
 }

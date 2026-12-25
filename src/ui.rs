@@ -406,6 +406,7 @@ pub struct App {
 
     // Recording state
     rec_input_port: String,
+    metronome_volume: i32,
     rec_open: bool,
     rec_engine: LoopRecorderEngine,
     rec_preview: PreviewPlayer,
@@ -740,6 +741,7 @@ fn save_current_prefs(a: &App) {
             last_song: a.last_song.clone(),
             last_preset_uuid: a.last_preset_uuid.clone(),
             rec_input_port: a.rec_input_port.clone(),
+            metronome_volume: a.metronome_volume,
         },
     );
 }
@@ -5286,6 +5288,54 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
     });
     rec_ctrl_row.append(&rec_reset_btn);
+
+    let click_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    click_spacer.set_hexpand(true);
+    rec_ctrl_row.append(&click_spacer);
+
+    let init_click_vol = app.borrow().metronome_volume;
+    let click_vol_box = gtk4::Box::new(Orientation::Horizontal, 5);
+    click_vol_box.set_valign(Align::Center);
+    let click_lbl = Label::new(Some("CLICK"));
+    click_lbl.add_css_class("loop-ab-lbl");
+    let click_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+    click_scale.add_css_class("vol-scale");
+    click_scale.set_size_request(84, -1);
+    click_scale.set_valign(Align::Center);
+    click_scale.set_draw_value(false);
+    click_scale.set_focusable(false);
+    click_scale.set_value(init_click_vol as f64);
+    let click_pct = Label::builder()
+        .label(&format!("{}%", init_click_vol))
+        .xalign(1.0)
+        .width_chars(4)
+        .build();
+    click_pct.add_css_class("vol-pct");
+    let app_cv = app.clone();
+    let cp_c = click_pct.clone();
+    click_scale.connect_value_changed(move |sc| {
+        let v = sc.value().round().clamp(0.0, 100.0);
+        cp_c.set_text(&format!("{}%", v as i32));
+        {
+            let mut a = app_cv.borrow_mut();
+            a.metronome_volume = v as i32;
+            a.rec_live.set_click_volume_pct(v as f32);
+        }
+        schedule_prefs_save(&app_cv, false);
+    });
+    let cs_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let cs_c = click_scale.clone();
+    cs_scroll.connect_scroll(move |_c, _dx, dy| {
+        let nv = (cs_c.value() + if dy > 0.0 { -VOL_STEP } else { VOL_STEP }).clamp(0.0, 100.0);
+        cs_c.set_value(nv);
+        glib::Propagation::Stop
+    });
+    click_vol_box.add_controller(cs_scroll);
+    click_vol_box.append(&click_lbl);
+    click_vol_box.append(&click_scale);
+    click_vol_box.append(&click_pct);
+    rec_ctrl_row.append(&click_vol_box);
+
     rec_drawer.append(&rec_ctrl_row);
 
     let rec_status_row = gtk4::Box::new(Orientation::Horizontal, 8);
@@ -5993,10 +6043,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tab_anchors_box: None,
         tab_status_lbl: None,
         rec_input_port: prefs.rec_input_port.clone(),
+        metronome_volume: prefs.metronome_volume,
         rec_open: false,
         rec_engine: LoopRecorderEngine::new(),
         rec_preview: PreviewPlayer::new(),
-        rec_live: LiveMixParams::new(Arc::new(Vec::new()), 0.5, false),
+        rec_live: LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false),
         rec_emit: None,
         rec_song_dir: None,
         rec_explicit_dir: None,

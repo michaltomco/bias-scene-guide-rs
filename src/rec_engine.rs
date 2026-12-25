@@ -41,20 +41,26 @@ pub fn find_di_input_port(override_port: &str) -> Result<String, String> {
     )
 }
 
+pub fn pct_to_click_gain(pct: f32) -> f32 {
+    (pct.clamp(0.0, 100.0) / 100.0) * 3.0
+}
+
 #[derive(Clone)]
 pub struct LiveMixParams {
     pub backing: Arc<Mutex<Arc<Vec<f32>>>>,
     volume_bits: Arc<AtomicU32>,
+    click_gain_bits: Arc<AtomicU32>,
     pub muted: Arc<AtomicBool>,
     pub count_in_enabled: Arc<AtomicBool>,
     pub riff_click_enabled: Arc<AtomicBool>,
 }
 
 impl LiveMixParams {
-    pub fn new(initial_backing: Arc<Vec<f32>>, volume_0_1: f32, muted: bool) -> Self {
+    pub fn new(initial_backing: Arc<Vec<f32>>, volume_0_1: f32, click_pct: f32, muted: bool) -> Self {
         Self {
             backing: Arc::new(Mutex::new(initial_backing)),
             volume_bits: Arc::new(AtomicU32::new(volume_0_1.clamp(0.0, 1.0).to_bits())),
+            click_gain_bits: Arc::new(AtomicU32::new(pct_to_click_gain(click_pct).to_bits())),
             muted: Arc::new(AtomicBool::new(muted)),
             count_in_enabled: Arc::new(AtomicBool::new(true)),
             riff_click_enabled: Arc::new(AtomicBool::new(false)),
@@ -80,6 +86,19 @@ impl LiveMixParams {
             0.0
         } else {
             f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
+        }
+    }
+
+    pub fn set_click_volume_pct(&self, pct: f32) {
+        self.click_gain_bits
+            .store(pct_to_click_gain(pct).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn effective_click_gain(&self) -> f32 {
+        if self.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed))
         }
     }
 }
@@ -224,6 +243,7 @@ impl PreviewPlayer {
             while pos < total_frames && !stop_flag.load(Ordering::Acquire) {
                 let backing = live.get_backing();
                 let vol = live.effective_volume();
+                let click_gain = live.effective_click_gain();
                 let use_ci = live.count_in_enabled.load(Ordering::Relaxed);
                 let use_rf = live.riff_click_enabled.load(Ordering::Relaxed);
                 let end = (pos + REC_CHUNK_FRAMES).min(total_frames);
@@ -237,12 +257,12 @@ impl PreviewPlayer {
                         (0.0, 0.0)
                     };
                     if use_ci && o + 1 < layout.countin_overlay.len() {
-                        l += layout.countin_overlay[o];
-                        r += layout.countin_overlay[o + 1];
+                        l += layout.countin_overlay[o] * click_gain;
+                        r += layout.countin_overlay[o + 1] * click_gain;
                     }
                     if use_rf && o + 1 < layout.riff_overlay.len() {
-                        l += layout.riff_overlay[o];
-                        r += layout.riff_overlay[o + 1];
+                        l += layout.riff_overlay[o] * click_gain;
+                        r += layout.riff_overlay[o + 1] * click_gain;
                     }
                     byte_buf.extend_from_slice(&l.clamp(-0.98, 0.98).to_le_bytes());
                     byte_buf.extend_from_slice(&r.clamp(-0.98, 0.98).to_le_bytes());
@@ -560,6 +580,7 @@ impl LoopRecorderEngine {
                     while !stop_play.load(Ordering::Acquire) {
                         let backing = live_play.get_backing();
                         let vol = live_play.effective_volume();
+                        let click_gain = live_play.effective_click_gain();
                         let use_ci = live_play.count_in_enabled.load(Ordering::Relaxed);
                         let use_rf = live_play.riff_click_enabled.load(Ordering::Relaxed);
 
@@ -576,12 +597,12 @@ impl LoopRecorderEngine {
                                     (0.0, 0.0)
                                 };
                                 if use_ci && o + 1 < layout_play.countin_overlay.len() {
-                                    l += layout_play.countin_overlay[o];
-                                    r += layout_play.countin_overlay[o + 1];
+                                    l += layout_play.countin_overlay[o] * click_gain;
+                                    r += layout_play.countin_overlay[o + 1] * click_gain;
                                 }
                                 if use_rf && o + 1 < layout_play.riff_overlay.len() {
-                                    l += layout_play.riff_overlay[o];
-                                    r += layout_play.riff_overlay[o + 1];
+                                    l += layout_play.riff_overlay[o] * click_gain;
+                                    r += layout_play.riff_overlay[o + 1] * click_gain;
                                 }
                                 byte_buf.extend_from_slice(&l.clamp(-0.98, 0.98).to_le_bytes());
                                 byte_buf.extend_from_slice(&r.clamp(-0.98, 0.98).to_le_bytes());
@@ -704,5 +725,24 @@ impl LoopRecorderEngine {
                 error: error_msg,
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_click_volume_scaling_and_mute() {
+        assert!((pct_to_click_gain(0.0) - 0.0).abs() < 1e-6);
+        assert!((pct_to_click_gain(50.0) - 1.5).abs() < 1e-6);
+        assert!((pct_to_click_gain(100.0) - 3.0).abs() < 1e-6);
+
+        let live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, 60.0, false);
+        assert!((live.effective_click_gain() - 1.8).abs() < 1e-5);
+        live.set_click_volume_pct(100.0);
+        assert!((live.effective_click_gain() - 3.0).abs() < 1e-5);
+        live.muted.store(true, Ordering::Relaxed);
+        assert_eq!(live.effective_click_gain(), 0.0);
     }
 }
