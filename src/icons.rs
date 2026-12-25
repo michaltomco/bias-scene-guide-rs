@@ -304,25 +304,19 @@ pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
 }
 
 pub fn draw_edit_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    // Matches BIAS FX 2's SCENE icon: three filled dots in a right-pointing triangle
     let col = if active {
         (0.08, 0.08, 0.08, 1.0)
     } else {
         (0.69, 0.69, 0.69, 1.0)
     };
-    let _ = cr.save();
-    cr.translate(w / 2.0, h / 2.0);
-    cr.rotate(-PI / 4.0);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let r = 2.05;
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
-    cr.rectangle(-3.4, -1.65, 8.2, 3.3);
-    let _ = cr.fill();
-    cr.move_to(-3.8, -1.65);
-    cr.line_to(-7.4, 0.0);
-    cr.line_to(-3.8, 1.65);
-    cr.close_path();
-    let _ = cr.fill();
-    cr.rectangle(5.3, -1.65, 1.8, 3.3);
-    let _ = cr.fill();
-    let _ = cr.restore();
+    for (dx, dy) in [(-3.0, -3.6), (-3.0, 3.6), (3.4, 0.0)] {
+        cr.arc(cx + dx, cy + dy, r, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
 }
 
 pub fn draw_loop_icon(cr: &Context, w: f64, h: f64, active: bool) {
