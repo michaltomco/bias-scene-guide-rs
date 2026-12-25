@@ -970,7 +970,7 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
     }
     let mut pos = if interpolated { a.tab_smooth_pos } else { a.cur_pos };
     if let Some((la, lb)) = a.loop_range {
-        pos = pos.clamp(la, lb);
+        pos = pos.clamp(la, (lb - 0.005).max(la));
     } else {
         let dur = if a.cur_dur > 0.0 {
             a.cur_dur
@@ -1037,7 +1037,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             let mut pos = a.tab_smooth_pos;
             let lr = a.loop_range;
             if let Some((la, lb)) = lr {
-                pos = pos.clamp(la, lb);
+                pos = pos.clamp(la, (lb - 0.005).max(la));
             } else {
                 let dur = if snap.duration > 0.0 {
                     snap.duration

@@ -442,61 +442,6 @@ fn draw_row_static(
             }
         }
 
-        // Variant E: Golden musical repeat signs (||: ... :||) for active/previewed loop
-        let is_loop_start = idx_in_row as i32 == loop_start_col;
-        let is_loop_end = idx_in_row as i32 == loop_end_col;
-        if is_loop_start || is_loop_end || (in_loop && (idx_in_row == 0 || idx_in_row + 1 == row.len())) {
-            let sy0 = cell.staff_y;
-            let sh = cell.staff_h;
-            let dot_y1 = sy0 + sh * 0.34;
-            let dot_y2 = sy0 + sh * 0.66;
-            let thick_w = 3.2;
-            let thin_w = 1.1;
-            let dot_r = 2.0;
-
-            if is_loop_start {
-                let lx = cell.x;
-                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
-                cr.rectangle(lx, sy0, thick_w, sh);
-                cr.rectangle(lx + thick_w + 2.8, sy0, thin_w, sh);
-                let _ = cr.fill();
-                let dx = lx + thick_w + 2.8 + thin_w + 3.8 + dot_r;
-                cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
-                let _ = cr.fill();
-                cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
-                let _ = cr.fill();
-            } else if in_loop && idx_in_row == 0 {
-                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
-                cr.set_line_width(1.4);
-                cr.set_dash(&[3.0, 3.0], 0.0);
-                cr.move_to(cell.x + 0.5, sy0);
-                cr.line_to(cell.x + 0.5, sy0 + sh);
-                let _ = cr.stroke();
-                cr.set_dash(&[], 0.0);
-            }
-
-            if is_loop_end {
-                let ex = cell.x + cell.w;
-                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
-                cr.rectangle(ex - thick_w, sy0, thick_w, sh);
-                cr.rectangle(ex - thick_w - 2.8 - thin_w, sy0, thin_w, sh);
-                let _ = cr.fill();
-                let dx = ex - thick_w - 2.8 - thin_w - 3.8 - dot_r;
-                cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
-                let _ = cr.fill();
-                cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
-                let _ = cr.fill();
-            } else if in_loop && idx_in_row + 1 == row.len() {
-                cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
-                cr.set_line_width(1.4);
-                cr.set_dash(&[3.0, 3.0], 0.0);
-                cr.move_to(cell.x + cell.w - 0.5, sy0);
-                cr.line_to(cell.x + cell.w - 0.5, sy0 + sh);
-                let _ = cr.stroke();
-                cr.set_dash(&[], 0.0);
-            }
-        }
-
         let nxt = row.get(idx_in_row + 1);
         let mut pm_ranges = Vec::new();
         let mut pm_start: Option<f64> = None;
@@ -607,6 +552,71 @@ fn draw_row_static(
                     prev_note_pos.insert(s_idx, nx);
                 }
             }
+        }
+    }
+
+    // Dedicated overlay pass for straddling golden repeat signs (||: ... :||)
+    // so adjacent bars' BG_ROW_BAND fills never clip the outside thick bar.
+    let thin_w = 1.2;
+    let gap = 2.0;
+    let thick_w = 3.0;
+    let dot_gap = 3.2;
+    let dot_r = 2.0;
+
+    for (idx_in_row, cell) in row.iter().enumerate() {
+        let in_loop = idx_in_row < 32 && (loop_mask & (1u32 << idx_in_row)) != 0;
+        let is_loop_start = idx_in_row as i32 == loop_start_col;
+        let is_loop_end = idx_in_row as i32 == loop_end_col;
+        if !(is_loop_start || is_loop_end || (in_loop && (idx_in_row == 0 || idx_in_row + 1 == row.len()))) {
+            continue;
+        }
+        let sy0 = cell.staff_y;
+        let sh = cell.staff_h;
+        let dot_y1 = sy0 + sh * 0.34;
+        let dot_y2 = sy0 + sh * 0.66;
+
+        if is_loop_start {
+            // Thin line covers actual left bar edge; thick line sits left; two dots sit right
+            let lx = cell.x + 0.5;
+            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
+            cr.rectangle(lx - thin_w * 0.5, sy0, thin_w, sh);
+            cr.rectangle(lx - thin_w * 0.5 - gap - thick_w, sy0, thick_w, sh);
+            let _ = cr.fill();
+            let dx = lx + thin_w * 0.5 + dot_gap + dot_r;
+            cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        } else if in_loop && idx_in_row == 0 {
+            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
+            cr.set_line_width(1.4);
+            cr.set_dash(&[3.0, 3.0], 0.0);
+            cr.move_to(cell.x + 0.5, sy0);
+            cr.line_to(cell.x + 0.5, sy0 + sh);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+
+        if is_loop_end {
+            // Thin line covers actual right bar edge; thick line sits right; two dots sit left
+            let rx = cell.x + cell.w - 0.5;
+            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
+            cr.rectangle(rx - thin_w * 0.5, sy0, thin_w, sh);
+            cr.rectangle(rx + thin_w * 0.5 + gap, sy0, thick_w, sh);
+            let _ = cr.fill();
+            let dx = rx - thin_w * 0.5 - dot_gap - dot_r;
+            cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        } else if in_loop && idx_in_row + 1 == row.len() {
+            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
+            cr.set_line_width(1.4);
+            cr.set_dash(&[3.0, 3.0], 0.0);
+            cr.move_to(cell.x + cell.w - 0.5, sy0);
+            cr.line_to(cell.x + cell.w - 0.5, sy0 + sh);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
         }
     }
 }
@@ -1054,7 +1064,13 @@ fn apply_crisp_font_options(cr: &Context) {
                 let _ = cr.set_source_surface(&cached.bg, 0.0, row_origin_y);
                 let _ = cr.paint();
                 if let Some((a_cell, n_cell)) = row_playhead {
-                    let px = playhead_x(unroll, &a_cell, active_frac, n_cell.as_ref());
+                    let mut px = playhead_x(unroll, &a_cell, active_frac, n_cell.as_ref());
+                    if Some(a_cell.visual_idx) == loop_first_vis {
+                        px = px.max(a_cell.x + 1.0);
+                    }
+                    if Some(a_cell.visual_idx) == loop_last_vis {
+                        px = px.min(a_cell.x + a_cell.w - 1.0);
+                    }
                     let y0 = a_cell.staff_y - BAND_PAD;
                     let bar_h = a_cell.staff_h + BAND_PAD * 2.0;
                     draw_playhead(cr, px, y0, bar_h);
