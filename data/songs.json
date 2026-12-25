@@ -1,183 +1,171 @@
 {
   "preset_links": {
-    "790E55C9-A89E-4C0B-A282-81770A332A9B": "pneuma",
-    "FC35ED71-B2FA-4074-B12A-32147784F8D2": "pneuma",
-    "B99EC6B6-A3EA-405F-83FD-2F754DFDC640": "schism",
-    "6B6EE64E-5CBC-4D6B-8DC7-52D5C5A7FC0A": "schism",
     "2BD4AAE5-142A-4B11-B5B8-0073FA984558": "forty-six-and-2",
-    "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": "pneuma"
+    "6B6EE64E-5CBC-4D6B-8DC7-52D5C5A7FC0A": "schism",
+    "790E55C9-A89E-4C0B-A282-81770A332A9B": "pneuma",
+    "B99EC6B6-A3EA-405F-83FD-2F754DFDC640": "schism",
+    "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": "pneuma",
+    "FC35ED71-B2FA-4074-B12A-32147784F8D2": "pneuma"
+  },
+  "preset_tab_parts": {
+    "790E55C9-A89E-4C0B-A282-81770A332A9B": 3,
+    "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": 3
   },
   "songs": [
     {
-      "slug": "pneuma",
-      "title": "Tool - Pneuma",
+      "duration": 714.76,
       "match": [
         "tool - pneuma",
         "pneuma - tool"
       ],
-      "duration": 714.76,
-      "tracks": {
-        "full": "pneuma/full.flac",
-        "no_bass": "pneuma/no_bass.flac",
-        "bass": "pneuma/bass.flac",
-        "no_guitar": "pneuma/no_guitar.flac",
-        "guitar": "pneuma/guitar.flac",
-        "no_vocals": "pneuma/no_vocals.flac",
-        "vocals": "pneuma/vocals.flac",
-        "no_drums": "pneuma/no_drums.flac",
-        "drums": "pneuma/drums.flac"
+      "slug": "pneuma",
+      "tabs": {
+        "default_part": 4,
+        "file": "pneuma/tab.gp5",
+        "offset": 0.78,
+        "songsterr_url": "https://www.songsterr.com/a/wsa/tool-pneuma-bass-tab-s455388"
       },
       "timeline": [
         {
-          "time": 0,
+          "label": "Intro · clean echo",
           "scene": 1,
-          "label": "Intro \u00b7 clean echo"
+          "time": 0
         },
         {
-          "time": 198,
+          "label": "Heavy Groove",
           "scene": 2,
-          "label": "Heavy Groove"
+          "time": 198
         },
         {
-          "time": 232,
+          "label": "Clean echo return",
           "scene": 1,
-          "label": "Clean echo return"
+          "time": 232
         },
         {
-          "time": 266,
+          "label": "Scene 3",
           "scene": 3,
-          "label": "Scene 3"
+          "time": 266
         },
         {
-          "time": 301,
+          "label": "Scene 1",
           "scene": 1,
-          "label": "Scene 1"
+          "time": 301
         },
         {
-          "time": 335,
+          "label": "Heavy return",
           "scene": 2,
-          "label": "Heavy return"
+          "time": 335
         },
         {
-          "time": 374,
+          "label": "Interlude · chorus + echo",
           "scene": 3,
-          "label": "Interlude \u00b7 chorus + echo"
+          "time": 374
         },
         {
-          "time": 575,
+          "label": "Climax · heavy roar",
           "scene": 4,
-          "label": "Climax \u00b7 heavy roar"
+          "time": 575
         },
         {
-          "time": 600,
+          "label": "Scene 3",
           "scene": 3,
-          "label": "Scene 3"
+          "time": 600
         },
         {
-          "time": 637,
+          "label": "Scene 4",
           "scene": 4,
-          "label": "Scene 4"
+          "time": 637
         },
         {
-          "time": 682,
+          "label": "Scene 3",
           "scene": 3,
-          "label": "Scene 3"
+          "time": 682
         }
       ],
-      "tabs": {
-        "file": "pneuma/tab.gp5",
-        "songsterr_url": "https://www.songsterr.com/a/wsa/tool-pneuma-bass-tab-s455388",
-        "default_part": 4,
-        "offset": 0.78
+      "title": "Tool - Pneuma",
+      "tracks": {
+        "bass": "pneuma/bass.flac",
+        "drums": "pneuma/drums.flac",
+        "full": "pneuma/full.flac",
+        "guitar": "pneuma/guitar.flac",
+        "no_bass": "pneuma/no_bass.flac",
+        "no_drums": "pneuma/no_drums.flac",
+        "no_guitar": "pneuma/no_guitar.flac",
+        "no_vocals": "pneuma/no_vocals.flac",
+        "vocals": "pneuma/vocals.flac"
       }
     },
     {
-      "slug": "schism",
-      "title": "Tool - Schism",
+      "duration": 405.06,
       "match": [
         "tool - schism"
       ],
-      "duration": 405.06,
-      "tracks": {
-        "full": "schism/full.flac",
-        "no_bass": "schism/no_bass.flac",
-        "bass": "schism/bass.flac",
-        "no_guitar": "schism/no_guitar.flac",
-        "guitar": "schism/guitar.flac",
-        "no_vocals": "schism/no_vocals.flac",
-        "vocals": "schism/vocals.flac",
-        "no_drums": "schism/no_drums.flac",
-        "drums": "schism/drums.flac"
-      },
+      "slug": "schism",
       "timeline": [
         {
-          "time": 0,
+          "label": "Intro",
           "scene": 1,
-          "label": "Intro"
+          "time": 0
         },
         {
-          "time": 13,
+          "label": "Main Riff",
           "scene": 2,
-          "label": "Main Riff"
+          "time": 13
         },
         {
-          "time": 211,
+          "label": "Interlude",
           "scene": 3,
-          "label": "Interlude"
+          "time": 211
         },
         {
-          "time": 320,
+          "label": "Finale",
           "scene": 4,
-          "label": "Finale"
+          "time": 320
         }
-      ]
+      ],
+      "title": "Tool - Schism",
+      "tracks": {
+        "bass": "schism/bass.flac",
+        "drums": "schism/drums.flac",
+        "full": "schism/full.flac",
+        "guitar": "schism/guitar.flac",
+        "no_bass": "schism/no_bass.flac",
+        "no_drums": "schism/no_drums.flac",
+        "no_guitar": "schism/no_guitar.flac",
+        "no_vocals": "schism/no_vocals.flac",
+        "vocals": "schism/vocals.flac"
+      }
     },
     {
-      "slug": "forty-six-and-2",
-      "title": "Tool - Forty Six & 2",
+      "duration": 364.59,
       "match": [
         "tool - forty six & 2",
         "tool - forty six"
       ],
-      "duration": 364.59,
+      "slug": "forty-six-and-2",
+      "timeline": [],
+      "title": "Tool - Forty Six & 2",
       "tracks": {
-        "full": "forty-six-and-2/full.flac",
-        "no_bass": "forty-six-and-2/no_bass.flac",
         "bass": "forty-six-and-2/bass.flac",
-        "no_guitar": "forty-six-and-2/no_guitar.flac",
+        "drums": "forty-six-and-2/drums.flac",
+        "full": "forty-six-and-2/full.flac",
         "guitar": "forty-six-and-2/guitar.flac",
-        "no_vocals": "forty-six-and-2/no_vocals.flac",
-        "vocals": "forty-six-and-2/vocals.flac",
+        "no_bass": "forty-six-and-2/no_bass.flac",
         "no_drums": "forty-six-and-2/no_drums.flac",
-        "drums": "forty-six-and-2/drums.flac"
-      },
-      "timeline": []
+        "no_guitar": "forty-six-and-2/no_guitar.flac",
+        "no_vocals": "forty-six-and-2/no_vocals.flac",
+        "vocals": "forty-six-and-2/vocals.flac"
+      }
     },
     {
-      "slug": "my-medicine",
-      "title": "The Pretty Reckless - My Medicine",
+      "duration": 209.93,
       "match": [
         "the pretty reckless - my medicine"
       ],
-      "duration": 209.93,
-      "tracks": {
-        "full": "my-medicine/full.flac",
-        "no_bass": "my-medicine/no_bass.flac",
-        "bass": "my-medicine/bass.flac",
-        "no_guitar": "my-medicine/no_guitar.flac",
-        "guitar": "my-medicine/guitar.flac",
-        "no_vocals": "my-medicine/no_vocals.flac",
-        "vocals": "my-medicine/vocals.flac",
-        "no_drums": "my-medicine/no_drums.flac",
-        "drums": "my-medicine/drums.flac"
-      },
-      "timelines": {
-        "bass": [],
-        "guitar": []
-      },
+      "slug": "my-medicine",
       "tabs": {
-        "file": "my-medicine/tab.gp5",
         "default_part": 3,
+        "file": "my-medicine/tab.gp5",
         "sync_anchors": [
           {
             "bar": 1,
@@ -190,11 +178,23 @@
             "time": 179.03
           }
         ]
+      },
+      "timelines": {
+        "bass": [],
+        "guitar": []
+      },
+      "title": "The Pretty Reckless - My Medicine",
+      "tracks": {
+        "bass": "my-medicine/bass.flac",
+        "drums": "my-medicine/drums.flac",
+        "full": "my-medicine/full.flac",
+        "guitar": "my-medicine/guitar.flac",
+        "no_bass": "my-medicine/no_bass.flac",
+        "no_drums": "my-medicine/no_drums.flac",
+        "no_guitar": "my-medicine/no_guitar.flac",
+        "no_vocals": "my-medicine/no_vocals.flac",
+        "vocals": "my-medicine/vocals.flac"
       }
     }
-  ],
-  "preset_tab_parts": {
-    "790E55C9-A89E-4C0B-A282-81770A332A9B": 4,
-    "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": 3
-  }
+  ]
 }
