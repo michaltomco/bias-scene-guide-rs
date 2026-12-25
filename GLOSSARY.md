@@ -1,6 +1,6 @@
 # BIAS Scene Guide
 
-Floating play-along overlay that pairs BIAS FX 2 **Presets** with synced audio playback, automated scene switching, and live **Tabs**.
+Play-along guide and dry DI loop recorder that pairs BIAS FX 2 **Presets** with synced **Audio Mixes**, automated scene switching, live **Tabs**, and per-**Scene** **Take** capture.
 
 ## Language
 
@@ -38,5 +38,27 @@ A mapping between a specific measure in **Tabs** and an exact timestamp in the *
 _Avoid_: Timestamp override, beat marker
 
 **Playhead**:
-The moving vertical bar showing the current playback position across the timeline and live **Tabs**.
+The moving vertical bar showing the current playback position across the timeline, waveform, and live **Tabs**.
 _Avoid_: Cursor, scrubber, placement shower, tracker
+
+### Recording
+
+**Recording Slot**:
+A timed window of a **Song** assigned to one **Scene** (`1`–`4`), defining the loop range, tempo, and **Recording Start** used to capture dry DI recordings for that **Scene**.
+_Avoid_: Playalong clip, scene clip, recording section
+
+**Recording Start**:
+The timestamp inside a **Recording Slot** where the **Count-In** ends and captured audio begins being kept for each **Take**.
+_Avoid_: Rec start, entry point, entry_s, start offset
+
+**Count-In**:
+A synthesized multi-beat woodblock lead-in ending at **Recording Start**, played only to monitoring output and never captured in a **Take**.
+_Avoid_: Stick click, pre-roll, lead-in
+
+**Take**:
+A single completed mono dry DI recording captured across one full loop of a **Recording Slot** from **Recording Start** to the end of the slot.
+_Avoid_: Clip, recording, pass
+
+**Main Take**:
+The single **Take** chosen for a **Recording Slot** to represent that **Scene** during offline re-amping and tone-matching.
+_Avoid_: Selected take, active take, FX take

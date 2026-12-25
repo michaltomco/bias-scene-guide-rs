@@ -703,6 +703,7 @@ pub struct UserPrefs {
     pub card_height: i32,
     pub last_song: String,
     pub last_preset_uuid: String,
+    pub rec_input_port: String,
 }
 
 impl Default for UserPrefs {
@@ -713,6 +714,7 @@ impl Default for UserPrefs {
             card_height: DEFAULT_CARD_H,
             last_song: String::new(),
             last_preset_uuid: String::new(),
+            rec_input_port: String::new(),
         }
     }
 }
@@ -748,12 +750,18 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let rec_input_port = raw
+        .get("rec_input_port")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     UserPrefs {
         auto_switch,
         card_width,
         card_height,
         last_song,
         last_preset_uuid,
+        rec_input_port,
     }
 }
 
@@ -768,6 +776,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) {
             "card_height": h,
             "last_song": prefs.last_song,
             "last_preset_uuid": prefs.last_preset_uuid,
+            "rec_input_port": prefs.rec_input_port,
         }),
     );
 }

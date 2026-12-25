@@ -34,6 +34,14 @@ pub fn state_file_path() -> PathBuf {
     home_dir().join(".local/share/bias-guide/state.json")
 }
 
+pub fn playalong_dir_path() -> PathBuf {
+    home_dir().join("Documents/BIAS-FX2/playalong")
+}
+
+pub fn ctl_sock_path() -> PathBuf {
+    runtime_dir().join("bias-guide-ctl.sock")
+}
+
 pub fn mtime_secs(p: &Path) -> Option<u64> {
     fs::metadata(p)
         .ok()

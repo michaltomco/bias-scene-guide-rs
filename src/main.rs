@@ -3,34 +3,147 @@ mod hypr;
 mod icons;
 mod midi;
 mod mpv;
+mod rec_audio;
+mod rec_engine;
+mod rec_store;
 mod song_store;
+mod sync_data;
 mod tab_store;
 mod tab_view;
 mod ui;
 mod util;
+mod waveform;
 
-use std::fs::OpenOptions;
+use serde_json::json;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::os::unix::io::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub struct RecordLaunchRequest {
+    pub slug: Option<String>,
+    pub explicit_dir: Option<PathBuf>,
+}
+
+enum CliAction {
+    RunGui { record: Option<RecordLaunchRequest> },
+    SyncExport,
+    SyncRestore,
+    SyncMidi { write_live: bool, force: bool },
+}
+
+fn parse_record_target(raw: &str) -> RecordLaunchRequest {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return RecordLaunchRequest {
+            slug: None,
+            explicit_dir: None,
+        };
+    }
+    let p = PathBuf::from(trimmed);
+    if trimmed.contains('/') || p.is_dir() {
+        let slug = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let abs = fs::canonicalize(&p).unwrap_or(p);
+        RecordLaunchRequest {
+            slug,
+            explicit_dir: Some(abs),
+        }
+    } else {
+        RecordLaunchRequest {
+            slug: Some(trimmed.to_string()),
+            explicit_dir: None,
+        }
+    }
+}
+
+fn parse_args() -> CliAction {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(first) = args.first().map(|s| s.as_str()) {
+        match first {
+            "--sync-export" => return CliAction::SyncExport,
+            "--sync-restore" => return CliAction::SyncRestore,
+            "--sync-midi" => {
+                let write_live = args.iter().any(|a| a == "--live");
+                let force = args.iter().any(|a| a == "--force");
+                return CliAction::SyncMidi { write_live, force };
+            }
+            "--record" => {
+                let target = args.get(1).map(|s| s.as_str()).unwrap_or("");
+                return CliAction::RunGui {
+                    record: Some(parse_record_target(target)),
+                };
+            }
+            _ => {}
+        }
+    }
+    CliAction::RunGui { record: None }
+}
+
+fn forward_record_request(req: &RecordLaunchRequest) -> bool {
+    let sock_path = util::ctl_sock_path();
+    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        return false;
+    };
+    let payload = json!({
+        "cmd": "record",
+        "slug": req.slug,
+        "dir": req.explicit_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+    });
+    let line = format!("{}\n", payload);
+    stream.write_all(line.as_bytes()).is_ok()
+}
 
 fn main() {
-    let lock_path = util::runtime_dir().join("bias-guide.lock");
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .expect("open lockfile");
-    let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc != 0 {
-        eprintln!("bias-scene-guide is already running (lock held: {})", lock_path.display());
-        return;
-    }
+    let action = parse_args();
+    match action {
+        CliAction::SyncExport => {
+            let repo = sync_data::resolve_repo_dir();
+            std::process::exit(sync_data::cmd_export(&repo));
+        }
+        CliAction::SyncRestore => {
+            let repo = sync_data::resolve_repo_dir();
+            std::process::exit(sync_data::cmd_restore(&repo));
+        }
+        CliAction::SyncMidi { write_live, force } => {
+            let repo = sync_data::resolve_repo_dir();
+            std::process::exit(sync_data::cmd_sync_midi(&repo, write_live, force));
+        }
+        CliAction::RunGui { record } => {
+            let lock_path = util::runtime_dir().join("bias-guide.lock");
+            let lock_file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)
+                .expect("open lockfile");
+            let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                if let Some(req) = record {
+                    if forward_record_request(&req) {
+                        return;
+                    }
+                }
+                eprintln!(
+                    "bias-scene-guide is already running (lock held: {})",
+                    lock_path.display()
+                );
+                return;
+            }
 
-    let player = mpv::MpvPlayer::new();
-    let main_loop = ui::run(player.clone());
-    main_loop.run();
-    player.stop_and_close();
-    drop(lock_file);
+            let player = mpv::MpvPlayer::new();
+            let main_loop = ui::run(player.clone(), record);
+            main_loop.run();
+            player.stop_and_close();
+            let _ = fs::remove_file(util::ctl_sock_path());
+            drop(lock_file);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -45,7 +158,11 @@ mod tests {
             let sc = gp_parser::parse_tab_file(gp5).expect("parse Pneuma.gp5");
             assert_eq!(sc.bar_count, 298);
             assert_eq!(sc.parts.len(), 5);
-            let bass = sc.parts.iter().find(|p| p.name.to_ascii_lowercase().contains("bass")).unwrap();
+            let bass = sc
+                .parts
+                .iter()
+                .find(|p| p.name.to_ascii_lowercase().contains("bass"))
+                .unwrap();
             assert_eq!(bass.tuning_midi, vec![43, 38, 33, 26]);
             let slots = gp_parser::build_playback_slots(&sc);
             assert!(slots.len() > 200);
@@ -55,6 +172,14 @@ mod tests {
             let sc = gp_parser::parse_tab_file(gp).expect("parse Pneuma tab.gp");
             assert!(sc.bar_count > 100);
             assert!(!sc.parts.is_empty());
+        }
+        let mm = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/tab.gp5");
+        if mm.is_file() {
+            let sc = gp_parser::parse_tab_file(mm).expect("parse My Medicine tab.gp5");
+            assert_eq!(sc.bar_count, 61);
+            assert_eq!(sc.parts.len(), 5);
+            assert_eq!(sc.parts[3].name, "Mark Damon");
+            assert_eq!(sc.parts[3].string_count, 4);
         }
     }
 

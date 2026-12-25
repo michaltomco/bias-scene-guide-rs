@@ -1,0 +1,23 @@
+#!/bin/bash
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export BIAS_GUIDE_REPO_DIR="$SCRIPT_DIR"
+BIN="$SCRIPT_DIR/target/release/bias-scene-guide-rs"
+
+case "${1:-}" in
+  export)
+    shift
+    exec "$BIN" --sync-export "$@"
+    ;;
+  restore)
+    shift
+    exec "$BIN" --sync-restore "$@"
+    ;;
+  sync-midi)
+    shift
+    exec "$BIN" --sync-midi "$@"
+    ;;
+  *)
+    echo "Usage: $(basename "$0") <export|restore|sync-midi [--live] [--force]>" >&2
+    exit 2
+    ;;
+esac

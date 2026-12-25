@@ -482,14 +482,15 @@ pub fn draw_loop_mark_icon(cr: &Context, w: f64, h: f64, kind: &str) {
 }
 
 pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, visible: bool, hidden: bool, launching: bool) {
+    let crossed = !visible && !hidden && !launching;
     let col = if visible {
         (0.08, 0.08, 0.08, 1.0)
     } else if hidden {
-        (0.918, 0.620, 0.141, 1.0)
-    } else if launching {
-        (0.918, 0.620, 0.141, 0.55)
-    } else {
         (0.69, 0.69, 0.69, 1.0)
+    } else if launching {
+        (0.69, 0.69, 0.69, 0.50)
+    } else {
+        (0.60, 0.60, 0.60, 1.0)
     };
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = cr.save();
@@ -507,13 +508,45 @@ pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, visible: bool, hidden: bool,
     let _ = cr.fill();
     cr.arc(cx + 2.2, cy - 3.4, 1.35, 0.0, 2.0 * PI);
     let _ = cr.fill();
-    cr.arc(cx, cy + 2.5, 2.3, 0.0, 2.0 * PI);
+    rounded_rect(cr, cx - 3.6, cy + 0.2, 7.2, 4.9, 1.0);
     let _ = cr.fill();
     cr.set_operator(Operator::Over);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
-    cr.arc(cx, cy + 2.5, 1.05, 0.0, 2.0 * PI);
+    rounded_rect(cr, cx - 2.4, cy + 1.3, 4.8, 2.7, 0.5);
     let _ = cr.fill();
+    if crossed {
+        cr.set_line_cap(LineCap::Round);
+        cr.set_operator(Operator::DestOut);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+        cr.set_line_width(3.2);
+        cr.move_to(cx - 6.8, cy - 6.0);
+        cr.line_to(cx + 6.8, cy + 6.0);
+        let _ = cr.stroke();
+        cr.set_operator(Operator::Over);
+        cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+        cr.set_line_width(1.6);
+        cr.move_to(cx - 6.8, cy - 6.0);
+        cr.line_to(cx + 6.8, cy + 6.0);
+        let _ = cr.stroke();
+    }
     let _ = cr.pop_group_to_source();
     let _ = cr.paint();
     let _ = cr.restore();
+}
+
+pub fn draw_record_icon(cr: &Context, w: f64, h: f64, active: bool, recording: bool) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let col = if recording {
+        (0.08, 0.08, 0.08, 1.0)
+    } else if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_width(1.6);
+    cr.arc(cx, cy, 5.6, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+    cr.arc(cx, cy, if recording { 3.2 } else { 2.6 }, 0.0, 2.0 * PI);
+    let _ = cr.fill();
 }

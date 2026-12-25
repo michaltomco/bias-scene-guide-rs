@@ -1178,7 +1178,7 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
         let _capo = r.i32()?;
         r.skip(4);
         if ver >= (5, 0) {
-            r.skip(45);
+            r.skip(if ver >= (5, 10) { 45 } else { 44 });
             if ver >= (5, 10) {
                 r.skip(4);
                 let _ = r.int_byte_size_str()?;
@@ -1188,7 +1188,7 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
         let is_perc = (t_flags & 0x01 != 0) || channel == 10;
         let is_fretted = !is_perc && str_count > 0;
         let tuning = if is_fretted {
-            raw_tunings[..str_count].to_vec()
+            raw_tunings[..str_count.min(raw_tunings.len())].to_vec()
         } else {
             Vec::new()
         };

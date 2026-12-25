@@ -395,6 +395,24 @@ impl MpvPlayer {
         });
     }
 
+    pub fn pause(&self) {
+        let was_playing = {
+            let mut st = self.state.lock().unwrap();
+            if !st.ready || !st.playing {
+                return;
+            }
+            st.playing = false;
+            true
+        };
+        if was_playing {
+            self.signal_poll();
+            let this = self.clone();
+            std::thread::spawn(move || {
+                this.ipc(&json!(["set_property", "pause", true]), 300);
+            });
+        }
+    }
+
     pub fn set_file_loop(&self, enabled: bool) {
         let alive = {
             let mut st = self.state.lock().unwrap();
