@@ -12,7 +12,6 @@ use std::rc::Rc;
 
 const BG_CANVAS: (f64, f64, f64, f64) = (0.086, 0.086, 0.086, 1.0);
 const BG_ROW_BAND: (f64, f64, f64, f64) = (0.106, 0.106, 0.106, 1.0);
-const BG_ACTIVE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 0.09);
 const BG_HOVER: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.05);
 
 const COL_ORANGE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 1.0);
@@ -308,7 +307,7 @@ fn draw_row_static(
     spacing: f64,
     is_fretted: bool,
     unroll: bool,
-    active_col: i32,
+    _active_col: i32,
     hover_col: i32,
     loop_mask: u32,
     loop_start_col: i32,
@@ -333,18 +332,12 @@ fn draw_row_static(
 
     for (idx_in_row, cell) in row.iter().enumerate() {
         let m = &part.measures[cell.measure_idx];
-        let is_active = idx_in_row as i32 == active_col;
         let is_hover = idx_in_row as i32 == hover_col;
         let in_loop = idx_in_row < 32 && (loop_mask & (1u32 << idx_in_row)) != 0;
 
         cr.set_source_rgba(BG_ROW_BAND.0, BG_ROW_BAND.1, BG_ROW_BAND.2, BG_ROW_BAND.3);
         cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
         let _ = cr.fill();
-        if is_active {
-            cr.set_source_rgba(BG_ACTIVE.0, BG_ACTIVE.1, BG_ACTIVE.2, BG_ACTIVE.3);
-            cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
-            let _ = cr.fill();
-        }
         if is_hover {
             cr.set_source_rgba(BG_HOVER.0, BG_HOVER.1, BG_HOVER.2, BG_HOVER.3);
             cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
@@ -356,7 +349,7 @@ fn draw_row_static(
         } else {
             format!("{}", cell.bar_number)
         };
-        let bar_col = if is_active || in_loop { COL_ORANGE } else { COL_BAR_NUM };
+        let bar_col = if in_loop { COL_ORANGE } else { COL_BAR_NUM };
         let (tw_b, _) = draw_text(cr, layout, &bar_lbl, &fonts.meta, cell.x + 3.0, cell.y + 7.0, bar_col, 0, None, 0.0);
         let mut meta_x = cell.x + tw_b as f64 + 8.0;
 
@@ -533,12 +526,7 @@ fn draw_row_static(
             }
         }
 
-        let note_bg = match (is_active, in_loop) {
-            (true, true) => (0.28, 0.21, 0.11, 1.0),
-            (false, true) => (0.22, 0.18, 0.11, 1.0),
-            (true, false) => (0.18, 0.15, 0.11, 1.0),
-            (false, false) => BG_ROW_BAND,
-        };
+        let note_bg = BG_ROW_BAND;
         let inner_l = cell.x + if !unroll && m.repeat_start { 14.0 } else { 3.0 };
         let inner_r = cell.x + cell.w - if !unroll && m.repeat_end >= 2 { 14.0 } else { 3.0 };
         let mut prev_note_pos: HashMap<usize, f64> = HashMap::new();
