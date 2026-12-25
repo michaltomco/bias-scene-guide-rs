@@ -3102,11 +3102,8 @@ fn add_rec_slot(app: &Rc<RefCell<App>>) {
         }
         let start = a.cur_pos.max(0.0);
         let dur = a.song.as_ref().map(|s| s.duration).unwrap_or(start + 20.0);
-        let end = if dur > 0.0 {
-            (start + 20.0).min(dur).max(start + 2.0)
-        } else {
-            start + 20.0
-        };
+        let end = rec_store::snap_end_to_bar_end(&a.tab_slots, start, start + 20.0, dur);
+        let bpm = rec_store::estimate_bpm_from_tab_slots(&a.tab_slots, start).unwrap_or(110.0);
         let entry = (2.0f64).min((end - start) * 0.25);
         let slot = RecordingSlot {
             key: format!("scene_{:02}", next_num),
@@ -3116,9 +3113,9 @@ fn add_rec_slot(app: &Rc<RefCell<App>>) {
             song_start_s: Some((start * 1000.0).round() / 1000.0),
             duration_s: ((end - start).max(2.0) * 1000.0).round() / 1000.0,
             entry_s: (entry * 1000.0).round() / 1000.0,
-            bpm: 110.0,
+            bpm,
             default_entry_s: (entry * 1000.0).round() / 1000.0,
-            default_bpm: 110.0,
+            default_bpm: bpm,
             count_in_beats: 4,
             persisted: false,
         };

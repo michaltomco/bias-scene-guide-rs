@@ -109,7 +109,7 @@ fn now_hms() -> String {
     }
 }
 
-fn estimate_bpm_from_tab_slots(tab_slots: &[PlaybackSlot], t: f64) -> Option<f64> {
+pub fn estimate_bpm_from_tab_slots(tab_slots: &[PlaybackSlot], t: f64) -> Option<f64> {
     let slot = tab_slots
         .iter()
         .find(|s| s.start_time <= t && t < s.end_time)
@@ -123,6 +123,27 @@ fn estimate_bpm_from_tab_slots(tab_slots: &[PlaybackSlot], t: f64) -> Option<f64
     } else {
         None
     }
+}
+
+/// Extend a Recording Slot end timestamp to finish the tab bar it lands inside.
+/// Leaves ends already at (or within 50 ms after) a bar start unchanged.
+pub fn snap_end_to_bar_end(
+    tab_slots: &[PlaybackSlot],
+    start_s: f64,
+    raw_end_s: f64,
+    max_dur_s: f64,
+) -> f64 {
+    let snapped = tab_slots
+        .iter()
+        .find(|s| s.start_time + 0.05 < raw_end_s && raw_end_s <= s.end_time)
+        .map(|s| s.end_time)
+        .unwrap_or(raw_end_s);
+    let clamped = if max_dur_s > 0.0 {
+        snapped.min(max_dur_s)
+    } else {
+        snapped
+    };
+    clamped.max(start_s + 1.0)
 }
 
 pub fn load_or_seed_slots(
@@ -259,11 +280,7 @@ pub fn load_or_seed_slots(
             seen_scenes[mk.scene as usize] = true;
             let t = mk.time.max(0.0);
             let start = (t - 2.0).max(0.0);
-            let end = if song.duration > 0.0 {
-                (t + 18.0).min(song.duration).max(start + 2.0)
-            } else {
-                t + 18.0
-            };
+            let end = snap_end_to_bar_end(tab_slots, start, t + 18.0, song.duration);
             let entry = (t - start).clamp(0.0, (end - start - 0.5).max(0.0));
             let bpm = estimate_bpm_from_tab_slots(tab_slots, t).unwrap_or(110.0);
             let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
@@ -290,13 +307,14 @@ pub fn load_or_seed_slots(
     seeded.sort_by_key(|s| s.num);
 
     if seeded.is_empty() {
-        let (start, end) = match loop_range {
+        let (start, raw_end) = match loop_range {
             Some((a, b)) if b > a + 0.5 => (a.max(0.0), b),
             _ => {
                 let d = if song.duration > 0.0 { song.duration.min(20.0) } else { 20.0 };
                 (0.0, d.max(2.0))
             }
         };
+        let end = snap_end_to_bar_end(tab_slots, start, raw_end, song.duration);
         let bpm = estimate_bpm_from_tab_slots(tab_slots, start).unwrap_or(110.0);
         let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
         let entry = (2.0f64).min((end - start) * 0.25);
@@ -842,5 +860,28 @@ mod tests {
             assert_eq!(slots.len(), 4);
             assert!(slots[0].song_start_s.is_some());
         }
+    }
+
+    #[test]
+    fn test_snap_end_to_bar_end() {
+        let mk = |idx, s, e| PlaybackSlot {
+            slot_idx: idx,
+            measure_idx: idx,
+            bar_number: (idx + 1) as i32,
+            pass_num: 1,
+            beat_quarters: 4.0,
+            nominal_duration: e - s,
+            start_time: s,
+            end_time: e,
+        };
+        let bars = vec![mk(0, 10.0, 13.5), mk(1, 13.5, 17.0), mk(2, 17.0, 20.2)];
+        // Mid-bar end extends to finish the bar
+        assert!((snap_end_to_bar_end(&bars, 0.0, 18.5, 100.0) - 20.2).abs() < 1e-6);
+        // Right at a bar start stays put instead of adding a whole extra bar
+        assert!((snap_end_to_bar_end(&bars, 0.0, 17.0, 100.0) - 17.0).abs() < 1e-6);
+        // Clamps to max_dur_s
+        assert!((snap_end_to_bar_end(&bars, 0.0, 18.5, 19.5) - 19.5).abs() < 1e-6);
+        // Empty tab_slots falls back to raw_end_s
+        assert!((snap_end_to_bar_end(&[], 0.0, 18.5, 100.0) - 18.5).abs() < 1e-6);
     }
 }
