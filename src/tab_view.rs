@@ -113,6 +113,9 @@ struct TabCanvasInner {
     layout_sig: Option<LayoutSig>,
     row_cache: HashMap<usize, CachedRow>,
     fonts: RowFonts,
+    bar_pick_mode: bool,
+    pending_pick_range: Option<(f64, f64)>,
+    on_bar_pick: Option<Rc<dyn Fn(i32, f64, f64)>>,
     on_seek: Option<Rc<dyn Fn(f64)>>,
     on_follow_changed: Option<Rc<dyn Fn(bool)>>,
 }
@@ -830,9 +833,30 @@ fn apply_crisp_font_options(cr: &Context) {
         let part = self.part.as_deref().unwrap();
         let is_fretted = part.is_fretted && !part.is_percussion;
         let unroll = self.unroll;
-        let loop_range = self.loop_range;
         let active_vis = self.active_visual_idx;
         let hover_vis = self.hover_visual_idx;
+        let loop_range = if self.bar_pick_mode {
+            if let Some((pa, pb)) = self.pending_pick_range {
+                let hover_range = hover_vis.and_then(|hv| {
+                    self.cells.iter().find(|c| c.visual_idx == hv).and_then(|cell| {
+                        if self.unroll && cell.slot_idx.is_some() {
+                            Some((cell.slot_start, cell.slot_end))
+                        } else {
+                            pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)
+                                .map(|sl| (sl.start_time, sl.end_time))
+                        }
+                    })
+                });
+                match hover_range {
+                    Some((ha, hb)) => Some((pa.min(ha), pb.max(hb))),
+                    None => Some((pa, pb)),
+                }
+            } else {
+                self.loop_range
+            }
+        } else {
+            self.loop_range
+        };
         let active_frac = self.active_frac;
         let slots_by_measure = &self.slots_by_measure;
         let fonts = &self.fonts;
@@ -1025,6 +1049,9 @@ impl TabCanvas {
                 section: FontDescription::from_string("sans bold 8.5"),
                 tech: FontDescription::from_string("monospace bold 7.5"),
             },
+            bar_pick_mode: false,
+            pending_pick_range: None,
+            on_bar_pick: None,
             on_seek: Some(Rc::new(on_seek)),
             on_follow_changed: Some(Rc::new(on_follow_changed)),
         }));
@@ -1038,6 +1065,33 @@ impl TabCanvas {
         click.set_button(1);
         let c_inner = inner.clone();
         click.connect_pressed(move |_g, _n, x, y| {
+            let pick_evt = {
+                let st = c_inner.borrow();
+                if st.bar_pick_mode {
+                    let hit = st.hit_test(x, y);
+                    hit.and_then(|cell| {
+                        let (st_t, en_t) = if st.unroll && cell.slot_idx.is_some() {
+                            (cell.slot_start, cell.slot_end)
+                        } else if let Some(sl) = pick_slot_for_measure(&st.slots, cell.measure_idx, st.pos) {
+                            (sl.start_time, sl.end_time)
+                        } else {
+                            return None;
+                        };
+                        Some((cell.bar_number, st_t, en_t, st.on_bar_pick.clone()))
+                    })
+                } else {
+                    None
+                }
+            };
+            if let Some((bar_num, st_t, en_t, cb_opt)) = pick_evt {
+                if let Some(cb) = cb_opt {
+                    cb(bar_num, st_t, en_t);
+                }
+                return;
+            }
+            if c_inner.borrow().bar_pick_mode {
+                return;
+            }
             let (seek_target, on_seek, on_follow) = {
                 let mut st = c_inner.borrow_mut();
                 let Some(cell) = st.hit_test(x, y) else {
@@ -1207,6 +1261,18 @@ impl TabCanvas {
         let st = self.inner.borrow();
         st.active_slot_idx.and_then(|i| st.slots.get(i).cloned())
     }
+
+    pub fn set_bar_pick_handler(&self, cb: impl Fn(i32, f64, f64) + 'static) {
+        self.inner.borrow_mut().on_bar_pick = Some(Rc::new(cb));
+    }
+
+    pub fn set_bar_pick_mode(&self, active: bool, pending_start: Option<(f64, f64)>) {
+        let mut st = self.inner.borrow_mut();
+        st.bar_pick_mode = active;
+        st.pending_pick_range = pending_start;
+        st.area.set_cursor_from_name(Some(if active { "crosshair" } else { "default" }));
+        st.area.queue_draw();
+    }
 }
 
 #[cfg(test)]
@@ -1300,5 +1366,13 @@ mod tests {
         assert_eq!(any_row.bg.width(), 1600);
         assert_eq!(any_row.bg.device_scale(), (2.0, 2.0));
         assert_eq!(any_row.sig.scale_centi, 200);
+        drop(st);
+
+        // Verify bar-pick mode state toggle & cursor
+        tc.set_bar_pick_mode(true, Some((10.0, 12.0)));
+        assert!(tc.inner.borrow().bar_pick_mode);
+        assert_eq!(tc.inner.borrow().pending_pick_range, Some((10.0, 12.0)));
+        tc.set_bar_pick_mode(false, None);
+        assert!(!tc.inner.borrow().bar_pick_mode);
     }
 }
