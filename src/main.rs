@@ -1,6 +1,7 @@
 mod gp_parser;
 mod hypr;
 mod icons;
+mod metronome;
 mod midi;
 mod mpv;
 mod rec_audio;

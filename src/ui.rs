@@ -1,6 +1,7 @@
 use crate::gp_parser::{self, PlaybackSlot, TabScore};
 use crate::hypr::{self, all_presets_list, BiasWinState};
 use crate::icons;
+use crate::metronome::{self, PlayMetronome};
 use crate::midi::{send_preset_midi, send_scene_midi};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{
@@ -254,6 +255,10 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rec-take-btn.take-playing { background: #5cbdb8; color: #141414; }
 .rec-take-del:hover { background: rgba(235, 87, 82, 0.22); color: #eb5752; }
 .rec-tabs-frame { background: #121212; border: 1px solid #262626; border-radius: 6px; }
+.metro-box { background: #222222; border-radius: 8px; padding: 0 7px 0 0; min-height: 30px; }
+.metro-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.metro-btn:hover { background: #383838; color: #efefef; }
+.metro-btn.metro-on { background: #ea9e24; color: #141414; }
 "#;
 
 #[derive(Clone, PartialEq)]
@@ -406,7 +411,9 @@ pub struct App {
 
     // Recording state
     rec_input_port: String,
+    metronome_enabled: bool,
     metronome_volume: i32,
+    play_metro: PlayMetronome,
     rec_open: bool,
     rec_engine: LoopRecorderEngine,
     rec_preview: PreviewPlayer,
@@ -451,7 +458,6 @@ pub struct App {
     rec_record_btn: Option<Button>,
     rec_backing_btn: Option<Button>,
     rec_countin_chk: Option<CheckButton>,
-    rec_metro_chk: Option<CheckButton>,
     rec_bpm_spin: Option<SpinButton>,
     rec_reset_btn: Option<Button>,
     rec_meter: Option<ProgressBar>,
@@ -459,6 +465,11 @@ pub struct App {
     rec_takes_scroll: Option<ScrolledWindow>,
     rec_takes_box: Option<gtk4::Box>,
     rec_port_entry: Option<Entry>,
+    metro_btn: Option<Button>,
+    metro_icon: Option<DrawingArea>,
+    metro_box: Option<gtk4::Box>,
+    metro_scale: Option<Scale>,
+    metro_pct: Option<Label>,
 }
 
 fn is_descendant(widget: Option<&Widget>, ancestor: Option<&Widget>) -> bool {
@@ -2127,6 +2138,7 @@ fn recompute_tab_slots(a: &mut App) {
         tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
         tc.set_state(a.cur_pos, a.loop_range);
     }
+    refresh_play_metronome_beats(a);
 }
 
 fn set_tab_status(a: &App, msg: &str) {
@@ -2590,6 +2602,7 @@ fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
             a.anim_active = false;
         }
         refresh_player_widgets(&a);
+        sync_play_metronome(&a);
         a.cur_playing
     };
     if playing {
@@ -2804,6 +2817,7 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                 a.tab_smooth_pos = snap.pos;
             }
             refresh_player_widgets(&a);
+            sync_play_metronome(&a);
             (snap.playing, a.tabs_open)
         };
         maybe_auto_switch(&app_c, false);
@@ -2815,6 +2829,85 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
         ControlFlow::Continue
     });
     app.borrow_mut().tick_id = Some(tid);
+}
+
+fn resolve_fallback_bpm(a: &App) -> f64 {
+    if let Some(slot) = a.rec_slots.first() {
+        if slot.bpm >= 40.0 && slot.bpm <= 240.0 {
+            return slot.bpm;
+        }
+    }
+    if let Some(ref song) = a.song {
+        let metro_p = crate::util::playalong_dir_path()
+            .join(&song.slug)
+            .join("metronome.json");
+        if let Ok(text) = fs::read_to_string(&metro_p) {
+            if let Ok(raw) = serde_json::from_str::<Value>(&text) {
+                if let Some(bpm) = raw
+                    .get("scene_01")
+                    .and_then(|s| s.get("bpm"))
+                    .and_then(|v| v.as_f64())
+                {
+                    if (40.0..=240.0).contains(&bpm) {
+                        return bpm;
+                    }
+                }
+            }
+        }
+    }
+    120.0
+}
+
+fn refresh_play_metronome_beats(a: &App) {
+    let dur = if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        a.song.as_ref().map(|s| s.duration).unwrap_or(180.0)
+    };
+    let fb_bpm = resolve_fallback_bpm(a);
+    let beats = metronome::build_beat_schedule(
+        a.tab_score.as_ref(),
+        &a.tab_slots,
+        a.tab_part_idx,
+        fb_bpm,
+        dur,
+    );
+    a.play_metro.set_beats(beats);
+}
+
+fn sync_play_metronome(a: &App) {
+    let rec_busy = a.rec_engine.is_running() || a.rec_preview.playing_id().is_some();
+    a.play_metro.sync_playback(a.cur_playing, rec_busy);
+}
+
+fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    a.metronome_enabled = !a.metronome_enabled;
+    let on = a.metronome_enabled;
+    a.rec_live.riff_click_enabled.store(on, Ordering::Relaxed);
+    a.play_metro.set_enabled(on);
+    if on && a.tab_score.is_none() {
+        load_song_tabs_state(&mut a, false);
+    }
+    refresh_play_metronome_beats(&a);
+    if let Some(ref wf) = a.rec_waveform {
+        wf.set_flags(
+            on,
+            a.rec_live.count_in_enabled.load(Ordering::Relaxed),
+            a.rec_engine.is_running(),
+        );
+    }
+    if let Some(ref mb) = a.metro_btn {
+        if on {
+            mb.add_css_class("metro-on");
+        } else {
+            mb.remove_css_class("metro-on");
+        }
+    }
+    if let Some(ref mi) = a.metro_icon {
+        mi.queue_draw();
+    }
+    sync_play_metronome(&a);
 }
 
 // =========================================================================
@@ -2876,9 +2969,6 @@ fn refresh_rec_controls(a: &App) {
     }
     if let Some(ref ci) = a.rec_countin_chk {
         ci.set_sensitive(true);
-    }
-    if let Some(ref mc) = a.rec_metro_chk {
-        mc.set_sensitive(true);
     }
     if let Some(ref sp) = a.rec_bpm_spin {
         sp.set_sensitive(!is_live && has_slot);
@@ -3634,6 +3724,7 @@ fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRecord) {
         total_s,
         move |ev| emit(ev),
     );
+    sync_play_metronome(&app.borrow());
     rebuild_rec_takes(app);
     ensure_rec_anim(app);
 }
@@ -3674,7 +3765,11 @@ fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
         set_rec_status(&mut a, "Previewing backing…");
     }
     preview.play_backing_live("__backing__".to_string(), layout, live, move |ev| emit(ev));
-    refresh_rec_controls(&app.borrow());
+    {
+        let a = app.borrow();
+        sync_play_metronome(&a);
+        refresh_rec_controls(&a);
+    }
     ensure_rec_anim(app);
 }
 
@@ -3712,6 +3807,7 @@ fn toggle_rec_record(app: &Rc<RefCell<App>>) {
         a.rec_play_pos_mono = Some(Instant::now());
         a.rec_play_total_s = layout.total_s;
         a.rec_play_mode = WaveformPlayMode::Recording;
+        sync_play_metronome(&a);
         refresh_rec_controls(&a);
     }
     let engine = app.borrow().rec_engine.clone();
@@ -3825,6 +3921,7 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                 } else {
                     set_rec_status(&mut a, format!("Stopped ({} completed take{} saved).", completed, if completed == 1 { "" } else { "s" }));
                 }
+                sync_play_metronome(&a);
                 refresh_rec_controls(&a);
             }
             rebuild_rec_slot_pills(app);
@@ -3851,6 +3948,7 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                         set_rec_status(&mut a, "Ready");
                     }
                 }
+                sync_play_metronome(&a);
                 refresh_rec_controls(&a);
             }
             rebuild_rec_takes(app);
@@ -3904,6 +4002,7 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             a.player.pause();
             a.cur_playing = false;
             a.anim_active = false;
+            sync_play_metronome(&a);
             a.rec_open = true;
             if let Some(ref d) = a.rec_drawer {
                 d.set_visible(true);
@@ -4234,7 +4333,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     vol_scale.add_css_class("vol-scale");
-    vol_scale.set_size_request(92, -1);
+    vol_scale.set_size_request(84, -1);
     vol_scale.set_valign(Align::Center);
     vol_scale.set_value(player.volume());
     vol_scale.set_focusable(false);
@@ -4335,6 +4434,69 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         });
     });
     left_ctrls.append(&bias_btn);
+
+    let metro_box = gtk4::Box::new(Orientation::Horizontal, 4);
+    metro_box.add_css_class("metro-box");
+    metro_box.set_valign(Align::Center);
+    let metro_btn = Button::new();
+    metro_btn.add_css_class("metro-btn");
+    if app.borrow().metronome_enabled {
+        metro_btn.add_css_class("metro-on");
+    }
+    metro_btn.set_tooltip_text(Some("Metronome (Play & Record)"));
+    metro_btn.set_focusable(false);
+    metro_btn.set_focus_on_click(false);
+    let metro_icon = DrawingArea::new();
+    metro_icon.set_content_width(18);
+    metro_icon.set_content_height(16);
+    metro_icon.set_halign(Align::Center);
+    metro_icon.set_valign(Align::Center);
+    let app_mi = app.clone();
+    metro_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_metronome_icon(cr, w as f64, h as f64, app_mi.borrow().metronome_enabled);
+    });
+    metro_btn.set_child(Some(&metro_icon));
+    let app_mc = app.clone();
+    metro_btn.connect_clicked(move |_| toggle_global_metronome(&app_mc));
+
+    let init_metro_vol = app.borrow().metronome_volume;
+    let metro_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+    metro_scale.add_css_class("vol-scale");
+    metro_scale.set_size_request(76, -1);
+    metro_scale.set_valign(Align::Center);
+    metro_scale.set_draw_value(false);
+    metro_scale.set_focusable(false);
+    metro_scale.set_value(init_metro_vol as f64);
+    let metro_pct = Label::builder()
+        .label(&format!("{}%", init_metro_vol))
+        .xalign(1.0)
+        .width_chars(4)
+        .build();
+    metro_pct.add_css_class("vol-pct");
+    let app_mv = app.clone();
+    let mp_c = metro_pct.clone();
+    metro_scale.connect_value_changed(move |sc| {
+        let v = sc.value().round().clamp(0.0, 100.0);
+        mp_c.set_text(&format!("{}%", v as i32));
+        {
+            let mut a = app_mv.borrow_mut();
+            a.metronome_volume = v as i32;
+            a.rec_live.set_click_volume_pct(v as f32);
+        }
+        schedule_prefs_save(&app_mv, false);
+    });
+    let ms_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let ms_c = metro_scale.clone();
+    ms_scroll.connect_scroll(move |_c, _dx, dy| {
+        let nv = (ms_c.value() + if dy > 0.0 { -VOL_STEP } else { VOL_STEP }).clamp(0.0, 100.0);
+        ms_c.set_value(nv);
+        glib::Propagation::Stop
+    });
+    metro_box.add_controller(ms_scroll);
+    metro_box.append(&metro_btn);
+    metro_box.append(&metro_scale);
+    metro_box.append(&metro_pct);
+    left_ctrls.append(&metro_box);
 
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     mid_ctrls.set_halign(Align::Center);
@@ -5210,21 +5372,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     rec_ctrl_row.append(&rec_countin_chk);
 
-    let rec_metro_chk = CheckButton::with_label("Metronome");
-    rec_metro_chk.add_css_class("rec-toggle-chk");
-    rec_metro_chk.set_active(false);
-    rec_metro_chk.set_focusable(false);
-    let app_rmc = app.clone();
-    rec_metro_chk.connect_toggled(move |chk| {
-        let on = chk.is_active();
-        let a = app_rmc.borrow();
-        a.rec_live.riff_click_enabled.store(on, Ordering::Relaxed);
-        if let Some(ref wf) = a.rec_waveform {
-            wf.set_flags(on, a.rec_live.count_in_enabled.load(Ordering::Relaxed), a.rec_engine.is_running());
-        }
-    });
-    rec_ctrl_row.append(&rec_metro_chk);
-
     let bpm_lbl = Label::new(Some("BPM"));
     bpm_lbl.add_css_class("loop-ab-lbl");
     bpm_lbl.set_margin_start(4);
@@ -5288,54 +5435,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
     });
     rec_ctrl_row.append(&rec_reset_btn);
-
-    let click_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
-    click_spacer.set_hexpand(true);
-    rec_ctrl_row.append(&click_spacer);
-
-    let init_click_vol = app.borrow().metronome_volume;
-    let click_vol_box = gtk4::Box::new(Orientation::Horizontal, 5);
-    click_vol_box.set_valign(Align::Center);
-    let click_lbl = Label::new(Some("CLICK"));
-    click_lbl.add_css_class("loop-ab-lbl");
-    let click_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
-    click_scale.add_css_class("vol-scale");
-    click_scale.set_size_request(84, -1);
-    click_scale.set_valign(Align::Center);
-    click_scale.set_draw_value(false);
-    click_scale.set_focusable(false);
-    click_scale.set_value(init_click_vol as f64);
-    let click_pct = Label::builder()
-        .label(&format!("{}%", init_click_vol))
-        .xalign(1.0)
-        .width_chars(4)
-        .build();
-    click_pct.add_css_class("vol-pct");
-    let app_cv = app.clone();
-    let cp_c = click_pct.clone();
-    click_scale.connect_value_changed(move |sc| {
-        let v = sc.value().round().clamp(0.0, 100.0);
-        cp_c.set_text(&format!("{}%", v as i32));
-        {
-            let mut a = app_cv.borrow_mut();
-            a.metronome_volume = v as i32;
-            a.rec_live.set_click_volume_pct(v as f32);
-        }
-        schedule_prefs_save(&app_cv, false);
-    });
-    let cs_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
-    let cs_c = click_scale.clone();
-    cs_scroll.connect_scroll(move |_c, _dx, dy| {
-        let nv = (cs_c.value() + if dy > 0.0 { -VOL_STEP } else { VOL_STEP }).clamp(0.0, 100.0);
-        cs_c.set_value(nv);
-        glib::Propagation::Stop
-    });
-    click_vol_box.add_controller(cs_scroll);
-    click_vol_box.append(&click_lbl);
-    click_vol_box.append(&click_scale);
-    click_vol_box.append(&click_pct);
-    rec_ctrl_row.append(&click_vol_box);
-
     rec_drawer.append(&rec_ctrl_row);
 
     let rec_status_row = gtk4::Box::new(Orientation::Horizontal, 8);
@@ -5469,13 +5568,18 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.rec_record_btn = Some(rec_record_btn);
         a.rec_backing_btn = Some(rec_backing_btn);
         a.rec_countin_chk = Some(rec_countin_chk);
-        a.rec_metro_chk = Some(rec_metro_chk);
         a.rec_bpm_spin = Some(rec_bpm_spin);
         a.rec_reset_btn = Some(rec_reset_btn);
         a.rec_meter = Some(rec_meter);
         a.rec_mix_prev_chk = Some(rec_mix_prev_chk);
         a.rec_takes_scroll = Some(rec_takes_scroll);
         a.rec_takes_box = Some(rec_takes_box);
+        a.metro_btn = Some(metro_btn);
+        a.metro_icon = Some(metro_icon);
+        a.metro_box = Some(metro_box);
+        a.metro_scale = Some(metro_scale);
+        a.metro_pct = Some(metro_pct);
+        refresh_play_metronome_beats(&a);
         refresh_player_widgets(&a);
     }
     ensure_timer(app);
@@ -5581,6 +5685,7 @@ fn render_song_info(
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
         a.rec_preview.stop();
+        a.play_metro.stop();
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
@@ -5914,6 +6019,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     let init_bias_state = hypr::query_bias_state();
     win.set_default_size(init_card_w, init_card_h);
 
+    let init_live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false);
+    let init_metro = PlayMetronome::new(player.clone(), init_live.clone());
+
     let app = Rc::new(RefCell::new(App {
         win: win.clone(),
         main_loop: main_loop.clone(),
@@ -6043,11 +6151,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tab_anchors_box: None,
         tab_status_lbl: None,
         rec_input_port: prefs.rec_input_port.clone(),
+        metronome_enabled: false,
         metronome_volume: prefs.metronome_volume,
+        play_metro: init_metro,
         rec_open: false,
         rec_engine: LoopRecorderEngine::new(),
         rec_preview: PreviewPlayer::new(),
-        rec_live: LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false),
+        rec_live: init_live,
         rec_emit: None,
         rec_song_dir: None,
         rec_explicit_dir: None,
@@ -6086,7 +6196,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_record_btn: None,
         rec_backing_btn: None,
         rec_countin_chk: None,
-        rec_metro_chk: None,
         rec_bpm_spin: None,
         rec_reset_btn: None,
         rec_meter: None,
@@ -6094,6 +6203,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_takes_scroll: None,
         rec_takes_box: None,
         rec_port_entry: None,
+        metro_btn: None,
+        metro_icon: None,
+        metro_box: None,
+        metro_scale: None,
+        metro_pct: None,
     }));
 
     // Click-away dismissal for floating overlays & Entry focus
@@ -6281,6 +6395,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             let a = app_cl.borrow();
             a.rec_engine.stop();
             a.rec_preview.stop();
+            a.play_metro.stop();
             a.player.stop_and_close();
             a.main_loop.quit();
         }

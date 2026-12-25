@@ -550,3 +550,34 @@ pub fn draw_record_icon(cr: &Context, w: f64, h: f64, active: bool, recording: b
     cr.arc(cx, cy, if recording { 3.2 } else { 2.6 }, 0.0, 2.0 * PI);
     let _ = cr.fill();
 }
+
+pub fn draw_metronome_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    cr.set_line_width(1.5);
+    // A-frame body
+    cr.move_to(cx - 5.2, cy + 5.8);
+    cr.line_to(cx - 1.8, cy - 5.4);
+    cr.line_to(cx + 1.8, cy - 5.4);
+    cr.line_to(cx + 5.2, cy + 5.8);
+    cr.close_path();
+    let _ = cr.stroke();
+    // Base horizontal bar
+    cr.move_to(cx - 3.6, cy + 2.6);
+    cr.line_to(cx + 3.6, cy + 2.6);
+    let _ = cr.stroke();
+    // Angled pendulum arm + bob
+    cr.set_line_width(1.6);
+    cr.move_to(cx, cy + 4.4);
+    cr.line_to(cx + 4.6, cy - 4.2);
+    let _ = cr.stroke();
+    cr.arc(cx + 2.8, cy - 0.8, 1.45, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+}
