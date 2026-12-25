@@ -219,7 +219,7 @@ impl WaveformInner {
         (t - self.prefix_s).clamp(0.0, max_orig)
     }
 
-    fn draw_static_layer(&self, cr: &Context, w: f64, h: f64) {
+    fn draw_static_layer(&self, cr: &Context, w: f64, h: f64, scale: f64) {
         cr.set_source_rgb(BG_COLOR.0, BG_COLOR.1, BG_COLOR.2);
         cr.rectangle(0.0, 0.0, w, h);
         let _ = cr.fill();
@@ -274,24 +274,41 @@ impl WaveformInner {
         cr.line_to(w, cy);
         let _ = cr.stroke();
 
-        // Waveform peak + RMS bars
+        // Waveform peak + RMS bars at native physical-pixel column density
         let n = self.peaks.peaks.len();
         if n > 0 {
             let amp = (h * 0.44).max(4.0);
-            let bar_w = (w / n as f64).max(1.0);
+            let cols = (((w * scale).round() as usize).max(1)).min(n);
+            let col_w = w / cols as f64;
             cr.set_source_rgba(WAVE_PEAK.0, WAVE_PEAK.1, WAVE_PEAK.2, 0.85);
-            for (i, &pk) in self.peaks.peaks.iter().enumerate() {
-                let bh = (pk as f64 * amp).max(0.8);
-                let bx = i as f64 * (w / n as f64);
-                cr.rectangle(bx, cy - bh, bar_w, bh * 2.0);
+            for c in 0..cols {
+                let i0 = (c * n) / cols;
+                let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
+                let mut pk = 0.0f32;
+                for &v in &self.peaks.peaks[i0..i1] {
+                    if v > pk {
+                        pk = v;
+                    }
+                }
+                let bh = (pk as f64 * amp).max(0.6);
+                let bx = c as f64 * col_w;
+                cr.rectangle(bx, cy - bh, col_w, bh * 2.0);
             }
             let _ = cr.fill();
 
             cr.set_source_rgba(WAVE_RMS.0, WAVE_RMS.1, WAVE_RMS.2, 0.90);
-            for (i, &rv) in self.peaks.rms.iter().enumerate() {
-                let bh = (rv as f64 * amp).max(0.5);
-                let bx = i as f64 * (w / n as f64);
-                cr.rectangle(bx, cy - bh, bar_w, bh * 2.0);
+            for c in 0..cols {
+                let i0 = (c * n) / cols;
+                let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
+                let mut rv = 0.0f32;
+                for &v in &self.peaks.rms[i0..i1] {
+                    if v > rv {
+                        rv = v;
+                    }
+                }
+                let bh = (rv as f64 * amp).max(0.4);
+                let bx = c as f64 * col_w;
+                cr.rectangle(bx, cy - bh, col_w, bh * 2.0);
             }
             let _ = cr.fill();
         }
@@ -369,7 +386,7 @@ impl WaveformInner {
                         opts.set_hint_metrics(HintMetrics::On);
                         scr.set_font_options(&opts);
                     }
-                    self.draw_static_layer(&scr, w as f64, h as f64);
+                    self.draw_static_layer(&scr, w as f64, h as f64, scale);
                 }
                 self.cache_surf = Some(surf);
                 self.cache_sig = Some(sig);
@@ -379,7 +396,7 @@ impl WaveformInner {
             let _ = cr.set_source_surface(surf, 0.0, 0.0);
             let _ = cr.paint();
         } else {
-            self.draw_static_layer(cr, w as f64, h as f64);
+            self.draw_static_layer(cr, w as f64, h as f64, scale);
         }
 
         // Dynamic played tint + playhead

@@ -112,9 +112,9 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .preset-hint { font: 10px sans-serif; color: #9a9a9a; }
 .tcode { font: 600 11px monospace; color: #888888; }
 .tl-hover-pill { background: #141414; color: #efefef; border: 1px solid #484848; border-radius: 5px; font: 700 11px monospace; padding: 2px 6px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55); }
-.vol-box { background: #222222; border-radius: 8px; padding: 0 8px 0 2px; min-height: 30px; }
-.vol-btn { background: transparent; color: #b0b0b0; border-radius: 6px; min-width: 26px; min-height: 26px; padding: 0; }
-.vol-btn:hover { background: #2e2e2e; color: #efefef; }
+.vol-box { background: #222222; border-radius: 8px; padding: 0 8px 0 0; min-height: 30px; }
+.vol-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.vol-btn:hover { background: #383838; color: #efefef; }
 .vol-box.vol-muted .vol-scale highlight { background: #555555; }
 .vol-box.vol-muted .vol-pct { color: #555555; }
 .auto-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
@@ -3311,7 +3311,7 @@ fn rebuild_rec_layout_from_raw(
         layout.prefix_frames,
         layout.total_frames,
     ));
-    let peaks = peaks_override.unwrap_or_else(|| rec_audio::compute_waveform_bins(&padded, 600));
+    let peaks = peaks_override.unwrap_or_else(|| rec_audio::compute_waveform_bins(&padded, 3600));
     {
         let mut a = app.borrow_mut();
         a.rec_live.set_backing(padded);
@@ -3379,7 +3379,7 @@ fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str) {
         };
         match res {
             Ok(raw) => {
-                let peaks = rec_audio::compute_waveform_bins(&raw, 600);
+                let peaks = rec_audio::compute_waveform_bins(&raw, 3600);
                 emit(RecEngineEvent::MixDecoded {
                     slot_key: slot.key,
                     mix_mode: mode_s,
