@@ -8,7 +8,7 @@
     "FC35ED71-B2FA-4074-B12A-32147784F8D2": "pneuma"
   },
   "preset_tab_parts": {
-    "790E55C9-A89E-4C0B-A282-81770A332A9B": 3,
+    "790E55C9-A89E-4C0B-A282-81770A332A9B": 2,
     "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": 3
   },
   "songs": [
@@ -20,7 +20,7 @@
       ],
       "slug": "pneuma",
       "tabs": {
-        "default_part": 4,
+        "default_part": 2,
         "file": "pneuma/tab.gp5",
         "offset": 0.78,
         "songsterr_url": "https://www.songsterr.com/a/wsa/tool-pneuma-bass-tab-s455388"
