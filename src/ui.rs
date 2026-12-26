@@ -93,12 +93,12 @@ const APP_CSS: &str = r#"
 window { background: #191919; color: #efefef; border: 0; border-radius: 0; }
 label { font: 14px sans-serif; }
 button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; padding: 0; min-width: 24px; min-height: 24px; }
-.bias-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.bias-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .bias-btn:hover { background: #383838; color: #efefef; }
 .bias-btn.bias-on { background: #ea9e24; color: #141414; }
 .bias-btn.bias-on:hover { background: #f0ab3a; color: #141414; }
 .scene-group { background: #161616; border-radius: 8px; padding: 2px; min-height: 30px; }
-.scene-btn { background: transparent; color: #888888; border-radius: 6px; font-size: 12px; font-weight: bold; min-width: 22px; min-height: 26px; padding: 0; }
+.scene-btn { background: transparent; color: #888888; border-radius: 6px; font-size: 12px; font-weight: bold; min-width: 26px; min-height: 26px; padding: 0; }
 .scene-btn:hover { background: #2e2e2e; color: #efefef; }
 .scene-btn:disabled { opacity: 0.38; }
 .scene-btn.sc-on-1 { background: #eb9e24; color: #141414; }
@@ -140,11 +140,11 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .tcode { font: 600 11px monospace; color: #888888; }
 .tl-hover-pill { background: #141414; color: #efefef; border: 1px solid #484848; border-radius: 5px; font: 700 11px monospace; padding: 2px 6px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55); }
 .vol-box { background: #222222; border-radius: 8px; padding: 0 8px 0 0; min-height: 30px; }
-.vol-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.vol-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .vol-btn:hover { background: #383838; color: #efefef; }
 .vol-box.vol-muted .vol-scale highlight { background: #555555; }
 .vol-box.vol-muted .vol-pct { color: #555555; }
-.auto-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.auto-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .auto-btn:hover { background: #383838; color: #efefef; }
 .auto-btn.auto-on { background: #ea9e24; color: #141414; }
 .vol-pct { font: 600 10px monospace; color: #888888; padding: 0; margin: 0; }
@@ -154,7 +154,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .vol-scale highlight { background: #ea9e24; border: none; box-shadow: none; border-radius: 2px; min-height: 4px; }
 .vol-scale slider { background: #b0b0b0; border: none; outline: none; box-shadow: none; border-radius: 50%; min-width: 10px; min-height: 10px; margin: -3px 0; }
 .vol-scale slider:hover { background: #dcdcdc; }
-.edit-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.edit-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .edit-btn:hover { background: #383838; color: #efefef; }
 .edit-btn.edit-on { background: #ea9e24; color: #141414; }
 .edit-btn.edit-on:hover { background: #f0ab3a; color: #141414; }
@@ -183,7 +183,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-scroll scrollbar slider:hover { background: #707070; }
 .edit-scroll scrollbar slider:active { background: #ea9e24; }
 .edit-scroll overshoot, .edit-scroll undershoot { background: none; border: none; box-shadow: none; }
-.loop-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.loop-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .loop-btn:hover { background: #383838; color: #efefef; }
 .loop-btn.loop-on { background: #ea9e24; color: #141414; }
 .loop-btn.loop-on:hover { background: #f0ab3a; color: #141414; }
@@ -225,7 +225,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-scene-dot.sc-on-2 { background: #e07557; color: #141414; }
 .loop-scene-dot.sc-on-3 { background: #5cbdb8; color: #141414; }
 .loop-scene-dot.sc-on-4 { background: #eb5752; color: #141414; }
-.tabs-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.tabs-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .tabs-btn:hover { background: #383838; color: #efefef; }
 .tabs-btn.tabs-on { background: #ea9e24; color: #141414; }
 .tabs-btn.tabs-on:hover { background: #f0ab3a; color: #141414; }
@@ -266,7 +266,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .width-preset:hover { background: #333333; color: #efefef; }
 .width-preset.width-preset-on { background: #ea9e24; color: #141414; }
 .settings-sep { background: #333333; min-height: 1px; margin: 2px 0; }
-.rec-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.rec-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .rec-btn:hover { background: #383838; color: #efefef; }
 .rec-btn.rec-on { background: #ea9e24; color: #141414; }
 .rec-btn.rec-live { background: #eb5752; color: #141414; }
@@ -304,7 +304,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rec-take-btn.take-playing { background: #5cbdb8; color: #141414; }
 .rec-take-del:hover { background: rgba(235, 87, 82, 0.22); color: #eb5752; }
 .rec-tabs-frame { background: #121212; border: 1px solid #262626; border-radius: 6px; }
-.metro-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
+.metro-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
 .metro-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
