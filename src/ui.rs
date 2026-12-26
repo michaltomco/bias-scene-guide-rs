@@ -325,9 +325,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .tuner-ref-lbl { font: 600 10px monospace; color: #8c8c8c; padding: 0 2px; }
 .tuner-ref-btn { background: #262626; color: #b0b0b0; border-radius: 5px; font: 700 11px monospace; min-width: 22px; min-height: 22px; padding: 0; }
 .tuner-ref-btn:hover { background: #363636; color: #efefef; }
-.tuner-mute-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 26px; min-height: 26px; padding: 0; }
-.tuner-mute-btn:hover { background: #383838; color: #efefef; }
-.tuner-mute-btn:disabled { opacity: 0.38; }
 .song-add-btn { background: #262626; color: #ea9e24; border: 1px dashed #4a4a4a; border-radius: 6px; font: 600 11px sans-serif; min-height: 28px; padding: 4px 10px; }
 .song-add-btn:hover { background: #303030; border-color: #ea9e24; color: #f5b342; }
 .song-add-btn.stem-running { background: rgba(234, 158, 36, 0.16); border-style: solid; border-color: rgba(234, 158, 36, 0.65); color: #f5b342; }
@@ -1071,6 +1068,7 @@ pub struct App {
 
     // Tuner state & widgets
     tuner_open: bool,
+    tuner_muted_bias: bool,
     tuner_a4_hz: f64,
     tuner_engine: TunerEngine,
     tuner_emit: Option<Arc<dyn Fn(TunerUpdate) + Send + Sync>>,
@@ -1083,8 +1081,6 @@ pub struct App {
     tuner_drawer: Option<gtk4::Box>,
     tuner_canvas: Option<DrawingArea>,
     tuner_ref_lbl: Option<Label>,
-    tuner_mute_btn: Option<Button>,
-    tuner_mute_icon: Option<DrawingArea>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4781,11 +4777,27 @@ fn refresh_instrument_vol_widgets(a: &mut App) {
     if let Some(ref ic) = a.inst_vol_icon {
         ic.queue_draw();
     }
-    if let Some(ref btn) = a.tuner_mute_btn {
-        btn.set_sensitive(avail);
+}
+
+fn plan_tuner_open_mute(avail: bool, was_muted: bool) -> (bool, bool) {
+    if avail && !was_muted {
+        (true, true)
+    } else {
+        (false, false)
     }
-    if let Some(ref ic) = a.tuner_mute_icon {
-        ic.queue_draw();
+}
+
+fn plan_tuner_close_unmute(tuner_muted_bias: &mut bool) -> bool {
+    let should_unmute = *tuner_muted_bias;
+    *tuner_muted_bias = false;
+    should_unmute
+}
+
+fn restore_bias_mute_after_tuner(a: &mut App) {
+    if plan_tuner_close_unmute(&mut a.tuner_muted_bias) {
+        a.inst_vol_muted = false;
+        a.inst_audio.request_set_mute(false);
+        refresh_instrument_vol_widgets(a);
     }
 }
 
@@ -4798,6 +4810,11 @@ fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
             a.inst_available = true;
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
+            if a.tuner_open && !volume.muted {
+                a.tuner_muted_bias = true;
+                a.inst_vol_muted = true;
+                a.inst_audio.request_set_mute(true);
+            }
         }
     }
     refresh_instrument_vol_widgets(a);
@@ -5327,6 +5344,7 @@ fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
 }
 
 fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
+    let was_open = app.borrow().tuner_open;
     if open {
         close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Tuner));
         if app.borrow().songs_open {
@@ -5340,8 +5358,33 @@ fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
         let a = app.borrow();
         RootExt::set_focus(&a.win, None::<&Widget>);
     }
+    let live_bias_state = if open && !was_open {
+        Some(crate::instrument_audio::query_bias_audio())
+    } else {
+        None
+    };
     let start_args = {
         let mut a = app.borrow_mut();
+        if let Some(st) = live_bias_state {
+            match st {
+                InstrumentAudioState::Unavailable => {
+                    a.inst_available = false;
+                }
+                InstrumentAudioState::Available { volume, .. } => {
+                    a.inst_available = true;
+                    a.inst_vol_pct = volume.percent;
+                    a.inst_vol_muted = volume.muted;
+                }
+            }
+            let (remember_unmute, send_mute) =
+                plan_tuner_open_mute(a.inst_available, a.inst_vol_muted);
+            a.tuner_muted_bias = remember_unmute;
+            if send_mute {
+                a.inst_vol_muted = true;
+                a.inst_audio.request_set_mute(true);
+            }
+            refresh_instrument_vol_widgets(&mut a);
+        }
         a.tuner_open = open;
         a.tuner_pitch = None;
         a.tuner_active = false;
@@ -5369,6 +5412,7 @@ fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
             ))
         } else {
             a.tuner_engine.stop();
+            restore_bias_mute_after_tuner(&mut a);
             None
         }
     };
@@ -7526,6 +7570,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_drawer.append(&tuner_canvas);
 
     let tuner_footer = gtk4::Box::new(Orientation::Horizontal, 4);
+    tuner_footer.set_halign(Align::Center);
     tuner_footer.set_valign(Align::Center);
 
     let tuner_ref_minus = Button::with_label("−");
@@ -7574,42 +7619,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         set_tuner_a4(&app_trp, hz);
     });
 
-    let tuner_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
-    tuner_spacer.set_hexpand(true);
-
-    let tuner_mute_btn = Button::new();
-    tuner_mute_btn.add_css_class("tuner-mute-btn");
-    tuner_mute_btn.set_valign(Align::Center);
-    tuner_mute_btn.set_focusable(false);
-    tuner_mute_btn.set_focus_on_click(false);
-    tuner_mute_btn.set_tooltip_text(Some("Mute BIAS FX 2 while tuning"));
-    tuner_mute_btn.set_sensitive(app.borrow().inst_available);
-    let tuner_mute_icon = DrawingArea::new();
-    tuner_mute_icon.set_content_width(16);
-    tuner_mute_icon.set_content_height(14);
-    tuner_mute_icon.set_halign(Align::Center);
-    tuner_mute_icon.set_valign(Align::Center);
-    let app_tmi = app.clone();
-    tuner_mute_icon.set_draw_func(move |_da, cr, w, h| {
-        let (vol, muted) = {
-            let a = app_tmi.borrow();
-            if a.inst_available {
-                (a.inst_vol_pct, a.inst_vol_muted)
-            } else {
-                (100.0, false)
-            }
-        };
-        icons::draw_vol_icon(cr, w as f64, h as f64, vol, muted);
-    });
-    tuner_mute_btn.set_child(Some(&tuner_mute_icon));
-    let app_tmb = app.clone();
-    tuner_mute_btn.connect_clicked(move |_| toggle_instrument_mute(&app_tmb));
-
     tuner_footer.append(&tuner_ref_minus);
     tuner_footer.append(&tuner_ref_lbl);
     tuner_footer.append(&tuner_ref_plus);
-    tuner_footer.append(&tuner_spacer);
-    tuner_footer.append(&tuner_mute_btn);
     tuner_drawer.append(&tuner_footer);
 
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
@@ -8852,8 +8864,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.tuner_drawer = Some(tuner_drawer);
         a.tuner_canvas = Some(tuner_canvas);
         a.tuner_ref_lbl = Some(tuner_ref_lbl);
-        a.tuner_mute_btn = Some(tuner_mute_btn);
-        a.tuner_mute_icon = Some(tuner_mute_icon);
         refresh_play_metronome_beats(&a);
         refresh_player_widgets(&a);
     }
@@ -8984,6 +8994,7 @@ fn render_song_info(
         a.play_metro.stop();
         a.tuner_open = false;
         a.tuner_engine.stop();
+        restore_bias_mute_after_tuner(&mut a);
         a.tuner_pitch = None;
         a.tuner_active = false;
         a.tuner_level = 0.0;
@@ -9649,6 +9660,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         metro_pct: None,
         metro_preset_btns: Vec::new(),
         tuner_open: false,
+        tuner_muted_bias: false,
         tuner_a4_hz: DEFAULT_A4_HZ,
         tuner_engine: TunerEngine::new(DEFAULT_A4_HZ),
         tuner_emit: None,
@@ -9661,8 +9673,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tuner_drawer: None,
         tuner_canvas: None,
         tuner_ref_lbl: None,
-        tuner_mute_btn: None,
-        tuner_mute_icon: None,
     }));
 
     // Click-away dismissal for floating overlays & Entry focus
@@ -9895,6 +9905,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             a.rec_preview.stop();
             a.play_metro.stop();
             a.tuner_engine.stop();
+            if plan_tuner_close_unmute(&mut a.tuner_muted_bias) {
+                if let InstrumentAudioState::Available { id, .. } =
+                    crate::instrument_audio::query_bias_audio()
+                {
+                    let _ = crate::instrument_audio::set_stream_mute(id, false);
+                }
+            }
             a.stem_runner.cancel();
             if let Some(ref d) = a.stem_dialog {
                 d.win.set_visible(false);
@@ -10411,5 +10428,28 @@ mod tests {
         assert!(st.open && st.pinned);
         st.force_close();
         assert!(!st.open && !st.pinned && !st.btn_hovered && !st.drawer_hovered);
+    }
+
+    #[test]
+    fn test_tuner_auto_mute_preserves_prior_state() {
+        // BIAS available & unmuted before tuning -> mutes on open, unmutes once on close
+        let (mut remember, send_mute) = plan_tuner_open_mute(true, false);
+        assert!(remember);
+        assert!(send_mute);
+        assert!(plan_tuner_close_unmute(&mut remember));
+        assert!(!remember);
+        assert!(!plan_tuner_close_unmute(&mut remember));
+
+        // BIAS available & already muted before tuning -> stays muted on close
+        let (mut remember, send_mute) = plan_tuner_open_mute(true, true);
+        assert!(!remember);
+        assert!(!send_mute);
+        assert!(!plan_tuner_close_unmute(&mut remember));
+
+        // BIAS unavailable -> neither mutes nor unmutes
+        let (mut remember, send_mute) = plan_tuner_open_mute(false, false);
+        assert!(!remember);
+        assert!(!send_mute);
+        assert!(!plan_tuner_close_unmute(&mut remember));
     }
 }
