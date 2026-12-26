@@ -125,7 +125,7 @@ pub fn estimate_bpm_from_tab_slots(tab_slots: &[PlaybackSlot], t: f64) -> Option
     }
 }
 
-/// Extend a Recording Slot end timestamp to finish the tab bar it lands inside.
+/// Extend a Recording Loop end timestamp to finish the tab bar it lands inside.
 /// Leaves ends already at (or within 50 ms after) a bar start unchanged.
 pub fn snap_end_to_bar_end(
     tab_slots: &[PlaybackSlot],
