@@ -162,13 +162,9 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-drawer { padding: 8px 10px; }
 .edit-hdr { font: 700 10px sans-serif; color: #6e6e6e; }
 .edit-ord { font: 600 11px monospace; color: #888888; }
-.edit-scene-group { background: #222222; border-radius: 6px; padding: 2px; }
-.edit-sc { background: transparent; color: #888888; border-radius: 4px; font-size: 11px; font-weight: bold; min-width: 20px; min-height: 22px; padding: 0; }
-.edit-sc:hover { background: #2e2e2e; color: #efefef; }
-.edit-sc.sc-on-1 { background: #eb9e24; color: #141414; }
-.edit-sc.sc-on-2 { background: #e07557; color: #141414; }
-.edit-sc.sc-on-3 { background: #5cbdb8; color: #141414; }
-.edit-sc.sc-on-4 { background: #eb5752; color: #141414; }
+.edit-scene-group { background: #141414; border: 1px solid #2b2b2b; border-radius: 99px; padding: 2px 4px; }
+.edit-sc { background: transparent; border-radius: 99px; min-width: 20px; min-height: 20px; padding: 0; }
+.edit-sc:hover { background: rgba(255, 255, 255, 0.08); }
 .edit-time { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 600 12px monospace; min-height: 24px; min-width: 58px; padding: 0 4px; caret-color: #ea9e24; outline: none; box-shadow: none; }
 .edit-time:focus-within { border-color: #ea9e24; outline: none; box-shadow: none; }
 .edit-time > text { outline: none; }
@@ -3194,17 +3190,33 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         sgs.0.add_widget(&ord);
         row.append(&ord);
 
-        let sc_grp = gtk4::Box::new(Orientation::Horizontal, 1);
+        let sc_grp = gtk4::Box::new(Orientation::Horizontal, 2);
         sc_grp.add_css_class("edit-scene-group");
+        sc_grp.set_valign(Align::Center);
         sgs.1.add_widget(&sc_grp);
         for sc_num in 1..=4 {
-            let sb = Button::with_label(&sc_num.to_string());
+            let selected = m.scene == sc_num;
+            let sb = Button::new();
             sb.add_css_class("edit-sc");
             sb.set_focusable(false);
             sb.set_focus_on_click(false);
-            if m.scene == sc_num {
-                sb.add_css_class(&format!("sc-on-{}", sc_num));
-            }
+            sb.set_tooltip_text(Some(&format!("Scene {}", sc_num)));
+            let dot = DrawingArea::new();
+            dot.set_content_width(20);
+            dot.set_content_height(20);
+            dot.set_halign(Align::Center);
+            dot.set_valign(Align::Center);
+            dot.set_draw_func(move |_da, cr, w, h| {
+                icons::draw_scene_semaphore_dot(
+                    cr,
+                    w as f64,
+                    h as f64,
+                    SCENE_COLORS[sc_num as usize],
+                    selected,
+                    true,
+                );
+            });
+            sb.set_child(Some(&dot));
             let app_c = app.clone();
             sb.connect_clicked(move |_| {
                 let mut ms = app_c.borrow().markers.clone();

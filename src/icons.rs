@@ -314,12 +314,13 @@ pub fn draw_scene_semaphore_dot(
     enabled: bool,
 ) {
     let (cx, cy) = (w / 2.0, h / 2.0);
+    let s = w.min(h);
     let (alpha, radius) = if !enabled {
-        (0.15, 5.4)
+        (0.15, s * 0.225)
     } else if selected {
-        (1.0, 6.5)
+        (1.0, s * 0.27)
     } else {
-        (0.28, 5.8)
+        (0.28, s * 0.24)
     };
     cr.set_source_rgba(color.0, color.1, color.2, alpha);
     cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
