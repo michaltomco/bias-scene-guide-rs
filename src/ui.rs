@@ -66,6 +66,7 @@ const EDIT_DROPDOWN_W: i32 = 310;
 const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
 const EDIT_DROPDOWN_MAX_H: i32 = 460;
+const METRO_DROPDOWN_W: i32 = 232;
 const WIDTH_PRESETS: [i32; 4] = [720, 860, 1040, 1260];
 const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
 
@@ -262,10 +263,18 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rec-take-btn.take-playing { background: #5cbdb8; color: #141414; }
 .rec-take-del:hover { background: rgba(235, 87, 82, 0.22); color: #eb5752; }
 .rec-tabs-frame { background: #121212; border: 1px solid #262626; border-radius: 6px; }
-.metro-box { background: #222222; border-radius: 8px; padding: 0 7px 0 0; min-height: 30px; }
 .metro-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
+.metro-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
+.metro-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; padding: 3px 9px; font: 700 10px sans-serif; min-height: 24px; }
+.metro-power-btn:hover { background: #383838; color: #ffffff; }
+.metro-power-btn.metro-on { background: #ea9e24; color: #141414; }
+.metro-power-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
+.metro-preset-btn { background: #262626; color: #cfcfcf; border-radius: 6px; padding: 5px 10px; font: 600 11px sans-serif; min-height: 26px; }
+.metro-preset-btn:hover { background: #363636; color: #ffffff; }
+.metro-preset-btn.metro-preset-on { background: #ea9e24; color: #141414; }
+.metro-preset-btn.metro-preset-on:hover { background: #f0ab3a; color: #141414; }
 .toolbar-dropdown { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65); }
 "#;
 
@@ -286,11 +295,12 @@ struct DropdownPos {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolbarDropdown {
+    Metronome,
     Edit,
 }
 
 impl ToolbarDropdown {
-    const ALL: &'static [ToolbarDropdown] = &[ToolbarDropdown::Edit];
+    const ALL: &'static [ToolbarDropdown] = &[ToolbarDropdown::Metronome, ToolbarDropdown::Edit];
 }
 
 fn compute_floating_dropdown_pos(
@@ -395,18 +405,21 @@ fn position_floating_dropdown(
 
 fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
     match which {
+        ToolbarDropdown::Metronome => a.metro_open,
         ToolbarDropdown::Edit => a.edit_open,
     }
 }
 
 fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>, Option<gtk4::Box>) {
     match which {
+        ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
     }
 }
 
 fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
     match which {
+        ToolbarDropdown::Metronome => set_metronome_open(app, open),
         ToolbarDropdown::Edit => set_edit_open(app, open),
     }
 }
@@ -448,6 +461,11 @@ fn active_toolbar_dropdown_to_close_on_click(
 }
 
 fn reposition_open_toolbar_dropdowns(a: &App) {
+    if a.metro_open {
+        if let (Some(d), Some(btn)) = (a.metro_drawer.as_ref(), a.metro_btn.as_ref()) {
+            position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
+        }
+    }
     if a.edit_open {
         if let (Some(d), Some(btn)) = (a.edit_drawer.as_ref(), a.edit_btn.as_ref()) {
             position_floating_dropdown(
@@ -629,6 +647,8 @@ pub struct App {
     rec_input_port: String,
     metronome_enabled: bool,
     metronome_volume: i32,
+    metronome_sound: rec_audio::MetronomeSound,
+    metro_open: bool,
     play_metro: PlayMetronome,
     rec_open: bool,
     rec_engine: LoopRecorderEngine,
@@ -683,9 +703,13 @@ pub struct App {
     rec_port_entry: Option<Entry>,
     metro_btn: Option<Button>,
     metro_icon: Option<DrawingArea>,
-    metro_box: Option<gtk4::Box>,
+    metro_drawer: Option<gtk4::Box>,
+    metro_power_btn: Option<Button>,
+    metro_power_icon: Option<DrawingArea>,
+    metro_power_lbl: Option<Label>,
     metro_scale: Option<Scale>,
     metro_pct: Option<Label>,
+    metro_preset_btns: Vec<(rec_audio::MetronomeSound, Button)>,
 }
 
 fn is_descendant(widget: Option<&Widget>, ancestor: Option<&Widget>) -> bool {
@@ -957,6 +981,7 @@ fn save_current_prefs(a: &App) {
             last_preset_uuid: a.last_preset_uuid.clone(),
             rec_input_port: a.rec_input_port.clone(),
             metronome_volume: a.metronome_volume,
+            metronome_sound: a.metronome_sound,
         },
     );
 }
@@ -3184,6 +3209,94 @@ fn sync_play_metronome(a: &App) {
     a.play_metro.sync_playback(a.cur_playing, rec_busy);
 }
 
+fn refresh_metro_dropdown_widgets(a: &App) {
+    let on = a.metronome_enabled;
+    if let Some(ref mb) = a.metro_btn {
+        if on {
+            mb.add_css_class("metro-on");
+        } else {
+            mb.remove_css_class("metro-on");
+        }
+    }
+    if let Some(ref mi) = a.metro_icon {
+        mi.queue_draw();
+    }
+    if let Some(ref pb) = a.metro_power_btn {
+        if on {
+            pb.add_css_class("metro-on");
+        } else {
+            pb.remove_css_class("metro-on");
+        }
+    }
+    if let Some(ref pi) = a.metro_power_icon {
+        pi.queue_draw();
+    }
+    if let Some(ref pl) = a.metro_power_lbl {
+        pl.set_text(if on { "ON" } else { "OFF" });
+    }
+    for (sound, btn) in &a.metro_preset_btns {
+        if *sound == a.metronome_sound {
+            btn.add_css_class("metro-preset-on");
+        } else {
+            btn.remove_css_class("metro-preset-on");
+        }
+    }
+}
+
+fn set_metronome_open(app: &Rc<RefCell<App>>, open: bool) {
+    if open {
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Metronome));
+        if app.borrow().songs_open {
+            set_songs_open(app, false);
+        }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
+    } else {
+        let a = app.borrow();
+        RootExt::set_focus(&a.win, None::<&Widget>);
+    }
+    let mut a = app.borrow_mut();
+    a.metro_open = open;
+    refresh_metro_dropdown_widgets(&a);
+    if let Some(ref d) = a.metro_drawer {
+        if open {
+            if let Some(ref btn) = a.metro_btn {
+                position_floating_dropdown(&a, d, btn, DropdownAlign::Start, None);
+            }
+        }
+        d.set_visible(open);
+    }
+    if open {
+        if let (Some(d), Some(btn)) = (a.metro_drawer.clone(), a.metro_btn.clone()) {
+            let app_rp = app.clone();
+            glib::idle_add_local_once(move || {
+                let a = app_rp.borrow();
+                if a.metro_open {
+                    position_floating_dropdown(&a, &d, &btn, DropdownAlign::Start, None);
+                }
+            });
+        }
+    }
+}
+
+fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {
+    let vol = {
+        let mut a = app.borrow_mut();
+        a.metronome_sound = sound;
+        a.rec_live.set_metronome_sound(sound);
+        if let Some(ref layout) = a.rec_layout {
+            let updated = Arc::new(rec_audio::rebuild_slot_overlays(layout, sound));
+            a.rec_layout = Some(updated);
+        }
+        refresh_metro_dropdown_widgets(&a);
+        a.metronome_volume
+    };
+    schedule_prefs_save(app, false);
+    crate::metronome::play_click_preview(sound, vol as f32);
+}
+
 fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
     a.metronome_enabled = !a.metronome_enabled;
@@ -3201,16 +3314,7 @@ fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
             a.rec_engine.is_running(),
         );
     }
-    if let Some(ref mb) = a.metro_btn {
-        if on {
-            mb.add_css_class("metro-on");
-        } else {
-            mb.remove_css_class("metro-on");
-        }
-    }
-    if let Some(ref mi) = a.metro_icon {
-        mi.queue_draw();
-    }
+    refresh_metro_dropdown_widgets(&a);
     sync_play_metronome(&a);
 }
 
@@ -3576,7 +3680,7 @@ fn rebuild_rec_layout_from_raw(
     raw_backing: Arc<Vec<f32>>,
     peaks_override: Option<WaveformPeaks>,
 ) {
-    let (slot, wf_opt, show_rf, show_ci, is_live) = {
+    let (slot, wf_opt, show_rf, show_ci, is_live, sound) = {
         let a = app.borrow();
         let Some(slot) = a.rec_slots.get(a.rec_slot_idx).cloned() else {
             return;
@@ -3587,6 +3691,7 @@ fn rebuild_rec_layout_from_raw(
             a.rec_live.riff_click_enabled.load(Ordering::Relaxed),
             a.rec_live.count_in_enabled.load(Ordering::Relaxed),
             a.rec_engine.is_running(),
+            a.metronome_sound,
         )
     };
     let raw_frames = raw_backing.len() / 2;
@@ -3595,6 +3700,7 @@ fn rebuild_rec_layout_from_raw(
         slot.entry_s,
         slot.bpm,
         slot.count_in_beats,
+        sound,
     ));
     let padded = Arc::new(rec_audio::pad_backing_with_prefix(
         &raw_backing,
@@ -4734,15 +4840,12 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     left_ctrls.append(&bias_btn);
 
-    let metro_box = gtk4::Box::new(Orientation::Horizontal, 4);
-    metro_box.add_css_class("metro-box");
-    metro_box.set_valign(Align::Center);
     let metro_btn = Button::new();
     metro_btn.add_css_class("metro-btn");
     if app.borrow().metronome_enabled {
         metro_btn.add_css_class("metro-on");
     }
-    metro_btn.set_tooltip_text(Some("Metronome (Play & Record)"));
+    metro_btn.set_valign(Align::Center);
     metro_btn.set_focusable(false);
     metro_btn.set_focus_on_click(false);
     let metro_icon = DrawingArea::new();
@@ -4756,12 +4859,60 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     metro_btn.set_child(Some(&metro_icon));
     let app_mc = app.clone();
-    metro_btn.connect_clicked(move |_| toggle_global_metronome(&app_mc));
+    metro_btn.connect_clicked(move |_| {
+        let next = !app_mc.borrow().metro_open;
+        set_metronome_open(&app_mc, next);
+    });
+
+    // Floating Metronome dropdown (attached to card_overlay in render_song_info)
+    let metro_drawer = gtk4::Box::new(Orientation::Vertical, 8);
+    metro_drawer.set_focusable(false);
+
+    let metro_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
+    metro_hdr.set_valign(Align::Center);
+    let metro_title = Label::builder()
+        .label("METRONOME")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    metro_title.add_css_class("edit-hdr");
+    metro_hdr.append(&metro_title);
+
+    let init_metro_on = app.borrow().metronome_enabled;
+    let metro_power_btn = Button::new();
+    metro_power_btn.add_css_class("metro-power-btn");
+    if init_metro_on {
+        metro_power_btn.add_css_class("metro-on");
+    }
+    metro_power_btn.set_focusable(false);
+    metro_power_btn.set_focus_on_click(false);
+    let metro_power_inner = gtk4::Box::new(Orientation::Horizontal, 4);
+    metro_power_inner.set_valign(Align::Center);
+    let metro_power_icon = DrawingArea::new();
+    metro_power_icon.set_content_width(12);
+    metro_power_icon.set_content_height(12);
+    metro_power_icon.set_valign(Align::Center);
+    let app_mpi = app.clone();
+    metro_power_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_power_icon(cr, w as f64, h as f64, app_mpi.borrow().metronome_enabled);
+    });
+    let metro_power_lbl = Label::new(Some(if init_metro_on { "ON" } else { "OFF" }));
+    metro_power_inner.append(&metro_power_icon);
+    metro_power_inner.append(&metro_power_lbl);
+    metro_power_btn.set_child(Some(&metro_power_inner));
+    let app_mpb = app.clone();
+    metro_power_btn.connect_clicked(move |_| toggle_global_metronome(&app_mpb));
+    metro_hdr.append(&metro_power_btn);
+    metro_drawer.append(&metro_hdr);
 
     let init_metro_vol = app.borrow().metronome_volume;
+    let metro_vol_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    metro_vol_row.set_valign(Align::Center);
+    let metro_vol_lbl = Label::builder().label("VOLUME").xalign(0.0).build();
+    metro_vol_lbl.add_css_class("edit-hdr");
     let metro_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     metro_scale.add_css_class("vol-scale");
-    metro_scale.set_size_request(76, -1);
+    metro_scale.set_hexpand(true);
     metro_scale.set_valign(Align::Center);
     metro_scale.set_draw_value(false);
     metro_scale.set_focusable(false);
@@ -4784,6 +4935,41 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
         schedule_prefs_save(&app_mv, false);
     });
+    metro_vol_row.append(&metro_vol_lbl);
+    metro_vol_row.append(&metro_scale);
+    metro_vol_row.append(&metro_pct);
+    metro_drawer.append(&metro_vol_row);
+
+    let metro_sep = gtk4::Box::new(Orientation::Horizontal, 0);
+    metro_sep.add_css_class("settings-sep");
+    metro_drawer.append(&metro_sep);
+
+    let metro_snd_lbl = Label::builder().label("CLICK SOUND").xalign(0.0).build();
+    metro_snd_lbl.add_css_class("edit-hdr");
+    metro_drawer.append(&metro_snd_lbl);
+
+    let metro_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
+    let init_metro_sound = app.borrow().metronome_sound;
+    let mut metro_preset_btns = Vec::new();
+    for &sound in rec_audio::MetronomeSound::ALL {
+        let btn = Button::with_label(sound.label());
+        btn.add_css_class("metro-preset-btn");
+        if sound == init_metro_sound {
+            btn.add_css_class("metro-preset-on");
+        }
+        if let Some(child) = btn.child() {
+            child.set_halign(Align::Start);
+        }
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        let app_ps = app.clone();
+        btn.connect_clicked(move |_| select_metronome_sound(&app_ps, sound));
+        metro_presets_box.append(&btn);
+        metro_preset_btns.push((sound, btn));
+    }
+    metro_drawer.append(&metro_presets_box);
+
+    // Mouse-wheel over toolbar icon adjusts metronome volume in ±5% steps without opening dropdown.
     let ms_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let ms_c = metro_scale.clone();
     ms_scroll.connect_scroll(move |_c, _dx, dy| {
@@ -4791,11 +4977,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         ms_c.set_value(nv);
         glib::Propagation::Stop
     });
-    metro_box.add_controller(ms_scroll);
-    metro_box.append(&metro_btn);
-    metro_box.append(&metro_scale);
-    metro_box.append(&metro_pct);
-    left_ctrls.append(&metro_box);
+    metro_btn.add_controller(ms_scroll);
+    left_ctrls.append(&metro_btn);
 
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     mid_ctrls.set_halign(Align::Center);
@@ -5917,9 +6100,13 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.rec_takes_box = Some(rec_takes_box);
         a.metro_btn = Some(metro_btn);
         a.metro_icon = Some(metro_icon);
-        a.metro_box = Some(metro_box);
+        a.metro_drawer = Some(metro_drawer);
+        a.metro_power_btn = Some(metro_power_btn);
+        a.metro_power_icon = Some(metro_power_icon);
+        a.metro_power_lbl = Some(metro_power_lbl);
         a.metro_scale = Some(metro_scale);
         a.metro_pct = Some(metro_pct);
+        a.metro_preset_btns = metro_preset_btns;
         refresh_play_metronome_beats(&a);
         refresh_player_widgets(&a);
     }
@@ -6313,6 +6500,9 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
+    if let Some(metro_drawer) = app.borrow().metro_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &metro_drawer, METRO_DROPDOWN_W);
+    }
     if let Some(edit_drawer) = app.borrow().edit_drawer.clone() {
         configure_floating_dropdown(&card_overlay, &edit_drawer, EDIT_DROPDOWN_W);
     }
@@ -6365,6 +6555,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     win.set_default_size(init_card_w, init_card_h);
 
     let init_live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false);
+    init_live.set_metronome_sound(prefs.metronome_sound);
     let init_metro = PlayMetronome::new(player.clone(), init_live.clone());
 
     let app = Rc::new(RefCell::new(App {
@@ -6501,6 +6692,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_input_port: prefs.rec_input_port.clone(),
         metronome_enabled: false,
         metronome_volume: prefs.metronome_volume,
+        metronome_sound: prefs.metronome_sound,
+        metro_open: false,
         play_metro: init_metro,
         rec_open: false,
         rec_engine: LoopRecorderEngine::new(),
@@ -6553,9 +6746,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_port_entry: None,
         metro_btn: None,
         metro_icon: None,
-        metro_box: None,
+        metro_drawer: None,
+        metro_power_btn: None,
+        metro_power_icon: None,
+        metro_power_lbl: None,
         metro_scale: None,
         metro_pct: None,
+        metro_preset_btns: Vec::new(),
     }));
 
     // Click-away dismissal for floating overlays & Entry focus

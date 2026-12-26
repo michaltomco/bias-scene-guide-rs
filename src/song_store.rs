@@ -706,6 +706,7 @@ pub struct UserPrefs {
     pub last_preset_uuid: String,
     pub rec_input_port: String,
     pub metronome_volume: i32,
+    pub metronome_sound: crate::rec_audio::MetronomeSound,
 }
 
 impl Default for UserPrefs {
@@ -718,6 +719,7 @@ impl Default for UserPrefs {
             last_preset_uuid: String::new(),
             rec_input_port: String::new(),
             metronome_volume: DEFAULT_METRO_VOL,
+            metronome_sound: crate::rec_audio::MetronomeSound::Woodblock,
         }
     }
 }
@@ -763,6 +765,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_i64())
         .map(|v| (v as i32).clamp(0, 100))
         .unwrap_or(DEFAULT_METRO_VOL);
+    let metronome_sound = raw
+        .get("metronome_sound")
+        .and_then(|v| v.as_str())
+        .map(crate::rec_audio::MetronomeSound::from_id)
+        .unwrap_or(crate::rec_audio::MetronomeSound::Woodblock);
     UserPrefs {
         auto_switch,
         card_width,
@@ -771,6 +778,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         last_preset_uuid,
         rec_input_port,
         metronome_volume,
+        metronome_sound,
     }
 }
 
@@ -788,6 +796,85 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) {
             "last_preset_uuid": prefs.last_preset_uuid,
             "rec_input_port": prefs.rec_input_port,
             "metronome_volume": mv,
+            "metronome_sound": prefs.metronome_sound.id(),
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rec_audio::MetronomeSound;
+
+    #[test]
+    fn test_user_prefs_metronome_roundtrip_legacy_and_clamping() {
+        let dir = std::env::temp_dir().join(format!("bias_prefs_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let state_file = dir.join("state.json");
+
+        // Defaults when missing
+        let missing = load_prefs(&state_file);
+        assert_eq!(missing.metronome_volume, DEFAULT_METRO_VOL);
+        assert_eq!(missing.metronome_sound, MetronomeSound::Woodblock);
+
+        // Round-trip every preset with volume
+        for (idx, &sound) in MetronomeSound::ALL.iter().enumerate() {
+            let prefs = UserPrefs {
+                metronome_volume: 20 + idx as i32 * 15,
+                metronome_sound: sound,
+                ..UserPrefs::default()
+            };
+            save_prefs(&state_file, &prefs);
+            let loaded = load_prefs(&state_file);
+            assert_eq!(loaded.metronome_sound, sound);
+            assert_eq!(loaded.metronome_volume, prefs.metronome_volume);
+        }
+
+        // Clamping on save and load
+        save_prefs(
+            &state_file,
+            &UserPrefs {
+                metronome_volume: 145,
+                metronome_sound: MetronomeSound::Cowbell,
+                ..UserPrefs::default()
+            },
+        );
+        assert_eq!(load_prefs(&state_file).metronome_volume, 100);
+        assert_eq!(load_prefs(&state_file).metronome_sound, MetronomeSound::Cowbell);
+
+        save_prefs(
+            &state_file,
+            &UserPrefs {
+                metronome_volume: -12,
+                metronome_sound: MetronomeSound::Rimshot,
+                ..UserPrefs::default()
+            },
+        );
+        assert_eq!(load_prefs(&state_file).metronome_volume, 0);
+        assert_eq!(load_prefs(&state_file).metronome_sound, MetronomeSound::Rimshot);
+
+        // Legacy state.json missing metronome_sound defaults safely to Woodblock
+        fs::write(
+            &state_file,
+            r#"{"auto_switch":true,"card_width":900,"card_height":600,"metronome_volume":150}"#,
+        )
+        .unwrap();
+        let legacy = load_prefs(&state_file);
+        assert!(legacy.auto_switch);
+        assert_eq!(legacy.card_width, 900);
+        assert_eq!(legacy.metronome_volume, 100);
+        assert_eq!(legacy.metronome_sound, MetronomeSound::Woodblock);
+
+        // Unknown metronome_sound falls back to Woodblock
+        fs::write(
+            &state_file,
+            r#"{"metronome_volume":-5,"metronome_sound":"laser_cat"}"#,
+        )
+        .unwrap();
+        let unknown = load_prefs(&state_file);
+        assert_eq!(unknown.metronome_volume, 0);
+        assert_eq!(unknown.metronome_sound, MetronomeSound::Woodblock);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
