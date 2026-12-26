@@ -1,6 +1,9 @@
 use crate::gp_parser::{self, PlaybackSlot, TabScore};
 use crate::hypr::{self, all_presets_list, BiasWinState};
 use crate::icons;
+use crate::instrument_audio::{
+    InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT,
+};
 use crate::metronome::{self, PlayMetronome};
 use crate::midi::{send_preset_midi, send_scene_midi};
 use crate::mpv::MpvPlayer;
@@ -48,6 +51,7 @@ use std::time::Instant;
 
 thread_local! {
     static WATCH_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    static INST_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static REC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
 }
@@ -62,6 +66,7 @@ const TAB_NUDGE: f64 = 0.05;
 const DROPDOWN_GAP_Y: f64 = 4.0;
 const DROPDOWN_EDGE_PAD: i32 = 12;
 const DROPDOWN_BOTTOM_PAD: i32 = 16;
+const SOUND_DROPDOWN_W: i32 = 288;
 const EDIT_DROPDOWN_W: i32 = 310;
 const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
@@ -266,6 +271,16 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .metro-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
+.vol-btn.sound-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
+.sound-drawer { padding: 8px 10px; }
+.sound-row { background: #222222; border-radius: 7px; padding: 5px 8px; }
+.sound-row.vol-muted .vol-scale highlight { background: #555555; }
+.sound-row.vol-muted .vol-pct { color: #555555; }
+.sound-row.sound-row-disabled { opacity: 0.45; }
+.sound-row.sound-row-disabled .vol-scale highlight { background: #555555; }
+.sound-lbl { font: 700 10px sans-serif; color: #8c8c8c; }
+.sound-mute-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 24px; min-height: 24px; padding: 0; }
+.sound-mute-btn:hover { background: #383838; color: #efefef; }
 .toolbar-dropdown { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65); }
 "#;
 
@@ -286,11 +301,12 @@ struct DropdownPos {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolbarDropdown {
+    Sound,
     Edit,
 }
 
 impl ToolbarDropdown {
-    const ALL: &'static [ToolbarDropdown] = &[ToolbarDropdown::Edit];
+    const ALL: &'static [ToolbarDropdown] = &[ToolbarDropdown::Sound, ToolbarDropdown::Edit];
 }
 
 fn compute_floating_dropdown_pos(
@@ -395,18 +411,21 @@ fn position_floating_dropdown(
 
 fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
     match which {
+        ToolbarDropdown::Sound => a.sound_open,
         ToolbarDropdown::Edit => a.edit_open,
     }
 }
 
 fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>, Option<gtk4::Box>) {
     match which {
+        ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
     }
 }
 
 fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
     match which {
+        ToolbarDropdown::Sound => set_sound_open(app, open),
         ToolbarDropdown::Edit => set_edit_open(app, open),
     }
 }
@@ -448,6 +467,11 @@ fn active_toolbar_dropdown_to_close_on_click(
 }
 
 fn reposition_open_toolbar_dropdowns(a: &App) {
+    if a.sound_open {
+        if let (Some(d), Some(btn)) = (a.sound_drawer.as_ref(), a.vol_btn.as_ref()) {
+            position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
+        }
+    }
     if a.edit_open {
         if let (Some(d), Some(btn)) = (a.edit_drawer.as_ref(), a.edit_btn.as_ref()) {
             position_floating_dropdown(
@@ -528,6 +552,7 @@ pub struct App {
     syncing_width: bool,
     syncing_height: bool,
     width_save_timer: Option<SourceId>,
+    sound_open: bool,
     edit_open: bool,
     loop_open: bool,
     loop_range: Option<(f64, f64)>,
@@ -582,6 +607,18 @@ pub struct App {
     vol_scale: Option<Scale>,
     vol_pct: Option<Label>,
     vol_box: Option<gtk4::Box>,
+    sound_drawer: Option<gtk4::Box>,
+    sound_play_mute_icon: Option<DrawingArea>,
+    inst_audio: InstrumentAudioWorker,
+    inst_available: bool,
+    inst_vol_pct: f64,
+    inst_vol_muted: bool,
+    syncing_inst_vol: bool,
+    inst_vol_box: Option<gtk4::Box>,
+    inst_vol_btn: Option<Button>,
+    inst_vol_icon: Option<DrawingArea>,
+    inst_vol_scale: Option<Scale>,
+    inst_vol_pct_lbl: Option<Label>,
     auto_btn: Option<Button>,
     auto_icon: Option<DrawingArea>,
     edit_btn: Option<Button>,
@@ -3014,10 +3051,7 @@ fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
     }
 }
 
-fn toggle_mute(app: &Rc<RefCell<App>>) {
-    let a = app.borrow();
-    let muted = a.player.toggle_mute();
-    a.rec_live.muted.store(muted, Ordering::Relaxed);
+fn refresh_playback_vol_widgets(a: &App) {
     if let Some(ref vb) = a.vol_box {
         if a.player.muted() || a.player.volume() <= 0.5 {
             vb.add_css_class("vol-muted");
@@ -3028,6 +3062,106 @@ fn toggle_mute(app: &Rc<RefCell<App>>) {
     if let Some(ref vi) = a.vol_icon {
         vi.queue_draw();
     }
+    if let Some(ref pi) = a.sound_play_mute_icon {
+        pi.queue_draw();
+    }
+}
+
+fn refresh_instrument_vol_widgets(a: &mut App) {
+    let avail = a.inst_available;
+    let pct = a.inst_vol_pct.clamp(0.0, MAX_INSTRUMENT_PCT);
+    let muted = a.inst_vol_muted;
+    if let Some(ref box_w) = a.inst_vol_box {
+        box_w.set_sensitive(avail);
+        if avail {
+            box_w.remove_css_class("sound-row-disabled");
+        } else {
+            box_w.add_css_class("sound-row-disabled");
+        }
+        if avail && (muted || pct <= 0.5) {
+            box_w.add_css_class("vol-muted");
+        } else {
+            box_w.remove_css_class("vol-muted");
+        }
+    }
+    if let Some(ref sc) = a.inst_vol_scale {
+        a.syncing_inst_vol = true;
+        sc.set_value(pct);
+        a.syncing_inst_vol = false;
+    }
+    if let Some(ref lbl) = a.inst_vol_pct_lbl {
+        if avail {
+            lbl.set_text(&format!("{}%", pct.round() as i32));
+        } else {
+            lbl.set_text("—");
+        }
+    }
+    if let Some(ref ic) = a.inst_vol_icon {
+        ic.queue_draw();
+    }
+}
+
+fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
+    match st {
+        InstrumentAudioState::Unavailable => {
+            a.inst_available = false;
+        }
+        InstrumentAudioState::Available { volume, .. } => {
+            a.inst_available = true;
+            a.inst_vol_pct = volume.percent;
+            a.inst_vol_muted = volume.muted;
+        }
+    }
+    refresh_instrument_vol_widgets(a);
+}
+
+fn toggle_instrument_mute(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    if !a.inst_available {
+        return;
+    }
+    a.inst_vol_muted = !a.inst_vol_muted;
+    let muted = a.inst_vol_muted;
+    a.inst_audio.request_set_mute(muted);
+    refresh_instrument_vol_widgets(&mut a);
+}
+
+fn set_sound_open(app: &Rc<RefCell<App>>, open: bool) {
+    if open {
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Sound));
+        if app.borrow().songs_open {
+            set_songs_open(app, false);
+        }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
+        app.borrow().inst_audio.request_refresh();
+    }
+    let mut a = app.borrow_mut();
+    a.sound_open = open;
+    if let Some(ref d) = a.sound_drawer {
+        if open {
+            if let Some(ref btn) = a.vol_btn {
+                position_floating_dropdown(&a, d, btn, DropdownAlign::Start, None);
+            }
+        }
+        d.set_visible(open);
+    }
+    if let Some(ref b) = a.vol_btn {
+        if open {
+            b.add_css_class("sound-on");
+        } else {
+            b.remove_css_class("sound-on");
+        }
+    }
+}
+
+fn toggle_mute(app: &Rc<RefCell<App>>) {
+    let a = app.borrow();
+    let muted = a.player.toggle_mute();
+    a.rec_live.muted.store(muted, Ordering::Relaxed);
+    refresh_playback_vol_widgets(&a);
 }
 
 fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
@@ -4600,20 +4734,16 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     meta.append(&time_tot);
     panel.append(&meta);
 
-    // Row 4: Controls ([Vol+Slider+%] [Auto] [BIAS] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Edit] [Loop] [Tabs])
+    // Row 4: Controls ([Sound] [Auto] [BIAS] [Metro] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Edit] [Loop] [Tabs])
     let controls = CenterBox::new();
     let left_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
 
-    let vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
-    vol_box.add_css_class("vol-box");
-    vol_box.set_valign(Align::Center);
-    vol_box.set_margin_end(3);
-    if player.muted() || player.volume() <= 0.5 {
-        vol_box.add_css_class("vol-muted");
-    }
-
+    // Compact toolbar speaker icon (tooltip-free): click toggles floating Sound dropdown,
+    // scroll wheel adjusts ONLY Playback volume by ±5% without opening the dropdown.
     let vol_btn = Button::new();
     vol_btn.add_css_class("vol-btn");
+    vol_btn.set_valign(Align::Center);
+    vol_btn.set_margin_end(3);
     vol_btn.set_focusable(false);
     vol_btn.set_focus_on_click(false);
     let vol_icon = DrawingArea::new();
@@ -4628,18 +4758,66 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     vol_btn.set_child(Some(&vol_icon));
     let app_vc = app.clone();
-    vol_btn.connect_clicked(move |_| toggle_mute(&app_vc));
+    vol_btn.connect_clicked(move |_| {
+        let op = !app_vc.borrow().sound_open;
+        set_sound_open(&app_vc, op);
+    });
+    let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_vs = app.clone();
+    vol_sc.connect_scroll(move |_c, _dx, dy| {
+        adjust_volume(&app_vs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
+        glib::Propagation::Stop
+    });
+    vol_btn.add_controller(vol_sc);
+    left_ctrls.append(&vol_btn);
 
+    // Floating Sound dropdown: Playback (0-100%) + live BIAS FX 2 Instrument (0-150%)
+    let sound_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    sound_drawer.add_css_class("sound-drawer");
+    sound_drawer.set_visible(false);
+    let sound_lbl_sg = SizeGroup::new(SizeGroupMode::Horizontal);
+
+    // Playback row
+    let vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    vol_box.add_css_class("sound-row");
+    if player.muted() || player.volume() <= 0.5 {
+        vol_box.add_css_class("vol-muted");
+    }
+    let play_vol_lbl = Label::builder().label("Playback").xalign(0.0).build();
+    play_vol_lbl.add_css_class("sound-lbl");
+    sound_lbl_sg.add_widget(&play_vol_lbl);
+    let sound_play_mute_btn = Button::new();
+    sound_play_mute_btn.add_css_class("sound-mute-btn");
+    sound_play_mute_btn.set_valign(Align::Center);
+    sound_play_mute_btn.set_focusable(false);
+    sound_play_mute_btn.set_focus_on_click(false);
+    let sound_play_mute_icon = DrawingArea::new();
+    sound_play_mute_icon.set_content_width(18);
+    sound_play_mute_icon.set_content_height(16);
+    sound_play_mute_icon.set_halign(Align::Center);
+    sound_play_mute_icon.set_valign(Align::Center);
+    let app_pmi = app.clone();
+    sound_play_mute_icon.set_draw_func(move |_da, cr, w, h| {
+        let a = app_pmi.borrow();
+        icons::draw_vol_icon(cr, w as f64, h as f64, a.player.volume(), a.player.muted());
+    });
+    sound_play_mute_btn.set_child(Some(&sound_play_mute_icon));
+    let app_pmc = app.clone();
+    sound_play_mute_btn.connect_clicked(move |_| toggle_mute(&app_pmc));
     let vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     vol_scale.add_css_class("vol-scale");
-    vol_scale.set_size_request(84, -1);
+    vol_scale.set_size_request(120, -1);
+    vol_scale.set_hexpand(true);
     vol_scale.set_valign(Align::Center);
     vol_scale.set_value(player.volume());
     vol_scale.set_focusable(false);
-    let vol_pct = Label::builder().label(&format!("{}%", player.volume().round() as i32)).xalign(1.0).build();
+    let vol_pct = Label::builder()
+        .label(&format!("{}%", player.volume().round() as i32))
+        .xalign(1.0)
+        .build();
     vol_pct.add_css_class("vol-pct");
-    vol_pct.set_width_chars(4);
-    let (app_vv, vp_c, vb_c) = (app.clone(), vol_pct.clone(), vol_box.clone());
+    vol_pct.set_width_chars(5);
+    let (app_vv, vp_c) = (app.clone(), vol_pct.clone());
     vol_scale.connect_value_changed(move |sc| {
         let v = sc.value();
         let a = app_vv.borrow();
@@ -4650,27 +4828,80 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             a.player.set_mute(false);
             a.rec_live.muted.store(false, Ordering::Relaxed);
         }
-        if a.player.muted() || v <= 0.5 {
-            vb_c.add_css_class("vol-muted");
-        } else {
-            vb_c.remove_css_class("vol-muted");
-        }
-        if let Some(ref vi) = a.vol_icon {
-            vi.queue_draw();
-        }
+        refresh_playback_vol_widgets(&a);
     });
-
-    vol_box.append(&vol_btn);
+    vol_box.append(&play_vol_lbl);
+    vol_box.append(&sound_play_mute_btn);
     vol_box.append(&vol_scale);
     vol_box.append(&vol_pct);
-    let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
-    let app_vs = app.clone();
-    vol_sc.connect_scroll(move |_c, _dx, dy| {
-        adjust_volume(&app_vs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
-        glib::Propagation::Stop
+    sound_drawer.append(&vol_box);
+
+    // Instrument row (live BIAS FX 2_x64 PipeWire stream, 0-150% software boost)
+    let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    inst_vol_box.add_css_class("sound-row");
+    let inst_vol_lbl = Label::builder().label("Instrument").xalign(0.0).build();
+    inst_vol_lbl.add_css_class("sound-lbl");
+    sound_lbl_sg.add_widget(&inst_vol_lbl);
+    let inst_vol_btn = Button::new();
+    inst_vol_btn.add_css_class("sound-mute-btn");
+    inst_vol_btn.set_valign(Align::Center);
+    inst_vol_btn.set_focusable(false);
+    inst_vol_btn.set_focus_on_click(false);
+    let inst_vol_icon = DrawingArea::new();
+    inst_vol_icon.set_content_width(18);
+    inst_vol_icon.set_content_height(16);
+    inst_vol_icon.set_halign(Align::Center);
+    inst_vol_icon.set_valign(Align::Center);
+    let app_ivi = app.clone();
+    inst_vol_icon.set_draw_func(move |_da, cr, w, h| {
+        let a = app_ivi.borrow();
+        let (vol, muted) = if a.inst_available {
+            (a.inst_vol_pct, a.inst_vol_muted)
+        } else {
+            (100.0, false)
+        };
+        icons::draw_vol_icon(cr, w as f64, h as f64, vol, muted);
     });
-    vol_box.add_controller(vol_sc);
-    left_ctrls.append(&vol_box);
+    inst_vol_btn.set_child(Some(&inst_vol_icon));
+    let app_ivc = app.clone();
+    inst_vol_btn.connect_clicked(move |_| toggle_instrument_mute(&app_ivc));
+    let inst_vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, MAX_INSTRUMENT_PCT, 1.0);
+    inst_vol_scale.add_css_class("vol-scale");
+    inst_vol_scale.set_size_request(120, -1);
+    inst_vol_scale.set_hexpand(true);
+    inst_vol_scale.set_valign(Align::Center);
+    inst_vol_scale.set_focusable(false);
+    let inst_vol_pct_lbl = Label::builder().label("—").xalign(1.0).build();
+    inst_vol_pct_lbl.add_css_class("vol-pct");
+    inst_vol_pct_lbl.set_width_chars(5);
+    let (app_ivv, ivp_c, ivb_c) = (app.clone(), inst_vol_pct_lbl.clone(), inst_vol_box.clone());
+    inst_vol_scale.connect_value_changed(move |sc| {
+        let v = sc.value().round().clamp(0.0, MAX_INSTRUMENT_PCT);
+        let mut a = app_ivv.borrow_mut();
+        if a.syncing_inst_vol || !a.inst_available {
+            return;
+        }
+        a.inst_vol_pct = v;
+        ivp_c.set_text(&format!("{}%", v as i32));
+        if a.inst_vol_muted && v > 0.5 {
+            a.inst_vol_muted = false;
+            a.inst_audio.request_set_mute(false);
+        }
+        if a.inst_vol_muted || v <= 0.5 {
+            ivb_c.add_css_class("vol-muted");
+        } else {
+            ivb_c.remove_css_class("vol-muted");
+        }
+        a.inst_audio.request_set_volume(v);
+        if let Some(ref ic) = a.inst_vol_icon {
+            ic.queue_draw();
+        }
+    });
+    inst_vol_box.append(&inst_vol_lbl);
+    inst_vol_box.append(&inst_vol_btn);
+    inst_vol_box.append(&inst_vol_scale);
+    inst_vol_box.append(&inst_vol_pct_lbl);
+    sound_drawer.append(&inst_vol_box);
 
     let auto_btn = Button::new();
     auto_btn.add_css_class("auto-btn");
@@ -5847,6 +6078,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.vol_scale = Some(vol_scale);
         a.vol_pct = Some(vol_pct);
         a.vol_box = Some(vol_box);
+        a.sound_drawer = Some(sound_drawer);
+        a.sound_play_mute_icon = Some(sound_play_mute_icon);
+        a.inst_vol_box = Some(inst_vol_box);
+        a.inst_vol_btn = Some(inst_vol_btn);
+        a.inst_vol_icon = Some(inst_vol_icon);
+        a.inst_vol_scale = Some(inst_vol_scale);
+        a.inst_vol_pct_lbl = Some(inst_vol_pct_lbl);
+        refresh_instrument_vol_widgets(&mut a);
         a.auto_btn = Some(auto_btn);
         a.auto_icon = Some(auto_icon);
         a.bias_btn = Some(bias_btn);
@@ -6011,6 +6250,7 @@ fn render_song_info(
         a.songs_open = false;
         a.songs_expand = None;
         a.app_settings_open = false;
+        a.sound_open = false;
         a.edit_open = false;
         a.loop_open = false;
         a.loop_range = None;
@@ -6313,6 +6553,9 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
+    if let Some(sound_drawer) = app.borrow().sound_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &sound_drawer, SOUND_DROPDOWN_W);
+    }
     if let Some(edit_drawer) = app.borrow().edit_drawer.clone() {
         configure_floating_dropdown(&card_overlay, &edit_drawer, EDIT_DROPDOWN_W);
     }
@@ -6367,6 +6610,21 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     let init_live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false);
     let init_metro = PlayMetronome::new(player.clone(), init_live.clone());
 
+    let (inst_tx, inst_rx) = std::sync::mpsc::channel::<InstrumentAudioState>();
+    let inst_pending = Arc::new(AtomicBool::new(false));
+    let inst_pending_tx = inst_pending.clone();
+    let init_inst_audio = InstrumentAudioWorker::new(move |st| {
+        let _ = inst_tx.send(st);
+        if !inst_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = INST_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
     let app = Rc::new(RefCell::new(App {
         win: win.clone(),
         main_loop: main_loop.clone(),
@@ -6405,6 +6663,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         syncing_width: false,
         syncing_height: false,
         width_save_timer: None,
+        sound_open: false,
         edit_open: false,
         loop_open: false,
         loop_range: None,
@@ -6456,6 +6715,18 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         vol_scale: None,
         vol_pct: None,
         vol_box: None,
+        sound_drawer: None,
+        sound_play_mute_icon: None,
+        inst_audio: init_inst_audio,
+        inst_available: false,
+        inst_vol_pct: 100.0,
+        inst_vol_muted: false,
+        syncing_inst_vol: false,
+        inst_vol_box: None,
+        inst_vol_btn: None,
+        inst_vol_icon: None,
+        inst_vol_scale: None,
+        inst_vol_pct_lbl: None,
         auto_btn: None,
         auto_icon: None,
         edit_btn: None,
@@ -6812,6 +7083,17 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
 
+    let app_inst = app.clone();
+    let inst_pending_d = inst_pending;
+    let inst_drain: Rc<dyn Fn()> = Rc::new(move || {
+        inst_pending_d.store(false, Ordering::Release);
+        while let Ok(st) = inst_rx.try_recv() {
+            let mut a = app_inst.borrow_mut();
+            apply_instrument_audio_state(&mut a, st);
+        }
+    });
+    INST_DRAIN.with(|s| *s.borrow_mut() = Some(inst_drain));
+
     // Background BIAS FX 2 status watcher -> instant GTK main-thread wakeup via idle_add_once.
     let (tx, rx) = std::sync::mpsc::channel::<BiasWinState>();
     let pending = Arc::new(AtomicBool::new(false));
@@ -6824,7 +7106,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             a.bias_state = st;
             if st != BiasWinState::Stopped {
                 a.bias_launching = false;
+            } else {
+                a.inst_available = false;
+                refresh_instrument_vol_widgets(&mut a);
             }
+            a.inst_audio.request_refresh();
             refresh_bias_btn(&a);
         }
     });
@@ -6879,6 +7165,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);
     }
+    app.borrow().inst_audio.request_refresh();
     win.present();
 
     main_loop
