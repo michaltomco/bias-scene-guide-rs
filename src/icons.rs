@@ -19,21 +19,14 @@ pub fn draw_mix_glyph(cr: &Context, w: f64, h: f64, kind: &str, col: (f64, f64, 
     cr.set_line_join(LineJoin::Round);
     match kind {
         "full" => {
-            // F2: Vinyl record disc with punched-out grooves & spindle hole
+            // Pure solid disc silhouette with clean center hole
             cr.push_group();
             cr.set_source_rgba(col.0, col.1, col.2, col.3);
-            cr.arc(cx, cy, 7.5, 0.0, 2.0 * PI);
+            cr.arc(cx, cy, 7.2, 0.0, 2.0 * PI);
             let _ = cr.fill();
             cr.set_operator(Operator::DestOut);
-            cr.set_line_cap(LineCap::Round);
-            cr.set_line_width(1.05);
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.65);
-            cr.arc(cx, cy, 5.4, 205f64.to_radians(), 265f64.to_radians());
-            let _ = cr.stroke();
-            cr.arc(cx, cy, 5.4, 25f64.to_radians(), 85f64.to_radians());
-            let _ = cr.stroke();
             cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
-            cr.arc(cx, cy, 2.1, 0.0, 2.0 * PI);
+            cr.arc(cx, cy, 2.2, 0.0, 2.0 * PI);
             let _ = cr.fill();
             let _ = cr.pop_group_to_source();
             let _ = cr.paint();
@@ -98,6 +91,7 @@ pub fn draw_mix_glyph(cr: &Context, w: f64, h: f64, kind: &str, col: (f64, f64, 
             let _ = cr.stroke();
         }
         "drums" => {
+            // Pure solid drum silhouette with crossed drumsticks above
             cr.set_line_width(1.6);
             cr.move_to(cx - 6.1, cy - 7.1);
             cr.line_to(cx + 4.1, cy - 2.0);
@@ -109,8 +103,7 @@ pub fn draw_mix_glyph(cr: &Context, w: f64, h: f64, kind: &str, col: (f64, f64, 
             cr.scale(6.6, 1.9);
             cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
             let _ = cr.restore();
-            cr.set_line_width(1.55);
-            let _ = cr.stroke();
+            let _ = cr.fill();
             cr.new_path();
             let _ = cr.save();
             cr.translate(cx, cy - 0.6);
@@ -133,41 +126,35 @@ pub fn draw_mix_glyph(cr: &Context, w: f64, h: f64, kind: &str, col: (f64, f64, 
 pub fn draw_mix_icon(cr: &Context, w: f64, h: f64, mode_key: &str, active: bool, enabled: bool) {
     let crossed = mode_key.starts_with("no_");
     let kind = mode_key.strip_prefix("no_").unwrap_or(mode_key);
-    let (col, knockout, slash_col) = if active {
-        (
-            (0.08, 0.08, 0.08, 1.0),
-            (0.918, 0.620, 0.141, 1.0),
-            (0.08, 0.08, 0.08, 1.0),
-        )
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
     } else if enabled {
-        (
-            (0.69, 0.69, 0.69, 1.0),
-            (0.086, 0.086, 0.086, 1.0),
-            (0.80, 0.80, 0.80, 1.0),
-        )
+        (0.69, 0.69, 0.69, 1.0)
     } else {
-        (
-            (0.33, 0.33, 0.33, 1.0),
-            (0.086, 0.086, 0.086, 1.0),
-            (0.33, 0.33, 0.33, 1.0),
-        )
+        (0.33, 0.33, 0.33, 1.0)
     };
-    let g_col = (col.0, col.1, col.2, col.3 * if crossed { 0.55 } else { 1.0 });
-    draw_mix_glyph(cr, w, h, kind, g_col);
+    let _ = cr.save();
+    cr.push_group();
+    draw_mix_glyph(cr, w, h, kind, col);
     if crossed {
         let (cx, cy) = (w / 2.0, h / 2.0);
         cr.set_line_cap(LineCap::Round);
-        cr.set_source_rgba(knockout.0, knockout.1, knockout.2, knockout.3);
-        cr.set_line_width(3.8);
+        cr.set_operator(Operator::DestOut);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+        cr.set_line_width(3.4);
         cr.move_to(cx - 8.2, cy - 6.2);
         cr.line_to(cx + 8.2, cy + 6.2);
         let _ = cr.stroke();
-        cr.set_source_rgba(slash_col.0, slash_col.1, slash_col.2, slash_col.3);
+        cr.set_operator(Operator::Over);
+        cr.set_source_rgba(col.0, col.1, col.2, col.3);
         cr.set_line_width(1.9);
         cr.move_to(cx - 8.2, cy - 6.2);
         cr.line_to(cx + 8.2, cy + 6.2);
         let _ = cr.stroke();
     }
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint();
+    let _ = cr.restore();
 }
 
 pub fn draw_play_icon(cr: &Context, w: f64, h: f64, playing: bool) {

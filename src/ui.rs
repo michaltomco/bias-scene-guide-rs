@@ -330,7 +330,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .vol-btn.sound-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
 .bias-btn.bias-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
 .bias-btn.bias-on.bias-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
-.bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-height: 28px; padding: 0; }
+.bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
 .bias-win-btn:hover { background: #383838; color: #ffffff; }
 .bias-win-btn:disabled { opacity: 0.38; }
 .bias-win-btn.bias-win-on { background: #ea9e24; color: #141414; }
@@ -6923,6 +6923,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let bias_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
     bias_ctrl_row.set_homogeneous(true);
+    bias_ctrl_row.set_halign(Align::Center);
 
     let bias_power_btn = Button::new();
     bias_power_btn.add_css_class("bias-win-btn");
