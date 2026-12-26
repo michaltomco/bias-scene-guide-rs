@@ -186,8 +186,8 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-btn.loop-on:hover { background: #f0ab3a; color: #141414; }
 .loop-drawer { padding: 8px 10px; }
 .loop-hdr { font: 700 10px sans-serif; color: #888888; letter-spacing: 0.6px; }
-.loop-power-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 8px; }
-.loop-power-btn:hover { background: #383838; color: #efefef; }
+.loop-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
+.loop-power-btn:hover { background: #383838; color: #ffffff; }
 .loop-power-btn.power-on { background: #ea9e24; color: #141414; }
 .loop-power-btn.power-on:hover { background: #f0ab3a; color: #141414; }
 .loop-toggle-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 9px; }
@@ -8756,8 +8756,10 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     loop_power_btn.set_focusable(false);
     loop_power_btn.set_focus_on_click(false);
     let loop_power_icon = DrawingArea::new();
-    loop_power_icon.set_content_width(14);
-    loop_power_icon.set_content_height(14);
+    loop_power_icon.set_content_width(16);
+    loop_power_icon.set_content_height(16);
+    loop_power_icon.set_halign(Align::Center);
+    loop_power_icon.set_valign(Align::Center);
     let app_lpi = app.clone();
     loop_power_icon.set_draw_func(move |_da, cr, w, h| {
         icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().loop_enabled);
