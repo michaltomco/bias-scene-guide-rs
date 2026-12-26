@@ -5427,62 +5427,8 @@ fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         Some(_) => coral,
     };
 
-    // 1. Optional target string pills from active tab part
-    let string_midis: Vec<i32> = a
-        .tab_score
-        .as_ref()
-        .and_then(|sc| sc.parts.get(a.tab_part_idx))
-        .filter(|pt| pt.is_fretted && !pt.tuning_midi.is_empty())
-        .map(|pt| pt.tuning_midi.iter().rev().copied().collect())
-        .unwrap_or_default();
-    let has_strings = !string_midis.is_empty();
-    if has_strings {
-        let count = string_midis.len();
-        let gap = 3.0;
-        let pad_x = 10.0;
-        let avail_w = w - pad_x * 2.0 - gap * (count.saturating_sub(1) as f64);
-        let pill_w = (avail_w / count as f64).min(36.0);
-        let total_w = pill_w * count as f64 + gap * (count.saturating_sub(1) as f64);
-        let start_x = (w - total_w) * 0.5;
-        let py = 8.0;
-        let ph = 18.0;
-        cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
-        cr.set_font_size(9.5);
-        for (i, &m) in string_midis.iter().enumerate() {
-            let px = start_x + i as f64 * (pill_w + gap);
-            let is_match = pitch.map(|p| p.midi == m).unwrap_or(false);
-            let in_tune = is_match && active && pitch.map(|p| p.cents.abs() <= 5.0).unwrap_or(false);
-            icons::rounded_rect(cr, px, py, pill_w, ph, 4.0);
-            if is_match && active {
-                let c = if in_tune { emerald } else { amber };
-                cr.set_source_rgba(c.0, c.1, c.2, 0.92);
-                let _ = cr.fill();
-                cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
-            } else if is_match {
-                cr.set_source_rgba(0.16, 0.16, 0.16, 1.0);
-                let _ = cr.fill_preserve();
-                cr.set_source_rgba(0.55, 0.55, 0.55, 0.85);
-                cr.set_line_width(1.0);
-                let _ = cr.stroke();
-                cr.set_source_rgba(0.75, 0.75, 0.75, 0.9);
-            } else {
-                cr.set_source_rgba(0.13, 0.13, 0.13, 1.0);
-                let _ = cr.fill();
-                cr.set_source_rgba(0.45, 0.45, 0.45, 0.9);
-            }
-            let lbl = gp_parser::midi_to_note_name(m, true).replace('#', "♯");
-            if let Ok(ext) = cr.text_extents(&lbl) {
-                cr.move_to(
-                    px + (pill_w - ext.width()) * 0.5 - ext.x_bearing(),
-                    py + (ph - ext.height()) * 0.5 - ext.y_bearing(),
-                );
-                let _ = cr.show_text(&lbl);
-            }
-        }
-    }
-
-    // 2. Large Note + Octave
-    let note_y = if has_strings { 70.0 } else { 58.0 };
+    // 1. Large Note + Octave
+    let note_y = 48.0;
     cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3);
     if let Some(p) = pitch {
         cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
@@ -5510,8 +5456,8 @@ fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         }
     }
 
-    // 3. Precision -50¢ .. +50¢ meter bar
-    let meter_y = if has_strings { 95.0 } else { 88.0 };
+    // 2. Precision -50¢ .. +50¢ meter bar
+    let meter_y = 76.0;
     let x0 = 26.0;
     let x1 = w - 26.0;
     let cx = w * 0.5;
@@ -5552,22 +5498,38 @@ fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         let _ = cr.stroke();
     }
 
-    // Flat / Sharp end labels
-    cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
-    cr.set_font_size(12.0);
+    // Flat / Sharp end symbols (drawn as Cairo vectors to avoid missing font glyphs)
     let flat_lit = active && pitch.map(|p| p.cents < -5.0).unwrap_or(false);
     let sharp_lit = active && pitch.map(|p| p.cents > 5.0).unwrap_or(false);
     let fc = if flat_lit { status_col } else { (0.38, 0.38, 0.38, 1.0) };
     cr.set_source_rgba(fc.0, fc.1, fc.2, fc.3);
-    if let Ok(ext) = cr.text_extents("♭") {
-        cr.move_to(12.0 - ext.width() * 0.5 - ext.x_bearing(), meter_y + 4.5);
-        let _ = cr.show_text("♭");
+    cr.set_line_width(1.3);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    {
+        let fx = 11.0;
+        let fy = meter_y;
+        cr.move_to(fx, fy - 5.2);
+        cr.line_to(fx, fy + 4.2);
+        cr.curve_to(fx + 3.8, fy + 3.2, fx + 4.6, fy + 0.0, fx + 2.4, fy - 0.6);
+        cr.curve_to(fx + 1.0, fy - 1.0, fx + 0.2, fy - 0.2, fx, fy + 0.4);
+        let _ = cr.stroke();
     }
     let sc = if sharp_lit { status_col } else { (0.38, 0.38, 0.38, 1.0) };
     cr.set_source_rgba(sc.0, sc.1, sc.2, sc.3);
-    if let Ok(ext) = cr.text_extents("♯") {
-        cr.move_to(w - 12.0 - ext.width() * 0.5 - ext.x_bearing(), meter_y + 4.5);
-        let _ = cr.show_text("♯");
+    cr.set_line_width(1.2);
+    {
+        let sx = w - 12.0;
+        let sy = meter_y;
+        cr.move_to(sx - 1.7, sy - 4.4);
+        cr.line_to(sx - 1.7, sy + 4.4);
+        cr.move_to(sx + 1.7, sy - 4.4);
+        cr.line_to(sx + 1.7, sy + 4.4);
+        cr.move_to(sx - 3.6, sy - 1.2);
+        cr.line_to(sx + 3.6, sy - 2.4);
+        cr.move_to(sx - 3.6, sy + 2.4);
+        cr.line_to(sx + 3.6, sy + 1.2);
+        let _ = cr.stroke();
     }
 
     // Indicator needle/pill
@@ -5584,8 +5546,8 @@ fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         let _ = cr.fill();
     }
 
-    // 4. Numeric readout row (cents left, Hz right)
-    let read_y = h - 22.0;
+    // 3. Numeric readout row (cents left, Hz right)
+    let read_y = h - 20.0;
     cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
     cr.set_font_size(11.0);
     let (cents_txt, hz_txt, txt_col) = match pitch {
@@ -5605,11 +5567,11 @@ fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         let _ = cr.show_text(&hz_txt);
     }
 
-    // 5. Thin DI input level bar along bottom
+    // 4. Thin DI input level bar along bottom
     let lvl = a.tuner_level.clamp(0.0, 1.0) as f64;
     let bar_x = 12.0;
     let bar_w = w - 24.0;
-    let bar_y = h - 10.0;
+    let bar_y = h - 9.0;
     let bar_h = 3.0;
     icons::rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 1.5);
     cr.set_source_rgba(0.14, 0.14, 0.14, 1.0);
@@ -7555,7 +7517,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let tuner_canvas = DrawingArea::new();
     tuner_canvas.set_content_width(228);
-    tuner_canvas.set_content_height(148);
+    tuner_canvas.set_content_height(124);
     let app_tg = app.clone();
     tuner_canvas.set_draw_func(move |_da, cr, w, h| {
         let a = app_tg.borrow();
