@@ -80,7 +80,6 @@ struct RowSig {
     width: i32,
     surf_h: i32,
     scale_centi: i32,
-    active_col: i32,
     hover_col: i32,
     hover_beat: i32,
     pick_mode: bool,
@@ -109,7 +108,7 @@ struct RowFonts {
 struct CachedRow {
     sig: RowSig,
     bg: ImageSurface,
-    notes: Option<ImageSurface>,
+    notes: ImageSurface,
 }
 
 struct TabCanvasInner {
@@ -236,6 +235,12 @@ fn beat_x(unroll: bool, cell: &CellBox, start_frac: f64, next: Option<&CellBox>)
 fn playhead_x(unroll: bool, cell: &CellBox, frac: f64, next: Option<&CellBox>) -> f64 {
     let (x0, x1) = bar_x_span(unroll, cell, next);
     x0 + frac.clamp(0.0, 1.0) * (x1 - x0)
+}
+
+#[inline]
+fn clamped_playhead_x(unroll: bool, cell: &CellBox, frac: f64, next: Option<&CellBox>) -> f64 {
+    let (x0, x1) = bar_x_span(unroll, cell, next);
+    (x0 + frac.clamp(0.0, 1.0) * (x1 - x0)).clamp(cell.x + 1.0, x1)
 }
 
 fn cell_metric_beats(part: &TabPart, cell: &CellBox) -> usize {
@@ -538,7 +543,6 @@ fn draw_row_static(
     is_fretted: bool,
     unroll: bool,
     slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
-    _active_col: i32,
     hover_col: i32,
     hover_beat: i32,
     pick_mode: bool,
@@ -1208,13 +1212,11 @@ fn apply_crisp_font_options(cr: &Context) {
                 Some((lo, _)) => Some((lo, first.row_idx)),
             };
 
-            let mut active_col = -1i32;
             let mut hover_col = -1i32;
             let mut active_loop_mask = 0u32;
             let mut row_playhead: Option<(CellBox, Option<CellBox>)> = None;
             for (ci, cell) in row.iter().enumerate() {
                 if Some(cell.visual_idx) == active_vis {
-                    active_col = ci as i32;
                     row_playhead = Some((*cell, row.get(ci + 1).copied()));
                 }
                 if Some(cell.visual_idx) == hover_vis {
@@ -1250,7 +1252,6 @@ fn apply_crisp_font_options(cr: &Context) {
                 width,
                 surf_h,
                 scale_centi,
-                active_col,
                 hover_col,
                 hover_beat,
                 pick_mode,
@@ -1262,20 +1263,15 @@ fn apply_crisp_font_options(cr: &Context) {
 
             let cache_hit = row_cache
                 .get(&first.row_idx)
-                .map(|c| c.sig == row_sig && (active_col < 0 || c.notes.is_some()))
+                .map(|c| c.sig == row_sig)
                 .unwrap_or(false);
             if !cache_hit {
                 let phys_w = ((width as f64) * scale).ceil().max(1.0) as i32;
                 let phys_h = ((surf_h as f64) * scale).ceil().max(1.0) as i32;
                 let rsurf = ImageSurface::create(Format::ARgb32, phys_w, phys_h).unwrap();
                 rsurf.set_device_scale(scale, scale);
-                let nsurf = if active_col >= 0 {
-                    let ns = ImageSurface::create(Format::ARgb32, phys_w, phys_h).unwrap();
-                    ns.set_device_scale(scale, scale);
-                    Some(ns)
-                } else {
-                    None
-                };
+                let nsurf = ImageSurface::create(Format::ARgb32, phys_w, phys_h).unwrap();
+                nsurf.set_device_scale(scale, scale);
                 {
                     let rcr = Context::new(&rsurf).unwrap();
                     Self::apply_crisp_font_options(&rcr);
@@ -1283,84 +1279,50 @@ fn apply_crisp_font_options(cr: &Context) {
                     let _ = rcr.paint();
                     rcr.translate(0.0, -row_origin_y);
                     let rlayout = create_layout(&rcr);
-                    if let Some(ref ns) = nsurf {
-                        let ncr = Context::new(ns).unwrap();
-                        Self::apply_crisp_font_options(&ncr);
-                        ncr.translate(0.0, -row_origin_y);
-                        let nlayout = create_layout(&ncr);
-                        draw_row_static(
-                            &rcr,
-                            &rlayout,
-                            Some(&ncr),
-                            Some(&nlayout),
-                            fonts,
-                            part,
-                            row,
-                            line_count,
-                            spacing,
-                            is_fretted,
-                            unroll,
-                            slots_by_measure,
-                            active_col,
-                            hover_col,
-                            hover_beat,
-                            pick_mode,
-                            active_loop_mask,
-                            RowLoopView {
-                                saved_loops,
-                                active_loop_idx,
-                                show_saved_loops: looper_enabled,
-                                active_loop_range,
-                            },
-                        );
-                    } else {
-                        draw_row_static(
-                            &rcr,
-                            &rlayout,
-                            None,
-                            None,
-                            fonts,
-                            part,
-                            row,
-                            line_count,
-                            spacing,
-                            is_fretted,
-                            unroll,
-                            slots_by_measure,
-                            active_col,
-                            hover_col,
-                            hover_beat,
-                            pick_mode,
-                            active_loop_mask,
-                            RowLoopView {
-                                saved_loops,
-                                active_loop_idx,
-                                show_saved_loops: looper_enabled,
-                                active_loop_range,
-                            },
-                        );
-                    }
+                    let ncr = Context::new(&nsurf).unwrap();
+                    Self::apply_crisp_font_options(&ncr);
+                    ncr.translate(0.0, -row_origin_y);
+                    let nlayout = create_layout(&ncr);
+                    draw_row_static(
+                        &rcr,
+                        &rlayout,
+                        Some(&ncr),
+                        Some(&nlayout),
+                        fonts,
+                        part,
+                        row,
+                        line_count,
+                        spacing,
+                        is_fretted,
+                        unroll,
+                        slots_by_measure,
+                        hover_col,
+                        hover_beat,
+                        pick_mode,
+                        active_loop_mask,
+                        RowLoopView {
+                            saved_loops,
+                            active_loop_idx,
+                            show_saved_loops: looper_enabled,
+                            active_loop_range,
+                        },
+                    );
                 }
                 rsurf.flush();
-                if let Some(ref ns) = nsurf {
-                    ns.flush();
-                }
+                nsurf.flush();
                 row_cache.insert(first.row_idx, CachedRow { sig: row_sig, bg: rsurf, notes: nsurf });
             }
             if let Some(cached) = row_cache.get(&first.row_idx) {
                 let _ = cr.set_source_surface(&cached.bg, 0.0, row_origin_y);
                 let _ = cr.paint();
                 if let Some((a_cell, n_cell)) = row_playhead {
-                    let px = playhead_x(unroll, &a_cell, active_frac, n_cell.as_ref())
-                        .clamp(a_cell.x + 1.0, a_cell.x + a_cell.w - 1.0);
+                    let px = clamped_playhead_x(unroll, &a_cell, active_frac, n_cell.as_ref());
                     let y0 = a_cell.staff_y - BAND_PAD;
                     let bar_h = a_cell.staff_h + BAND_PAD * 2.0;
                     draw_playhead(cr, px, y0, bar_h);
                 }
-                if let Some(ref ns) = cached.notes {
-                    let _ = cr.set_source_surface(ns, 0.0, row_origin_y);
-                    let _ = cr.paint();
-                }
+                let _ = cr.set_source_surface(&cached.notes, 0.0, row_origin_y);
+                let _ = cr.paint();
             }
         }
 
@@ -1769,6 +1731,7 @@ mod tests {
         run_sub_bar_beat_hit_testing_mixed_meter();
         run_two_click_loop_picking_and_hover_preview();
         run_multi_loop_repeat_signs_visibility_and_row_sig();
+        run_seamless_barline_playhead_and_zero_bar_cache_miss();
     }
 
     fn make_mixed_meter_fixture() -> (TabPart, Vec<PlaybackSlot>) {
@@ -2074,6 +2037,63 @@ mod tests {
         if let Some(sr1) = sig_r1 {
             assert_eq!(sr1.active_loops_hash, FNV_OFFSET);
             assert_eq!(sr1.inactive_loops_hash, FNV_OFFSET);
+        }
+    }
+
+    fn run_seamless_barline_playhead_and_zero_bar_cache_miss() {
+        let (part, slots) = make_mixed_meter_fixture();
+        let tc = TabCanvas::new(|_| {}, |_| {});
+        tc.set_data(Some(part), slots, false);
+
+        let w = 1200;
+        let h = 160;
+        tc.set_state(0.5);
+        let _ = render_tc(&tc, w, h);
+
+        let (c0, c1, c2, c_last, bg_ptr_b0, notes_ptr_b0, sig_b0) = {
+            let st = tc.inner.borrow();
+            assert!(st.rows[0].len() >= 3, "expected at least 3 cells on row 0");
+            let c0 = st.rows[0][0];
+            let c1 = st.rows[0][1];
+            let c2 = st.rows[0][2];
+            let c_last = *st.rows[0].last().unwrap();
+            let cached = st.row_cache.get(&0).unwrap();
+            (
+                c0,
+                c1,
+                c2,
+                c_last,
+                cached.bg.to_raw_none() as usize,
+                cached.notes.to_raw_none() as usize,
+                cached.sig,
+            )
+        };
+
+        // Playhead moves strictly monotonically past c0's barline right up to c1's beat 1
+        let xs: Vec<f64> = [0.85, 0.92, 0.97, 1.0]
+            .iter()
+            .map(|&f| clamped_playhead_x(false, &c0, f, Some(&c1)))
+            .collect();
+        for pair in xs.windows(2) {
+            assert!(pair[1] > pair[0], "playhead stalled at barline: {:?}", xs);
+        }
+        assert!(xs[3] > c0.x + c0.w, "expected playhead to reach next bar's beat 1");
+        let x_c1_start = clamped_playhead_x(false, &c1, 0.0, Some(&c2));
+        assert!((xs[3] - x_c1_start).abs() < 1e-6, "bar seam mismatch: {} vs {}", xs[3], x_c1_start);
+
+        // Last cell on a row ends cleanly at c_last.x + c_last.w - 1.0
+        let x_last = clamped_playhead_x(false, &c_last, 1.0, None);
+        assert!((x_last - (c_last.x + c_last.w - 1.0)).abs() < 1e-6);
+
+        // Crossing from bar 0 (t=0.5) to bar 1 (t=2.5) reuses the exact cached surfaces
+        tc.set_state(2.5);
+        let _ = render_tc(&tc, w, h);
+        {
+            let st = tc.inner.borrow();
+            let cached = st.row_cache.get(&0).unwrap();
+            assert_eq!(cached.sig, sig_b0);
+            assert_eq!(cached.bg.to_raw_none() as usize, bg_ptr_b0);
+            assert_eq!(cached.notes.to_raw_none() as usize, notes_ptr_b0);
         }
     }
 }
