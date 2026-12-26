@@ -13,7 +13,7 @@ use crate::rec_audio::{
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, ManifestStore, RecordingSlot};
 use crate::song_store::{
-    self, LoopCoord, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
+    self, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
 };
 use crate::tab_store::{self, SyncAnchor};
 use crate::tab_view::{BeatPick, TabCanvas};
@@ -8271,6 +8271,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::song_store::LoopCoord;
 
     #[test]
     fn test_floating_dropdown_pos_right_aligned_and_clamped() {

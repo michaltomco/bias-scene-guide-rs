@@ -540,6 +540,7 @@ fn scale_to_peak(samples: &mut [f32], target_peak: f32) {
     }
 }
 
+#[cfg(test)]
 pub fn make_stick_click(accent: bool, gain: f32) -> Vec<f32> {
     make_click(MetronomeSound::Woodblock, accent, gain)
 }

@@ -1624,6 +1624,7 @@ impl TabCanvas {
         st.active_slot_idx.and_then(|i| st.slots.get(i).cloned())
     }
 
+    #[cfg(test)]
     pub fn hit_test_beat(&self, x: f64, y: f64) -> Option<BeatPick> {
         self.inner.borrow().hit_test_beat_inner(x, y)
     }
