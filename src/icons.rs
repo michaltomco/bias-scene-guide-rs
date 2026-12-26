@@ -543,16 +543,19 @@ pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let col = if active {
         (0.08, 0.08, 0.08, 1.0)
     } else {
-        (0.69, 0.69, 0.69, 1.0)
+        (0.75, 0.75, 0.75, 1.0)
     };
     let (cx, cy) = (w / 2.0, h / 2.0 + 0.5);
-    let r = 4.6;
+    let r = (w.min(h) * 0.34).max(3.5);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_cap(LineCap::Round);
-    cr.set_line_width(1.7);
-    cr.arc(cx, cy, r, -PI * 0.5 + 0.62, PI * 1.5 - 0.62);
+    cr.set_line_width(1.6);
+    // Open circle arc (gap at top around -PI/2)
+    let gap = 0.62;
+    cr.arc(cx, cy, r, -PI / 2.0 + gap, 1.5 * PI - gap);
     let _ = cr.stroke();
-    cr.move_to(cx, cy - r - 1.2);
-    cr.line_to(cx, cy - 0.6);
+    // Vertical stem
+    cr.move_to(cx, cy - r - 1.4);
+    cr.line_to(cx, cy - 0.4);
     let _ = cr.stroke();
 }
