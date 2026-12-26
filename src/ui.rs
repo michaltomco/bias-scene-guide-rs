@@ -68,7 +68,7 @@ const TAB_NUDGE: f64 = 0.05;
 const DROPDOWN_GAP_Y: f64 = 4.0;
 const DROPDOWN_EDGE_PAD: i32 = 12;
 const DROPDOWN_BOTTOM_PAD: i32 = 16;
-const SOUND_DROPDOWN_W: i32 = 288;
+const SOUND_DROPDOWN_W: i32 = 220;
 const EDIT_DROPDOWN_W: i32 = 310;
 const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
@@ -6725,7 +6725,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         glib::Propagation::Stop
     });
     sound_drawer.add_controller(sd_sc);
-    let sound_lbl_sg = SizeGroup::new(SizeGroupMode::Horizontal);
 
     // Playback row
     let vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -6733,9 +6732,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     if player.muted() || player.volume() <= 0.5 {
         vol_box.add_css_class("vol-muted");
     }
-    let play_vol_lbl = Label::builder().label("Playback").xalign(0.0).build();
-    play_vol_lbl.add_css_class("sound-lbl");
-    sound_lbl_sg.add_widget(&play_vol_lbl);
     let sound_play_mute_btn = Button::new();
     sound_play_mute_btn.add_css_class("sound-mute-btn");
     sound_play_mute_btn.set_valign(Align::Center);
@@ -6780,7 +6776,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
         refresh_playback_vol_widgets(&a);
     });
-    vol_box.append(&play_vol_lbl);
     vol_box.append(&sound_play_mute_btn);
     vol_box.append(&vol_scale);
     vol_box.append(&vol_pct);
@@ -6884,29 +6879,18 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     bias_drawer.add_controller(bd_sc);
 
-    let bias_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
-    bias_hdr.set_valign(Align::Center);
-    let bias_title = Label::builder()
-        .label("BIAS FX 2")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    bias_title.add_css_class("edit-hdr");
     let bias_win_btn = Button::with_label("Launch");
     bias_win_btn.add_css_class("bias-win-btn");
+    bias_win_btn.set_hexpand(true);
     bias_win_btn.set_focusable(false);
     bias_win_btn.set_focus_on_click(false);
     let app_bwc = app.clone();
     bias_win_btn.connect_clicked(move |_| toggle_bias_window(&app_bwc));
-    bias_hdr.append(&bias_title);
-    bias_hdr.append(&bias_win_btn);
-    bias_drawer.append(&bias_hdr);
+    bias_drawer.append(&bias_win_btn);
 
     // Instrument row (live BIAS FX 2_x64 PipeWire stream, 0-150% software boost)
     let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
     inst_vol_box.add_css_class("sound-row");
-    let inst_vol_lbl = Label::builder().label("Instrument").xalign(0.0).build();
-    inst_vol_lbl.add_css_class("sound-lbl");
     let inst_vol_btn = Button::new();
     inst_vol_btn.add_css_class("sound-mute-btn");
     inst_vol_btn.set_valign(Align::Center);
@@ -6956,7 +6940,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.inst_audio.request_set_volume(v);
         refresh_instrument_vol_widgets(&mut a);
     });
-    inst_vol_box.append(&inst_vol_lbl);
     inst_vol_box.append(&inst_vol_btn);
     inst_vol_box.append(&inst_vol_scale);
     inst_vol_box.append(&inst_vol_pct_lbl);
