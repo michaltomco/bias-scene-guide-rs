@@ -10,6 +10,7 @@ mod rec_audio;
 mod rec_engine;
 mod rec_store;
 mod song_store;
+mod stems;
 mod sync_data;
 mod tab_store;
 mod tab_view;
@@ -35,6 +36,7 @@ enum CliAction {
     SyncExport,
     SyncRestore,
     SyncMidi { write_live: bool, force: bool },
+    Separate { args: Vec<String> },
 }
 
 fn parse_record_target(raw: &str) -> RecordLaunchRequest {
@@ -82,6 +84,11 @@ fn parse_args() -> CliAction {
                     record: Some(parse_record_target(target)),
                 };
             }
+            "separate" | "--separate" => {
+                return CliAction::Separate {
+                    args: args[1..].to_vec(),
+                };
+            }
             _ => {}
         }
     }
@@ -116,6 +123,9 @@ fn main() {
         CliAction::SyncMidi { write_live, force } => {
             let repo = sync_data::resolve_repo_dir();
             std::process::exit(sync_data::cmd_sync_midi(&repo, write_live, force));
+        }
+        CliAction::Separate { args } => {
+            std::process::exit(stems::cmd_separate(&args));
         }
         CliAction::RunGui { record } => {
             let lock_path = util::runtime_dir().join("bias-guide.lock");

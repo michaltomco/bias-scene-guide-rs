@@ -21,6 +21,9 @@ _Avoid_: Channel, track
 One of a **Song**'s pre-rendered playable audio recordings: `Full`, `No <Instrument>`, or `Isolated <Instrument>` across `Bass`, `Guitar`, `Vocals`, and `Drums`.
 _Avoid_: Track, stem, copy, mode
 
+**Stem**:
+An intermediate isolated **Instrument** signal produced by a separation model in `stems/` before rendering a **Song**'s final **Audio Mixes**.
+
 **Scene Change Timestamp**:
 A timestamped point in a **Song** for a specific **Instrument** (`Bass` or `Guitar`) where BIAS FX 2 switches to a numbered **Scene**.
 _Avoid_: Marker, scene cue, timeline item

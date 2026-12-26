@@ -1,5 +1,7 @@
 # Pre-rendered Audio Mixes and private separator repository
 
+> _Note: The separate-private-repository decision below is superseded by [ADR 0004](0004-integrated-stem-separator-worker.md); pre-rendered 16-bit 48 kHz FLAC **Audio Mixes** remain unchanged._
+
 BIAS Scene Guide consumes up to 9 pre-rendered 16-bit 48 kHz FLAC **Audio Mixes** per **Song** (`Full`, plus `Isolated <Instrument>` and `No <Instrument>` for `Bass`, `Guitar`, `Vocals`, and `Drums`) from the user's local song directory, while song downloading and multi-model separation live in a separate private repository (`bias-stems`). This keeps `Full` as the untouched original recording and lets each **Instrument** use whichever separation model performs best without introducing cross-model summing artifacts or putting media-downloading workflows in the public repo.
 
 ## Considered Options

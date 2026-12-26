@@ -15,3 +15,5 @@ thumbnail.png
 *.gp4
 *.gp5
 *.gpx
+stems/__pycache__/
+stems/*.pyc
