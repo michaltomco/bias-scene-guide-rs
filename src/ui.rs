@@ -514,19 +514,16 @@ fn active_toolbar_dropdown_to_close_on_click(
     None
 }
 
-fn reposition_open_toolbar_dropdowns(a: &App) {
-    if a.metro_open {
-        if let (Some(d), Some(btn)) = (a.metro_drawer.as_ref(), a.metro_btn.as_ref()) {
+fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
+    let (btn_opt, drawer_opt) = toolbar_dropdown_widgets(a, which);
+    let (Some(d), Some(btn)) = (drawer_opt.as_ref(), btn_opt.as_ref()) else {
+        return;
+    };
+    match which {
+        ToolbarDropdown::Metronome | ToolbarDropdown::Sound => {
             position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
         }
-    }
-    if a.sound_open {
-        if let (Some(d), Some(btn)) = (a.sound_drawer.as_ref(), a.vol_btn.as_ref()) {
-            position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
-        }
-    }
-    if a.edit_open {
-        if let (Some(d), Some(btn)) = (a.edit_drawer.as_ref(), a.edit_btn.as_ref()) {
+        ToolbarDropdown::Edit => {
             position_floating_dropdown(
                 a,
                 d,
@@ -537,9 +534,7 @@ fn reposition_open_toolbar_dropdowns(a: &App) {
                 }),
             );
         }
-    }
-    if a.loop_open {
-        if let (Some(d), Some(btn)) = (a.loop_drawer.as_ref(), a.loop_btn.as_ref()) {
+        ToolbarDropdown::Looper => {
             position_floating_dropdown(
                 a,
                 d,
@@ -559,6 +554,46 @@ fn reposition_open_toolbar_dropdowns(a: &App) {
     }
 }
 
+fn show_toolbar_dropdown(
+    app: &Rc<RefCell<App>>,
+    a: &App,
+    which: ToolbarDropdown,
+    open: bool,
+) {
+    let (_, drawer_opt) = toolbar_dropdown_widgets(a, which);
+    let Some(d) = drawer_opt else {
+        return;
+    };
+    if open {
+        position_toolbar_dropdown(a, which);
+    }
+    d.set_visible(open);
+    if open {
+        let app_rp = app.clone();
+        glib::idle_add_local_once(move || {
+            let a = app_rp.borrow();
+            if toolbar_dropdown_is_open(&a, which) {
+                position_toolbar_dropdown(&a, which);
+            }
+        });
+    }
+}
+
+fn reposition_open_toolbar_dropdowns(a: &App) {
+    for &dd in ToolbarDropdown::ALL {
+        if toolbar_dropdown_is_open(a, dd) {
+            position_toolbar_dropdown(a, dd);
+        }
+    }
+}
+
+fn schedule_reposition_toolbar_dropdowns(app: &Rc<RefCell<App>>) {
+    let app_rp = app.clone();
+    glib::idle_add_local_once(move || {
+        reposition_open_toolbar_dropdowns(&app_rp.borrow());
+    });
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct TimelineLoopBrackets {
     inactive: Vec<(f64, f64)>,
@@ -569,6 +604,7 @@ fn resolve_timeline_loop_brackets(
     loop_enabled: bool,
     saved_loops: &[SavedLoop],
     selected_loop_id: Option<&str>,
+    grid: Option<&metronome::BeatGrid>,
 ) -> TimelineLoopBrackets {
     if !loop_enabled {
         return TimelineLoopBrackets {
@@ -579,13 +615,33 @@ fn resolve_timeline_loop_brackets(
     let mut inactive = Vec::new();
     let mut active = None;
     for l in saved_loops {
+        let bounds = metronome::resolve_saved_loop_bounds(l, grid);
         if selected_loop_id == Some(l.id.as_str()) {
-            active = Some((l.start_s, l.end_s));
+            active = Some(bounds);
         } else {
-            inactive.push((l.start_s, l.end_s));
+            inactive.push(bounds);
         }
     }
     TimelineLoopBrackets { inactive, active }
+}
+
+fn should_wrap_loop_count_in(
+    prev_pos: Option<f64>,
+    audio_now: f64,
+    snap_pos: f64,
+    playing: bool,
+    was_playing: bool,
+    la: f64,
+    lb: f64,
+) -> bool {
+    let Some(prev) = prev_pos else {
+        return false;
+    };
+    if playing {
+        prev < lb && audio_now >= lb - 0.04
+    } else {
+        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= lb - 0.5
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -664,6 +720,8 @@ pub struct App {
     saved_loops: Vec<SavedLoop>,
     selected_loop_id: Option<String>,
     editing_loop_id: Option<String>,
+    editing_loop_entry: Option<Entry>,
+    last_loop_check_pos: Option<f64>,
     count_in_timer: Option<SourceId>,
     tabs_open: bool,
     tabs_settings_open: bool,
@@ -1560,10 +1618,20 @@ fn draw_timeline(cr: &Context, width: f64, a: &App) {
             let _ = cr.stroke();
         }
     }
+    let tab_grid = if a.loop_enabled
+        && a.saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+    {
+        current_tab_beat_grid(a)
+    } else {
+        None
+    };
     let brackets = resolve_timeline_loop_brackets(
         a.loop_enabled,
         &a.saved_loops,
         a.selected_loop_id.as_deref(),
+        tab_grid.as_ref(),
     );
     for (la, lb) in brackets.inactive {
         let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
@@ -2005,6 +2073,9 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_engine.is_running() {
             return;
         }
+        if app.borrow().rec_open {
+            set_rec_open(app, false);
+        }
         close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Edit));
         if app.borrow().songs_open {
             set_songs_open(app, false);
@@ -2021,22 +2092,7 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
     }
     let mut a = app.borrow_mut();
     a.edit_open = open;
-    if let Some(ref d) = a.edit_drawer {
-        if open {
-            if let Some(ref btn) = a.edit_btn {
-                position_floating_dropdown(
-                    &a,
-                    d,
-                    btn,
-                    DropdownAlign::End,
-                    a.edit_scroll.as_ref().map(|s| {
-                        (s, EDIT_DROPDOWN_EXTRA_H, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H)
-                    }),
-                );
-            }
-        }
-        d.set_visible(open);
-    }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Edit, open);
     if let Some(ref b) = a.edit_btn {
         if open {
             b.add_css_class("edit-on");
@@ -2228,23 +2284,35 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn current_beat_grid(a: &App) -> metronome::BeatGrid {
+fn current_tab_beat_grid(a: &App) -> Option<metronome::BeatGrid> {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
         a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
     };
     if let (Some(score), false) = (a.tab_score.as_ref(), a.tab_slots.is_empty()) {
-        metronome::build_beat_grid_from_tabs(score, &a.tab_slots, a.tab_part_idx, dur)
+        Some(metronome::build_beat_grid_from_tabs(score, &a.tab_slots, a.tab_part_idx, dur))
     } else {
-        let beats = a.play_metro.current_beats();
-        let grid = metronome::build_beat_grid_from_beats(&beats, dur);
-        if grid.is_empty() {
-            let fb = metronome::build_beat_schedule(None, &[], 0, resolve_fallback_bpm(a), dur);
-            metronome::build_beat_grid_from_beats(&fb, dur)
-        } else {
-            grid
-        }
+        None
+    }
+}
+
+fn current_beat_grid(a: &App) -> metronome::BeatGrid {
+    if let Some(grid) = current_tab_beat_grid(a) {
+        return grid;
+    }
+    let dur = if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+    };
+    let beats = a.play_metro.current_beats();
+    let grid = metronome::build_beat_grid_from_beats(&beats, dur);
+    if grid.is_empty() {
+        let fb = metronome::build_beat_schedule(None, &[], 0, resolve_fallback_bpm(a), dur);
+        metronome::build_beat_grid_from_beats(&fb, dur)
+    } else {
+        grid
     }
 }
 
@@ -2261,7 +2329,14 @@ fn update_loop_controls(a: &App) {
     };
     let sel = selected_saved_loop(a);
     let has_sel = sel.is_some();
-    let (start_v, end_v) = sel.map(|l| (l.start_s, l.end_s)).unwrap_or((0.0, dur));
+    let tab_grid = if sel.is_some_and(|l| l.start_coord.is_some() && l.end_coord.is_some()) {
+        current_tab_beat_grid(a)
+    } else {
+        None
+    };
+    let (start_v, end_v) = sel
+        .map(|l| metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref()))
+        .unwrap_or((0.0, dur));
     if let Some(ref la) = a.loop_start_lbl {
         la.set_text(&fmt_time_cs(start_v));
         if has_sel {
@@ -2401,6 +2476,7 @@ fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
 fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
     let is_preroll = {
         let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
         let grid = current_beat_grid(&a);
         let plan = metronome::plan_loop_count_in(&grid, loop_start_s, a.loop_silent_count_in);
         let mode = plan.mode;
@@ -2429,6 +2505,7 @@ fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
 fn toggle_loop_count_in(app: &Rc<RefCell<App>>) {
     let next_playing_tabs = {
         let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
         a.loop_count_in = !a.loop_count_in;
         if !a.loop_count_in {
             let cancelled = a.play_metro.cancel_count_in();
@@ -2477,25 +2554,30 @@ fn refresh_loop_btn(a: &App) {
 fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
     if !a.loop_enabled {
         a.loop_range = None;
+        a.last_loop_check_pos = None;
         a.player.clear_ab_loop(false);
     } else if let Some(l) = selected_saved_loop(a).cloned() {
-        a.loop_range = Some((l.start_s, l.end_s));
+        let tab_grid = current_tab_beat_grid(a);
+        let (la, lb) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
+        a.loop_range = Some((la, lb));
         if seek_to_start {
-            a.cur_pos = l.start_s;
-            snap_tab_clock(a, Some(l.start_s));
+            a.last_loop_check_pos = None;
+            a.cur_pos = la;
+            snap_tab_clock(a, Some(la));
         }
         if a.loop_count_in {
             // When Count-In is ON, loop wraps are driven by the Count-In scheduler
             // rather than silent mpv A-B wrap.
             a.player.clear_ab_loop(false);
             if seek_to_start {
-                a.player.seek(l.start_s);
+                a.player.seek(la);
             }
         } else {
-            a.player.set_ab_loop(l.start_s, l.end_s, false, seek_to_start);
+            a.player.set_ab_loop(la, lb, false, seek_to_start);
         }
     } else {
         a.loop_range = None;
+        a.last_loop_check_pos = None;
         a.player.clear_ab_loop(true);
     }
     update_loop_controls(a);
@@ -2508,6 +2590,7 @@ fn deselect_active_loop(app: &Rc<RefCell<App>>) {
     {
         let mut a = app.borrow_mut();
         cancel_loop_count_in(&mut a);
+        a.last_loop_check_pos = None;
         a.selected_loop_id = None;
         sync_active_loop_to_player(&mut a, false);
     }
@@ -2520,6 +2603,7 @@ fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
         if !enabled {
             cancel_loop_count_in(&mut a);
         }
+        a.last_loop_check_pos = None;
         a.loop_enabled = enabled;
         sync_active_loop_to_player(&mut a, false);
     }
@@ -2529,6 +2613,7 @@ fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
 fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
     let start_ci_at = {
         let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
         if a.loop_enabled && a.selected_loop_id.as_deref() == Some(loop_id) {
             cancel_loop_count_in(&mut a);
             a.selected_loop_id = None;
@@ -2539,8 +2624,10 @@ fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
             a.selected_loop_id = Some(loop_id.to_string());
             a.loop_enabled = true;
             if a.cur_playing && a.loop_count_in {
+                let tab_grid = current_tab_beat_grid(&a);
+                let (la, _) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
                 sync_active_loop_to_player(&mut a, false);
-                Some(l.start_s)
+                Some(la)
             } else {
                 sync_active_loop_to_player(&mut a, true);
                 None
@@ -2594,6 +2681,8 @@ fn add_loop_from_range(
                 a.selected_loop_id = new_id;
                 a.loop_enabled = true;
                 a.editing_loop_id = None;
+                a.editing_loop_entry = None;
+                a.last_loop_check_pos = None;
                 if seek && a.cur_playing && a.loop_count_in {
                     cancel_loop_count_in(&mut a);
                     sync_active_loop_to_player(&mut a, false);
@@ -2646,15 +2735,16 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
             return;
         };
         let grid = current_beat_grid(&a);
+        let (cur_start, cur_end) = metronome::resolve_saved_loop_bounds(&cur, Some(&grid));
         let stepped = if is_start {
-            grid.step_range_start(cur.start_s, cur.end_s, delta_beats)
+            grid.step_range_start(cur_start, cur_end, delta_beats)
         } else {
-            grid.step_range_end(cur.start_s, cur.end_s, delta_beats)
+            grid.step_range_end(cur_start, cur_end, delta_beats)
         };
         let Some((s_step, e_step)) = stepped else {
             return;
         };
-        if (s_step.start_s - cur.start_s).abs() < 1e-4 && (e_step.end_s - cur.end_s).abs() < 1e-4 {
+        if (s_step.start_s - cur_start).abs() < 1e-4 && (e_step.end_s - cur_end).abs() < 1e-4 {
             return;
         }
         let next = SavedLoop {
@@ -2672,6 +2762,7 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
                     sm.loops = saved.clone();
                 }
                 a.saved_loops = saved;
+                a.last_loop_check_pos = None;
                 let seek_now = is_start && a.loop_enabled;
                 if seek_now {
                     cancel_loop_count_in(&mut a);
@@ -2693,6 +2784,7 @@ fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) {
         let mut a = app.borrow_mut();
         if a.editing_loop_id.as_deref() == Some(loop_id) {
             a.editing_loop_id = None;
+            a.editing_loop_entry = None;
         }
         if trimmed.is_empty() {
             true
@@ -2740,9 +2832,11 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
                 a.saved_loops = saved;
                 if a.editing_loop_id.as_deref() == Some(loop_id) {
                     a.editing_loop_id = None;
+                    a.editing_loop_entry = None;
                 }
                 if a.selected_loop_id.as_deref() == Some(loop_id) {
                     cancel_loop_count_in(&mut a);
+                    a.last_loop_check_pos = None;
                     a.selected_loop_id = None;
                     sync_active_loop_to_player(&mut a, false);
                 } else {
@@ -2762,7 +2856,20 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
 
 fn sync_tab_loops(a: &App) {
     if let Some(ref tc) = a.tab_canvas {
-        let loops: Vec<(f64, f64)> = a.saved_loops.iter().map(|l| (l.start_s, l.end_s)).collect();
+        let tab_grid = if a
+            .saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+        {
+            current_tab_beat_grid(a)
+        } else {
+            None
+        };
+        let loops: Vec<(f64, f64)> = a
+            .saved_loops
+            .iter()
+            .map(|l| metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref()))
+            .collect();
         let active_idx = a
             .selected_loop_id
             .as_deref()
@@ -2856,6 +2963,9 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_engine.is_running() {
             return;
         }
+        if app.borrow().rec_open {
+            set_rec_open(app, false);
+        }
         close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Looper));
         if app.borrow().songs_open {
             set_songs_open(app, false);
@@ -2871,39 +2981,31 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         rebuild_loop_rows(app);
     } else {
         stop_nudge_repeat(app);
-        let mut a = app.borrow_mut();
-        a.editing_loop_id = None;
-        RootExt::set_focus(&a.win, None::<&Widget>);
+        let pending_rename = {
+            let mut a = app.borrow_mut();
+            a.editing_loop_entry.take().and_then(|ent| {
+                a.editing_loop_id
+                    .take()
+                    .map(|id| (id, ent.text().to_string()))
+            })
+        };
+        if let Some((id, txt)) = pending_rename {
+            rename_saved_loop(app, &id, &txt);
+        } else {
+            let mut a = app.borrow_mut();
+            a.editing_loop_id = None;
+            a.editing_loop_entry = None;
+        }
+        RootExt::set_focus(&app.borrow().win, None::<&Widget>);
     }
     let mut a = app.borrow_mut();
     a.loop_open = open;
-    if let Some(ref d) = a.loop_drawer {
-        if open {
-            if let Some(ref btn) = a.loop_btn {
-                position_floating_dropdown(
-                    &a,
-                    d,
-                    btn,
-                    DropdownAlign::End,
-                    a.loop_scroll.as_ref().map(|s| {
-                        let scene_h = if a.markers.is_empty() { -42 } else { 0 };
-                        (
-                            s,
-                            LOOPER_DROPDOWN_EXTRA_H + scene_h,
-                            LOOPER_DROPDOWN_MIN_H,
-                            LOOPER_DROPDOWN_MAX_H,
-                        )
-                    }),
-                );
-            }
-        }
-        d.set_visible(open);
-    }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Looper, open);
     refresh_loop_btn(&a);
 }
 
 fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur) = {
+    let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur, tab_grid) = {
         let a = app.borrow();
         let Some(rb) = a.loop_rows_box.clone() else {
             return;
@@ -2912,6 +3014,15 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             a.cur_dur
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        };
+        let tg = if a
+            .saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+        {
+            current_tab_beat_grid(&a)
+        } else {
+            None
         };
         (
             rb,
@@ -2923,8 +3034,10 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             a.editing_loop_id.clone(),
             a.markers.clone(),
             d,
+            tg,
         )
     };
+    app.borrow_mut().editing_loop_entry = None;
     clear_box(&rows_box);
     if loops.is_empty() {
         let empty = Label::builder()
@@ -2973,6 +3086,7 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                     }
                 });
                 ent.add_controller(fctrl);
+                app.borrow_mut().editing_loop_entry = Some(ent.clone());
                 rb.append(&ent);
                 let ent_g = ent.clone();
                 glib::idle_add_local_once(move || {
@@ -2993,8 +3107,10 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
                     .build();
                 name_lbl.add_css_class("loop-name");
+                let (res_s, res_e) =
+                    metronome::resolve_saved_loop_bounds(item, tab_grid.as_ref());
                 let time_lbl = Label::builder()
-                    .label(&format!("{}–{}", fmt_time(item.start_s), fmt_time(item.end_s)))
+                    .label(&format!("{}–{}", fmt_time(res_s), fmt_time(res_e)))
                     .xalign(1.0)
                     .build();
                 time_lbl.add_css_class("loop-time-meta");
@@ -3097,8 +3213,12 @@ fn recompute_tab_slots(a: &mut App) {
     a.tab_view_sig = Some(sig);
     if let (Some(tc), Some(part)) = (&a.tab_canvas, score.parts.get(p_idx)) {
         tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
-        sync_tab_loops(a);
         tc.set_state(a.cur_pos);
+    }
+    if a.selected_loop_id.is_some() {
+        sync_active_loop_to_player(a, false);
+    } else {
+        sync_tab_loops(a);
     }
     refresh_play_metronome_beats(a);
 }
@@ -3553,6 +3673,7 @@ fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         if a.play_metro.is_count_in_active() {
             cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
             a.player.pause();
             a.cur_playing = false;
             a.anim_active = false;
@@ -3576,6 +3697,7 @@ fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
     }
     let playing = {
         let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
         a.player.toggle_play();
         let snap = a.player.snapshot();
         a.cur_playing = snap.playing;
@@ -3617,6 +3739,7 @@ fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
     let target = {
         let mut a = app.borrow_mut();
         cancel_loop_count_in(&mut a);
+        a.last_loop_check_pos = None;
         let dur = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
@@ -3666,6 +3789,7 @@ fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
         {
             let mut a = app.borrow_mut();
             cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
             a.cur_pos = t;
             snap_tab_clock(&mut a, Some(t));
             a.player.seek(t);
@@ -3780,14 +3904,7 @@ fn set_sound_open(app: &Rc<RefCell<App>>, open: bool) {
     }
     let mut a = app.borrow_mut();
     a.sound_open = open;
-    if let Some(ref d) = a.sound_drawer {
-        if open {
-            if let Some(ref btn) = a.vol_btn {
-                position_floating_dropdown(&a, d, btn, DropdownAlign::Start, None);
-            }
-        }
-        d.set_visible(open);
-    }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Sound, open);
     if let Some(ref b) = a.vol_btn {
         if open {
             b.add_css_class("sound-on");
@@ -3871,6 +3988,7 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                 return ControlFlow::Continue;
             }
             if let Some(ci_mode) = a.play_metro.active_count_in_mode() {
+                a.last_loop_check_pos = None;
                 a.cur_playing = true;
                 if ci_mode == metronome::LoopCountInMode::PreRoll {
                     let snap = a.player.snapshot();
@@ -3902,17 +4020,28 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                         }
                         _ => snap.pos,
                     };
-                    if (snap.playing && audio_now >= lb - 0.04)
-                        || (was_playing && !snap.playing && snap.pos >= lb - 0.5)
-                    {
+                    let prev_pos = a.last_loop_check_pos;
+                    if should_wrap_loop_count_in(
+                        prev_pos,
+                        audio_now,
+                        snap.pos,
+                        snap.playing,
+                        was_playing,
+                        la,
+                        lb,
+                    ) {
+                        a.last_loop_check_pos = None;
                         Some(la)
                     } else {
+                        a.last_loop_check_pos = if snap.playing { Some(audio_now) } else { None };
                         None
                     }
                 } else {
+                    a.last_loop_check_pos = None;
                     None
                 }
             } else {
+                a.last_loop_check_pos = None;
                 None
             };
             if wrap_to.is_none() {
@@ -4053,25 +4182,7 @@ fn set_metronome_open(app: &Rc<RefCell<App>>, open: bool) {
     let mut a = app.borrow_mut();
     a.metro_open = open;
     refresh_metro_dropdown_widgets(&a);
-    if let Some(ref d) = a.metro_drawer {
-        if open {
-            if let Some(ref btn) = a.metro_btn {
-                position_floating_dropdown(&a, d, btn, DropdownAlign::Start, None);
-            }
-        }
-        d.set_visible(open);
-    }
-    if open {
-        if let (Some(d), Some(btn)) = (a.metro_drawer.clone(), a.metro_btn.clone()) {
-            let app_rp = app.clone();
-            glib::idle_add_local_once(move || {
-                let a = app_rp.borrow();
-                if a.metro_open {
-                    position_floating_dropdown(&a, &d, &btn, DropdownAlign::Start, None);
-                }
-            });
-        }
-    }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Metronome, open);
 }
 
 fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {
@@ -5195,6 +5306,7 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         {
             let mut a = app.borrow_mut();
             cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
             a.player.pause();
             a.cur_playing = false;
             a.anim_active = false;
@@ -5447,6 +5559,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         {
             let mut a = app_de.borrow_mut();
             cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
             if !a.rec_engine.is_running() {
                 a.rec_preview.stop();
             }
@@ -5638,7 +5751,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let inst_vol_pct_lbl = Label::builder().label("—").xalign(1.0).build();
     inst_vol_pct_lbl.add_css_class("vol-pct");
     inst_vol_pct_lbl.set_width_chars(5);
-    let (app_ivv, ivp_c, ivb_c) = (app.clone(), inst_vol_pct_lbl.clone(), inst_vol_box.clone());
+    let app_ivv = app.clone();
     inst_vol_scale.connect_value_changed(move |sc| {
         let v = sc.value().round().clamp(0.0, MAX_INSTRUMENT_PCT);
         let mut a = app_ivv.borrow_mut();
@@ -5646,20 +5759,12 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             return;
         }
         a.inst_vol_pct = v;
-        ivp_c.set_text(&format!("{}%", v as i32));
         if a.inst_vol_muted && v > 0.5 {
             a.inst_vol_muted = false;
             a.inst_audio.request_set_mute(false);
         }
-        if a.inst_vol_muted || v <= 0.5 {
-            ivb_c.add_css_class("vol-muted");
-        } else {
-            ivb_c.remove_css_class("vol-muted");
-        }
         a.inst_audio.request_set_volume(v);
-        if let Some(ref ic) = a.inst_vol_icon {
-            ic.queue_draw();
-        }
+        refresh_instrument_vol_widgets(&mut a);
     });
     inst_vol_box.append(&inst_vol_lbl);
     inst_vol_box.append(&inst_vol_btn);
@@ -5934,7 +6039,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let op = !app_rc.borrow().rec_open;
         set_rec_open(&app_rc, op);
     }));
-    rec_btn.set_tooltip_text(Some("Record dry DI takes (R)"));
     right_ctrls.append(&edit_btn);
     right_ctrls.append(&loop_btn);
     right_ctrls.append(&tabs_btn);
@@ -6370,6 +6474,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             {
                 let mut a = app_ts.borrow_mut();
                 cancel_loop_count_in(&mut a);
+                a.last_loop_check_pos = None;
                 RootExt::set_focus(&a.win, None::<&Widget>);
                 let dur = if a.cur_dur > 0.0 {
                     a.cur_dur
@@ -7107,20 +7212,14 @@ fn render_song_info(
             a.markers = new_markers;
             let loops_changed = a.saved_loops != song.loops;
             if loops_changed {
+                a.last_loop_check_pos = None;
                 a.saved_loops = song.loops.clone();
                 if let Some(ref sid) = a.selected_loop_id.clone() {
-                    if let Some(l) = a.saved_loops.iter().find(|x| &x.id == sid) {
-                        if a.loop_enabled {
-                            a.loop_range = Some((l.start_s, l.end_s));
-                        }
-                    } else {
+                    if !a.saved_loops.iter().any(|x| &x.id == sid) {
+                        cancel_loop_count_in(&mut a);
                         a.selected_loop_id = None;
-                        if a.loop_enabled {
-                            a.loop_range = None;
-                        }
                     }
                 }
-                sync_tab_loops(&a);
             }
             a.song = Some(song);
             if markers_changed {
@@ -7129,7 +7228,11 @@ fn render_song_info(
                     ab.set_visible(!a.markers.is_empty());
                 }
             }
-            refresh_player_widgets(&a);
+            if loops_changed {
+                sync_active_loop_to_player(&mut a, false);
+            } else {
+                refresh_player_widgets(&a);
+            }
             (
                 a.songs_open,
                 a.edit_open && markers_changed,
@@ -7190,6 +7293,8 @@ fn render_song_info(
         a.saved_loops = song.loops.clone();
         a.selected_loop_id = None;
         a.editing_loop_id = None;
+        a.editing_loop_entry = None;
+        a.last_loop_check_pos = None;
         a.tabs_open = false;
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
@@ -7615,6 +7720,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         saved_loops: Vec::new(),
         selected_loop_id: None,
         editing_loop_id: None,
+        editing_loop_entry: None,
+        last_loop_check_pos: None,
         count_in_timer: None,
         tabs_open: false,
         tabs_settings_open: false,
@@ -7891,7 +7998,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 return glib::Propagation::Stop;
             }
             if app_k.borrow().editing_loop_id.is_some() {
-                app_k.borrow_mut().editing_loop_id = None;
+                {
+                    let mut a = app_k.borrow_mut();
+                    a.editing_loop_id = None;
+                    a.editing_loop_entry = None;
+                }
                 rebuild_loop_rows(&app_k);
                 return glib::Propagation::Stop;
             }
@@ -7981,6 +8092,24 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
     win.add_controller(kc);
+
+    let app_dw = app.clone();
+    win.connect_default_width_notify(move |_| schedule_reposition_toolbar_dropdowns(&app_dw));
+    let app_dh = app.clone();
+    win.connect_default_height_notify(move |_| schedule_reposition_toolbar_dropdowns(&app_dh));
+    let app_rz = app.clone();
+    win.connect_realize(move |w| {
+        if let Some(surface) = w.surface() {
+            let app_sw = app_rz.clone();
+            surface.connect_notify_local(Some("width"), move |_, _| {
+                schedule_reposition_toolbar_dropdowns(&app_sw);
+            });
+            let app_sh = app_rz.clone();
+            surface.connect_notify_local(Some("height"), move |_, _| {
+                schedule_reposition_toolbar_dropdowns(&app_sh);
+            });
+        }
+    });
 
     let app_cl = app.clone();
     win.connect_close_request(move |_| {
@@ -8219,18 +8348,100 @@ mod tests {
         ];
 
         // Power OFF hides all Loop brackets even when a Loop was selected
-        let off = resolve_timeline_loop_brackets(false, &loops, Some("l1"));
+        let off = resolve_timeline_loop_brackets(false, &loops, Some("l1"), None);
         assert!(off.active.is_none());
         assert!(off.inactive.is_empty());
 
         // Power ON with selected Loop renders active + inactive
-        let on_sel = resolve_timeline_loop_brackets(true, &loops, Some("l1"));
+        let on_sel = resolve_timeline_loop_brackets(true, &loops, Some("l1"), None);
         assert_eq!(on_sel.active, Some((0.0, 8.0)));
         assert_eq!(on_sel.inactive, vec![(16.0, 24.0)]);
 
         // Power ON with no selected Loop (whole-song loop) renders all saved Loops as inactive
-        let on_whole = resolve_timeline_loop_brackets(true, &loops, None);
+        let on_whole = resolve_timeline_loop_brackets(true, &loops, None, None);
         assert!(on_whole.active.is_none());
         assert_eq!(on_whole.inactive, vec![(0.0, 8.0), (16.0, 24.0)]);
+    }
+
+    #[test]
+    fn test_should_wrap_loop_count_in() {
+        let la = 10.0;
+        let lb = 20.0;
+
+        // Seeking past lb (prev_pos cleared to None) must NOT snap back into Count-In
+        assert!(!should_wrap_loop_count_in(None, lb + 5.0, lb + 5.0, true, true, la, lb));
+        assert!(!should_wrap_loop_count_in(None, lb + 0.1, lb + 0.1, true, true, la, lb));
+
+        // Already playing past lb (e.g. after seeking past lb) must NOT snap back
+        assert!(!should_wrap_loop_count_in(
+            Some(lb + 0.2),
+            lb + 0.3,
+            lb + 0.3,
+            true,
+            true,
+            la,
+            lb
+        ));
+
+        // Playing across lb from inside/before lb DOES trigger wrap
+        assert!(should_wrap_loop_count_in(
+            Some(lb - 0.2),
+            lb,
+            lb,
+            true,
+            true,
+            la,
+            lb
+        ));
+        assert!(should_wrap_loop_count_in(
+            Some(lb - 0.15),
+            lb - 0.03,
+            lb - 0.03,
+            true,
+            true,
+            la,
+            lb
+        ));
+
+        // Still well before lb does NOT wrap
+        assert!(!should_wrap_loop_count_in(
+            Some(la + 1.0),
+            la + 1.1,
+            la + 1.1,
+            true,
+            true,
+            la,
+            lb
+        ));
+
+        // Stopped right at loop/EOF end while playing inside loop DOES wrap
+        assert!(should_wrap_loop_count_in(
+            Some(lb - 0.1),
+            lb,
+            lb,
+            false,
+            true,
+            la,
+            lb
+        ));
+        // Stopped after seeking past lb does NOT wrap
+        assert!(!should_wrap_loop_count_in(
+            None,
+            lb + 5.0,
+            lb + 5.0,
+            false,
+            true,
+            la,
+            lb
+        ));
+        assert!(!should_wrap_loop_count_in(
+            Some(lb + 2.0),
+            lb + 2.0,
+            lb + 2.0,
+            false,
+            true,
+            la,
+            lb
+        ));
     }
 }
