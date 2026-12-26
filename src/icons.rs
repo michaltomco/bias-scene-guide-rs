@@ -438,43 +438,6 @@ pub fn draw_gear_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
 }
 
-pub fn draw_loop_mark_icon(cr: &Context, w: f64, h: f64, kind: &str) {
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    cr.set_line_cap(LineCap::Round);
-    cr.set_line_join(LineJoin::Round);
-    match kind {
-        "start" => {
-            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
-            cr.set_line_width(2.0);
-            cr.move_to(cx + 2.6, cy - 4.5);
-            cr.line_to(cx - 2.6, cy - 4.5);
-            cr.line_to(cx - 2.6, cy + 4.5);
-            cr.line_to(cx + 2.6, cy + 4.5);
-            let _ = cr.stroke();
-        }
-        "end" => {
-            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
-            cr.set_line_width(2.0);
-            cr.move_to(cx - 2.6, cy - 4.5);
-            cr.line_to(cx + 2.6, cy - 4.5);
-            cr.line_to(cx + 2.6, cy + 4.5);
-            cr.line_to(cx - 2.6, cy + 4.5);
-            let _ = cr.stroke();
-        }
-        "single" => {
-            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
-            rounded_rect(cr, cx - 4.0, cy - 4.0, 8.0, 8.0, 1.4);
-            let _ = cr.fill();
-        }
-        _ => {
-            cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
-            cr.set_line_width(1.4);
-            cr.arc(cx, cy, 4.0, 0.0, 2.0 * PI);
-            let _ = cr.stroke();
-        }
-    }
-}
-
 pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, visible: bool, hidden: bool, launching: bool) {
     let crossed = !visible && !hidden && !launching;
     let col = if visible {
@@ -574,4 +537,22 @@ pub fn draw_metronome_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
     cr.arc(cx + 2.8, cy - 0.8, 1.45, 0.0, 2.0 * PI);
     let _ = cr.fill();
+}
+
+pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0 + 0.5);
+    let r = 4.6;
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_width(1.7);
+    cr.arc(cx, cy, r, -PI * 0.5 + 0.62, PI * 1.5 - 0.62);
+    let _ = cr.stroke();
+    cr.move_to(cx, cy - r - 1.2);
+    cr.line_to(cx, cy - 0.6);
+    let _ = cr.stroke();
 }

@@ -413,6 +413,7 @@ impl MpvPlayer {
         }
     }
 
+    #[allow(dead_code)]
     pub fn set_file_loop(&self, enabled: bool) {
         let alive = {
             let mut st = self.state.lock().unwrap();

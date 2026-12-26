@@ -779,6 +779,7 @@ mod tests {
             },
             default_inst: "bass".to_string(),
             linked: LinkedPresets::default(),
+            loops: Vec::new(),
         };
         let (out_dir, slots) = load_or_seed_slots(Some(&dir), &song, "bass", &[], None);
         assert_eq!(out_dir, dir);
@@ -840,6 +841,7 @@ mod tests {
                 timelines: Timelines::default(),
                 default_inst: "bass".to_string(),
                 linked: LinkedPresets::default(),
+                loops: Vec::new(),
             };
             let (_, slots) = load_or_seed_slots(Some(pneuma), &song, "bass", &[], None);
             assert_eq!(slots.len(), 4);
@@ -855,6 +857,7 @@ mod tests {
                 timelines: Timelines::default(),
                 default_inst: "bass".to_string(),
                 linked: LinkedPresets::default(),
+                loops: Vec::new(),
             };
             let (_, slots) = load_or_seed_slots(Some(mm), &song, "bass", &[], None);
             assert_eq!(slots.len(), 4);
