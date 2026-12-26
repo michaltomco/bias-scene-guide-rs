@@ -14,6 +14,7 @@ mod stems;
 mod sync_data;
 mod tab_store;
 mod tab_view;
+mod tuner;
 mod ui;
 mod util;
 mod waveform;

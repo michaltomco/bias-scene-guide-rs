@@ -526,6 +526,32 @@ pub fn draw_metronome_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
+pub fn draw_tuner_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    cr.set_line_width(1.6);
+    // Two parallel prongs joined by semicircular U-curve
+    cr.move_to(cx - 3.2, cy - 6.2);
+    cr.line_to(cx - 3.2, cy - 0.4);
+    cr.arc_negative(cx, cy - 0.4, 3.2, PI, 0.0);
+    cr.line_to(cx + 3.2, cy - 6.2);
+    let _ = cr.stroke();
+    // Vertical stem
+    cr.move_to(cx, cy + 2.8);
+    cr.line_to(cx, cy + 6.0);
+    let _ = cr.stroke();
+    // Foot dot
+    cr.arc(cx, cy + 6.1, 1.15, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+}
+
 pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let col = if active {
         (0.08, 0.08, 0.08, 1.0)

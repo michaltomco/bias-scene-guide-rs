@@ -18,6 +18,7 @@ use crate::song_store::{
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
 use crate::tab_store::{self, SyncAnchor};
 use crate::tab_view::{BeatPick, TabCanvas};
+use crate::tuner::{NotePitch, TunerEngine, TunerUpdate, DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ};
 use crate::util::{
     ctl_sock_path, fmt_offset, fmt_time, fmt_time_cs, mtime_secs, parse_offset, parse_time,
     songs_dir_path, songs_file_path, state_file_path,
@@ -56,6 +57,7 @@ thread_local! {
     static REC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static STEM_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    static TUNER_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
 }
 
 const TIMELINE_PAD: f64 = 5.5;
@@ -78,6 +80,7 @@ const LOOPER_DROPDOWN_EXTRA_H: i32 = 196;
 const LOOPER_DROPDOWN_MIN_H: i32 = 84;
 const LOOPER_DROPDOWN_MAX_H: i32 = 340;
 const METRO_DROPDOWN_W: i32 = 232;
+const TUNER_DROPDOWN_W: i32 = 248;
 const WIDTH_PRESETS: [i32; 4] = [720, 860, 1040, 1260];
 const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
 
@@ -314,6 +317,17 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .metro-preset-btn:hover { background: #363636; color: #ffffff; }
 .metro-preset-btn.metro-preset-on { background: #ea9e24; color: #141414; }
 .metro-preset-btn.metro-preset-on:hover { background: #f0ab3a; color: #141414; }
+.tuner-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
+.tuner-btn:hover { background: #383838; color: #efefef; }
+.tuner-btn.tuner-on { background: #ea9e24; color: #141414; }
+.tuner-btn.tuner-on:hover { background: #f0ab3a; color: #141414; }
+.tuner-drawer { padding: 8px 10px; }
+.tuner-ref-lbl { font: 600 10px monospace; color: #8c8c8c; padding: 0 2px; }
+.tuner-ref-btn { background: #262626; color: #b0b0b0; border-radius: 5px; font: 700 11px monospace; min-width: 22px; min-height: 22px; padding: 0; }
+.tuner-ref-btn:hover { background: #363636; color: #efefef; }
+.tuner-mute-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 26px; min-height: 26px; padding: 0; }
+.tuner-mute-btn:hover { background: #383838; color: #efefef; }
+.tuner-mute-btn:disabled { opacity: 0.38; }
 .song-add-btn { background: #262626; color: #ea9e24; border: 1px dashed #4a4a4a; border-radius: 6px; font: 600 11px sans-serif; min-height: 28px; padding: 4px 10px; }
 .song-add-btn:hover { background: #303030; border-color: #ea9e24; color: #f5b342; }
 .song-add-btn.stem-running { background: rgba(234, 158, 36, 0.16); border-style: solid; border-color: rgba(234, 158, 36, 0.65); color: #f5b342; }
@@ -367,6 +381,7 @@ struct DropdownPos {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolbarDropdown {
     Metronome,
+    Tuner,
     Sound,
     BiasSound,
     Edit,
@@ -376,6 +391,7 @@ enum ToolbarDropdown {
 impl ToolbarDropdown {
     const ALL: &'static [ToolbarDropdown] = &[
         ToolbarDropdown::Metronome,
+        ToolbarDropdown::Tuner,
         ToolbarDropdown::Sound,
         ToolbarDropdown::BiasSound,
         ToolbarDropdown::Edit,
@@ -548,6 +564,7 @@ fn position_floating_dropdown(
 fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
     match which {
         ToolbarDropdown::Metronome => a.metro_open,
+        ToolbarDropdown::Tuner => a.tuner_open,
         ToolbarDropdown::Sound => a.sound_open,
         ToolbarDropdown::BiasSound => a.bias_sound_open,
         ToolbarDropdown::Edit => a.edit_open,
@@ -558,6 +575,7 @@ fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
 fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>, Option<gtk4::Box>) {
     match which {
         ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
+        ToolbarDropdown::Tuner => (a.tuner_btn.clone(), a.tuner_drawer.clone()),
         ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
         ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
@@ -568,6 +586,7 @@ fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>,
 fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
     match which {
         ToolbarDropdown::Metronome => set_metronome_open(app, open),
+        ToolbarDropdown::Tuner => set_tuner_open(app, open),
         ToolbarDropdown::Sound => set_sound_open(app, open),
         ToolbarDropdown::BiasSound => set_bias_sound_open(app, open),
         ToolbarDropdown::Edit => set_edit_open(app, open),
@@ -585,6 +604,7 @@ fn other_pinned_dropdown_open(a: &App, except: ToolbarDropdown) -> bool {
         }
         let pinned_open = match dd {
             ToolbarDropdown::Metronome => a.metro_open,
+            ToolbarDropdown::Tuner => a.tuner_open,
             ToolbarDropdown::Edit => a.edit_open,
             ToolbarDropdown::Looper => a.loop_open,
             ToolbarDropdown::Sound => a.sound_open && a.sound_hover.pinned,
@@ -639,7 +659,10 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
         return;
     };
     match which {
-        ToolbarDropdown::Metronome | ToolbarDropdown::Sound | ToolbarDropdown::BiasSound => {
+        ToolbarDropdown::Metronome
+        | ToolbarDropdown::Tuner
+        | ToolbarDropdown::Sound
+        | ToolbarDropdown::BiasSound => {
             position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
         }
         ToolbarDropdown::Edit => {
@@ -1045,6 +1068,23 @@ pub struct App {
     metro_scale: Option<Scale>,
     metro_pct: Option<Label>,
     metro_preset_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
+
+    // Tuner state & widgets
+    tuner_open: bool,
+    tuner_a4_hz: f64,
+    tuner_engine: TunerEngine,
+    tuner_emit: Option<Arc<dyn Fn(TunerUpdate) + Send + Sync>>,
+    tuner_pitch: Option<NotePitch>,
+    tuner_active: bool,
+    tuner_level: f32,
+    tuner_error: Option<String>,
+    tuner_btn: Option<Button>,
+    tuner_icon: Option<DrawingArea>,
+    tuner_drawer: Option<gtk4::Box>,
+    tuner_canvas: Option<DrawingArea>,
+    tuner_ref_lbl: Option<Label>,
+    tuner_mute_btn: Option<Button>,
+    tuner_mute_icon: Option<DrawingArea>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4741,6 +4781,12 @@ fn refresh_instrument_vol_widgets(a: &mut App) {
     if let Some(ref ic) = a.inst_vol_icon {
         ic.queue_draw();
     }
+    if let Some(ref btn) = a.tuner_mute_btn {
+        btn.set_sensitive(avail);
+    }
+    if let Some(ref ic) = a.tuner_mute_icon {
+        ic.queue_draw();
+    }
 }
 
 fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
@@ -5265,6 +5311,315 @@ fn set_metronome_open(app: &Rc<RefCell<App>>, open: bool) {
     a.metro_open = open;
     refresh_metro_dropdown_widgets(&a);
     show_toolbar_dropdown(app, &a, ToolbarDropdown::Metronome, open);
+}
+
+fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
+    let clamped = hz.round().clamp(MIN_A4_HZ, MAX_A4_HZ);
+    let mut a = app.borrow_mut();
+    a.tuner_a4_hz = clamped;
+    a.tuner_engine.set_a4_hz(clamped);
+    if let Some(ref lbl) = a.tuner_ref_lbl {
+        lbl.set_text(&format!("A4 {}", clamped as i32));
+    }
+    if let Some(ref cv) = a.tuner_canvas {
+        cv.queue_draw();
+    }
+}
+
+fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
+    if open {
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Tuner));
+        if app.borrow().songs_open {
+            set_songs_open(app, false);
+        }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
+    } else {
+        let a = app.borrow();
+        RootExt::set_focus(&a.win, None::<&Widget>);
+    }
+    let start_args = {
+        let mut a = app.borrow_mut();
+        a.tuner_open = open;
+        a.tuner_pitch = None;
+        a.tuner_active = false;
+        a.tuner_level = 0.0;
+        a.tuner_error = None;
+        if let Some(ref btn) = a.tuner_btn {
+            if open {
+                btn.add_css_class("tuner-on");
+            } else {
+                btn.remove_css_class("tuner-on");
+            }
+        }
+        if let Some(ref ic) = a.tuner_icon {
+            ic.queue_draw();
+        }
+        if let Some(ref cv) = a.tuner_canvas {
+            cv.queue_draw();
+        }
+        show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, open);
+        if open {
+            Some((
+                a.tuner_engine.clone(),
+                a.rec_input_port.clone(),
+                a.tuner_emit.clone(),
+            ))
+        } else {
+            a.tuner_engine.stop();
+            None
+        }
+    };
+    if let Some((engine, port, Some(emit))) = start_args {
+        engine.start(port, move |u| emit(u));
+    }
+}
+
+fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
+    // Card background
+    icons::rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 7.0);
+    cr.set_source_rgba(0.086, 0.086, 0.086, 1.0);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0.165, 0.165, 0.165, 1.0);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    if let Some(ref err) = a.tuner_error {
+        cr.set_source_rgba(0.922, 0.341, 0.322, 0.95);
+        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.set_font_size(12.0);
+        let title = "No DI input found";
+        if let Ok(ext) = cr.text_extents(title) {
+            cr.move_to((w - ext.width()) * 0.5 - ext.x_bearing(), h * 0.44);
+            let _ = cr.show_text(title);
+        }
+        cr.set_source_rgba(0.65, 0.65, 0.65, 0.9);
+        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Normal);
+        cr.set_font_size(10.0);
+        let first_line = err.lines().next().unwrap_or(err.as_str());
+        let clipped: String = if first_line.chars().count() > 36 {
+            format!("{}…", first_line.chars().take(35).collect::<String>())
+        } else {
+            first_line.to_string()
+        };
+        if let Ok(ext) = cr.text_extents(&clipped) {
+            cr.move_to((w - ext.width()) * 0.5 - ext.x_bearing(), h * 0.60);
+            let _ = cr.show_text(&clipped);
+        }
+        return;
+    }
+
+    let emerald = (0.239, 0.780, 0.459, 1.0);
+    let amber = (0.918, 0.620, 0.141, 1.0);
+    let coral = (0.922, 0.341, 0.322, 1.0);
+    let dim_hold = (0.467, 0.467, 0.467, 1.0);
+    let idle_col = (0.282, 0.282, 0.282, 1.0);
+
+    let pitch = a.tuner_pitch;
+    let active = a.tuner_active;
+    let status_col = match pitch {
+        None => idle_col,
+        Some(_) if !active => dim_hold,
+        Some(p) if p.cents.abs() <= 5.0 => emerald,
+        Some(p) if p.cents.abs() <= 15.0 => amber,
+        Some(_) => coral,
+    };
+
+    // 1. Optional target string pills from active tab part
+    let string_midis: Vec<i32> = a
+        .tab_score
+        .as_ref()
+        .and_then(|sc| sc.parts.get(a.tab_part_idx))
+        .filter(|pt| pt.is_fretted && !pt.tuning_midi.is_empty())
+        .map(|pt| pt.tuning_midi.iter().rev().copied().collect())
+        .unwrap_or_default();
+    let has_strings = !string_midis.is_empty();
+    if has_strings {
+        let count = string_midis.len();
+        let gap = 3.0;
+        let pad_x = 10.0;
+        let avail_w = w - pad_x * 2.0 - gap * (count.saturating_sub(1) as f64);
+        let pill_w = (avail_w / count as f64).min(36.0);
+        let total_w = pill_w * count as f64 + gap * (count.saturating_sub(1) as f64);
+        let start_x = (w - total_w) * 0.5;
+        let py = 8.0;
+        let ph = 18.0;
+        cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.set_font_size(9.5);
+        for (i, &m) in string_midis.iter().enumerate() {
+            let px = start_x + i as f64 * (pill_w + gap);
+            let is_match = pitch.map(|p| p.midi == m).unwrap_or(false);
+            let in_tune = is_match && active && pitch.map(|p| p.cents.abs() <= 5.0).unwrap_or(false);
+            icons::rounded_rect(cr, px, py, pill_w, ph, 4.0);
+            if is_match && active {
+                let c = if in_tune { emerald } else { amber };
+                cr.set_source_rgba(c.0, c.1, c.2, 0.92);
+                let _ = cr.fill();
+                cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+            } else if is_match {
+                cr.set_source_rgba(0.16, 0.16, 0.16, 1.0);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(0.55, 0.55, 0.55, 0.85);
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+                cr.set_source_rgba(0.75, 0.75, 0.75, 0.9);
+            } else {
+                cr.set_source_rgba(0.13, 0.13, 0.13, 1.0);
+                let _ = cr.fill();
+                cr.set_source_rgba(0.45, 0.45, 0.45, 0.9);
+            }
+            let lbl = gp_parser::midi_to_note_name(m, true).replace('#', "♯");
+            if let Ok(ext) = cr.text_extents(&lbl) {
+                cr.move_to(
+                    px + (pill_w - ext.width()) * 0.5 - ext.x_bearing(),
+                    py + (ph - ext.height()) * 0.5 - ext.y_bearing(),
+                );
+                let _ = cr.show_text(&lbl);
+            }
+        }
+    }
+
+    // 2. Large Note + Octave
+    let note_y = if has_strings { 70.0 } else { 58.0 };
+    cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3);
+    if let Some(p) = pitch {
+        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.set_font_size(44.0);
+        let n_ext = cr.text_extents(p.note_name).ok();
+        let n_w = n_ext.map(|e| e.x_advance()).unwrap_or(28.0);
+        let oct_str = p.octave.to_string();
+        cr.set_font_size(18.0);
+        let o_ext = cr.text_extents(&oct_str).ok();
+        let o_w = o_ext.map(|e| e.x_advance()).unwrap_or(10.0);
+        let start_x = (w - (n_w + o_w + 1.0)) * 0.5;
+        cr.set_font_size(44.0);
+        cr.move_to(start_x, note_y);
+        let _ = cr.show_text(p.note_name);
+        cr.set_font_size(18.0);
+        cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3 * 0.85);
+        cr.move_to(start_x + n_w + 1.0, note_y + 2.0);
+        let _ = cr.show_text(&oct_str);
+    } else {
+        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.set_font_size(38.0);
+        if let Ok(ext) = cr.text_extents("—") {
+            cr.move_to((w - ext.width()) * 0.5 - ext.x_bearing(), note_y - 4.0);
+            let _ = cr.show_text("—");
+        }
+    }
+
+    // 3. Precision -50¢ .. +50¢ meter bar
+    let meter_y = if has_strings { 95.0 } else { 88.0 };
+    let x0 = 26.0;
+    let x1 = w - 26.0;
+    let cx = w * 0.5;
+    let half_w = (x1 - x0) * 0.5;
+
+    // Subtle track
+    icons::rounded_rect(cr, x0, meter_y - 3.0, x1 - x0, 6.0, 3.0);
+    cr.set_source_rgba(0.145, 0.145, 0.145, 1.0);
+    let _ = cr.fill();
+
+    // Emerald center target zone (±5¢)
+    let zone_half = half_w * (5.0 / 50.0);
+    icons::rounded_rect(cr, cx - zone_half, meter_y - 3.0, zone_half * 2.0, 6.0, 2.0);
+    cr.set_source_rgba(emerald.0, emerald.1, emerald.2, 0.28);
+    let _ = cr.fill();
+
+    // Tick marks every 10¢
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    for step in -5i32..=5 {
+        let tx = cx + (step as f64 / 5.0) * half_w;
+        let is_major = step == 0 || step.abs() == 5;
+        let tick_h = if step == 0 {
+            9.0
+        } else if is_major {
+            6.5
+        } else {
+            4.5
+        };
+        if step == 0 {
+            cr.set_source_rgba(emerald.0, emerald.1, emerald.2, 0.85);
+            cr.set_line_width(1.6);
+        } else {
+            cr.set_source_rgba(0.36, 0.36, 0.36, 0.85);
+            cr.set_line_width(1.0);
+        }
+        cr.move_to(tx, meter_y - tick_h);
+        cr.line_to(tx, meter_y + tick_h);
+        let _ = cr.stroke();
+    }
+
+    // Flat / Sharp end labels
+    cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+    cr.set_font_size(12.0);
+    let flat_lit = active && pitch.map(|p| p.cents < -5.0).unwrap_or(false);
+    let sharp_lit = active && pitch.map(|p| p.cents > 5.0).unwrap_or(false);
+    let fc = if flat_lit { status_col } else { (0.38, 0.38, 0.38, 1.0) };
+    cr.set_source_rgba(fc.0, fc.1, fc.2, fc.3);
+    if let Ok(ext) = cr.text_extents("♭") {
+        cr.move_to(12.0 - ext.width() * 0.5 - ext.x_bearing(), meter_y + 4.5);
+        let _ = cr.show_text("♭");
+    }
+    let sc = if sharp_lit { status_col } else { (0.38, 0.38, 0.38, 1.0) };
+    cr.set_source_rgba(sc.0, sc.1, sc.2, sc.3);
+    if let Ok(ext) = cr.text_extents("♯") {
+        cr.move_to(w - 12.0 - ext.width() * 0.5 - ext.x_bearing(), meter_y + 4.5);
+        let _ = cr.show_text("♯");
+    }
+
+    // Indicator needle/pill
+    if let Some(p) = pitch {
+        let frac = (p.cents / 50.0).clamp(-1.0, 1.0);
+        let nx = cx + frac * half_w;
+        if active && p.cents.abs() <= 5.0 {
+            cr.set_source_rgba(emerald.0, emerald.1, emerald.2, 0.28);
+            cr.arc(nx, meter_y, 9.0, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        icons::rounded_rect(cr, nx - 3.0, meter_y - 11.0, 6.0, 22.0, 3.0);
+        cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3);
+        let _ = cr.fill();
+    }
+
+    // 4. Numeric readout row (cents left, Hz right)
+    let read_y = h - 22.0;
+    cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+    cr.set_font_size(11.0);
+    let (cents_txt, hz_txt, txt_col) = match pitch {
+        Some(p) => (
+            format!("{:+.1}¢", p.cents),
+            format!("{:.1} Hz", p.freq_hz),
+            if active { status_col } else { dim_hold },
+        ),
+        None => ("—".to_string(), "—".to_string(), (0.40, 0.40, 0.40, 1.0)),
+    };
+    cr.set_source_rgba(txt_col.0, txt_col.1, txt_col.2, txt_col.3);
+    cr.move_to(14.0, read_y);
+    let _ = cr.show_text(&cents_txt);
+    cr.set_source_rgba(0.62, 0.62, 0.62, if pitch.is_some() { 1.0 } else { 0.55 });
+    if let Ok(ext) = cr.text_extents(&hz_txt) {
+        cr.move_to(w - 14.0 - ext.width() - ext.x_bearing(), read_y);
+        let _ = cr.show_text(&hz_txt);
+    }
+
+    // 5. Thin DI input level bar along bottom
+    let lvl = a.tuner_level.clamp(0.0, 1.0) as f64;
+    let bar_x = 12.0;
+    let bar_w = w - 24.0;
+    let bar_y = h - 10.0;
+    let bar_h = 3.0;
+    icons::rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 1.5);
+    cr.set_source_rgba(0.14, 0.14, 0.14, 1.0);
+    let _ = cr.fill();
+    if lvl > 0.01 {
+        let lc = if lvl > 0.78 { amber } else { emerald };
+        icons::rounded_rect(cr, bar_x, bar_y, (bar_w * lvl).max(3.0), bar_h, 1.5);
+        cr.set_source_rgba(lc.0, lc.1, lc.2, 0.9);
+        let _ = cr.fill();
+    }
 }
 
 fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {
@@ -7167,6 +7522,134 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_btn.add_controller(ms_scroll);
     left_ctrls.append(&metro_btn);
 
+    let tuner_btn = Button::new();
+    tuner_btn.add_css_class("tuner-btn");
+    if app.borrow().tuner_open {
+        tuner_btn.add_css_class("tuner-on");
+    }
+    tuner_btn.set_valign(Align::Center);
+    tuner_btn.set_focusable(false);
+    tuner_btn.set_focus_on_click(false);
+    tuner_btn.set_tooltip_text(Some("Tuner (U)"));
+    let tuner_icon = DrawingArea::new();
+    tuner_icon.set_content_width(18);
+    tuner_icon.set_content_height(16);
+    tuner_icon.set_halign(Align::Center);
+    tuner_icon.set_valign(Align::Center);
+    let app_ti = app.clone();
+    tuner_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_tuner_icon(cr, w as f64, h as f64, app_ti.borrow().tuner_open);
+    });
+    tuner_btn.set_child(Some(&tuner_icon));
+    let app_tc = app.clone();
+    tuner_btn.connect_clicked(move |_| {
+        let next = !app_tc.borrow().tuner_open;
+        set_tuner_open(&app_tc, next);
+    });
+    left_ctrls.append(&tuner_btn);
+
+    // Floating Tuner dropdown (attached to card_overlay in render_song_info)
+    let tuner_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    tuner_drawer.add_css_class("tuner-drawer");
+    tuner_drawer.set_focusable(false);
+
+    let tuner_canvas = DrawingArea::new();
+    tuner_canvas.set_content_width(228);
+    tuner_canvas.set_content_height(148);
+    let app_tg = app.clone();
+    tuner_canvas.set_draw_func(move |_da, cr, w, h| {
+        let a = app_tg.borrow();
+        draw_tuner_gauge(cr, w as f64, h as f64, &a);
+    });
+    tuner_drawer.append(&tuner_canvas);
+
+    let tuner_footer = gtk4::Box::new(Orientation::Horizontal, 4);
+    tuner_footer.set_valign(Align::Center);
+
+    let tuner_ref_minus = Button::with_label("−");
+    tuner_ref_minus.add_css_class("tuner-ref-btn");
+    tuner_ref_minus.set_focusable(false);
+    tuner_ref_minus.set_focus_on_click(false);
+    tuner_ref_minus.set_tooltip_text(Some("Lower reference pitch (−1 Hz)"));
+    let app_trm = app.clone();
+    tuner_ref_minus.connect_clicked(move |_| {
+        let hz = app_trm.borrow().tuner_a4_hz - 1.0;
+        set_tuner_a4(&app_trm, hz);
+    });
+
+    let init_a4 = app.borrow().tuner_a4_hz;
+    let tuner_ref_lbl = Label::builder()
+        .label(&format!("A4 {}", init_a4 as i32))
+        .build();
+    tuner_ref_lbl.add_css_class("tuner-ref-lbl");
+    tuner_ref_lbl.set_tooltip_text(Some("Scroll ±1 Hz, double-click to reset to 440 Hz"));
+    let ref_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_trs = app.clone();
+    ref_scroll.connect_scroll(move |_c, _dx, dy| {
+        let delta = if dy > 0.0 { -1.0 } else { 1.0 };
+        let hz = app_trs.borrow().tuner_a4_hz + delta;
+        set_tuner_a4(&app_trs, hz);
+        glib::Propagation::Stop
+    });
+    tuner_ref_lbl.add_controller(ref_scroll);
+    let ref_dbl = GestureClick::new();
+    let app_trd = app.clone();
+    ref_dbl.connect_pressed(move |_g, n_press, _x, _y| {
+        if n_press == 2 {
+            set_tuner_a4(&app_trd, DEFAULT_A4_HZ);
+        }
+    });
+    tuner_ref_lbl.add_controller(ref_dbl);
+
+    let tuner_ref_plus = Button::with_label("+");
+    tuner_ref_plus.add_css_class("tuner-ref-btn");
+    tuner_ref_plus.set_focusable(false);
+    tuner_ref_plus.set_focus_on_click(false);
+    tuner_ref_plus.set_tooltip_text(Some("Raise reference pitch (+1 Hz)"));
+    let app_trp = app.clone();
+    tuner_ref_plus.connect_clicked(move |_| {
+        let hz = app_trp.borrow().tuner_a4_hz + 1.0;
+        set_tuner_a4(&app_trp, hz);
+    });
+
+    let tuner_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    tuner_spacer.set_hexpand(true);
+
+    let tuner_mute_btn = Button::new();
+    tuner_mute_btn.add_css_class("tuner-mute-btn");
+    tuner_mute_btn.set_valign(Align::Center);
+    tuner_mute_btn.set_focusable(false);
+    tuner_mute_btn.set_focus_on_click(false);
+    tuner_mute_btn.set_tooltip_text(Some("Mute BIAS FX 2 while tuning"));
+    tuner_mute_btn.set_sensitive(app.borrow().inst_available);
+    let tuner_mute_icon = DrawingArea::new();
+    tuner_mute_icon.set_content_width(16);
+    tuner_mute_icon.set_content_height(14);
+    tuner_mute_icon.set_halign(Align::Center);
+    tuner_mute_icon.set_valign(Align::Center);
+    let app_tmi = app.clone();
+    tuner_mute_icon.set_draw_func(move |_da, cr, w, h| {
+        let (vol, muted) = {
+            let a = app_tmi.borrow();
+            if a.inst_available {
+                (a.inst_vol_pct, a.inst_vol_muted)
+            } else {
+                (100.0, false)
+            }
+        };
+        icons::draw_vol_icon(cr, w as f64, h as f64, vol, muted);
+    });
+    tuner_mute_btn.set_child(Some(&tuner_mute_icon));
+    let app_tmb = app.clone();
+    tuner_mute_btn.connect_clicked(move |_| toggle_instrument_mute(&app_tmb));
+
+    tuner_footer.append(&tuner_ref_minus);
+    tuner_footer.append(&tuner_ref_lbl);
+    tuner_footer.append(&tuner_ref_plus);
+    tuner_footer.append(&tuner_spacer);
+    tuner_footer.append(&tuner_mute_btn);
+    tuner_drawer.append(&tuner_footer);
+
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     mid_ctrls.set_halign(Align::Center);
 
@@ -8402,6 +8885,13 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.metro_scale = Some(metro_scale);
         a.metro_pct = Some(metro_pct);
         a.metro_preset_btns = metro_preset_btns;
+        a.tuner_btn = Some(tuner_btn);
+        a.tuner_icon = Some(tuner_icon);
+        a.tuner_drawer = Some(tuner_drawer);
+        a.tuner_canvas = Some(tuner_canvas);
+        a.tuner_ref_lbl = Some(tuner_ref_lbl);
+        a.tuner_mute_btn = Some(tuner_mute_btn);
+        a.tuner_mute_icon = Some(tuner_mute_icon);
         refresh_play_metronome_beats(&a);
         refresh_player_widgets(&a);
     }
@@ -8530,6 +9020,12 @@ fn render_song_info(
         a.rec_tab_parts_open = false;
         a.rec_preview.stop();
         a.play_metro.stop();
+        a.tuner_open = false;
+        a.tuner_engine.stop();
+        a.tuner_pitch = None;
+        a.tuner_active = false;
+        a.tuner_level = 0.0;
+        a.tuner_error = None;
         stop_count_in_ui_timer(&mut a);
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
@@ -8854,6 +9350,9 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
     if let Some(metro_drawer) = app.borrow().metro_drawer.clone() {
         configure_floating_dropdown(&card_overlay, &metro_drawer, METRO_DROPDOWN_W);
+    }
+    if let Some(tuner_drawer) = app.borrow().tuner_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &tuner_drawer, TUNER_DROPDOWN_W);
     }
     if let Some(sound_drawer) = app.borrow().sound_drawer.clone() {
         configure_floating_dropdown(&card_overlay, &sound_drawer, SOUND_DROPDOWN_W);
@@ -9187,6 +9686,21 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         metro_scale: None,
         metro_pct: None,
         metro_preset_btns: Vec::new(),
+        tuner_open: false,
+        tuner_a4_hz: DEFAULT_A4_HZ,
+        tuner_engine: TunerEngine::new(DEFAULT_A4_HZ),
+        tuner_emit: None,
+        tuner_pitch: None,
+        tuner_active: false,
+        tuner_level: 0.0,
+        tuner_error: None,
+        tuner_btn: None,
+        tuner_icon: None,
+        tuner_drawer: None,
+        tuner_canvas: None,
+        tuner_ref_lbl: None,
+        tuner_mute_btn: None,
+        tuner_mute_icon: None,
     }));
 
     // Click-away dismissal for floating overlays & Entry focus
@@ -9372,6 +9886,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 glib::Propagation::Stop
             }
             Key::t => { let op = !app_k.borrow().tabs_open; set_tabs_open(&app_k, op); glib::Propagation::Stop }
+            Key::u => { let op = !app_k.borrow().tuner_open; set_tuner_open(&app_k, op); glib::Propagation::Stop }
             Key::s => { let op = !app_k.borrow().songs_open; set_songs_open(&app_k, op); glib::Propagation::Stop }
             Key::p => {
                 let (so, exp, cur_sl) = {
@@ -9417,6 +9932,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             a.rec_engine.stop();
             a.rec_preview.stop();
             a.play_metro.stop();
+            a.tuner_engine.stop();
             a.stem_runner.cancel();
             if let Some(ref d) = a.stem_dialog {
                 d.win.set_visible(false);
@@ -9485,6 +10001,59 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
     app.borrow_mut().stem_emit = Some(stem_emit);
+
+    // Chromatic tuner event drain -> keep latest reading and redraw gauge
+    let (ttx, trx) = std::sync::mpsc::channel::<TunerUpdate>();
+    let t_pending = Arc::new(AtomicBool::new(false));
+    let app_t = app.clone();
+    let t_pending_d = t_pending.clone();
+    let t_drain: Rc<dyn Fn()> = Rc::new(move || {
+        t_pending_d.store(false, Ordering::Release);
+        let mut latest = None;
+        while let Ok(u) = trx.try_recv() {
+            latest = Some(u);
+        }
+        if let Some(u) = latest {
+            let mut a = app_t.borrow_mut();
+            if !a.tuner_open {
+                return;
+            }
+            match u {
+                TunerUpdate::Reading { pitch, active, level } => {
+                    a.tuner_pitch = pitch;
+                    a.tuner_active = active;
+                    a.tuner_level = level;
+                    a.tuner_error = None;
+                }
+                TunerUpdate::Error(msg) => {
+                    a.tuner_error = Some(msg);
+                    a.tuner_pitch = None;
+                    a.tuner_active = false;
+                    a.tuner_level = 0.0;
+                }
+            }
+            if let Some(ref cv) = a.tuner_canvas {
+                cv.queue_draw();
+            }
+        }
+    });
+    TUNER_DRAIN.with(|s| *s.borrow_mut() = Some(t_drain));
+    let t_pending_tx = t_pending;
+    let ttx_m = Arc::new(std::sync::Mutex::new(ttx));
+    let tuner_emit: Arc<dyn Fn(TunerUpdate) + Send + Sync> = Arc::new(move |u| {
+        if let Ok(g) = ttx_m.lock() {
+            let _ = g.send(u);
+        }
+        if !t_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = TUNER_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+    app.borrow_mut().tuner_emit = Some(tuner_emit);
 
     // Single-instance control Unix socket IPC (--record forwarding)
     let (itx, irx) = std::sync::mpsc::channel::<RecordLaunchRequest>();
