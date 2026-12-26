@@ -59,6 +59,13 @@ const SEEK_STEP: f64 = 5.0;
 const VOL_STEP: f64 = 5.0;
 const LOOP_NUDGE: f64 = 0.25;
 const TAB_NUDGE: f64 = 0.05;
+const DROPDOWN_GAP_Y: f64 = 4.0;
+const DROPDOWN_EDGE_PAD: i32 = 12;
+const DROPDOWN_BOTTOM_PAD: i32 = 16;
+const EDIT_DROPDOWN_W: i32 = 310;
+const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
+const EDIT_DROPDOWN_MIN_H: i32 = 84;
+const EDIT_DROPDOWN_MAX_H: i32 = 460;
 const WIDTH_PRESETS: [i32; 4] = [720, 860, 1040, 1260];
 const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
 
@@ -131,7 +138,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-btn:hover { background: #383838; color: #efefef; }
 .edit-btn.edit-on { background: #ea9e24; color: #141414; }
 .edit-btn.edit-on:hover { background: #f0ab3a; color: #141414; }
-.edit-drawer { background: #161616; border-radius: 8px; padding: 8px 10px; }
+.edit-drawer { padding: 8px 10px; }
 .edit-hdr { font: 700 10px sans-serif; color: #6e6e6e; }
 .edit-ord { font: 600 11px monospace; color: #888888; }
 .edit-scene-group { background: #222222; border-radius: 6px; padding: 2px; }
@@ -259,7 +266,202 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .metro-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
+.toolbar-dropdown { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65); }
 "#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+enum DropdownAlign {
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DropdownPos {
+    margin_start: i32,
+    margin_top: i32,
+    max_height: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolbarDropdown {
+    Edit,
+}
+
+impl ToolbarDropdown {
+    const ALL: &'static [ToolbarDropdown] = &[ToolbarDropdown::Edit];
+}
+
+fn compute_floating_dropdown_pos(
+    anchor_x: f64,
+    anchor_y: f64,
+    anchor_w: f64,
+    anchor_h: f64,
+    dropdown_w: i32,
+    overlay_w: i32,
+    overlay_h: i32,
+    extra_h: i32,
+    min_h: i32,
+    max_h: i32,
+    align: DropdownAlign,
+) -> DropdownPos {
+    let raw_x = match align {
+        DropdownAlign::Start => anchor_x,
+        DropdownAlign::Center => anchor_x + (anchor_w - dropdown_w as f64) * 0.5,
+        DropdownAlign::End => anchor_x + anchor_w - dropdown_w as f64,
+    };
+    let min_x = if overlay_w >= dropdown_w + 2 * DROPDOWN_EDGE_PAD {
+        DROPDOWN_EDGE_PAD
+    } else {
+        0
+    };
+    let max_x = (overlay_w - dropdown_w - min_x).max(min_x);
+    let margin_start = (raw_x.round() as i32).clamp(min_x, max_x);
+    let margin_top = ((anchor_y + anchor_h + DROPDOWN_GAP_Y).round() as i32).max(4);
+    let eff_min = min_h.min(max_h);
+    let max_height = (overlay_h - margin_top - DROPDOWN_BOTTOM_PAD - extra_h).clamp(eff_min, max_h);
+    DropdownPos {
+        margin_start,
+        margin_top,
+        max_height,
+    }
+}
+
+fn configure_floating_dropdown(overlay: &Overlay, drawer: &gtk4::Box, width: i32) {
+    drawer.add_css_class("toolbar-dropdown");
+    drawer.set_halign(Align::Start);
+    drawer.set_valign(Align::Start);
+    if width > 0 {
+        drawer.set_size_request(width, -1);
+    }
+    drawer.set_visible(false);
+    overlay.add_overlay(drawer);
+    overlay.set_measure_overlay(drawer, false);
+}
+
+fn position_floating_dropdown(
+    a: &App,
+    drawer: &gtk4::Box,
+    anchor: &Button,
+    align: DropdownAlign,
+    scroll: Option<(&ScrolledWindow, i32, i32, i32)>,
+) {
+    let Some(ref ov) = a.card_overlay else {
+        return;
+    };
+    let ov_w = if ov.width() > 0 { ov.width() } else { a.size.0.max(320) };
+    let ov_h = if ov.height() > 0 { ov.height() } else { a.size.1.max(260) };
+    let nat_w = drawer.measure(Orientation::Horizontal, -1).1;
+    let (req_w, _) = drawer.size_request();
+    let dropdown_w = if drawer.width() > 0 {
+        drawer.width()
+    } else if nat_w > 0 {
+        nat_w
+    } else {
+        req_w.max(0)
+    };
+    let (ax, ay, aw, ah) = if let Some(bounds) = anchor.compute_bounds(ov) {
+        (
+            bounds.x() as f64,
+            bounds.y() as f64,
+            bounds.width() as f64,
+            bounds.height() as f64,
+        )
+    } else {
+        let aw = anchor.width().max(26) as f64;
+        let ah = anchor.height().max(30) as f64;
+        let ax = match align {
+            DropdownAlign::Start => DROPDOWN_EDGE_PAD as f64,
+            DropdownAlign::Center => (ov_w as f64 - aw) * 0.5,
+            DropdownAlign::End => (ov_w as f64 - DROPDOWN_EDGE_PAD as f64 - aw).max(0.0),
+        };
+        (ax, 40.0, aw, ah)
+    };
+    let (extra_h, min_h, max_h) = scroll.map(|(_, e, mn, mx)| (e, mn, mx)).unwrap_or((0, 0, ov_h));
+    let pos = compute_floating_dropdown_pos(
+        ax, ay, aw, ah, dropdown_w, ov_w, ov_h, extra_h, min_h, max_h, align,
+    );
+    if drawer.margin_start() != pos.margin_start {
+        drawer.set_margin_start(pos.margin_start);
+    }
+    if drawer.margin_top() != pos.margin_top {
+        drawer.set_margin_top(pos.margin_top);
+    }
+    if let Some((sw, _, _, _)) = scroll {
+        sw.set_max_content_height(pos.max_height);
+    }
+}
+
+fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
+    match which {
+        ToolbarDropdown::Edit => a.edit_open,
+    }
+}
+
+fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>, Option<gtk4::Box>) {
+    match which {
+        ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
+    }
+}
+
+fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
+    match which {
+        ToolbarDropdown::Edit => set_edit_open(app, open),
+    }
+}
+
+fn close_other_toolbar_dropdowns(app: &Rc<RefCell<App>>, keep: Option<ToolbarDropdown>) {
+    for &dd in ToolbarDropdown::ALL {
+        if Some(dd) == keep {
+            continue;
+        }
+        if toolbar_dropdown_is_open(&app.borrow(), dd) {
+            set_toolbar_dropdown_open(app, dd, false);
+        }
+    }
+}
+
+fn first_open_toolbar_dropdown(a: &App) -> Option<ToolbarDropdown> {
+    ToolbarDropdown::ALL
+        .iter()
+        .copied()
+        .find(|&dd| toolbar_dropdown_is_open(a, dd))
+}
+
+fn active_toolbar_dropdown_to_close_on_click(
+    a: &App,
+    picked: Option<&Widget>,
+) -> Option<ToolbarDropdown> {
+    for &dd in ToolbarDropdown::ALL {
+        if !toolbar_dropdown_is_open(a, dd) {
+            continue;
+        }
+        let (btn, drawer) = toolbar_dropdown_widgets(a, dd);
+        if !is_descendant(picked, btn.as_ref().map(|w| w.upcast_ref()))
+            && !is_descendant(picked, drawer.as_ref().map(|w| w.upcast_ref()))
+        {
+            return Some(dd);
+        }
+    }
+    None
+}
+
+fn reposition_open_toolbar_dropdowns(a: &App) {
+    if a.edit_open {
+        if let (Some(d), Some(btn)) = (a.edit_drawer.as_ref(), a.edit_btn.as_ref()) {
+            position_floating_dropdown(
+                a,
+                d,
+                btn,
+                DropdownAlign::End,
+                a.edit_scroll.as_ref().map(|s| {
+                    (s, EDIT_DROPDOWN_EXTRA_H, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H)
+                }),
+            );
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct LayoutKey {
@@ -658,7 +860,7 @@ fn refresh_bias_btn(a: &App) {
 }
 
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
-    let (win, ts_opt, td_opt, tl_box_opt, ls_opt, es_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, loop_open, edit_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
+    let (win, ts_opt, td_opt, tl_box_opt, ls_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, loop_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
         let mut a = app.borrow_mut();
         let card_w = a.card_width.clamp(song_store::MIN_CARD_W, song_store::MAX_CARD_W);
         let card_h = a.card_height.clamp(song_store::MIN_CARD_H, song_store::MAX_CARD_H);
@@ -669,14 +871,12 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             a.tabs_drawer.clone(),
             a.tab_loaded_box.clone(),
             a.loop_scroll.clone(),
-            a.edit_scroll.clone(),
             a.rec_drawer.clone(),
             a.rec_takes_scroll.clone(),
             card_w,
             card_h,
             a.tabs_open,
             a.loop_open,
-            a.edit_open,
             a.rec_open,
             a.timeline.clone(),
             a.tab_canvas.as_ref().map(|t| t.widget()),
@@ -718,19 +918,9 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             ls.set_max_content_height(510);
         }
     }
-    if let Some(es) = es_opt {
-        if edit_open && !tabs_open {
-            es.set_propagate_natural_height(false);
-            es.set_vexpand(true);
-            es.set_max_content_height(-1);
-        } else {
-            es.set_propagate_natural_height(true);
-            es.set_vexpand(false);
-            es.set_max_content_height(460);
-        }
-    }
     win.set_default_size(card_w, card_h);
     win.queue_resize();
+    reposition_open_toolbar_dropdowns(&app.borrow());
     if let Some(tl) = tl_opt {
         tl.queue_draw();
     }
@@ -861,6 +1051,7 @@ fn set_card_height(app: &Rc<RefCell<App>>, new_h: i32, save_now: bool) {
 
 fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
+        close_other_toolbar_dropdowns(app, None);
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
@@ -1328,6 +1519,7 @@ fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         return;
     }
     if open {
+        close_other_toolbar_dropdowns(app, None);
         if app.borrow().app_settings_open {
             set_app_settings_open(app, false);
         }
@@ -1646,18 +1838,14 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_engine.is_running() {
             return;
         }
-        if app.borrow().rec_open {
-            set_rec_open(app, false);
-        }
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Edit));
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
-        if app.borrow().loop_open {
-            set_loop_open(app, false);
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
         }
-        if app.borrow().tabs_open {
-            set_tabs_open(app, false);
-        }
+        close_tab_popups(app);
         rebuild_edit_rows(app);
     } else {
         stop_nudge_repeat(app);
@@ -1667,6 +1855,19 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
     let mut a = app.borrow_mut();
     a.edit_open = open;
     if let Some(ref d) = a.edit_drawer {
+        if open {
+            if let Some(ref btn) = a.edit_btn {
+                position_floating_dropdown(
+                    &a,
+                    d,
+                    btn,
+                    DropdownAlign::End,
+                    a.edit_scroll.as_ref().map(|s| {
+                        (s, EDIT_DROPDOWN_EXTRA_H, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H)
+                    }),
+                );
+            }
+        }
         d.set_visible(open);
     }
     if let Some(ref b) = a.edit_btn {
@@ -1679,7 +1880,6 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
     if let Some(ref ic) = a.edit_icon {
         ic.queue_draw();
     }
-    a.win.queue_resize();
 }
 
 fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool) {
@@ -1997,9 +2197,6 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         if app.borrow().songs_open {
             set_songs_open(app, false);
-        }
-        if app.borrow().edit_open {
-            set_edit_open(app, false);
         }
         {
             let mut a = app.borrow_mut();
@@ -2553,9 +2750,6 @@ fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         if app.borrow().songs_open {
             set_songs_open(app, false);
-        }
-        if app.borrow().edit_open {
-            set_edit_open(app, false);
         }
         {
             let mut a = app.borrow_mut();
@@ -4095,9 +4289,7 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
-        if app.borrow().edit_open {
-            set_edit_open(app, false);
-        }
+        close_other_toolbar_dropdowns(app, None);
         if app.borrow().loop_open {
             set_loop_open(app, false);
         }
@@ -4736,7 +4928,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         apply_markers(&app_add, ms, true);
     });
     edit_drawer.append(&add_btn);
-    panel.append(&edit_drawer);
 
     // Tabs drawer
     let tabs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
@@ -4808,8 +4999,11 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             a.tab_parts_open
         };
-        if open_now && app_ptb.borrow().app_settings_open {
-            set_app_settings_open(&app_ptb, false);
+        if open_now {
+            close_other_toolbar_dropdowns(&app_ptb, None);
+            if app_ptb.borrow().app_settings_open {
+                set_app_settings_open(&app_ptb, false);
+            }
         }
         refresh_tabs_widgets(&app_ptb);
     });
@@ -4917,8 +5111,11 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             a.tabs_settings_open
         };
-        if open_now && app_sc_b.borrow().app_settings_open {
-            set_app_settings_open(&app_sc_b, false);
+        if open_now {
+            close_other_toolbar_dropdowns(&app_sc_b, None);
+            if app_sc_b.borrow().app_settings_open {
+                set_app_settings_open(&app_sc_b, false);
+            }
         }
         refresh_tabs_widgets(&app_sc_b);
     });
@@ -6116,6 +6313,9 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
+    if let Some(edit_drawer) = app.borrow().edit_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &edit_drawer, EDIT_DROPDOWN_W);
+    }
 
     {
         let mut a = app.borrow_mut();
@@ -6363,7 +6563,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     wc.set_propagation_phase(PropagationPhase::Capture);
     let app_wc = app.clone();
     wc.connect_pressed(move |_g, _n, x, y| {
-        let (picked, close_songs, close_app_set, close_set, close_parts, close_rec_parts, unfocus) = {
+        let (picked, close_songs, close_app_set, close_dd, close_set, close_parts, close_rec_parts, unfocus) = {
             let a = app_wc.borrow();
             let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
             let p_ref = picked.as_ref();
@@ -6373,6 +6573,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             let cas = a.app_settings_open
                 && !is_descendant(p_ref, a.app_settings_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()));
+            let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
             let ct = a.tabs_settings_open
                 && !is_descendant(p_ref, a.tab_settings_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.tab_settings_box.as_ref().map(|w| w.upcast_ref()));
@@ -6391,7 +6592,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     }
                 }
             }
-            (picked, cs, cas, ct, cp, crp, uf)
+            (picked, cs, cas, cdd, ct, cp, crp, uf)
         };
         let _ = picked;
         if close_songs {
@@ -6399,6 +6600,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
         if close_app_set {
             set_app_settings_open(&app_wc, false);
+        }
+        if let Some(dd) = close_dd {
+            set_toolbar_dropdown_open(&app_wc, dd, false);
         }
         if close_set || close_parts {
             {
@@ -6454,7 +6658,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             }
             let a_snap = {
                 let a = app_k.borrow();
-                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, a.edit_open, a.songs_open, a.tabs_open, a.loop_open, a.rec_open, a.rec_engine.is_running())
+                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, first_open_toolbar_dropdown(&a), a.songs_open, a.tabs_open, a.loop_open, a.rec_open, a.rec_engine.is_running())
             };
             if a_snap.0 {
                 app_k.borrow_mut().tab_parts_open = false;
@@ -6472,7 +6676,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 return glib::Propagation::Stop;
             }
             if a_snap.3 { set_app_settings_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.4 { set_edit_open(&app_k, false); return glib::Propagation::Stop; }
+            if let Some(dd) = a_snap.4 { set_toolbar_dropdown_open(&app_k, dd, false); return glib::Propagation::Stop; }
             if a_snap.5 { set_songs_open(&app_k, false); return glib::Propagation::Stop; }
             if a_snap.6 { set_tabs_open(&app_k, false); return glib::Propagation::Stop; }
             if a_snap.7 { set_loop_open(&app_k, false); return glib::Propagation::Stop; }
@@ -6678,4 +6882,63 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     win.present();
 
     main_loop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_floating_dropdown_pos_right_aligned_and_clamped() {
+        // Button near right side of an 860x600 window: right edge aligns cleanly with button.
+        let pos = compute_floating_dropdown_pos(
+            750.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(pos.margin_start, 466); // 750 + 26 - 310 = 466
+        assert_eq!(pos.margin_top, 130); // 96 + 30 + 4 = 130
+        assert_eq!(pos.max_height, 392); // 600 - 130 - 16 - 62 = 392
+
+        // Button flush with right edge: clamped to overlay_w - dropdown_w - edge_pad.
+        let clamped_r = compute_floating_dropdown_pos(
+            830.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(clamped_r.margin_start, 538); // 860 - 310 - 12 = 538
+        assert_eq!(clamped_r.margin_top, 130);
+        assert_eq!(clamped_r.max_height, 392);
+
+        // Left-aligned button near left edge: clamped to edge_pad.
+        let clamped_l = compute_floating_dropdown_pos(
+            4.0, 96.0, 26.0, 30.0, 220, 860, 600, 0, 84, 320, DropdownAlign::Start,
+        );
+        assert_eq!(clamped_l.margin_start, 12);
+        assert_eq!(clamped_l.margin_top, 130);
+        assert_eq!(clamped_l.max_height, 320); // capped at max_h
+
+        // End-aligned button near left edge: never clips below edge_pad.
+        let end_near_left = compute_floating_dropdown_pos(
+            20.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(end_near_left.margin_start, 12);
+
+        // Center-aligned button in middle of window.
+        let centered = compute_floating_dropdown_pos(
+            400.0, 50.0, 30.0, 28.0, 200, 860, 200, 40, 84, 320, DropdownAlign::Center,
+        );
+        assert_eq!(centered.margin_start, 315); // 400 + 15 - 100 = 315
+        assert_eq!(centered.margin_top, 82); // 50 + 28 + 4 = 82
+        assert_eq!(centered.max_height, 84); // 200 - 82 - 16 - 40 = 62 -> clamped to min_h 84
+
+        // Narrow window barely wider than dropdown: falls back to [0, overlay_w - dropdown_w].
+        let narrow = compute_floating_dropdown_pos(
+            200.0, 80.0, 26.0, 30.0, 310, 320, 400, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(narrow.margin_start, 0);
+
+        // Window narrower than dropdown: margin_start stays at 0 instead of negative.
+        let tiny = compute_floating_dropdown_pos(
+            100.0, 0.0, 26.0, 30.0, 310, 250, 400, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(tiny.margin_start, 0);
+        assert_eq!(tiny.margin_top, 34);
+    }
 }
