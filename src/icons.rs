@@ -236,9 +236,11 @@ pub fn draw_seek_icon(cr: &Context, w: f64, h: f64, direction: i32) {
     }
 }
 
-pub fn draw_vol_icon(cr: &Context, w: f64, h: f64, vol: f64, muted: bool) {
+pub fn draw_vol_icon(cr: &Context, w: f64, h: f64, vol: f64, muted: bool, active: bool) {
     let is_muted = muted || vol <= 0.5;
-    let col = if is_muted {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else if is_muted {
         (0.55, 0.55, 0.55, 1.0)
     } else {
         (0.74, 0.74, 0.74, 1.0)
@@ -256,7 +258,11 @@ pub fn draw_vol_icon(cr: &Context, w: f64, h: f64, vol: f64, muted: bool) {
     cr.set_line_width(1.6);
     cr.set_line_cap(LineCap::Round);
     if is_muted {
-        cr.set_source_rgba(0.88, 0.42, 0.40, 0.95);
+        if active {
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+        } else {
+            cr.set_source_rgba(0.88, 0.42, 0.40, 0.95);
+        }
         cr.move_to(ox + 10.6, oy + 4.4);
         cr.line_to(ox + 15.0, oy + 9.6);
         cr.move_to(ox + 15.0, oy + 4.4);
@@ -290,11 +296,21 @@ pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
-pub fn draw_edit_icon(cr: &Context, w: f64, h: f64, scene_color: Option<(f64, f64, f64)>) {
+pub fn draw_edit_icon(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    scene_color: Option<(f64, f64, f64)>,
+    pinned: bool,
+) {
     // Matches BIAS FX 2's SCENE icon: three filled dots in a right-pointing triangle
-    let col = match scene_color {
-        Some((r, g, b)) => (r, g, b, 1.0),
-        None => (0.69, 0.69, 0.69, 1.0),
+    let col = if pinned {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        match scene_color {
+            Some((r, g, b)) => (r, g, b, 1.0),
+            None => (0.69, 0.69, 0.69, 1.0),
+        }
     };
     let (cx, cy) = (w / 2.0, h / 2.0);
     let r = 2.05;
@@ -446,11 +462,20 @@ pub fn draw_gear_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
 }
 
-pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, visible: bool, hidden: bool, launching: bool) {
+pub fn draw_bias_icon(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    visible: bool,
+    hidden: bool,
+    launching: bool,
+    pinned: bool,
+) {
+    let dark = pinned;
     let crossed = !visible && !hidden && !launching;
-    let col = if visible {
+    let col = if dark {
         (0.08, 0.08, 0.08, 1.0)
-    } else if hidden {
+    } else if visible || hidden {
         (0.69, 0.69, 0.69, 1.0)
     } else if launching {
         (0.69, 0.69, 0.69, 0.50)
@@ -488,7 +513,11 @@ pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, visible: bool, hidden: bool,
         cr.line_to(cx + 6.8, cy + 6.0);
         let _ = cr.stroke();
         cr.set_operator(Operator::Over);
-        cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+        if dark {
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+        } else {
+            cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+        }
         cr.set_line_width(1.6);
         cr.move_to(cx - 6.8, cy - 6.0);
         cr.line_to(cx + 6.8, cy + 6.0);

@@ -157,12 +157,12 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .vol-scale slider:hover { background: #dcdcdc; }
 .edit-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .edit-btn:hover { background: #383838; color: #efefef; }
-.edit-btn.edit-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
-.edit-btn.edit-on:hover { background: #404040; box-shadow: inset 0 0 0 1px #f0ab3a; }
+.edit-btn.edit-on { background: #ea9e24; color: #141414; }
+.edit-btn.edit-on:hover { background: #f0ab3a; color: #141414; }
 .edit-drawer { padding: 8px 10px; }
 .edit-hdr { font: 700 10px sans-serif; color: #6e6e6e; }
 .edit-ord { font: 600 11px monospace; color: #888888; }
-.edit-scene-group { background: #141414; border: 1px solid #2b2b2b; border-radius: 99px; padding: 2px 4px; }
+.edit-scene-group { background: transparent; border: 0; padding: 0 2px; }
 .edit-sc { background: transparent; border-radius: 99px; min-width: 20px; min-height: 20px; padding: 0; }
 .edit-sc:hover { background: rgba(255, 255, 255, 0.08); }
 .edit-time { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 600 12px monospace; min-height: 24px; min-width: 58px; padding: 0 4px; caret-color: #ea9e24; outline: none; box-shadow: none; }
@@ -305,10 +305,10 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
 .metro-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
-.metro-btn.metro-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
-.metro-btn.metro-on.metro-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
-.loop-btn.loop-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
-.loop-btn.loop-on.loop-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
+.metro-btn.metro-panel-on { background: #ea9e24; color: #141414; }
+.metro-btn.metro-panel-on:hover { background: #f0ab3a; color: #141414; }
+.loop-btn.loop-panel-on { background: #ea9e24; color: #141414; }
+.loop-btn.loop-panel-on:hover { background: #f0ab3a; color: #141414; }
 .metro-preset-btn { background: #262626; color: #cfcfcf; border-radius: 6px; min-width: 34px; min-height: 32px; padding: 0; }
 .metro-preset-btn:hover { background: #363636; color: #ffffff; }
 .metro-preset-btn.metro-preset-on { background: #ea9e24; color: #141414; }
@@ -336,9 +336,8 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .stem-primary-btn:disabled { background: #2c2c2c; color: #666666; }
 .stem-cancel-btn { background: rgba(235, 87, 82, 0.18); color: #f08a86; border-radius: 6px; font: 700 12px sans-serif; min-height: 28px; padding: 0 12px; }
 .stem-cancel-btn:hover { background: rgba(235, 87, 82, 0.30); color: #ffffff; }
-.vol-btn.sound-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
-.bias-btn.bias-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
-.bias-btn.bias-on.bias-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
+.vol-btn.sound-on { background: #ea9e24; color: #141414; }
+.vol-btn.sound-on:hover { background: #f0ab3a; color: #141414; }
 .bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
 .bias-win-btn:hover { background: #383838; color: #ffffff; }
 .bias-win-btn:disabled { opacity: 0.38; }
@@ -1306,15 +1305,10 @@ fn invalidate_songs_cache(app: &mut App) {
 
 fn refresh_bias_btn(a: &App) {
     if let Some(ref btn) = a.bias_btn {
-        if a.bias_state == BiasWinState::Visible {
+        if a.bias_hover.pinned {
             btn.add_css_class("bias-on");
         } else {
             btn.remove_css_class("bias-on");
-        }
-        if a.bias_hover.pinned {
-            btn.add_css_class("bias-panel-on");
-        } else {
-            btn.remove_css_class("bias-panel-on");
         }
     }
     let running = a.bias_state != BiasWinState::Stopped;
@@ -5125,6 +5119,9 @@ fn refresh_sound_btn_style(a: &App) {
             b.remove_css_class("sound-on");
         }
     }
+    if let Some(ref ic) = a.vol_icon {
+        ic.queue_draw();
+    }
 }
 
 fn set_sound_open(app: &Rc<RefCell<App>>, open: bool) {
@@ -7448,7 +7445,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_vi = app.clone();
     vol_icon.set_draw_func(move |_da, cr, w, h| {
         let a = app_vi.borrow();
-        icons::draw_vol_icon(cr, w as f64, h as f64, a.player.volume(), a.player.muted());
+        icons::draw_vol_icon(
+            cr,
+            w as f64,
+            h as f64,
+            a.player.volume(),
+            a.player.muted(),
+            a.sound_hover.pinned,
+        );
     });
     vol_btn.set_child(Some(&vol_icon));
     let app_vc = app.clone();
@@ -7518,7 +7522,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_pmi = app.clone();
     sound_play_mute_icon.set_draw_func(move |_da, cr, w, h| {
         let a = app_pmi.borrow();
-        icons::draw_vol_icon(cr, w as f64, h as f64, a.player.volume(), a.player.muted());
+        icons::draw_vol_icon(cr, w as f64, h as f64, a.player.volume(), a.player.muted(), false);
     });
     sound_play_mute_btn.set_child(Some(&sound_play_mute_icon));
     let app_pmc = app.clone();
@@ -7576,6 +7580,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             a.bias_state == BiasWinState::Visible,
             a.bias_state == BiasWinState::Hidden,
             a.bias_launching,
+            a.bias_hover.pinned,
         );
     });
     bias_btn.set_child(Some(&bias_icon));
@@ -7634,7 +7639,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let bias_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
     bias_ctrl_row.set_homogeneous(true);
-    bias_ctrl_row.set_halign(Align::Center);
+    bias_ctrl_row.set_halign(Align::Start);
 
     let bias_power_btn = Button::new();
     bias_power_btn.add_css_class("bias-win-btn");
@@ -7707,7 +7712,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         } else {
             (100.0, false)
         };
-        icons::draw_vol_icon(cr, w as f64, h as f64, vol, muted);
+        icons::draw_vol_icon(cr, w as f64, h as f64, vol, muted, false);
     });
     inst_vol_btn.set_child(Some(&inst_vol_icon));
     let app_ivc = app.clone();
@@ -7758,7 +7763,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_icon.set_valign(Align::Center);
     let app_mi = app.clone();
     metro_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_metronome_icon(cr, w as f64, h as f64, app_mi.borrow().metronome_enabled);
+        let a = app_mi.borrow();
+        icons::draw_metronome_icon(cr, w as f64, h as f64, a.metronome_enabled || a.metro_hover.pinned);
     });
     metro_btn.set_child(Some(&metro_icon));
     let app_mc = app.clone();
@@ -7820,6 +7826,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             h as f64,
             a.metronome_volume as f64,
             !a.metronome_enabled,
+            false,
         );
     });
     metro_mute_btn.set_child(Some(&metro_mute_icon));
@@ -8064,17 +8071,18 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_ei = app.clone();
     let app_ec = app.clone();
     let (edit_btn, edit_icon) = make_btn("edit-btn", Box::new(move |cr, w, h| {
-        let col = {
+        let (col, pinned) = {
             let a = app_ei.borrow();
-            if a.bias_state != BiasWinState::Stopped {
+            let c = if a.bias_state != BiasWinState::Stopped {
                 a.active_scene
                     .filter(|&sc| (1..=4).contains(&sc))
                     .map(|sc| SCENE_COLORS[sc as usize])
             } else {
                 None
-            }
+            };
+            (c, a.edit_hover.pinned)
         };
-        icons::draw_edit_icon(cr, w, h, col);
+        icons::draw_edit_icon(cr, w, h, col, pinned);
     }), Box::new(move || {
         toggle_edit_pin(&app_ec);
     }));
@@ -8092,7 +8100,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_lc = app.clone();
     let (loop_btn, loop_icon) = make_btn("loop-btn", Box::new(move |cr, w, h| {
         let a = app_li.borrow();
-        icons::draw_loop_icon(cr, w, h, a.loop_enabled);
+        icons::draw_loop_icon(cr, w, h, a.loop_enabled || a.loop_hover.pinned);
     }), Box::new(move || {
         toggle_loop_pin(&app_lc);
     }));
