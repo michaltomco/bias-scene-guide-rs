@@ -116,7 +116,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .seg-btn:hover { color: #efefef; background: #2a2a2a; }
 .seg-btn:disabled { color: #555555; }
 .seg-btn.seg-on { background: #ea9e24; color: #141414; }
-.seg-mix { font-size: 11px; min-width: 28px; min-height: 28px; padding: 0; }
+.seg-mix { font-size: 11px; min-width: 56px; min-height: 28px; padding: 0; }
 .seg-sep { background: #2a2a2a; min-width: 1px; margin: 4px 2px; }
 .auto-btn.auto-unlinked { opacity: 0.45; }
 .song-btn { background: transparent; color: #efefef; border: 1px solid transparent; border-radius: 8px; padding: 3px 10px; font-size: 18px; font-weight: bold; }
