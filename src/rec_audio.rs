@@ -39,6 +39,7 @@ pub struct PreparedSlotLayout {
     pub riff_overlay: Vec<f32>,
     pub countin_times: Vec<f64>,
     pub riff_beat_times: Vec<f64>,
+    pub sound: MetronomeSound,
 }
 
 pub fn slice_slots_for_window(slots: &[PlaybackSlot], start_s: f64, end_s: f64) -> Vec<PlaybackSlot> {
@@ -699,7 +700,7 @@ pub fn compute_waveform_bins(stereo_interleaved: &[f32], bins: usize) -> Wavefor
     WaveformPeaks { peaks, rms }
 }
 
-fn render_click_overlays(
+pub fn render_click_overlays(
     total_frames: usize,
     countin_times: &[f64],
     riff_beat_times: &[f64],
@@ -751,6 +752,7 @@ pub fn rebuild_slot_overlays(layout: &PreparedSlotLayout, sound: MetronomeSound)
     let mut updated = layout.clone();
     updated.countin_overlay = countin_overlay;
     updated.riff_overlay = riff_overlay;
+    updated.sound = sound;
     updated
 }
 
@@ -825,6 +827,7 @@ pub fn prepare_slot_timing(
         riff_overlay,
         countin_times,
         riff_beat_times,
+        sound,
     }
 }
 

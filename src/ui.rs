@@ -98,6 +98,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .scene-group { background: #161616; border-radius: 8px; padding: 2px; min-height: 30px; }
 .scene-btn { background: transparent; color: #888888; border-radius: 6px; font-size: 12px; font-weight: bold; min-width: 22px; min-height: 26px; padding: 0; }
 .scene-btn:hover { background: #2e2e2e; color: #efefef; }
+.scene-btn:disabled { opacity: 0.38; }
 .scene-btn.sc-on-1 { background: #eb9e24; color: #141414; }
 .scene-btn.sc-on-2 { background: #e07557; color: #141414; }
 .scene-btn.sc-on-3 { background: #5cbdb8; color: #141414; }
@@ -305,11 +306,11 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
 .metro-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
-.metro-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; padding: 3px 9px; font: 700 10px sans-serif; min-height: 24px; }
+.metro-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 28px; min-height: 24px; padding: 0 7px; }
 .metro-power-btn:hover { background: #383838; color: #ffffff; }
 .metro-power-btn.metro-on { background: #ea9e24; color: #141414; }
 .metro-power-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
-.metro-preset-btn { background: #262626; color: #cfcfcf; border-radius: 6px; padding: 5px 10px; font: 600 11px sans-serif; min-height: 26px; }
+.metro-preset-btn { background: #262626; color: #cfcfcf; border-radius: 6px; min-width: 34px; min-height: 32px; padding: 0; }
 .metro-preset-btn:hover { background: #363636; color: #ffffff; }
 .metro-preset-btn.metro-preset-on { background: #ea9e24; color: #141414; }
 .metro-preset-btn.metro-preset-on:hover { background: #f0ab3a; color: #141414; }
@@ -911,10 +912,9 @@ pub struct App {
     metro_drawer: Option<gtk4::Box>,
     metro_power_btn: Option<Button>,
     metro_power_icon: Option<DrawingArea>,
-    metro_power_lbl: Option<Label>,
     metro_scale: Option<Scale>,
     metro_pct: Option<Label>,
-    metro_preset_btns: Vec<(rec_audio::MetronomeSound, Button)>,
+    metro_preset_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
 }
 
 fn is_descendant(widget: Option<&Widget>, ancestor: Option<&Widget>) -> bool {
@@ -1089,9 +1089,11 @@ fn refresh_bias_btn(a: &App) {
 }
 
 fn refresh_scene_btns(a: &App) {
+    let running = a.bias_state != BiasWinState::Stopped;
     for (sc, btn) in &a.scene_btns {
+        btn.set_sensitive(running);
         let cls = format!("sc-on-{}", sc);
-        if a.active_scene == Some(*sc) {
+        if running && a.active_scene == Some(*sc) {
             btn.add_css_class(&cls);
         } else {
             btn.remove_css_class(&cls);
@@ -1105,6 +1107,9 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
     }
     {
         let mut a = app.borrow_mut();
+        if a.bias_state == BiasWinState::Stopped {
+            return;
+        }
         a.active_scene = Some(scene_num);
         refresh_scene_btns(&a);
     }
@@ -1973,6 +1978,13 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         }
                     }
                     send_preset_midi(&u_p);
+                    {
+                        let mut a = app_p.borrow_mut();
+                        if a.bias_state != BiasWinState::Stopped {
+                            a.active_scene = Some(crate::midi::resolve_bias_scene(&u_p));
+                            refresh_scene_btns(&a);
+                        }
+                    }
                     refresh_player_widgets(&app_p.borrow());
                     maybe_auto_switch(&app_p, true);
                 });
@@ -4190,15 +4202,13 @@ fn refresh_metro_dropdown_widgets(a: &App) {
     if let Some(ref pi) = a.metro_power_icon {
         pi.queue_draw();
     }
-    if let Some(ref pl) = a.metro_power_lbl {
-        pl.set_text(if on { "ON" } else { "OFF" });
-    }
-    for (sound, btn) in &a.metro_preset_btns {
+    for (sound, btn, icon) in &a.metro_preset_btns {
         if *sound == a.metronome_sound {
             btn.add_css_class("metro-preset-on");
         } else {
             btn.remove_css_class("metro-preset-on");
         }
+        icon.queue_draw();
     }
 }
 
@@ -5945,20 +5955,16 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     }
     metro_power_btn.set_focusable(false);
     metro_power_btn.set_focus_on_click(false);
-    let metro_power_inner = gtk4::Box::new(Orientation::Horizontal, 4);
-    metro_power_inner.set_valign(Align::Center);
     let metro_power_icon = DrawingArea::new();
-    metro_power_icon.set_content_width(12);
-    metro_power_icon.set_content_height(12);
+    metro_power_icon.set_content_width(14);
+    metro_power_icon.set_content_height(14);
+    metro_power_icon.set_halign(Align::Center);
     metro_power_icon.set_valign(Align::Center);
     let app_mpi = app.clone();
     metro_power_icon.set_draw_func(move |_da, cr, w, h| {
         icons::draw_power_icon(cr, w as f64, h as f64, app_mpi.borrow().metronome_enabled);
     });
-    let metro_power_lbl = Label::new(Some(if init_metro_on { "ON" } else { "OFF" }));
-    metro_power_inner.append(&metro_power_icon);
-    metro_power_inner.append(&metro_power_lbl);
-    metro_power_btn.set_child(Some(&metro_power_inner));
+    metro_power_btn.set_child(Some(&metro_power_icon));
     let app_mpb = app.clone();
     metro_power_btn.connect_clicked(move |_| toggle_global_metronome(&app_mpb));
     metro_hdr.append(&metro_power_btn);
@@ -6007,24 +6013,34 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_snd_lbl.add_css_class("edit-hdr");
     metro_drawer.append(&metro_snd_lbl);
 
-    let metro_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
+    let metro_presets_box = gtk4::Box::new(Orientation::Horizontal, 4);
+    metro_presets_box.set_homogeneous(true);
     let init_metro_sound = app.borrow().metronome_sound;
     let mut metro_preset_btns = Vec::new();
     for &sound in rec_audio::MetronomeSound::ALL {
-        let btn = Button::with_label(sound.label());
+        let btn = Button::new();
         btn.add_css_class("metro-preset-btn");
+        btn.set_tooltip_text(Some(sound.label()));
         if sound == init_metro_sound {
             btn.add_css_class("metro-preset-on");
         }
-        if let Some(child) = btn.child() {
-            child.set_halign(Align::Start);
-        }
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
+        let icon = DrawingArea::new();
+        icon.set_content_width(22);
+        icon.set_content_height(18);
+        icon.set_halign(Align::Center);
+        icon.set_valign(Align::Center);
+        let app_psi = app.clone();
+        icon.set_draw_func(move |_da, cr, w, h| {
+            let active = app_psi.borrow().metronome_sound == sound;
+            icons::draw_metronome_sound_icon(cr, w as f64, h as f64, sound, active);
+        });
+        btn.set_child(Some(&icon));
         let app_ps = app.clone();
         btn.connect_clicked(move |_| select_metronome_sound(&app_ps, sound));
         metro_presets_box.append(&btn);
-        metro_preset_btns.push((sound, btn));
+        metro_preset_btns.push((sound, btn, icon));
     }
     metro_drawer.append(&metro_presets_box);
 
@@ -7242,7 +7258,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.metro_drawer = Some(metro_drawer);
         a.metro_power_btn = Some(metro_power_btn);
         a.metro_power_icon = Some(metro_power_icon);
-        a.metro_power_lbl = Some(metro_power_lbl);
         a.metro_scale = Some(metro_scale);
         a.metro_pct = Some(metro_pct);
         a.metro_preset_btns = metro_preset_btns;
@@ -7781,7 +7796,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_state: init_bias_state,
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
-        active_scene: None,
+        active_scene: if init_bias_state != BiasWinState::Stopped {
+            Some(crate::midi::resolve_bias_scene(&prefs.last_preset_uuid))
+        } else {
+            None
+        },
         song: None,
         timeline_inst: "bass".to_string(),
         mix_inst: "bass".to_string(),
@@ -7989,7 +8008,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         metro_drawer: None,
         metro_power_btn: None,
         metro_power_icon: None,
-        metro_power_lbl: None,
         metro_scale: None,
         metro_pct: None,
         metro_preset_btns: Vec::new(),
@@ -8302,6 +8320,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     enum BiasWatchMsg {
         State(BiasWinState),
         Launching,
+        Scene(i32),
     }
     let (tx, rx) = std::sync::mpsc::channel::<BiasWatchMsg>();
     let pending = Arc::new(AtomicBool::new(false));
@@ -8316,17 +8335,28 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     a.bias_state = st;
                     if st != BiasWinState::Stopped {
                         a.bias_launching = false;
+                        if a.active_scene.is_none() {
+                            a.active_scene = Some(crate::midi::resolve_bias_scene(&a.preset_uuid));
+                        }
                     } else {
+                        a.active_scene = None;
                         a.inst_available = false;
                         refresh_instrument_vol_widgets(&mut a);
                     }
                     a.inst_audio.request_refresh();
                     refresh_bias_btn(&a);
+                    refresh_scene_btns(&a);
                 }
                 BiasWatchMsg::Launching => {
                     if a.bias_state == BiasWinState::Stopped {
                         a.bias_launching = true;
                         refresh_bias_btn(&a);
+                    }
+                }
+                BiasWatchMsg::Scene(sc) => {
+                    if a.bias_state != BiasWinState::Stopped && (1..=4).contains(&sc) {
+                        a.active_scene = Some(sc);
+                        refresh_scene_btns(&a);
                     }
                 }
             }
@@ -8339,6 +8369,20 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     hypr::start_bias_status_watcher(move |st| {
         let _ = tx_watch.send(BiasWatchMsg::State(st));
         if !pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
+    let tx_fs = tx.clone();
+    let pending_fs = pending.clone();
+    crate::midi::start_footswitch_scene_watcher(move |sc| {
+        let _ = tx_fs.send(BiasWatchMsg::Scene(sc));
+        if !pending_fs.swap(true, Ordering::AcqRel) {
             glib::idle_add_once(|| {
                 let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
                 if let Some(f) = cb {

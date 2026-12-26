@@ -162,6 +162,44 @@ pub enum RecEngineEvent {
     },
 }
 
+struct LiveClickOverlays {
+    sound: MetronomeSound,
+    countin: Option<Vec<f32>>,
+    riff: Option<Vec<f32>>,
+}
+
+impl LiveClickOverlays {
+    fn new(layout: &PreparedSlotLayout) -> Self {
+        Self {
+            sound: layout.sound,
+            countin: None,
+            riff: None,
+        }
+    }
+
+    fn resolve<'a>(
+        &'a mut self,
+        layout: &'a PreparedSlotLayout,
+        want: MetronomeSound,
+    ) -> (&'a [f32], &'a [f32]) {
+        if want != self.sound {
+            let (ci, rf) = crate::rec_audio::render_click_overlays(
+                layout.total_frames,
+                &layout.countin_times,
+                &layout.riff_beat_times,
+                want,
+            );
+            self.countin = Some(ci);
+            self.riff = Some(rf);
+            self.sound = want;
+        }
+        (
+            self.countin.as_deref().unwrap_or(&layout.countin_overlay),
+            self.riff.as_deref().unwrap_or(&layout.riff_overlay),
+        )
+    }
+}
+
 fn terminate_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -249,6 +287,7 @@ impl PreviewPlayer {
             let mut pos = 0usize;
             let mut byte_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 8);
             let mut last_ui = Instant::now() - Duration::from_secs(1);
+            let mut live_clicks = LiveClickOverlays::new(&layout);
 
             while pos < total_frames && !stop_flag.load(Ordering::Acquire) {
                 let backing = live.get_backing();
@@ -256,6 +295,7 @@ impl PreviewPlayer {
                 let click_gain = live.effective_click_gain();
                 let use_ci = live.count_in_enabled.load(Ordering::Relaxed);
                 let use_rf = live.riff_click_enabled.load(Ordering::Relaxed);
+                let (ci_ov, rf_ov) = live_clicks.resolve(&layout, live.metronome_sound());
                 let end = (pos + REC_CHUNK_FRAMES).min(total_frames);
 
                 byte_buf.clear();
@@ -266,13 +306,13 @@ impl PreviewPlayer {
                     } else {
                         (0.0, 0.0)
                     };
-                    if use_ci && o + 1 < layout.countin_overlay.len() {
-                        l += layout.countin_overlay[o] * click_gain;
-                        r += layout.countin_overlay[o + 1] * click_gain;
+                    if use_ci && o + 1 < ci_ov.len() {
+                        l += ci_ov[o] * click_gain;
+                        r += ci_ov[o + 1] * click_gain;
                     }
-                    if use_rf && o + 1 < layout.riff_overlay.len() {
-                        l += layout.riff_overlay[o] * click_gain;
-                        r += layout.riff_overlay[o + 1] * click_gain;
+                    if use_rf && o + 1 < rf_ov.len() {
+                        l += rf_ov[o] * click_gain;
+                        r += rf_ov[o + 1] * click_gain;
                     }
                     byte_buf.extend_from_slice(&l.clamp(-0.98, 0.98).to_le_bytes());
                     byte_buf.extend_from_slice(&r.clamp(-0.98, 0.98).to_le_bytes());
@@ -587,12 +627,15 @@ impl LoopRecorderEngine {
                     let total_frames = layout_play.total_frames.max(1);
                     let mut pos = 0usize;
                     let mut byte_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 8);
+                    let mut live_clicks = LiveClickOverlays::new(&layout_play);
                     while !stop_play.load(Ordering::Acquire) {
                         let backing = live_play.get_backing();
                         let vol = live_play.effective_volume();
                         let click_gain = live_play.effective_click_gain();
                         let use_ci = live_play.count_in_enabled.load(Ordering::Relaxed);
                         let use_rf = live_play.riff_click_enabled.load(Ordering::Relaxed);
+                        let (ci_ov, rf_ov) =
+                            live_clicks.resolve(&layout_play, live_play.metronome_sound());
 
                         byte_buf.clear();
                         let mut written = 0usize;
@@ -606,13 +649,13 @@ impl LoopRecorderEngine {
                                 } else {
                                     (0.0, 0.0)
                                 };
-                                if use_ci && o + 1 < layout_play.countin_overlay.len() {
-                                    l += layout_play.countin_overlay[o] * click_gain;
-                                    r += layout_play.countin_overlay[o + 1] * click_gain;
+                                if use_ci && o + 1 < ci_ov.len() {
+                                    l += ci_ov[o] * click_gain;
+                                    r += ci_ov[o + 1] * click_gain;
                                 }
-                                if use_rf && o + 1 < layout_play.riff_overlay.len() {
-                                    l += layout_play.riff_overlay[o] * click_gain;
-                                    r += layout_play.riff_overlay[o + 1] * click_gain;
+                                if use_rf && o + 1 < rf_ov.len() {
+                                    l += rf_ov[o] * click_gain;
+                                    r += rf_ov[o + 1] * click_gain;
                                 }
                                 byte_buf.extend_from_slice(&l.clamp(-0.98, 0.98).to_le_bytes());
                                 byte_buf.extend_from_slice(&r.clamp(-0.98, 0.98).to_le_bytes());
@@ -760,5 +803,36 @@ mod tests {
         assert_eq!(live.metronome_sound(), crate::rec_audio::MetronomeSound::Woodblock);
         live_clone.set_metronome_sound(crate::rec_audio::MetronomeSound::Cowbell);
         assert_eq!(live.metronome_sound(), crate::rec_audio::MetronomeSound::Cowbell);
+    }
+
+    #[test]
+    fn test_live_click_overlays_switches_sound_in_place() {
+        let layout = crate::rec_audio::prepare_slot_timing(
+            SR as usize * 4,
+            0.5,
+            120.0,
+            4,
+            MetronomeSound::Woodblock,
+        );
+        let mut live_clicks = LiveClickOverlays::new(&layout);
+        let (wb_ci, wb_rf) = live_clicks.resolve(&layout, MetronomeSound::Woodblock);
+        let wb_ci = wb_ci.to_vec();
+        let wb_rf = wb_rf.to_vec();
+        assert_eq!(wb_ci.len(), layout.total_frames * 2);
+        assert_eq!(wb_rf.len(), layout.total_frames * 2);
+
+        let (dg_ci, dg_rf) = live_clicks.resolve(&layout, MetronomeSound::Digital);
+        let dg_ci = dg_ci.to_vec();
+        let dg_rf = dg_rf.to_vec();
+        assert_eq!(dg_ci.len(), layout.total_frames * 2);
+        assert_eq!(dg_rf.len(), layout.total_frames * 2);
+        assert_ne!(wb_ci, dg_ci);
+        assert_ne!(wb_rf, dg_rf);
+
+        let (cb_ci, cb_rf) = live_clicks.resolve(&layout, MetronomeSound::Cowbell);
+        assert_eq!(cb_ci.len(), layout.total_frames * 2);
+        assert_eq!(cb_rf.len(), layout.total_frames * 2);
+        assert_ne!(dg_ci, cb_ci);
+        assert_ne!(dg_rf, cb_rf);
     }
 }

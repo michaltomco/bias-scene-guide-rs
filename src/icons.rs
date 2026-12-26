@@ -559,3 +559,116 @@ pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
     cr.line_to(cx, cy - 0.4);
     let _ = cr.stroke();
 }
+
+pub fn draw_metronome_sound_icon(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    sound: crate::rec_audio::MetronomeSound,
+    active: bool,
+) {
+    use crate::rec_audio::MetronomeSound;
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.75, 0.75, 0.75, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let _ = cr.save();
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+
+    match sound {
+        MetronomeSound::Woodblock => {
+            cr.set_line_width(1.45);
+            rounded_rect(cr, cx - 6.5, cy - 1.2, 13.0, 6.6, 1.6);
+            let _ = cr.stroke();
+            // Resonant horizontal slit
+            cr.move_to(cx - 4.0, cy + 2.1);
+            cr.line_to(cx + 4.0, cy + 2.1);
+            let _ = cr.stroke();
+            // Mallet head tapping top + angled stick
+            cr.arc(cx + 1.2, cy - 4.0, 1.4, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.move_to(cx + 2.2, cy - 4.6);
+            cr.line_to(cx + 6.4, cy - 6.4);
+            let _ = cr.stroke();
+        }
+        MetronomeSound::Rimshot => {
+            cr.set_line_width(1.4);
+            // Angled snare drum rim ellipse
+            let _ = cr.save();
+            cr.translate(cx - 0.5, cy + 2.0);
+            cr.scale(1.0, 0.45);
+            cr.arc(0.0, 0.0, 6.4, 0.0, 2.0 * PI);
+            let _ = cr.restore();
+            let _ = cr.stroke();
+            // Diagonal drumstick crossing the rim edge
+            cr.set_line_width(1.6);
+            cr.move_to(cx - 6.5, cy - 4.5);
+            cr.line_to(cx + 5.5, cy + 1.5);
+            let _ = cr.stroke();
+            // Impact accent ticks near strike point
+            cr.set_line_width(1.2);
+            cr.move_to(cx + 2.0, cy - 3.6);
+            cr.line_to(cx + 3.2, cy - 5.4);
+            let _ = cr.stroke();
+            cr.move_to(cx + 4.6, cy - 2.2);
+            cr.line_to(cx + 6.4, cy - 3.2);
+            let _ = cr.stroke();
+        }
+        MetronomeSound::Digital => {
+            cr.set_line_width(1.55);
+            cr.move_to(cx - 7.0, cy + 3.8);
+            cr.line_to(cx - 4.8, cy + 3.8);
+            cr.line_to(cx - 4.8, cy - 4.2);
+            cr.line_to(cx - 1.2, cy - 4.2);
+            cr.line_to(cx - 1.2, cy + 3.8);
+            cr.line_to(cx + 2.2, cy + 3.8);
+            cr.line_to(cx + 2.2, cy - 4.2);
+            cr.line_to(cx + 5.8, cy - 4.2);
+            cr.line_to(cx + 5.8, cy + 3.8);
+            cr.line_to(cx + 7.2, cy + 3.8);
+            let _ = cr.stroke();
+        }
+        MetronomeSound::Cowbell => {
+            cr.set_line_width(1.45);
+            // Trapezoidal cowbell body
+            cr.move_to(cx - 3.2, cy - 3.5);
+            cr.line_to(cx + 3.2, cy - 3.5);
+            cr.line_to(cx + 5.8, cy + 5.5);
+            cr.line_to(cx - 5.8, cy + 5.5);
+            cr.close_path();
+            let _ = cr.stroke();
+            // U-loop mounting bracket at top
+            cr.arc(cx, cy - 3.5, 2.1, PI, 2.0 * PI);
+            let _ = cr.stroke();
+            // Inner bottom rim line
+            cr.set_line_width(1.2);
+            cr.move_to(cx - 4.1, cy + 3.3);
+            cr.curve_to(cx - 1.5, cy + 2.5, cx + 1.5, cy + 2.5, cx + 4.1, cy + 3.3);
+            let _ = cr.stroke();
+        }
+        MetronomeSound::HiHat => {
+            cr.set_line_width(1.4);
+            // Vertical center rod
+            cr.move_to(cx, cy - 6.2);
+            cr.line_to(cx, cy + 6.2);
+            let _ = cr.stroke();
+            // Top clutch bar
+            cr.move_to(cx - 2.0, cy - 4.2);
+            cr.line_to(cx + 2.0, cy - 4.2);
+            let _ = cr.stroke();
+            // Opposed shallow cymbal profiles
+            cr.set_line_width(1.55);
+            cr.move_to(cx - 7.0, cy - 0.5);
+            cr.curve_to(cx - 3.2, cy - 3.2, cx + 3.2, cy - 3.2, cx + 7.0, cy - 0.5);
+            let _ = cr.stroke();
+            cr.move_to(cx - 7.0, cy + 0.5);
+            cr.curve_to(cx - 3.2, cy + 3.2, cx + 3.2, cy + 3.2, cx + 7.0, cy + 0.5);
+            let _ = cr.stroke();
+        }
+    }
+    let _ = cr.restore();
+}
