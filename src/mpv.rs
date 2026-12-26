@@ -9,6 +9,18 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+pub const MIN_SPEED: f64 = 0.5;
+pub const MAX_SPEED: f64 = 1.5;
+pub const DEFAULT_SPEED: f64 = 1.0;
+
+pub fn clamp_speed(speed: f64) -> f64 {
+    if speed.is_finite() {
+        speed.clamp(MIN_SPEED, MAX_SPEED)
+    } else {
+        DEFAULT_SPEED
+    }
+}
+
 struct MpvState {
     proc: Option<Child>,
     load_gen: u64,
@@ -18,6 +30,7 @@ struct MpvState {
     mode: String,
     volume: f64,
     muted: bool,
+    speed: f64,
     playing: bool,
     pos: f64,
     pos_mono: Instant,
@@ -40,7 +53,19 @@ pub struct MpvSnapshot {
     pub pos: f64,
     pub duration: f64,
     pub mode: String,
+    pub speed: f64,
     pub pos_mono: Option<Instant>,
+}
+
+impl MpvSnapshot {
+    pub fn extrapolated_pos(&self) -> f64 {
+        match self.pos_mono {
+            Some(m) if self.playing => {
+                self.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25) * clamp_speed(self.speed)
+            }
+            _ => self.pos,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -62,6 +87,7 @@ impl MpvPlayer {
             mode: "full".to_string(),
             volume: 50.0,
             muted: false,
+            speed: DEFAULT_SPEED,
             playing: false,
             pos: 0.0,
             pos_mono: Instant::now(),
@@ -158,6 +184,8 @@ impl MpvPlayer {
                 "--ao=pipewire",
                 "--audio-buffer=0.05",
                 "--audio-client-name=BIAS Scene Guide",
+                "--audio-pitch-correction=yes",
+                &format!("--speed={:.4}", clamp_speed(st.speed)),
                 &format!("--volume={:.1}", st.volume),
                 &format!("--input-ipc-server={}", self.sock_path.to_string_lossy()),
             ]);
@@ -210,6 +238,7 @@ impl MpvPlayer {
             pos: st.pos,
             duration: st.duration,
             mode: st.mode.clone(),
+            speed: clamp_speed(st.speed),
             pos_mono: if st.has_pos_mono {
                 Some(st.pos_mono)
             } else {
@@ -224,6 +253,36 @@ impl MpvPlayer {
 
     pub fn muted(&self) -> bool {
         self.state.lock().unwrap().muted
+    }
+
+    pub fn speed(&self) -> f64 {
+        clamp_speed(self.state.lock().unwrap().speed)
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        let val = clamp_speed(speed);
+        let (alive, changed) = {
+            let mut st = self.state.lock().unwrap();
+            let old = clamp_speed(st.speed);
+            if (old - val).abs() <= 1e-4 {
+                return;
+            }
+            if st.playing && st.has_pos_mono {
+                let dt = st.pos_mono.elapsed().as_secs_f64().clamp(0.0, 0.25);
+                st.pos += dt * old;
+                st.pos_mono = Instant::now();
+            }
+            st.speed = val;
+            (Self::alive_locked(&mut st), true)
+        };
+        if changed && alive {
+            let this = self.clone();
+            std::thread::spawn(move || {
+                this.ipc(&json!(["set_property", "audio-pitch-correction", true]), 300);
+                this.ipc(&json!(["set_property", "speed", val]), 300);
+            });
+            self.signal_poll();
+        }
     }
 
     pub fn load_song(&self, slug: &str, tracks: BTreeMap<String, String>, fallback_duration: f64) {
@@ -246,6 +305,7 @@ impl MpvPlayer {
             st.loop_a = None;
             st.loop_b = None;
             st.loop_file = false;
+            st.speed = DEFAULT_SPEED;
             if !st.tracks.contains_key(&st.mode) {
                 st.mode = if st.tracks.contains_key("full") {
                     "full".to_string()
@@ -269,6 +329,8 @@ impl MpvPlayer {
             this.ipc(&json!(["set_property", "loop-file", "no"]), 300);
             this.ipc(&json!(["set_property", "volume", target_vol]), 300);
             this.ipc(&json!(["set_property", "mute", target_mute]), 300);
+            this.ipc(&json!(["set_property", "audio-pitch-correction", true]), 300);
+            this.ipc(&json!(["set_property", "speed", DEFAULT_SPEED]), 300);
             let Some(full_path) = tracks.get("full").or_else(|| tracks.values().next()) else {
                 return;
             };
@@ -753,5 +815,41 @@ impl MpvPlayer {
             }
         }
         let _ = std::fs::remove_file(&self.sock_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clamp_speed_bounds_and_non_finite() {
+        assert_eq!(clamp_speed(1.0), 1.0);
+        assert_eq!(clamp_speed(0.2), MIN_SPEED);
+        assert_eq!(clamp_speed(2.5), MAX_SPEED);
+        assert_eq!(clamp_speed(f64::NAN), DEFAULT_SPEED);
+        assert_eq!(clamp_speed(f64::INFINITY), DEFAULT_SPEED);
+    }
+
+    #[test]
+    fn test_extrapolated_pos_scales_with_speed_and_stops_when_paused() {
+        let base_mono = Instant::now() - Duration::from_millis(100);
+        let mk = |playing: bool, speed: f64| MpvSnapshot {
+            playing,
+            pos: 10.0,
+            duration: 100.0,
+            mode: "full".to_string(),
+            speed,
+            pos_mono: Some(base_mono),
+        };
+        let p_paused = mk(false, 1.5).extrapolated_pos();
+        assert!((p_paused - 10.0).abs() < 1e-9);
+
+        let p_half = mk(true, 0.5).extrapolated_pos() - 10.0;
+        let p_one = mk(true, 1.0).extrapolated_pos() - 10.0;
+        let p_fast = mk(true, 1.5).extrapolated_pos() - 10.0;
+        assert!(p_half < p_one && p_one < p_fast);
+        assert!((p_half / p_one - 0.5).abs() < 0.05);
+        assert!((p_fast / p_one - 1.5).abs() < 0.05);
     }
 }

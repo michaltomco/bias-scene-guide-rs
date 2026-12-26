@@ -65,6 +65,7 @@ const BAR_Y: f64 = 5.5;
 const BAR_H: f64 = 11.0;
 const SEEK_STEP: f64 = 5.0;
 const VOL_STEP: f64 = 5.0;
+const LOOP_SPEED_STEP_PCT: f64 = 5.0;
 const LOOP_NUDGE: f64 = 0.25;
 const TAB_NUDGE: f64 = 0.05;
 const DROPDOWN_GAP_Y: f64 = 4.0;
@@ -76,7 +77,7 @@ const EDIT_DROPDOWN_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
 const EDIT_DROPDOWN_MAX_H: i32 = 460;
 const LOOPER_DROPDOWN_W: i32 = 328;
-const LOOPER_DROPDOWN_EXTRA_H: i32 = 196;
+const LOOPER_DROPDOWN_EXTRA_H: i32 = 234;
 const LOOPER_DROPDOWN_MIN_H: i32 = 84;
 const LOOPER_DROPDOWN_MAX_H: i32 = 340;
 const METRO_DROPDOWN_W: i32 = 232;
@@ -195,6 +196,13 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-toggle-btn.loop-toggle-on { background: #ea9e24; color: #141414; }
 .loop-toggle-btn.loop-toggle-on:hover { background: #f0ab3a; color: #141414; }
 .loop-toggle-btn.dim { opacity: 0.6; }
+.loop-speed-row { background: #222222; border-radius: 7px; padding: 4px 6px; }
+.loop-speed-row.dim { opacity: 0.55; }
+.loop-speed-row.dim .vol-scale highlight { background: #555555; }
+.loop-speed-val { background: #2c2c2c; color: #cfcfcf; border-radius: 5px; font: 700 10px monospace; min-width: 40px; min-height: 22px; padding: 0 5px; }
+.loop-speed-val:hover { background: #383838; color: #ffffff; }
+.loop-speed-val.speed-active { background: #ea9e24; color: #141414; }
+.loop-speed-val.speed-active:hover { background: #f0ab3a; color: #141414; }
 .count-in-badge { background: #ea9e24; color: #141414; border-radius: 4px; font: 700 11px monospace; padding: 0 8px; }
 .count-in-badge.count-in-preroll { background: rgba(234, 158, 36, 0.25); color: #f6b84a; }
 .loop-ab-lbl { font: 700 10px sans-serif; color: #888888; }
@@ -928,6 +936,8 @@ pub struct App {
     edit_open: bool,
     loop_open: bool,
     loop_enabled: bool,
+    loop_speed: f64,
+    syncing_loop_speed: Cell<bool>,
     loop_count_in: bool,
     loop_silent_count_in: bool,
     loop_range: Option<(f64, f64)>,
@@ -1031,6 +1041,9 @@ pub struct App {
     loop_power_icon: Option<DrawingArea>,
     loop_count_in_btn: Option<Button>,
     loop_silent_count_in_btn: Option<Button>,
+    loop_speed_row: Option<gtk4::Box>,
+    loop_speed_scale: Option<Scale>,
+    loop_speed_reset_btn: Option<Button>,
     loop_start_lbl: Option<Label>,
     loop_end_lbl: Option<Label>,
     loop_start_minus_btn: Option<Button>,
@@ -1695,10 +1708,18 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
     }
 }
 
+fn effective_playback_speed(loop_enabled: bool, loop_speed: f64) -> f64 {
+    if loop_enabled {
+        crate::mpv::clamp_speed(loop_speed)
+    } else {
+        crate::mpv::DEFAULT_SPEED
+    }
+}
+
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
     a.tab_smooth_pos = pos.unwrap_or(a.cur_pos);
     a.tab_smooth_frame_us = 0;
-    a.tab_clock_rate = 1.0;
+    a.tab_clock_rate = a.player.speed();
 }
 
 fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
@@ -1758,19 +1779,18 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 a.tab_clock_rate = 1.0;
                 return ControlFlow::Break;
             }
-            let audio_pos = match snap.pos_mono {
-                Some(m) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
-                None => snap.pos,
-            };
+            let base_speed = crate::mpv::clamp_speed(snap.speed);
+            let audio_pos = snap.extrapolated_pos();
             let err = audio_pos - a.tab_smooth_pos;
-            if err.abs() > 0.22 {
+            if err.abs() > 0.22 * base_speed.max(0.5) {
                 a.tab_smooth_pos = audio_pos;
-                a.tab_clock_rate = 1.0;
+                a.tab_clock_rate = base_speed;
             } else {
                 let target_rate = if err.abs() <= 0.018 {
-                    1.0
+                    base_speed
                 } else {
-                    (1.0 + 0.35 * (err - 0.018f64.copysign(err))).clamp(0.97, 1.03)
+                    (base_speed + 0.35 * (err - 0.018f64.copysign(err)))
+                        .clamp(base_speed * 0.97, base_speed * 1.03)
                 };
                 a.tab_clock_rate += 0.08 * (target_rate - a.tab_clock_rate);
                 a.tab_smooth_pos += dt * a.tab_clock_rate;
@@ -3450,10 +3470,44 @@ fn update_loop_controls(a: &App) {
             pb.remove_css_class("power-on");
         }
     }
+    refresh_loop_speed_widgets(a);
     if let Some(ref pi) = a.loop_power_icon {
         pi.queue_draw();
     }
     refresh_loop_count_in_btns(a);
+}
+
+fn refresh_loop_speed_widgets(a: &App) {
+    let pct = (crate::mpv::clamp_speed(a.loop_speed) * 100.0).round();
+    if let Some(ref row) = a.loop_speed_row {
+        if a.loop_enabled {
+            row.remove_css_class("dim");
+        } else {
+            row.add_css_class("dim");
+        }
+    }
+    if let Some(ref sc) = a.loop_speed_scale {
+        a.syncing_loop_speed.set(true);
+        sc.set_value(pct);
+        a.syncing_loop_speed.set(false);
+    }
+    if let Some(ref btn) = a.loop_speed_reset_btn {
+        btn.set_label(&format!("{}%", pct as i32));
+        if a.loop_enabled && (a.loop_speed - crate::mpv::DEFAULT_SPEED).abs() > 0.001 {
+            btn.add_css_class("speed-active");
+        } else {
+            btn.remove_css_class("speed-active");
+        }
+    }
+}
+
+fn set_loop_speed(app: &Rc<RefCell<App>>, speed: f64) {
+    let snapped = crate::mpv::clamp_speed((speed * 20.0).round() / 20.0);
+    let mut a = app.borrow_mut();
+    a.loop_speed = snapped;
+    let eff = effective_playback_speed(a.loop_enabled, a.loop_speed);
+    a.player.set_speed(eff);
+    refresh_loop_speed_widgets(&a);
 }
 
 fn refresh_loop_count_in_btns(a: &App) {
@@ -3665,6 +3719,7 @@ fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
         a.last_loop_check_pos = None;
         a.player.clear_ab_loop(true);
     }
+    a.player.set_speed(effective_playback_speed(a.loop_enabled, a.loop_speed));
     update_loop_controls(a);
     refresh_loop_btn(a);
     refresh_tab_loop_widgets(a);
@@ -5391,7 +5446,7 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                     if snap.duration > 0.0 {
                         a.cur_dur = snap.duration;
                     }
-                    a.cur_mode = snap.mode;
+                    a.cur_mode = snap.mode.clone();
                 } else if let Some((la, _)) = a.loop_range {
                     a.cur_pos = la;
                 }
@@ -5406,15 +5461,10 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
             if snap.duration > 0.0 {
                 a.cur_dur = snap.duration;
             }
-            a.cur_mode = snap.mode;
+            a.cur_mode = snap.mode.clone();
             let wrap_to = if a.loop_enabled && a.loop_count_in && !a.rec_open {
                 if let Some((la, lb)) = a.loop_range {
-                    let audio_now = match snap.pos_mono {
-                        Some(m) if snap.playing => {
-                            snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25)
-                        }
-                        _ => snap.pos,
-                    };
+                    let audio_now = snap.extrapolated_pos();
                     let prev_pos = a.last_loop_check_pos;
                     if should_wrap_loop_count_in(
                         prev_pos,
@@ -8796,6 +8846,71 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     loop_ci_row.append(&loop_silent_count_in_btn);
     loop_drawer.append(&loop_ci_row);
 
+    let loop_speed_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    loop_speed_row.add_css_class("loop-speed-row");
+    loop_speed_row.set_valign(Align::Center);
+    let sp_minus = Button::with_label("−");
+    sp_minus.add_css_class("loop-nudge");
+    sp_minus.set_focusable(false);
+    sp_minus.set_focus_on_click(false);
+    sp_minus.set_tooltip_text(Some("Slow down loop (−5%)"));
+    let app_spm = app.clone();
+    sp_minus.connect_clicked(move |_| {
+        let next = app_spm.borrow().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
+        set_loop_speed(&app_spm, next);
+    });
+    let loop_speed_scale = Scale::with_range(
+        Orientation::Horizontal,
+        crate::mpv::MIN_SPEED * 100.0,
+        crate::mpv::MAX_SPEED * 100.0,
+        LOOP_SPEED_STEP_PCT,
+    );
+    loop_speed_scale.add_css_class("vol-scale");
+    loop_speed_scale.set_hexpand(true);
+    loop_speed_scale.set_valign(Align::Center);
+    loop_speed_scale.set_draw_value(false);
+    loop_speed_scale.set_focusable(false);
+    loop_speed_scale.set_value(app.borrow().loop_speed * 100.0);
+    let app_sps = app.clone();
+    loop_speed_scale.connect_value_changed(move |sc| {
+        let pct = (sc.value() / LOOP_SPEED_STEP_PCT).round() * LOOP_SPEED_STEP_PCT;
+        let snapped = crate::mpv::clamp_speed(pct / 100.0);
+        let Ok(mut a) = app_sps.try_borrow_mut() else {
+            return;
+        };
+        if a.syncing_loop_speed.get() {
+            return;
+        }
+        a.loop_speed = snapped;
+        let eff = effective_playback_speed(a.loop_enabled, a.loop_speed);
+        a.player.set_speed(eff);
+        refresh_loop_speed_widgets(&a);
+    });
+    let sp_plus = Button::with_label("+");
+    sp_plus.add_css_class("loop-nudge");
+    sp_plus.set_focusable(false);
+    sp_plus.set_focus_on_click(false);
+    sp_plus.set_tooltip_text(Some("Speed up loop (+5%)"));
+    let app_spp = app.clone();
+    sp_plus.connect_clicked(move |_| {
+        let next = app_spp.borrow().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
+        set_loop_speed(&app_spp, next);
+    });
+    let loop_speed_reset_btn = Button::with_label("100%");
+    loop_speed_reset_btn.add_css_class("loop-speed-val");
+    loop_speed_reset_btn.set_focusable(false);
+    loop_speed_reset_btn.set_focus_on_click(false);
+    loop_speed_reset_btn.set_tooltip_text(Some("Reset loop speed to 100%"));
+    let app_spr = app.clone();
+    loop_speed_reset_btn.connect_clicked(move |_| {
+        set_loop_speed(&app_spr, crate::mpv::DEFAULT_SPEED);
+    });
+    loop_speed_row.append(&sp_minus);
+    loop_speed_row.append(&loop_speed_scale);
+    loop_speed_row.append(&sp_plus);
+    loop_speed_row.append(&loop_speed_reset_btn);
+    loop_drawer.append(&loop_speed_row);
+
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
     let col_a = gtk4::Box::new(Orientation::Vertical, 2);
     col_a.set_hexpand(true);
@@ -9341,7 +9456,11 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.loop_power_icon = Some(loop_power_icon);
         a.loop_count_in_btn = Some(loop_count_in_btn);
         a.loop_silent_count_in_btn = Some(loop_silent_count_in_btn);
+        a.loop_speed_row = Some(loop_speed_row);
+        a.loop_speed_scale = Some(loop_speed_scale);
+        a.loop_speed_reset_btn = Some(loop_speed_reset_btn);
         refresh_loop_count_in_btns(&a);
+        refresh_loop_speed_widgets(&a);
         a.loop_start_lbl = Some(loop_start_lbl);
         a.loop_end_lbl = Some(loop_end_lbl);
         a.loop_start_minus_btn = Some(am);
@@ -9535,6 +9654,8 @@ fn render_song_info(
         cancel_hover_timer(&mut a.loop_hover_timer);
         a.loop_hover.force_close();
         a.loop_enabled = false;
+        a.loop_speed = crate::mpv::DEFAULT_SPEED;
+        a.player.set_speed(crate::mpv::DEFAULT_SPEED);
         a.loop_range = None;
         a.saved_loops = song.loops.clone();
         a.selected_loop_id = None;
@@ -10062,6 +10183,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         edit_open: false,
         loop_open: false,
         loop_enabled: false,
+        loop_speed: crate::mpv::DEFAULT_SPEED,
+        syncing_loop_speed: Cell::new(false),
         loop_count_in: prefs.loop_count_in,
         loop_silent_count_in: prefs.loop_silent_count_in,
         loop_range: None,
@@ -10162,6 +10285,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         loop_power_icon: None,
         loop_count_in_btn: None,
         loop_silent_count_in_btn: None,
+        loop_speed_row: None,
+        loop_speed_scale: None,
+        loop_speed_reset_btn: None,
         loop_start_lbl: None,
         loop_end_lbl: None,
         loop_start_minus_btn: None,
@@ -11074,5 +11200,15 @@ mod tests {
         assert!(!remember);
         assert!(!send_mute);
         assert!(!plan_tuner_close_unmute(&mut remember));
+    }
+
+    #[test]
+    fn test_effective_playback_speed_scoped_to_loop() {
+        assert_eq!(effective_playback_speed(false, 0.75), 1.0);
+        assert_eq!(effective_playback_speed(false, 1.35), 1.0);
+        assert_eq!(effective_playback_speed(true, 0.75), 0.75);
+        assert_eq!(effective_playback_speed(true, 1.35), 1.35);
+        assert_eq!(effective_playback_speed(true, 0.2), crate::mpv::MIN_SPEED);
+        assert_eq!(effective_playback_speed(true, 2.5), crate::mpv::MAX_SPEED);
     }
 }

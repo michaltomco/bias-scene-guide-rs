@@ -1082,12 +1082,7 @@ impl PlayMetronome {
             LoopCountInMode::Silent => silent_elapsed_s,
             LoopCountInMode::PreRoll => {
                 let snap = self.player.snapshot();
-                let audio_now = match snap.pos_mono {
-                    Some(m) if snap.playing => {
-                        snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25)
-                    }
-                    _ => snap.pos,
-                };
+                let audio_now = snap.extrapolated_pos();
                 (audio_now - plan.pre_roll_start_s).max(0.0)
             }
         };
@@ -1254,8 +1249,9 @@ impl PlayMetronome {
                         .min(click_bank.len().saturating_sub(1));
 
                     if plan.mode == LoopCountInMode::Silent {
+                        let speed = crate::mpv::clamp_speed(player.speed());
                         let win_start = silent_elapsed;
-                        let win_end = win_start + chunk_s;
+                        let win_end = win_start + chunk_s * speed;
                         let active_beats =
                             select_active_click_beats(cont_enabled, &cont_beats, Some(&plan.beats))
                                 .unwrap_or(&[]);
@@ -1320,10 +1316,8 @@ impl PlayMetronome {
                         }
                         break;
                     }
-                    let audio_now = match snap.pos_mono {
-                        Some(m) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
-                        None => snap.pos,
-                    };
+                    let audio_now = snap.extrapolated_pos();
+                    let speed = crate::mpv::clamp_speed(snap.speed);
                     if audio_now >= plan.loop_start_s - 0.005 {
                         let keep_running = {
                             let mut st = state_ref.lock().unwrap();
@@ -1343,13 +1337,14 @@ impl PlayMetronome {
                         continue;
                     }
 
-                    let target_pos = audio_now + LOOKAHEAD_S;
+                    let target_pos = audio_now + LOOKAHEAD_S * speed;
                     let active_beats =
                         select_active_click_beats(cont_enabled, &cont_beats, Some(&plan.beats))
                             .unwrap_or(&[]);
                     let (win_start, win_end) = advance_pll_window(
                         target_pos,
                         chunk_s,
+                        speed,
                         &mut stream_pos,
                         &mut clock_rate,
                         &mut voices,
@@ -1390,17 +1385,16 @@ impl PlayMetronome {
                 if !snap.playing {
                     break;
                 }
-                let audio_now = match snap.pos_mono {
-                    Some(m) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
-                    None => snap.pos,
-                };
-                let target_pos = audio_now + LOOKAHEAD_S;
+                let audio_now = snap.extrapolated_pos();
+                let speed = crate::mpv::clamp_speed(snap.speed);
+                let target_pos = audio_now + LOOKAHEAD_S * speed;
                 let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
                     .min(click_bank.len().saturating_sub(1));
 
                 let (win_start, win_end) = advance_pll_window(
                     target_pos,
                     chunk_s,
+                    speed,
                     &mut stream_pos,
                     &mut clock_rate,
                     &mut voices,
@@ -1440,15 +1434,17 @@ impl PlayMetronome {
 fn advance_pll_window(
     target_pos: f64,
     chunk_s: f64,
+    speed: f64,
     stream_pos: &mut Option<f64>,
     clock_rate: &mut f64,
     voices: &mut Vec<ClickVoice>,
     beats: &[BeatEvent],
     cur_sound_idx: usize,
 ) -> (f64, f64) {
-    let win = if stream_pos.is_none_or(|sp| (target_pos - sp).abs() > 0.08) {
+    let base_speed = crate::mpv::clamp_speed(speed);
+    let win = if stream_pos.is_none_or(|sp| (target_pos - sp).abs() > 0.08 * base_speed.max(0.5)) {
         voices.clear();
-        *clock_rate = 1.0;
+        *clock_rate = base_speed;
         let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
         if let Some(b) = beats.get(lo_idx) {
             if b.time_s <= target_pos + 0.008 {
@@ -1459,14 +1455,14 @@ fn advance_pll_window(
                 });
             }
         }
-        (target_pos, target_pos + chunk_s)
+        (target_pos, target_pos + chunk_s * base_speed)
     } else {
         let sp = stream_pos.unwrap();
         let err = target_pos - sp;
-        let desired_rate = if err.abs() <= 0.004 {
-            1.0
+        let desired_rate = if err.abs() <= 0.004 * base_speed {
+            base_speed
         } else {
-            (1.0 + 0.45 * err).clamp(0.985, 1.015)
+            (base_speed + 0.45 * err).clamp(base_speed * 0.985, base_speed * 1.015)
         };
         *clock_rate += 0.15 * (desired_rate - *clock_rate);
         (sp, sp + chunk_s * *clock_rate)
@@ -2075,5 +2071,25 @@ mod tests {
             resolve_saved_loop_bounds(&missing_bar, Some(&grid_shifted)),
             (8.0, 10.0)
         );
+    }
+
+    #[test]
+    fn test_advance_pll_window_scales_with_speed() {
+        let chunk_s = 0.005;
+        let mut voices = Vec::new();
+        for speed in [0.5, 1.5] {
+            let mut sp = None;
+            let mut rate = 1.0;
+            let (s0, e0) = advance_pll_window(10.0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
+            assert!((s0 - 10.0).abs() < 1e-9);
+            assert!(((e0 - s0) - chunk_s * speed).abs() < 1e-9);
+            assert!((rate - speed).abs() < 1e-9);
+
+            // Follow-up chunk stays locked smoothly around `speed` without resetting
+            let (s1, e1) = advance_pll_window(e0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
+            assert!((s1 - e0).abs() < 1e-9);
+            assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);
+            assert!((rate - speed).abs() < 1e-4);
+        }
     }
 }
