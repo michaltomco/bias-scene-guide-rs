@@ -290,12 +290,11 @@ pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
-pub fn draw_edit_icon(cr: &Context, w: f64, h: f64, active: bool) {
+pub fn draw_edit_icon(cr: &Context, w: f64, h: f64, scene_color: Option<(f64, f64, f64)>) {
     // Matches BIAS FX 2's SCENE icon: three filled dots in a right-pointing triangle
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
+    let col = match scene_color {
+        Some((r, g, b)) => (r, g, b, 1.0),
+        None => (0.69, 0.69, 0.69, 1.0),
     };
     let (cx, cy) = (w / 2.0, h / 2.0);
     let r = 2.05;
@@ -303,6 +302,39 @@ pub fn draw_edit_icon(cr: &Context, w: f64, h: f64, active: bool) {
     for (dx, dy) in [(-3.0, -3.6), (-3.0, 3.6), (3.4, 0.0)] {
         cr.arc(cx + dx, cy + dy, r, 0.0, 2.0 * PI);
         let _ = cr.fill();
+    }
+}
+
+pub fn draw_scene_semaphore_dot(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    color: (f64, f64, f64),
+    selected: bool,
+    enabled: bool,
+) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    if !enabled {
+        cr.set_source_rgba(color.0, color.1, color.2, 0.12);
+        cr.arc(cx, cy, 5.6, 0.0, 2.0 * PI);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(color.0, color.1, color.2, 0.22);
+        cr.set_line_width(1.2);
+        let _ = cr.stroke();
+    } else if selected {
+        cr.set_source_rgba(color.0, color.1, color.2, 0.28);
+        cr.arc(cx, cy, 9.0, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+        cr.set_source_rgba(color.0, color.1, color.2, 1.0);
+        cr.arc(cx, cy, 6.2, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    } else {
+        cr.set_source_rgba(color.0, color.1, color.2, 0.24);
+        cr.arc(cx, cy, 6.0, 0.0, 2.0 * PI);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(color.0, color.1, color.2, 0.52);
+        cr.set_line_width(1.2);
+        let _ = cr.stroke();
     }
 }
 

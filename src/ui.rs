@@ -72,7 +72,7 @@ const DROPDOWN_EDGE_PAD: i32 = 12;
 const DROPDOWN_BOTTOM_PAD: i32 = 16;
 const SOUND_DROPDOWN_W: i32 = 220;
 const EDIT_DROPDOWN_W: i32 = 310;
-const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
+const EDIT_DROPDOWN_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
 const EDIT_DROPDOWN_MAX_H: i32 = 460;
 const LOOPER_DROPDOWN_W: i32 = 328;
@@ -100,14 +100,10 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .bias-btn:hover { background: #383838; color: #efefef; }
 .bias-btn.bias-on { background: #ea9e24; color: #141414; }
 .bias-btn.bias-on:hover { background: #f0ab3a; color: #141414; }
-.scene-group { background: #161616; border-radius: 8px; padding: 2px; min-height: 30px; }
-.scene-btn { background: transparent; color: #888888; border-radius: 6px; font-size: 12px; font-weight: bold; min-width: 26px; min-height: 26px; padding: 0; }
-.scene-btn:hover { background: #2e2e2e; color: #efefef; }
-.scene-btn:disabled { opacity: 0.38; }
-.scene-btn.sc-on-1 { background: #eb9e24; color: #141414; }
-.scene-btn.sc-on-2 { background: #e07557; color: #141414; }
-.scene-btn.sc-on-3 { background: #5cbdb8; color: #141414; }
-.scene-btn.sc-on-4 { background: #eb5752; color: #141414; }
+.scene-semaphore { background: #141414; border: 1px solid #2b2b2b; border-radius: 99px; padding: 3px 5px; }
+.scene-dot-btn { background: transparent; border-radius: 99px; min-width: 24px; min-height: 24px; padding: 0; }
+.scene-dot-btn:hover { background: rgba(255, 255, 255, 0.08); }
+.scene-dot-btn:disabled { opacity: 0.45; }
 .player { background: #222222; border-radius: 10px; padding: 10px 12px; }
 .play-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 34px; min-height: 30px; padding: 0; }
 .play-btn:hover { background: #383838; color: #efefef; }
@@ -161,8 +157,8 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .vol-scale slider:hover { background: #dcdcdc; }
 .edit-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .edit-btn:hover { background: #383838; color: #efefef; }
-.edit-btn.edit-on { background: #ea9e24; color: #141414; }
-.edit-btn.edit-on:hover { background: #f0ab3a; color: #141414; }
+.edit-btn.edit-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
+.edit-btn.edit-on:hover { background: #404040; box-shadow: inset 0 0 0 1px #f0ab3a; }
 .edit-drawer { padding: 8px 10px; }
 .edit-hdr { font: 700 10px sans-serif; color: #6e6e6e; }
 .edit-ord { font: 600 11px monospace; color: #888888; }
@@ -313,6 +309,10 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
 .metro-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
+.metro-btn.metro-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
+.metro-btn.metro-on.metro-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
+.loop-btn.loop-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
+.loop-btn.loop-on.loop-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
 .metro-preset-btn { background: #262626; color: #cfcfcf; border-radius: 6px; min-width: 34px; min-height: 32px; padding: 0; }
 .metro-preset-btn:hover { background: #363636; color: #ffffff; }
 .metro-preset-btn.metro-preset-on { background: #ea9e24; color: #141414; }
@@ -600,10 +600,10 @@ fn other_pinned_dropdown_open(a: &App, except: ToolbarDropdown) -> bool {
             continue;
         }
         let pinned_open = match dd {
-            ToolbarDropdown::Metronome => a.metro_open,
-            ToolbarDropdown::Tuner => a.tuner_open,
-            ToolbarDropdown::Edit => a.edit_open,
-            ToolbarDropdown::Looper => a.loop_open,
+            ToolbarDropdown::Metronome => a.metro_open && a.metro_hover.pinned,
+            ToolbarDropdown::Tuner => a.tuner_open && a.tuner_hover.pinned,
+            ToolbarDropdown::Edit => a.edit_open && a.edit_hover.pinned,
+            ToolbarDropdown::Looper => a.loop_open && a.loop_hover.pinned,
             ToolbarDropdown::Sound => a.sound_open && a.sound_hover.pinned,
             ToolbarDropdown::BiasSound => a.bias_sound_open && a.bias_hover.pinned,
         };
@@ -612,6 +612,31 @@ fn other_pinned_dropdown_open(a: &App, except: ToolbarDropdown) -> bool {
         }
     }
     false
+}
+
+fn toolbar_dropdown_is_unpinned_open(a: &App, which: ToolbarDropdown) -> bool {
+    match which {
+        ToolbarDropdown::Metronome => a.metro_open && !a.metro_hover.pinned,
+        ToolbarDropdown::Tuner => a.tuner_open && !a.tuner_hover.pinned,
+        ToolbarDropdown::Edit => a.edit_open && !a.edit_hover.pinned,
+        ToolbarDropdown::Looper => a.loop_open && !a.loop_hover.pinned,
+        ToolbarDropdown::Sound => a.sound_open && !a.sound_hover.pinned,
+        ToolbarDropdown::BiasSound => a.bias_sound_open && !a.bias_hover.pinned,
+    }
+}
+
+fn close_other_unpinned_hover_dropdowns(app: &Rc<RefCell<App>>, except: ToolbarDropdown) {
+    let to_close: Vec<ToolbarDropdown> = {
+        let a = app.borrow();
+        ToolbarDropdown::ALL
+            .iter()
+            .copied()
+            .filter(|&dd| dd != except && toolbar_dropdown_is_unpinned_open(&a, dd))
+            .collect()
+    };
+    for dd in to_close {
+        set_toolbar_dropdown_open(app, dd, false);
+    }
 }
 
 fn close_other_toolbar_dropdowns(app: &Rc<RefCell<App>>, keep: Option<ToolbarDropdown>) {
@@ -857,6 +882,14 @@ pub struct App {
     bias_sound_open: bool,
     bias_hover: HoverDropdownState,
     bias_hover_timer: Option<SourceId>,
+    metro_hover: HoverDropdownState,
+    metro_hover_timer: Option<SourceId>,
+    tuner_hover: HoverDropdownState,
+    tuner_hover_timer: Option<SourceId>,
+    edit_hover: HoverDropdownState,
+    edit_hover_timer: Option<SourceId>,
+    loop_hover: HoverDropdownState,
+    loop_hover_timer: Option<SourceId>,
     edit_open: bool,
     loop_open: bool,
     loop_enabled: bool,
@@ -897,7 +930,7 @@ pub struct App {
     bias_power_icon: Option<DrawingArea>,
     bias_win_btn: Option<Button>,
     bias_win_icon: Option<DrawingArea>,
-    scene_btns: Vec<(i32, Button)>,
+    scene_btns: Vec<(i32, Button, DrawingArea)>,
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
     app_settings_drawer: Option<gtk4::Box>,
@@ -1332,14 +1365,12 @@ fn refresh_bias_btn(a: &App) {
 
 fn refresh_scene_btns(a: &App) {
     let running = a.bias_state != BiasWinState::Stopped;
-    for (sc, btn) in &a.scene_btns {
+    for (_, btn, dot) in &a.scene_btns {
         btn.set_sensitive(running);
-        let cls = format!("sc-on-{}", sc);
-        if running && a.active_scene == Some(*sc) {
-            btn.add_css_class(&cls);
-        } else {
-            btn.remove_css_class(&cls);
-        }
+        dot.queue_draw();
+    }
+    if let Some(ref ic) = a.edit_icon {
+        ic.queue_draw();
     }
 }
 
@@ -2982,6 +3013,19 @@ fn set_timeline_inst(app: &Rc<RefCell<App>>, inst: &str) {
     maybe_auto_switch(app, true);
 }
 
+fn refresh_edit_btn(a: &App) {
+    if let Some(ref b) = a.edit_btn {
+        if a.edit_hover.pinned {
+            b.add_css_class("edit-on");
+        } else {
+            b.remove_css_class("edit-on");
+        }
+    }
+    if let Some(ref ic) = a.edit_icon {
+        ic.queue_draw();
+    }
+}
+
 fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
         if app.borrow().rec_engine.is_running() {
@@ -3005,18 +3049,94 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
         RootExt::set_focus(&a.win, None::<&Widget>);
     }
     let mut a = app.borrow_mut();
-    a.edit_open = open;
+    cancel_hover_timer(&mut a.edit_hover_timer);
+    if open {
+        a.edit_hover.open = true;
+        a.edit_hover.pinned = true;
+        a.edit_open = true;
+    } else {
+        a.edit_hover.force_close();
+        a.edit_open = false;
+    }
     show_toolbar_dropdown(app, &a, ToolbarDropdown::Edit, open);
-    if let Some(ref b) = a.edit_btn {
-        if open {
-            b.add_css_class("edit-on");
-        } else {
-            b.remove_css_class("edit-on");
+    refresh_edit_btn(&a);
+}
+
+fn toggle_edit_pin(app: &Rc<RefCell<App>>) {
+    let want_open = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.edit_hover_timer);
+        if !a.edit_hover.pinned && a.rec_engine.is_running() {
+            return;
         }
+        a.edit_hover.on_click_toggle_pin()
+    };
+    set_edit_open(app, want_open);
+}
+
+fn show_edit_hover(app: &Rc<RefCell<App>>) {
+    let (blocked, rec_busy) = {
+        let a = app.borrow();
+        (
+            other_pinned_dropdown_open(&a, ToolbarDropdown::Edit),
+            a.rec_engine.is_running(),
+        )
+    };
+    if rec_busy {
+        app.borrow_mut().edit_hover.on_hover_enter_btn(true);
+        return;
     }
-    if let Some(ref ic) = a.edit_icon {
-        ic.queue_draw();
+    if !blocked {
+        close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Edit);
     }
+    let need_rebuild = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.edit_hover_timer);
+        let was_open = a.edit_open;
+        let should_open = a.edit_hover.on_hover_enter_btn(blocked);
+        a.edit_open = should_open;
+        if should_open && !was_open {
+            show_toolbar_dropdown(app, &a, ToolbarDropdown::Edit, true);
+        }
+        refresh_edit_btn(&a);
+        should_open && !was_open
+    };
+    if need_rebuild {
+        rebuild_edit_rows(app);
+        schedule_reposition_toolbar_dropdowns(app);
+    }
+}
+
+fn schedule_edit_hover_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.edit_hover_timer);
+    let app_t = app.clone();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+        move || {
+            let should_close = {
+                let mut a = app_t.borrow_mut();
+                a.edit_hover_timer = None;
+                let focus_inside = is_descendant(
+                    RootExt::focus(&a.win).as_ref(),
+                    a.edit_drawer.as_ref().map(|w| w.upcast_ref()),
+                );
+                if focus_inside {
+                    false
+                } else {
+                    a.edit_hover.on_hover_timer_fire()
+                }
+            };
+            if should_close {
+                stop_nudge_repeat(&app_t);
+                let mut a = app_t.borrow_mut();
+                a.edit_open = false;
+                show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Edit, false);
+                refresh_edit_btn(&a);
+            }
+        },
+    );
+    a.edit_hover_timer = Some(tid);
 }
 
 fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool) {
@@ -3458,6 +3578,11 @@ fn refresh_loop_btn(a: &App) {
             lb.add_css_class("loop-on");
         } else {
             lb.remove_css_class("loop-on");
+        }
+        if a.loop_hover.pinned {
+            lb.add_css_class("loop-panel-on");
+        } else {
+            lb.remove_css_class("loop-panel-on");
         }
     }
     if let Some(ref li) = a.loop_icon {
@@ -3913,9 +4038,95 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         RootExt::set_focus(&app.borrow().win, None::<&Widget>);
     }
     let mut a = app.borrow_mut();
-    a.loop_open = open;
+    cancel_hover_timer(&mut a.loop_hover_timer);
+    if open {
+        a.loop_hover.open = true;
+        a.loop_hover.pinned = true;
+        a.loop_open = true;
+    } else {
+        a.loop_hover.force_close();
+        a.loop_open = false;
+    }
     show_toolbar_dropdown(app, &a, ToolbarDropdown::Looper, open);
     refresh_loop_btn(&a);
+}
+
+fn toggle_loop_pin(app: &Rc<RefCell<App>>) {
+    let want_open = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.loop_hover_timer);
+        if !a.loop_hover.pinned && a.rec_engine.is_running() {
+            return;
+        }
+        a.loop_hover.on_click_toggle_pin()
+    };
+    set_loop_open(app, want_open);
+}
+
+fn show_loop_hover(app: &Rc<RefCell<App>>) {
+    let (blocked, rec_busy) = {
+        let a = app.borrow();
+        (
+            other_pinned_dropdown_open(&a, ToolbarDropdown::Looper),
+            a.rec_engine.is_running(),
+        )
+    };
+    if rec_busy {
+        app.borrow_mut().loop_hover.on_hover_enter_btn(true);
+        return;
+    }
+    if !blocked {
+        close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Looper);
+    }
+    let need_rebuild = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.loop_hover_timer);
+        let was_open = a.loop_open;
+        let should_open = a.loop_hover.on_hover_enter_btn(blocked);
+        a.loop_open = should_open;
+        if should_open && !was_open {
+            update_loop_controls(&a);
+            show_toolbar_dropdown(app, &a, ToolbarDropdown::Looper, true);
+        }
+        refresh_loop_btn(&a);
+        should_open && !was_open
+    };
+    if need_rebuild {
+        rebuild_loop_rows(app);
+        schedule_reposition_toolbar_dropdowns(app);
+    }
+}
+
+fn schedule_loop_hover_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.loop_hover_timer);
+    let app_t = app.clone();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+        move || {
+            let should_close = {
+                let mut a = app_t.borrow_mut();
+                a.loop_hover_timer = None;
+                let focus_inside = is_descendant(
+                    RootExt::focus(&a.win).as_ref(),
+                    a.loop_drawer.as_ref().map(|w| w.upcast_ref()),
+                );
+                if a.editing_loop_id.is_some() || focus_inside {
+                    false
+                } else {
+                    a.loop_hover.on_hover_timer_fire()
+                }
+            };
+            if should_close {
+                stop_nudge_repeat(&app_t);
+                let mut a = app_t.borrow_mut();
+                a.loop_open = false;
+                show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Looper, false);
+                refresh_loop_btn(&a);
+            }
+        },
+    );
+    a.loop_hover_timer = Some(tid);
 }
 
 fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
@@ -4974,15 +5185,9 @@ fn toggle_bias_sound_pin(app: &Rc<RefCell<App>>) {
 }
 
 fn show_sound_hover(app: &Rc<RefCell<App>>) {
-    let (blocked, close_bias) = {
-        let a = app.borrow();
-        (
-            other_pinned_dropdown_open(&a, ToolbarDropdown::Sound),
-            a.bias_sound_open && !a.bias_hover.pinned,
-        )
-    };
-    if close_bias {
-        set_bias_sound_open(app, false);
+    let blocked = other_pinned_dropdown_open(&app.borrow(), ToolbarDropdown::Sound);
+    if !blocked {
+        close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Sound);
     }
     let mut a = app.borrow_mut();
     cancel_hover_timer(&mut a.sound_hover_timer);
@@ -4996,15 +5201,9 @@ fn show_sound_hover(app: &Rc<RefCell<App>>) {
 }
 
 fn show_bias_sound_hover(app: &Rc<RefCell<App>>) {
-    let (blocked, close_sound) = {
-        let a = app.borrow();
-        (
-            other_pinned_dropdown_open(&a, ToolbarDropdown::BiasSound),
-            a.sound_open && !a.sound_hover.pinned,
-        )
-    };
-    if close_sound {
-        set_sound_open(app, false);
+    let blocked = other_pinned_dropdown_open(&app.borrow(), ToolbarDropdown::BiasSound);
+    if !blocked {
+        close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::BiasSound);
     }
     let refresh_inst = {
         let mut a = app.borrow_mut();
@@ -5286,6 +5485,11 @@ fn refresh_metro_dropdown_widgets(a: &App) {
         } else {
             mb.remove_css_class("metro-on");
         }
+        if a.metro_hover.pinned {
+            mb.add_css_class("metro-panel-on");
+        } else {
+            mb.remove_css_class("metro-panel-on");
+        }
     }
     if let Some(ref mi) = a.metro_icon {
         mi.queue_draw();
@@ -5325,9 +5529,61 @@ fn set_metronome_open(app: &Rc<RefCell<App>>, open: bool) {
         RootExt::set_focus(&a.win, None::<&Widget>);
     }
     let mut a = app.borrow_mut();
-    a.metro_open = open;
+    cancel_hover_timer(&mut a.metro_hover_timer);
+    if open {
+        a.metro_hover.open = true;
+        a.metro_hover.pinned = true;
+        a.metro_open = true;
+    } else {
+        a.metro_hover.force_close();
+        a.metro_open = false;
+    }
     refresh_metro_dropdown_widgets(&a);
     show_toolbar_dropdown(app, &a, ToolbarDropdown::Metronome, open);
+}
+
+fn toggle_metro_pin(app: &Rc<RefCell<App>>) {
+    let want_open = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.metro_hover_timer);
+        a.metro_hover.on_click_toggle_pin()
+    };
+    set_metronome_open(app, want_open);
+}
+
+fn show_metro_hover(app: &Rc<RefCell<App>>) {
+    let blocked = other_pinned_dropdown_open(&app.borrow(), ToolbarDropdown::Metronome);
+    if !blocked {
+        close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Metronome);
+    }
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.metro_hover_timer);
+    let was_open = a.metro_open;
+    let should_open = a.metro_hover.on_hover_enter_btn(blocked);
+    a.metro_open = should_open;
+    if should_open && !was_open {
+        show_toolbar_dropdown(app, &a, ToolbarDropdown::Metronome, true);
+    }
+    refresh_metro_dropdown_widgets(&a);
+}
+
+fn schedule_metro_hover_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.metro_hover_timer);
+    let app_t = app.clone();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+        move || {
+            let mut a = app_t.borrow_mut();
+            a.metro_hover_timer = None;
+            if a.metro_hover.on_hover_timer_fire() {
+                a.metro_open = false;
+                show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Metronome, false);
+                refresh_metro_dropdown_widgets(&a);
+            }
+        },
+    );
+    a.metro_hover_timer = Some(tid);
 }
 
 fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
@@ -5338,6 +5594,49 @@ fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
     if let Some(ref lbl) = a.tuner_ref_lbl {
         lbl.set_text(&format!("A4 {}", clamped as i32));
     }
+    if let Some(ref cv) = a.tuner_canvas {
+        cv.queue_draw();
+    }
+}
+
+fn refresh_tuner_btn(a: &App) {
+    if let Some(ref btn) = a.tuner_btn {
+        if a.tuner_hover.pinned {
+            btn.add_css_class("tuner-on");
+        } else {
+            btn.remove_css_class("tuner-on");
+        }
+    }
+    if let Some(ref ic) = a.tuner_icon {
+        ic.queue_draw();
+    }
+}
+
+fn apply_tuner_open_bias_mute(a: &mut App, st: InstrumentAudioState) {
+    match st {
+        InstrumentAudioState::Unavailable => {
+            a.inst_available = false;
+        }
+        InstrumentAudioState::Available { volume, .. } => {
+            a.inst_available = true;
+            a.inst_vol_pct = volume.percent;
+            a.inst_vol_muted = volume.muted;
+        }
+    }
+    let (remember_unmute, send_mute) = plan_tuner_open_mute(a.inst_available, a.inst_vol_muted);
+    a.tuner_muted_bias = remember_unmute;
+    if send_mute {
+        a.inst_vol_muted = true;
+        a.inst_audio.request_set_mute(true);
+    }
+    refresh_instrument_vol_widgets(a);
+}
+
+fn clear_tuner_readout(a: &mut App) {
+    a.tuner_pitch = None;
+    a.tuner_active = false;
+    a.tuner_level = 0.0;
+    a.tuner_error = None;
     if let Some(ref cv) = a.tuner_canvas {
         cv.queue_draw();
     }
@@ -5365,60 +5664,116 @@ fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
     };
     let start_args = {
         let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.tuner_hover_timer);
         if let Some(st) = live_bias_state {
-            match st {
-                InstrumentAudioState::Unavailable => {
-                    a.inst_available = false;
-                }
-                InstrumentAudioState::Available { volume, .. } => {
-                    a.inst_available = true;
-                    a.inst_vol_pct = volume.percent;
-                    a.inst_vol_muted = volume.muted;
-                }
-            }
-            let (remember_unmute, send_mute) =
-                plan_tuner_open_mute(a.inst_available, a.inst_vol_muted);
-            a.tuner_muted_bias = remember_unmute;
-            if send_mute {
-                a.inst_vol_muted = true;
-                a.inst_audio.request_set_mute(true);
-            }
-            refresh_instrument_vol_widgets(&mut a);
+            apply_tuner_open_bias_mute(&mut a, st);
         }
-        a.tuner_open = open;
-        a.tuner_pitch = None;
-        a.tuner_active = false;
-        a.tuner_level = 0.0;
-        a.tuner_error = None;
-        if let Some(ref btn) = a.tuner_btn {
-            if open {
-                btn.add_css_class("tuner-on");
-            } else {
-                btn.remove_css_class("tuner-on");
-            }
-        }
-        if let Some(ref ic) = a.tuner_icon {
-            ic.queue_draw();
-        }
-        if let Some(ref cv) = a.tuner_canvas {
-            cv.queue_draw();
-        }
-        show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, open);
         if open {
-            Some((
-                a.tuner_engine.clone(),
-                a.rec_input_port.clone(),
-                a.tuner_emit.clone(),
-            ))
+            a.tuner_hover.open = true;
+            a.tuner_hover.pinned = true;
+            a.tuner_open = true;
+            if !was_open {
+                clear_tuner_readout(&mut a);
+            }
+            show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, true);
+            refresh_tuner_btn(&a);
+            if !was_open {
+                Some((
+                    a.tuner_engine.clone(),
+                    a.rec_input_port.clone(),
+                    a.tuner_emit.clone(),
+                ))
+            } else {
+                None
+            }
         } else {
+            a.tuner_hover.force_close();
+            a.tuner_open = false;
+            clear_tuner_readout(&mut a);
+            show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, false);
             a.tuner_engine.stop();
             restore_bias_mute_after_tuner(&mut a);
+            refresh_tuner_btn(&a);
             None
         }
     };
     if let Some((engine, port, Some(emit))) = start_args {
         engine.start(port, move |u| emit(u));
     }
+}
+
+fn toggle_tuner_pin(app: &Rc<RefCell<App>>) {
+    let want_open = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.tuner_hover_timer);
+        a.tuner_hover.on_click_toggle_pin()
+    };
+    set_tuner_open(app, want_open);
+}
+
+fn show_tuner_hover(app: &Rc<RefCell<App>>) {
+    let (blocked, was_open) = {
+        let a = app.borrow();
+        (
+            other_pinned_dropdown_open(&a, ToolbarDropdown::Tuner),
+            a.tuner_open,
+        )
+    };
+    if !blocked {
+        close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Tuner);
+    }
+    let live_bias_state = if !blocked && !was_open {
+        Some(crate::instrument_audio::query_bias_audio())
+    } else {
+        None
+    };
+    let start_args = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.tuner_hover_timer);
+        let should_open = a.tuner_hover.on_hover_enter_btn(blocked);
+        a.tuner_open = should_open;
+        if should_open && !was_open {
+            if let Some(st) = live_bias_state {
+                apply_tuner_open_bias_mute(&mut a, st);
+            }
+            clear_tuner_readout(&mut a);
+            show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, true);
+            refresh_tuner_btn(&a);
+            Some((
+                a.tuner_engine.clone(),
+                a.rec_input_port.clone(),
+                a.tuner_emit.clone(),
+            ))
+        } else {
+            refresh_tuner_btn(&a);
+            None
+        }
+    };
+    if let Some((engine, port, Some(emit))) = start_args {
+        engine.start(port, move |u| emit(u));
+    }
+}
+
+fn schedule_tuner_hover_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.tuner_hover_timer);
+    let app_t = app.clone();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+        move || {
+            let mut a = app_t.borrow_mut();
+            a.tuner_hover_timer = None;
+            if a.tuner_hover.on_hover_timer_fire() {
+                a.tuner_open = false;
+                clear_tuner_readout(&mut a);
+                show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Tuner, false);
+                a.tuner_engine.stop();
+                restore_bias_mute_after_tuner(&mut a);
+                refresh_tuner_btn(&a);
+            }
+        },
+    );
+    a.tuner_hover_timer = Some(tid);
 }
 
 fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
@@ -7376,23 +7731,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     inst_vol_box.append(&inst_vol_pct_lbl);
     bias_drawer.append(&inst_vol_box);
 
-    let scene_group = gtk4::Box::new(Orientation::Horizontal, 2);
-    scene_group.add_css_class("scene-group");
-    scene_group.set_valign(Align::Center);
-    let mut scene_btns = Vec::new();
-    for sc in 1..=4 {
-        let sb = Button::with_label(&sc.to_string());
-        sb.add_css_class("scene-btn");
-        sb.set_focusable(false);
-        sb.set_focus_on_click(false);
-        sb.set_tooltip_text(Some(&format!("Switch BIAS FX 2 to Scene {} ({})", sc, sc)));
-        let app_sc = app.clone();
-        sb.connect_clicked(move |_| select_scene_manual(&app_sc, sc));
-        scene_group.append(&sb);
-        scene_btns.push((sc, sb));
-    }
-    left_ctrls.append(&scene_group);
-
     let metro_btn = Button::new();
     metro_btn.add_css_class("metro-btn");
     if app.borrow().metronome_enabled {
@@ -7412,15 +7750,36 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     metro_btn.set_child(Some(&metro_icon));
     let app_mc = app.clone();
-    metro_btn.connect_clicked(move |_| {
-        let next = !app_mc.borrow().metro_open;
-        set_metronome_open(&app_mc, next);
+    metro_btn.connect_clicked(move |_| toggle_metro_pin(&app_mc));
+    let metro_hover = EventControllerMotion::new();
+    let app_mhe = app.clone();
+    metro_hover.connect_enter(move |_c, _x, _y| show_metro_hover(&app_mhe));
+    let app_mhl = app.clone();
+    metro_hover.connect_leave(move |_c| {
+        if app_mhl.borrow_mut().metro_hover.on_hover_leave_btn() {
+            schedule_metro_hover_close(&app_mhl);
+        }
     });
+    metro_btn.add_controller(metro_hover);
 
     // Floating Metronome dropdown (attached to card_overlay in render_song_info)
     let metro_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     metro_drawer.add_css_class("sound-drawer");
     metro_drawer.set_focusable(false);
+    let md_hover = EventControllerMotion::new();
+    let app_mdhe = app.clone();
+    md_hover.connect_enter(move |_c, _x, _y| {
+        let mut a = app_mdhe.borrow_mut();
+        cancel_hover_timer(&mut a.metro_hover_timer);
+        a.metro_hover.on_hover_enter_drawer();
+    });
+    let app_mdhl = app.clone();
+    md_hover.connect_leave(move |_c| {
+        if app_mdhl.borrow_mut().metro_hover.on_hover_leave_drawer() {
+            schedule_metro_hover_close(&app_mdhl);
+        }
+    });
+    metro_drawer.add_controller(md_hover);
 
     let init_metro_on = app.borrow().metronome_enabled;
     let init_metro_vol = app.borrow().metronome_volume;
@@ -7516,11 +7875,21 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         metro_preset_btns.push((sound, btn, icon));
     }
     metro_drawer.append(&metro_presets_box);
+    let md_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let md_c = metro_scale.clone();
+    md_scroll.connect_scroll(move |_c, _dx, dy| {
+        let nv = (md_c.value() + if dy > 0.0 { -VOL_STEP } else { VOL_STEP }).clamp(0.0, 100.0);
+        md_c.set_value(nv);
+        glib::Propagation::Stop
+    });
+    metro_drawer.add_controller(md_scroll);
 
-    // Mouse-wheel over toolbar icon adjusts metronome volume in ±5% steps without opening dropdown.
+    // Mouse-wheel over toolbar icon adjusts metronome volume in ±5% steps and previews dropdown.
     let ms_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let ms_c = metro_scale.clone();
+    let app_ms = app.clone();
     ms_scroll.connect_scroll(move |_c, _dx, dy| {
+        show_metro_hover(&app_ms);
         let nv = (ms_c.value() + if dy > 0.0 { -VOL_STEP } else { VOL_STEP }).clamp(0.0, 100.0);
         ms_c.set_value(nv);
         glib::Propagation::Stop
@@ -7530,7 +7899,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let tuner_btn = Button::new();
     tuner_btn.add_css_class("tuner-btn");
-    if app.borrow().tuner_open {
+    if app.borrow().tuner_hover.pinned {
         tuner_btn.add_css_class("tuner-on");
     }
     tuner_btn.set_valign(Align::Center);
@@ -7544,20 +7913,41 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_icon.set_valign(Align::Center);
     let app_ti = app.clone();
     tuner_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_tuner_icon(cr, w as f64, h as f64, app_ti.borrow().tuner_open);
+        icons::draw_tuner_icon(cr, w as f64, h as f64, app_ti.borrow().tuner_hover.pinned);
     });
     tuner_btn.set_child(Some(&tuner_icon));
     let app_tc = app.clone();
-    tuner_btn.connect_clicked(move |_| {
-        let next = !app_tc.borrow().tuner_open;
-        set_tuner_open(&app_tc, next);
+    tuner_btn.connect_clicked(move |_| toggle_tuner_pin(&app_tc));
+    let tuner_hover = EventControllerMotion::new();
+    let app_the = app.clone();
+    tuner_hover.connect_enter(move |_c, _x, _y| show_tuner_hover(&app_the));
+    let app_thl = app.clone();
+    tuner_hover.connect_leave(move |_c| {
+        if app_thl.borrow_mut().tuner_hover.on_hover_leave_btn() {
+            schedule_tuner_hover_close(&app_thl);
+        }
     });
+    tuner_btn.add_controller(tuner_hover);
     left_ctrls.append(&tuner_btn);
 
     // Floating Tuner dropdown (attached to card_overlay in render_song_info)
     let tuner_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     tuner_drawer.add_css_class("tuner-drawer");
     tuner_drawer.set_focusable(false);
+    let td_hover = EventControllerMotion::new();
+    let app_tdhe = app.clone();
+    td_hover.connect_enter(move |_c, _x, _y| {
+        let mut a = app_tdhe.borrow_mut();
+        cancel_hover_timer(&mut a.tuner_hover_timer);
+        a.tuner_hover.on_hover_enter_drawer();
+    });
+    let app_tdhl = app.clone();
+    td_hover.connect_leave(move |_c| {
+        if app_tdhl.borrow_mut().tuner_hover.on_hover_leave_drawer() {
+            schedule_tuner_hover_close(&app_tdhl);
+        }
+    });
+    tuner_drawer.add_controller(td_hover);
 
     let tuner_canvas = DrawingArea::new();
     tuner_canvas.set_content_width(228);
@@ -7661,19 +8051,49 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let right_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     let app_ei = app.clone();
     let app_ec = app.clone();
-    let (edit_btn, edit_icon) = make_btn("edit-btn", Box::new(move |cr, w, h| icons::draw_edit_icon(cr, w, h, app_ei.borrow().edit_open)), Box::new(move || {
-        let op = !app_ec.borrow().edit_open;
-        set_edit_open(&app_ec, op);
+    let (edit_btn, edit_icon) = make_btn("edit-btn", Box::new(move |cr, w, h| {
+        let col = {
+            let a = app_ei.borrow();
+            if a.bias_state != BiasWinState::Stopped {
+                a.active_scene
+                    .filter(|&sc| (1..=4).contains(&sc))
+                    .map(|sc| SCENE_COLORS[sc as usize])
+            } else {
+                None
+            }
+        };
+        icons::draw_edit_icon(cr, w, h, col);
+    }), Box::new(move || {
+        toggle_edit_pin(&app_ec);
     }));
+    let edit_hover = EventControllerMotion::new();
+    let app_ehe = app.clone();
+    edit_hover.connect_enter(move |_c, _x, _y| show_edit_hover(&app_ehe));
+    let app_ehl = app.clone();
+    edit_hover.connect_leave(move |_c| {
+        if app_ehl.borrow_mut().edit_hover.on_hover_leave_btn() {
+            schedule_edit_hover_close(&app_ehl);
+        }
+    });
+    edit_btn.add_controller(edit_hover);
     let app_li = app.clone();
     let app_lc = app.clone();
     let (loop_btn, loop_icon) = make_btn("loop-btn", Box::new(move |cr, w, h| {
         let a = app_li.borrow();
         icons::draw_loop_icon(cr, w, h, a.loop_enabled);
     }), Box::new(move || {
-        let op = !app_lc.borrow().loop_open;
-        set_loop_open(&app_lc, op);
+        toggle_loop_pin(&app_lc);
     }));
+    let loop_hover = EventControllerMotion::new();
+    let app_lhe = app.clone();
+    loop_hover.connect_enter(move |_c, _x, _y| show_loop_hover(&app_lhe));
+    let app_lhl = app.clone();
+    loop_hover.connect_leave(move |_c| {
+        if app_lhl.borrow_mut().loop_hover.on_hover_leave_btn() {
+            schedule_loop_hover_close(&app_lhl);
+        }
+    });
+    loop_btn.add_controller(loop_hover);
     let app_ti = app.clone();
     let app_tc = app.clone();
     let (tabs_btn, tabs_icon) = make_btn("tabs-btn", Box::new(move |cr, w, h| icons::draw_tabs_icon(cr, w, h, app_ti.borrow().tabs_open)), Box::new(move || {
@@ -7703,6 +8123,20 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let edit_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     edit_drawer.add_css_class("edit-drawer");
     edit_drawer.set_visible(false);
+    let ed_hover = EventControllerMotion::new();
+    let app_edhe = app.clone();
+    ed_hover.connect_enter(move |_c, _x, _y| {
+        let mut a = app_edhe.borrow_mut();
+        cancel_hover_timer(&mut a.edit_hover_timer);
+        a.edit_hover.on_hover_enter_drawer();
+    });
+    let app_edhl = app.clone();
+    ed_hover.connect_leave(move |_c| {
+        if app_edhl.borrow_mut().edit_hover.on_hover_leave_drawer() {
+            schedule_edit_hover_close(&app_edhl);
+        }
+    });
+    edit_drawer.add_controller(ed_hover);
     let edit_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
     edit_ctrl_row.set_halign(Align::Center);
     let auto_btn = Button::new();
@@ -7726,6 +8160,45 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
     edit_ctrl_row.append(&auto_btn);
     edit_drawer.append(&edit_ctrl_row);
+
+    let scene_semaphore = gtk4::Box::new(Orientation::Horizontal, 4);
+    scene_semaphore.add_css_class("scene-semaphore");
+    scene_semaphore.set_halign(Align::Center);
+    let mut scene_btns = Vec::new();
+    for sc in 1..=4 {
+        let sb = Button::new();
+        sb.add_css_class("scene-dot-btn");
+        sb.set_focusable(false);
+        sb.set_focus_on_click(false);
+        sb.set_tooltip_text(Some(&format!("Switch BIAS FX 2 to Scene {} ({})", sc, sc)));
+        let dot = DrawingArea::new();
+        dot.set_content_width(24);
+        dot.set_content_height(24);
+        dot.set_halign(Align::Center);
+        dot.set_valign(Align::Center);
+        let app_di = app.clone();
+        dot.set_draw_func(move |_da, cr, w, h| {
+            let (running, selected) = {
+                let a = app_di.borrow();
+                let r = a.bias_state != BiasWinState::Stopped;
+                (r, r && a.active_scene == Some(sc))
+            };
+            icons::draw_scene_semaphore_dot(
+                cr,
+                w as f64,
+                h as f64,
+                SCENE_COLORS[sc as usize],
+                selected,
+                running,
+            );
+        });
+        sb.set_child(Some(&dot));
+        let app_sc = app.clone();
+        sb.connect_clicked(move |_| select_scene_manual(&app_sc, sc));
+        scene_semaphore.append(&sb);
+        scene_btns.push((sc, sb, dot));
+    }
+    edit_drawer.append(&scene_semaphore);
     let sg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_del = SizeGroup::new(SizeGroupMode::Horizontal);
@@ -8198,6 +8671,20 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let loop_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     loop_drawer.add_css_class("loop-drawer");
     loop_drawer.set_visible(false);
+    let ld_hover = EventControllerMotion::new();
+    let app_ldhe = app.clone();
+    ld_hover.connect_enter(move |_c, _x, _y| {
+        let mut a = app_ldhe.borrow_mut();
+        cancel_hover_timer(&mut a.loop_hover_timer);
+        a.loop_hover.on_hover_enter_drawer();
+    });
+    let app_ldhl = app.clone();
+    ld_hover.connect_leave(move |_c| {
+        if app_ldhl.borrow_mut().loop_hover.on_hover_leave_drawer() {
+            schedule_loop_hover_close(&app_ldhl);
+        }
+    });
+    loop_drawer.add_controller(ld_hover);
 
     let lh_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let l_hdr = Label::builder().label("LOOPER").xalign(0.0).hexpand(true).build();
@@ -8971,8 +9458,20 @@ fn render_song_info(
         a.songs_expand = None;
         a.app_settings_open = false;
         a.sound_open = false;
+        cancel_hover_timer(&mut a.sound_hover_timer);
+        a.sound_hover.force_close();
+        a.bias_sound_open = false;
+        cancel_hover_timer(&mut a.bias_hover_timer);
+        a.bias_hover.force_close();
+        a.metro_open = false;
+        cancel_hover_timer(&mut a.metro_hover_timer);
+        a.metro_hover.force_close();
         a.edit_open = false;
+        cancel_hover_timer(&mut a.edit_hover_timer);
+        a.edit_hover.force_close();
         a.loop_open = false;
+        cancel_hover_timer(&mut a.loop_hover_timer);
+        a.loop_hover.force_close();
         a.loop_enabled = false;
         a.loop_range = None;
         a.saved_loops = song.loops.clone();
@@ -8993,6 +9492,8 @@ fn render_song_info(
         a.rec_preview.stop();
         a.play_metro.stop();
         a.tuner_open = false;
+        cancel_hover_timer(&mut a.tuner_hover_timer);
+        a.tuner_hover.force_close();
         a.tuner_engine.stop();
         restore_bias_mute_after_tuner(&mut a);
         a.tuner_pitch = None;
@@ -9458,6 +9959,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_sound_open: false,
         bias_hover: HoverDropdownState::default(),
         bias_hover_timer: None,
+        metro_hover: HoverDropdownState::default(),
+        metro_hover_timer: None,
+        tuner_hover: HoverDropdownState::default(),
+        tuner_hover_timer: None,
+        edit_hover: HoverDropdownState::default(),
+        edit_hover_timer: None,
+        loop_hover: HoverDropdownState::default(),
+        loop_hover_timer: None,
         edit_open: false,
         loop_open: false,
         loop_enabled: false,
@@ -9858,7 +10367,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 glib::Propagation::Stop
             }
             Key::t => { let op = !app_k.borrow().tabs_open; set_tabs_open(&app_k, op); glib::Propagation::Stop }
-            Key::u => { let op = !app_k.borrow().tuner_open; set_tuner_open(&app_k, op); glib::Propagation::Stop }
+            Key::u => {
+                let want_open = {
+                    let a = app_k.borrow();
+                    !a.tuner_open || !a.tuner_hover.pinned
+                };
+                set_tuner_open(&app_k, want_open);
+                glib::Propagation::Stop
+            }
             Key::s => { let op = !app_k.borrow().songs_open; set_songs_open(&app_k, op); glib::Propagation::Stop }
             Key::p => {
                 let (so, exp, cur_sl) = {
