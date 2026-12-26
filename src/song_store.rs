@@ -905,6 +905,8 @@ pub struct UserPrefs {
     pub rec_input_port: String,
     pub metronome_volume: i32,
     pub metronome_sound: crate::rec_audio::MetronomeSound,
+    pub loop_count_in: bool,
+    pub loop_silent_count_in: bool,
 }
 
 impl Default for UserPrefs {
@@ -918,6 +920,8 @@ impl Default for UserPrefs {
             rec_input_port: String::new(),
             metronome_volume: DEFAULT_METRO_VOL,
             metronome_sound: crate::rec_audio::MetronomeSound::Woodblock,
+            loop_count_in: false,
+            loop_silent_count_in: false,
         }
     }
 }
@@ -968,6 +972,14 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .map(crate::rec_audio::MetronomeSound::from_id)
         .unwrap_or(crate::rec_audio::MetronomeSound::Woodblock);
+    let loop_count_in = raw
+        .get("loop_count_in")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let loop_silent_count_in = raw
+        .get("loop_silent_count_in")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     UserPrefs {
         auto_switch,
         card_width,
@@ -977,6 +989,8 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         rec_input_port,
         metronome_volume,
         metronome_sound,
+        loop_count_in,
+        loop_silent_count_in,
     }
 }
 
@@ -995,6 +1009,8 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) {
             "rec_input_port": prefs.rec_input_port,
             "metronome_volume": mv,
             "metronome_sound": prefs.metronome_sound.id(),
+            "loop_count_in": prefs.loop_count_in,
+            "loop_silent_count_in": prefs.loop_silent_count_in,
         }),
     );
 }
@@ -1212,6 +1228,44 @@ mod tests {
         let unknown = load_prefs(&state_file);
         assert_eq!(unknown.metronome_volume, 0);
         assert_eq!(unknown.metronome_sound, MetronomeSound::Woodblock);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_user_prefs_loop_count_in_roundtrip_and_legacy_default() {
+        let dir = mk_temp_dir("loop_count_in_prefs");
+        let state_file = dir.join("state.json");
+
+        // Missing file defaults both flags to false
+        let missing = load_prefs(&state_file);
+        assert!(!missing.loop_count_in);
+        assert!(!missing.loop_silent_count_in);
+
+        // Legacy state.json missing both keys defaults safely to false
+        fs::write(
+            &state_file,
+            r#"{"auto_switch":true,"card_width":920,"card_height":600,"metronome_volume":75,"metronome_sound":"cowbell"}"#,
+        )
+        .unwrap();
+        let legacy = load_prefs(&state_file);
+        assert!(legacy.auto_switch);
+        assert_eq!(legacy.metronome_sound, MetronomeSound::Cowbell);
+        assert!(!legacy.loop_count_in);
+        assert!(!legacy.loop_silent_count_in);
+
+        // Round-trip all combinations
+        for &(ci, sci) in &[(true, false), (true, true), (false, true), (false, false)] {
+            let prefs = UserPrefs {
+                loop_count_in: ci,
+                loop_silent_count_in: sci,
+                ..UserPrefs::default()
+            };
+            save_prefs(&state_file, &prefs);
+            let loaded = load_prefs(&state_file);
+            assert_eq!(loaded.loop_count_in, ci);
+            assert_eq!(loaded.loop_silent_count_in, sci);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

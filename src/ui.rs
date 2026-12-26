@@ -72,7 +72,7 @@ const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
 const EDIT_DROPDOWN_MAX_H: i32 = 460;
 const LOOPER_DROPDOWN_W: i32 = 328;
-const LOOPER_DROPDOWN_EXTRA_H: i32 = 162;
+const LOOPER_DROPDOWN_EXTRA_H: i32 = 196;
 const LOOPER_DROPDOWN_MIN_H: i32 = 84;
 const LOOPER_DROPDOWN_MAX_H: i32 = 340;
 const METRO_DROPDOWN_W: i32 = 232;
@@ -183,6 +183,13 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-power-btn:hover { background: #383838; color: #efefef; }
 .loop-power-btn.power-on { background: #ea9e24; color: #141414; }
 .loop-power-btn.power-on:hover { background: #f0ab3a; color: #141414; }
+.loop-toggle-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 9px; }
+.loop-toggle-btn:hover { background: #383838; color: #efefef; }
+.loop-toggle-btn.loop-toggle-on { background: #ea9e24; color: #141414; }
+.loop-toggle-btn.loop-toggle-on:hover { background: #f0ab3a; color: #141414; }
+.loop-toggle-btn.dim { opacity: 0.6; }
+.count-in-badge { background: #ea9e24; color: #141414; border-radius: 4px; font: 700 11px monospace; padding: 0 8px; }
+.count-in-badge.count-in-preroll { background: rgba(234, 158, 36, 0.25); color: #f6b84a; }
 .loop-ab-lbl { font: 700 10px sans-serif; color: #888888; }
 .loop-time-val { background: #222222; border: 1px solid #363636; border-radius: 5px; font: 600 12px monospace; color: #efefef; min-height: 24px; padding: 0 6px; }
 .loop-time-val.dim { color: #6e6e6e; }
@@ -651,10 +658,13 @@ pub struct App {
     edit_open: bool,
     loop_open: bool,
     loop_enabled: bool,
+    loop_count_in: bool,
+    loop_silent_count_in: bool,
     loop_range: Option<(f64, f64)>,
     saved_loops: Vec<SavedLoop>,
     selected_loop_id: Option<String>,
     editing_loop_id: Option<String>,
+    count_in_timer: Option<SourceId>,
     tabs_open: bool,
     tabs_settings_open: bool,
     tab_parts_open: bool,
@@ -698,6 +708,7 @@ pub struct App {
     timeline: Option<DrawingArea>,
     tl_hover_lbl: Option<Label>,
     time_cur: Option<Label>,
+    count_in_lbl: Option<Label>,
     time_tot: Option<Label>,
     vol_btn: Option<Button>,
     vol_icon: Option<DrawingArea>,
@@ -731,6 +742,8 @@ pub struct App {
     loop_rows_box: Option<gtk4::Box>,
     loop_power_btn: Option<Button>,
     loop_power_icon: Option<DrawingArea>,
+    loop_count_in_btn: Option<Button>,
+    loop_silent_count_in_btn: Option<Button>,
     loop_start_lbl: Option<Label>,
     loop_end_lbl: Option<Label>,
     loop_start_minus_btn: Option<Button>,
@@ -1088,6 +1101,8 @@ fn save_current_prefs(a: &App) {
             rec_input_port: a.rec_input_port.clone(),
             metronome_volume: a.metronome_volume,
             metronome_sound: a.metronome_sound,
+            loop_count_in: a.loop_count_in,
+            loop_silent_count_in: a.loop_silent_count_in,
         },
     );
 }
@@ -1291,7 +1306,8 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
         return;
     }
     let mut pos = if interpolated { a.tab_smooth_pos } else { a.cur_pos };
-    if let Some((la, lb)) = a.loop_range {
+    let in_preroll = a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+    if let (Some((la, lb)), false) = (a.loop_range, in_preroll) {
         pos = pos.clamp(la, (lb - 0.005).max(la));
     } else {
         let dur = if a.cur_dur > 0.0 {
@@ -1358,7 +1374,8 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             }
             let mut pos = a.tab_smooth_pos;
             let lr = a.loop_range;
-            if let Some((la, lb)) = lr {
+            let in_preroll = a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+            if let (Some((la, lb)), false) = (lr, in_preroll) {
                 pos = pos.clamp(la, (lb - 0.005).max(la));
             } else {
                 let dur = if snap.duration > 0.0 {
@@ -2281,6 +2298,166 @@ fn update_loop_controls(a: &App) {
     if let Some(ref pi) = a.loop_power_icon {
         pi.queue_draw();
     }
+    refresh_loop_count_in_btns(a);
+}
+
+fn refresh_loop_count_in_btns(a: &App) {
+    if let Some(ref b) = a.loop_count_in_btn {
+        if a.loop_count_in {
+            b.add_css_class("loop-toggle-on");
+        } else {
+            b.remove_css_class("loop-toggle-on");
+        }
+    }
+    if let Some(ref b) = a.loop_silent_count_in_btn {
+        if a.loop_silent_count_in {
+            b.add_css_class("loop-toggle-on");
+        } else {
+            b.remove_css_class("loop-toggle-on");
+        }
+        if a.loop_count_in {
+            b.remove_css_class("dim");
+        } else {
+            b.add_css_class("dim");
+        }
+    }
+}
+
+fn refresh_count_in_badge(a: &App) {
+    let Some(ref lbl) = a.count_in_lbl else {
+        return;
+    };
+    match a.play_metro.count_in_status() {
+        Some(st) => {
+            let txt = format!("{} / {}", st.beat, st.total_beats);
+            if lbl.text().as_str() != txt {
+                lbl.set_text(&txt);
+            }
+            if st.mode == metronome::LoopCountInMode::PreRoll {
+                lbl.add_css_class("count-in-preroll");
+            } else {
+                lbl.remove_css_class("count-in-preroll");
+            }
+            if !lbl.is_visible() {
+                lbl.set_visible(true);
+            }
+        }
+        None => {
+            if lbl.is_visible() {
+                lbl.set_visible(false);
+            }
+        }
+    }
+}
+
+fn stop_count_in_ui_timer(a: &mut App) {
+    if let Some(tid) = a.count_in_timer.take() {
+        tid.remove();
+    }
+}
+
+fn cancel_loop_count_in(a: &mut App) {
+    let cancelled = a.play_metro.cancel_count_in();
+    stop_count_in_ui_timer(a);
+    if let Some(mode) = cancelled {
+        if mode == metronome::LoopCountInMode::Silent {
+            a.cur_playing = a.player.snapshot().playing;
+        }
+        refresh_count_in_badge(a);
+    }
+}
+
+fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
+    if app.borrow().count_in_timer.is_some() {
+        return;
+    }
+    let app_c = app.clone();
+    let tid = glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+        let (done, playing, open_tabs) = {
+            let mut a = app_c.borrow_mut();
+            if a.play_metro.is_count_in_active() {
+                refresh_count_in_badge(&a);
+                return ControlFlow::Continue;
+            }
+            a.count_in_timer = None;
+            let snap = a.player.snapshot();
+            a.cur_playing = snap.playing;
+            a.cur_pos = snap.pos;
+            if snap.playing {
+                snap_tab_clock(&mut a, Some(snap.pos));
+            }
+            refresh_count_in_badge(&a);
+            refresh_player_widgets(&a);
+            (true, snap.playing, a.tabs_open)
+        };
+        if done && playing && open_tabs {
+            ensure_tab_anim(&app_c);
+        }
+        ControlFlow::Break
+    });
+    app.borrow_mut().count_in_timer = Some(tid);
+}
+
+fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
+    let is_preroll = {
+        let mut a = app.borrow_mut();
+        let grid = current_beat_grid(&a);
+        let plan = metronome::plan_loop_count_in(&grid, loop_start_s, a.loop_silent_count_in);
+        let mode = plan.mode;
+        a.player.clear_ab_loop(false);
+        a.cur_playing = true;
+        if mode == metronome::LoopCountInMode::PreRoll {
+            a.cur_pos = plan.pre_roll_start_s;
+            snap_tab_clock(&mut a, Some(plan.pre_roll_start_s));
+        } else {
+            a.cur_pos = plan.loop_start_s;
+            snap_tab_clock(&mut a, Some(plan.loop_start_s));
+            a.anim_active = false;
+        }
+        a.play_metro.start_loop_count_in(plan);
+        refresh_count_in_badge(&a);
+        refresh_player_widgets(&a);
+        mode == metronome::LoopCountInMode::PreRoll
+    };
+    ensure_count_in_ui_timer(app);
+    if is_preroll {
+        ensure_tab_anim(app);
+    }
+    maybe_auto_switch(app, true);
+}
+
+fn toggle_loop_count_in(app: &Rc<RefCell<App>>) {
+    let next_playing_tabs = {
+        let mut a = app.borrow_mut();
+        a.loop_count_in = !a.loop_count_in;
+        if !a.loop_count_in {
+            let cancelled = a.play_metro.cancel_count_in();
+            stop_count_in_ui_timer(&mut a);
+            if cancelled == Some(metronome::LoopCountInMode::Silent) {
+                a.player.resume();
+                a.cur_playing = true;
+                let p = a.cur_pos;
+                snap_tab_clock(&mut a, Some(p));
+            }
+            refresh_count_in_badge(&a);
+        }
+        sync_active_loop_to_player(&mut a, false);
+        refresh_loop_count_in_btns(&a);
+        (a.cur_playing, a.tabs_open)
+    };
+    schedule_prefs_save(app, true);
+    if next_playing_tabs.0 && next_playing_tabs.1 {
+        ensure_tab_anim(app);
+    }
+}
+
+fn toggle_loop_silent_count_in(app: &Rc<RefCell<App>>) {
+    {
+        let mut a = app.borrow_mut();
+        a.loop_silent_count_in = !a.loop_silent_count_in;
+        refresh_loop_count_in_btns(&a);
+    }
+    schedule_prefs_save(app, true);
 }
 
 fn refresh_loop_btn(a: &App) {
@@ -2307,7 +2484,16 @@ fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
             a.cur_pos = l.start_s;
             snap_tab_clock(a, Some(l.start_s));
         }
-        a.player.set_ab_loop(l.start_s, l.end_s, false, seek_to_start);
+        if a.loop_count_in {
+            // When Count-In is ON, loop wraps are driven by the Count-In scheduler
+            // rather than silent mpv A-B wrap.
+            a.player.clear_ab_loop(false);
+            if seek_to_start {
+                a.player.seek(l.start_s);
+            }
+        } else {
+            a.player.set_ab_loop(l.start_s, l.end_s, false, seek_to_start);
+        }
     } else {
         a.loop_range = None;
         a.player.clear_ab_loop(true);
@@ -2321,6 +2507,7 @@ fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
 fn deselect_active_loop(app: &Rc<RefCell<App>>) {
     {
         let mut a = app.borrow_mut();
+        cancel_loop_count_in(&mut a);
         a.selected_loop_id = None;
         sync_active_loop_to_player(&mut a, false);
     }
@@ -2330,6 +2517,9 @@ fn deselect_active_loop(app: &Rc<RefCell<App>>) {
 fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
     {
         let mut a = app.borrow_mut();
+        if !enabled {
+            cancel_loop_count_in(&mut a);
+        }
         a.loop_enabled = enabled;
         sync_active_loop_to_player(&mut a, false);
     }
@@ -2337,18 +2527,30 @@ fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
 }
 
 fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
-    {
+    let start_ci_at = {
         let mut a = app.borrow_mut();
         if a.loop_enabled && a.selected_loop_id.as_deref() == Some(loop_id) {
+            cancel_loop_count_in(&mut a);
             a.selected_loop_id = None;
             sync_active_loop_to_player(&mut a, false);
-        } else if a.saved_loops.iter().any(|l| l.id == loop_id) {
+            None
+        } else if let Some(l) = a.saved_loops.iter().find(|l| l.id == loop_id).cloned() {
+            cancel_loop_count_in(&mut a);
             a.selected_loop_id = Some(loop_id.to_string());
             a.loop_enabled = true;
-            sync_active_loop_to_player(&mut a, true);
+            if a.cur_playing && a.loop_count_in {
+                sync_active_loop_to_player(&mut a, false);
+                Some(l.start_s)
+            } else {
+                sync_active_loop_to_player(&mut a, true);
+                None
+            }
         } else {
             return;
         }
+    };
+    if let Some(la) = start_ci_at {
+        start_loop_count_in(app, la);
     }
     rebuild_loop_rows(app);
 }
@@ -2360,7 +2562,7 @@ fn add_loop_from_range(
     seek: bool,
     custom_label: Option<String>,
 ) {
-    let added = {
+    let (added, start_ci_at) = {
         let mut a = app.borrow_mut();
         let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
             return;
@@ -2372,10 +2574,11 @@ fn add_loop_from_range(
         let label = custom_label
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| metronome::format_default_loop_label(s_step, e_step));
+        let start_s = s_step.start_s;
         let item = SavedLoop {
             id: String::new(),
             label,
-            start_s: s_step.start_s,
+            start_s,
             end_s: e_step.end_s,
             start_coord: s_step.to_coord(),
             end_coord: e_step.to_coord(),
@@ -2391,12 +2594,24 @@ fn add_loop_from_range(
                 a.selected_loop_id = new_id;
                 a.loop_enabled = true;
                 a.editing_loop_id = None;
-                sync_active_loop_to_player(&mut a, seek);
-                true
+                if seek && a.cur_playing && a.loop_count_in {
+                    cancel_loop_count_in(&mut a);
+                    sync_active_loop_to_player(&mut a, false);
+                    (true, Some(start_s))
+                } else {
+                    if seek {
+                        cancel_loop_count_in(&mut a);
+                    }
+                    sync_active_loop_to_player(&mut a, seek);
+                    (true, None)
+                }
             }
-            Err(_) => false,
+            Err(_) => (false, None),
         }
     };
+    if let Some(la) = start_ci_at {
+        start_loop_count_in(app, la);
+    }
     if added {
         rebuild_loop_rows(app);
         reposition_open_toolbar_dropdowns(&app.borrow());
@@ -2458,6 +2673,9 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
                 }
                 a.saved_loops = saved;
                 let seek_now = is_start && a.loop_enabled;
+                if seek_now {
+                    cancel_loop_count_in(&mut a);
+                }
                 sync_active_loop_to_player(&mut a, seek_now);
                 true
             }
@@ -2524,6 +2742,7 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
                     a.editing_loop_id = None;
                 }
                 if a.selected_loop_id.as_deref() == Some(loop_id) {
+                    cancel_loop_count_in(&mut a);
                     a.selected_loop_id = None;
                     sync_active_loop_to_player(&mut a, false);
                 } else {
@@ -3330,6 +3549,31 @@ fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
         }
         a.rec_preview.stop();
     }
+    let start_ci_at = {
+        let mut a = app.borrow_mut();
+        if a.play_metro.is_count_in_active() {
+            cancel_loop_count_in(&mut a);
+            a.player.pause();
+            a.cur_playing = false;
+            a.anim_active = false;
+            refresh_player_widgets(&a);
+            sync_play_metronome(&a);
+            return;
+        }
+        if !a.cur_playing && a.loop_enabled && a.loop_count_in {
+            if let Some((la, _lb)) = a.loop_range {
+                Some(la)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(la) = start_ci_at {
+        start_loop_count_in(app, la);
+        return;
+    }
     let playing = {
         let mut a = app.borrow_mut();
         a.player.toggle_play();
@@ -3372,6 +3616,7 @@ fn toggle_play(app: &Rc<RefCell<App>>) {
 fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
     let target = {
         let mut a = app.borrow_mut();
+        cancel_loop_count_in(&mut a);
         let dur = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
@@ -3420,6 +3665,7 @@ fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
     if let Some(t) = target_opt {
         {
             let mut a = app.borrow_mut();
+            cancel_loop_count_in(&mut a);
             a.cur_pos = t;
             snap_tab_clock(&mut a, Some(t));
             a.player.seek(t);
@@ -3614,13 +3860,29 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
     }
     let app_c = app.clone();
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        let (playing, open_tabs) = {
+        let (playing, open_tabs, wrap_to) = {
             let mut a = app_c.borrow_mut();
             if a.song.is_none() {
                 a.tick_id = None;
                 return ControlFlow::Break;
             }
             if a.dragging {
+                refresh_player_widgets(&a);
+                return ControlFlow::Continue;
+            }
+            if let Some(ci_mode) = a.play_metro.active_count_in_mode() {
+                a.cur_playing = true;
+                if ci_mode == metronome::LoopCountInMode::PreRoll {
+                    let snap = a.player.snapshot();
+                    a.cur_pos = snap.pos;
+                    if snap.duration > 0.0 {
+                        a.cur_dur = snap.duration;
+                    }
+                    a.cur_mode = snap.mode;
+                } else if let Some((la, _)) = a.loop_range {
+                    a.cur_pos = la;
+                }
+                refresh_count_in_badge(&a);
                 refresh_player_widgets(&a);
                 return ControlFlow::Continue;
             }
@@ -3632,15 +3894,43 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                 a.cur_dur = snap.duration;
             }
             a.cur_mode = snap.mode;
-            if snap.playing && !was_playing {
-                snap_tab_clock(&mut a, Some(snap.pos));
-            } else if !snap.playing {
-                a.tab_smooth_pos = snap.pos;
+            let wrap_to = if a.loop_enabled && a.loop_count_in && !a.rec_open {
+                if let Some((la, lb)) = a.loop_range {
+                    let audio_now = match snap.pos_mono {
+                        Some(m) if snap.playing => {
+                            snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25)
+                        }
+                        _ => snap.pos,
+                    };
+                    if (snap.playing && audio_now >= lb - 0.04)
+                        || (was_playing && !snap.playing && snap.pos >= lb - 0.5)
+                    {
+                        Some(la)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if wrap_to.is_none() {
+                if snap.playing && !was_playing {
+                    snap_tab_clock(&mut a, Some(snap.pos));
+                } else if !snap.playing {
+                    a.tab_smooth_pos = snap.pos;
+                }
+                refresh_count_in_badge(&a);
+                refresh_player_widgets(&a);
+                sync_play_metronome(&a);
             }
-            refresh_player_widgets(&a);
-            sync_play_metronome(&a);
-            (snap.playing, a.tabs_open)
+            (snap.playing, a.tabs_open, wrap_to)
         };
+        if let Some(la) = wrap_to {
+            start_loop_count_in(&app_c, la);
+            return ControlFlow::Continue;
+        }
         maybe_auto_switch(&app_c, false);
         if playing && open_tabs {
             ensure_tab_anim(&app_c);
@@ -3975,7 +4265,7 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
     if can_add {
         let add_b = Button::with_label("+");
         add_b.add_css_class("rec-slot-pill");
-        add_b.set_tooltip_text(Some("Add Recording Slot"));
+        add_b.set_tooltip_text(Some("Add Recording Loop"));
         add_b.set_focusable(false);
         add_b.set_focus_on_click(false);
         add_b.set_sensitive(!is_live);
@@ -4273,7 +4563,7 @@ fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str) {
             }
             _ => match slot.backing_wav {
                 Some(ref wp) if wp.is_file() => rec_audio::load_wav_stereo_f32(wp),
-                _ => Err("No FLAC Audio Mix or backing WAV available for this slot.".to_string()),
+                _ => Err("No FLAC Audio Mix or backing WAV available for this recording loop.".to_string()),
             },
         };
         match res {
@@ -4904,6 +5194,7 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         {
             let mut a = app.borrow_mut();
+            cancel_loop_count_in(&mut a);
             a.player.pause();
             a.cur_playing = false;
             a.anim_active = false;
@@ -5155,6 +5446,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         };
         {
             let mut a = app_de.borrow_mut();
+            cancel_loop_count_in(&mut a);
             if !a.rec_engine.is_running() {
                 a.rec_preview.stop();
             }
@@ -5191,14 +5483,19 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     timeline.add_controller(mot);
     panel.append(&timeline);
 
-    // Row 3: Timestamps
-    let meta = gtk4::Box::new(Orientation::Horizontal, 6);
-    let time_cur = Label::builder().label("0:00").xalign(0.0).hexpand(true).build();
+    // Row 3: Timestamps + centered Loop Count-In badge (zero layout shift)
+    let meta = CenterBox::new();
+    let time_cur = Label::builder().label("0:00").xalign(0.0).build();
     time_cur.add_css_class("tcode");
+    let count_in_lbl = Label::builder().label("").xalign(0.5).build();
+    count_in_lbl.add_css_class("count-in-badge");
+    count_in_lbl.set_valign(Align::Center);
+    count_in_lbl.set_visible(false);
     let time_tot = Label::builder().label(&fmt_time(song.duration)).xalign(1.0).build();
     time_tot.add_css_class("tcode");
-    meta.append(&time_cur);
-    meta.append(&time_tot);
+    meta.set_start_widget(Some(&time_cur));
+    meta.set_center_widget(Some(&count_in_lbl));
+    meta.set_end_widget(Some(&time_tot));
     panel.append(&meta);
 
     // Row 4: Controls ([Sound] [Auto] [BIAS] [Metro] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Edit] [Loop] [Tabs])
@@ -6072,6 +6369,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         move |target| {
             {
                 let mut a = app_ts.borrow_mut();
+                cancel_loop_count_in(&mut a);
                 RootExt::set_focus(&a.win, None::<&Widget>);
                 let dur = if a.cur_dur > 0.0 {
                     a.cur_dur
@@ -6147,6 +6445,29 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     lh_row.append(&loop_power_btn);
     loop_drawer.append(&lh_row);
+
+    let loop_ci_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let loop_count_in_btn = Button::with_label("Count-In");
+    loop_count_in_btn.add_css_class("loop-toggle-btn");
+    loop_count_in_btn.set_hexpand(true);
+    loop_count_in_btn.set_focusable(false);
+    loop_count_in_btn.set_focus_on_click(false);
+    let app_lci = app.clone();
+    loop_count_in_btn.connect_clicked(move |_| {
+        toggle_loop_count_in(&app_lci);
+    });
+    let loop_silent_count_in_btn = Button::with_label("Silent Count-In");
+    loop_silent_count_in_btn.add_css_class("loop-toggle-btn");
+    loop_silent_count_in_btn.set_hexpand(true);
+    loop_silent_count_in_btn.set_focusable(false);
+    loop_silent_count_in_btn.set_focus_on_click(false);
+    let app_lsci = app.clone();
+    loop_silent_count_in_btn.connect_clicked(move |_| {
+        toggle_loop_silent_count_in(&app_lsci);
+    });
+    loop_ci_row.append(&loop_count_in_btn);
+    loop_ci_row.append(&loop_silent_count_in_btn);
+    loop_drawer.append(&loop_ci_row);
 
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
     let col_a = gtk4::Box::new(Orientation::Vertical, 2);
@@ -6651,6 +6972,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.tl_hover_lbl = Some(tl_hover_lbl);
         a.player_overlay = Some(player_overlay.clone());
         a.time_cur = Some(time_cur);
+        a.count_in_lbl = Some(count_in_lbl);
         a.time_tot = Some(time_tot);
         a.vol_btn = Some(vol_btn);
         a.vol_icon = Some(vol_icon);
@@ -6682,6 +7004,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.loop_rows_box = Some(loop_rows_box);
         a.loop_power_btn = Some(loop_power_btn);
         a.loop_power_icon = Some(loop_power_icon);
+        a.loop_count_in_btn = Some(loop_count_in_btn);
+        a.loop_silent_count_in_btn = Some(loop_silent_count_in_btn);
+        refresh_loop_count_in_btns(&a);
         a.loop_start_lbl = Some(loop_start_lbl);
         a.loop_end_lbl = Some(loop_end_lbl);
         a.loop_start_minus_btn = Some(am);
@@ -6877,6 +7202,7 @@ fn render_song_info(
         a.rec_tab_parts_open = false;
         a.rec_preview.stop();
         a.play_metro.stop();
+        stop_count_in_ui_timer(&mut a);
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
@@ -7283,10 +7609,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         edit_open: false,
         loop_open: false,
         loop_enabled: false,
+        loop_count_in: prefs.loop_count_in,
+        loop_silent_count_in: prefs.loop_silent_count_in,
         loop_range: None,
         saved_loops: Vec::new(),
         selected_loop_id: None,
         editing_loop_id: None,
+        count_in_timer: None,
         tabs_open: false,
         tabs_settings_open: false,
         tab_parts_open: false,
@@ -7327,6 +7656,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         timeline: None,
         tl_hover_lbl: None,
         time_cur: None,
+        count_in_lbl: None,
         time_tot: None,
         vol_btn: None,
         vol_icon: None,
@@ -7360,6 +7690,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         loop_rows_box: None,
         loop_power_btn: None,
         loop_power_icon: None,
+        loop_count_in_btn: None,
+        loop_silent_count_in_btn: None,
         loop_start_lbl: None,
         loop_end_lbl: None,
         loop_start_minus_btn: None,
@@ -7654,10 +7986,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
         {
-            let a = app_cl.borrow();
+            let mut a = app_cl.borrow_mut();
             a.rec_engine.stop();
             a.rec_preview.stop();
             a.play_metro.stop();
+            stop_count_in_ui_timer(&mut a);
             a.player.stop_and_close();
             a.main_loop.quit();
         }

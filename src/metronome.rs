@@ -368,6 +368,156 @@ pub fn format_default_loop_label(start: &BeatGridStep, end: &BeatGridStep) -> St
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopCountInMode {
+    PreRoll,
+    Silent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoopCountInPlan {
+    pub mode: LoopCountInMode,
+    pub auto_fallback_silent: bool,
+    pub loop_start_s: f64,
+    pub pre_roll_start_s: f64,
+    pub beat_count: usize,
+    pub beat_dur_s: f64,
+    pub total_dur_s: f64,
+    pub beats: Vec<BeatEvent>,
+}
+
+impl LoopCountInPlan {
+    /// 1-based countdown beat index (1..=beat_count) at elapsed seconds since Count-In start,
+    /// or `None` once the Count-In has finished.
+    pub fn beat_number_at(&self, elapsed_s: f64) -> Option<usize> {
+        if !elapsed_s.is_finite() || elapsed_s < 0.0 || elapsed_s >= self.total_dur_s {
+            return None;
+        }
+        let idx = (elapsed_s / self.beat_dur_s).floor() as usize;
+        Some((idx + 1).min(self.beat_count))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountInStatus {
+    pub mode: LoopCountInMode,
+    pub beat: usize,
+    pub total_beats: usize,
+}
+
+/// Choose which beat schedule drives clicks right now.
+/// During an active Count-In, Count-In clicks always play (even when continuous Play
+/// metronome is OFF) and replace the continuous schedule so beats never double-click.
+pub fn select_active_click_beats<'a>(
+    continuous_enabled: bool,
+    continuous_beats: &'a [BeatEvent],
+    active_count_in: Option<&'a [BeatEvent]>,
+) -> Option<&'a [BeatEvent]> {
+    if let Some(ci) = active_count_in {
+        Some(ci)
+    } else if continuous_enabled {
+        Some(continuous_beats)
+    } else {
+        None
+    }
+}
+
+/// Plan a 1-bar Count-In leading into `loop_start_s`.
+/// With Tabs, matches the start bar's metric beat count and tempo.
+/// Without Tabs, uses 4 beats at the local beat grid tempo (defaulting to 120 BPM if empty).
+/// When `silent_pref` is false and less than 1 full bar exists before `loop_start_s`,
+/// automatically falls back to `LoopCountInMode::Silent`.
+pub fn plan_loop_count_in(
+    grid: &BeatGrid,
+    loop_start_s: f64,
+    silent_pref: bool,
+) -> LoopCountInPlan {
+    let start_s = loop_start_s.max(0.0);
+    let (beat_count, beat_dur_s) = if let Some(start_step) = grid.snap_start(start_s) {
+        if grid.has_tabs {
+            let bc = start_step.beats_in_bar.max(1);
+            let bd = match (start_step.bar, start_step.pass) {
+                (Some(bar), Some(pass)) => {
+                    let mut first_s = None;
+                    let mut last_e = None;
+                    let mut cnt = 0usize;
+                    for st in &grid.steps {
+                        if st.bar == Some(bar) && st.pass == Some(pass) {
+                            if first_s.is_none() {
+                                first_s = Some(st.start_s);
+                            }
+                            last_e = Some(st.end_s);
+                            cnt += 1;
+                        }
+                    }
+                    match (first_s, last_e, cnt) {
+                        (Some(fs), Some(le), n) if n > 0 && le > fs => (le - fs) / n as f64,
+                        _ => start_step.end_s - start_step.start_s,
+                    }
+                }
+                _ => start_step.end_s - start_step.start_s,
+            };
+            (bc, bd.max(0.10))
+        } else {
+            let lo = start_step.index.saturating_sub(2);
+            let hi = (start_step.index + 3).min(grid.steps.len());
+            let mut dts: Vec<f64> = grid.steps[lo..hi]
+                .iter()
+                .map(|st| st.end_s - st.start_s)
+                .filter(|&d| d > 0.05 && d.is_finite())
+                .collect();
+            let bd = if dts.is_empty() {
+                0.5
+            } else {
+                dts.sort_by(|a, b| a.total_cmp(b));
+                dts[dts.len() / 2]
+            };
+            (4, bd.clamp(0.15, 2.0))
+        }
+    } else {
+        (4, 0.5)
+    };
+
+    let total_dur_s = beat_count as f64 * beat_dur_s;
+    let has_full_pre_roll = start_s + 0.001 >= total_dur_s;
+    let (mode, auto_fallback_silent) = if silent_pref {
+        (LoopCountInMode::Silent, false)
+    } else if !has_full_pre_roll {
+        (LoopCountInMode::Silent, true)
+    } else {
+        (LoopCountInMode::PreRoll, false)
+    };
+
+    let pre_roll_start_s = if mode == LoopCountInMode::PreRoll {
+        (start_s - total_dur_s).max(0.0)
+    } else {
+        start_s
+    };
+
+    let origin = if mode == LoopCountInMode::PreRoll {
+        pre_roll_start_s
+    } else {
+        0.0
+    };
+    let beats = (0..beat_count)
+        .map(|b| BeatEvent {
+            time_s: origin + b as f64 * beat_dur_s,
+            accent: b == 0,
+        })
+        .collect();
+
+    LoopCountInPlan {
+        mode,
+        auto_fallback_silent,
+        loop_start_s: start_s,
+        pre_roll_start_s,
+        beat_count,
+        beat_dur_s,
+        total_dur_s,
+        beats,
+    }
+}
+
 pub fn build_beat_schedule(
     tab_score: Option<&TabScore>,
     tab_slots: &[PlaybackSlot],
@@ -778,11 +928,19 @@ pub fn track_beats_from_onset_envelope(env: &[f32], hop_s: f64) -> Vec<BeatEvent
         .collect()
 }
 
+struct ActiveCountIn {
+    gen_id: u64,
+    plan: Arc<LoopCountInPlan>,
+    silent_elapsed_s: f64,
+}
+
 struct MetroState {
     enabled: bool,
     beats: Arc<Vec<BeatEvent>>,
     cache: BTreeMap<String, Arc<Vec<BeatEvent>>>,
     schedule_gen: u64,
+    count_in_gen: u64,
+    count_in: Option<ActiveCountIn>,
     active_running: bool,
     stop_flag: Arc<AtomicBool>,
 }
@@ -809,6 +967,8 @@ impl PlayMetronome {
                 beats: Arc::new(Vec::new()),
                 cache: BTreeMap::new(),
                 schedule_gen: 0,
+                count_in_gen: 0,
+                count_in: None,
                 active_running: false,
                 stop_flag: Arc::new(AtomicBool::new(false)),
             })),
@@ -818,10 +978,88 @@ impl PlayMetronome {
     pub fn set_enabled(&self, enabled: bool) {
         let mut st = self.state.lock().unwrap();
         st.enabled = enabled;
-        if !enabled {
+        if !enabled && st.count_in.is_none() {
             st.stop_flag.store(true, Ordering::Release);
             st.active_running = false;
         }
+    }
+
+    pub fn start_loop_count_in(&self, plan: LoopCountInPlan) {
+        let mode = plan.mode;
+        let seek_target = if mode == LoopCountInMode::PreRoll {
+            plan.pre_roll_start_s
+        } else {
+            plan.loop_start_s
+        };
+        {
+            let mut st = self.state.lock().unwrap();
+            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+            let gen_id = st.count_in_gen;
+            st.count_in = Some(ActiveCountIn {
+                gen_id,
+                plan: Arc::new(plan),
+                silent_elapsed_s: 0.0,
+            });
+        }
+        if mode == LoopCountInMode::PreRoll {
+            self.player.play_from(seek_target);
+        } else {
+            self.player.pause_at(seek_target);
+        }
+        self.sync_playback(true, false);
+    }
+
+    pub fn cancel_count_in(&self) -> Option<LoopCountInMode> {
+        let mut st = self.state.lock().unwrap();
+        let prev = st.count_in.take().map(|ci| ci.plan.mode);
+        if prev.is_some() {
+            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+            if !st.enabled {
+                st.stop_flag.store(true, Ordering::Release);
+                st.active_running = false;
+            }
+        }
+        prev
+    }
+
+    pub fn active_count_in_mode(&self) -> Option<LoopCountInMode> {
+        self.state
+            .lock()
+            .unwrap()
+            .count_in
+            .as_ref()
+            .map(|ci| ci.plan.mode)
+    }
+
+    pub fn is_count_in_active(&self) -> bool {
+        self.state.lock().unwrap().count_in.is_some()
+    }
+
+    pub fn count_in_status(&self) -> Option<CountInStatus> {
+        let (plan, silent_elapsed_s) = {
+            let st = self.state.lock().unwrap();
+            let ci = st.count_in.as_ref()?;
+            (ci.plan.clone(), ci.silent_elapsed_s)
+        };
+        let elapsed = match plan.mode {
+            LoopCountInMode::Silent => silent_elapsed_s,
+            LoopCountInMode::PreRoll => {
+                let snap = self.player.snapshot();
+                let audio_now = match snap.pos_mono {
+                    Some(m) if snap.playing => {
+                        snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25)
+                    }
+                    _ => snap.pos,
+                };
+                (audio_now - plan.pre_roll_start_s).max(0.0)
+            }
+        };
+        let beat = plan.beat_number_at(elapsed)?;
+        Some(CountInStatus {
+            mode: plan.mode,
+            beat,
+            total_beats: plan.beat_count,
+        })
     }
 
     pub fn current_beats(&self) -> Arc<Vec<BeatEvent>> {
@@ -873,6 +1111,9 @@ impl PlayMetronome {
 
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
+        if st.count_in.take().is_some() {
+            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+        }
         st.stop_flag.store(true, Ordering::Release);
         st.active_running = false;
     }
@@ -880,7 +1121,13 @@ impl PlayMetronome {
     pub fn sync_playback(&self, mpv_playing: bool, record_busy: bool) {
         let stop_flag = {
             let mut st = self.state.lock().unwrap();
-            let want = st.enabled && mpv_playing && !record_busy;
+            let has_ci = st.count_in.is_some();
+            let ci_silent = st
+                .count_in
+                .as_ref()
+                .map(|c| c.plan.mode == LoopCountInMode::Silent)
+                .unwrap_or(false);
+            let want = (st.enabled || has_ci) && (mpv_playing || ci_silent) && !record_busy;
             if !want {
                 if st.active_running {
                     st.stop_flag.store(true, Ordering::Release);
@@ -922,6 +1169,25 @@ impl PlayMetronome {
             {
                 Ok(c) => c,
                 Err(_) => {
+                    // Ensure Silent Count-In doesn't strand mpv paused if pw-cat fails to spawn
+                    let resume_fallback = {
+                        let mut st = state_ref.lock().unwrap();
+                        if st
+                            .count_in
+                            .as_ref()
+                            .map(|c| c.plan.mode == LoopCountInMode::Silent)
+                            .unwrap_or(false)
+                        {
+                            st.count_in = None;
+                            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if resume_fallback {
+                        player.resume();
+                    }
                     clear_metro_running(&state_ref, &stop_flag);
                     return;
                 }
@@ -941,10 +1207,169 @@ impl PlayMetronome {
             let mut voices: Vec<(usize, bool, isize)> = Vec::new();
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
+            let mut seen_ci_gen: Option<u64> = None;
             let mut byte_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 8);
             let chunk_s = METRO_CHUNK_FRAMES as f64 / SR as f64;
 
             while !stop_flag.load(Ordering::Acquire) {
+                let (cont_enabled, cont_beats, ci_opt) = {
+                    let st = state_ref.lock().unwrap();
+                    let ci = st
+                        .count_in
+                        .as_ref()
+                        .map(|c| (c.gen_id, c.plan.clone(), c.silent_elapsed_s));
+                    (st.enabled, st.beats.clone(), ci)
+                };
+
+                if let Some((ci_gen, plan, silent_elapsed)) = ci_opt {
+                    if seen_ci_gen != Some(ci_gen) {
+                        voices.clear();
+                        stream_pos = None;
+                        clock_rate = 1.0;
+                        seen_ci_gen = Some(ci_gen);
+                    }
+
+                    let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
+                        .min(click_bank.len().saturating_sub(1));
+
+                    if plan.mode == LoopCountInMode::Silent {
+                        let win_start = silent_elapsed;
+                        let win_end = win_start + chunk_s;
+                        let active_beats =
+                            select_active_click_beats(cont_enabled, &cont_beats, Some(&plan.beats))
+                                .unwrap_or(&[]);
+                        let span = (win_end - win_start).max(1e-6);
+                        let mut idx = active_beats.partition_point(|b| b.time_s < win_start);
+                        while idx < active_beats.len() && active_beats[idx].time_s < win_end {
+                            let b = &active_beats[idx];
+                            let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
+                            let start_off = (frac * METRO_CHUNK_FRAMES as f64)
+                                .round()
+                                .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64)
+                                as isize;
+                            voices.push((cur_sound_idx, b.accent, -start_off));
+                            idx += 1;
+                        }
+
+                        render_metro_chunk(
+                            &click_bank,
+                            &mut voices,
+                            live.effective_click_gain(),
+                            &mut byte_buf,
+                        );
+                        if let Some(ref mut s) = stdin {
+                            if s.write_all(&byte_buf).is_err() {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+
+                        let mut finished = false;
+                        let mut keep_running = false;
+                        {
+                            let mut st = state_ref.lock().unwrap();
+                            if let Some(ref mut ci) = st.count_in {
+                                if ci.gen_id == ci_gen {
+                                    ci.silent_elapsed_s = win_end;
+                                    if win_end >= ci.plan.total_dur_s {
+                                        st.count_in = None;
+                                        st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                                        finished = true;
+                                        keep_running = st.enabled;
+                                    }
+                                }
+                            }
+                        }
+                        if finished {
+                            player.resume();
+                            voices.clear();
+                            stream_pos = None;
+                            clock_rate = 1.0;
+                            seen_ci_gen = None;
+                            if !keep_running {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // PreRoll mode: track mpv audio clock across the pre-roll bar into loop_start_s
+                    let snap = player.snapshot();
+                    if !snap.playing {
+                        let mut st = state_ref.lock().unwrap();
+                        if st.count_in.as_ref().map(|c| c.gen_id) == Some(ci_gen) {
+                            st.count_in = None;
+                            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                        }
+                        break;
+                    }
+                    let audio_now = match snap.pos_mono {
+                        Some(m) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
+                        None => snap.pos,
+                    };
+                    if audio_now >= plan.loop_start_s - 0.005 {
+                        let keep_running = {
+                            let mut st = state_ref.lock().unwrap();
+                            if st.count_in.as_ref().map(|c| c.gen_id) == Some(ci_gen) {
+                                st.count_in = None;
+                                st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                            }
+                            st.enabled
+                        };
+                        voices.clear();
+                        stream_pos = None;
+                        clock_rate = 1.0;
+                        seen_ci_gen = None;
+                        if !keep_running {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    let target_pos = audio_now + LOOKAHEAD_S;
+                    let active_beats =
+                        select_active_click_beats(cont_enabled, &cont_beats, Some(&plan.beats))
+                            .unwrap_or(&[]);
+                    let (win_start, win_end) = advance_pll_window(
+                        target_pos,
+                        chunk_s,
+                        &mut stream_pos,
+                        &mut clock_rate,
+                        &mut voices,
+                        active_beats,
+                        cur_sound_idx,
+                    );
+                    schedule_beats_in_window(
+                        active_beats,
+                        win_start,
+                        win_end,
+                        cur_sound_idx,
+                        &mut voices,
+                    );
+                    render_metro_chunk(
+                        &click_bank,
+                        &mut voices,
+                        live.effective_click_gain(),
+                        &mut byte_buf,
+                    );
+                    if let Some(ref mut s) = stdin {
+                        if s.write_all(&byte_buf).is_err() {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                    continue;
+                }
+
+                // Continuous Play metronome mode (no active Count-In)
+                seen_ci_gen = None;
+                let Some(active_beats) =
+                    select_active_click_beats(cont_enabled, &cont_beats, None)
+                else {
+                    break;
+                };
                 let snap = player.snapshot();
                 if !snap.playing {
                     break;
@@ -954,91 +1379,31 @@ impl PlayMetronome {
                     None => snap.pos,
                 };
                 let target_pos = audio_now + LOOKAHEAD_S;
-
-                let beats = {
-                    let st = state_ref.lock().unwrap();
-                    if !st.enabled {
-                        break;
-                    }
-                    st.beats.clone()
-                };
                 let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
                     .min(click_bank.len().saturating_sub(1));
 
-                let (win_start, win_end) = match stream_pos {
-                    None => {
-                        voices.clear();
-                        clock_rate = 1.0;
-                        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
-                        if let Some(b) = beats.get(lo_idx) {
-                            if b.time_s <= target_pos + 0.008 {
-                                voices.push((cur_sound_idx, b.accent, 0));
-                            }
-                        }
-                        (target_pos, target_pos + chunk_s)
-                    }
-                    Some(sp) if (target_pos - sp).abs() > 0.08 => {
-                        // Seek or A-B loop wrap: snap immediately
-                        voices.clear();
-                        clock_rate = 1.0;
-                        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
-                        if let Some(b) = beats.get(lo_idx) {
-                            if b.time_s <= target_pos + 0.008 {
-                                voices.push((cur_sound_idx, b.accent, 0));
-                            }
-                        }
-                        (target_pos, target_pos + chunk_s)
-                    }
-                    Some(sp) => {
-                        let err = target_pos - sp;
-                        let desired_rate = if err.abs() <= 0.004 {
-                            1.0
-                        } else {
-                            (1.0 + 0.45 * err).clamp(0.985, 1.015)
-                        };
-                        clock_rate += 0.15 * (desired_rate - clock_rate);
-                        (sp, sp + chunk_s * clock_rate)
-                    }
-                };
-                stream_pos = Some(win_end);
-
-                let span = (win_end - win_start).max(1e-6);
-                let mut idx = beats.partition_point(|b| b.time_s < win_start);
-                while idx < beats.len() && beats[idx].time_s < win_end {
-                    let b = &beats[idx];
-                    let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
-                    let start_off = (frac * METRO_CHUNK_FRAMES as f64)
-                        .round()
-                        .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64)
-                        as isize;
-                    voices.push((cur_sound_idx, b.accent, -start_off));
-                    idx += 1;
-                }
-
-                let click_gain = live.effective_click_gain();
-                byte_buf.clear();
-                for _frame in 0..METRO_CHUNK_FRAMES {
-                    let mut sum = 0.0f32;
-                    for (snd_idx, is_hi, pos) in &mut voices {
-                        if *pos >= 0 {
-                            let (hi_click, lo_click) = &click_bank[*snd_idx];
-                            let clk = if *is_hi { hi_click } else { lo_click };
-                            if (*pos as usize) < clk.len() {
-                                sum += clk[*pos as usize] * click_gain;
-                            }
-                        }
-                        *pos += 1;
-                    }
-                    let v = sum.clamp(-0.98, 0.98);
-                    let bytes = v.to_le_bytes();
-                    byte_buf.extend_from_slice(&bytes);
-                    byte_buf.extend_from_slice(&bytes);
-                }
-                voices.retain(|(snd_idx, is_hi, pos)| {
-                    let (hi_click, lo_click) = &click_bank[*snd_idx];
-                    let len = if *is_hi { hi_click.len() } else { lo_click.len() } as isize;
-                    *pos < len
-                });
+                let (win_start, win_end) = advance_pll_window(
+                    target_pos,
+                    chunk_s,
+                    &mut stream_pos,
+                    &mut clock_rate,
+                    &mut voices,
+                    active_beats,
+                    cur_sound_idx,
+                );
+                schedule_beats_in_window(
+                    active_beats,
+                    win_start,
+                    win_end,
+                    cur_sound_idx,
+                    &mut voices,
+                );
+                render_metro_chunk(
+                    &click_bank,
+                    &mut voices,
+                    live.effective_click_gain(),
+                    &mut byte_buf,
+                );
 
                 if let Some(ref mut s) = stdin {
                     if s.write_all(&byte_buf).is_err() {
@@ -1054,6 +1419,104 @@ impl PlayMetronome {
             clear_metro_running(&state_ref, &stop_flag);
         });
     }
+}
+
+fn advance_pll_window(
+    target_pos: f64,
+    chunk_s: f64,
+    stream_pos: &mut Option<f64>,
+    clock_rate: &mut f64,
+    voices: &mut Vec<(usize, bool, isize)>,
+    beats: &[BeatEvent],
+    cur_sound_idx: usize,
+) -> (f64, f64) {
+    let win = match *stream_pos {
+        None => {
+            voices.clear();
+            *clock_rate = 1.0;
+            let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
+            if let Some(b) = beats.get(lo_idx) {
+                if b.time_s <= target_pos + 0.008 {
+                    voices.push((cur_sound_idx, b.accent, 0));
+                }
+            }
+            (target_pos, target_pos + chunk_s)
+        }
+        Some(sp) if (target_pos - sp).abs() > 0.08 => {
+            voices.clear();
+            *clock_rate = 1.0;
+            let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
+            if let Some(b) = beats.get(lo_idx) {
+                if b.time_s <= target_pos + 0.008 {
+                    voices.push((cur_sound_idx, b.accent, 0));
+                }
+            }
+            (target_pos, target_pos + chunk_s)
+        }
+        Some(sp) => {
+            let err = target_pos - sp;
+            let desired_rate = if err.abs() <= 0.004 {
+                1.0
+            } else {
+                (1.0 + 0.45 * err).clamp(0.985, 1.015)
+            };
+            *clock_rate += 0.15 * (desired_rate - *clock_rate);
+            (sp, sp + chunk_s * *clock_rate)
+        }
+    };
+    *stream_pos = Some(win.1);
+    win
+}
+
+fn schedule_beats_in_window(
+    beats: &[BeatEvent],
+    win_start: f64,
+    win_end: f64,
+    cur_sound_idx: usize,
+    voices: &mut Vec<(usize, bool, isize)>,
+) {
+    let span = (win_end - win_start).max(1e-6);
+    let mut idx = beats.partition_point(|b| b.time_s < win_start);
+    while idx < beats.len() && beats[idx].time_s < win_end {
+        let b = &beats[idx];
+        let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
+        let start_off = (frac * METRO_CHUNK_FRAMES as f64)
+            .round()
+            .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64) as isize;
+        voices.push((cur_sound_idx, b.accent, -start_off));
+        idx += 1;
+    }
+}
+
+fn render_metro_chunk(
+    click_bank: &[(Vec<f32>, Vec<f32>)],
+    voices: &mut Vec<(usize, bool, isize)>,
+    click_gain: f32,
+    byte_buf: &mut Vec<u8>,
+) {
+    byte_buf.clear();
+    for _frame in 0..METRO_CHUNK_FRAMES {
+        let mut sum = 0.0f32;
+        for (snd_idx, is_hi, pos) in voices.iter_mut() {
+            if *pos >= 0 {
+                let (hi_click, lo_click) = &click_bank[*snd_idx];
+                let clk = if *is_hi { hi_click } else { lo_click };
+                if (*pos as usize) < clk.len() {
+                    sum += clk[*pos as usize] * click_gain;
+                }
+            }
+            *pos += 1;
+        }
+        let v = sum.clamp(-0.98, 0.98);
+        let bytes = v.to_le_bytes();
+        byte_buf.extend_from_slice(&bytes);
+        byte_buf.extend_from_slice(&bytes);
+    }
+    voices.retain(|(snd_idx, is_hi, pos)| {
+        let (hi_click, lo_click) = &click_bank[*snd_idx];
+        let len = if *is_hi { hi_click.len() } else { lo_click.len() } as isize;
+        *pos < len
+    });
 }
 
 fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
@@ -1428,5 +1891,142 @@ mod tests {
         let (s_next, e_next) = grid.step_range_end(s.start_s, e.end_s, 1).unwrap();
         assert!((s_next.start_s - 0.5).abs() < 1e-6);
         assert!((e_next.end_s - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_plan_loop_count_in_preroll_silent_and_zero_fallback() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (1, 4, 4, 0.0, 2.0),   // 4 beats @ 0.5s (bar dur 2.0s)
+            (2, 4, 4, 2.0, 4.0),   // 4 beats @ 0.5s (bar dur 2.0s)
+            (3, 7, 4, 4.0, 7.5),   // 7 beats @ 0.5s (bar dur 3.5s)
+            (4, 5, 8, 7.5, 8.75),  // 5 beats @ 0.25s (bar dur 1.25s)
+            (5, 6, 8, 8.75, 10.25), // 6 beats @ 0.25s (bar dur 1.5s)
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 10.25);
+
+        // 1. PreRoll at bar 2 (loop_start = 2.0, bar dur = 2.0 -> pre_roll_start = 0.0)
+        let p_pre = plan_loop_count_in(&grid, 2.0, false);
+        assert_eq!(p_pre.mode, LoopCountInMode::PreRoll);
+        assert!(!p_pre.auto_fallback_silent);
+        assert_eq!(p_pre.beat_count, 4);
+        assert!((p_pre.beat_dur_s - 0.5).abs() < 1e-6);
+        assert!((p_pre.total_dur_s - 2.0).abs() < 1e-6);
+        assert!((p_pre.pre_roll_start_s - 0.0).abs() < 1e-6);
+        assert_eq!(p_pre.beats.len(), 4);
+        assert!(p_pre.beats[0].accent && (p_pre.beats[0].time_s - 0.0).abs() < 1e-6);
+        assert!(!p_pre.beats[1].accent && (p_pre.beats[1].time_s - 0.5).abs() < 1e-6);
+        assert!(!p_pre.beats[3].accent && (p_pre.beats[3].time_s - 1.5).abs() < 1e-6);
+
+        // 2. Auto-fallback to Silent when less than 1 full bar before loop start (0:00 and 1.0s)
+        let p_zero = plan_loop_count_in(&grid, 0.0, false);
+        assert_eq!(p_zero.mode, LoopCountInMode::Silent);
+        assert!(p_zero.auto_fallback_silent);
+        assert_eq!(p_zero.beat_count, 4);
+        assert!((p_zero.pre_roll_start_s - 0.0).abs() < 1e-6);
+        assert!(p_zero.beats[0].accent && (p_zero.beats[0].time_s - 0.0).abs() < 1e-6);
+        assert!((p_zero.beats[3].time_s - 1.5).abs() < 1e-6);
+
+        let p_short = plan_loop_count_in(&grid, 1.0, false);
+        assert_eq!(p_short.mode, LoopCountInMode::Silent);
+        assert!(p_short.auto_fallback_silent);
+        assert!((p_short.loop_start_s - 1.0).abs() < 1e-6);
+        assert!((p_short.pre_roll_start_s - 1.0).abs() < 1e-6);
+
+        // 3. Explicit Silent Count-In even when plenty of audio exists before loop start
+        let p_sil = plan_loop_count_in(&grid, 4.0, true);
+        assert_eq!(p_sil.mode, LoopCountInMode::Silent);
+        assert!(!p_sil.auto_fallback_silent);
+        assert_eq!(p_sil.beat_count, 7);
+        assert!((p_sil.beat_dur_s - 0.5).abs() < 1e-6);
+        assert!((p_sil.total_dur_s - 3.5).abs() < 1e-6);
+        assert_eq!(p_sil.beats.len(), 7);
+        assert!(p_sil.beats[0].accent && (p_sil.beats[0].time_s - 0.0).abs() < 1e-6);
+        assert!(!p_sil.beats[6].accent && (p_sil.beats[6].time_s - 3.0).abs() < 1e-6);
+        assert_eq!(p_sil.beat_number_at(-0.01), None);
+        assert_eq!(p_sil.beat_number_at(0.0), Some(1));
+        assert_eq!(p_sil.beat_number_at(0.49), Some(1));
+        assert_eq!(p_sil.beat_number_at(0.50), Some(2));
+        assert_eq!(p_sil.beat_number_at(3.49), Some(7));
+        assert_eq!(p_sil.beat_number_at(3.50), None);
+
+        // 4. 5/8 and 6/8 start bars match metric beat count and tempo
+        let p_58 = plan_loop_count_in(&grid, 7.5, false);
+        assert_eq!(p_58.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p_58.beat_count, 5);
+        assert!((p_58.beat_dur_s - 0.25).abs() < 1e-6);
+        assert!((p_58.total_dur_s - 1.25).abs() < 1e-6);
+        assert!((p_58.pre_roll_start_s - 6.25).abs() < 1e-6);
+
+        let p_68 = plan_loop_count_in(&grid, 8.75, false);
+        assert_eq!(p_68.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p_68.beat_count, 6);
+        assert!((p_68.beat_dur_s - 0.25).abs() < 1e-6);
+        assert!((p_68.total_dur_s - 1.5).abs() < 1e-6);
+        assert!((p_68.pre_roll_start_s - 7.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_plan_loop_count_in_no_tabs_4_beat_fallback() {
+        // 150 BPM -> 0.4s per beat -> 1.6s bar
+        let beats: Vec<BeatEvent> = (0..20)
+            .map(|i| BeatEvent {
+                time_s: i as f64 * 0.4,
+                accent: i % 4 == 0,
+            })
+            .collect();
+        let grid = build_beat_grid_from_beats(&beats, 8.0);
+        assert!(!grid.has_tabs);
+
+        let p = plan_loop_count_in(&grid, 3.2, false);
+        assert_eq!(p.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p.beat_count, 4);
+        assert!((p.beat_dur_s - 0.4).abs() < 1e-6);
+        assert!((p.total_dur_s - 1.6).abs() < 1e-6);
+        assert!((p.pre_roll_start_s - 1.6).abs() < 1e-6);
+
+        // Near 0:00 without Tabs falls back to Silent 4-beat count-in
+        let p_near0 = plan_loop_count_in(&grid, 0.8, false);
+        assert_eq!(p_near0.mode, LoopCountInMode::Silent);
+        assert!(p_near0.auto_fallback_silent);
+        assert_eq!(p_near0.beat_count, 4);
+        assert!((p_near0.beat_dur_s - 0.4).abs() < 1e-6);
+
+        // Empty beat grid defaults to 4 beats at 120 BPM (0.5s)
+        let empty = BeatGrid {
+            steps: vec![],
+            has_tabs: false,
+            duration_s: 0.0,
+        };
+        let p_empty = plan_loop_count_in(&empty, 4.0, false);
+        assert_eq!(p_empty.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p_empty.beat_count, 4);
+        assert!((p_empty.beat_dur_s - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_select_active_click_beats_count_in_always_fires_and_no_double_click() {
+        let continuous = vec![BeatEvent { time_s: 2.0, accent: true }];
+        let count_in = vec![
+            BeatEvent { time_s: 0.0, accent: true },
+            BeatEvent { time_s: 0.5, accent: false },
+        ];
+
+        // Continuous OFF, no Count-In -> silent
+        assert_eq!(select_active_click_beats(false, &continuous, None), None);
+        // Continuous ON, no Count-In -> continuous schedule
+        assert_eq!(
+            select_active_click_beats(true, &continuous, None),
+            Some(continuous.as_slice())
+        );
+        // Continuous OFF, Count-In active -> Count-In clicks STILL fire
+        assert_eq!(
+            select_active_click_beats(false, &continuous, Some(&count_in)),
+            Some(count_in.as_slice())
+        );
+        // Continuous ON, Count-In active -> Count-In REPLACES continuous (no double-click)
+        assert_eq!(
+            select_active_click_beats(true, &continuous, Some(&count_in)),
+            Some(count_in.as_slice())
+        );
     }
 }
