@@ -116,7 +116,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .seg-btn:hover { color: #efefef; background: #2a2a2a; }
 .seg-btn:disabled { color: #555555; }
 .seg-btn.seg-on { background: #ea9e24; color: #141414; }
-.seg-mix { font-size: 11px; min-height: 28px; padding: 0 4px; }
+.seg-mix { font-size: 11px; min-width: 28px; min-height: 28px; padding: 0; }
 .seg-sep { background: #2a2a2a; min-width: 1px; margin: 4px 2px; }
 .auto-btn.auto-unlinked { opacity: 0.45; }
 .song-btn { background: transparent; color: #efefef; border: 1px solid transparent; border-radius: 8px; padding: 3px 10px; font-size: 18px; font-weight: bold; }
@@ -6494,7 +6494,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     // Row 1: Single-line 9-icon Audio Mix bar
     let seg = gtk4::Box::new(Orientation::Horizontal, 2);
     seg.add_css_class("seg-group");
-    seg.set_hexpand(true);
+    seg.set_halign(Align::Center);
     let mut mode_btns = BTreeMap::new();
     let mut mode_icons = BTreeMap::new();
     for &mk in ALL_TRACK_MODES {
@@ -6506,7 +6506,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let b = Button::new();
         b.add_css_class("seg-btn");
         b.add_css_class("seg-mix");
-        b.set_hexpand(true);
         b.set_focusable(false);
         b.set_focus_on_click(false);
         b.set_sensitive(song.tracks.contains_key(mk));
