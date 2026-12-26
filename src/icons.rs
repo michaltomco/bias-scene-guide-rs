@@ -314,28 +314,16 @@ pub fn draw_scene_semaphore_dot(
     enabled: bool,
 ) {
     let (cx, cy) = (w / 2.0, h / 2.0);
-    if !enabled {
-        cr.set_source_rgba(color.0, color.1, color.2, 0.12);
-        cr.arc(cx, cy, 5.6, 0.0, 2.0 * PI);
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(color.0, color.1, color.2, 0.22);
-        cr.set_line_width(1.2);
-        let _ = cr.stroke();
+    let (alpha, radius) = if !enabled {
+        (0.15, 5.4)
     } else if selected {
-        cr.set_source_rgba(color.0, color.1, color.2, 0.28);
-        cr.arc(cx, cy, 9.0, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-        cr.set_source_rgba(color.0, color.1, color.2, 1.0);
-        cr.arc(cx, cy, 6.2, 0.0, 2.0 * PI);
-        let _ = cr.fill();
+        (1.0, 6.5)
     } else {
-        cr.set_source_rgba(color.0, color.1, color.2, 0.24);
-        cr.arc(cx, cy, 6.0, 0.0, 2.0 * PI);
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(color.0, color.1, color.2, 0.52);
-        cr.set_line_width(1.2);
-        let _ = cr.stroke();
-    }
+        (0.28, 5.8)
+    };
+    cr.set_source_rgba(color.0, color.1, color.2, alpha);
+    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+    let _ = cr.fill();
 }
 
 pub fn draw_loop_icon(cr: &Context, w: f64, h: f64, active: bool) {
