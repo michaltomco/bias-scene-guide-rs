@@ -308,10 +308,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
 .metro-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
-.metro-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 28px; min-height: 24px; padding: 0 7px; }
-.metro-power-btn:hover { background: #383838; color: #ffffff; }
-.metro-power-btn.metro-on { background: #ea9e24; color: #141414; }
-.metro-power-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
 .metro-preset-btn { background: #262626; color: #cfcfcf; border-radius: 6px; min-width: 34px; min-height: 32px; padding: 0; }
 .metro-preset-btn:hover { background: #363636; color: #ffffff; }
 .metro-preset-btn.metro-preset-on { background: #ea9e24; color: #141414; }
@@ -1037,8 +1033,8 @@ pub struct App {
     metro_btn: Option<Button>,
     metro_icon: Option<DrawingArea>,
     metro_drawer: Option<gtk4::Box>,
-    metro_power_btn: Option<Button>,
-    metro_power_icon: Option<DrawingArea>,
+    metro_vol_row: Option<gtk4::Box>,
+    metro_mute_icon: Option<DrawingArea>,
     metro_scale: Option<Scale>,
     metro_pct: Option<Label>,
     metro_preset_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
@@ -5181,15 +5177,15 @@ fn refresh_metro_dropdown_widgets(a: &App) {
     if let Some(ref mi) = a.metro_icon {
         mi.queue_draw();
     }
-    if let Some(ref pb) = a.metro_power_btn {
-        if on {
-            pb.add_css_class("metro-on");
+    if let Some(ref vr) = a.metro_vol_row {
+        if !on || a.metronome_volume <= 0 {
+            vr.add_css_class("vol-muted");
         } else {
-            pb.remove_css_class("metro-on");
+            vr.remove_css_class("vol-muted");
         }
     }
-    if let Some(ref pi) = a.metro_power_icon {
-        pi.queue_draw();
+    if let Some(ref mi) = a.metro_mute_icon {
+        mi.queue_draw();
     }
     for (sound, btn, icon) in &a.metro_preset_btns {
         if *sound == a.metronome_sound {
@@ -6987,47 +6983,43 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
 
     // Floating Metronome dropdown (attached to card_overlay in render_song_info)
-    let metro_drawer = gtk4::Box::new(Orientation::Vertical, 8);
+    let metro_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    metro_drawer.add_css_class("sound-drawer");
     metro_drawer.set_focusable(false);
 
-    let metro_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
-    metro_hdr.set_valign(Align::Center);
-    let metro_title = Label::builder()
-        .label("METRONOME")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    metro_title.add_css_class("edit-hdr");
-    metro_hdr.append(&metro_title);
-
     let init_metro_on = app.borrow().metronome_enabled;
-    let metro_power_btn = Button::new();
-    metro_power_btn.add_css_class("metro-power-btn");
-    if init_metro_on {
-        metro_power_btn.add_css_class("metro-on");
-    }
-    metro_power_btn.set_focusable(false);
-    metro_power_btn.set_focus_on_click(false);
-    let metro_power_icon = DrawingArea::new();
-    metro_power_icon.set_content_width(14);
-    metro_power_icon.set_content_height(14);
-    metro_power_icon.set_halign(Align::Center);
-    metro_power_icon.set_valign(Align::Center);
-    let app_mpi = app.clone();
-    metro_power_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_power_icon(cr, w as f64, h as f64, app_mpi.borrow().metronome_enabled);
-    });
-    metro_power_btn.set_child(Some(&metro_power_icon));
-    let app_mpb = app.clone();
-    metro_power_btn.connect_clicked(move |_| toggle_global_metronome(&app_mpb));
-    metro_hdr.append(&metro_power_btn);
-    metro_drawer.append(&metro_hdr);
-
     let init_metro_vol = app.borrow().metronome_volume;
     let metro_vol_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    metro_vol_row.add_css_class("sound-row");
     metro_vol_row.set_valign(Align::Center);
-    let metro_vol_lbl = Label::builder().label("VOLUME").xalign(0.0).build();
-    metro_vol_lbl.add_css_class("edit-hdr");
+    if !init_metro_on || init_metro_vol <= 0 {
+        metro_vol_row.add_css_class("vol-muted");
+    }
+    let metro_mute_btn = Button::new();
+    metro_mute_btn.add_css_class("sound-mute-btn");
+    metro_mute_btn.set_valign(Align::Center);
+    metro_mute_btn.set_focusable(false);
+    metro_mute_btn.set_focus_on_click(false);
+    let metro_mute_icon = DrawingArea::new();
+    metro_mute_icon.set_content_width(18);
+    metro_mute_icon.set_content_height(16);
+    metro_mute_icon.set_halign(Align::Center);
+    metro_mute_icon.set_valign(Align::Center);
+    let app_mmi = app.clone();
+    metro_mute_icon.set_draw_func(move |_da, cr, w, h| {
+        let a = app_mmi.borrow();
+        icons::draw_vol_icon(
+            cr,
+            w as f64,
+            h as f64,
+            a.metronome_volume as f64,
+            !a.metronome_enabled,
+        );
+    });
+    metro_mute_btn.set_child(Some(&metro_mute_icon));
+    let app_mmb = app.clone();
+    metro_mute_btn.connect_clicked(move |_| toggle_global_metronome(&app_mmb));
+
     let metro_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     metro_scale.add_css_class("vol-scale");
     metro_scale.set_hexpand(true);
@@ -7050,21 +7042,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             let mut a = app_mv.borrow_mut();
             a.metronome_volume = v as i32;
             a.rec_live.set_click_volume_pct(v as f32);
+            refresh_metro_dropdown_widgets(&a);
         }
         schedule_prefs_save(&app_mv, false);
     });
-    metro_vol_row.append(&metro_vol_lbl);
+    metro_vol_row.append(&metro_mute_btn);
     metro_vol_row.append(&metro_scale);
     metro_vol_row.append(&metro_pct);
     metro_drawer.append(&metro_vol_row);
-
-    let metro_sep = gtk4::Box::new(Orientation::Horizontal, 0);
-    metro_sep.add_css_class("settings-sep");
-    metro_drawer.append(&metro_sep);
-
-    let metro_snd_lbl = Label::builder().label("CLICK SOUND").xalign(0.0).build();
-    metro_snd_lbl.add_css_class("edit-hdr");
-    metro_drawer.append(&metro_snd_lbl);
 
     let metro_presets_box = gtk4::Box::new(Orientation::Horizontal, 4);
     metro_presets_box.set_homogeneous(true);
@@ -8312,8 +8297,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.metro_btn = Some(metro_btn);
         a.metro_icon = Some(metro_icon);
         a.metro_drawer = Some(metro_drawer);
-        a.metro_power_btn = Some(metro_power_btn);
-        a.metro_power_icon = Some(metro_power_icon);
+        a.metro_vol_row = Some(metro_vol_row);
+        a.metro_mute_icon = Some(metro_mute_icon);
         a.metro_scale = Some(metro_scale);
         a.metro_pct = Some(metro_pct);
         a.metro_preset_btns = metro_preset_btns;
@@ -9094,8 +9079,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         metro_btn: None,
         metro_icon: None,
         metro_drawer: None,
-        metro_power_btn: None,
-        metro_power_icon: None,
+        metro_vol_row: None,
+        metro_mute_icon: None,
         metro_scale: None,
         metro_pct: None,
         metro_preset_btns: Vec::new(),
