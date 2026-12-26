@@ -5799,7 +5799,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_ivv = app.clone();
     inst_vol_scale.connect_value_changed(move |sc| {
         let v = sc.value().round().clamp(0.0, MAX_INSTRUMENT_PCT);
-        let mut a = app_ivv.borrow_mut();
+        let Ok(mut a) = app_ivv.try_borrow_mut() else {
+            return;
+        };
         if a.syncing_inst_vol || !a.inst_available {
             return;
         }
