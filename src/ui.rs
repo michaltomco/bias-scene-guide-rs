@@ -1996,9 +1996,9 @@ fn draw_timeline(cr: &Context, width: f64, a: &App) {
         let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
         if lx1 > lx0 {
             icons::rounded_rect(cr, lx0, BAR_Y - 1.0, (lx1 - lx0).max(3.0), BAR_H + 2.0, (BAR_H + 2.0) / 2.0);
-            cr.set_source_rgba(0.92, 0.62, 0.14, 0.18);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(0.92, 0.62, 0.14, 0.96);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
             cr.set_line_width(1.8);
             let _ = cr.stroke();
         }
