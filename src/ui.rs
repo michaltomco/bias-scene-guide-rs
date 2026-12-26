@@ -16,7 +16,7 @@ use crate::song_store::{
     self, LoopCoord, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
 };
 use crate::tab_store::{self, SyncAnchor};
-use crate::tab_view::TabCanvas;
+use crate::tab_view::{BeatPick, TabCanvas};
 use crate::util::{
     ctl_sock_path, fmt_offset, fmt_time, fmt_time_cs, mtime_secs, parse_offset, parse_time,
     songs_dir_path, songs_file_path, state_file_path,
@@ -595,6 +595,7 @@ enum TabLoopPick {
     PickStart,
     PickEnd {
         bar_num: i32,
+        beat: usize,
         start_t: f64,
         end_t: f64,
     },
@@ -1302,7 +1303,7 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
             pos = pos.clamp(0.0, dur);
         }
     }
-    tc.set_state(pos, a.loop_range);
+    tc.set_state(pos);
 }
 
 fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
@@ -1372,7 +1373,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 }
             }
             if let Some(ref tc) = a.tab_canvas {
-                tc.set_state(pos, lr);
+                tc.set_state(pos);
             }
             ControlFlow::Continue
         });
@@ -2526,6 +2527,7 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
                     a.selected_loop_id = None;
                     sync_active_loop_to_player(&mut a, false);
                 } else {
+                    sync_tab_loops(&a);
                     refresh_player_widgets(&a);
                 }
                 true
@@ -2539,24 +2541,35 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
     }
 }
 
+fn sync_tab_loops(a: &App) {
+    if let Some(ref tc) = a.tab_canvas {
+        let loops: Vec<(f64, f64)> = a.saved_loops.iter().map(|l| (l.start_s, l.end_s)).collect();
+        let active_idx = a
+            .selected_loop_id
+            .as_deref()
+            .and_then(|sid| a.saved_loops.iter().position(|l| l.id == sid));
+        tc.set_loops(loops, active_idx, a.loop_enabled);
+    }
+}
+
 fn refresh_tab_loop_widgets(a: &App) {
     let (btn_lbl, active, clear_vis, pick_active, pending) = match a.tab_loop_pick {
         TabLoopPick::Idle => (
-            "Loop Bars".to_string(),
+            "Pick Loop".to_string(),
             a.loop_range.is_some(),
             a.loop_range.is_some(),
             false,
             None,
         ),
         TabLoopPick::PickStart => (
-            "Pick start bar…".to_string(),
+            "Pick start beat…".to_string(),
             true,
             false,
             true,
             None,
         ),
-        TabLoopPick::PickEnd { bar_num, start_t, end_t } => (
-            format!("Bar {} → pick end…", bar_num),
+        TabLoopPick::PickEnd { bar_num, beat, start_t, end_t } => (
+            format!("Bar {}.{} → pick end…", bar_num, beat),
             true,
             false,
             true,
@@ -2574,6 +2587,7 @@ fn refresh_tab_loop_widgets(a: &App) {
     if let Some(ref cb) = a.tab_loop_clear_btn {
         cb.set_visible(clear_vis);
     }
+    sync_tab_loops(a);
     if let Some(ref tc) = a.tab_canvas {
         tc.set_bar_pick_mode(pick_active, pending);
     }
@@ -2586,31 +2600,28 @@ fn cancel_tab_loop_pick(a: &mut App) {
     }
 }
 
-fn handle_tab_bar_pick(app: &Rc<RefCell<App>>, bar_num: i32, start_t: f64, end_t: f64) {
+fn handle_tab_beat_pick(app: &Rc<RefCell<App>>, pick: BeatPick) {
     let range_to_apply = {
         let mut a = app.borrow_mut();
         match a.tab_loop_pick {
             TabLoopPick::Idle => None,
             TabLoopPick::PickStart => {
                 a.tab_loop_pick = TabLoopPick::PickEnd {
-                    bar_num,
-                    start_t,
-                    end_t,
+                    bar_num: pick.bar_number,
+                    beat: pick.beat,
+                    start_t: pick.start_t,
+                    end_t: pick.end_t,
                 };
                 refresh_tab_loop_widgets(&a);
                 None
             }
             TabLoopPick::PickEnd {
-                bar_num: a_bar,
                 start_t: a_s,
                 end_t: a_e,
+                ..
             } => {
                 a.tab_loop_pick = TabLoopPick::Idle;
-                let (lo, hi) = if bar_num == a_bar {
-                    (a_s, a_e)
-                } else {
-                    (a_s.min(start_t), a_e.max(end_t))
-                };
+                let (lo, hi) = (a_s.min(pick.start_t), a_e.max(pick.end_t));
                 refresh_tab_loop_widgets(&a);
                 Some((lo, hi))
             }
@@ -2856,8 +2867,9 @@ fn recompute_tab_slots(a: &mut App) {
         a.tab_score_key, p_idx, tcfg.offset, tcfg.unroll_repeats, tcfg.sync_anchors
     );
     if a.tab_view_sig.as_deref() == Some(sig.as_str()) && !a.tab_slots.is_empty() {
+        sync_tab_loops(a);
         if let Some(ref tc) = a.tab_canvas {
-            tc.set_state(a.cur_pos, a.loop_range);
+            tc.set_state(a.cur_pos);
         }
         return;
     }
@@ -2866,7 +2878,8 @@ fn recompute_tab_slots(a: &mut App) {
     a.tab_view_sig = Some(sig);
     if let (Some(tc), Some(part)) = (&a.tab_canvas, score.parts.get(p_idx)) {
         tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
-        tc.set_state(a.cur_pos, a.loop_range);
+        sync_tab_loops(a);
+        tc.set_state(a.cur_pos);
     }
     refresh_play_metronome_beats(a);
 }
@@ -4748,7 +4761,7 @@ fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                 ) {
                     if let Some(ss) = slot.song_start_s {
                         let song_pos = ss + (pos - layout.prefix_s).max(0.0);
-                        rtc.set_state(song_pos, None);
+                        rtc.set_state(song_pos);
                     }
                 }
             }
@@ -5771,7 +5784,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     tab_toolbar.append(&tab_part_btn);
 
-    let tab_loop_btn = Button::with_label("Loop Bars");
+    let tab_loop_btn = Button::with_label("Pick Loop");
     tab_loop_btn.add_css_class("tab-small-btn");
     tab_loop_btn.set_focusable(false);
     tab_loop_btn.set_focus_on_click(false);
@@ -6087,8 +6100,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         },
     );
     let app_bp = app.clone();
-    tab_canvas.set_bar_pick_handler(move |bar_num, s, e| {
-        handle_tab_bar_pick(&app_bp, bar_num, s, e);
+    tab_canvas.set_beat_pick_handler(move |pick| {
+        handle_tab_beat_pick(&app_bp, pick);
     });
     tab_canvas.attach_scroll_window(&tabs_scroll);
     tabs_scroll.set_child(Some(&tab_canvas.widget()));
@@ -6782,6 +6795,7 @@ fn render_song_info(
                         }
                     }
                 }
+                sync_tab_loops(&a);
             }
             a.song = Some(song);
             if markers_changed {

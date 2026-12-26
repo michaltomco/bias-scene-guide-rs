@@ -1,4 +1,5 @@
 use crate::gp_parser::{locate_time, pick_slot_for_measure, PlaybackSlot, TabPart};
+use crate::metronome::metric_beats_per_bar;
 use gtk4::cairo::{Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, LinearGradient, SurfaceType};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -15,6 +16,10 @@ const BG_ROW_BAND: (f64, f64, f64, f64) = (0.106, 0.106, 0.106, 1.0);
 const BG_HOVER: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.05);
 
 const COL_ORANGE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 1.0);
+const COL_LOOP_INACTIVE: (f64, f64, f64, f64) = (0.580, 0.580, 0.580, 0.72);
+const BG_BEAT_HOVER: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 0.14);
+const COL_BEAT_HOVER_EDGE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 0.55);
+const COL_BEAT_DIV: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.11);
 const COL_STRING: (f64, f64, f64, f64) = (0.235, 0.235, 0.235, 1.0);
 const COL_BARLINE: (f64, f64, f64, f64) = (0.333, 0.333, 0.333, 1.0);
 const COL_REPEAT_DOT: (f64, f64, f64, f64) = (0.812, 0.812, 0.812, 1.0);
@@ -37,6 +42,18 @@ const STRING_SPACING: f64 = 15.0;
 const PERC_LINES: usize = 3;
 const PERC_SPACING: f64 = 18.0;
 const MIN_MEASURE_W: f64 = 148.0;
+const LOOP_TOL: f64 = 0.02;
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeatPick {
+    pub bar_number: i32,
+    pub pass_num: i32,
+    pub beat: usize,
+    pub beats_in_bar: usize,
+    pub start_t: f64,
+    pub end_t: f64,
+}
 
 #[derive(Clone, Copy)]
 struct CellBox {
@@ -58,16 +75,19 @@ struct CellBox {
     row_idx: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RowSig {
     width: i32,
     surf_h: i32,
     scale_centi: i32,
     active_col: i32,
     hover_col: i32,
-    loop_mask: u32,
-    loop_start_col: i32,
-    loop_end_col: i32,
+    hover_beat: i32,
+    pick_mode: bool,
+    looper_enabled: bool,
+    active_loop_mask: u32,
+    active_loops_hash: u64,
+    inactive_loops_hash: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,11 +120,14 @@ struct TabCanvasInner {
     slots_by_measure: HashMap<usize, Vec<PlaybackSlot>>,
     unroll: bool,
     pos: f64,
-    loop_range: Option<(f64, f64)>,
+    saved_loops: Vec<(f64, f64)>,
+    active_loop_idx: Option<usize>,
+    looper_enabled: bool,
     active_slot_idx: Option<usize>,
     active_frac: f64,
     active_visual_idx: Option<usize>,
     hover_visual_idx: Option<usize>,
+    hover_beat: Option<usize>,
     auto_follow: bool,
     last_scrolled_row: Option<usize>,
     programmatic_scroll: bool,
@@ -115,7 +138,7 @@ struct TabCanvasInner {
     fonts: RowFonts,
     bar_pick_mode: bool,
     pending_pick_range: Option<(f64, f64)>,
-    on_bar_pick: Option<Rc<dyn Fn(i32, f64, f64)>>,
+    on_beat_pick: Option<Rc<dyn Fn(BeatPick)>>,
     on_seek: Option<Rc<dyn Fn(f64)>>,
     on_follow_changed: Option<Rc<dyn Fn(bool)>>,
 }
@@ -215,22 +238,222 @@ fn playhead_x(unroll: bool, cell: &CellBox, frac: f64, next: Option<&CellBox>) -
     x0 + frac.clamp(0.0, 1.0) * (x1 - x0)
 }
 
-fn cell_in_loop(
+fn cell_metric_beats(part: &TabPart, cell: &CellBox) -> usize {
+    let Some(m) = part.measures.get(cell.measure_idx) else {
+        return 4;
+    };
+    let beat_q = (m.time_num as f64 * 4.0) / m.time_den.max(1) as f64;
+    metric_beats_per_bar(m.time_num, m.time_den, beat_q)
+}
+
+#[inline]
+fn cell_beat_span_x(
     unroll: bool,
-    loop_range: Option<(f64, f64)>,
+    cell: &CellBox,
+    beat_idx: usize,
+    bpb: usize,
+    next: Option<&CellBox>,
+) -> (f64, f64) {
+    let bpb = bpb.max(1);
+    let b = beat_idx.min(bpb - 1);
+    let x_min = cell.x;
+    let x_max = cell.x + cell.w;
+    let bx0 = if b == 0 {
+        x_min
+    } else {
+        playhead_x(unroll, cell, b as f64 / bpb as f64, next).clamp(x_min, x_max)
+    };
+    let bx1 = if b + 1 == bpb {
+        x_max
+    } else {
+        playhead_x(unroll, cell, (b + 1) as f64 / bpb as f64, next).clamp(x_min, x_max)
+    };
+    (bx0, bx1.max(bx0))
+}
+
+#[inline]
+fn cell_beat_time_span(slot_st: f64, slot_en: f64, beat_idx: usize, bpb: usize) -> (f64, f64) {
+    let bpb = bpb.max(1);
+    let b = beat_idx.min(bpb - 1);
+    let dur = (slot_en - slot_st).max(0.0);
+    let beat_st = slot_st + (b as f64 / bpb as f64) * dur;
+    let beat_en = if b + 1 == bpb {
+        slot_en
+    } else {
+        slot_st + ((b + 1) as f64 / bpb as f64) * dur
+    };
+    (beat_st, beat_en)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellLoopSpan {
+    start_frac: f64,
+    end_frac: f64,
+    is_start: bool,
+    is_end: bool,
+}
+
+fn cell_loop_span(
+    unroll: bool,
+    la: f64,
+    lb: f64,
     slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
     cell: &CellBox,
-) -> bool {
-    let Some((la, lb)) = loop_range else {
-        return false;
-    };
-    if unroll && cell.slot_idx.is_some() {
-        return cell.slot_end > la + 0.02 && cell.slot_start < lb - 0.02;
+) -> Option<CellLoopSpan> {
+    if lb <= la + LOOP_TOL {
+        return None;
     }
-    slots_by_measure
-        .get(&cell.measure_idx)
-        .map(|list| list.iter().any(|s| s.end_time > la + 0.02 && s.start_time < lb - 0.02))
-        .unwrap_or(false)
+    let (first_st, first_en, last_st, last_en) = if unroll && cell.slot_idx.is_some() {
+        if cell.slot_end > la + LOOP_TOL && cell.slot_start < lb - LOOP_TOL {
+            (cell.slot_start, cell.slot_end, cell.slot_start, cell.slot_end)
+        } else {
+            return None;
+        }
+    } else {
+        let list = slots_by_measure.get(&cell.measure_idx)?;
+        let first = list
+            .iter()
+            .find(|s| s.end_time > la + LOOP_TOL && s.start_time < lb - LOOP_TOL)?;
+        let last = list
+            .iter()
+            .rev()
+            .find(|s| s.end_time > la + LOOP_TOL && s.start_time < lb - LOOP_TOL)
+            .unwrap_or(first);
+        (first.start_time, first.end_time, last.start_time, last.end_time)
+    };
+    let first_dur = (first_en - first_st).max(1e-6);
+    let last_dur = (last_en - last_st).max(1e-6);
+    let is_start = la >= first_st - LOOP_TOL;
+    let is_end = lb <= last_en + LOOP_TOL;
+    let start_frac = if la <= first_st + LOOP_TOL {
+        0.0
+    } else {
+        ((la - first_st) / first_dur).clamp(0.0, 1.0)
+    };
+    let end_frac = if lb >= last_en - LOOP_TOL {
+        1.0
+    } else {
+        ((lb - last_st) / last_dur).clamp(0.0, 1.0)
+    };
+    Some(CellLoopSpan {
+        start_frac,
+        end_frac,
+        is_start,
+        is_end,
+    })
+}
+
+#[inline]
+fn loop_boundary_x(
+    unroll: bool,
+    cell: &CellBox,
+    frac: f64,
+    is_end: bool,
+    next: Option<&CellBox>,
+) -> f64 {
+    if !is_end && frac <= 0.001 {
+        cell.x + 0.5
+    } else if is_end && frac >= 0.999 {
+        cell.x + cell.w - 0.5
+    } else {
+        playhead_x(unroll, cell, frac, next).clamp(cell.x + 0.5, cell.x + cell.w - 0.5)
+    }
+}
+
+#[inline]
+fn fnv_mix(mut h: u64, val: u64) -> u64 {
+    h ^= val;
+    h.wrapping_mul(0x100000001b3)
+}
+
+fn row_loop_span_hash(
+    mut h: u64,
+    row: &[CellBox],
+    unroll: bool,
+    slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
+    la: f64,
+    lb: f64,
+) -> u64 {
+    for (ci, cell) in row.iter().enumerate() {
+        if let Some(span) = cell_loop_span(unroll, la, lb, slots_by_measure, cell) {
+            h = fnv_mix(h, ci as u64 + 1);
+            h = fnv_mix(h, (span.is_start as u64) | ((span.is_end as u64) << 1));
+            h = fnv_mix(h, (span.start_frac * 10_000.0).round() as u64);
+            h = fnv_mix(h, (span.end_frac * 10_000.0).round() as u64);
+        }
+    }
+    h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_loop_repeat_signs(
+    cr: &Context,
+    row: &[CellBox],
+    unroll: bool,
+    slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
+    la: f64,
+    lb: f64,
+    rgba: (f64, f64, f64, f64),
+    wrap_alpha: f64,
+) {
+    let thin_w = 1.2;
+    let gap = 2.0;
+    let thick_w = 3.0;
+    let dot_gap = 3.2;
+    let dot_r = 2.0;
+
+    for (idx_in_row, cell) in row.iter().enumerate() {
+        let Some(span) = cell_loop_span(unroll, la, lb, slots_by_measure, cell) else {
+            continue;
+        };
+        let nxt = row.get(idx_in_row + 1);
+        let sy0 = cell.staff_y;
+        let sh = cell.staff_h;
+        let dot_y1 = sy0 + sh * 0.34;
+        let dot_y2 = sy0 + sh * 0.66;
+
+        if span.is_start {
+            let lx = loop_boundary_x(unroll, cell, span.start_frac, false, nxt);
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cr.rectangle(lx - thin_w * 0.5, sy0, thin_w, sh);
+            cr.rectangle(lx - thin_w * 0.5 - gap - thick_w, sy0, thick_w, sh);
+            let _ = cr.fill();
+            let dx = lx + thin_w * 0.5 + dot_gap + dot_r;
+            cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        } else if idx_in_row == 0 {
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, wrap_alpha);
+            cr.set_line_width(1.4);
+            cr.set_dash(&[3.0, 3.0], 0.0);
+            cr.move_to(cell.x + 0.5, sy0);
+            cr.line_to(cell.x + 0.5, sy0 + sh);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+
+        if span.is_end {
+            let rx = loop_boundary_x(unroll, cell, span.end_frac, true, nxt);
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cr.rectangle(rx - thin_w * 0.5, sy0, thin_w, sh);
+            cr.rectangle(rx + thin_w * 0.5 + gap, sy0, thick_w, sh);
+            let _ = cr.fill();
+            let dx = rx - thin_w * 0.5 - dot_gap - dot_r;
+            cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        } else if idx_in_row + 1 == row.len() {
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, wrap_alpha);
+            cr.set_line_width(1.4);
+            cr.set_dash(&[3.0, 3.0], 0.0);
+            cr.move_to(cell.x + cell.w - 0.5, sy0);
+            cr.line_to(cell.x + cell.w - 0.5, sy0 + sh);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+    }
 }
 
 fn draw_fret_note(
@@ -307,11 +530,16 @@ fn draw_row_static(
     spacing: f64,
     is_fretted: bool,
     unroll: bool,
+    slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
     _active_col: i32,
     hover_col: i32,
-    loop_mask: u32,
-    loop_start_col: i32,
-    loop_end_col: i32,
+    hover_beat: i32,
+    pick_mode: bool,
+    active_loop_mask: u32,
+    saved_loops: &[(f64, f64)],
+    active_loop_idx: Option<usize>,
+    show_saved_loops: bool,
+    active_loop_range: Option<(f64, f64)>,
 ) {
     let first = &row[0];
     if is_fretted {
@@ -333,15 +561,50 @@ fn draw_row_static(
     for (idx_in_row, cell) in row.iter().enumerate() {
         let m = &part.measures[cell.measure_idx];
         let is_hover = idx_in_row as i32 == hover_col;
-        let in_loop = idx_in_row < 32 && (loop_mask & (1u32 << idx_in_row)) != 0;
+        let in_loop = idx_in_row < 32 && (active_loop_mask & (1u32 << idx_in_row)) != 0;
+        let nxt = row.get(idx_in_row + 1);
 
         cr.set_source_rgba(BG_ROW_BAND.0, BG_ROW_BAND.1, BG_ROW_BAND.2, BG_ROW_BAND.3);
         cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
         let _ = cr.fill();
         if is_hover {
-            cr.set_source_rgba(BG_HOVER.0, BG_HOVER.1, BG_HOVER.2, BG_HOVER.3);
-            cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
-            let _ = cr.fill();
+            if pick_mode {
+                let bpb = cell_metric_beats(part, cell);
+                let y0 = cell.staff_y - BAND_PAD;
+                let bh = cell.staff_h + BAND_PAD * 2.0;
+                cr.set_source_rgba(COL_BEAT_DIV.0, COL_BEAT_DIV.1, COL_BEAT_DIV.2, COL_BEAT_DIV.3);
+                cr.set_line_width(1.0);
+                for b in 1..bpb {
+                    let (bx0, _) = cell_beat_span_x(unroll, cell, b, bpb, nxt);
+                    let lx = bx0.round() + 0.5;
+                    cr.move_to(lx, y0);
+                    cr.line_to(lx, y0 + bh);
+                }
+                let _ = cr.stroke();
+                if hover_beat >= 0 && (hover_beat as usize) < bpb {
+                    let (bx0, bx1) = cell_beat_span_x(unroll, cell, hover_beat as usize, bpb, nxt);
+                    let bw = (bx1 - bx0).max(1.0);
+                    cr.set_source_rgba(BG_BEAT_HOVER.0, BG_BEAT_HOVER.1, BG_BEAT_HOVER.2, BG_BEAT_HOVER.3);
+                    cr.rectangle(bx0, y0, bw, bh);
+                    let _ = cr.fill();
+                    cr.set_source_rgba(
+                        COL_BEAT_HOVER_EDGE.0,
+                        COL_BEAT_HOVER_EDGE.1,
+                        COL_BEAT_HOVER_EDGE.2,
+                        COL_BEAT_HOVER_EDGE.3,
+                    );
+                    cr.set_line_width(1.2);
+                    cr.move_to(bx0, y0 + 0.6);
+                    cr.line_to(bx1, y0 + 0.6);
+                    cr.move_to(bx0, y0 + bh - 0.6);
+                    cr.line_to(bx1, y0 + bh - 0.6);
+                    let _ = cr.stroke();
+                }
+            } else {
+                cr.set_source_rgba(BG_HOVER.0, BG_HOVER.1, BG_HOVER.2, BG_HOVER.3);
+                cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
+                let _ = cr.fill();
+            }
         }
 
         let bar_lbl = if unroll && cell.pass_num > 1 {
@@ -555,69 +818,20 @@ fn draw_row_static(
         }
     }
 
-    // Dedicated overlay pass for straddling golden repeat signs (||: ... :||)
+    // Dedicated overlay pass for straddling Loop repeat signs (||: ... :||)
     // so adjacent bars' BG_ROW_BAND fills never clip the outside thick bar.
-    let thin_w = 1.2;
-    let gap = 2.0;
-    let thick_w = 3.0;
-    let dot_gap = 3.2;
-    let dot_r = 2.0;
-
-    for (idx_in_row, cell) in row.iter().enumerate() {
-        let in_loop = idx_in_row < 32 && (loop_mask & (1u32 << idx_in_row)) != 0;
-        let is_loop_start = idx_in_row as i32 == loop_start_col;
-        let is_loop_end = idx_in_row as i32 == loop_end_col;
-        if !(is_loop_start || is_loop_end || (in_loop && (idx_in_row == 0 || idx_in_row + 1 == row.len()))) {
-            continue;
+    // Inactive Loops render first in muted grey; active Loop (or pick preview)
+    // renders last in golden amber on top.
+    if show_saved_loops {
+        for (li, &(la, lb)) in saved_loops.iter().enumerate() {
+            if Some(li) == active_loop_idx {
+                continue;
+            }
+            draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, la, lb, COL_LOOP_INACTIVE, 0.35);
         }
-        let sy0 = cell.staff_y;
-        let sh = cell.staff_h;
-        let dot_y1 = sy0 + sh * 0.34;
-        let dot_y2 = sy0 + sh * 0.66;
-
-        if is_loop_start {
-            // Thin line covers actual left bar edge; thick line sits left; two dots sit right
-            let lx = cell.x + 0.5;
-            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
-            cr.rectangle(lx - thin_w * 0.5, sy0, thin_w, sh);
-            cr.rectangle(lx - thin_w * 0.5 - gap - thick_w, sy0, thick_w, sh);
-            let _ = cr.fill();
-            let dx = lx + thin_w * 0.5 + dot_gap + dot_r;
-            cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
-            let _ = cr.fill();
-            cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
-            let _ = cr.fill();
-        } else if in_loop && idx_in_row == 0 {
-            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
-            cr.set_line_width(1.4);
-            cr.set_dash(&[3.0, 3.0], 0.0);
-            cr.move_to(cell.x + 0.5, sy0);
-            cr.line_to(cell.x + 0.5, sy0 + sh);
-            let _ = cr.stroke();
-            cr.set_dash(&[], 0.0);
-        }
-
-        if is_loop_end {
-            // Thin line covers actual right bar edge; thick line sits right; two dots sit left
-            let rx = cell.x + cell.w - 0.5;
-            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, COL_ORANGE.3);
-            cr.rectangle(rx - thin_w * 0.5, sy0, thin_w, sh);
-            cr.rectangle(rx + thin_w * 0.5 + gap, sy0, thick_w, sh);
-            let _ = cr.fill();
-            let dx = rx - thin_w * 0.5 - dot_gap - dot_r;
-            cr.arc(dx, dot_y1, dot_r, 0.0, 2.0 * PI);
-            let _ = cr.fill();
-            cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
-            let _ = cr.fill();
-        } else if in_loop && idx_in_row + 1 == row.len() {
-            cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.45);
-            cr.set_line_width(1.4);
-            cr.set_dash(&[3.0, 3.0], 0.0);
-            cr.move_to(cell.x + cell.w - 0.5, sy0);
-            cr.line_to(cell.x + cell.w - 0.5, sy0 + sh);
-            let _ = cr.stroke();
-            cr.set_dash(&[], 0.0);
-        }
+    }
+    if let Some((la, lb)) = active_loop_range {
+        draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, la, lb, COL_ORANGE, 0.45);
     }
 }
 
@@ -811,6 +1025,44 @@ impl TabCanvasInner {
             .find(|c| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h)
     }
 
+    fn hit_test_beat_idx(&self, cell: &CellBox, x: f64) -> Option<(usize, usize)> {
+        let part = self.part.as_deref()?;
+        let bpb = cell_metric_beats(part, cell);
+        let row = self.rows.get(cell.row_idx)?;
+        let idx_r = row.iter().position(|c| c.visual_idx == cell.visual_idx).unwrap_or(0);
+        let nxt = row.get(idx_r + 1);
+        let mut beat_idx = bpb - 1;
+        for b in 0..bpb {
+            let (_, bx1) = cell_beat_span_x(self.unroll, cell, b, bpb, nxt);
+            if x < bx1 {
+                beat_idx = b;
+                break;
+            }
+        }
+        Some((beat_idx, bpb))
+    }
+
+    fn hit_test_beat_inner(&self, x: f64, y: f64) -> Option<BeatPick> {
+        let cell = self.hit_test(x, y)?;
+        let (slot_st, slot_en, pass_num) = if self.unroll && cell.slot_idx.is_some() {
+            (cell.slot_start, cell.slot_end, cell.pass_num)
+        } else if let Some(sl) = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos) {
+            (sl.start_time, sl.end_time, sl.pass_num)
+        } else {
+            return None;
+        };
+        let (beat_idx, bpb) = self.hit_test_beat_idx(&cell, x)?;
+        let (start_t, end_t) = cell_beat_time_span(slot_st, slot_en, beat_idx, bpb);
+        Some(BeatPick {
+            bar_number: cell.bar_number,
+            pass_num,
+            beat: beat_idx + 1,
+            beats_in_bar: bpb,
+            start_t,
+            end_t,
+        })
+    }
+
     fn scroll_to_active_row(&mut self, force: bool) {
         let Some(ref sw) = self.scroll_win else {
             return;
@@ -877,27 +1129,45 @@ fn apply_crisp_font_options(cr: &Context) {
         let unroll = self.unroll;
         let active_vis = self.active_visual_idx;
         let hover_vis = self.hover_visual_idx;
-        let loop_range = if self.bar_pick_mode {
+        let pick_mode = self.bar_pick_mode;
+        let hover_beat_opt = if pick_mode { self.hover_beat } else { None };
+        let looper_enabled = self.looper_enabled;
+        let saved_loops = &self.saved_loops;
+        let active_loop_idx = if looper_enabled {
+            self.active_loop_idx.filter(|&i| i < saved_loops.len())
+        } else {
+            None
+        };
+        let active_loop_range = if pick_mode {
             if let Some((pa, pb)) = self.pending_pick_range {
                 let hover_range = hover_vis.and_then(|hv| {
-                    self.cells.iter().find(|c| c.visual_idx == hv).and_then(|cell| {
-                        if self.unroll && cell.slot_idx.is_some() {
-                            Some((cell.slot_start, cell.slot_end))
-                        } else {
-                            pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)
-                                .map(|sl| (sl.start_time, sl.end_time))
-                        }
-                    })
+                    let cell = self.cells.iter().find(|c| c.visual_idx == hv)?;
+                    let (st_t, en_t) = if self.unroll && cell.slot_idx.is_some() {
+                        (cell.slot_start, cell.slot_end)
+                    } else {
+                        let sl = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)?;
+                        (sl.start_time, sl.end_time)
+                    };
+                    if let Some(hb) = hover_beat_opt {
+                        let bpb = cell_metric_beats(part, cell);
+                        Some(cell_beat_time_span(st_t, en_t, hb, bpb))
+                    } else {
+                        Some((st_t, en_t))
+                    }
                 });
                 match hover_range {
                     Some((ha, hb)) => Some((pa.min(ha), pb.max(hb))),
                     None => Some((pa, pb)),
                 }
+            } else if looper_enabled {
+                active_loop_idx.map(|i| saved_loops[i])
             } else {
-                self.loop_range
+                None
             }
+        } else if looper_enabled {
+            active_loop_idx.map(|i| saved_loops[i])
         } else {
-            self.loop_range
+            None
         };
         let active_frac = self.active_frac;
         let slots_by_measure = &self.slots_by_measure;
@@ -919,22 +1189,6 @@ fn apply_crisp_font_options(cr: &Context) {
         .clamp(1.0, 4.0);
         let scale_centi = (scale * 100.0).round() as i32;
 
-        let (loop_first_vis, loop_last_vis) = if loop_range.is_some() {
-            let mut f = None;
-            let mut l = None;
-            for c in &self.cells {
-                if cell_in_loop(unroll, loop_range, slots_by_measure, c) {
-                    if f.is_none() {
-                        f = Some(c.visual_idx);
-                    }
-                    l = Some(c.visual_idx);
-                }
-            }
-            (f, l)
-        } else {
-            (None, None)
-        };
-
         let mut vis_bounds: Option<(usize, usize)> = None;
 
         for row in rows {
@@ -952,9 +1206,7 @@ fn apply_crisp_font_options(cr: &Context) {
 
             let mut active_col = -1i32;
             let mut hover_col = -1i32;
-            let mut loop_mask = 0u32;
-            let mut loop_start_col = -1i32;
-            let mut loop_end_col = -1i32;
+            let mut active_loop_mask = 0u32;
             let mut row_playhead: Option<(CellBox, Option<CellBox>)> = None;
             for (ci, cell) in row.iter().enumerate() {
                 if Some(cell.visual_idx) == active_vis {
@@ -964,14 +1216,28 @@ fn apply_crisp_font_options(cr: &Context) {
                 if Some(cell.visual_idx) == hover_vis {
                     hover_col = ci as i32;
                 }
-                if cell_in_loop(unroll, loop_range, slots_by_measure, cell) && ci < 32 {
-                    loop_mask |= 1u32 << ci;
+                if let Some((la, lb)) = active_loop_range {
+                    if ci < 32 && cell_loop_span(unroll, la, lb, slots_by_measure, cell).is_some() {
+                        active_loop_mask |= 1u32 << ci;
+                    }
                 }
-                if Some(cell.visual_idx) == loop_first_vis {
-                    loop_start_col = ci as i32;
-                }
-                if Some(cell.visual_idx) == loop_last_vis {
-                    loop_end_col = ci as i32;
+            }
+            let hover_beat = if pick_mode && hover_col >= 0 {
+                hover_beat_opt.map(|b| b as i32).unwrap_or(-1)
+            } else {
+                -1
+            };
+            let active_loops_hash = match active_loop_range {
+                Some((la, lb)) => row_loop_span_hash(FNV_OFFSET, row, unroll, slots_by_measure, la, lb),
+                None => FNV_OFFSET,
+            };
+            let mut inactive_loops_hash = FNV_OFFSET;
+            if looper_enabled {
+                for (li, &(la, lb)) in saved_loops.iter().enumerate() {
+                    if Some(li) == active_loop_idx {
+                        continue;
+                    }
+                    inactive_loops_hash = row_loop_span_hash(inactive_loops_hash, row, unroll, slots_by_measure, la, lb);
                 }
             }
             let row_origin_y = (first.y - 2.0).floor();
@@ -982,9 +1248,12 @@ fn apply_crisp_font_options(cr: &Context) {
                 scale_centi,
                 active_col,
                 hover_col,
-                loop_mask,
-                loop_start_col,
-                loop_end_col,
+                hover_beat,
+                pick_mode,
+                looper_enabled,
+                active_loop_mask,
+                active_loops_hash,
+                inactive_loops_hash,
             };
 
             let cache_hit = row_cache
@@ -1027,11 +1296,16 @@ fn apply_crisp_font_options(cr: &Context) {
                             spacing,
                             is_fretted,
                             unroll,
+                            slots_by_measure,
                             active_col,
                             hover_col,
-                            loop_mask,
-                            loop_start_col,
-                            loop_end_col,
+                            hover_beat,
+                            pick_mode,
+                            active_loop_mask,
+                            saved_loops,
+                            active_loop_idx,
+                            looper_enabled,
+                            active_loop_range,
                         );
                     } else {
                         draw_row_static(
@@ -1046,11 +1320,16 @@ fn apply_crisp_font_options(cr: &Context) {
                             spacing,
                             is_fretted,
                             unroll,
+                            slots_by_measure,
                             active_col,
                             hover_col,
-                            loop_mask,
-                            loop_start_col,
-                            loop_end_col,
+                            hover_beat,
+                            pick_mode,
+                            active_loop_mask,
+                            saved_loops,
+                            active_loop_idx,
+                            looper_enabled,
+                            active_loop_range,
                         );
                     }
                 }
@@ -1064,13 +1343,8 @@ fn apply_crisp_font_options(cr: &Context) {
                 let _ = cr.set_source_surface(&cached.bg, 0.0, row_origin_y);
                 let _ = cr.paint();
                 if let Some((a_cell, n_cell)) = row_playhead {
-                    let mut px = playhead_x(unroll, &a_cell, active_frac, n_cell.as_ref());
-                    if Some(a_cell.visual_idx) == loop_first_vis {
-                        px = px.max(a_cell.x + 1.0);
-                    }
-                    if Some(a_cell.visual_idx) == loop_last_vis {
-                        px = px.min(a_cell.x + a_cell.w - 1.0);
-                    }
+                    let px = playhead_x(unroll, &a_cell, active_frac, n_cell.as_ref())
+                        .clamp(a_cell.x + 1.0, a_cell.x + a_cell.w - 1.0);
                     let y0 = a_cell.staff_y - BAND_PAD;
                     let bar_h = a_cell.staff_h + BAND_PAD * 2.0;
                     draw_playhead(cr, px, y0, bar_h);
@@ -1108,11 +1382,14 @@ impl TabCanvas {
             slots_by_measure: HashMap::new(),
             unroll: false,
             pos: 0.0,
-            loop_range: None,
+            saved_loops: Vec::new(),
+            active_loop_idx: None,
+            looper_enabled: false,
             active_slot_idx: None,
             active_frac: 0.0,
             active_visual_idx: None,
             hover_visual_idx: None,
+            hover_beat: None,
             auto_follow: true,
             last_scrolled_row: None,
             programmatic_scroll: false,
@@ -1129,7 +1406,7 @@ impl TabCanvas {
             },
             bar_pick_mode: false,
             pending_pick_range: None,
-            on_bar_pick: None,
+            on_beat_pick: None,
             on_seek: Some(Rc::new(on_seek)),
             on_follow_changed: Some(Rc::new(on_follow_changed)),
         }));
@@ -1146,24 +1423,15 @@ impl TabCanvas {
             let pick_evt = {
                 let st = c_inner.borrow();
                 if st.bar_pick_mode {
-                    let hit = st.hit_test(x, y);
-                    hit.and_then(|cell| {
-                        let (st_t, en_t) = if st.unroll && cell.slot_idx.is_some() {
-                            (cell.slot_start, cell.slot_end)
-                        } else if let Some(sl) = pick_slot_for_measure(&st.slots, cell.measure_idx, st.pos) {
-                            (sl.start_time, sl.end_time)
-                        } else {
-                            return None;
-                        };
-                        Some((cell.bar_number, st_t, en_t, st.on_bar_pick.clone()))
-                    })
+                    st.hit_test_beat_inner(x, y)
+                        .map(|pick| (pick, st.on_beat_pick.clone()))
                 } else {
                     None
                 }
             };
-            if let Some((bar_num, st_t, en_t, cb_opt)) = pick_evt {
+            if let Some((pick, cb_opt)) = pick_evt {
                 if let Some(cb) = cb_opt {
-                    cb(bar_num, st_t, en_t);
+                    cb(pick);
                 }
                 return;
             }
@@ -1205,17 +1473,25 @@ impl TabCanvas {
         let m_inner = inner.clone();
         motion.connect_motion(move |_c, x, y| {
             let mut st = m_inner.borrow_mut();
-            let nh = st.hit_test(x, y).map(|c| c.visual_idx);
-            if nh != st.hover_visual_idx {
+            let hit = st.hit_test(x, y);
+            let nh = hit.map(|c| c.visual_idx);
+            let nh_beat = if st.bar_pick_mode {
+                hit.and_then(|c| st.hit_test_beat_idx(&c, x).map(|(b, _)| b))
+            } else {
+                None
+            };
+            if nh != st.hover_visual_idx || nh_beat != st.hover_beat {
                 st.hover_visual_idx = nh;
+                st.hover_beat = nh_beat;
                 st.area.queue_draw();
             }
         });
         let l_inner = inner.clone();
         motion.connect_leave(move |_c| {
             let mut st = l_inner.borrow_mut();
-            if st.hover_visual_idx.is_some() {
+            if st.hover_visual_idx.is_some() || st.hover_beat.is_some() {
                 st.hover_visual_idx = None;
+                st.hover_beat = None;
                 st.area.queue_draw();
             }
         });
@@ -1288,6 +1564,7 @@ impl TabCanvas {
         st.layout_sig = None;
         st.row_cache.clear();
         st.hover_visual_idx = None;
+        st.hover_beat = None;
         st.last_scrolled_row = None;
         st.recompute_active();
         if st.part.is_some() {
@@ -1302,10 +1579,9 @@ impl TabCanvas {
         st.area.queue_draw();
     }
 
-    pub fn set_state(&self, pos: f64, loop_range: Option<(f64, f64)>) {
+    pub fn set_state(&self, pos: f64) {
         let mut st = self.inner.borrow_mut();
         st.pos = pos;
-        st.loop_range = loop_range;
         let old_vis = st.active_visual_idx;
         st.recompute_active();
         if st.auto_follow && st.active_visual_idx.is_some() && (old_vis != st.active_visual_idx || st.last_scrolled_row.is_none()) {
@@ -1340,14 +1616,41 @@ impl TabCanvas {
         st.active_slot_idx.and_then(|i| st.slots.get(i).cloned())
     }
 
-    pub fn set_bar_pick_handler(&self, cb: impl Fn(i32, f64, f64) + 'static) {
-        self.inner.borrow_mut().on_bar_pick = Some(Rc::new(cb));
+    pub fn hit_test_beat(&self, x: f64, y: f64) -> Option<BeatPick> {
+        self.inner.borrow().hit_test_beat_inner(x, y)
+    }
+
+    pub fn set_loops(
+        &self,
+        loops: Vec<(f64, f64)>,
+        active_idx: Option<usize>,
+        looper_enabled: bool,
+    ) {
+        let active_idx = active_idx.filter(|&i| i < loops.len());
+        let mut st = self.inner.borrow_mut();
+        if st.saved_loops == loops
+            && st.active_loop_idx == active_idx
+            && st.looper_enabled == looper_enabled
+        {
+            return;
+        }
+        st.saved_loops = loops;
+        st.active_loop_idx = active_idx;
+        st.looper_enabled = looper_enabled;
+        st.area.queue_draw();
+    }
+
+    pub fn set_beat_pick_handler(&self, cb: impl Fn(BeatPick) + 'static) {
+        self.inner.borrow_mut().on_beat_pick = Some(Rc::new(cb));
     }
 
     pub fn set_bar_pick_mode(&self, active: bool, pending_start: Option<(f64, f64)>) {
         let mut st = self.inner.borrow_mut();
         st.bar_pick_mode = active;
         st.pending_pick_range = pending_start;
+        if !active {
+            st.hover_beat = None;
+        }
         st.area.set_cursor_from_name(Some(if active { "crosshair" } else { "default" }));
         st.area.queue_draw();
     }
@@ -1396,14 +1699,14 @@ mod tests {
 
         let surf = ImageSurface::create(Format::ARgb32, 782, 340).unwrap();
         let cr = Context::new(&surf).unwrap();
-        tc.set_state(120.0, None);
+        tc.set_state(120.0);
         let scroll_y = {
             let st = tc.inner.borrow();
             let ac = st.cells.iter().find(|c| Some(c.visual_idx) == st.active_visual_idx).unwrap();
             (ac.y - 36.0).max(0.0)
         };
         let draw_at = |t: f64| {
-            tc.set_state(t, None);
+            tc.set_state(t);
             let _ = cr.save();
             cr.translate(0.0, -scroll_y);
             cr.rectangle(0.0, scroll_y, 782.0, 340.0);
@@ -1452,5 +1755,316 @@ mod tests {
         assert_eq!(tc.inner.borrow().pending_pick_range, Some((10.0, 12.0)));
         tc.set_bar_pick_mode(false, None);
         assert!(!tc.inner.borrow().bar_pick_mode);
+
+        // Run all additional GTK4/Cairo TabCanvas Seam #3 tests on this same GTK main thread
+        run_sub_bar_beat_hit_testing_mixed_meter();
+        run_two_click_loop_picking_and_hover_preview();
+        run_multi_loop_repeat_signs_visibility_and_row_sig();
+    }
+
+    fn make_mixed_meter_fixture() -> (TabPart, Vec<PlaybackSlot>) {
+        use crate::gp_parser::TabMeasure;
+        let specs = [
+            (0usize, 13i32, 4i32, 4i32, 0.0f64, 2.0f64),
+            (1, 14, 7, 4, 2.0, 4.0),
+            (2, 15, 5, 8, 4.0, 6.0),
+            (3, 16, 6, 8, 6.0, 8.0),
+        ];
+        let measures = specs
+            .iter()
+            .map(|&(idx, bar, tn, td, _, _)| TabMeasure {
+                index: idx,
+                bar_number: bar,
+                time_num: tn,
+                time_den: td,
+                tempo_bpm: 120.0,
+                tempo_changes: Vec::new(),
+                repeat_start: false,
+                repeat_end: 0,
+                alt_endings: Vec::new(),
+                section: String::new(),
+                beats: Vec::new(),
+            })
+            .collect();
+        let part = TabPart {
+            index: 0,
+            name: "Bass".to_string(),
+            is_percussion: false,
+            is_fretted: true,
+            string_count: 4,
+            tuning_midi: vec![43, 38, 33, 28],
+            tuning_labels: vec!["G", "D", "A", "E"].into_iter().map(String::from).collect(),
+            measures,
+        };
+        let slots = specs
+            .iter()
+            .map(|&(idx, bar, tn, td, st, en)| PlaybackSlot {
+                slot_idx: idx,
+                measure_idx: idx,
+                bar_number: bar,
+                pass_num: 1,
+                beat_quarters: (tn as f64 * 4.0) / td as f64,
+                nominal_duration: en - st,
+                start_time: st,
+                end_time: en,
+            })
+            .collect();
+        (part, slots)
+    }
+
+    fn read_px(surf: &mut ImageSurface, x: i32, y: i32) -> (f64, f64, f64) {
+        surf.flush();
+        let stride = surf.stride() as usize;
+        let data = surf.data().unwrap();
+        let off = y as usize * stride + x as usize * 4;
+        // ARgb32 little-endian: B, G, R, A
+        let b = data[off] as f64 / 255.0;
+        let g = data[off + 1] as f64 / 255.0;
+        let r = data[off + 2] as f64 / 255.0;
+        (r, g, b)
+    }
+
+    fn is_golden(rgb: (f64, f64, f64)) -> bool {
+        rgb.0 > 0.75 && rgb.1 > 0.45 && rgb.2 < 0.30
+    }
+
+    fn is_muted_grey(rgb: (f64, f64, f64)) -> bool {
+        let diff = (rgb.0 - rgb.1).abs().max((rgb.1 - rgb.2).abs());
+        diff < 0.06 && rgb.0 > 0.35 && rgb.0 < 0.75
+    }
+
+    fn render_tc(tc: &TabCanvas, w: i32, h: i32) -> ImageSurface {
+        let surf = ImageSurface::create(Format::ARgb32, w * 2, h * 2).unwrap();
+        surf.set_device_scale(2.0, 2.0);
+        let cr = Context::new(&surf).unwrap();
+        cr.rectangle(0.0, 0.0, w as f64, h as f64);
+        cr.clip();
+        tc.inner.borrow_mut().draw(&cr, w, h);
+        surf.flush();
+        surf
+    }
+
+    fn run_sub_bar_beat_hit_testing_mixed_meter() {
+        let (part, slots) = make_mixed_meter_fixture();
+        let tc = TabCanvas::new(|_| {}, |_| {});
+        tc.set_data(Some(part), slots, false);
+        tc.inner.borrow_mut().ensure_layout(1200);
+
+        let expected = [
+            (13, 4usize, 0.0f64, 2.0f64),
+            (14, 7, 2.0, 4.0),
+            (15, 5, 4.0, 6.0),
+            (16, 6, 6.0, 8.0),
+        ];
+        for (bar, bpb, st_t, en_t) in expected {
+            let (cell, nxt) = {
+                let st = tc.inner.borrow();
+                let pos = st.cells.iter().position(|c| c.bar_number == bar).unwrap();
+                (
+                    st.cells[pos],
+                    st.cells
+                        .get(pos + 1)
+                        .copied()
+                        .filter(|n| n.row_idx == st.cells[pos].row_idx),
+                )
+            };
+            let (x0, x1) = bar_x_span(false, &cell, nxt.as_ref());
+            let cy = cell.staff_y + cell.staff_h * 0.5;
+            let beat_dur = (en_t - st_t) / bpb as f64;
+            for b in 0..bpb {
+                let frac_mid = (b as f64 + 0.5) / bpb as f64;
+                let px = (x0 + frac_mid * (x1 - x0)).clamp(cell.x + 1.0, cell.x + cell.w - 1.0);
+                let pick = tc.hit_test_beat(px, cy).expect("expected beat pick");
+                assert_eq!(pick.bar_number, bar);
+                assert_eq!(pick.beat, b + 1);
+                assert_eq!(pick.beats_in_bar, bpb);
+                assert!((pick.start_t - (st_t + b as f64 * beat_dur)).abs() < 1e-6);
+                assert!((pick.end_t - (st_t + (b + 1) as f64 * beat_dur)).abs() < 1e-6);
+            }
+        }
+    }
+
+    fn run_two_click_loop_picking_and_hover_preview() {
+        use crate::gp_parser::TabScore;
+        use crate::metronome::{build_beat_grid_from_tabs, format_default_loop_label};
+
+        let (part, slots) = make_mixed_meter_fixture();
+        let score = TabScore {
+            title: "Test".to_string(),
+            artist: "Test".to_string(),
+            parts: vec![part.clone()],
+            bar_count: 4,
+            source_path: String::new(),
+        };
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 8.0);
+        let tc = TabCanvas::new(|_| {}, |_| {});
+        tc.set_data(Some(part), slots, false);
+        tc.inner.borrow_mut().ensure_layout(1200);
+
+        let pick_bar_beat = |bar: i32, beat_1idx: usize| -> BeatPick {
+            let (cell, nxt, bpb) = {
+                let st = tc.inner.borrow();
+                let pos = st.cells.iter().position(|c| c.bar_number == bar).unwrap();
+                let c = st.cells[pos];
+                let n = st
+                    .cells
+                    .get(pos + 1)
+                    .copied()
+                    .filter(|x| x.row_idx == c.row_idx);
+                let b = cell_metric_beats(st.part.as_deref().unwrap(), &c);
+                (c, n, b)
+            };
+            let (bx0, bx1) = cell_beat_span_x(false, &cell, beat_1idx - 1, bpb, nxt.as_ref());
+            let cy = cell.staff_y + cell.staff_h * 0.5;
+            tc.hit_test_beat((bx0 + bx1) * 0.5, cy).unwrap()
+        };
+
+        let snap_pair = |a: BeatPick, b: BeatPick| -> (f64, f64, String) {
+            let lo = a.start_t.min(b.start_t);
+            let hi = a.end_t.max(b.end_t);
+            let (s, e) = grid.snap_range(lo, hi).unwrap();
+            (s.start_s, e.end_s, format_default_loop_label(s, e))
+        };
+
+        // 1-beat loop (same beat twice)
+        let (s, e, lbl) = snap_pair(pick_bar_beat(13, 2), pick_bar_beat(13, 2));
+        assert_eq!(lbl, "Bar 13.2");
+        assert!((s - 0.5).abs() < 1e-6 && (e - 1.0).abs() < 1e-6);
+
+        // Sub-bar loop (reversed order)
+        let (s, e, lbl) = snap_pair(pick_bar_beat(13, 3), pick_bar_beat(13, 2));
+        assert_eq!(lbl, "Bar 13.2 – 13.3");
+        assert!((s - 0.5).abs() < 1e-6 && (e - 1.5).abs() < 1e-6);
+
+        // Full single bar
+        let (s, e, lbl) = snap_pair(pick_bar_beat(13, 1), pick_bar_beat(13, 4));
+        assert_eq!(lbl, "Bar 13");
+        assert!((s - 0.0).abs() < 1e-6 && (e - 2.0).abs() < 1e-6);
+
+        // Multi-bar full (4/4 + 7/4)
+        let (s, e, lbl) = snap_pair(pick_bar_beat(13, 1), pick_bar_beat(14, 7));
+        assert_eq!(lbl, "Bars 13–14");
+        assert!((s - 0.0).abs() < 1e-6 && (e - 4.0).abs() < 1e-6);
+
+        // Multi-bar sub-bar (Bar 13.3 – 15.2 in 5/8)
+        let (s, e, lbl) = snap_pair(pick_bar_beat(13, 3), pick_bar_beat(15, 2));
+        assert_eq!(lbl, "Bar 13.3 – 15.2");
+        assert!((s - 1.0).abs() < 1e-6 && (e - 4.8).abs() < 1e-6);
+
+        // Hover preview in pick mode draws golden preview even when Looper power is OFF
+        tc.set_loops(vec![(2.0, 4.0)], Some(0), false);
+        let p13_2 = pick_bar_beat(13, 2);
+        tc.set_bar_pick_mode(true, Some((p13_2.start_t, p13_2.end_t)));
+        {
+            let mut st = tc.inner.borrow_mut();
+            st.hover_visual_idx = Some(0);
+            st.hover_beat = Some(2); // Beat 13.3 (0-indexed 2)
+        }
+        let mut s_prev = render_tc(&tc, 1200, 160);
+        let sig_prev_b3 = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+        assert!(sig_prev_b3.pick_mode);
+        assert_eq!(sig_prev_b3.hover_beat, 2);
+        let (b13_2_sx, b13_3_ex, mid_y) = {
+            let st = tc.inner.borrow();
+            let c13 = st.cells[0];
+            let c14 = st.cells[1];
+            (
+                (playhead_x(false, &c13, 0.25, Some(&c14)) * 2.0).round() as i32,
+                (playhead_x(false, &c13, 0.75, Some(&c14)) * 2.0).round() as i32,
+                ((c13.staff_y + c13.staff_h * 0.5) * 2.0).round() as i32,
+            )
+        };
+        assert!(is_golden(read_px(&mut s_prev, b13_2_sx, mid_y)));
+        assert!(is_golden(read_px(&mut s_prev, b13_3_ex, mid_y)));
+
+        // Moving hover to Beat 13.4 updates RowSig cache signature
+        tc.inner.borrow_mut().hover_beat = Some(3);
+        let _ = render_tc(&tc, 1200, 160);
+        let sig_prev_b4 = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+        assert_ne!(sig_prev_b4, sig_prev_b3);
+        assert_eq!(sig_prev_b4.hover_beat, 3);
+
+        // Exiting pick mode clears hover_beat
+        tc.set_bar_pick_mode(false, None);
+        assert!(tc.inner.borrow().hover_beat.is_none());
+    }
+
+    fn run_multi_loop_repeat_signs_visibility_and_row_sig() {
+        let (part, slots) = make_mixed_meter_fixture();
+        let tc = TabCanvas::new(|_| {}, |_| {});
+        tc.set_data(Some(part), slots, false);
+
+        let w = 1200;
+        let h = 160;
+
+        // Baseline: no loops at all, Looper OFF
+        tc.set_loops(Vec::new(), None, false);
+        let mut baseline = render_tc(&tc, w, h);
+
+        // Loop 0: sub-bar Bar 13.2 - 13.3 ([0.5, 1.5]); Loop 1: full Bar 14 ([2.0, 4.0])
+        let loops = vec![(0.5, 1.5), (2.0, 4.0)];
+        let (b13_start_x, b13_end_x, b14_start_x, b14_end_x, staff_mid_y) = {
+            let st = tc.inner.borrow();
+            let c13 = st.cells[0];
+            let c14 = st.cells[1];
+            let s_x = playhead_x(false, &c13, 0.25, Some(&c14));
+            let e_x = playhead_x(false, &c13, 0.75, Some(&c14));
+            let m_y = ((c13.staff_y + c13.staff_h * 0.5) * 2.0).round() as i32;
+            (
+                (s_x * 2.0).round() as i32,
+                (e_x * 2.0).round() as i32,
+                ((c14.x + 0.5) * 2.0).round() as i32,
+                ((c14.x + c14.w - 0.5) * 2.0).round() as i32,
+                m_y,
+            )
+        };
+
+        // Case A: Looper OFF hides ALL repeat signs (pixel-identical to empty baseline)
+        tc.set_loops(loops.clone(), Some(0), false);
+        let mut s_off = render_tc(&tc, w, h);
+        let sig_off = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+        assert!(!sig_off.looper_enabled);
+        for &px in &[b13_start_x, b13_end_x, b14_start_x, b14_end_x] {
+            assert_eq!(read_px(&mut s_off, px, staff_mid_y), read_px(&mut baseline, px, staff_mid_y));
+        }
+
+        // Case B: Looper ON, Loop 0 active (golden sub-bar) + Loop 1 inactive (muted grey)
+        tc.set_loops(loops.clone(), Some(0), true);
+        let mut s_b = render_tc(&tc, w, h);
+        let sig_b = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+        assert!(sig_b.looper_enabled);
+        assert_ne!(sig_b, sig_off);
+        assert!(is_golden(read_px(&mut s_b, b13_start_x, staff_mid_y)), "Bar 13.2 start must be golden");
+        assert!(is_golden(read_px(&mut s_b, b13_end_x, staff_mid_y)), "Bar 13.3 end must be golden");
+        assert!(is_muted_grey(read_px(&mut s_b, b14_start_x, staff_mid_y)), "Bar 14 start must be muted grey");
+        assert!(is_muted_grey(read_px(&mut s_b, b14_end_x, staff_mid_y)), "Bar 14 end must be muted grey");
+
+        // Case C: Looper ON, Loop 1 active (swaps golden and grey)
+        tc.set_loops(loops.clone(), Some(1), true);
+        let mut s_c = render_tc(&tc, w, h);
+        let sig_c = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+        assert_ne!(sig_c, sig_b);
+        assert!(is_muted_grey(read_px(&mut s_c, b13_start_x, staff_mid_y)), "Bar 13.2 start must be muted grey");
+        assert!(is_muted_grey(read_px(&mut s_c, b13_end_x, staff_mid_y)), "Bar 13.3 end must be muted grey");
+        assert!(is_golden(read_px(&mut s_c, b14_start_x, staff_mid_y)), "Bar 14 start must be golden");
+        assert!(is_golden(read_px(&mut s_c, b14_end_x, staff_mid_y)), "Bar 14 end must be golden");
+
+        // Case D: Looper ON, no active loop (all muted grey)
+        tc.set_loops(loops, None, true);
+        let mut s_d = render_tc(&tc, w, h);
+        let sig_d = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+        assert_ne!(sig_d, sig_b);
+        assert_ne!(sig_d, sig_c);
+        for &px in &[b13_start_x, b13_end_x, b14_start_x, b14_end_x] {
+            assert!(is_muted_grey(read_px(&mut s_d, px, staff_mid_y)));
+        }
+
+        // Case E: Non-pick layout preserves loop state and unrelated rows keep empty hashes
+        let _ = render_tc(&tc, 480, 400);
+        let sig_r1 = tc.inner.borrow().row_cache.get(&1).map(|c| c.sig);
+        if let Some(sr1) = sig_r1 {
+            assert_eq!(sr1.active_loops_hash, FNV_OFFSET);
+            assert_eq!(sr1.inactive_loops_hash, FNV_OFFSET);
+        }
     }
 }
