@@ -258,11 +258,6 @@ pub fn draw_vol_icon(cr: &Context, w: f64, h: f64, vol: f64, muted: bool, active
     cr.set_line_width(1.6);
     cr.set_line_cap(LineCap::Round);
     if is_muted {
-        if active {
-            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
-        } else {
-            cr.set_source_rgba(0.88, 0.42, 0.40, 0.95);
-        }
         cr.move_to(ox + 10.6, oy + 4.4);
         cr.line_to(ox + 15.0, oy + 9.6);
         cr.move_to(ox + 15.0, oy + 4.4);
