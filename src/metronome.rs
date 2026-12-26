@@ -1,7 +1,7 @@
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
-use crate::rec_audio::{make_stick_click, SR};
-use crate::rec_engine::LiveMixParams;
+use crate::rec_audio::{make_click, MetronomeSound, SR};
+use crate::rec_engine::{pct_to_click_gain, LiveMixParams};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -598,9 +598,11 @@ impl PlayMetronome {
                 }
             }
 
-            let hi_click = make_stick_click(true, 0.68);
-            let lo_click = make_stick_click(false, 0.58);
-            let mut voices: Vec<(bool, isize)> = Vec::new();
+            let click_bank: Vec<(Vec<f32>, Vec<f32>)> = MetronomeSound::ALL
+                .iter()
+                .map(|&s| (make_click(s, true, 0.68), make_click(s, false, 0.58)))
+                .collect();
+            let mut voices: Vec<(usize, bool, isize)> = Vec::new();
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
             let mut byte_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 8);
@@ -624,6 +626,8 @@ impl PlayMetronome {
                     }
                     st.beats.clone()
                 };
+                let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
+                    .min(click_bank.len().saturating_sub(1));
 
                 let (win_start, win_end) = match stream_pos {
                     None => {
@@ -632,7 +636,7 @@ impl PlayMetronome {
                         let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
                         if let Some(b) = beats.get(lo_idx) {
                             if b.time_s <= target_pos + 0.008 {
-                                voices.push((b.accent, 0));
+                                voices.push((cur_sound_idx, b.accent, 0));
                             }
                         }
                         (target_pos, target_pos + chunk_s)
@@ -644,7 +648,7 @@ impl PlayMetronome {
                         let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
                         if let Some(b) = beats.get(lo_idx) {
                             if b.time_s <= target_pos + 0.008 {
-                                voices.push((b.accent, 0));
+                                voices.push((cur_sound_idx, b.accent, 0));
                             }
                         }
                         (target_pos, target_pos + chunk_s)
@@ -671,7 +675,7 @@ impl PlayMetronome {
                         .round()
                         .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64)
                         as isize;
-                    voices.push((b.accent, -start_off));
+                    voices.push((cur_sound_idx, b.accent, -start_off));
                     idx += 1;
                 }
 
@@ -679,9 +683,10 @@ impl PlayMetronome {
                 byte_buf.clear();
                 for _frame in 0..METRO_CHUNK_FRAMES {
                     let mut sum = 0.0f32;
-                    for (is_hi, pos) in &mut voices {
+                    for (snd_idx, is_hi, pos) in &mut voices {
                         if *pos >= 0 {
-                            let clk = if *is_hi { &hi_click } else { &lo_click };
+                            let (hi_click, lo_click) = &click_bank[*snd_idx];
+                            let clk = if *is_hi { hi_click } else { lo_click };
                             if (*pos as usize) < clk.len() {
                                 sum += clk[*pos as usize] * click_gain;
                             }
@@ -693,7 +698,8 @@ impl PlayMetronome {
                     byte_buf.extend_from_slice(&bytes);
                     byte_buf.extend_from_slice(&bytes);
                 }
-                voices.retain(|(is_hi, pos)| {
+                voices.retain(|(snd_idx, is_hi, pos)| {
+                    let (hi_click, lo_click) = &click_bank[*snd_idx];
                     let len = if *is_hi { hi_click.len() } else { lo_click.len() } as isize;
                     *pos < len
                 });
@@ -719,6 +725,53 @@ fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
     if Arc::ptr_eq(&st.stop_flag, sf) {
         st.active_running = false;
     }
+}
+
+/// Play a single non-blocking accented preview click via `pw-cat` at `volume_pct` (0–100%).
+/// Uses its own PipeWire stream so ongoing `mpv` playback is never interrupted.
+pub fn play_click_preview(sound: MetronomeSound, volume_pct: f32) {
+    let click_gain = pct_to_click_gain(volume_pct);
+    if click_gain <= 0.0 {
+        return;
+    }
+    thread::spawn(move || {
+        let node = format!("bias_guide_metro_preview_{}", std::process::id());
+        let Ok(mut proc) = Command::new("pw-cat")
+            .args([
+                "--playback",
+                "--raw",
+                "--format=f32",
+                &format!("--rate={}", SR),
+                "--channels=2",
+                "--latency=10ms",
+                "-P",
+                &format!("node.name={}", node),
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+
+        let click = make_click(sound, true, 0.68);
+        let tail_frames = (0.025 * SR as f32) as usize;
+        let mut buf = Vec::with_capacity((click.len() + tail_frames) * 8);
+        for &s in &click {
+            let v = (s * click_gain).clamp(-0.98, 0.98).to_le_bytes();
+            buf.extend_from_slice(&v);
+            buf.extend_from_slice(&v);
+        }
+        buf.resize(buf.len() + tail_frames * 8, 0);
+
+        if let Some(mut stdin) = proc.stdin.take() {
+            let _ = stdin.write_all(&buf);
+            let _ = stdin.flush();
+        }
+        let _ = proc.wait();
+    });
 }
 
 #[cfg(test)]
