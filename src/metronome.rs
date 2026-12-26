@@ -2,6 +2,8 @@ use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{make_click, MetronomeSound, SR};
 use crate::rec_engine::{pct_to_click_gain, LiveMixParams};
+use crate::song_store::LoopCoord;
+use crate::util::fmt_time;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -33,6 +35,336 @@ fn beats_per_bar(time_num: i32, time_den: i32, beat_quarters: f64) -> usize {
         time_num.max(1) as usize
     } else {
         beat_quarters.round().max(1.0) as usize
+    }
+}
+
+/// Metric count beats per measure (e.g., 4 in 4/4, 7 in 7/4, 5 in 5/8, 6 in 6/8).
+pub fn metric_beats_per_bar(time_num: i32, time_den: i32, beat_quarters: f64) -> usize {
+    if matches!(time_den, 2 | 4 | 8 | 16) {
+        time_num.max(1) as usize
+    } else {
+        beat_quarters.round().max(1.0) as usize
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeatGridStep {
+    pub index: usize,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub bar: Option<i32>,
+    pub pass: Option<i32>,
+    pub beat: usize,
+    pub beats_in_bar: usize,
+}
+
+impl BeatGridStep {
+    pub fn to_coord(&self) -> Option<LoopCoord> {
+        Some(LoopCoord {
+            bar: self.bar?,
+            pass: self.pass.unwrap_or(1),
+            beat: self.beat,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeatGrid {
+    pub steps: Vec<BeatGridStep>,
+    pub has_tabs: bool,
+    pub duration_s: f64,
+}
+
+impl BeatGrid {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    pub fn step_for_coord(&self, coord: &LoopCoord) -> Option<&BeatGridStep> {
+        let mut fallback: Option<&BeatGridStep> = None;
+        for st in &self.steps {
+            if st.bar == Some(coord.bar) {
+                if st.pass == Some(coord.pass) && st.beat == coord.beat {
+                    return Some(st);
+                }
+                if fallback.is_none() && st.beat == coord.beat.clamp(1, st.beats_in_bar) {
+                    fallback = Some(st);
+                }
+            }
+        }
+        fallback
+    }
+
+    pub fn snap_start(&self, t: f64) -> Option<&BeatGridStep> {
+        if self.steps.is_empty() {
+            return None;
+        }
+        let target = t.max(0.0);
+        let idx = self.steps.partition_point(|s| s.start_s < target);
+        let best_idx = if idx == 0 {
+            0
+        } else if idx >= self.steps.len() {
+            self.steps.len() - 1
+        } else {
+            let prev = idx - 1;
+            if (target - self.steps[prev].start_s).abs() <= (self.steps[idx].start_s - target).abs() {
+                prev
+            } else {
+                idx
+            }
+        };
+        self.steps.get(best_idx)
+    }
+
+    pub fn snap_end(&self, t: f64, min_start_idx: usize) -> Option<&BeatGridStep> {
+        if self.steps.is_empty() {
+            return None;
+        }
+        let min_idx = min_start_idx.min(self.steps.len() - 1);
+        let target = t.max(self.steps[min_idx].start_s);
+        let rel = self.steps[min_idx..].partition_point(|s| s.end_s < target);
+        let idx = min_idx + rel;
+        let best_idx = if idx <= min_idx {
+            min_idx
+        } else if idx >= self.steps.len() {
+            self.steps.len() - 1
+        } else {
+            let prev = idx - 1;
+            if (target - self.steps[prev].end_s).abs() <= (self.steps[idx].end_s - target).abs() {
+                prev
+            } else {
+                idx
+            }
+        };
+        self.steps.get(best_idx)
+    }
+
+    pub fn snap_range(&self, start_s: f64, end_s: f64) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let s = self.snap_start(start_s.min(end_s))?;
+        let e = self.snap_end(end_s.max(start_s), s.index)?;
+        Some((s, e))
+    }
+
+    #[allow(dead_code)]
+    pub fn snap_coord_range(
+        &self,
+        a: &LoopCoord,
+        b: &LoopCoord,
+    ) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let sa = self.step_for_coord(a)?;
+        let sb = self.step_for_coord(b)?;
+        if sa.index <= sb.index {
+            Some((sa, sb))
+        } else {
+            Some((sb, sa))
+        }
+    }
+
+    pub fn step_range_start(
+        &self,
+        start_s: f64,
+        end_s: f64,
+        delta_beats: isize,
+    ) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let (s, e) = self.snap_range(start_s, end_s)?;
+        let new_s = (s.index as isize + delta_beats).clamp(0, e.index as isize) as usize;
+        Some((&self.steps[new_s], e))
+    }
+
+    pub fn step_range_end(
+        &self,
+        start_s: f64,
+        end_s: f64,
+        delta_beats: isize,
+    ) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let (s, e) = self.snap_range(start_s, end_s)?;
+        let max_idx = (self.steps.len() - 1) as isize;
+        let new_e = (e.index as isize + delta_beats).clamp(s.index as isize, max_idx) as usize;
+        Some((s, &self.steps[new_e]))
+    }
+}
+
+pub fn build_beat_grid_from_tabs(
+    score: &TabScore,
+    tab_slots: &[PlaybackSlot],
+    part_idx: usize,
+    duration_s: f64,
+) -> BeatGrid {
+    let part = score.parts.get(part_idx).or_else(|| score.parts.first());
+    let mut steps = Vec::with_capacity(tab_slots.len() * 4);
+    let mut last_end = 0.0f64;
+
+    if let Some(first) = tab_slots.first() {
+        if first.start_time > 0.05 {
+            let first_dur = (first.end_time - first.start_time).max(0.1);
+            let (tn, td) = part
+                .and_then(|p| p.measures.get(first.measure_idx))
+                .map(|m| (m.time_num, m.time_den))
+                .unwrap_or((4, 4));
+            let bpb = metric_beats_per_bar(tn, td, first.beat_quarters);
+            let beat_s = first_dur / bpb as f64;
+            if beat_s >= 0.15 {
+                let mut intro_starts = Vec::new();
+                let mut k = 1usize;
+                loop {
+                    let t = first.start_time - k as f64 * beat_s;
+                    if t < -0.001 {
+                        break;
+                    }
+                    intro_starts.push(t.max(0.0));
+                    k += 1;
+                }
+                intro_starts.reverse();
+                let total_intro = intro_starts.len();
+                for (i, st) in intro_starts.into_iter().enumerate() {
+                    let en = if i + 1 < total_intro {
+                        first.start_time - (total_intro - i - 1) as f64 * beat_s
+                    } else {
+                        first.start_time
+                    };
+                    if en > st + 0.02 {
+                        steps.push(BeatGridStep {
+                            index: steps.len(),
+                            start_s: st,
+                            end_s: en,
+                            bar: None,
+                            pass: None,
+                            beat: (i % bpb) + 1,
+                            beats_in_bar: bpb,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    for slot in tab_slots {
+        let dur = slot.end_time - slot.start_time;
+        if dur <= 0.05 {
+            continue;
+        }
+        let (tn, td) = part
+            .and_then(|p| p.measures.get(slot.measure_idx))
+            .map(|m| (m.time_num, m.time_den))
+            .unwrap_or((4, 4));
+        let bpb = metric_beats_per_bar(tn, td, slot.beat_quarters);
+        let beat_s = dur / bpb as f64;
+        for b in 0..bpb {
+            let st = slot.start_time + b as f64 * beat_s;
+            let en = if b + 1 == bpb {
+                slot.end_time
+            } else {
+                slot.start_time + (b + 1) as f64 * beat_s
+            };
+            steps.push(BeatGridStep {
+                index: steps.len(),
+                start_s: st,
+                end_s: en,
+                bar: Some(slot.bar_number),
+                pass: Some(slot.pass_num),
+                beat: b + 1,
+                beats_in_bar: bpb,
+            });
+            if en > last_end {
+                last_end = en;
+            }
+        }
+    }
+
+    BeatGrid {
+        steps,
+        has_tabs: true,
+        duration_s: duration_s.max(last_end),
+    }
+}
+
+pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatGrid {
+    let mut times: Vec<f64> = beats
+        .iter()
+        .map(|b| b.time_s)
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .collect();
+    times.sort_by(|a, b| a.total_cmp(b));
+    times.dedup_by(|a, b| (*b - *a).abs() < 0.02);
+
+    if times.is_empty() && duration_s > 0.0 {
+        let mut t = 0.0;
+        while t < duration_s {
+            times.push(t);
+            t += 0.5;
+        }
+    }
+
+    let med_dt = {
+        let mut dts: Vec<f64> = times
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|d| *d > 0.05)
+            .collect();
+        if dts.is_empty() {
+            0.5
+        } else {
+            dts.sort_by(|a, b| a.total_cmp(b));
+            dts[dts.len() / 2]
+        }
+    };
+
+    let effective_dur = duration_s.max(times.last().copied().unwrap_or(0.0) + med_dt);
+    let mut steps = Vec::with_capacity(times.len());
+    for (i, &st) in times.iter().enumerate() {
+        let raw_en = times
+            .get(i + 1)
+            .copied()
+            .unwrap_or_else(|| (st + med_dt).min(effective_dur));
+        let en = if raw_en > st + 0.02 {
+            raw_en
+        } else {
+            st + med_dt.max(0.05)
+        };
+        if duration_s > 0.0 && st >= duration_s - 0.02 {
+            break;
+        }
+        let clamped_en = if duration_s > 0.0 {
+            en.min(duration_s).max(st + 0.02)
+        } else {
+            en
+        };
+        steps.push(BeatGridStep {
+            index: steps.len(),
+            start_s: st,
+            end_s: clamped_en,
+            bar: None,
+            pass: None,
+            beat: (i % 4) + 1,
+            beats_in_bar: 4,
+        });
+    }
+
+    BeatGrid {
+        steps,
+        has_tabs: false,
+        duration_s: effective_dur,
+    }
+}
+
+pub fn format_default_loop_label(start: &BeatGridStep, end: &BeatGridStep) -> String {
+    match (start.bar, end.bar) {
+        (Some(b0), Some(b1)) => {
+            if start.index == end.index {
+                format!("Bar {}.{}", b0, start.beat)
+            } else if start.beat == 1 && end.beat == end.beats_in_bar {
+                if b0 == b1 {
+                    format!("Bar {}", b0)
+                } else {
+                    format!("Bars {}–{}", b0, b1)
+                }
+            } else {
+                format!("Bar {}.{} – {}.{}", b0, start.beat, b1, end.beat)
+            }
+        }
+        _ => {
+            format!("{} – {}", fmt_time(start.start_s), fmt_time(end.end_s))
+        }
     }
 }
 
@@ -492,6 +824,10 @@ impl PlayMetronome {
         }
     }
 
+    pub fn current_beats(&self) -> Arc<Vec<BeatEvent>> {
+        self.state.lock().unwrap().beats.clone()
+    }
+
     pub fn update_song_schedule(
         &self,
         cache_key: String,
@@ -916,5 +1252,181 @@ mod tests {
             let beats = track_beats_from_onset_envelope(&env, hop_s);
             assert!(beats.len() > 200, "schism beats={}", beats.len());
         }
+    }
+
+    fn mk_mixed_meter_score(bar_defs: &[(i32, i32, i32, f64, f64)]) -> (TabScore, Vec<PlaybackSlot>) {
+        let mut measures = Vec::new();
+        let mut slots = Vec::new();
+        for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
+            measures.push(TabMeasure {
+                index: idx,
+                bar_number,
+                time_num: num,
+                time_den: den,
+                tempo_bpm: 120.0,
+                tempo_changes: vec![],
+                repeat_start: false,
+                repeat_end: 0,
+                alt_endings: vec![],
+                section: String::new(),
+                beats: vec![],
+            });
+            slots.push(PlaybackSlot {
+                slot_idx: idx,
+                measure_idx: idx,
+                bar_number,
+                pass_num: 1,
+                beat_quarters: num as f64 * (4.0 / den as f64),
+                nominal_duration: e - s,
+                start_time: s,
+                end_time: e,
+            });
+        }
+        let score = TabScore {
+            title: "Mixed".to_string(),
+            artist: "Test".to_string(),
+            bar_count: measures.len(),
+            source_path: String::new(),
+            parts: vec![TabPart {
+                index: 0,
+                name: "Bass".to_string(),
+                is_percussion: false,
+                is_fretted: true,
+                string_count: 4,
+                tuning_midi: vec![43, 38, 33, 28],
+                tuning_labels: vec!["G".into(), "D".into(), "A".into(), "E".into()],
+                measures,
+            }],
+        };
+        (score, slots)
+    }
+
+    #[test]
+    fn test_beat_grid_mixed_meter_4_4_7_4_5_8_6_8() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (1, 4, 4, 0.0, 2.0),   // 4 steps @ 0.5s
+            (2, 7, 4, 2.0, 5.5),   // 7 steps @ 0.5s
+            (3, 5, 8, 5.5, 6.75),  // 5 steps @ 0.25s
+            (4, 6, 8, 6.75, 8.25), // 6 steps @ 0.25s (metric count beats = 6!)
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 8.25);
+        assert!(grid.has_tabs);
+        assert_eq!(grid.steps.len(), 22);
+
+        let bar1: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(1)).collect();
+        let bar2: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(2)).collect();
+        let bar3: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(3)).collect();
+        let bar4: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(4)).collect();
+        assert_eq!(bar1.len(), 4);
+        assert_eq!(bar2.len(), 7);
+        assert_eq!(bar3.len(), 5);
+        assert_eq!(bar4.len(), 6);
+        assert_eq!(bar4[0].beats_in_bar, 6);
+        assert_eq!(bar4[5].beat, 6);
+        assert!((bar4[5].start_s - 8.0).abs() < 1e-6);
+        assert!((bar4[5].end_s - 8.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_beat_grid_snapping_and_default_labels() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (13, 4, 4, 24.0, 26.0),
+            (14, 4, 4, 26.0, 28.0),
+            (15, 4, 4, 28.0, 30.0),
+            (16, 4, 4, 30.0, 32.0),
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 32.0);
+
+        // Whole-bar range Bars 13–16
+        let (s, e) = grid.snap_range(24.05, 31.95).unwrap();
+        assert!((s.start_s - 24.0).abs() < 1e-6);
+        assert!((e.end_s - 32.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(s, e), "Bars 13–16");
+
+        // Single whole bar Bar 13
+        let (s1, e1) = grid
+            .snap_coord_range(
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 1 },
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 4 },
+            )
+            .unwrap();
+        assert_eq!(format_default_loop_label(s1, e1), "Bar 13");
+
+        // Sub-bar across bars (even when supplied reversed)
+        let (sr, er) = grid
+            .snap_coord_range(
+                &crate::song_store::LoopCoord { bar: 15, pass: 1, beat: 2 },
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 3 },
+            )
+            .unwrap();
+        assert!((sr.start_s - 25.0).abs() < 1e-6);
+        assert!((er.end_s - 29.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(sr, er), "Bar 13.3 – 15.2");
+
+        // Single beat Bar 13.2
+        let (sb, eb) = grid
+            .snap_coord_range(
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 2 },
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 2 },
+            )
+            .unwrap();
+        assert!((sb.start_s - 24.5).abs() < 1e-6);
+        assert!((eb.end_s - 25.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(sb, eb), "Bar 13.2");
+    }
+
+    #[test]
+    fn test_beat_grid_step_start_end_clamping() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (1, 4, 4, 0.0, 2.0),
+            (2, 5, 8, 2.0, 3.25),
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 3.25);
+
+        // Start at Bar 1 beat 4 (1.5s), End at Bar 2 beat 1 (2.25s)
+        let (s1, e1) = grid.step_range_start(1.5, 2.25, 1).unwrap();
+        assert_eq!((s1.bar, s1.beat), (Some(2), 1));
+        assert_eq!((e1.bar, e1.beat), (Some(2), 1));
+
+        // Stepping start forward again clamps to min 1 beat length
+        let (s2, e2) = grid.step_range_start(s1.start_s, e1.end_s, 1).unwrap();
+        assert_eq!(s2.index, e2.index);
+
+        // Stepping end backward from single-beat range clamps to min 1 beat length
+        let (s3, e3) = grid.step_range_end(s2.start_s, e2.end_s, -1).unwrap();
+        assert_eq!(s3.index, e3.index);
+
+        // Stepping start past beginning clamps to step 0
+        let (s4, _) = grid.step_range_start(0.0, 0.5, -5).unwrap();
+        assert_eq!(s4.index, 0);
+
+        // Stepping end past end clamps to last step
+        let (_, e5) = grid.step_range_end(2.75, 3.0, 99).unwrap();
+        assert_eq!(e5.index, grid.steps.len() - 1);
+    }
+
+    #[test]
+    fn test_beat_grid_drum_onset_fallback() {
+        let beats = vec![
+            BeatEvent { time_s: 0.0, accent: true },
+            BeatEvent { time_s: 0.5, accent: false },
+            BeatEvent { time_s: 1.0, accent: false },
+            BeatEvent { time_s: 1.5, accent: false },
+            BeatEvent { time_s: 2.0, accent: true },
+            BeatEvent { time_s: 2.5, accent: false },
+        ];
+        let grid = build_beat_grid_from_beats(&beats, 3.0);
+        assert!(!grid.has_tabs);
+        assert_eq!(grid.steps.len(), 6);
+        assert_eq!(grid.steps[0].bar, None);
+        assert_eq!(grid.steps[0].beat, 1);
+        assert_eq!(grid.steps[4].beat, 1);
+        let (s, e) = grid.snap_range(0.48, 2.02).unwrap();
+        assert!((s.start_s - 0.5).abs() < 1e-6);
+        assert!((e.end_s - 2.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(s, e), "0:01 – 0:02");
+        let (s_next, e_next) = grid.step_range_end(s.start_s, e.end_s, 1).unwrap();
+        assert!((s_next.start_s - 0.5).abs() < 1e-6);
+        assert!((e_next.end_s - 2.5).abs() < 1e-6);
     }
 }

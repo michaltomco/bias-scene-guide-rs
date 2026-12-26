@@ -13,7 +13,7 @@ use crate::rec_audio::{
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, ManifestStore, RecordingSlot};
 use crate::song_store::{
-    self, Marker, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
+    self, LoopCoord, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
 };
 use crate::tab_store::{self, SyncAnchor};
 use crate::tab_view::TabCanvas;
@@ -71,6 +71,10 @@ const EDIT_DROPDOWN_W: i32 = 310;
 const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
 const EDIT_DROPDOWN_MAX_H: i32 = 460;
+const LOOPER_DROPDOWN_W: i32 = 328;
+const LOOPER_DROPDOWN_EXTRA_H: i32 = 162;
+const LOOPER_DROPDOWN_MIN_H: i32 = 84;
+const LOOPER_DROPDOWN_MAX_H: i32 = 340;
 const METRO_DROPDOWN_W: i32 = 232;
 const WIDTH_PRESETS: [i32; 4] = [720, 860, 1040, 1260];
 const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
@@ -173,22 +177,37 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-btn:hover { background: #383838; color: #efefef; }
 .loop-btn.loop-on { background: #ea9e24; color: #141414; }
 .loop-btn.loop-on:hover { background: #f0ab3a; color: #141414; }
-.loop-drawer { background: #161616; border-radius: 8px; padding: 8px 10px; }
+.loop-drawer { padding: 8px 10px; }
+.loop-hdr { font: 700 10px sans-serif; color: #888888; letter-spacing: 0.6px; }
+.loop-power-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 8px; }
+.loop-power-btn:hover { background: #383838; color: #efefef; }
+.loop-power-btn.power-on { background: #ea9e24; color: #141414; }
+.loop-power-btn.power-on:hover { background: #f0ab3a; color: #141414; }
 .loop-ab-lbl { font: 700 10px sans-serif; color: #888888; }
+.loop-time-val { background: #222222; border: 1px solid #363636; border-radius: 5px; font: 600 12px monospace; color: #efefef; min-height: 24px; padding: 0 6px; }
+.loop-time-val.dim { color: #6e6e6e; }
 .loop-dash { font: 600 12px monospace; color: #6e6e6e; }
 .loop-nudge { background: #2c2c2c; color: #b0b0b0; border-radius: 5px; font-size: 13px; font-weight: bold; min-width: 22px; min-height: 24px; padding: 0; }
 .loop-nudge:hover { background: #383838; color: #efefef; }
-.loop-row-box { background: #222222; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; }
-.loop-row-box.in-loop { background: rgba(234, 158, 36, 0.10); border-color: rgba(234, 158, 36, 0.35); }
-.loop-ab-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 5px; font-size: 11px; font-weight: bold; min-width: 26px; min-height: 22px; padding: 0; }
-.loop-ab-btn:hover { background: #383838; color: #efefef; }
-.loop-ab-btn.ab-on { background: #ea9e24; color: #141414; }
-.loop-badge { border-radius: 4px; font-size: 11px; font-weight: bold; min-width: 22px; min-height: 20px; padding: 0 4px; }
-.loop-badge.sc-on-1 { background: #eb9e24; color: #141414; }
-.loop-badge.sc-on-2 { background: #e07557; color: #141414; }
-.loop-badge.sc-on-3 { background: #5cbdb8; color: #141414; }
-.loop-badge.sc-on-4 { background: #eb5752; color: #141414; }
-.loop-range { font: 600 12px monospace; color: #efefef; }
+.loop-nudge:disabled { background: #222222; color: #505050; }
+.loop-row-box { background: #222222; border: 1px solid transparent; border-radius: 6px; padding: 3px 6px; }
+.loop-row-box.in-loop { background: rgba(234, 158, 36, 0.14); border-color: rgba(234, 158, 36, 0.65); }
+.loop-select-btn { background: transparent; border-radius: 4px; padding: 1px 2px; min-height: 22px; }
+.loop-select-btn:hover { background: rgba(255, 255, 255, 0.05); }
+.loop-name { font: 600 12px sans-serif; color: #efefef; }
+.loop-row-box.in-loop .loop-name { color: #f6b84a; }
+.loop-time-meta { font: 600 10px monospace; color: #888888; }
+.loop-rename-btn { background: transparent; color: #7a7a7a; border-radius: 4px; font-size: 11px; min-width: 20px; min-height: 20px; padding: 0; }
+.loop-rename-btn:hover { background: #333333; color: #efefef; }
+.loop-rename-entry { background: #181818; color: #efefef; border: 1px solid #ea9e24; border-radius: 4px; font: 600 12px sans-serif; min-height: 22px; padding: 0 5px; caret-color: #ea9e24; outline: none; box-shadow: none; }
+.loop-scene-hdr { font: 700 9px sans-serif; color: #6e6e6e; letter-spacing: 0.5px; }
+.loop-scene-chip { background: #262626; color: #efefef; border-radius: 5px; font: 600 10px monospace; min-height: 22px; padding: 0 7px; }
+.loop-scene-chip:hover { background: #343434; }
+.loop-scene-dot { border-radius: 3px; font: 700 9px sans-serif; min-width: 14px; min-height: 14px; padding: 0 2px; }
+.loop-scene-dot.sc-on-1 { background: #eb9e24; color: #141414; }
+.loop-scene-dot.sc-on-2 { background: #e07557; color: #141414; }
+.loop-scene-dot.sc-on-3 { background: #5cbdb8; color: #141414; }
+.loop-scene-dot.sc-on-4 { background: #eb5752; color: #141414; }
 .tabs-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
 .tabs-btn:hover { background: #383838; color: #efefef; }
 .tabs-btn.tabs-on { background: #ea9e24; color: #141414; }
@@ -313,6 +332,7 @@ enum ToolbarDropdown {
     Metronome,
     Sound,
     Edit,
+    Looper,
 }
 
 impl ToolbarDropdown {
@@ -320,6 +340,7 @@ impl ToolbarDropdown {
         ToolbarDropdown::Metronome,
         ToolbarDropdown::Sound,
         ToolbarDropdown::Edit,
+        ToolbarDropdown::Looper,
     ];
 }
 
@@ -428,6 +449,7 @@ fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
         ToolbarDropdown::Metronome => a.metro_open,
         ToolbarDropdown::Sound => a.sound_open,
         ToolbarDropdown::Edit => a.edit_open,
+        ToolbarDropdown::Looper => a.loop_open,
     }
 }
 
@@ -436,6 +458,7 @@ fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>,
         ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
         ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
+        ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
     }
 }
 
@@ -444,6 +467,7 @@ fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, ope
         ToolbarDropdown::Metronome => set_metronome_open(app, open),
         ToolbarDropdown::Sound => set_sound_open(app, open),
         ToolbarDropdown::Edit => set_edit_open(app, open),
+        ToolbarDropdown::Looper => set_loop_open(app, open),
     }
 }
 
@@ -507,6 +531,54 @@ fn reposition_open_toolbar_dropdowns(a: &App) {
             );
         }
     }
+    if a.loop_open {
+        if let (Some(d), Some(btn)) = (a.loop_drawer.as_ref(), a.loop_btn.as_ref()) {
+            position_floating_dropdown(
+                a,
+                d,
+                btn,
+                DropdownAlign::End,
+                a.loop_scroll.as_ref().map(|s| {
+                    let scene_h = if a.markers.is_empty() { -42 } else { 0 };
+                    (
+                        s,
+                        LOOPER_DROPDOWN_EXTRA_H + scene_h,
+                        LOOPER_DROPDOWN_MIN_H,
+                        LOOPER_DROPDOWN_MAX_H,
+                    )
+                }),
+            );
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TimelineLoopBrackets {
+    inactive: Vec<(f64, f64)>,
+    active: Option<(f64, f64)>,
+}
+
+fn resolve_timeline_loop_brackets(
+    loop_enabled: bool,
+    saved_loops: &[SavedLoop],
+    selected_loop_id: Option<&str>,
+) -> TimelineLoopBrackets {
+    if !loop_enabled {
+        return TimelineLoopBrackets {
+            inactive: Vec::new(),
+            active: None,
+        };
+    }
+    let mut inactive = Vec::new();
+    let mut active = None;
+    for l in saved_loops {
+        if selected_loop_id == Some(l.id.as_str()) {
+            active = Some((l.start_s, l.end_s));
+        } else {
+            inactive.push((l.start_s, l.end_s));
+        }
+    }
+    TimelineLoopBrackets { inactive, active }
 }
 
 #[derive(Clone, PartialEq)]
@@ -577,9 +649,11 @@ pub struct App {
     sound_open: bool,
     edit_open: bool,
     loop_open: bool,
+    loop_enabled: bool,
     loop_range: Option<(f64, f64)>,
-    loop_start_idx: Option<usize>,
-    loop_end_idx: Option<usize>,
+    saved_loops: Vec<SavedLoop>,
+    selected_loop_id: Option<String>,
+    editing_loop_id: Option<String>,
     tabs_open: bool,
     tabs_settings_open: bool,
     tab_parts_open: bool,
@@ -654,9 +728,16 @@ pub struct App {
     loop_drawer: Option<gtk4::Box>,
     loop_scroll: Option<ScrolledWindow>,
     loop_rows_box: Option<gtk4::Box>,
-    loop_sgs: Option<(SizeGroup, SizeGroup, SizeGroup)>,
-    loop_a_entry: Option<Entry>,
-    loop_b_entry: Option<Entry>,
+    loop_power_btn: Option<Button>,
+    loop_power_icon: Option<DrawingArea>,
+    loop_start_lbl: Option<Label>,
+    loop_end_lbl: Option<Label>,
+    loop_start_minus_btn: Option<Button>,
+    loop_start_plus_btn: Option<Button>,
+    loop_end_minus_btn: Option<Button>,
+    loop_end_plus_btn: Option<Button>,
+    loop_scene_box: Option<gtk4::Box>,
+    loop_scene_row: Option<gtk4::Box>,
     tabs_btn: Option<Button>,
     tabs_icon: Option<DrawingArea>,
     tabs_drawer: Option<gtk4::Box>,
@@ -925,7 +1006,7 @@ fn refresh_bias_btn(a: &App) {
 }
 
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
-    let (win, ts_opt, td_opt, tl_box_opt, ls_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, loop_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
+    let (win, ts_opt, td_opt, tl_box_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
         let mut a = app.borrow_mut();
         let card_w = a.card_width.clamp(song_store::MIN_CARD_W, song_store::MAX_CARD_W);
         let card_h = a.card_height.clamp(song_store::MIN_CARD_H, song_store::MAX_CARD_H);
@@ -935,13 +1016,11 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             a.tabs_scroll.clone(),
             a.tabs_drawer.clone(),
             a.tab_loaded_box.clone(),
-            a.loop_scroll.clone(),
             a.rec_drawer.clone(),
             a.rec_takes_scroll.clone(),
             card_w,
             card_h,
             a.tabs_open,
-            a.loop_open,
             a.rec_open,
             a.timeline.clone(),
             a.tab_canvas.as_ref().map(|t| t.widget()),
@@ -967,21 +1046,6 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         ts.set_vexpand(tabs_open);
         ts.set_min_content_height(if tabs_open { 140 } else { 0 });
         ts.set_max_content_height(-1);
-    }
-    if let Some(ls) = ls_opt {
-        if tabs_open && loop_open {
-            ls.set_propagate_natural_height(true);
-            ls.set_vexpand(false);
-            ls.set_max_content_height(210);
-        } else if loop_open {
-            ls.set_propagate_natural_height(false);
-            ls.set_vexpand(true);
-            ls.set_max_content_height(-1);
-        } else {
-            ls.set_propagate_natural_height(true);
-            ls.set_vexpand(false);
-            ls.set_max_content_height(510);
-        }
     }
     win.set_default_size(card_w, card_h);
     win.queue_resize();
@@ -1478,13 +1542,32 @@ fn draw_timeline(cr: &Context, width: f64, a: &App) {
             let _ = cr.stroke();
         }
     }
-    if let Some((la, lb)) = a.loop_range {
+    let brackets = resolve_timeline_loop_brackets(
+        a.loop_enabled,
+        &a.saved_loops,
+        a.selected_loop_id.as_deref(),
+    );
+    for (la, lb) in brackets.inactive {
         let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
         let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
         if lx1 > lx0 {
             icons::rounded_rect(cr, lx0, BAR_Y, (lx1 - lx0).max(2.0), BAR_H, BAR_H / 2.0);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
-            cr.set_line_width(1.5);
+            cr.set_source_rgba(0.68, 0.68, 0.68, 0.12);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.68, 0.68, 0.68, 0.58);
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+        }
+    }
+    if let Some((la, lb)) = brackets.active {
+        let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
+        let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
+        if lx1 > lx0 {
+            icons::rounded_rect(cr, lx0, BAR_Y - 1.0, (lx1 - lx0).max(3.0), BAR_H + 2.0, (BAR_H + 2.0) / 2.0);
+            cr.set_source_rgba(0.92, 0.62, 0.14, 0.18);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.92, 0.62, 0.14, 0.96);
+            cr.set_line_width(1.8);
             let _ = cr.stroke();
         }
     }
@@ -2127,23 +2210,80 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn update_loop_entries(a: &App) {
+fn current_beat_grid(a: &App) -> metronome::BeatGrid {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
         a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
     };
-    let (start_v, end_v) = a.loop_range.unwrap_or((0.0, dur));
-    if let Some(ref ea) = a.loop_a_entry {
-        ea.set_text(&fmt_time_cs(start_v));
+    if let (Some(score), false) = (a.tab_score.as_ref(), a.tab_slots.is_empty()) {
+        metronome::build_beat_grid_from_tabs(score, &a.tab_slots, a.tab_part_idx, dur)
+    } else {
+        let beats = a.play_metro.current_beats();
+        let grid = metronome::build_beat_grid_from_beats(&beats, dur);
+        if grid.is_empty() {
+            let fb = metronome::build_beat_schedule(None, &[], 0, resolve_fallback_bpm(a), dur);
+            metronome::build_beat_grid_from_beats(&fb, dur)
+        } else {
+            grid
+        }
     }
-    if let Some(ref eb) = a.loop_b_entry {
-        eb.set_text(&fmt_time_cs(end_v));
+}
+
+fn selected_saved_loop(a: &App) -> Option<&SavedLoop> {
+    let id = a.selected_loop_id.as_deref()?;
+    a.saved_loops.iter().find(|l| l.id == id)
+}
+
+fn update_loop_controls(a: &App) {
+    let dur = if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+    };
+    let sel = selected_saved_loop(a);
+    let has_sel = sel.is_some();
+    let (start_v, end_v) = sel.map(|l| (l.start_s, l.end_s)).unwrap_or((0.0, dur));
+    if let Some(ref la) = a.loop_start_lbl {
+        la.set_text(&fmt_time_cs(start_v));
+        if has_sel {
+            la.remove_css_class("dim");
+        } else {
+            la.add_css_class("dim");
+        }
+    }
+    if let Some(ref lb) = a.loop_end_lbl {
+        lb.set_text(&fmt_time_cs(end_v));
+        if has_sel {
+            lb.remove_css_class("dim");
+        } else {
+            lb.add_css_class("dim");
+        }
+    }
+    for b_opt in [
+        &a.loop_start_minus_btn,
+        &a.loop_start_plus_btn,
+        &a.loop_end_minus_btn,
+        &a.loop_end_plus_btn,
+    ] {
+        if let Some(b) = b_opt {
+            b.set_sensitive(has_sel);
+        }
+    }
+    if let Some(ref pb) = a.loop_power_btn {
+        if a.loop_enabled {
+            pb.add_css_class("power-on");
+        } else {
+            pb.remove_css_class("power-on");
+        }
+    }
+    if let Some(ref pi) = a.loop_power_icon {
+        pi.queue_draw();
     }
 }
 
 fn refresh_loop_btn(a: &App) {
-    let active = a.loop_open || a.loop_range.is_some();
+    let active = a.loop_enabled;
     if let Some(ref lb) = a.loop_btn {
         if active {
             lb.add_css_class("loop-on");
@@ -2156,19 +2296,247 @@ fn refresh_loop_btn(a: &App) {
     }
 }
 
-fn reset_loop_full(app: &Rc<RefCell<App>>) {
-    let mut a = app.borrow_mut();
-    a.loop_start_idx = None;
-    a.loop_end_idx = None;
-    a.loop_range = None;
-    if a.loop_open {
-        a.player.clear_ab_loop(true);
-    } else {
+fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
+    if !a.loop_enabled {
+        a.loop_range = None;
         a.player.clear_ab_loop(false);
+    } else if let Some(l) = selected_saved_loop(a).cloned() {
+        a.loop_range = Some((l.start_s, l.end_s));
+        if seek_to_start {
+            a.cur_pos = l.start_s;
+            snap_tab_clock(a, Some(l.start_s));
+        }
+        a.player.set_ab_loop(l.start_s, l.end_s, false, seek_to_start);
+    } else {
+        a.loop_range = None;
+        a.player.clear_ab_loop(true);
     }
-    update_loop_entries(&a);
-    refresh_loop_btn(&a);
-    refresh_tab_loop_widgets(&a);
+    update_loop_controls(a);
+    refresh_loop_btn(a);
+    refresh_tab_loop_widgets(a);
+    refresh_player_widgets(a);
+}
+
+fn deselect_active_loop(app: &Rc<RefCell<App>>) {
+    {
+        let mut a = app.borrow_mut();
+        a.selected_loop_id = None;
+        sync_active_loop_to_player(&mut a, false);
+    }
+    rebuild_loop_rows(app);
+}
+
+fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
+    {
+        let mut a = app.borrow_mut();
+        a.loop_enabled = enabled;
+        sync_active_loop_to_player(&mut a, false);
+    }
+    rebuild_loop_rows(app);
+}
+
+fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
+    {
+        let mut a = app.borrow_mut();
+        if a.loop_enabled && a.selected_loop_id.as_deref() == Some(loop_id) {
+            a.selected_loop_id = None;
+            sync_active_loop_to_player(&mut a, false);
+        } else if a.saved_loops.iter().any(|l| l.id == loop_id) {
+            a.selected_loop_id = Some(loop_id.to_string());
+            a.loop_enabled = true;
+            sync_active_loop_to_player(&mut a, true);
+        } else {
+            return;
+        }
+    }
+    rebuild_loop_rows(app);
+}
+
+fn add_loop_from_range(
+    app: &Rc<RefCell<App>>,
+    raw_start: f64,
+    raw_end: f64,
+    seek: bool,
+    custom_label: Option<String>,
+) {
+    let added = {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+            return;
+        };
+        let grid = current_beat_grid(&a);
+        let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
+            return;
+        };
+        let label = custom_label
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| metronome::format_default_loop_label(s_step, e_step));
+        let item = SavedLoop {
+            id: String::new(),
+            label,
+            start_s: s_step.start_s,
+            end_s: e_step.end_s,
+            start_coord: s_step.to_coord(),
+            end_coord: e_step.to_coord(),
+        };
+        match song_store::add_song_loop(&songs_file_path(), &slug, item) {
+            Ok(saved) => {
+                invalidate_songs_cache(&mut a);
+                if let Some(ref mut sm) = a.song {
+                    sm.loops = saved.clone();
+                }
+                let new_id = saved.last().map(|l| l.id.clone());
+                a.saved_loops = saved;
+                a.selected_loop_id = new_id;
+                a.loop_enabled = true;
+                a.editing_loop_id = None;
+                sync_active_loop_to_player(&mut a, seek);
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    if added {
+        rebuild_loop_rows(app);
+        reposition_open_toolbar_dropdowns(&app.borrow());
+    }
+}
+
+fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
+    let span = {
+        let a = app.borrow();
+        let grid = current_beat_grid(&a);
+        if grid.is_empty() {
+            return;
+        }
+        let Some(s_step) = grid.snap_start(a.cur_pos) else {
+            return;
+        };
+        let bar_len = s_step.beats_in_bar.max(1);
+        let end_idx = (s_step.index + bar_len - 1).min(grid.steps.len() - 1);
+        let e_step = &grid.steps[end_idx];
+        (s_step.start_s, e_step.end_s)
+    };
+    add_loop_from_range(app, span.0, span.1, false, None);
+}
+
+fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isize) {
+    let updated = {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+            return;
+        };
+        let Some(cur) = selected_saved_loop(&a).cloned() else {
+            return;
+        };
+        let grid = current_beat_grid(&a);
+        let stepped = if is_start {
+            grid.step_range_start(cur.start_s, cur.end_s, delta_beats)
+        } else {
+            grid.step_range_end(cur.start_s, cur.end_s, delta_beats)
+        };
+        let Some((s_step, e_step)) = stepped else {
+            return;
+        };
+        if (s_step.start_s - cur.start_s).abs() < 1e-4 && (e_step.end_s - cur.end_s).abs() < 1e-4 {
+            return;
+        }
+        let next = SavedLoop {
+            id: cur.id.clone(),
+            label: cur.label.clone(),
+            start_s: s_step.start_s,
+            end_s: e_step.end_s,
+            start_coord: s_step.to_coord(),
+            end_coord: e_step.to_coord(),
+        };
+        match song_store::update_song_loop(&songs_file_path(), &slug, next) {
+            Ok(saved) => {
+                invalidate_songs_cache(&mut a);
+                if let Some(ref mut sm) = a.song {
+                    sm.loops = saved.clone();
+                }
+                a.saved_loops = saved;
+                let seek_now = is_start && a.loop_enabled;
+                sync_active_loop_to_player(&mut a, seek_now);
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    if updated {
+        rebuild_loop_rows(app);
+    }
+}
+
+fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) {
+    let trimmed = new_label.trim();
+    let changed = {
+        let mut a = app.borrow_mut();
+        if a.editing_loop_id.as_deref() == Some(loop_id) {
+            a.editing_loop_id = None;
+        }
+        if trimmed.is_empty() {
+            true
+        } else if let (Some(slug), Some(mut item)) = (
+            a.song.as_ref().map(|s| s.slug.clone()),
+            a.saved_loops.iter().find(|l| l.id == loop_id).cloned(),
+        ) {
+            if item.label == trimmed {
+                true
+            } else {
+                item.label = trimmed.to_string();
+                match song_store::update_song_loop(&songs_file_path(), &slug, item) {
+                    Ok(saved) => {
+                        invalidate_songs_cache(&mut a);
+                        if let Some(ref mut sm) = a.song {
+                            sm.loops = saved.clone();
+                        }
+                        a.saved_loops = saved;
+                        true
+                    }
+                    Err(_) => true,
+                }
+            }
+        } else {
+            true
+        }
+    };
+    if changed {
+        rebuild_loop_rows(app);
+    }
+}
+
+fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
+    let deleted = {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+            return;
+        };
+        match song_store::delete_song_loop(&songs_file_path(), &slug, loop_id) {
+            Ok(saved) => {
+                invalidate_songs_cache(&mut a);
+                if let Some(ref mut sm) = a.song {
+                    sm.loops = saved.clone();
+                }
+                a.saved_loops = saved;
+                if a.editing_loop_id.as_deref() == Some(loop_id) {
+                    a.editing_loop_id = None;
+                }
+                if a.selected_loop_id.as_deref() == Some(loop_id) {
+                    a.selected_loop_id = None;
+                    sync_active_loop_to_player(&mut a, false);
+                } else {
+                    refresh_player_widgets(&a);
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    if deleted {
+        rebuild_loop_rows(app);
+        reposition_open_toolbar_dropdowns(&app.borrow());
+    }
 }
 
 fn refresh_tab_loop_widgets(a: &App) {
@@ -2249,7 +2617,7 @@ fn handle_tab_bar_pick(app: &Rc<RefCell<App>>, bar_num: i32, start_t: f64, end_t
         }
     };
     if let Some((s, e)) = range_to_apply {
-        apply_loop_range(app, s, e, true);
+        add_loop_from_range(app, s, e, true, None);
     }
 }
 
@@ -2258,75 +2626,56 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_engine.is_running() {
             return;
         }
-        if app.borrow().rec_open {
-            set_rec_open(app, false);
-        }
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Looper));
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
         {
-            let mut a = app.borrow_mut();
-            a.loop_open = true;
-            update_loop_entries(&a);
-            if a.loop_range.is_none() {
-                a.player.set_file_loop(true);
-            }
+            let a = app.borrow();
+            update_loop_controls(&a);
         }
         rebuild_loop_rows(app);
     } else {
         stop_nudge_repeat(app);
         let mut a = app.borrow_mut();
-        a.loop_open = false;
+        a.editing_loop_id = None;
         RootExt::set_focus(&a.win, None::<&Widget>);
-        a.loop_start_idx = None;
-        a.loop_end_idx = None;
-        a.loop_range = None;
-        a.player.clear_ab_loop(false);
-        update_loop_entries(&a);
-        refresh_player_widgets(&a);
     }
-    {
-        let a = app.borrow();
-        if let Some(ref d) = a.loop_drawer {
-            d.set_visible(open);
+    let mut a = app.borrow_mut();
+    a.loop_open = open;
+    if let Some(ref d) = a.loop_drawer {
+        if open {
+            if let Some(ref btn) = a.loop_btn {
+                position_floating_dropdown(
+                    &a,
+                    d,
+                    btn,
+                    DropdownAlign::End,
+                    a.loop_scroll.as_ref().map(|s| {
+                        let scene_h = if a.markers.is_empty() { -42 } else { 0 };
+                        (
+                            s,
+                            LOOPER_DROPDOWN_EXTRA_H + scene_h,
+                            LOOPER_DROPDOWN_MIN_H,
+                            LOOPER_DROPDOWN_MAX_H,
+                        )
+                    }),
+                );
+            }
         }
-        refresh_loop_btn(&a);
+        d.set_visible(open);
     }
-    update_window_geometry(app);
-}
-
-fn apply_loop_range(app: &Rc<RefCell<App>>, start_t: f64, end_t: f64, seek: bool) {
-    {
-        let mut a = app.borrow_mut();
-        let dur = if a.cur_dur > 0.0 {
-            a.cur_dur
-        } else {
-            a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
-        };
-        let s = start_t.max(0.0);
-        let e = if dur > 0.0 {
-            end_t.min(dur).max(s + 0.2)
-        } else {
-            end_t.max(s + 0.2)
-        };
-        a.loop_range = Some((s, e));
-        if seek {
-            a.cur_pos = s;
-            snap_tab_clock(&mut a, Some(s));
-        }
-        a.player.set_ab_loop(s, e, false, seek);
-        update_loop_entries(&a);
-        refresh_loop_btn(&a);
-        refresh_tab_loop_widgets(&a);
-        refresh_player_widgets(&a);
-    }
-    rebuild_loop_rows(app);
+    refresh_loop_btn(&a);
 }
 
 fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, sgs, markers, dur, l_start, l_end) = {
+    let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur) = {
         let a = app.borrow();
-        let (Some(rb), Some(sgs)) = (a.loop_rows_box.clone(), a.loop_sgs.clone()) else {
+        let Some(rb) = a.loop_rows_box.clone() else {
             return;
         };
         let d = if a.cur_dur > 0.0 {
@@ -2334,136 +2683,156 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
-        (rb, sgs, a.markers.clone(), d, a.loop_start_idx, a.loop_end_idx)
+        (
+            rb,
+            a.loop_scene_box.clone(),
+            a.loop_scene_row.clone(),
+            a.saved_loops.clone(),
+            a.selected_loop_id.clone(),
+            a.loop_enabled,
+            a.editing_loop_id.clone(),
+            a.markers.clone(),
+            d,
+        )
     };
     clear_box(&rows_box);
-    if markers.is_empty() {
-        let empty = Label::builder().label("No scenes in timeline").xalign(0.5).hexpand(true).build();
-        empty.add_css_class("edit-empty");
-        rows_box.append(&empty);
-        return;
-    }
-    for (idx, m) in markers.iter().enumerate() {
-        let st_t = if idx == 0 { 0.0 } else { m.time };
-        let en_t = markers.get(idx + 1).map(|nm| nm.time).unwrap_or(dur);
-        let in_sel = match (l_start, l_end) {
-            (Some(s), Some(e)) => idx >= s && idx <= e,
-            (Some(s), None) => idx == s,
-            _ => false,
-        };
-        let rb = gtk4::Box::new(Orientation::Horizontal, 6);
-        rb.add_css_class("loop-row-box");
-        if in_sel {
-            rb.add_css_class("in-loop");
-        }
-        let ord = Label::builder().label(&format!("{}.", idx + 1)).xalign(1.0).build();
-        ord.add_css_class("edit-ord");
-        ord.set_size_request(20, -1);
-        sgs.0.add_widget(&ord);
-        rb.append(&ord);
-
-        let badge = Label::builder().label(&m.scene.to_string()).xalign(0.5).build();
-        badge.add_css_class("loop-badge");
-        badge.add_css_class(&format!("sc-on-{}", m.scene));
-        sgs.1.add_widget(&badge);
-        rb.append(&badge);
-
-        let rng = Label::builder()
-            .label(&format!("{} – {}", fmt_time(st_t), fmt_time(en_t)))
+    if loops.is_empty() {
+        let empty = Label::builder()
+            .label("No saved loops yet")
             .xalign(0.5)
             .hexpand(true)
             .build();
-        rng.add_css_class("loop-range");
-        rb.append(&rng);
+        empty.add_css_class("edit-empty");
+        rows_box.append(&empty);
+    } else {
+        for item in &loops {
+            let is_active = loop_enabled && selected_id.as_deref() == Some(item.id.as_str());
+            let is_editing = editing_id.as_deref() == Some(item.id.as_str());
+            let rb = gtk4::Box::new(Orientation::Horizontal, 4);
+            rb.add_css_class("loop-row-box");
+            if is_active {
+                rb.add_css_class("in-loop");
+            }
 
-        let kind = match (l_start, l_end) {
-            (Some(s), Some(e)) if s == idx && e == idx => "single",
-            (Some(s), _) if s == idx => "start",
-            (_, Some(e)) if e == idx => "end",
-            _ => "none",
-        };
-        let sb = Button::new();
-        sb.add_css_class("loop-ab-btn");
-        if kind != "none" {
-            sb.add_css_class("ab-on");
-        }
-        sb.set_focusable(false);
-        sb.set_focus_on_click(false);
-        sgs.2.add_widget(&sb);
-        let sic = DrawingArea::new();
-        sic.set_content_width(18);
-        sic.set_content_height(16);
-        sic.set_halign(Align::Center);
-        sic.set_valign(Align::Center);
-        let k_s = kind.to_string();
-        sic.set_draw_func(move |_a, cr, w, h| icons::draw_loop_mark_icon(cr, w as f64, h as f64, &k_s));
-        sb.set_child(Some(&sic));
-        let app_c = app.clone();
-        sb.connect_clicked(move |_| {
-            let mut action = None;
-            {
-                let mut a = app_c.borrow_mut();
-                match (a.loop_start_idx, a.loop_end_idx) {
-                    (None, _) => {
-                        a.loop_start_idx = Some(idx);
-                        a.loop_end_idx = None;
+            if is_editing {
+                let ent = Entry::new();
+                ent.add_css_class("loop-rename-entry");
+                ent.set_hexpand(true);
+                ent.set_text(&item.label);
+                let id_a = item.id.clone();
+                let app_a = app.clone();
+                ent.connect_activate(move |e| {
+                    rename_saved_loop(&app_a, &id_a, &e.text());
+                    RootExt::set_focus(&app_a.borrow().win, None::<&Widget>);
+                });
+                let fctrl = EventControllerFocus::new();
+                let id_f = item.id.clone();
+                let app_f = app.clone();
+                let ent_f = ent.clone();
+                fctrl.connect_leave(move |_| {
+                    let still_editing = app_f.borrow().editing_loop_id.as_deref() == Some(id_f.as_str());
+                    if still_editing {
+                        let txt = ent_f.text().to_string();
+                        let id_c = id_f.clone();
+                        let app_c = app_f.clone();
+                        glib::idle_add_local_once(move || {
+                            if app_c.borrow().editing_loop_id.as_deref() == Some(id_c.as_str()) {
+                                rename_saved_loop(&app_c, &id_c, &txt);
+                            }
+                        });
                     }
-                    (Some(s), None) if s == idx => {
-                        a.loop_end_idx = Some(idx);
-                        let t0 = if idx == 0 { 0.0 } else { a.markers[idx].time };
-                        let t1 = a.markers.get(idx + 1).map(|nm| nm.time).unwrap_or(dur);
-                        action = Some((t0, t1));
-                    }
-                    (Some(s), None) => {
-                        let (lo, hi) = if idx < s { (idx, s) } else { (s, idx) };
-                        a.loop_start_idx = Some(lo);
-                        a.loop_end_idx = Some(hi);
-                        let t0 = if lo == 0 { 0.0 } else { a.markers[lo].time };
-                        let t1 = a.markers.get(hi + 1).map(|nm| nm.time).unwrap_or(dur);
-                        action = Some((t0, t1));
-                    }
-                    (Some(s), Some(e)) if s == idx && e == idx => {
-                        action = None;
-                        a.loop_start_idx = None;
-                        a.loop_end_idx = None;
-                        a.loop_range = None;
-                        a.player.clear_ab_loop(true);
-                    }
-                    (Some(s), Some(_e)) if s == idx => {
-                        a.loop_start_idx = None;
-                        a.loop_end_idx = None;
-                        a.loop_range = None;
-                        a.player.clear_ab_loop(true);
-                    }
-                    (Some(_s), Some(e)) if e == idx => {
-                        a.loop_end_idx = None;
-                        a.loop_range = None;
-                        a.player.clear_ab_loop(true);
-                    }
-                    (Some(s), Some(_e)) => {
-                        let (lo, hi) = if idx < s { (idx, s) } else { (s, idx) };
-                        a.loop_start_idx = Some(lo);
-                        a.loop_end_idx = Some(hi);
-                        let t0 = if lo == 0 { 0.0 } else { a.markers[lo].time };
-                        let t1 = a.markers.get(hi + 1).map(|nm| nm.time).unwrap_or(dur);
-                        action = Some((t0, t1));
-                    }
-                }
-            }
-            if let Some((t0, t1)) = action {
-                apply_loop_range(&app_c, t0, t1, true);
+                });
+                ent.add_controller(fctrl);
+                rb.append(&ent);
+                let ent_g = ent.clone();
+                glib::idle_add_local_once(move || {
+                    ent_g.grab_focus();
+                    ent_g.select_region(0, -1);
+                });
             } else {
-                {
-                    let a = app_c.borrow();
-                    update_loop_entries(&a);
-                    refresh_loop_btn(&a);
-                    refresh_player_widgets(&a);
-                }
-                rebuild_loop_rows(&app_c);
+                let sel_btn = Button::new();
+                sel_btn.add_css_class("loop-select-btn");
+                sel_btn.set_hexpand(true);
+                sel_btn.set_focusable(false);
+                sel_btn.set_focus_on_click(false);
+                let inner = gtk4::Box::new(Orientation::Horizontal, 6);
+                let name_lbl = Label::builder()
+                    .label(&item.label)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .build();
+                name_lbl.add_css_class("loop-name");
+                let time_lbl = Label::builder()
+                    .label(&format!("{}–{}", fmt_time(item.start_s), fmt_time(item.end_s)))
+                    .xalign(1.0)
+                    .build();
+                time_lbl.add_css_class("loop-time-meta");
+                inner.append(&name_lbl);
+                inner.append(&time_lbl);
+                sel_btn.set_child(Some(&inner));
+                let id_s = item.id.clone();
+                let app_s = app.clone();
+                sel_btn.connect_clicked(move |_| {
+                    select_saved_loop(&app_s, &id_s);
+                });
+                rb.append(&sel_btn);
+
+                let ren_btn = Button::with_label("✎");
+                ren_btn.add_css_class("loop-rename-btn");
+                ren_btn.set_focusable(false);
+                ren_btn.set_focus_on_click(false);
+                let id_r = item.id.clone();
+                let app_r = app.clone();
+                ren_btn.connect_clicked(move |_| {
+                    app_r.borrow_mut().editing_loop_id = Some(id_r.clone());
+                    rebuild_loop_rows(&app_r);
+                });
+                rb.append(&ren_btn);
             }
-        });
-        rb.append(&sb);
-        rows_box.append(&rb);
+
+            let del_btn = Button::with_label("×");
+            del_btn.add_css_class("edit-del");
+            del_btn.set_focusable(false);
+            del_btn.set_focus_on_click(false);
+            let id_d = item.id.clone();
+            let app_d = app.clone();
+            del_btn.connect_clicked(move |_| {
+                delete_saved_loop(&app_d, &id_d);
+            });
+            rb.append(&del_btn);
+            rows_box.append(&rb);
+        }
+    }
+
+    if let (Some(sb), Some(sr)) = (scene_box, scene_row) {
+        clear_box(&sr);
+        let has_scenes = !markers.is_empty();
+        sb.set_visible(has_scenes);
+        if has_scenes {
+            for (idx, m) in markers.iter().enumerate() {
+                let st_t = if idx == 0 { 0.0 } else { m.time };
+                let en_t = markers.get(idx + 1).map(|nm| nm.time).unwrap_or(dur);
+                let chip = Button::new();
+                chip.add_css_class("loop-scene-chip");
+                chip.set_focusable(false);
+                chip.set_focus_on_click(false);
+                let cbox = gtk4::Box::new(Orientation::Horizontal, 4);
+                let dot = Label::builder().label(&m.scene.to_string()).xalign(0.5).build();
+                dot.add_css_class("loop-scene-dot");
+                dot.add_css_class(&format!("sc-on-{}", m.scene));
+                let t_lbl = Label::builder().label(&fmt_time(st_t)).build();
+                cbox.append(&dot);
+                cbox.append(&t_lbl);
+                chip.set_child(Some(&cbox));
+                let app_sc = app.clone();
+                let sc_label = m.label.clone();
+                chip.connect_clicked(move |_| {
+                    add_loop_from_range(&app_sc, st_t, en_t, true, Some(sc_label.clone()));
+                });
+                sr.append(&chip);
+            }
+        }
     }
 }
 
@@ -2996,23 +3365,6 @@ fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
         let t = (a.cur_pos + delta).clamp(0.0, if dur > 0.0 { (dur - 0.1).max(0.0) } else { 36000.0 });
-        if let Some((la, lb)) = a.loop_range {
-            if t < la - 0.5 || t > lb + 0.5 {
-                drop(a);
-                reset_loop_full(app);
-                let mut a2 = app.borrow_mut();
-                a2.cur_pos = t;
-                snap_tab_clock(&mut a2, Some(t));
-                a2.player.seek(t);
-                if let Some(ref tc) = a2.tab_canvas {
-                    tc.set_auto_follow(true);
-                    refresh_tab_follow_btn(&a2);
-                }
-                refresh_player_widgets(&a2);
-                maybe_auto_switch(app, true);
-                return;
-            }
-        }
         a.cur_pos = t;
         snap_tab_clock(&mut a, Some(t));
         a.player.seek(t);
@@ -4534,9 +4886,6 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             set_songs_open(app, false);
         }
         close_other_toolbar_dropdowns(app, None);
-        if app.borrow().loop_open {
-            set_loop_open(app, false);
-        }
         if app.borrow().tabs_open {
             set_tabs_open(app, false);
         }
@@ -4791,11 +5140,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             x_to_time(&a, &tl_de, ex)
         };
-        if let Some((la, lb)) = app_de.borrow().loop_range {
-            if target < la - 0.5 || target > lb + 0.5 {
-                reset_loop_full(&app_de);
-            }
-        }
         {
             let mut a = app_de.borrow_mut();
             if !a.rec_engine.is_running() {
@@ -5260,7 +5604,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_lc = app.clone();
     let (loop_btn, loop_icon) = make_btn("loop-btn", Box::new(move |cr, w, h| {
         let a = app_li.borrow();
-        icons::draw_loop_icon(cr, w, h, a.loop_open || a.loop_range.is_some());
+        icons::draw_loop_icon(cr, w, h, a.loop_enabled);
     }), Box::new(move || {
         let op = !app_lc.borrow().loop_open;
         set_loop_open(&app_lc, op);
@@ -5429,7 +5773,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let tab_loop_btn = Button::with_label("Loop Bars");
     tab_loop_btn.add_css_class("tab-small-btn");
-    tab_loop_btn.set_tooltip_text(Some("Click start bar and end bar (same bar twice for 1-bar loop)"));
     tab_loop_btn.set_focusable(false);
     tab_loop_btn.set_focus_on_click(false);
     let app_tlb = app.clone();
@@ -5446,13 +5789,12 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let tab_loop_clear_btn = Button::with_label("✕");
     tab_loop_clear_btn.add_css_class("tab-small-btn");
-    tab_loop_clear_btn.set_tooltip_text(Some("Clear bar loop"));
     tab_loop_clear_btn.set_visible(false);
     tab_loop_clear_btn.set_focusable(false);
     tab_loop_clear_btn.set_focus_on_click(false);
     let app_tlc = app.clone();
     tab_loop_clear_btn.connect_clicked(move |_| {
-        reset_loop_full(&app_tlc);
+        deselect_active_loop(&app_tlc);
     });
     tab_toolbar.append(&tab_loop_clear_btn);
 
@@ -5763,10 +6105,36 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tabs_drawer.append(&tab_loaded_box);
     panel.append(&tabs_drawer);
 
-    // Loop drawer
+    // Floating Looper dropdown (anchored below loop_btn via card_overlay)
     let loop_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     loop_drawer.add_css_class("loop-drawer");
     loop_drawer.set_visible(false);
+
+    let lh_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let l_hdr = Label::builder().label("LOOPER").xalign(0.0).hexpand(true).build();
+    l_hdr.add_css_class("loop-hdr");
+    lh_row.append(&l_hdr);
+
+    let loop_power_btn = Button::new();
+    loop_power_btn.add_css_class("loop-power-btn");
+    loop_power_btn.set_focusable(false);
+    loop_power_btn.set_focus_on_click(false);
+    let loop_power_icon = DrawingArea::new();
+    loop_power_icon.set_content_width(14);
+    loop_power_icon.set_content_height(14);
+    let app_lpi = app.clone();
+    loop_power_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().loop_enabled);
+    });
+    loop_power_btn.set_child(Some(&loop_power_icon));
+    let app_lpc = app.clone();
+    loop_power_btn.connect_clicked(move |_| {
+        let next = !app_lpc.borrow().loop_enabled;
+        set_looper_enabled(&app_lpc, next);
+    });
+    lh_row.append(&loop_power_btn);
+    loop_drawer.append(&lh_row);
+
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
     let col_a = gtk4::Box::new(Orientation::Vertical, 2);
     col_a.set_hexpand(true);
@@ -5778,16 +6146,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     am.add_css_class("loop-nudge");
     am.set_focusable(false);
     am.set_focus_on_click(false);
-    let entry_a = Entry::new();
-    entry_a.add_css_class("edit-time");
-    entry_a.set_hexpand(true);
-    EditableExt::set_alignment(&entry_a, 0.5);
+    let loop_start_lbl = Label::builder().label("0:00.00").xalign(0.5).hexpand(true).build();
+    loop_start_lbl.add_css_class("loop-time-val");
     let ap = Button::with_label("+");
     ap.add_css_class("loop-nudge");
     ap.set_focusable(false);
     ap.set_focus_on_click(false);
     ra_box.append(&am);
-    ra_box.append(&entry_a);
+    ra_box.append(&loop_start_lbl);
     ra_box.append(&ap);
     col_a.append(&ra_box);
 
@@ -5805,16 +6171,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     bm.add_css_class("loop-nudge");
     bm.set_focusable(false);
     bm.set_focus_on_click(false);
-    let entry_b = Entry::new();
-    entry_b.add_css_class("edit-time");
-    entry_b.set_hexpand(true);
-    EditableExt::set_alignment(&entry_b, 0.5);
+    let loop_end_lbl = Label::builder().label("0:00.00").xalign(0.5).hexpand(true).build();
+    loop_end_lbl.add_css_class("loop-time-val");
     let bp = Button::with_label("+");
     bp.add_css_class("loop-nudge");
     bp.set_focusable(false);
     bp.set_focus_on_click(false);
     rb_box.append(&bm);
-    rb_box.append(&entry_b);
+    rb_box.append(&loop_end_lbl);
     rb_box.append(&bp);
     col_b.append(&rb_box);
 
@@ -5823,45 +6187,60 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     ab_bar.append(&col_b);
     loop_drawer.append(&ab_bar);
 
-    for (btn, is_start, delta) in [(&am, true, -LOOP_NUDGE), (&ap, true, LOOP_NUDGE), (&bm, false, -LOOP_NUDGE), (&bp, false, LOOP_NUDGE)] {
+    for (btn, is_start, delta_beats) in [
+        (&am, true, -1isize),
+        (&ap, true, 1isize),
+        (&bm, false, -1isize),
+        (&bp, false, 1isize),
+    ] {
         let app_n = app.clone();
         attach_hold_repeat(
             btn,
             Rc::new(move || {
-                let (s, e) = {
-                    let a = app_n.borrow();
-                    let dur = if a.cur_dur > 0.0 { a.cur_dur } else { a.song.as_ref().map(|x| x.duration).unwrap_or(0.0) };
-                    let (mut sa, mut eb) = a.loop_range.unwrap_or((0.0, dur));
-                    if is_start {
-                        sa = (sa + delta).clamp(0.0, (eb - 0.2).max(0.0));
-                    } else {
-                        eb = (eb + delta).clamp(sa + 0.2, if dur > 0.0 { dur } else { sa + 3600.0 });
-                    }
-                    (sa, eb)
-                };
-                apply_loop_range(&app_n, s, e, is_start);
+                nudge_selected_loop(&app_n, is_start, delta_beats);
             }),
             app.clone(),
-            |a| a.loop_open,
+            |a| a.loop_open && a.selected_loop_id.is_some(),
         );
     }
 
-    let lsg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
-    let lsg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
-    let lsg_sel = SizeGroup::new(SizeGroupMode::Horizontal);
     let loop_scroll = ScrolledWindow::new();
     loop_scroll.add_css_class("edit-scroll");
     loop_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     loop_scroll.set_overlay_scrolling(true);
     loop_scroll.set_kinetic_scrolling(false);
     loop_scroll.set_propagate_natural_height(true);
-    loop_scroll.set_max_content_height(510);
+    loop_scroll.set_max_content_height(LOOPER_DROPDOWN_MAX_H);
     loop_scroll.set_focusable(false);
     let loop_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
-    loop_rows_box.set_margin_end(12);
+    loop_rows_box.set_margin_end(8);
     loop_scroll.set_child(Some(&loop_rows_box));
     loop_drawer.append(&loop_scroll);
-    panel.append(&loop_drawer);
+
+    let loop_add_btn = Button::with_label("+");
+    loop_add_btn.add_css_class("edit-add");
+    loop_add_btn.set_focusable(false);
+    loop_add_btn.set_focus_on_click(false);
+    let app_la = app.clone();
+    loop_add_btn.connect_clicked(move |_| {
+        add_loop_at_playhead(&app_la);
+    });
+    loop_drawer.append(&loop_add_btn);
+
+    let loop_scene_box = gtk4::Box::new(Orientation::Vertical, 3);
+    loop_scene_box.set_visible(false);
+    let ls_hdr = Label::builder().label("ADD FROM SCENE").xalign(0.0).build();
+    ls_hdr.add_css_class("loop-scene-hdr");
+    loop_scene_box.append(&ls_hdr);
+    let ls_scroll = ScrolledWindow::new();
+    ls_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+    ls_scroll.set_overlay_scrolling(true);
+    ls_scroll.set_kinetic_scrolling(false);
+    ls_scroll.set_focusable(false);
+    let loop_scene_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    ls_scroll.set_child(Some(&loop_scene_row));
+    loop_scene_box.append(&ls_scroll);
+    loop_drawer.append(&loop_scene_box);
 
     // Record drawer (merged BIAS Loop Recorder — owns bottom area when open)
     let rec_drawer = gtk4::Box::new(Orientation::Vertical, 6);
@@ -6288,9 +6667,16 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.loop_drawer = Some(loop_drawer);
         a.loop_scroll = Some(loop_scroll);
         a.loop_rows_box = Some(loop_rows_box);
-        a.loop_sgs = Some((lsg_ord, lsg_sc, lsg_sel));
-        a.loop_a_entry = Some(entry_a);
-        a.loop_b_entry = Some(entry_b);
+        a.loop_power_btn = Some(loop_power_btn);
+        a.loop_power_icon = Some(loop_power_icon);
+        a.loop_start_lbl = Some(loop_start_lbl);
+        a.loop_end_lbl = Some(loop_end_lbl);
+        a.loop_start_minus_btn = Some(am);
+        a.loop_start_plus_btn = Some(ap);
+        a.loop_end_minus_btn = Some(bm);
+        a.loop_end_plus_btn = Some(bp);
+        a.loop_scene_box = Some(loop_scene_box);
+        a.loop_scene_row = Some(loop_scene_row);
         a.tabs_btn = Some(tabs_btn);
         a.tabs_icon = Some(tabs_icon);
         a.tabs_drawer = Some(tabs_drawer);
@@ -6381,6 +6767,22 @@ fn render_song_info(
             let new_markers = song.timelines.get(&ti).to_vec();
             let markers_changed = a.markers != new_markers;
             a.markers = new_markers;
+            let loops_changed = a.saved_loops != song.loops;
+            if loops_changed {
+                a.saved_loops = song.loops.clone();
+                if let Some(ref sid) = a.selected_loop_id.clone() {
+                    if let Some(l) = a.saved_loops.iter().find(|x| &x.id == sid) {
+                        if a.loop_enabled {
+                            a.loop_range = Some((l.start_s, l.end_s));
+                        }
+                    } else {
+                        a.selected_loop_id = None;
+                        if a.loop_enabled {
+                            a.loop_range = None;
+                        }
+                    }
+                }
+            }
             a.song = Some(song);
             if markers_changed {
                 a.auto_last_key = None;
@@ -6392,7 +6794,7 @@ fn render_song_info(
             (
                 a.songs_open,
                 a.edit_open && markers_changed,
-                a.loop_open && markers_changed,
+                a.loop_open && (markers_changed || loops_changed),
                 a.tabs_open && preset_changed,
             )
         };
@@ -6444,9 +6846,11 @@ fn render_song_info(
         a.sound_open = false;
         a.edit_open = false;
         a.loop_open = false;
+        a.loop_enabled = false;
         a.loop_range = None;
-        a.loop_start_idx = None;
-        a.loop_end_idx = None;
+        a.saved_loops = song.loops.clone();
+        a.selected_loop_id = None;
+        a.editing_loop_id = None;
         a.tabs_open = false;
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
@@ -6753,6 +7157,9 @@ fn render_song_info(
     if let Some(edit_drawer) = app.borrow().edit_drawer.clone() {
         configure_floating_dropdown(&card_overlay, &edit_drawer, EDIT_DROPDOWN_W);
     }
+    if let Some(loop_drawer) = app.borrow().loop_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &loop_drawer, LOOPER_DROPDOWN_W);
+    }
 
     {
         let mut a = app.borrow_mut();
@@ -6861,9 +7268,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         sound_open: false,
         edit_open: false,
         loop_open: false,
+        loop_enabled: false,
         loop_range: None,
-        loop_start_idx: None,
-        loop_end_idx: None,
+        saved_loops: Vec::new(),
+        selected_loop_id: None,
+        editing_loop_id: None,
         tabs_open: false,
         tabs_settings_open: false,
         tab_parts_open: false,
@@ -6935,9 +7344,16 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         loop_drawer: None,
         loop_scroll: None,
         loop_rows_box: None,
-        loop_sgs: None,
-        loop_a_entry: None,
-        loop_b_entry: None,
+        loop_power_btn: None,
+        loop_power_icon: None,
+        loop_start_lbl: None,
+        loop_end_lbl: None,
+        loop_start_minus_btn: None,
+        loop_start_plus_btn: None,
+        loop_end_minus_btn: None,
+        loop_end_plus_btn: None,
+        loop_scene_box: None,
+        loop_scene_row: None,
         tabs_btn: None,
         tabs_icon: None,
         tabs_drawer: None,
@@ -7128,9 +7544,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 cancel_tab_loop_pick(&mut app_k.borrow_mut());
                 return glib::Propagation::Stop;
             }
+            if app_k.borrow().editing_loop_id.is_some() {
+                app_k.borrow_mut().editing_loop_id = None;
+                rebuild_loop_rows(&app_k);
+                return glib::Propagation::Stop;
+            }
             let a_snap = {
                 let a = app_k.borrow();
-                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, first_open_toolbar_dropdown(&a), a.songs_open, a.tabs_open, a.loop_open, a.rec_open, a.rec_engine.is_running())
+                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, first_open_toolbar_dropdown(&a), a.songs_open, a.tabs_open, a.rec_open, a.rec_engine.is_running())
             };
             if a_snap.0 {
                 app_k.borrow_mut().tab_parts_open = false;
@@ -7151,8 +7572,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             if let Some(dd) = a_snap.4 { set_toolbar_dropdown_open(&app_k, dd, false); return glib::Propagation::Stop; }
             if a_snap.5 { set_songs_open(&app_k, false); return glib::Propagation::Stop; }
             if a_snap.6 { set_tabs_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.7 { set_loop_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.8 && !a_snap.9 { set_rec_open(&app_k, false); return glib::Propagation::Stop; }
+            if a_snap.7 && !a_snap.8 { set_rec_open(&app_k, false); return glib::Propagation::Stop; }
         }
         if is_editable_focus {
             return glib::Propagation::Proceed;
@@ -7428,5 +7848,42 @@ mod tests {
         );
         assert_eq!(tiny.margin_start, 0);
         assert_eq!(tiny.margin_top, 34);
+    }
+
+    #[test]
+    fn test_resolve_timeline_loop_brackets() {
+        let loops = vec![
+            SavedLoop {
+                id: "l1".to_string(),
+                label: "Bars 1–4".to_string(),
+                start_s: 0.0,
+                end_s: 8.0,
+                start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
+                end_coord: Some(LoopCoord { bar: 4, pass: 1, beat: 4 }),
+            },
+            SavedLoop {
+                id: "l2".to_string(),
+                label: "Bars 9–12".to_string(),
+                start_s: 16.0,
+                end_s: 24.0,
+                start_coord: None,
+                end_coord: None,
+            },
+        ];
+
+        // Power OFF hides all Loop brackets even when a Loop was selected
+        let off = resolve_timeline_loop_brackets(false, &loops, Some("l1"));
+        assert!(off.active.is_none());
+        assert!(off.inactive.is_empty());
+
+        // Power ON with selected Loop renders active + inactive
+        let on_sel = resolve_timeline_loop_brackets(true, &loops, Some("l1"));
+        assert_eq!(on_sel.active, Some((0.0, 8.0)));
+        assert_eq!(on_sel.inactive, vec![(16.0, 24.0)]);
+
+        // Power ON with no selected Loop (whole-song loop) renders all saved Loops as inactive
+        let on_whole = resolve_timeline_loop_brackets(true, &loops, None);
+        assert!(on_whole.active.is_none());
+        assert_eq!(on_whole.inactive, vec![(0.0, 8.0), (16.0, 24.0)]);
     }
 }
