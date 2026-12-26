@@ -144,9 +144,11 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .vol-btn:hover { background: #383838; color: #efefef; }
 .vol-box.vol-muted .vol-scale highlight { background: #555555; }
 .vol-box.vol-muted .vol-pct { color: #555555; }
-.auto-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
+.auto-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
 .auto-btn:hover { background: #383838; color: #efefef; }
+.auto-btn:disabled { opacity: 0.38; }
 .auto-btn.auto-on { background: #ea9e24; color: #141414; }
+.auto-btn.auto-on:hover { background: #f0ab3a; color: #141414; }
 .vol-pct { font: 600 10px monospace; color: #888888; padding: 0; margin: 0; }
 .vol-scale { padding: 0; margin: 0; min-height: 16px; border: none; outline: none; }
 .vol-scale contents { padding: 0; margin: 0; border: none; }
@@ -1779,6 +1781,7 @@ fn refresh_player_widgets(a: &App) {
         ic.queue_draw();
     }
     if let Some(ref ab) = a.auto_btn {
+        ab.set_sensitive(!a.markers.is_empty());
         if preset_connected_for_auto(a) {
             ab.remove_css_class("auto-unlinked");
         } else {
@@ -2928,7 +2931,7 @@ fn set_timeline_inst(app: &Rc<RefCell<App>>, inst: &str) {
             a.markers = markers.clone();
             a.auto_last_key = None;
             if let Some(ref ab) = a.auto_btn {
-                ab.set_visible(!markers.is_empty());
+                ab.set_sensitive(!markers.is_empty());
             }
         }
         (a.edit_open, a.loop_open)
@@ -2996,7 +2999,7 @@ fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool
             a.markers = saved.clone();
             a.auto_last_key = None;
             if let Some(ref ab) = a.auto_btn {
-                ab.set_visible(!saved.is_empty());
+                ab.set_sensitive(!saved.is_empty());
             }
         }
     }
@@ -6823,26 +6826,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     vol_box.append(&vol_pct);
     sound_drawer.append(&vol_box);
 
-    let auto_btn = Button::new();
-    auto_btn.add_css_class("auto-btn");
-    auto_btn.set_focusable(false);
-    auto_btn.set_focus_on_click(false);
-    auto_btn.set_visible(!app.borrow().markers.is_empty());
-    let auto_icon = DrawingArea::new();
-    auto_icon.set_content_width(18);
-    auto_icon.set_content_height(16);
-    auto_icon.set_halign(Align::Center);
-    auto_icon.set_valign(Align::Center);
-    let app_ai = app.clone();
-    auto_icon.set_draw_func(move |_da, cr, w, h| {
-        let act = app_ai.borrow().auto_switch;
-        icons::draw_auto_icon(cr, w as f64, h as f64, act);
-    });
-    auto_btn.set_child(Some(&auto_icon));
-    let app_ac = app.clone();
-    auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
-    left_ctrls.append(&auto_btn);
-
     // BIAS FX 2 button: hover previews Instrument volume, scroll adjusts ±5% and shows slider,
     // left-click pins dropdown open/closed, right-click toggles BIAS FX 2 window.
     let bias_btn = Button::new();
@@ -7263,6 +7246,29 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let edit_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     edit_drawer.add_css_class("edit-drawer");
     edit_drawer.set_visible(false);
+    let edit_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    edit_ctrl_row.set_halign(Align::Center);
+    let auto_btn = Button::new();
+    auto_btn.add_css_class("auto-btn");
+    auto_btn.set_focusable(false);
+    auto_btn.set_focus_on_click(false);
+    auto_btn.set_tooltip_text(Some("Auto-switch scenes (M)"));
+    auto_btn.set_sensitive(!app.borrow().markers.is_empty());
+    let auto_icon = DrawingArea::new();
+    auto_icon.set_content_width(18);
+    auto_icon.set_content_height(16);
+    auto_icon.set_halign(Align::Center);
+    auto_icon.set_valign(Align::Center);
+    let app_ai = app.clone();
+    auto_icon.set_draw_func(move |_da, cr, w, h| {
+        let act = app_ai.borrow().auto_switch;
+        icons::draw_auto_icon(cr, w as f64, h as f64, act);
+    });
+    auto_btn.set_child(Some(&auto_icon));
+    let app_ac = app.clone();
+    auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
+    edit_ctrl_row.append(&auto_btn);
+    edit_drawer.append(&edit_ctrl_row);
     let sg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_del = SizeGroup::new(SizeGroupMode::Horizontal);
@@ -8442,7 +8448,7 @@ fn render_song_info(
             if markers_changed {
                 a.auto_last_key = None;
                 if let Some(ref ab) = a.auto_btn {
-                    ab.set_visible(!a.markers.is_empty());
+                    ab.set_sensitive(!a.markers.is_empty());
                 }
             }
             if loops_changed {
