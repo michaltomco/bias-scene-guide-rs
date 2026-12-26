@@ -366,6 +366,7 @@ enum DropdownAlign {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DropdownPos {
     margin_start: i32,
+    margin_end: i32,
     margin_top: i32,
     max_height: i32,
 }
@@ -389,6 +390,19 @@ impl ToolbarDropdown {
         ToolbarDropdown::Edit,
         ToolbarDropdown::Looper,
     ];
+
+    /// Alignment rule: left-side toolbar dropdowns anchor their left edge to the
+    /// button's left edge and expand right; right-side toolbar dropdowns anchor
+    /// their right edge to the button's right edge and expand left.
+    const fn align(self) -> DropdownAlign {
+        match self {
+            ToolbarDropdown::Sound
+            | ToolbarDropdown::BiasSound
+            | ToolbarDropdown::Metronome
+            | ToolbarDropdown::Tuner => DropdownAlign::Start,
+            ToolbarDropdown::Edit | ToolbarDropdown::Looper => DropdownAlign::End,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -466,31 +480,49 @@ fn compute_floating_dropdown_pos(
     max_h: i32,
     align: DropdownAlign,
 ) -> DropdownPos {
-    let raw_x = match align {
-        DropdownAlign::Start => anchor_x,
-        DropdownAlign::Center => anchor_x + (anchor_w - dropdown_w as f64) * 0.5,
-        DropdownAlign::End => anchor_x + anchor_w - dropdown_w as f64,
-    };
-    let min_x = if overlay_w >= dropdown_w + 2 * DROPDOWN_EDGE_PAD {
+    let min_pad = if overlay_w >= dropdown_w + 2 * DROPDOWN_EDGE_PAD {
         DROPDOWN_EDGE_PAD
     } else {
         0
     };
-    let max_x = (overlay_w - dropdown_w - min_x).max(min_x);
-    let margin_start = (raw_x.round() as i32).clamp(min_x, max_x);
+    let max_margin = (overlay_w - dropdown_w - min_pad).max(min_pad);
+    let (margin_start, margin_end) = match align {
+        DropdownAlign::Start => ((anchor_x.round() as i32).clamp(min_pad, max_margin), 0),
+        DropdownAlign::End => {
+            let raw_end = overlay_w as f64 - (anchor_x + anchor_w);
+            (0, (raw_end.round() as i32).clamp(min_pad, max_margin))
+        }
+        DropdownAlign::Center => {
+            let raw_x = anchor_x + (anchor_w - dropdown_w as f64) * 0.5;
+            ((raw_x.round() as i32).clamp(min_pad, max_margin), 0)
+        }
+    };
     let margin_top = ((anchor_y + anchor_h + DROPDOWN_GAP_Y).round() as i32).max(4);
     let eff_min = min_h.min(max_h);
     let max_height = (overlay_h - margin_top - DROPDOWN_BOTTOM_PAD - extra_h).clamp(eff_min, max_h);
     DropdownPos {
         margin_start,
+        margin_end,
         margin_top,
         max_height,
     }
 }
 
-fn configure_floating_dropdown(overlay: &Overlay, drawer: &gtk4::Box, width: i32) {
+fn gtk_halign_for_dropdown(align: DropdownAlign) -> Align {
+    match align {
+        DropdownAlign::End => Align::End,
+        DropdownAlign::Start | DropdownAlign::Center => Align::Start,
+    }
+}
+
+fn configure_floating_dropdown(
+    overlay: &Overlay,
+    drawer: &gtk4::Box,
+    width: i32,
+    align: DropdownAlign,
+) {
     drawer.add_css_class("toolbar-dropdown");
-    drawer.set_halign(Align::Start);
+    drawer.set_halign(gtk_halign_for_dropdown(align));
     drawer.set_valign(Align::Start);
     if width > 0 {
         drawer.set_size_request(width, -1);
@@ -542,8 +574,15 @@ fn position_floating_dropdown(
     let pos = compute_floating_dropdown_pos(
         ax, ay, aw, ah, dropdown_w, ov_w, ov_h, extra_h, min_h, max_h, align,
     );
+    let halign = gtk_halign_for_dropdown(align);
+    if drawer.halign() != halign {
+        drawer.set_halign(halign);
+    }
     if drawer.margin_start() != pos.margin_start {
         drawer.set_margin_start(pos.margin_start);
+    }
+    if drawer.margin_end() != pos.margin_end {
+        drawer.set_margin_end(pos.margin_end);
     }
     if drawer.margin_top() != pos.margin_top {
         drawer.set_margin_top(pos.margin_top);
@@ -675,19 +714,20 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
     let (Some(d), Some(btn)) = (drawer_opt.as_ref(), btn_opt.as_ref()) else {
         return;
     };
+    let align = which.align();
     match which {
         ToolbarDropdown::Metronome
         | ToolbarDropdown::Tuner
         | ToolbarDropdown::Sound
         | ToolbarDropdown::BiasSound => {
-            position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
+            position_floating_dropdown(a, d, btn, align, None);
         }
         ToolbarDropdown::Edit => {
             position_floating_dropdown(
                 a,
                 d,
                 btn,
-                DropdownAlign::End,
+                align,
                 a.edit_scroll.as_ref().map(|s| {
                     (s, EDIT_DROPDOWN_EXTRA_H, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H)
                 }),
@@ -698,7 +738,7 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
                 a,
                 d,
                 btn,
-                DropdownAlign::End,
+                align,
                 a.loop_scroll.as_ref().map(|s| {
                     let scene_h = if a.markers.is_empty() { -42 } else { 0 };
                     (
@@ -9843,22 +9883,52 @@ fn render_song_info(
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
     if let Some(metro_drawer) = app.borrow().metro_drawer.clone() {
-        configure_floating_dropdown(&card_overlay, &metro_drawer, METRO_DROPDOWN_W);
+        configure_floating_dropdown(
+            &card_overlay,
+            &metro_drawer,
+            METRO_DROPDOWN_W,
+            ToolbarDropdown::Metronome.align(),
+        );
     }
     if let Some(tuner_drawer) = app.borrow().tuner_drawer.clone() {
-        configure_floating_dropdown(&card_overlay, &tuner_drawer, TUNER_DROPDOWN_W);
+        configure_floating_dropdown(
+            &card_overlay,
+            &tuner_drawer,
+            TUNER_DROPDOWN_W,
+            ToolbarDropdown::Tuner.align(),
+        );
     }
     if let Some(sound_drawer) = app.borrow().sound_drawer.clone() {
-        configure_floating_dropdown(&card_overlay, &sound_drawer, SOUND_DROPDOWN_W);
+        configure_floating_dropdown(
+            &card_overlay,
+            &sound_drawer,
+            SOUND_DROPDOWN_W,
+            ToolbarDropdown::Sound.align(),
+        );
     }
     if let Some(bias_drawer) = app.borrow().bias_drawer.clone() {
-        configure_floating_dropdown(&card_overlay, &bias_drawer, SOUND_DROPDOWN_W);
+        configure_floating_dropdown(
+            &card_overlay,
+            &bias_drawer,
+            SOUND_DROPDOWN_W,
+            ToolbarDropdown::BiasSound.align(),
+        );
     }
     if let Some(edit_drawer) = app.borrow().edit_drawer.clone() {
-        configure_floating_dropdown(&card_overlay, &edit_drawer, EDIT_DROPDOWN_W);
+        configure_floating_dropdown(
+            &card_overlay,
+            &edit_drawer,
+            EDIT_DROPDOWN_W,
+            ToolbarDropdown::Edit.align(),
+        );
     }
     if let Some(loop_drawer) = app.borrow().loop_drawer.clone() {
-        configure_floating_dropdown(&card_overlay, &loop_drawer, LOOPER_DROPDOWN_W);
+        configure_floating_dropdown(
+            &card_overlay,
+            &loop_drawer,
+            LOOPER_DROPDOWN_W,
+            ToolbarDropdown::Looper.align(),
+        );
     }
 
     {
@@ -10753,41 +10823,54 @@ mod tests {
 
     #[test]
     fn test_floating_dropdown_pos_right_aligned_and_clamped() {
-        // Button near right side of an 860x600 window: right edge aligns cleanly with button.
+        // Alignment rule: left toolbar dropdowns expand right (Start), right ones expand left (End).
+        assert_eq!(ToolbarDropdown::Sound.align(), DropdownAlign::Start);
+        assert_eq!(ToolbarDropdown::BiasSound.align(), DropdownAlign::Start);
+        assert_eq!(ToolbarDropdown::Metronome.align(), DropdownAlign::Start);
+        assert_eq!(ToolbarDropdown::Tuner.align(), DropdownAlign::Start);
+        assert_eq!(ToolbarDropdown::Edit.align(), DropdownAlign::End);
+        assert_eq!(ToolbarDropdown::Looper.align(), DropdownAlign::End);
+
+        // Button near right side of an 860x600 window: right edge pins cleanly via margin_end.
         let pos = compute_floating_dropdown_pos(
             750.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
         );
-        assert_eq!(pos.margin_start, 466); // 750 + 26 - 310 = 466
+        assert_eq!(pos.margin_start, 0);
+        assert_eq!(pos.margin_end, 84); // 860 - (750 + 26) = 84
         assert_eq!(pos.margin_top, 130); // 96 + 30 + 4 = 130
         assert_eq!(pos.max_height, 392); // 600 - 130 - 16 - 62 = 392
 
-        // Button flush with right edge: clamped to overlay_w - dropdown_w - edge_pad.
+        // Button flush with right edge: margin_end clamped to edge_pad.
         let clamped_r = compute_floating_dropdown_pos(
             830.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
         );
-        assert_eq!(clamped_r.margin_start, 538); // 860 - 310 - 12 = 538
+        assert_eq!(clamped_r.margin_start, 0);
+        assert_eq!(clamped_r.margin_end, 12);
         assert_eq!(clamped_r.margin_top, 130);
         assert_eq!(clamped_r.max_height, 392);
 
-        // Left-aligned button near left edge: clamped to edge_pad.
+        // Left-aligned button near left edge: margin_start clamped to edge_pad.
         let clamped_l = compute_floating_dropdown_pos(
             4.0, 96.0, 26.0, 30.0, 220, 860, 600, 0, 84, 320, DropdownAlign::Start,
         );
         assert_eq!(clamped_l.margin_start, 12);
+        assert_eq!(clamped_l.margin_end, 0);
         assert_eq!(clamped_l.margin_top, 130);
         assert_eq!(clamped_l.max_height, 320); // capped at max_h
 
-        // End-aligned button near left edge: never clips below edge_pad.
+        // End-aligned button near left edge: margin_end clamped so left edge stays >= edge_pad.
         let end_near_left = compute_floating_dropdown_pos(
             20.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
         );
-        assert_eq!(end_near_left.margin_start, 12);
+        assert_eq!(end_near_left.margin_start, 0);
+        assert_eq!(end_near_left.margin_end, 538); // 860 - 310 - 12 = 538
 
         // Center-aligned button in middle of window.
         let centered = compute_floating_dropdown_pos(
             400.0, 50.0, 30.0, 28.0, 200, 860, 200, 40, 84, 320, DropdownAlign::Center,
         );
         assert_eq!(centered.margin_start, 315); // 400 + 15 - 100 = 315
+        assert_eq!(centered.margin_end, 0);
         assert_eq!(centered.margin_top, 82); // 50 + 28 + 4 = 82
         assert_eq!(centered.max_height, 84); // 200 - 82 - 16 - 40 = 62 -> clamped to min_h 84
 
@@ -10796,12 +10879,14 @@ mod tests {
             200.0, 80.0, 26.0, 30.0, 310, 320, 400, 62, 84, 460, DropdownAlign::End,
         );
         assert_eq!(narrow.margin_start, 0);
+        assert_eq!(narrow.margin_end, 10);
 
-        // Window narrower than dropdown: margin_start stays at 0 instead of negative.
+        // Window narrower than dropdown: margins stay at 0 instead of negative.
         let tiny = compute_floating_dropdown_pos(
             100.0, 0.0, 26.0, 30.0, 310, 250, 400, 62, 84, 460, DropdownAlign::End,
         );
         assert_eq!(tiny.margin_start, 0);
+        assert_eq!(tiny.margin_end, 0);
         assert_eq!(tiny.margin_top, 34);
     }
 
