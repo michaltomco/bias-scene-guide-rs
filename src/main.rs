@@ -1,3 +1,4 @@
+mod bias_audio;
 mod gp_parser;
 mod hypr;
 mod icons;

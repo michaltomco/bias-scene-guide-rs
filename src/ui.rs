@@ -43,7 +43,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 thread_local! {
@@ -78,6 +78,13 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .bias-btn:hover { background: #383838; color: #efefef; }
 .bias-btn.bias-on { background: #ea9e24; color: #141414; }
 .bias-btn.bias-on:hover { background: #f0ab3a; color: #141414; }
+.scene-group { background: #161616; border-radius: 8px; padding: 2px; min-height: 30px; }
+.scene-btn { background: transparent; color: #888888; border-radius: 6px; font-size: 12px; font-weight: bold; min-width: 22px; min-height: 26px; padding: 0; }
+.scene-btn:hover { background: #2e2e2e; color: #efefef; }
+.scene-btn.sc-on-1 { background: #eb9e24; color: #141414; }
+.scene-btn.sc-on-2 { background: #e07557; color: #141414; }
+.scene-btn.sc-on-3 { background: #5cbdb8; color: #141414; }
+.scene-btn.sc-on-4 { background: #eb5752; color: #141414; }
 .player { background: #222222; border-radius: 10px; padding: 10px 12px; }
 .play-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 34px; min-height: 30px; padding: 0; }
 .play-btn:hover { background: #383838; color: #efefef; }
@@ -302,6 +309,8 @@ pub struct App {
     last_preset_uuid: String,
     bias_state: BiasWinState,
     bias_launching: bool,
+    launch_bias_on_start: bool,
+    active_scene: Option<i32>,
     song: Option<SongInfo>,
     timeline_inst: String,
     mix_inst: String,
@@ -354,6 +363,7 @@ pub struct App {
     songs_btn: Option<Button>,
     bias_btn: Option<Button>,
     bias_icon: Option<DrawingArea>,
+    scene_btns: Vec<(i32, Button)>,
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
     app_settings_drawer: Option<gtk4::Box>,
@@ -425,6 +435,7 @@ pub struct App {
 
     // Recording state
     rec_input_port: String,
+    rec_input_port_shared: Arc<Mutex<String>>,
     metronome_enabled: bool,
     metronome_volume: i32,
     play_metro: PlayMetronome,
@@ -657,6 +668,29 @@ fn refresh_bias_btn(a: &App) {
     }
 }
 
+fn refresh_scene_btns(a: &App) {
+    for (sc, btn) in &a.scene_btns {
+        let cls = format!("sc-on-{}", sc);
+        if a.active_scene == Some(*sc) {
+            btn.add_css_class(&cls);
+        } else {
+            btn.remove_css_class(&cls);
+        }
+    }
+}
+
+fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
+    if !(1..=4).contains(&scene_num) {
+        return;
+    }
+    {
+        let mut a = app.borrow_mut();
+        a.active_scene = Some(scene_num);
+        refresh_scene_btns(&a);
+    }
+    send_scene_midi(scene_num);
+}
+
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
     let (win, ts_opt, td_opt, tl_box_opt, ls_opt, es_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, loop_open, edit_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
         let mut a = app.borrow_mut();
@@ -767,6 +801,7 @@ fn save_current_prefs(a: &App) {
             last_preset_uuid: a.last_preset_uuid.clone(),
             rec_input_port: a.rec_input_port.clone(),
             metronome_volume: a.metronome_volume,
+            launch_bias_on_start: a.launch_bias_on_start,
         },
     );
 }
@@ -948,6 +983,8 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
             return;
         }
         a.auto_last_key = Some(key);
+        a.active_scene = Some(sc);
+        refresh_scene_btns(&a);
         Some(sc)
     };
     if let Some(sc) = send_sc {
@@ -3550,6 +3587,8 @@ fn select_rec_slot(app: &Rc<RefCell<App>>, idx: usize) {
         a.rec_play_mode = WaveformPlayMode::Idle;
         let sc_num = a.rec_slots[idx].num;
         let send_sc = if a.auto_switch && !a.preset_uuid.is_empty() {
+            a.active_scene = Some(sc_num);
+            refresh_scene_btns(&a);
             Some(sc_num)
         } else {
             None
@@ -4118,12 +4157,18 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         load_rec_slots_for_song(app, None);
         let send_sc = {
-            let a = app.borrow();
+            let mut a = app.borrow_mut();
             if let Some(ref tl) = a.timeline {
                 tl.queue_draw();
             }
             if a.auto_switch && !a.preset_uuid.is_empty() {
-                a.rec_slots.get(a.rec_slot_idx).map(|s| s.num)
+                if let Some(sc) = a.rec_slots.get(a.rec_slot_idx).map(|s| s.num) {
+                    a.active_scene = Some(sc);
+                    refresh_scene_btns(&a);
+                    Some(sc)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -4408,7 +4453,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     meta.append(&time_tot);
     panel.append(&meta);
 
-    // Row 4: Controls ([Vol+Slider+%] [Auto] [BIAS] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Edit] [Loop] [Tabs])
+    // Row 4: Controls ([Vol+Slider+%] [Auto] [BIAS] [1 2 3 4] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Metro+Slider+%] [Edit] [Loop] [Tabs] [Rec])
     let controls = CenterBox::new();
     let left_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
 
@@ -4502,6 +4547,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let bias_btn = Button::new();
     bias_btn.add_css_class("bias-btn");
+    bias_btn.set_tooltip_text(Some("BIAS FX 2 (Launch / Show / Hide)"));
     bias_btn.set_valign(Align::Center);
     bias_btn.set_focusable(false);
     bias_btn.set_focus_on_click(false);
@@ -4541,6 +4587,23 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         });
     });
     left_ctrls.append(&bias_btn);
+
+    let scene_group = gtk4::Box::new(Orientation::Horizontal, 2);
+    scene_group.add_css_class("scene-group");
+    scene_group.set_valign(Align::Center);
+    let mut scene_btns = Vec::new();
+    for sc in 1..=4 {
+        let sb = Button::with_label(&sc.to_string());
+        sb.add_css_class("scene-btn");
+        sb.set_focusable(false);
+        sb.set_focus_on_click(false);
+        sb.set_tooltip_text(Some(&format!("Switch BIAS FX 2 to Scene {} ({})", sc, sc)));
+        let app_sc = app.clone();
+        sb.connect_clicked(move |_| select_scene_manual(&app_sc, sc));
+        scene_group.append(&sb);
+        scene_btns.push((sc, sb));
+    }
+    left_ctrls.append(&scene_group);
 
     let metro_box = gtk4::Box::new(Orientation::Horizontal, 4);
     metro_box.add_css_class("metro-box");
@@ -4603,7 +4666,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_box.append(&metro_btn);
     metro_box.append(&metro_scale);
     metro_box.append(&metro_pct);
-    left_ctrls.append(&metro_box);
+    metro_box.set_margin_end(6);
 
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     mid_ctrls.set_halign(Align::Center);
@@ -4671,6 +4734,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         set_rec_open(&app_rc, op);
     }));
     rec_btn.set_tooltip_text(Some("Record dry DI takes (R)"));
+    right_ctrls.append(&metro_box);
     right_ctrls.append(&edit_btn);
     right_ctrls.append(&loop_btn);
     right_ctrls.append(&tabs_btn);
@@ -5654,6 +5718,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.auto_icon = Some(auto_icon);
         a.bias_btn = Some(bias_btn);
         a.bias_icon = Some(bias_icon);
+        a.scene_btns = scene_btns;
+        refresh_scene_btns(&a);
         a.edit_btn = Some(edit_btn);
         a.edit_icon = Some(edit_icon);
         a.edit_drawer = Some(edit_drawer);
@@ -6079,12 +6145,37 @@ fn render_song_info(
         let txt = e.text().trim().to_string();
         let mut a = app_rpe.borrow_mut();
         if a.rec_input_port != txt {
-            a.rec_input_port = txt;
+            a.rec_input_port = txt.clone();
+            if let Ok(mut shared) = a.rec_input_port_shared.lock() {
+                *shared = txt;
+            }
             drop(a);
             schedule_prefs_save(&app_rpe, false);
         }
     });
     app_settings_drawer.append(&rec_port_entry);
+
+    let sep3 = gtk4::Box::new(Orientation::Horizontal, 0);
+    sep3.add_css_class("settings-sep");
+    app_settings_drawer.append(&sep3);
+
+    let launch_bias_chk = CheckButton::with_label("Launch BIAS FX 2 on start");
+    launch_bias_chk.add_css_class("rec-toggle-chk");
+    launch_bias_chk.set_active(app.borrow().launch_bias_on_start);
+    launch_bias_chk.set_focusable(false);
+    let app_lbc = app.clone();
+    launch_bias_chk.connect_toggled(move |chk| {
+        let on = chk.is_active();
+        {
+            let mut a = app_lbc.borrow_mut();
+            if a.launch_bias_on_start == on {
+                return;
+            }
+            a.launch_bias_on_start = on;
+        }
+        schedule_prefs_save(&app_lbc, false);
+    });
+    app_settings_drawer.append(&launch_bias_chk);
 
     let songs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     songs_drawer.add_css_class("songs-drawer");
@@ -6183,6 +6274,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         last_preset_uuid: prefs.last_preset_uuid.clone(),
         bias_state: init_bias_state,
         bias_launching: false,
+        launch_bias_on_start: prefs.launch_bias_on_start,
+        active_scene: None,
         song: None,
         timeline_inst: "bass".to_string(),
         mix_inst: "bass".to_string(),
@@ -6230,6 +6323,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         songs_btn: None,
         bias_btn: None,
         bias_icon: None,
+        scene_btns: Vec::new(),
         app_settings_btn: None,
         app_settings_icon: None,
         app_settings_drawer: None,
@@ -6299,6 +6393,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tab_loop_btn: None,
         tab_loop_clear_btn: None,
         rec_input_port: prefs.rec_input_port.clone(),
+        rec_input_port_shared: Arc::new(Mutex::new(prefs.rec_input_port.clone())),
         metronome_enabled: false,
         metronome_volume: prefs.metronome_volume,
         play_metro: init_metro,
@@ -6506,6 +6601,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 Key::_4 => { select_rec_slot(&app_k, 3); return glib::Propagation::Stop; }
                 _ => {}
             }
+        } else {
+            match k {
+                Key::_1 => { select_scene_manual(&app_k, 1); return glib::Propagation::Stop; }
+                Key::_2 => { select_scene_manual(&app_k, 2); return glib::Propagation::Stop; }
+                Key::_3 => { select_scene_manual(&app_k, 3); return glib::Propagation::Stop; }
+                Key::_4 => { select_scene_manual(&app_k, 4); return glib::Propagation::Stop; }
+                _ => {}
+            }
         }
         match k {
             Key::space | Key::KP_Space => { toggle_play(&app_k); glib::Propagation::Stop }
@@ -6608,27 +6711,45 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
 
+    let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
+    crate::bias_audio::start_bias_audio_route_watcher(rec_input_port_shared);
+
     // Background BIAS FX 2 status watcher -> instant GTK main-thread wakeup via idle_add_once.
-    let (tx, rx) = std::sync::mpsc::channel::<BiasWinState>();
+    enum BiasWatchMsg {
+        State(BiasWinState),
+        Launching,
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<BiasWatchMsg>();
     let pending = Arc::new(AtomicBool::new(false));
     let app_w = app.clone();
     let pending_d = pending.clone();
     let drain: Rc<dyn Fn()> = Rc::new(move || {
         pending_d.store(false, Ordering::Release);
-        while let Ok(st) = rx.try_recv() {
+        while let Ok(msg) = rx.try_recv() {
             let mut a = app_w.borrow_mut();
-            a.bias_state = st;
-            if st != BiasWinState::Stopped {
-                a.bias_launching = false;
+            match msg {
+                BiasWatchMsg::State(st) => {
+                    a.bias_state = st;
+                    if st != BiasWinState::Stopped {
+                        a.bias_launching = false;
+                    }
+                    refresh_bias_btn(&a);
+                }
+                BiasWatchMsg::Launching => {
+                    if a.bias_state == BiasWinState::Stopped {
+                        a.bias_launching = true;
+                        refresh_bias_btn(&a);
+                    }
+                }
             }
-            refresh_bias_btn(&a);
         }
     });
     WATCH_DRAIN.with(|s| *s.borrow_mut() = Some(drain));
 
-    let pending_tx = pending;
+    let tx_watch = tx.clone();
+    let pending_tx = pending.clone();
     hypr::start_bias_status_watcher(move |st| {
-        let _ = tx.send(st);
+        let _ = tx_watch.send(BiasWatchMsg::State(st));
         if !pending_tx.swap(true, Ordering::AcqRel) {
             glib::idle_add_once(|| {
                 let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
@@ -6638,6 +6759,25 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             });
         }
     });
+
+    if app.borrow().launch_bias_on_start {
+        let tx_launch = tx;
+        let pending_launch = pending;
+        std::thread::spawn(move || {
+            if hypr::query_bias_state() == BiasWinState::Stopped && !hypr::is_bias_process_running() {
+                let _ = tx_launch.send(BiasWatchMsg::Launching);
+                if !pending_launch.swap(true, Ordering::AcqRel) {
+                    glib::idle_add_once(|| {
+                        let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
+                        if let Some(f) = cb {
+                            f();
+                        }
+                    });
+                }
+                hypr::launch_bias_fx2();
+            }
+        });
+    }
 
     // Immediately load last played song (or first playable song) and show window.
     let init_song_opt = {

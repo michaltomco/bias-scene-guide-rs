@@ -178,6 +178,17 @@ pub fn query_bias_state() -> BiasWinState {
     }
 }
 
+pub fn is_bias_process_running() -> bool {
+    Command::new("pgrep")
+        .args(["-fi", r"BIAS FX 2_x64\.exe"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+}
+
 pub fn launch_bias_fx2() {
     let launcher = home_dir().join(".local/bin/bias-fx2");
     let _ = Command::new(launcher)
@@ -186,6 +197,15 @@ pub fn launch_bias_fx2() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[allow(dead_code)]
+pub fn launch_bias_fx2_if_stopped() -> bool {
+    if query_bias_state() != BiasWinState::Stopped || is_bias_process_running() {
+        return false;
+    }
+    launch_bias_fx2();
+    true
 }
 
 pub fn hide_bias_fx2() {

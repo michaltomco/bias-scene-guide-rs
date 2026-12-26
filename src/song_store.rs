@@ -706,6 +706,7 @@ pub struct UserPrefs {
     pub last_preset_uuid: String,
     pub rec_input_port: String,
     pub metronome_volume: i32,
+    pub launch_bias_on_start: bool,
 }
 
 impl Default for UserPrefs {
@@ -718,6 +719,7 @@ impl Default for UserPrefs {
             last_preset_uuid: String::new(),
             rec_input_port: String::new(),
             metronome_volume: DEFAULT_METRO_VOL,
+            launch_bias_on_start: true,
         }
     }
 }
@@ -763,6 +765,10 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_i64())
         .map(|v| (v as i32).clamp(0, 100))
         .unwrap_or(DEFAULT_METRO_VOL);
+    let launch_bias_on_start = raw
+        .get("launch_bias_on_start")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     UserPrefs {
         auto_switch,
         card_width,
@@ -771,6 +777,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         last_preset_uuid,
         rec_input_port,
         metronome_volume,
+        launch_bias_on_start,
     }
 }
 
@@ -788,6 +795,43 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) {
             "last_preset_uuid": prefs.last_preset_uuid,
             "rec_input_port": prefs.rec_input_port,
             "metronome_volume": mv,
+            "launch_bias_on_start": prefs.launch_bias_on_start,
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_launch_bias_on_start_pref_default_and_roundtrip() {
+        assert!(UserPrefs::default().launch_bias_on_start);
+
+        let dir = std::env::temp_dir().join(format!(
+            "bias_song_store_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let state_file = dir.join("state.json");
+
+        // Missing key in existing state.json defaults to true
+        fs::write(&state_file, r#"{"auto_switch":true,"card_width":1040}"#).unwrap();
+        let loaded = load_prefs(&state_file);
+        assert!(loaded.launch_bias_on_start);
+        assert!(loaded.auto_switch);
+
+        // Explicit false round-trips
+        let mut p = loaded;
+        p.launch_bias_on_start = false;
+        save_prefs(&state_file, &p);
+        assert!(!load_prefs(&state_file).launch_bias_on_start);
+
+        // Explicit true round-trips
+        p.launch_bias_on_start = true;
+        save_prefs(&state_file, &p);
+        assert!(load_prefs(&state_file).launch_bias_on_start);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
