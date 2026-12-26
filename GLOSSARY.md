@@ -37,28 +37,40 @@ _Avoid_: Tab track, channel
 A mapping between a specific measure in **Tabs** and an exact timestamp in the **Song**'s audio recording.
 _Avoid_: Timestamp override, beat marker
 
+**Playback Timeline**:
+The horizontal progress bar for a **Song** showing **Scene** spans, active and inactive **Loops**, and the **Playhead**.
+_Avoid_: Scrubber bar, progress bar, song bar
+
+**Tab Timeline**:
+The live measure-and-beat view of a **Song**'s **Tabs** showing notation, **Loop** repeat signs, and the **Playhead**.
+_Avoid_: Tab viewer, tab canvas, sheet view
+
+**Loop**:
+A beat-aligned playback range saved on a **Song** for repeated practice across the **Playback Timeline** and **Tab Timeline**.
+_Avoid_: A-B loop, practice loop, range
+
 **Playhead**:
-The moving vertical bar showing the current playback position across the timeline, waveform, and live **Tabs**.
+The moving vertical bar showing the current playback position across the **Playback Timeline**, waveform, and **Tab Timeline**.
 _Avoid_: Cursor, scrubber, placement shower, tracker
+
+**Count-In**:
+A synthesized multi-beat lead-in ending at a **Loop** start or **Recording Start**, played only to monitoring output and never captured in a **Take**; supports song-audio pre-roll or **Silent Count-In** (pausing song audio during the lead-in).
+_Avoid_: Stick click, pre-roll, lead-in, metronome counter
 
 ### Recording
 
-**Recording Slot**:
+**Recording Loop**:
 A timed window of a **Song** assigned to one **Scene** (`1`–`4`), defining the loop range, tempo, and **Recording Start** used to capture dry DI recordings for that **Scene**.
-_Avoid_: Playalong clip, scene clip, recording section
+_Avoid_: Recording slot, playalong clip, scene clip, recording section
 
 **Recording Start**:
-The timestamp inside a **Recording Slot** where the **Count-In** ends and captured audio begins being kept for each **Take**.
+The timestamp inside a **Recording Loop** where the **Count-In** ends and captured audio begins being kept for each **Take**.
 _Avoid_: Rec start, entry point, entry_s, start offset
 
-**Count-In**:
-A synthesized multi-beat woodblock lead-in ending at **Recording Start**, played only to monitoring output and never captured in a **Take**.
-_Avoid_: Stick click, pre-roll, lead-in
-
 **Take**:
-A single completed mono dry DI recording captured across one full loop of a **Recording Slot** from **Recording Start** to the end of the slot.
+A single completed mono dry DI recording captured across one full loop of a **Recording Loop** from **Recording Start** to the end of the loop.
 _Avoid_: Clip, recording, pass
 
 **Main Take**:
-The single **Take** chosen for a **Recording Slot** to represent that **Scene** during offline re-amping and tone-matching.
+The single **Take** chosen for a **Recording Loop** to represent that **Scene** during offline re-amping and tone-matching.
 _Avoid_: Selected take, active take, FX take
