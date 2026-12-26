@@ -2,6 +2,7 @@ mod bias_audio;
 mod gp_parser;
 mod hypr;
 mod icons;
+mod instrument_audio;
 mod metronome;
 mod midi;
 mod mpv;

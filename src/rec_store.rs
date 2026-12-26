@@ -125,7 +125,7 @@ pub fn estimate_bpm_from_tab_slots(tab_slots: &[PlaybackSlot], t: f64) -> Option
     }
 }
 
-/// Extend a Recording Slot end timestamp to finish the tab bar it lands inside.
+/// Extend a Recording Loop end timestamp to finish the tab bar it lands inside.
 /// Leaves ends already at (or within 50 ms after) a bar start unchanged.
 pub fn snap_end_to_bar_end(
     tab_slots: &[PlaybackSlot],
@@ -779,6 +779,7 @@ mod tests {
             },
             default_inst: "bass".to_string(),
             linked: LinkedPresets::default(),
+            loops: Vec::new(),
         };
         let (out_dir, slots) = load_or_seed_slots(Some(&dir), &song, "bass", &[], None);
         assert_eq!(out_dir, dir);
@@ -840,6 +841,7 @@ mod tests {
                 timelines: Timelines::default(),
                 default_inst: "bass".to_string(),
                 linked: LinkedPresets::default(),
+                loops: Vec::new(),
             };
             let (_, slots) = load_or_seed_slots(Some(pneuma), &song, "bass", &[], None);
             assert_eq!(slots.len(), 4);
@@ -855,6 +857,7 @@ mod tests {
                 timelines: Timelines::default(),
                 default_inst: "bass".to_string(),
                 linked: LinkedPresets::default(),
+                loops: Vec::new(),
             };
             let (_, slots) = load_or_seed_slots(Some(mm), &song, "bass", &[], None);
             assert_eq!(slots.len(), 4);

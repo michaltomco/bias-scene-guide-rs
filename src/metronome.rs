@@ -1,7 +1,9 @@
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
-use crate::rec_audio::{make_stick_click, SR};
-use crate::rec_engine::LiveMixParams;
+use crate::rec_audio::{make_click, MetronomeSound, SR};
+use crate::rec_engine::{pct_to_click_gain, LiveMixParams};
+use crate::song_store::{LoopCoord, SavedLoop};
+use crate::util::fmt_time;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -33,6 +35,497 @@ fn beats_per_bar(time_num: i32, time_den: i32, beat_quarters: f64) -> usize {
         time_num.max(1) as usize
     } else {
         beat_quarters.round().max(1.0) as usize
+    }
+}
+
+/// Metric count beats per measure (e.g., 4 in 4/4, 7 in 7/4, 5 in 5/8, 6 in 6/8).
+pub fn metric_beats_per_bar(time_num: i32, time_den: i32, beat_quarters: f64) -> usize {
+    if matches!(time_den, 2 | 4 | 8 | 16) {
+        time_num.max(1) as usize
+    } else {
+        beat_quarters.round().max(1.0) as usize
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeatGridStep {
+    pub index: usize,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub bar: Option<i32>,
+    pub pass: Option<i32>,
+    pub beat: usize,
+    pub beats_in_bar: usize,
+}
+
+impl BeatGridStep {
+    pub fn to_coord(&self) -> Option<LoopCoord> {
+        Some(LoopCoord {
+            bar: self.bar?,
+            pass: self.pass.unwrap_or(1),
+            beat: self.beat,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeatGrid {
+    pub steps: Vec<BeatGridStep>,
+    pub has_tabs: bool,
+    pub duration_s: f64,
+}
+
+impl BeatGrid {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    pub fn step_for_coord(&self, coord: &LoopCoord) -> Option<&BeatGridStep> {
+        let mut fallback: Option<&BeatGridStep> = None;
+        for st in &self.steps {
+            if st.bar == Some(coord.bar) {
+                if st.pass == Some(coord.pass) && st.beat == coord.beat {
+                    return Some(st);
+                }
+                if fallback.is_none() && st.beat == coord.beat.clamp(1, st.beats_in_bar) {
+                    fallback = Some(st);
+                }
+            }
+        }
+        fallback
+    }
+
+    pub fn snap_start(&self, t: f64) -> Option<&BeatGridStep> {
+        if self.steps.is_empty() {
+            return None;
+        }
+        let target = t.max(0.0);
+        let idx = self.steps.partition_point(|s| s.start_s < target);
+        let best_idx = if idx == 0 {
+            0
+        } else if idx >= self.steps.len() {
+            self.steps.len() - 1
+        } else {
+            let prev = idx - 1;
+            if (target - self.steps[prev].start_s).abs() <= (self.steps[idx].start_s - target).abs() {
+                prev
+            } else {
+                idx
+            }
+        };
+        self.steps.get(best_idx)
+    }
+
+    pub fn snap_end(&self, t: f64, min_start_idx: usize) -> Option<&BeatGridStep> {
+        if self.steps.is_empty() {
+            return None;
+        }
+        let min_idx = min_start_idx.min(self.steps.len() - 1);
+        let target = t.max(self.steps[min_idx].start_s);
+        let rel = self.steps[min_idx..].partition_point(|s| s.end_s < target);
+        let idx = min_idx + rel;
+        let best_idx = if idx <= min_idx {
+            min_idx
+        } else if idx >= self.steps.len() {
+            self.steps.len() - 1
+        } else {
+            let prev = idx - 1;
+            if (target - self.steps[prev].end_s).abs() <= (self.steps[idx].end_s - target).abs() {
+                prev
+            } else {
+                idx
+            }
+        };
+        self.steps.get(best_idx)
+    }
+
+    pub fn snap_range(&self, start_s: f64, end_s: f64) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let s = self.snap_start(start_s.min(end_s))?;
+        let e = self.snap_end(end_s.max(start_s), s.index)?;
+        Some((s, e))
+    }
+
+    pub fn snap_coord_range(
+        &self,
+        a: &LoopCoord,
+        b: &LoopCoord,
+    ) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let sa = self.step_for_coord(a)?;
+        let sb = self.step_for_coord(b)?;
+        if sa.index <= sb.index {
+            Some((sa, sb))
+        } else {
+            Some((sb, sa))
+        }
+    }
+
+    pub fn step_range_start(
+        &self,
+        start_s: f64,
+        end_s: f64,
+        delta_beats: isize,
+    ) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let (s, e) = self.snap_range(start_s, end_s)?;
+        let new_s = (s.index as isize + delta_beats).clamp(0, e.index as isize) as usize;
+        Some((&self.steps[new_s], e))
+    }
+
+    pub fn step_range_end(
+        &self,
+        start_s: f64,
+        end_s: f64,
+        delta_beats: isize,
+    ) -> Option<(&BeatGridStep, &BeatGridStep)> {
+        let (s, e) = self.snap_range(start_s, end_s)?;
+        let max_idx = (self.steps.len() - 1) as isize;
+        let new_e = (e.index as isize + delta_beats).clamp(s.index as isize, max_idx) as usize;
+        Some((s, &self.steps[new_e]))
+    }
+}
+
+pub fn build_beat_grid_from_tabs(
+    score: &TabScore,
+    tab_slots: &[PlaybackSlot],
+    part_idx: usize,
+    duration_s: f64,
+) -> BeatGrid {
+    let part = score.parts.get(part_idx).or_else(|| score.parts.first());
+    let mut steps = Vec::with_capacity(tab_slots.len() * 4);
+    let mut last_end = 0.0f64;
+
+    if let Some(first) = tab_slots.first() {
+        if first.start_time > 0.05 {
+            let first_dur = (first.end_time - first.start_time).max(0.1);
+            let (tn, td) = part
+                .and_then(|p| p.measures.get(first.measure_idx))
+                .map(|m| (m.time_num, m.time_den))
+                .unwrap_or((4, 4));
+            let bpb = metric_beats_per_bar(tn, td, first.beat_quarters);
+            let beat_s = first_dur / bpb as f64;
+            if beat_s >= 0.15 {
+                let mut intro_starts = Vec::new();
+                let mut k = 1usize;
+                loop {
+                    let t = first.start_time - k as f64 * beat_s;
+                    if t < -0.001 {
+                        break;
+                    }
+                    intro_starts.push(t.max(0.0));
+                    k += 1;
+                }
+                intro_starts.reverse();
+                let total_intro = intro_starts.len();
+                for (i, st) in intro_starts.into_iter().enumerate() {
+                    let en = if i + 1 < total_intro {
+                        first.start_time - (total_intro - i - 1) as f64 * beat_s
+                    } else {
+                        first.start_time
+                    };
+                    if en > st + 0.02 {
+                        steps.push(BeatGridStep {
+                            index: steps.len(),
+                            start_s: st,
+                            end_s: en,
+                            bar: None,
+                            pass: None,
+                            beat: (i % bpb) + 1,
+                            beats_in_bar: bpb,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    for slot in tab_slots {
+        let dur = slot.end_time - slot.start_time;
+        if dur <= 0.05 {
+            continue;
+        }
+        let (tn, td) = part
+            .and_then(|p| p.measures.get(slot.measure_idx))
+            .map(|m| (m.time_num, m.time_den))
+            .unwrap_or((4, 4));
+        let bpb = metric_beats_per_bar(tn, td, slot.beat_quarters);
+        let beat_s = dur / bpb as f64;
+        for b in 0..bpb {
+            let st = slot.start_time + b as f64 * beat_s;
+            let en = if b + 1 == bpb {
+                slot.end_time
+            } else {
+                slot.start_time + (b + 1) as f64 * beat_s
+            };
+            steps.push(BeatGridStep {
+                index: steps.len(),
+                start_s: st,
+                end_s: en,
+                bar: Some(slot.bar_number),
+                pass: Some(slot.pass_num),
+                beat: b + 1,
+                beats_in_bar: bpb,
+            });
+            if en > last_end {
+                last_end = en;
+            }
+        }
+    }
+
+    BeatGrid {
+        steps,
+        has_tabs: true,
+        duration_s: duration_s.max(last_end),
+    }
+}
+
+pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatGrid {
+    let mut times: Vec<f64> = beats
+        .iter()
+        .map(|b| b.time_s)
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .collect();
+    times.sort_by(|a, b| a.total_cmp(b));
+    times.dedup_by(|a, b| (*b - *a).abs() < 0.02);
+
+    if times.is_empty() && duration_s > 0.0 {
+        let mut t = 0.0;
+        while t < duration_s {
+            times.push(t);
+            t += 0.5;
+        }
+    }
+
+    let med_dt = {
+        let mut dts: Vec<f64> = times
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|d| *d > 0.05)
+            .collect();
+        if dts.is_empty() {
+            0.5
+        } else {
+            dts.sort_by(|a, b| a.total_cmp(b));
+            dts[dts.len() / 2]
+        }
+    };
+
+    let effective_dur = duration_s.max(times.last().copied().unwrap_or(0.0) + med_dt);
+    let mut steps = Vec::with_capacity(times.len());
+    for (i, &st) in times.iter().enumerate() {
+        let raw_en = times
+            .get(i + 1)
+            .copied()
+            .unwrap_or_else(|| (st + med_dt).min(effective_dur));
+        let en = if raw_en > st + 0.02 {
+            raw_en
+        } else {
+            st + med_dt.max(0.05)
+        };
+        if duration_s > 0.0 && st >= duration_s - 0.02 {
+            break;
+        }
+        let clamped_en = if duration_s > 0.0 {
+            en.min(duration_s).max(st + 0.02)
+        } else {
+            en
+        };
+        steps.push(BeatGridStep {
+            index: steps.len(),
+            start_s: st,
+            end_s: clamped_en,
+            bar: None,
+            pass: None,
+            beat: (i % 4) + 1,
+            beats_in_bar: 4,
+        });
+    }
+
+    BeatGrid {
+        steps,
+        has_tabs: false,
+        duration_s: effective_dur,
+    }
+}
+
+/// Resolve a persisted `SavedLoop`'s `(start_s, end_s)` against the current `BeatGrid`
+/// using its `start_coord` / `end_coord` when present and matched, falling back to stored
+/// timestamps otherwise.
+pub fn resolve_saved_loop_bounds(l: &SavedLoop, grid: Option<&BeatGrid>) -> (f64, f64) {
+    if let (Some(g), Some(sc), Some(ec)) = (grid, l.start_coord.as_ref(), l.end_coord.as_ref()) {
+        if let Some((s, e)) = g.snap_coord_range(sc, ec) {
+            return (s.start_s, e.end_s);
+        }
+    }
+    (l.start_s, l.end_s)
+}
+
+pub fn format_default_loop_label(start: &BeatGridStep, end: &BeatGridStep) -> String {
+    match (start.bar, end.bar) {
+        (Some(b0), Some(b1)) => {
+            if start.index == end.index {
+                format!("Bar {}.{}", b0, start.beat)
+            } else if start.beat == 1 && end.beat == end.beats_in_bar {
+                if b0 == b1 {
+                    format!("Bar {}", b0)
+                } else {
+                    format!("Bars {}–{}", b0, b1)
+                }
+            } else {
+                format!("Bar {}.{} – {}.{}", b0, start.beat, b1, end.beat)
+            }
+        }
+        _ => {
+            format!("{} – {}", fmt_time(start.start_s), fmt_time(end.end_s))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopCountInMode {
+    PreRoll,
+    Silent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoopCountInPlan {
+    pub mode: LoopCountInMode,
+    pub auto_fallback_silent: bool,
+    pub loop_start_s: f64,
+    pub pre_roll_start_s: f64,
+    pub beat_count: usize,
+    pub beat_dur_s: f64,
+    pub total_dur_s: f64,
+    pub beats: Vec<BeatEvent>,
+}
+
+impl LoopCountInPlan {
+    /// 1-based countdown beat index (1..=beat_count) at elapsed seconds since Count-In start,
+    /// or `None` once the Count-In has finished.
+    pub fn beat_number_at(&self, elapsed_s: f64) -> Option<usize> {
+        if !elapsed_s.is_finite() || elapsed_s < 0.0 || elapsed_s >= self.total_dur_s {
+            return None;
+        }
+        let idx = (elapsed_s / self.beat_dur_s).floor() as usize;
+        Some((idx + 1).min(self.beat_count))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountInStatus {
+    pub mode: LoopCountInMode,
+    pub beat: usize,
+    pub total_beats: usize,
+}
+
+/// Choose which beat schedule drives clicks right now.
+/// During an active Count-In, Count-In clicks always play (even when continuous Play
+/// metronome is OFF) and replace the continuous schedule so beats never double-click.
+pub fn select_active_click_beats<'a>(
+    continuous_enabled: bool,
+    continuous_beats: &'a [BeatEvent],
+    active_count_in: Option<&'a [BeatEvent]>,
+) -> Option<&'a [BeatEvent]> {
+    if let Some(ci) = active_count_in {
+        Some(ci)
+    } else if continuous_enabled {
+        Some(continuous_beats)
+    } else {
+        None
+    }
+}
+
+/// Plan a 1-bar Count-In leading into `loop_start_s`.
+/// With Tabs, matches the start bar's metric beat count and tempo.
+/// Without Tabs, uses 4 beats at the local beat grid tempo (defaulting to 120 BPM if empty).
+/// When `silent_pref` is false and less than 1 full bar exists before `loop_start_s`,
+/// automatically falls back to `LoopCountInMode::Silent`.
+pub fn plan_loop_count_in(
+    grid: &BeatGrid,
+    loop_start_s: f64,
+    silent_pref: bool,
+) -> LoopCountInPlan {
+    let start_s = loop_start_s.max(0.0);
+    let (beat_count, beat_dur_s) = if let Some(start_step) = grid.snap_start(start_s) {
+        if grid.has_tabs {
+            let bc = start_step.beats_in_bar.max(1);
+            let bd = match (start_step.bar, start_step.pass) {
+                (Some(bar), Some(pass)) => {
+                    let mut first_s = None;
+                    let mut last_e = None;
+                    let mut cnt = 0usize;
+                    for st in &grid.steps {
+                        if st.bar == Some(bar) && st.pass == Some(pass) {
+                            if first_s.is_none() {
+                                first_s = Some(st.start_s);
+                            }
+                            last_e = Some(st.end_s);
+                            cnt += 1;
+                        }
+                    }
+                    match (first_s, last_e, cnt) {
+                        (Some(fs), Some(le), n) if n > 0 && le > fs => (le - fs) / n as f64,
+                        _ => start_step.end_s - start_step.start_s,
+                    }
+                }
+                _ => start_step.end_s - start_step.start_s,
+            };
+            (bc, bd.max(0.10))
+        } else {
+            let lo = start_step.index.saturating_sub(2);
+            let hi = (start_step.index + 3).min(grid.steps.len());
+            let mut dts: Vec<f64> = grid.steps[lo..hi]
+                .iter()
+                .map(|st| st.end_s - st.start_s)
+                .filter(|&d| d > 0.05 && d.is_finite())
+                .collect();
+            let bd = if dts.is_empty() {
+                0.5
+            } else {
+                dts.sort_by(|a, b| a.total_cmp(b));
+                dts[dts.len() / 2]
+            };
+            (4, bd.clamp(0.15, 2.0))
+        }
+    } else {
+        (4, 0.5)
+    };
+
+    let total_dur_s = beat_count as f64 * beat_dur_s;
+    let has_full_pre_roll = start_s + 0.001 >= total_dur_s;
+    let (mode, auto_fallback_silent) = if silent_pref {
+        (LoopCountInMode::Silent, false)
+    } else if !has_full_pre_roll {
+        (LoopCountInMode::Silent, true)
+    } else {
+        (LoopCountInMode::PreRoll, false)
+    };
+
+    let pre_roll_start_s = if mode == LoopCountInMode::PreRoll {
+        (start_s - total_dur_s).max(0.0)
+    } else {
+        start_s
+    };
+
+    let origin = if mode == LoopCountInMode::PreRoll {
+        pre_roll_start_s
+    } else {
+        0.0
+    };
+    let beats = (0..beat_count)
+        .map(|b| BeatEvent {
+            time_s: origin + b as f64 * beat_dur_s,
+            accent: b == 0,
+        })
+        .collect();
+
+    LoopCountInPlan {
+        mode,
+        auto_fallback_silent,
+        loop_start_s: start_s,
+        pre_roll_start_s,
+        beat_count,
+        beat_dur_s,
+        total_dur_s,
+        beats,
     }
 }
 
@@ -446,11 +939,19 @@ pub fn track_beats_from_onset_envelope(env: &[f32], hop_s: f64) -> Vec<BeatEvent
         .collect()
 }
 
+struct ActiveCountIn {
+    gen_id: u64,
+    plan: Arc<LoopCountInPlan>,
+    silent_elapsed_s: f64,
+}
+
 struct MetroState {
     enabled: bool,
     beats: Arc<Vec<BeatEvent>>,
     cache: BTreeMap<String, Arc<Vec<BeatEvent>>>,
     schedule_gen: u64,
+    count_in_gen: u64,
+    count_in: Option<ActiveCountIn>,
     active_running: bool,
     stop_flag: Arc<AtomicBool>,
 }
@@ -460,6 +961,32 @@ pub struct PlayMetronome {
     player: MpvPlayer,
     live: LiveMixParams,
     state: Arc<Mutex<MetroState>>,
+}
+
+#[derive(Clone, Copy)]
+struct ClickVoice {
+    sound_idx: usize,
+    accent: bool,
+    pos: isize,
+}
+
+fn spawn_pw_cat_playback(node_name: &str) -> std::io::Result<Child> {
+    Command::new("pw-cat")
+        .args([
+            "--playback",
+            "--raw",
+            "--format=f32",
+            &format!("--rate={}", SR),
+            "--channels=2",
+            "--latency=10ms",
+            "-P",
+            &format!("node.name={}", node_name),
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 fn terminate_child(child: &mut Child) {
@@ -477,6 +1004,8 @@ impl PlayMetronome {
                 beats: Arc::new(Vec::new()),
                 cache: BTreeMap::new(),
                 schedule_gen: 0,
+                count_in_gen: 0,
+                count_in: None,
                 active_running: false,
                 stop_flag: Arc::new(AtomicBool::new(false)),
             })),
@@ -486,10 +1015,92 @@ impl PlayMetronome {
     pub fn set_enabled(&self, enabled: bool) {
         let mut st = self.state.lock().unwrap();
         st.enabled = enabled;
-        if !enabled {
+        if !enabled && st.count_in.is_none() {
             st.stop_flag.store(true, Ordering::Release);
             st.active_running = false;
         }
+    }
+
+    pub fn start_loop_count_in(&self, plan: LoopCountInPlan) {
+        let mode = plan.mode;
+        let seek_target = if mode == LoopCountInMode::PreRoll {
+            plan.pre_roll_start_s
+        } else {
+            plan.loop_start_s
+        };
+        {
+            let mut st = self.state.lock().unwrap();
+            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+            let gen_id = st.count_in_gen;
+            st.count_in = Some(ActiveCountIn {
+                gen_id,
+                plan: Arc::new(plan),
+                silent_elapsed_s: 0.0,
+            });
+        }
+        if mode == LoopCountInMode::PreRoll {
+            self.player.play_from(seek_target);
+        } else {
+            self.player.pause_at(seek_target);
+        }
+        self.sync_playback(true, false);
+    }
+
+    pub fn cancel_count_in(&self) -> Option<LoopCountInMode> {
+        let mut st = self.state.lock().unwrap();
+        let prev = st.count_in.take().map(|ci| ci.plan.mode);
+        if prev.is_some() {
+            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+            if !st.enabled {
+                st.stop_flag.store(true, Ordering::Release);
+                st.active_running = false;
+            }
+        }
+        prev
+    }
+
+    pub fn active_count_in_mode(&self) -> Option<LoopCountInMode> {
+        self.state
+            .lock()
+            .unwrap()
+            .count_in
+            .as_ref()
+            .map(|ci| ci.plan.mode)
+    }
+
+    pub fn is_count_in_active(&self) -> bool {
+        self.state.lock().unwrap().count_in.is_some()
+    }
+
+    pub fn count_in_status(&self) -> Option<CountInStatus> {
+        let (plan, silent_elapsed_s) = {
+            let st = self.state.lock().unwrap();
+            let ci = st.count_in.as_ref()?;
+            (ci.plan.clone(), ci.silent_elapsed_s)
+        };
+        let elapsed = match plan.mode {
+            LoopCountInMode::Silent => silent_elapsed_s,
+            LoopCountInMode::PreRoll => {
+                let snap = self.player.snapshot();
+                let audio_now = match snap.pos_mono {
+                    Some(m) if snap.playing => {
+                        snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25)
+                    }
+                    _ => snap.pos,
+                };
+                (audio_now - plan.pre_roll_start_s).max(0.0)
+            }
+        };
+        let beat = plan.beat_number_at(elapsed)?;
+        Some(CountInStatus {
+            mode: plan.mode,
+            beat,
+            total_beats: plan.beat_count,
+        })
+    }
+
+    pub fn current_beats(&self) -> Arc<Vec<BeatEvent>> {
+        self.state.lock().unwrap().beats.clone()
     }
 
     pub fn update_song_schedule(
@@ -537,6 +1148,9 @@ impl PlayMetronome {
 
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
+        if st.count_in.take().is_some() {
+            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+        }
         st.stop_flag.store(true, Ordering::Release);
         st.active_running = false;
     }
@@ -544,7 +1158,13 @@ impl PlayMetronome {
     pub fn sync_playback(&self, mpv_playing: bool, record_busy: bool) {
         let stop_flag = {
             let mut st = self.state.lock().unwrap();
-            let want = st.enabled && mpv_playing && !record_busy;
+            let has_ci = st.count_in.is_some();
+            let ci_silent = st
+                .count_in
+                .as_ref()
+                .map(|c| c.plan.mode == LoopCountInMode::Silent)
+                .unwrap_or(false);
+            let want = (st.enabled || has_ci) && (mpv_playing || ci_silent) && !record_busy;
             if !want {
                 if st.active_running {
                     st.stop_flag.store(true, Ordering::Release);
@@ -567,25 +1187,28 @@ impl PlayMetronome {
 
         thread::spawn(move || {
             let node = format!("bias_guide_metro_{}", std::process::id());
-            let mut proc = match Command::new("pw-cat")
-                .args([
-                    "--playback",
-                    "--raw",
-                    "--format=f32",
-                    &format!("--rate={}", SR),
-                    "--channels=2",
-                    "--latency=10ms",
-                    "-P",
-                    &format!("node.name={}", node),
-                    "-",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
+            let mut proc = match spawn_pw_cat_playback(&node) {
                 Ok(c) => c,
                 Err(_) => {
+                    // Ensure Silent Count-In doesn't strand mpv paused if pw-cat fails to spawn
+                    let resume_fallback = {
+                        let mut st = state_ref.lock().unwrap();
+                        if st
+                            .count_in
+                            .as_ref()
+                            .map(|c| c.plan.mode == LoopCountInMode::Silent)
+                            .unwrap_or(false)
+                        {
+                            st.count_in = None;
+                            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if resume_fallback {
+                        player.resume();
+                    }
                     clear_metro_running(&state_ref, &stop_flag);
                     return;
                 }
@@ -598,15 +1221,171 @@ impl PlayMetronome {
                 }
             }
 
-            let hi_click = make_stick_click(true, 0.68);
-            let lo_click = make_stick_click(false, 0.58);
-            let mut voices: Vec<(bool, isize)> = Vec::new();
+            let click_bank: Vec<(Vec<f32>, Vec<f32>)> = MetronomeSound::ALL
+                .iter()
+                .map(|&s| (make_click(s, true, 0.68), make_click(s, false, 0.58)))
+                .collect();
+            let mut voices: Vec<ClickVoice> = Vec::new();
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
+            let mut seen_ci_gen: Option<u64> = None;
             let mut byte_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 8);
             let chunk_s = METRO_CHUNK_FRAMES as f64 / SR as f64;
 
             while !stop_flag.load(Ordering::Acquire) {
+                let (cont_enabled, cont_beats, ci_opt) = {
+                    let st = state_ref.lock().unwrap();
+                    let ci = st
+                        .count_in
+                        .as_ref()
+                        .map(|c| (c.gen_id, c.plan.clone(), c.silent_elapsed_s));
+                    (st.enabled, st.beats.clone(), ci)
+                };
+
+                if let Some((ci_gen, plan, silent_elapsed)) = ci_opt {
+                    if seen_ci_gen != Some(ci_gen) {
+                        voices.clear();
+                        stream_pos = None;
+                        clock_rate = 1.0;
+                        seen_ci_gen = Some(ci_gen);
+                    }
+
+                    let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
+                        .min(click_bank.len().saturating_sub(1));
+
+                    if plan.mode == LoopCountInMode::Silent {
+                        let win_start = silent_elapsed;
+                        let win_end = win_start + chunk_s;
+                        let active_beats =
+                            select_active_click_beats(cont_enabled, &cont_beats, Some(&plan.beats))
+                                .unwrap_or(&[]);
+                        schedule_beats_in_window(
+                            active_beats,
+                            win_start,
+                            win_end,
+                            cur_sound_idx,
+                            &mut voices,
+                        );
+
+                        render_metro_chunk(
+                            &click_bank,
+                            &mut voices,
+                            live.effective_click_gain(),
+                            &mut byte_buf,
+                        );
+                        if let Some(ref mut s) = stdin {
+                            if s.write_all(&byte_buf).is_err() {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+
+                        let mut finished = false;
+                        let mut keep_running = false;
+                        {
+                            let mut st = state_ref.lock().unwrap();
+                            if let Some(ref mut ci) = st.count_in {
+                                if ci.gen_id == ci_gen {
+                                    ci.silent_elapsed_s = win_end;
+                                    if win_end >= ci.plan.total_dur_s {
+                                        st.count_in = None;
+                                        st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                                        finished = true;
+                                        keep_running = st.enabled;
+                                    }
+                                }
+                            }
+                        }
+                        if finished {
+                            player.resume();
+                            voices.clear();
+                            stream_pos = None;
+                            clock_rate = 1.0;
+                            seen_ci_gen = None;
+                            if !keep_running {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // PreRoll mode: track mpv audio clock across the pre-roll bar into loop_start_s
+                    let snap = player.snapshot();
+                    if !snap.playing {
+                        let mut st = state_ref.lock().unwrap();
+                        if st.count_in.as_ref().map(|c| c.gen_id) == Some(ci_gen) {
+                            st.count_in = None;
+                            st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                        }
+                        break;
+                    }
+                    let audio_now = match snap.pos_mono {
+                        Some(m) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
+                        None => snap.pos,
+                    };
+                    if audio_now >= plan.loop_start_s - 0.005 {
+                        let keep_running = {
+                            let mut st = state_ref.lock().unwrap();
+                            if st.count_in.as_ref().map(|c| c.gen_id) == Some(ci_gen) {
+                                st.count_in = None;
+                                st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                            }
+                            st.enabled
+                        };
+                        voices.clear();
+                        stream_pos = None;
+                        clock_rate = 1.0;
+                        seen_ci_gen = None;
+                        if !keep_running {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    let target_pos = audio_now + LOOKAHEAD_S;
+                    let active_beats =
+                        select_active_click_beats(cont_enabled, &cont_beats, Some(&plan.beats))
+                            .unwrap_or(&[]);
+                    let (win_start, win_end) = advance_pll_window(
+                        target_pos,
+                        chunk_s,
+                        &mut stream_pos,
+                        &mut clock_rate,
+                        &mut voices,
+                        active_beats,
+                        cur_sound_idx,
+                    );
+                    schedule_beats_in_window(
+                        active_beats,
+                        win_start,
+                        win_end,
+                        cur_sound_idx,
+                        &mut voices,
+                    );
+                    render_metro_chunk(
+                        &click_bank,
+                        &mut voices,
+                        live.effective_click_gain(),
+                        &mut byte_buf,
+                    );
+                    if let Some(ref mut s) = stdin {
+                        if s.write_all(&byte_buf).is_err() {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                    continue;
+                }
+
+                // Continuous Play metronome mode (no active Count-In)
+                seen_ci_gen = None;
+                let Some(active_beats) =
+                    select_active_click_beats(cont_enabled, &cont_beats, None)
+                else {
+                    break;
+                };
                 let snap = player.snapshot();
                 if !snap.playing {
                     break;
@@ -616,87 +1395,31 @@ impl PlayMetronome {
                     None => snap.pos,
                 };
                 let target_pos = audio_now + LOOKAHEAD_S;
+                let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
+                    .min(click_bank.len().saturating_sub(1));
 
-                let beats = {
-                    let st = state_ref.lock().unwrap();
-                    if !st.enabled {
-                        break;
-                    }
-                    st.beats.clone()
-                };
-
-                let (win_start, win_end) = match stream_pos {
-                    None => {
-                        voices.clear();
-                        clock_rate = 1.0;
-                        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
-                        if let Some(b) = beats.get(lo_idx) {
-                            if b.time_s <= target_pos + 0.008 {
-                                voices.push((b.accent, 0));
-                            }
-                        }
-                        (target_pos, target_pos + chunk_s)
-                    }
-                    Some(sp) if (target_pos - sp).abs() > 0.08 => {
-                        // Seek or A-B loop wrap: snap immediately
-                        voices.clear();
-                        clock_rate = 1.0;
-                        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
-                        if let Some(b) = beats.get(lo_idx) {
-                            if b.time_s <= target_pos + 0.008 {
-                                voices.push((b.accent, 0));
-                            }
-                        }
-                        (target_pos, target_pos + chunk_s)
-                    }
-                    Some(sp) => {
-                        let err = target_pos - sp;
-                        let desired_rate = if err.abs() <= 0.004 {
-                            1.0
-                        } else {
-                            (1.0 + 0.45 * err).clamp(0.985, 1.015)
-                        };
-                        clock_rate += 0.15 * (desired_rate - clock_rate);
-                        (sp, sp + chunk_s * clock_rate)
-                    }
-                };
-                stream_pos = Some(win_end);
-
-                let span = (win_end - win_start).max(1e-6);
-                let mut idx = beats.partition_point(|b| b.time_s < win_start);
-                while idx < beats.len() && beats[idx].time_s < win_end {
-                    let b = &beats[idx];
-                    let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
-                    let start_off = (frac * METRO_CHUNK_FRAMES as f64)
-                        .round()
-                        .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64)
-                        as isize;
-                    voices.push((b.accent, -start_off));
-                    idx += 1;
-                }
-
-                let click_gain = live.effective_click_gain();
-                byte_buf.clear();
-                for _frame in 0..METRO_CHUNK_FRAMES {
-                    let mut sum = 0.0f32;
-                    for (is_hi, pos) in &mut voices {
-                        if *pos >= 0 {
-                            let clk = if *is_hi { &hi_click } else { &lo_click };
-                            if (*pos as usize) < clk.len() {
-                                sum += clk[*pos as usize] * click_gain;
-                            }
-                        }
-                        *pos += 1;
-                    }
-                    let v = sum.clamp(-0.98, 0.98);
-                    let bytes = v.to_le_bytes();
-                    byte_buf.extend_from_slice(&bytes);
-                    byte_buf.extend_from_slice(&bytes);
-                }
-                voices.retain(|(is_hi, pos)| {
-                    let len = if *is_hi { hi_click.len() } else { lo_click.len() } as isize;
-                    *pos < len
-                });
+                let (win_start, win_end) = advance_pll_window(
+                    target_pos,
+                    chunk_s,
+                    &mut stream_pos,
+                    &mut clock_rate,
+                    &mut voices,
+                    active_beats,
+                    cur_sound_idx,
+                );
+                schedule_beats_in_window(
+                    active_beats,
+                    win_start,
+                    win_end,
+                    cur_sound_idx,
+                    &mut voices,
+                );
+                render_metro_chunk(
+                    &click_bank,
+                    &mut voices,
+                    live.effective_click_gain(),
+                    &mut byte_buf,
+                );
 
                 if let Some(ref mut s) = stdin {
                     if s.write_all(&byte_buf).is_err() {
@@ -714,11 +1437,135 @@ impl PlayMetronome {
     }
 }
 
+fn advance_pll_window(
+    target_pos: f64,
+    chunk_s: f64,
+    stream_pos: &mut Option<f64>,
+    clock_rate: &mut f64,
+    voices: &mut Vec<ClickVoice>,
+    beats: &[BeatEvent],
+    cur_sound_idx: usize,
+) -> (f64, f64) {
+    let win = if stream_pos.is_none_or(|sp| (target_pos - sp).abs() > 0.08) {
+        voices.clear();
+        *clock_rate = 1.0;
+        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
+        if let Some(b) = beats.get(lo_idx) {
+            if b.time_s <= target_pos + 0.008 {
+                voices.push(ClickVoice {
+                    sound_idx: cur_sound_idx,
+                    accent: b.accent,
+                    pos: 0,
+                });
+            }
+        }
+        (target_pos, target_pos + chunk_s)
+    } else {
+        let sp = stream_pos.unwrap();
+        let err = target_pos - sp;
+        let desired_rate = if err.abs() <= 0.004 {
+            1.0
+        } else {
+            (1.0 + 0.45 * err).clamp(0.985, 1.015)
+        };
+        *clock_rate += 0.15 * (desired_rate - *clock_rate);
+        (sp, sp + chunk_s * *clock_rate)
+    };
+    *stream_pos = Some(win.1);
+    win
+}
+
+fn schedule_beats_in_window(
+    beats: &[BeatEvent],
+    win_start: f64,
+    win_end: f64,
+    cur_sound_idx: usize,
+    voices: &mut Vec<ClickVoice>,
+) {
+    let span = (win_end - win_start).max(1e-6);
+    let mut idx = beats.partition_point(|b| b.time_s < win_start);
+    while idx < beats.len() && beats[idx].time_s < win_end {
+        let b = &beats[idx];
+        let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
+        let start_off = (frac * METRO_CHUNK_FRAMES as f64)
+            .round()
+            .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64) as isize;
+        voices.push(ClickVoice {
+            sound_idx: cur_sound_idx,
+            accent: b.accent,
+            pos: -start_off,
+        });
+        idx += 1;
+    }
+}
+
+fn render_metro_chunk(
+    click_bank: &[(Vec<f32>, Vec<f32>)],
+    voices: &mut Vec<ClickVoice>,
+    click_gain: f32,
+    byte_buf: &mut Vec<u8>,
+) {
+    byte_buf.clear();
+    for _frame in 0..METRO_CHUNK_FRAMES {
+        let mut sum = 0.0f32;
+        for v in voices.iter_mut() {
+            if v.pos >= 0 {
+                let (hi_click, lo_click) = &click_bank[v.sound_idx];
+                let clk = if v.accent { hi_click } else { lo_click };
+                if (v.pos as usize) < clk.len() {
+                    sum += clk[v.pos as usize] * click_gain;
+                }
+            }
+            v.pos += 1;
+        }
+        let sample = sum.clamp(-0.98, 0.98);
+        let bytes = sample.to_le_bytes();
+        byte_buf.extend_from_slice(&bytes);
+        byte_buf.extend_from_slice(&bytes);
+    }
+    voices.retain(|v| {
+        let (hi_click, lo_click) = &click_bank[v.sound_idx];
+        let len = if v.accent { hi_click.len() } else { lo_click.len() } as isize;
+        v.pos < len
+    });
+}
+
 fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
     let mut st = state.lock().unwrap();
     if Arc::ptr_eq(&st.stop_flag, sf) {
         st.active_running = false;
     }
+}
+
+/// Play a single non-blocking accented preview click via `pw-cat` at `volume_pct` (0–100%).
+/// Uses its own PipeWire stream so ongoing `mpv` playback is never interrupted.
+pub fn play_click_preview(sound: MetronomeSound, volume_pct: f32) {
+    let click_gain = pct_to_click_gain(volume_pct);
+    if click_gain <= 0.0 {
+        return;
+    }
+    thread::spawn(move || {
+        let node = format!("bias_guide_metro_preview_{}", std::process::id());
+        let Ok(mut proc) = spawn_pw_cat_playback(&node) else {
+            return;
+        };
+
+        let click = make_click(sound, true, 0.68);
+        let tail_frames = (0.025 * SR as f32) as usize;
+        let mut buf = Vec::with_capacity((click.len() + tail_frames) * 8);
+        for &s in &click {
+            let v = (s * click_gain).clamp(-0.98, 0.98).to_le_bytes();
+            buf.extend_from_slice(&v);
+            buf.extend_from_slice(&v);
+        }
+        buf.resize(buf.len() + tail_frames * 8, 0);
+
+        if let Some(mut stdin) = proc.stdin.take() {
+            let _ = stdin.write_all(&buf);
+            let _ = stdin.flush();
+        }
+        let _ = proc.wait();
+    });
 }
 
 #[cfg(test)]
@@ -863,5 +1710,370 @@ mod tests {
             let beats = track_beats_from_onset_envelope(&env, hop_s);
             assert!(beats.len() > 200, "schism beats={}", beats.len());
         }
+    }
+
+    fn mk_mixed_meter_score(bar_defs: &[(i32, i32, i32, f64, f64)]) -> (TabScore, Vec<PlaybackSlot>) {
+        let mut measures = Vec::new();
+        let mut slots = Vec::new();
+        for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
+            measures.push(TabMeasure {
+                index: idx,
+                bar_number,
+                time_num: num,
+                time_den: den,
+                tempo_bpm: 120.0,
+                tempo_changes: vec![],
+                repeat_start: false,
+                repeat_end: 0,
+                alt_endings: vec![],
+                section: String::new(),
+                beats: vec![],
+            });
+            slots.push(PlaybackSlot {
+                slot_idx: idx,
+                measure_idx: idx,
+                bar_number,
+                pass_num: 1,
+                beat_quarters: num as f64 * (4.0 / den as f64),
+                nominal_duration: e - s,
+                start_time: s,
+                end_time: e,
+            });
+        }
+        let score = TabScore {
+            title: "Mixed".to_string(),
+            artist: "Test".to_string(),
+            bar_count: measures.len(),
+            source_path: String::new(),
+            parts: vec![TabPart {
+                index: 0,
+                name: "Bass".to_string(),
+                is_percussion: false,
+                is_fretted: true,
+                string_count: 4,
+                tuning_midi: vec![43, 38, 33, 28],
+                tuning_labels: vec!["G".into(), "D".into(), "A".into(), "E".into()],
+                measures,
+            }],
+        };
+        (score, slots)
+    }
+
+    #[test]
+    fn test_beat_grid_mixed_meter_4_4_7_4_5_8_6_8() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (1, 4, 4, 0.0, 2.0),   // 4 steps @ 0.5s
+            (2, 7, 4, 2.0, 5.5),   // 7 steps @ 0.5s
+            (3, 5, 8, 5.5, 6.75),  // 5 steps @ 0.25s
+            (4, 6, 8, 6.75, 8.25), // 6 steps @ 0.25s (metric count beats = 6!)
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 8.25);
+        assert!(grid.has_tabs);
+        assert_eq!(grid.steps.len(), 22);
+
+        let bar1: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(1)).collect();
+        let bar2: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(2)).collect();
+        let bar3: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(3)).collect();
+        let bar4: Vec<_> = grid.steps.iter().filter(|st| st.bar == Some(4)).collect();
+        assert_eq!(bar1.len(), 4);
+        assert_eq!(bar2.len(), 7);
+        assert_eq!(bar3.len(), 5);
+        assert_eq!(bar4.len(), 6);
+        assert_eq!(bar4[0].beats_in_bar, 6);
+        assert_eq!(bar4[5].beat, 6);
+        assert!((bar4[5].start_s - 8.0).abs() < 1e-6);
+        assert!((bar4[5].end_s - 8.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_beat_grid_snapping_and_default_labels() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (13, 4, 4, 24.0, 26.0),
+            (14, 4, 4, 26.0, 28.0),
+            (15, 4, 4, 28.0, 30.0),
+            (16, 4, 4, 30.0, 32.0),
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 32.0);
+
+        // Whole-bar range Bars 13–16
+        let (s, e) = grid.snap_range(24.05, 31.95).unwrap();
+        assert!((s.start_s - 24.0).abs() < 1e-6);
+        assert!((e.end_s - 32.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(s, e), "Bars 13–16");
+
+        // Single whole bar Bar 13
+        let (s1, e1) = grid
+            .snap_coord_range(
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 1 },
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 4 },
+            )
+            .unwrap();
+        assert_eq!(format_default_loop_label(s1, e1), "Bar 13");
+
+        // Sub-bar across bars (even when supplied reversed)
+        let (sr, er) = grid
+            .snap_coord_range(
+                &crate::song_store::LoopCoord { bar: 15, pass: 1, beat: 2 },
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 3 },
+            )
+            .unwrap();
+        assert!((sr.start_s - 25.0).abs() < 1e-6);
+        assert!((er.end_s - 29.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(sr, er), "Bar 13.3 – 15.2");
+
+        // Single beat Bar 13.2
+        let (sb, eb) = grid
+            .snap_coord_range(
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 2 },
+                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 2 },
+            )
+            .unwrap();
+        assert!((sb.start_s - 24.5).abs() < 1e-6);
+        assert!((eb.end_s - 25.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(sb, eb), "Bar 13.2");
+    }
+
+    #[test]
+    fn test_beat_grid_step_start_end_clamping() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (1, 4, 4, 0.0, 2.0),
+            (2, 5, 8, 2.0, 3.25),
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 3.25);
+
+        // Start at Bar 1 beat 4 (1.5s), End at Bar 2 beat 1 (2.25s)
+        let (s1, e1) = grid.step_range_start(1.5, 2.25, 1).unwrap();
+        assert_eq!((s1.bar, s1.beat), (Some(2), 1));
+        assert_eq!((e1.bar, e1.beat), (Some(2), 1));
+
+        // Stepping start forward again clamps to min 1 beat length
+        let (s2, e2) = grid.step_range_start(s1.start_s, e1.end_s, 1).unwrap();
+        assert_eq!(s2.index, e2.index);
+
+        // Stepping end backward from single-beat range clamps to min 1 beat length
+        let (s3, e3) = grid.step_range_end(s2.start_s, e2.end_s, -1).unwrap();
+        assert_eq!(s3.index, e3.index);
+
+        // Stepping start past beginning clamps to step 0
+        let (s4, _) = grid.step_range_start(0.0, 0.5, -5).unwrap();
+        assert_eq!(s4.index, 0);
+
+        // Stepping end past end clamps to last step
+        let (_, e5) = grid.step_range_end(2.75, 3.0, 99).unwrap();
+        assert_eq!(e5.index, grid.steps.len() - 1);
+    }
+
+    #[test]
+    fn test_beat_grid_drum_onset_fallback() {
+        let beats = vec![
+            BeatEvent { time_s: 0.0, accent: true },
+            BeatEvent { time_s: 0.5, accent: false },
+            BeatEvent { time_s: 1.0, accent: false },
+            BeatEvent { time_s: 1.5, accent: false },
+            BeatEvent { time_s: 2.0, accent: true },
+            BeatEvent { time_s: 2.5, accent: false },
+        ];
+        let grid = build_beat_grid_from_beats(&beats, 3.0);
+        assert!(!grid.has_tabs);
+        assert_eq!(grid.steps.len(), 6);
+        assert_eq!(grid.steps[0].bar, None);
+        assert_eq!(grid.steps[0].beat, 1);
+        assert_eq!(grid.steps[4].beat, 1);
+        let (s, e) = grid.snap_range(0.48, 2.02).unwrap();
+        assert!((s.start_s - 0.5).abs() < 1e-6);
+        assert!((e.end_s - 2.0).abs() < 1e-6);
+        assert_eq!(format_default_loop_label(s, e), "0:01 – 0:02");
+        let (s_next, e_next) = grid.step_range_end(s.start_s, e.end_s, 1).unwrap();
+        assert!((s_next.start_s - 0.5).abs() < 1e-6);
+        assert!((e_next.end_s - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_plan_loop_count_in_preroll_silent_and_zero_fallback() {
+        let (score, slots) = mk_mixed_meter_score(&[
+            (1, 4, 4, 0.0, 2.0),   // 4 beats @ 0.5s (bar dur 2.0s)
+            (2, 4, 4, 2.0, 4.0),   // 4 beats @ 0.5s (bar dur 2.0s)
+            (3, 7, 4, 4.0, 7.5),   // 7 beats @ 0.5s (bar dur 3.5s)
+            (4, 5, 8, 7.5, 8.75),  // 5 beats @ 0.25s (bar dur 1.25s)
+            (5, 6, 8, 8.75, 10.25), // 6 beats @ 0.25s (bar dur 1.5s)
+        ]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 10.25);
+
+        // 1. PreRoll at bar 2 (loop_start = 2.0, bar dur = 2.0 -> pre_roll_start = 0.0)
+        let p_pre = plan_loop_count_in(&grid, 2.0, false);
+        assert_eq!(p_pre.mode, LoopCountInMode::PreRoll);
+        assert!(!p_pre.auto_fallback_silent);
+        assert_eq!(p_pre.beat_count, 4);
+        assert!((p_pre.beat_dur_s - 0.5).abs() < 1e-6);
+        assert!((p_pre.total_dur_s - 2.0).abs() < 1e-6);
+        assert!((p_pre.pre_roll_start_s - 0.0).abs() < 1e-6);
+        assert_eq!(p_pre.beats.len(), 4);
+        assert!(p_pre.beats[0].accent && (p_pre.beats[0].time_s - 0.0).abs() < 1e-6);
+        assert!(!p_pre.beats[1].accent && (p_pre.beats[1].time_s - 0.5).abs() < 1e-6);
+        assert!(!p_pre.beats[3].accent && (p_pre.beats[3].time_s - 1.5).abs() < 1e-6);
+
+        // 2. Auto-fallback to Silent when less than 1 full bar before loop start (0:00 and 1.0s)
+        let p_zero = plan_loop_count_in(&grid, 0.0, false);
+        assert_eq!(p_zero.mode, LoopCountInMode::Silent);
+        assert!(p_zero.auto_fallback_silent);
+        assert_eq!(p_zero.beat_count, 4);
+        assert!((p_zero.pre_roll_start_s - 0.0).abs() < 1e-6);
+        assert!(p_zero.beats[0].accent && (p_zero.beats[0].time_s - 0.0).abs() < 1e-6);
+        assert!((p_zero.beats[3].time_s - 1.5).abs() < 1e-6);
+
+        let p_short = plan_loop_count_in(&grid, 1.0, false);
+        assert_eq!(p_short.mode, LoopCountInMode::Silent);
+        assert!(p_short.auto_fallback_silent);
+        assert!((p_short.loop_start_s - 1.0).abs() < 1e-6);
+        assert!((p_short.pre_roll_start_s - 1.0).abs() < 1e-6);
+
+        // 3. Explicit Silent Count-In even when plenty of audio exists before loop start
+        let p_sil = plan_loop_count_in(&grid, 4.0, true);
+        assert_eq!(p_sil.mode, LoopCountInMode::Silent);
+        assert!(!p_sil.auto_fallback_silent);
+        assert_eq!(p_sil.beat_count, 7);
+        assert!((p_sil.beat_dur_s - 0.5).abs() < 1e-6);
+        assert!((p_sil.total_dur_s - 3.5).abs() < 1e-6);
+        assert_eq!(p_sil.beats.len(), 7);
+        assert!(p_sil.beats[0].accent && (p_sil.beats[0].time_s - 0.0).abs() < 1e-6);
+        assert!(!p_sil.beats[6].accent && (p_sil.beats[6].time_s - 3.0).abs() < 1e-6);
+        assert_eq!(p_sil.beat_number_at(-0.01), None);
+        assert_eq!(p_sil.beat_number_at(0.0), Some(1));
+        assert_eq!(p_sil.beat_number_at(0.49), Some(1));
+        assert_eq!(p_sil.beat_number_at(0.50), Some(2));
+        assert_eq!(p_sil.beat_number_at(3.49), Some(7));
+        assert_eq!(p_sil.beat_number_at(3.50), None);
+
+        // 4. 5/8 and 6/8 start bars match metric beat count and tempo
+        let p_58 = plan_loop_count_in(&grid, 7.5, false);
+        assert_eq!(p_58.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p_58.beat_count, 5);
+        assert!((p_58.beat_dur_s - 0.25).abs() < 1e-6);
+        assert!((p_58.total_dur_s - 1.25).abs() < 1e-6);
+        assert!((p_58.pre_roll_start_s - 6.25).abs() < 1e-6);
+
+        let p_68 = plan_loop_count_in(&grid, 8.75, false);
+        assert_eq!(p_68.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p_68.beat_count, 6);
+        assert!((p_68.beat_dur_s - 0.25).abs() < 1e-6);
+        assert!((p_68.total_dur_s - 1.5).abs() < 1e-6);
+        assert!((p_68.pre_roll_start_s - 7.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_plan_loop_count_in_no_tabs_4_beat_fallback() {
+        // 150 BPM -> 0.4s per beat -> 1.6s bar
+        let beats: Vec<BeatEvent> = (0..20)
+            .map(|i| BeatEvent {
+                time_s: i as f64 * 0.4,
+                accent: i % 4 == 0,
+            })
+            .collect();
+        let grid = build_beat_grid_from_beats(&beats, 8.0);
+        assert!(!grid.has_tabs);
+
+        let p = plan_loop_count_in(&grid, 3.2, false);
+        assert_eq!(p.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p.beat_count, 4);
+        assert!((p.beat_dur_s - 0.4).abs() < 1e-6);
+        assert!((p.total_dur_s - 1.6).abs() < 1e-6);
+        assert!((p.pre_roll_start_s - 1.6).abs() < 1e-6);
+
+        // Near 0:00 without Tabs falls back to Silent 4-beat count-in
+        let p_near0 = plan_loop_count_in(&grid, 0.8, false);
+        assert_eq!(p_near0.mode, LoopCountInMode::Silent);
+        assert!(p_near0.auto_fallback_silent);
+        assert_eq!(p_near0.beat_count, 4);
+        assert!((p_near0.beat_dur_s - 0.4).abs() < 1e-6);
+
+        // Empty beat grid defaults to 4 beats at 120 BPM (0.5s)
+        let empty = BeatGrid {
+            steps: vec![],
+            has_tabs: false,
+            duration_s: 0.0,
+        };
+        let p_empty = plan_loop_count_in(&empty, 4.0, false);
+        assert_eq!(p_empty.mode, LoopCountInMode::PreRoll);
+        assert_eq!(p_empty.beat_count, 4);
+        assert!((p_empty.beat_dur_s - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_select_active_click_beats_count_in_always_fires_and_no_double_click() {
+        let continuous = vec![BeatEvent { time_s: 2.0, accent: true }];
+        let count_in = vec![
+            BeatEvent { time_s: 0.0, accent: true },
+            BeatEvent { time_s: 0.5, accent: false },
+        ];
+
+        // Continuous OFF, no Count-In -> silent
+        assert_eq!(select_active_click_beats(false, &continuous, None), None);
+        // Continuous ON, no Count-In -> continuous schedule
+        assert_eq!(
+            select_active_click_beats(true, &continuous, None),
+            Some(continuous.as_slice())
+        );
+        // Continuous OFF, Count-In active -> Count-In clicks STILL fire
+        assert_eq!(
+            select_active_click_beats(false, &continuous, Some(&count_in)),
+            Some(count_in.as_slice())
+        );
+        // Continuous ON, Count-In active -> Count-In REPLACES continuous (no double-click)
+        assert_eq!(
+            select_active_click_beats(true, &continuous, Some(&count_in)),
+            Some(count_in.as_slice())
+        );
+    }
+
+    #[test]
+    fn test_resolve_saved_loop_bounds_follows_shifted_grid_and_falls_back() {
+        let (score_b, slots_b) = mk_mixed_meter_score(&[
+            (1, 4, 4, 5.0, 7.0),
+            (2, 4, 4, 7.0, 9.0),
+            (3, 4, 4, 9.0, 11.0),
+        ]);
+        let grid_shifted = build_beat_grid_from_tabs(&score_b, &slots_b, 0, 11.0);
+
+        let with_coords = crate::song_store::SavedLoop {
+            id: "l1".to_string(),
+            label: "Bar 2".to_string(),
+            start_s: 2.0,
+            end_s: 4.0,
+            start_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 4 }),
+        };
+        assert_eq!(
+            resolve_saved_loop_bounds(&with_coords, Some(&grid_shifted)),
+            (7.0, 9.0)
+        );
+        // No grid falls back to stored timestamps
+        assert_eq!(resolve_saved_loop_bounds(&with_coords, None), (2.0, 4.0));
+
+        let no_coords = crate::song_store::SavedLoop {
+            id: "l2".to_string(),
+            label: "Stored".to_string(),
+            start_s: 1.25,
+            end_s: 3.75,
+            start_coord: None,
+            end_coord: None,
+        };
+        assert_eq!(
+            resolve_saved_loop_bounds(&no_coords, Some(&grid_shifted)),
+            (1.25, 3.75)
+        );
+
+        // Unmatched bar coord falls back cleanly
+        let missing_bar = crate::song_store::SavedLoop {
+            id: "l3".to_string(),
+            label: "Missing".to_string(),
+            start_s: 8.0,
+            end_s: 10.0,
+            start_coord: Some(LoopCoord { bar: 99, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 100, pass: 1, beat: 4 }),
+        };
+        assert_eq!(
+            resolve_saved_loop_bounds(&missing_bar, Some(&grid_shifted)),
+            (8.0, 10.0)
+        );
     }
 }

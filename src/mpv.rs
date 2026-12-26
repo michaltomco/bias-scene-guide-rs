@@ -413,6 +413,77 @@ impl MpvPlayer {
         }
     }
 
+    pub fn resume(&self) {
+        let alive = {
+            let mut st = self.state.lock().unwrap();
+            if !st.ready {
+                return;
+            }
+            st.playing = true;
+            st.pos_mono = Instant::now();
+            st.has_pos_mono = true;
+            Self::alive_locked(&mut st)
+        };
+        if alive {
+            self.signal_poll();
+            let this = self.clone();
+            std::thread::spawn(move || {
+                this.ipc(&json!(["set_property", "pause", false]), 300);
+            });
+        }
+    }
+
+    fn seek_and_set_paused(&self, sec: f64, paused: bool) {
+        let (ready, seq, target) = {
+            let mut st = self.state.lock().unwrap();
+            let target = if st.duration > 0.0 {
+                sec.clamp(0.0, (st.duration - 0.1).max(0.0))
+            } else {
+                sec.max(0.0)
+            };
+            st.pos = target;
+            st.pos_mono = Instant::now();
+            st.has_pos_mono = true;
+            st.seek_target = Some(target);
+            st.seek_guard_until = Some(Instant::now() + Duration::from_millis(450));
+            st.seek_seq += 1;
+            st.playing = !paused;
+            let seq = st.seek_seq;
+            if st.ready {
+                st.seek_inflight += 1;
+            }
+            (st.ready, seq, target)
+        };
+        if ready {
+            let this = self.clone();
+            std::thread::spawn(move || {
+                if this.state.lock().unwrap().seek_seq == seq {
+                    if paused {
+                        this.ipc(&json!(["set_property", "pause", true]), 300);
+                        this.ipc(&json!(["seek", target, "absolute", "exact"]), 300);
+                    } else {
+                        this.ipc(&json!(["seek", target, "absolute", "exact"]), 300);
+                        this.ipc(&json!(["set_property", "pause", false]), 300);
+                    }
+                }
+                {
+                    let mut st = this.state.lock().unwrap();
+                    st.seek_inflight = st.seek_inflight.saturating_sub(1);
+                }
+                this.signal_poll();
+            });
+        }
+    }
+
+    pub fn play_from(&self, sec: f64) {
+        self.seek_and_set_paused(sec, false);
+    }
+
+    pub fn pause_at(&self, sec: f64) {
+        self.seek_and_set_paused(sec, true);
+    }
+
+    #[allow(dead_code)]
     pub fn set_file_loop(&self, enabled: bool) {
         let alive = {
             let mut st = self.state.lock().unwrap();

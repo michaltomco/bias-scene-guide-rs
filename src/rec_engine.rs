@@ -1,10 +1,10 @@
 use crate::rec_audio::{
-    PreparedSlotLayout, WaveformPeaks, REC_CHUNK_FRAMES, SR,
+    MetronomeSound, PreparedSlotLayout, WaveformPeaks, REC_CHUNK_FRAMES, SR,
 };
 use crate::rec_store::{ManifestStore, RecordingSlot, TakeRecord};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -50,6 +50,7 @@ pub struct LiveMixParams {
     pub backing: Arc<Mutex<Arc<Vec<f32>>>>,
     volume_bits: Arc<AtomicU32>,
     click_gain_bits: Arc<AtomicU32>,
+    metronome_sound_id: Arc<AtomicU8>,
     pub muted: Arc<AtomicBool>,
     pub count_in_enabled: Arc<AtomicBool>,
     pub riff_click_enabled: Arc<AtomicBool>,
@@ -61,10 +62,19 @@ impl LiveMixParams {
             backing: Arc::new(Mutex::new(initial_backing)),
             volume_bits: Arc::new(AtomicU32::new(volume_0_1.clamp(0.0, 1.0).to_bits())),
             click_gain_bits: Arc::new(AtomicU32::new(pct_to_click_gain(click_pct).to_bits())),
+            metronome_sound_id: Arc::new(AtomicU8::new(MetronomeSound::Woodblock.as_u8())),
             muted: Arc::new(AtomicBool::new(muted)),
             count_in_enabled: Arc::new(AtomicBool::new(true)),
             riff_click_enabled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn metronome_sound(&self) -> MetronomeSound {
+        MetronomeSound::from_u8(self.metronome_sound_id.load(Ordering::Relaxed))
+    }
+
+    pub fn set_metronome_sound(&self, sound: MetronomeSound) {
+        self.metronome_sound_id.store(sound.as_u8(), Ordering::Relaxed);
     }
 
     pub fn set_backing(&self, backing: Arc<Vec<f32>>) {
@@ -744,5 +754,11 @@ mod tests {
         assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
         live.muted.store(true, Ordering::Relaxed);
         assert_eq!(live.effective_click_gain(), 0.0);
+
+        // Shared metronome sound preset across clones
+        let live_clone = live.clone();
+        assert_eq!(live.metronome_sound(), crate::rec_audio::MetronomeSound::Woodblock);
+        live_clone.set_metronome_sound(crate::rec_audio::MetronomeSound::Cowbell);
+        assert_eq!(live.metronome_sound(), crate::rec_audio::MetronomeSound::Cowbell);
     }
 }

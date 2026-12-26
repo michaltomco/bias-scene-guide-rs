@@ -1,6 +1,9 @@
 use crate::gp_parser::{self, PlaybackSlot, TabScore};
 use crate::hypr::{self, all_presets_list, BiasWinState};
 use crate::icons;
+use crate::instrument_audio::{
+    InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT,
+};
 use crate::metronome::{self, PlayMetronome};
 use crate::midi::{send_preset_midi, send_scene_midi};
 use crate::mpv::MpvPlayer;
@@ -10,10 +13,10 @@ use crate::rec_audio::{
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, ManifestStore, RecordingSlot};
 use crate::song_store::{
-    self, Marker, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
+    self, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
 };
 use crate::tab_store::{self, SyncAnchor};
-use crate::tab_view::TabCanvas;
+use crate::tab_view::{BeatPick, TabCanvas};
 use crate::util::{
     ctl_sock_path, fmt_offset, fmt_time, fmt_time_cs, mtime_secs, parse_offset, parse_time,
     songs_dir_path, songs_file_path, state_file_path,
@@ -48,6 +51,7 @@ use std::time::Instant;
 
 thread_local! {
     static WATCH_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    static INST_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static REC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
 }
@@ -59,6 +63,19 @@ const SEEK_STEP: f64 = 5.0;
 const VOL_STEP: f64 = 5.0;
 const LOOP_NUDGE: f64 = 0.25;
 const TAB_NUDGE: f64 = 0.05;
+const DROPDOWN_GAP_Y: f64 = 4.0;
+const DROPDOWN_EDGE_PAD: i32 = 12;
+const DROPDOWN_BOTTOM_PAD: i32 = 16;
+const SOUND_DROPDOWN_W: i32 = 288;
+const EDIT_DROPDOWN_W: i32 = 310;
+const EDIT_DROPDOWN_EXTRA_H: i32 = 62;
+const EDIT_DROPDOWN_MIN_H: i32 = 84;
+const EDIT_DROPDOWN_MAX_H: i32 = 460;
+const LOOPER_DROPDOWN_W: i32 = 328;
+const LOOPER_DROPDOWN_EXTRA_H: i32 = 196;
+const LOOPER_DROPDOWN_MIN_H: i32 = 84;
+const LOOPER_DROPDOWN_MAX_H: i32 = 340;
+const METRO_DROPDOWN_W: i32 = 232;
 const WIDTH_PRESETS: [i32; 4] = [720, 860, 1040, 1260];
 const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
 
@@ -138,7 +155,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-btn:hover { background: #383838; color: #efefef; }
 .edit-btn.edit-on { background: #ea9e24; color: #141414; }
 .edit-btn.edit-on:hover { background: #f0ab3a; color: #141414; }
-.edit-drawer { background: #161616; border-radius: 8px; padding: 8px 10px; }
+.edit-drawer { padding: 8px 10px; }
 .edit-hdr { font: 700 10px sans-serif; color: #6e6e6e; }
 .edit-ord { font: 600 11px monospace; color: #888888; }
 .edit-scene-group { background: #222222; border-radius: 6px; padding: 2px; }
@@ -167,22 +184,44 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-btn:hover { background: #383838; color: #efefef; }
 .loop-btn.loop-on { background: #ea9e24; color: #141414; }
 .loop-btn.loop-on:hover { background: #f0ab3a; color: #141414; }
-.loop-drawer { background: #161616; border-radius: 8px; padding: 8px 10px; }
+.loop-drawer { padding: 8px 10px; }
+.loop-hdr { font: 700 10px sans-serif; color: #888888; letter-spacing: 0.6px; }
+.loop-power-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 8px; }
+.loop-power-btn:hover { background: #383838; color: #efefef; }
+.loop-power-btn.power-on { background: #ea9e24; color: #141414; }
+.loop-power-btn.power-on:hover { background: #f0ab3a; color: #141414; }
+.loop-toggle-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 9px; }
+.loop-toggle-btn:hover { background: #383838; color: #efefef; }
+.loop-toggle-btn.loop-toggle-on { background: #ea9e24; color: #141414; }
+.loop-toggle-btn.loop-toggle-on:hover { background: #f0ab3a; color: #141414; }
+.loop-toggle-btn.dim { opacity: 0.6; }
+.count-in-badge { background: #ea9e24; color: #141414; border-radius: 4px; font: 700 11px monospace; padding: 0 8px; }
+.count-in-badge.count-in-preroll { background: rgba(234, 158, 36, 0.25); color: #f6b84a; }
 .loop-ab-lbl { font: 700 10px sans-serif; color: #888888; }
+.loop-time-val { background: #222222; border: 1px solid #363636; border-radius: 5px; font: 600 12px monospace; color: #efefef; min-height: 24px; padding: 0 6px; }
+.loop-time-val.dim { color: #6e6e6e; }
 .loop-dash { font: 600 12px monospace; color: #6e6e6e; }
 .loop-nudge { background: #2c2c2c; color: #b0b0b0; border-radius: 5px; font-size: 13px; font-weight: bold; min-width: 22px; min-height: 24px; padding: 0; }
 .loop-nudge:hover { background: #383838; color: #efefef; }
-.loop-row-box { background: #222222; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; }
-.loop-row-box.in-loop { background: rgba(234, 158, 36, 0.10); border-color: rgba(234, 158, 36, 0.35); }
-.loop-ab-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 5px; font-size: 11px; font-weight: bold; min-width: 26px; min-height: 22px; padding: 0; }
-.loop-ab-btn:hover { background: #383838; color: #efefef; }
-.loop-ab-btn.ab-on { background: #ea9e24; color: #141414; }
-.loop-badge { border-radius: 4px; font-size: 11px; font-weight: bold; min-width: 22px; min-height: 20px; padding: 0 4px; }
-.loop-badge.sc-on-1 { background: #eb9e24; color: #141414; }
-.loop-badge.sc-on-2 { background: #e07557; color: #141414; }
-.loop-badge.sc-on-3 { background: #5cbdb8; color: #141414; }
-.loop-badge.sc-on-4 { background: #eb5752; color: #141414; }
-.loop-range { font: 600 12px monospace; color: #efefef; }
+.loop-nudge:disabled { background: #222222; color: #505050; }
+.loop-row-box { background: #222222; border: 1px solid transparent; border-radius: 6px; padding: 3px 6px; }
+.loop-row-box.in-loop { background: rgba(234, 158, 36, 0.14); border-color: rgba(234, 158, 36, 0.65); }
+.loop-select-btn { background: transparent; border-radius: 4px; padding: 1px 2px; min-height: 22px; }
+.loop-select-btn:hover { background: rgba(255, 255, 255, 0.05); }
+.loop-name { font: 600 12px sans-serif; color: #efefef; }
+.loop-row-box.in-loop .loop-name { color: #f6b84a; }
+.loop-time-meta { font: 600 10px monospace; color: #888888; }
+.loop-rename-btn { background: transparent; color: #7a7a7a; border-radius: 4px; font-size: 11px; min-width: 20px; min-height: 20px; padding: 0; }
+.loop-rename-btn:hover { background: #333333; color: #efefef; }
+.loop-rename-entry { background: #181818; color: #efefef; border: 1px solid #ea9e24; border-radius: 4px; font: 600 12px sans-serif; min-height: 22px; padding: 0 5px; caret-color: #ea9e24; outline: none; box-shadow: none; }
+.loop-scene-hdr { font: 700 9px sans-serif; color: #6e6e6e; letter-spacing: 0.5px; }
+.loop-scene-chip { background: #262626; color: #efefef; border-radius: 5px; font: 600 10px monospace; min-height: 22px; padding: 0 7px; }
+.loop-scene-chip:hover { background: #343434; }
+.loop-scene-dot { border-radius: 3px; font: 700 9px sans-serif; min-width: 14px; min-height: 14px; padding: 0 2px; }
+.loop-scene-dot.sc-on-1 { background: #eb9e24; color: #141414; }
+.loop-scene-dot.sc-on-2 { background: #e07557; color: #141414; }
+.loop-scene-dot.sc-on-3 { background: #5cbdb8; color: #141414; }
+.loop-scene-dot.sc-on-4 { background: #eb5752; color: #141414; }
 .tabs-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
 .tabs-btn:hover { background: #383838; color: #efefef; }
 .tabs-btn.tabs-on { background: #ea9e24; color: #141414; }
@@ -262,11 +301,355 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rec-take-btn.take-playing { background: #5cbdb8; color: #141414; }
 .rec-take-del:hover { background: rgba(235, 87, 82, 0.22); color: #eb5752; }
 .rec-tabs-frame { background: #121212; border: 1px solid #262626; border-radius: 6px; }
-.metro-box { background: #222222; border-radius: 8px; padding: 0 7px 0 0; min-height: 30px; }
 .metro-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 26px; min-height: 30px; padding: 0; }
 .metro-btn:hover { background: #383838; color: #efefef; }
 .metro-btn.metro-on { background: #ea9e24; color: #141414; }
+.metro-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
+.metro-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; padding: 3px 9px; font: 700 10px sans-serif; min-height: 24px; }
+.metro-power-btn:hover { background: #383838; color: #ffffff; }
+.metro-power-btn.metro-on { background: #ea9e24; color: #141414; }
+.metro-power-btn.metro-on:hover { background: #f0ab3a; color: #141414; }
+.metro-preset-btn { background: #262626; color: #cfcfcf; border-radius: 6px; padding: 5px 10px; font: 600 11px sans-serif; min-height: 26px; }
+.metro-preset-btn:hover { background: #363636; color: #ffffff; }
+.metro-preset-btn.metro-preset-on { background: #ea9e24; color: #141414; }
+.metro-preset-btn.metro-preset-on:hover { background: #f0ab3a; color: #141414; }
+.vol-btn.sound-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
+.sound-drawer { padding: 8px 10px; }
+.sound-row { background: #222222; border-radius: 7px; padding: 5px 8px; }
+.sound-row.vol-muted .vol-scale highlight { background: #555555; }
+.sound-row.vol-muted .vol-pct { color: #555555; }
+.sound-row.sound-row-disabled { opacity: 0.45; }
+.sound-row.sound-row-disabled .vol-scale highlight { background: #555555; }
+.sound-lbl { font: 700 10px sans-serif; color: #8c8c8c; }
+.sound-mute-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 24px; min-height: 24px; padding: 0; }
+.sound-mute-btn:hover { background: #383838; color: #efefef; }
+.toolbar-dropdown { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65); }
 "#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+enum DropdownAlign {
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DropdownPos {
+    margin_start: i32,
+    margin_top: i32,
+    max_height: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolbarDropdown {
+    Metronome,
+    Sound,
+    Edit,
+    Looper,
+}
+
+impl ToolbarDropdown {
+    const ALL: &'static [ToolbarDropdown] = &[
+        ToolbarDropdown::Metronome,
+        ToolbarDropdown::Sound,
+        ToolbarDropdown::Edit,
+        ToolbarDropdown::Looper,
+    ];
+}
+
+fn compute_floating_dropdown_pos(
+    anchor_x: f64,
+    anchor_y: f64,
+    anchor_w: f64,
+    anchor_h: f64,
+    dropdown_w: i32,
+    overlay_w: i32,
+    overlay_h: i32,
+    extra_h: i32,
+    min_h: i32,
+    max_h: i32,
+    align: DropdownAlign,
+) -> DropdownPos {
+    let raw_x = match align {
+        DropdownAlign::Start => anchor_x,
+        DropdownAlign::Center => anchor_x + (anchor_w - dropdown_w as f64) * 0.5,
+        DropdownAlign::End => anchor_x + anchor_w - dropdown_w as f64,
+    };
+    let min_x = if overlay_w >= dropdown_w + 2 * DROPDOWN_EDGE_PAD {
+        DROPDOWN_EDGE_PAD
+    } else {
+        0
+    };
+    let max_x = (overlay_w - dropdown_w - min_x).max(min_x);
+    let margin_start = (raw_x.round() as i32).clamp(min_x, max_x);
+    let margin_top = ((anchor_y + anchor_h + DROPDOWN_GAP_Y).round() as i32).max(4);
+    let eff_min = min_h.min(max_h);
+    let max_height = (overlay_h - margin_top - DROPDOWN_BOTTOM_PAD - extra_h).clamp(eff_min, max_h);
+    DropdownPos {
+        margin_start,
+        margin_top,
+        max_height,
+    }
+}
+
+fn configure_floating_dropdown(overlay: &Overlay, drawer: &gtk4::Box, width: i32) {
+    drawer.add_css_class("toolbar-dropdown");
+    drawer.set_halign(Align::Start);
+    drawer.set_valign(Align::Start);
+    if width > 0 {
+        drawer.set_size_request(width, -1);
+    }
+    drawer.set_visible(false);
+    overlay.add_overlay(drawer);
+    overlay.set_measure_overlay(drawer, false);
+}
+
+fn position_floating_dropdown(
+    a: &App,
+    drawer: &gtk4::Box,
+    anchor: &Button,
+    align: DropdownAlign,
+    scroll: Option<(&ScrolledWindow, i32, i32, i32)>,
+) {
+    let Some(ref ov) = a.card_overlay else {
+        return;
+    };
+    let ov_w = if ov.width() > 0 { ov.width() } else { a.size.0.max(320) };
+    let ov_h = if ov.height() > 0 { ov.height() } else { a.size.1.max(260) };
+    let nat_w = drawer.measure(Orientation::Horizontal, -1).1;
+    let (req_w, _) = drawer.size_request();
+    let dropdown_w = if drawer.width() > 0 {
+        drawer.width()
+    } else if nat_w > 0 {
+        nat_w
+    } else {
+        req_w.max(0)
+    };
+    let (ax, ay, aw, ah) = if let Some(bounds) = anchor.compute_bounds(ov) {
+        (
+            bounds.x() as f64,
+            bounds.y() as f64,
+            bounds.width() as f64,
+            bounds.height() as f64,
+        )
+    } else {
+        let aw = anchor.width().max(26) as f64;
+        let ah = anchor.height().max(30) as f64;
+        let ax = match align {
+            DropdownAlign::Start => DROPDOWN_EDGE_PAD as f64,
+            DropdownAlign::Center => (ov_w as f64 - aw) * 0.5,
+            DropdownAlign::End => (ov_w as f64 - DROPDOWN_EDGE_PAD as f64 - aw).max(0.0),
+        };
+        (ax, 40.0, aw, ah)
+    };
+    let (extra_h, min_h, max_h) = scroll.map(|(_, e, mn, mx)| (e, mn, mx)).unwrap_or((0, 0, ov_h));
+    let pos = compute_floating_dropdown_pos(
+        ax, ay, aw, ah, dropdown_w, ov_w, ov_h, extra_h, min_h, max_h, align,
+    );
+    if drawer.margin_start() != pos.margin_start {
+        drawer.set_margin_start(pos.margin_start);
+    }
+    if drawer.margin_top() != pos.margin_top {
+        drawer.set_margin_top(pos.margin_top);
+    }
+    if let Some((sw, _, _, _)) = scroll {
+        sw.set_max_content_height(pos.max_height);
+    }
+}
+
+fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
+    match which {
+        ToolbarDropdown::Metronome => a.metro_open,
+        ToolbarDropdown::Sound => a.sound_open,
+        ToolbarDropdown::Edit => a.edit_open,
+        ToolbarDropdown::Looper => a.loop_open,
+    }
+}
+
+fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>, Option<gtk4::Box>) {
+    match which {
+        ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
+        ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
+        ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
+        ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
+    }
+}
+
+fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
+    match which {
+        ToolbarDropdown::Metronome => set_metronome_open(app, open),
+        ToolbarDropdown::Sound => set_sound_open(app, open),
+        ToolbarDropdown::Edit => set_edit_open(app, open),
+        ToolbarDropdown::Looper => set_loop_open(app, open),
+    }
+}
+
+fn close_other_toolbar_dropdowns(app: &Rc<RefCell<App>>, keep: Option<ToolbarDropdown>) {
+    for &dd in ToolbarDropdown::ALL {
+        if Some(dd) == keep {
+            continue;
+        }
+        if toolbar_dropdown_is_open(&app.borrow(), dd) {
+            set_toolbar_dropdown_open(app, dd, false);
+        }
+    }
+}
+
+fn first_open_toolbar_dropdown(a: &App) -> Option<ToolbarDropdown> {
+    ToolbarDropdown::ALL
+        .iter()
+        .copied()
+        .find(|&dd| toolbar_dropdown_is_open(a, dd))
+}
+
+fn active_toolbar_dropdown_to_close_on_click(
+    a: &App,
+    picked: Option<&Widget>,
+) -> Option<ToolbarDropdown> {
+    for &dd in ToolbarDropdown::ALL {
+        if !toolbar_dropdown_is_open(a, dd) {
+            continue;
+        }
+        let (btn, drawer) = toolbar_dropdown_widgets(a, dd);
+        if !is_descendant(picked, btn.as_ref().map(|w| w.upcast_ref()))
+            && !is_descendant(picked, drawer.as_ref().map(|w| w.upcast_ref()))
+        {
+            return Some(dd);
+        }
+    }
+    None
+}
+
+fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
+    let (btn_opt, drawer_opt) = toolbar_dropdown_widgets(a, which);
+    let (Some(d), Some(btn)) = (drawer_opt.as_ref(), btn_opt.as_ref()) else {
+        return;
+    };
+    match which {
+        ToolbarDropdown::Metronome | ToolbarDropdown::Sound => {
+            position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
+        }
+        ToolbarDropdown::Edit => {
+            position_floating_dropdown(
+                a,
+                d,
+                btn,
+                DropdownAlign::End,
+                a.edit_scroll.as_ref().map(|s| {
+                    (s, EDIT_DROPDOWN_EXTRA_H, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H)
+                }),
+            );
+        }
+        ToolbarDropdown::Looper => {
+            position_floating_dropdown(
+                a,
+                d,
+                btn,
+                DropdownAlign::End,
+                a.loop_scroll.as_ref().map(|s| {
+                    let scene_h = if a.markers.is_empty() { -42 } else { 0 };
+                    (
+                        s,
+                        LOOPER_DROPDOWN_EXTRA_H + scene_h,
+                        LOOPER_DROPDOWN_MIN_H,
+                        LOOPER_DROPDOWN_MAX_H,
+                    )
+                }),
+            );
+        }
+    }
+}
+
+fn show_toolbar_dropdown(
+    app: &Rc<RefCell<App>>,
+    a: &App,
+    which: ToolbarDropdown,
+    open: bool,
+) {
+    let (_, drawer_opt) = toolbar_dropdown_widgets(a, which);
+    let Some(d) = drawer_opt else {
+        return;
+    };
+    if open {
+        position_toolbar_dropdown(a, which);
+    }
+    d.set_visible(open);
+    if open {
+        let app_rp = app.clone();
+        glib::idle_add_local_once(move || {
+            let a = app_rp.borrow();
+            if toolbar_dropdown_is_open(&a, which) {
+                position_toolbar_dropdown(&a, which);
+            }
+        });
+    }
+}
+
+fn reposition_open_toolbar_dropdowns(a: &App) {
+    for &dd in ToolbarDropdown::ALL {
+        if toolbar_dropdown_is_open(a, dd) {
+            position_toolbar_dropdown(a, dd);
+        }
+    }
+}
+
+fn schedule_reposition_toolbar_dropdowns(app: &Rc<RefCell<App>>) {
+    let app_rp = app.clone();
+    glib::idle_add_local_once(move || {
+        reposition_open_toolbar_dropdowns(&app_rp.borrow());
+    });
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TimelineLoopBrackets {
+    inactive: Vec<(f64, f64)>,
+    active: Option<(f64, f64)>,
+}
+
+fn resolve_timeline_loop_brackets(
+    loop_enabled: bool,
+    saved_loops: &[SavedLoop],
+    selected_loop_id: Option<&str>,
+    grid: Option<&metronome::BeatGrid>,
+) -> TimelineLoopBrackets {
+    if !loop_enabled {
+        return TimelineLoopBrackets {
+            inactive: Vec::new(),
+            active: None,
+        };
+    }
+    let mut inactive = Vec::new();
+    let mut active = None;
+    for l in saved_loops {
+        let bounds = metronome::resolve_saved_loop_bounds(l, grid);
+        if selected_loop_id == Some(l.id.as_str()) {
+            active = Some(bounds);
+        } else {
+            inactive.push(bounds);
+        }
+    }
+    TimelineLoopBrackets { inactive, active }
+}
+
+fn should_wrap_loop_count_in(
+    prev_pos: Option<f64>,
+    audio_now: f64,
+    snap_pos: f64,
+    playing: bool,
+    was_playing: bool,
+    la: f64,
+    lb: f64,
+) -> bool {
+    let Some(prev) = prev_pos else {
+        return false;
+    };
+    if playing {
+        prev < lb && audio_now >= lb - 0.04
+    } else {
+        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= lb - 0.5
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct LayoutKey {
@@ -282,6 +665,7 @@ enum TabLoopPick {
     PickStart,
     PickEnd {
         bar_num: i32,
+        beat: usize,
         start_t: f64,
         end_t: f64,
     },
@@ -335,11 +719,19 @@ pub struct App {
     syncing_width: bool,
     syncing_height: bool,
     width_save_timer: Option<SourceId>,
+    sound_open: bool,
     edit_open: bool,
     loop_open: bool,
+    loop_enabled: bool,
+    loop_count_in: bool,
+    loop_silent_count_in: bool,
     loop_range: Option<(f64, f64)>,
-    loop_start_idx: Option<usize>,
-    loop_end_idx: Option<usize>,
+    saved_loops: Vec<SavedLoop>,
+    selected_loop_id: Option<String>,
+    editing_loop_id: Option<String>,
+    editing_loop_entry: Option<Entry>,
+    last_loop_check_pos: Option<f64>,
+    count_in_timer: Option<SourceId>,
     tabs_open: bool,
     tabs_settings_open: bool,
     tab_parts_open: bool,
@@ -384,12 +776,25 @@ pub struct App {
     timeline: Option<DrawingArea>,
     tl_hover_lbl: Option<Label>,
     time_cur: Option<Label>,
+    count_in_lbl: Option<Label>,
     time_tot: Option<Label>,
     vol_btn: Option<Button>,
     vol_icon: Option<DrawingArea>,
     vol_scale: Option<Scale>,
     vol_pct: Option<Label>,
     vol_box: Option<gtk4::Box>,
+    sound_drawer: Option<gtk4::Box>,
+    sound_play_mute_icon: Option<DrawingArea>,
+    inst_audio: InstrumentAudioWorker,
+    inst_available: bool,
+    inst_vol_pct: f64,
+    inst_vol_muted: bool,
+    syncing_inst_vol: bool,
+    inst_vol_box: Option<gtk4::Box>,
+    inst_vol_btn: Option<Button>,
+    inst_vol_icon: Option<DrawingArea>,
+    inst_vol_scale: Option<Scale>,
+    inst_vol_pct_lbl: Option<Label>,
     auto_btn: Option<Button>,
     auto_icon: Option<DrawingArea>,
     edit_btn: Option<Button>,
@@ -403,9 +808,18 @@ pub struct App {
     loop_drawer: Option<gtk4::Box>,
     loop_scroll: Option<ScrolledWindow>,
     loop_rows_box: Option<gtk4::Box>,
-    loop_sgs: Option<(SizeGroup, SizeGroup, SizeGroup)>,
-    loop_a_entry: Option<Entry>,
-    loop_b_entry: Option<Entry>,
+    loop_power_btn: Option<Button>,
+    loop_power_icon: Option<DrawingArea>,
+    loop_count_in_btn: Option<Button>,
+    loop_silent_count_in_btn: Option<Button>,
+    loop_start_lbl: Option<Label>,
+    loop_end_lbl: Option<Label>,
+    loop_start_minus_btn: Option<Button>,
+    loop_start_plus_btn: Option<Button>,
+    loop_end_minus_btn: Option<Button>,
+    loop_end_plus_btn: Option<Button>,
+    loop_scene_box: Option<gtk4::Box>,
+    loop_scene_row: Option<gtk4::Box>,
     tabs_btn: Option<Button>,
     tabs_icon: Option<DrawingArea>,
     tabs_drawer: Option<gtk4::Box>,
@@ -438,6 +852,8 @@ pub struct App {
     rec_input_port_shared: Arc<Mutex<String>>,
     metronome_enabled: bool,
     metronome_volume: i32,
+    metronome_sound: rec_audio::MetronomeSound,
+    metro_open: bool,
     play_metro: PlayMetronome,
     rec_open: bool,
     rec_engine: LoopRecorderEngine,
@@ -492,9 +908,13 @@ pub struct App {
     rec_port_entry: Option<Entry>,
     metro_btn: Option<Button>,
     metro_icon: Option<DrawingArea>,
-    metro_box: Option<gtk4::Box>,
+    metro_drawer: Option<gtk4::Box>,
+    metro_power_btn: Option<Button>,
+    metro_power_icon: Option<DrawingArea>,
+    metro_power_lbl: Option<Label>,
     metro_scale: Option<Scale>,
     metro_pct: Option<Label>,
+    metro_preset_btns: Vec<(rec_audio::MetronomeSound, Button)>,
 }
 
 fn is_descendant(widget: Option<&Widget>, ancestor: Option<&Widget>) -> bool {
@@ -692,7 +1112,7 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
 }
 
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
-    let (win, ts_opt, td_opt, tl_box_opt, ls_opt, es_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, loop_open, edit_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
+    let (win, ts_opt, td_opt, tl_box_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
         let mut a = app.borrow_mut();
         let card_w = a.card_width.clamp(song_store::MIN_CARD_W, song_store::MAX_CARD_W);
         let card_h = a.card_height.clamp(song_store::MIN_CARD_H, song_store::MAX_CARD_H);
@@ -702,15 +1122,11 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             a.tabs_scroll.clone(),
             a.tabs_drawer.clone(),
             a.tab_loaded_box.clone(),
-            a.loop_scroll.clone(),
-            a.edit_scroll.clone(),
             a.rec_drawer.clone(),
             a.rec_takes_scroll.clone(),
             card_w,
             card_h,
             a.tabs_open,
-            a.loop_open,
-            a.edit_open,
             a.rec_open,
             a.timeline.clone(),
             a.tab_canvas.as_ref().map(|t| t.widget()),
@@ -737,34 +1153,9 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         ts.set_min_content_height(if tabs_open { 140 } else { 0 });
         ts.set_max_content_height(-1);
     }
-    if let Some(ls) = ls_opt {
-        if tabs_open && loop_open {
-            ls.set_propagate_natural_height(true);
-            ls.set_vexpand(false);
-            ls.set_max_content_height(210);
-        } else if loop_open {
-            ls.set_propagate_natural_height(false);
-            ls.set_vexpand(true);
-            ls.set_max_content_height(-1);
-        } else {
-            ls.set_propagate_natural_height(true);
-            ls.set_vexpand(false);
-            ls.set_max_content_height(510);
-        }
-    }
-    if let Some(es) = es_opt {
-        if edit_open && !tabs_open {
-            es.set_propagate_natural_height(false);
-            es.set_vexpand(true);
-            es.set_max_content_height(-1);
-        } else {
-            es.set_propagate_natural_height(true);
-            es.set_vexpand(false);
-            es.set_max_content_height(460);
-        }
-    }
     win.set_default_size(card_w, card_h);
     win.queue_resize();
+    reposition_open_toolbar_dropdowns(&app.borrow());
     if let Some(tl) = tl_opt {
         tl.queue_draw();
     }
@@ -802,6 +1193,9 @@ fn save_current_prefs(a: &App) {
             rec_input_port: a.rec_input_port.clone(),
             metronome_volume: a.metronome_volume,
             launch_bias_on_start: a.launch_bias_on_start,
+            metronome_sound: a.metronome_sound,
+            loop_count_in: a.loop_count_in,
+            loop_silent_count_in: a.loop_silent_count_in,
         },
     );
 }
@@ -896,6 +1290,7 @@ fn set_card_height(app: &Rc<RefCell<App>>, new_h: i32, save_now: bool) {
 
 fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
+        close_other_toolbar_dropdowns(app, None);
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
@@ -1006,7 +1401,8 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
         return;
     }
     let mut pos = if interpolated { a.tab_smooth_pos } else { a.cur_pos };
-    if let Some((la, lb)) = a.loop_range {
+    let in_preroll = a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+    if let (Some((la, lb)), false) = (a.loop_range, in_preroll) {
         pos = pos.clamp(la, (lb - 0.005).max(la));
     } else {
         let dur = if a.cur_dur > 0.0 {
@@ -1018,7 +1414,7 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
             pos = pos.clamp(0.0, dur);
         }
     }
-    tc.set_state(pos, a.loop_range);
+    tc.set_state(pos);
 }
 
 fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
@@ -1073,7 +1469,8 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             }
             let mut pos = a.tab_smooth_pos;
             let lr = a.loop_range;
-            if let Some((la, lb)) = lr {
+            let in_preroll = a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+            if let (Some((la, lb)), false) = (lr, in_preroll) {
                 pos = pos.clamp(la, (lb - 0.005).max(la));
             } else {
                 let dur = if snap.duration > 0.0 {
@@ -1088,7 +1485,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 }
             }
             if let Some(ref tc) = a.tab_canvas {
-                tc.set_state(pos, lr);
+                tc.set_state(pos);
             }
             ControlFlow::Continue
         });
@@ -1258,13 +1655,42 @@ fn draw_timeline(cr: &Context, width: f64, a: &App) {
             let _ = cr.stroke();
         }
     }
-    if let Some((la, lb)) = a.loop_range {
+    let tab_grid = if a.loop_enabled
+        && a.saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+    {
+        current_tab_beat_grid(a)
+    } else {
+        None
+    };
+    let brackets = resolve_timeline_loop_brackets(
+        a.loop_enabled,
+        &a.saved_loops,
+        a.selected_loop_id.as_deref(),
+        tab_grid.as_ref(),
+    );
+    for (la, lb) in brackets.inactive {
         let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
         let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
         if lx1 > lx0 {
             icons::rounded_rect(cr, lx0, BAR_Y, (lx1 - lx0).max(2.0), BAR_H, BAR_H / 2.0);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
-            cr.set_line_width(1.5);
+            cr.set_source_rgba(0.68, 0.68, 0.68, 0.12);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.68, 0.68, 0.68, 0.58);
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+        }
+    }
+    if let Some((la, lb)) = brackets.active {
+        let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
+        let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
+        if lx1 > lx0 {
+            icons::rounded_rect(cr, lx0, BAR_Y - 1.0, (lx1 - lx0).max(3.0), BAR_H + 2.0, (BAR_H + 2.0) / 2.0);
+            cr.set_source_rgba(0.92, 0.62, 0.14, 0.18);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.92, 0.62, 0.14, 0.96);
+            cr.set_line_width(1.8);
             let _ = cr.stroke();
         }
     }
@@ -1365,6 +1791,7 @@ fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         return;
     }
     if open {
+        close_other_toolbar_dropdowns(app, None);
         if app.borrow().app_settings_open {
             set_app_settings_open(app, false);
         }
@@ -1686,15 +2113,14 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_open {
             set_rec_open(app, false);
         }
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Edit));
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
-        if app.borrow().loop_open {
-            set_loop_open(app, false);
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
         }
-        if app.borrow().tabs_open {
-            set_tabs_open(app, false);
-        }
+        close_tab_popups(app);
         rebuild_edit_rows(app);
     } else {
         stop_nudge_repeat(app);
@@ -1703,9 +2129,7 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
     }
     let mut a = app.borrow_mut();
     a.edit_open = open;
-    if let Some(ref d) = a.edit_drawer {
-        d.set_visible(open);
-    }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Edit, open);
     if let Some(ref b) = a.edit_btn {
         if open {
             b.add_css_class("edit-on");
@@ -1716,7 +2140,6 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
     if let Some(ref ic) = a.edit_icon {
         ic.queue_draw();
     }
-    a.win.queue_resize();
 }
 
 fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool) {
@@ -1898,23 +2321,261 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn update_loop_entries(a: &App) {
+fn current_tab_beat_grid(a: &App) -> Option<metronome::BeatGrid> {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
         a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
     };
-    let (start_v, end_v) = a.loop_range.unwrap_or((0.0, dur));
-    if let Some(ref ea) = a.loop_a_entry {
-        ea.set_text(&fmt_time_cs(start_v));
-    }
-    if let Some(ref eb) = a.loop_b_entry {
-        eb.set_text(&fmt_time_cs(end_v));
+    if let (Some(score), false) = (a.tab_score.as_ref(), a.tab_slots.is_empty()) {
+        Some(metronome::build_beat_grid_from_tabs(score, &a.tab_slots, a.tab_part_idx, dur))
+    } else {
+        None
     }
 }
 
+fn current_beat_grid(a: &App) -> metronome::BeatGrid {
+    if let Some(grid) = current_tab_beat_grid(a) {
+        return grid;
+    }
+    let dur = if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+    };
+    let beats = a.play_metro.current_beats();
+    let grid = metronome::build_beat_grid_from_beats(&beats, dur);
+    if grid.is_empty() {
+        let fb = metronome::build_beat_schedule(None, &[], 0, resolve_fallback_bpm(a), dur);
+        metronome::build_beat_grid_from_beats(&fb, dur)
+    } else {
+        grid
+    }
+}
+
+fn selected_saved_loop(a: &App) -> Option<&SavedLoop> {
+    let id = a.selected_loop_id.as_deref()?;
+    a.saved_loops.iter().find(|l| l.id == id)
+}
+
+fn update_loop_controls(a: &App) {
+    let dur = if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+    };
+    let sel = selected_saved_loop(a);
+    let has_sel = sel.is_some();
+    let tab_grid = if sel.is_some_and(|l| l.start_coord.is_some() && l.end_coord.is_some()) {
+        current_tab_beat_grid(a)
+    } else {
+        None
+    };
+    let (start_v, end_v) = sel
+        .map(|l| metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref()))
+        .unwrap_or((0.0, dur));
+    if let Some(ref la) = a.loop_start_lbl {
+        la.set_text(&fmt_time_cs(start_v));
+        if has_sel {
+            la.remove_css_class("dim");
+        } else {
+            la.add_css_class("dim");
+        }
+    }
+    if let Some(ref lb) = a.loop_end_lbl {
+        lb.set_text(&fmt_time_cs(end_v));
+        if has_sel {
+            lb.remove_css_class("dim");
+        } else {
+            lb.add_css_class("dim");
+        }
+    }
+    for b_opt in [
+        &a.loop_start_minus_btn,
+        &a.loop_start_plus_btn,
+        &a.loop_end_minus_btn,
+        &a.loop_end_plus_btn,
+    ] {
+        if let Some(b) = b_opt {
+            b.set_sensitive(has_sel);
+        }
+    }
+    if let Some(ref pb) = a.loop_power_btn {
+        if a.loop_enabled {
+            pb.add_css_class("power-on");
+        } else {
+            pb.remove_css_class("power-on");
+        }
+    }
+    if let Some(ref pi) = a.loop_power_icon {
+        pi.queue_draw();
+    }
+    refresh_loop_count_in_btns(a);
+}
+
+fn refresh_loop_count_in_btns(a: &App) {
+    if let Some(ref b) = a.loop_count_in_btn {
+        if a.loop_count_in {
+            b.add_css_class("loop-toggle-on");
+        } else {
+            b.remove_css_class("loop-toggle-on");
+        }
+    }
+    if let Some(ref b) = a.loop_silent_count_in_btn {
+        if a.loop_silent_count_in {
+            b.add_css_class("loop-toggle-on");
+        } else {
+            b.remove_css_class("loop-toggle-on");
+        }
+        if a.loop_count_in {
+            b.remove_css_class("dim");
+        } else {
+            b.add_css_class("dim");
+        }
+    }
+}
+
+fn refresh_count_in_badge(a: &App) {
+    let Some(ref lbl) = a.count_in_lbl else {
+        return;
+    };
+    match a.play_metro.count_in_status() {
+        Some(st) => {
+            let txt = format!("{} / {}", st.beat, st.total_beats);
+            if lbl.text().as_str() != txt {
+                lbl.set_text(&txt);
+            }
+            if st.mode == metronome::LoopCountInMode::PreRoll {
+                lbl.add_css_class("count-in-preroll");
+            } else {
+                lbl.remove_css_class("count-in-preroll");
+            }
+            if !lbl.is_visible() {
+                lbl.set_visible(true);
+            }
+        }
+        None => {
+            if lbl.is_visible() {
+                lbl.set_visible(false);
+            }
+        }
+    }
+}
+
+fn stop_count_in_ui_timer(a: &mut App) {
+    if let Some(tid) = a.count_in_timer.take() {
+        tid.remove();
+    }
+}
+
+fn cancel_loop_count_in(a: &mut App) {
+    let cancelled = a.play_metro.cancel_count_in();
+    stop_count_in_ui_timer(a);
+    if let Some(mode) = cancelled {
+        if mode == metronome::LoopCountInMode::Silent {
+            a.cur_playing = a.player.snapshot().playing;
+        }
+        refresh_count_in_badge(a);
+    }
+}
+
+fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
+    if app.borrow().count_in_timer.is_some() {
+        return;
+    }
+    let app_c = app.clone();
+    let tid = glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+        let (done, playing, open_tabs) = {
+            let mut a = app_c.borrow_mut();
+            if a.play_metro.is_count_in_active() {
+                refresh_count_in_badge(&a);
+                return ControlFlow::Continue;
+            }
+            a.count_in_timer = None;
+            let snap = a.player.snapshot();
+            a.cur_playing = snap.playing;
+            a.cur_pos = snap.pos;
+            if snap.playing {
+                snap_tab_clock(&mut a, Some(snap.pos));
+            }
+            refresh_count_in_badge(&a);
+            refresh_player_widgets(&a);
+            (true, snap.playing, a.tabs_open)
+        };
+        if done && playing && open_tabs {
+            ensure_tab_anim(&app_c);
+        }
+        ControlFlow::Break
+    });
+    app.borrow_mut().count_in_timer = Some(tid);
+}
+
+fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
+    let is_preroll = {
+        let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
+        let grid = current_beat_grid(&a);
+        let plan = metronome::plan_loop_count_in(&grid, loop_start_s, a.loop_silent_count_in);
+        let mode = plan.mode;
+        a.player.clear_ab_loop(false);
+        a.cur_playing = true;
+        if mode == metronome::LoopCountInMode::PreRoll {
+            a.cur_pos = plan.pre_roll_start_s;
+            snap_tab_clock(&mut a, Some(plan.pre_roll_start_s));
+        } else {
+            a.cur_pos = plan.loop_start_s;
+            snap_tab_clock(&mut a, Some(plan.loop_start_s));
+            a.anim_active = false;
+        }
+        a.play_metro.start_loop_count_in(plan);
+        refresh_count_in_badge(&a);
+        refresh_player_widgets(&a);
+        mode == metronome::LoopCountInMode::PreRoll
+    };
+    ensure_count_in_ui_timer(app);
+    if is_preroll {
+        ensure_tab_anim(app);
+    }
+    maybe_auto_switch(app, true);
+}
+
+fn toggle_loop_count_in(app: &Rc<RefCell<App>>) {
+    let next_playing_tabs = {
+        let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
+        a.loop_count_in = !a.loop_count_in;
+        if !a.loop_count_in {
+            let cancelled = a.play_metro.cancel_count_in();
+            stop_count_in_ui_timer(&mut a);
+            if cancelled == Some(metronome::LoopCountInMode::Silent) {
+                a.player.resume();
+                a.cur_playing = true;
+                let p = a.cur_pos;
+                snap_tab_clock(&mut a, Some(p));
+            }
+            refresh_count_in_badge(&a);
+        }
+        sync_active_loop_to_player(&mut a, false);
+        refresh_loop_count_in_btns(&a);
+        (a.cur_playing, a.tabs_open)
+    };
+    schedule_prefs_save(app, true);
+    if next_playing_tabs.0 && next_playing_tabs.1 {
+        ensure_tab_anim(app);
+    }
+}
+
+fn toggle_loop_silent_count_in(app: &Rc<RefCell<App>>) {
+    {
+        let mut a = app.borrow_mut();
+        a.loop_silent_count_in = !a.loop_silent_count_in;
+        refresh_loop_count_in_btns(&a);
+    }
+    schedule_prefs_save(app, true);
+}
+
 fn refresh_loop_btn(a: &App) {
-    let active = a.loop_open || a.loop_range.is_some();
+    let active = a.loop_enabled;
     if let Some(ref lb) = a.loop_btn {
         if active {
             lb.add_css_class("loop-on");
@@ -1927,39 +2588,351 @@ fn refresh_loop_btn(a: &App) {
     }
 }
 
-fn reset_loop_full(app: &Rc<RefCell<App>>) {
-    let mut a = app.borrow_mut();
-    a.loop_start_idx = None;
-    a.loop_end_idx = None;
-    a.loop_range = None;
-    if a.loop_open {
-        a.player.clear_ab_loop(true);
-    } else {
+fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
+    if !a.loop_enabled {
+        a.loop_range = None;
+        a.last_loop_check_pos = None;
         a.player.clear_ab_loop(false);
+    } else if let Some(l) = selected_saved_loop(a).cloned() {
+        let tab_grid = current_tab_beat_grid(a);
+        let (la, lb) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
+        a.loop_range = Some((la, lb));
+        if seek_to_start {
+            a.last_loop_check_pos = None;
+            a.cur_pos = la;
+            snap_tab_clock(a, Some(la));
+        }
+        if a.loop_count_in {
+            // When Count-In is ON, loop wraps are driven by the Count-In scheduler
+            // rather than silent mpv A-B wrap.
+            a.player.clear_ab_loop(false);
+            if seek_to_start {
+                a.player.seek(la);
+            }
+        } else {
+            a.player.set_ab_loop(la, lb, false, seek_to_start);
+        }
+    } else {
+        a.loop_range = None;
+        a.last_loop_check_pos = None;
+        a.player.clear_ab_loop(true);
     }
-    update_loop_entries(&a);
-    refresh_loop_btn(&a);
-    refresh_tab_loop_widgets(&a);
+    update_loop_controls(a);
+    refresh_loop_btn(a);
+    refresh_tab_loop_widgets(a);
+    refresh_player_widgets(a);
+}
+
+fn deselect_active_loop(app: &Rc<RefCell<App>>) {
+    {
+        let mut a = app.borrow_mut();
+        cancel_loop_count_in(&mut a);
+        a.last_loop_check_pos = None;
+        a.selected_loop_id = None;
+        sync_active_loop_to_player(&mut a, false);
+    }
+    rebuild_loop_rows(app);
+}
+
+fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
+    {
+        let mut a = app.borrow_mut();
+        if !enabled {
+            cancel_loop_count_in(&mut a);
+        }
+        a.last_loop_check_pos = None;
+        a.loop_enabled = enabled;
+        sync_active_loop_to_player(&mut a, false);
+    }
+    rebuild_loop_rows(app);
+}
+
+fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
+    let start_ci_at = {
+        let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
+        if a.loop_enabled && a.selected_loop_id.as_deref() == Some(loop_id) {
+            cancel_loop_count_in(&mut a);
+            a.selected_loop_id = None;
+            sync_active_loop_to_player(&mut a, false);
+            None
+        } else if let Some(l) = a.saved_loops.iter().find(|l| l.id == loop_id).cloned() {
+            cancel_loop_count_in(&mut a);
+            a.selected_loop_id = Some(loop_id.to_string());
+            a.loop_enabled = true;
+            if a.cur_playing && a.loop_count_in {
+                let tab_grid = current_tab_beat_grid(&a);
+                let (la, _) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
+                sync_active_loop_to_player(&mut a, false);
+                Some(la)
+            } else {
+                sync_active_loop_to_player(&mut a, true);
+                None
+            }
+        } else {
+            return;
+        }
+    };
+    if let Some(la) = start_ci_at {
+        start_loop_count_in(app, la);
+    }
+    rebuild_loop_rows(app);
+}
+
+fn add_loop_from_range(
+    app: &Rc<RefCell<App>>,
+    raw_start: f64,
+    raw_end: f64,
+    seek: bool,
+    custom_label: Option<String>,
+) {
+    let (added, start_ci_at) = {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+            return;
+        };
+        let grid = current_beat_grid(&a);
+        let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
+            return;
+        };
+        let label = custom_label
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| metronome::format_default_loop_label(s_step, e_step));
+        let start_s = s_step.start_s;
+        let item = SavedLoop {
+            id: String::new(),
+            label,
+            start_s,
+            end_s: e_step.end_s,
+            start_coord: s_step.to_coord(),
+            end_coord: e_step.to_coord(),
+        };
+        match song_store::add_song_loop(&songs_file_path(), &slug, item) {
+            Ok(saved) => {
+                invalidate_songs_cache(&mut a);
+                if let Some(ref mut sm) = a.song {
+                    sm.loops = saved.clone();
+                }
+                let new_id = saved.last().map(|l| l.id.clone());
+                a.saved_loops = saved;
+                a.selected_loop_id = new_id;
+                a.loop_enabled = true;
+                a.editing_loop_id = None;
+                a.editing_loop_entry = None;
+                a.last_loop_check_pos = None;
+                if seek && a.cur_playing && a.loop_count_in {
+                    cancel_loop_count_in(&mut a);
+                    sync_active_loop_to_player(&mut a, false);
+                    (true, Some(start_s))
+                } else {
+                    if seek {
+                        cancel_loop_count_in(&mut a);
+                    }
+                    sync_active_loop_to_player(&mut a, seek);
+                    (true, None)
+                }
+            }
+            Err(_) => (false, None),
+        }
+    };
+    if let Some(la) = start_ci_at {
+        start_loop_count_in(app, la);
+    }
+    if added {
+        rebuild_loop_rows(app);
+        reposition_open_toolbar_dropdowns(&app.borrow());
+    }
+}
+
+fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
+    let span = {
+        let a = app.borrow();
+        let grid = current_beat_grid(&a);
+        if grid.is_empty() {
+            return;
+        }
+        let Some(s_step) = grid.snap_start(a.cur_pos) else {
+            return;
+        };
+        let bar_len = s_step.beats_in_bar.max(1);
+        let end_idx = (s_step.index + bar_len - 1).min(grid.steps.len() - 1);
+        let e_step = &grid.steps[end_idx];
+        (s_step.start_s, e_step.end_s)
+    };
+    add_loop_from_range(app, span.0, span.1, false, None);
+}
+
+fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isize) {
+    let updated = {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+            return;
+        };
+        let Some(cur) = selected_saved_loop(&a).cloned() else {
+            return;
+        };
+        let grid = current_beat_grid(&a);
+        let (cur_start, cur_end) = metronome::resolve_saved_loop_bounds(&cur, Some(&grid));
+        let stepped = if is_start {
+            grid.step_range_start(cur_start, cur_end, delta_beats)
+        } else {
+            grid.step_range_end(cur_start, cur_end, delta_beats)
+        };
+        let Some((s_step, e_step)) = stepped else {
+            return;
+        };
+        if (s_step.start_s - cur_start).abs() < 1e-4 && (e_step.end_s - cur_end).abs() < 1e-4 {
+            return;
+        }
+        let next = SavedLoop {
+            id: cur.id.clone(),
+            label: cur.label.clone(),
+            start_s: s_step.start_s,
+            end_s: e_step.end_s,
+            start_coord: s_step.to_coord(),
+            end_coord: e_step.to_coord(),
+        };
+        match song_store::update_song_loop(&songs_file_path(), &slug, next) {
+            Ok(saved) => {
+                invalidate_songs_cache(&mut a);
+                if let Some(ref mut sm) = a.song {
+                    sm.loops = saved.clone();
+                }
+                a.saved_loops = saved;
+                a.last_loop_check_pos = None;
+                let seek_now = is_start && a.loop_enabled;
+                if seek_now {
+                    cancel_loop_count_in(&mut a);
+                }
+                sync_active_loop_to_player(&mut a, seek_now);
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    if updated {
+        rebuild_loop_rows(app);
+    }
+}
+
+fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) {
+    let trimmed = new_label.trim();
+    let changed = {
+        let mut a = app.borrow_mut();
+        if a.editing_loop_id.as_deref() == Some(loop_id) {
+            a.editing_loop_id = None;
+            a.editing_loop_entry = None;
+        }
+        if trimmed.is_empty() {
+            true
+        } else if let (Some(slug), Some(mut item)) = (
+            a.song.as_ref().map(|s| s.slug.clone()),
+            a.saved_loops.iter().find(|l| l.id == loop_id).cloned(),
+        ) {
+            if item.label == trimmed {
+                true
+            } else {
+                item.label = trimmed.to_string();
+                match song_store::update_song_loop(&songs_file_path(), &slug, item) {
+                    Ok(saved) => {
+                        invalidate_songs_cache(&mut a);
+                        if let Some(ref mut sm) = a.song {
+                            sm.loops = saved.clone();
+                        }
+                        a.saved_loops = saved;
+                        true
+                    }
+                    Err(_) => true,
+                }
+            }
+        } else {
+            true
+        }
+    };
+    if changed {
+        rebuild_loop_rows(app);
+    }
+}
+
+fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
+    let deleted = {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+            return;
+        };
+        match song_store::delete_song_loop(&songs_file_path(), &slug, loop_id) {
+            Ok(saved) => {
+                invalidate_songs_cache(&mut a);
+                if let Some(ref mut sm) = a.song {
+                    sm.loops = saved.clone();
+                }
+                a.saved_loops = saved;
+                if a.editing_loop_id.as_deref() == Some(loop_id) {
+                    a.editing_loop_id = None;
+                    a.editing_loop_entry = None;
+                }
+                if a.selected_loop_id.as_deref() == Some(loop_id) {
+                    cancel_loop_count_in(&mut a);
+                    a.last_loop_check_pos = None;
+                    a.selected_loop_id = None;
+                    sync_active_loop_to_player(&mut a, false);
+                } else {
+                    sync_tab_loops(&a);
+                    refresh_player_widgets(&a);
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    if deleted {
+        rebuild_loop_rows(app);
+        reposition_open_toolbar_dropdowns(&app.borrow());
+    }
+}
+
+fn sync_tab_loops(a: &App) {
+    if let Some(ref tc) = a.tab_canvas {
+        let tab_grid = if a
+            .saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+        {
+            current_tab_beat_grid(a)
+        } else {
+            None
+        };
+        let loops: Vec<(f64, f64)> = a
+            .saved_loops
+            .iter()
+            .map(|l| metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref()))
+            .collect();
+        let active_idx = a
+            .selected_loop_id
+            .as_deref()
+            .and_then(|sid| a.saved_loops.iter().position(|l| l.id == sid));
+        tc.set_loops(loops, active_idx, a.loop_enabled);
+    }
 }
 
 fn refresh_tab_loop_widgets(a: &App) {
     let (btn_lbl, active, clear_vis, pick_active, pending) = match a.tab_loop_pick {
         TabLoopPick::Idle => (
-            "Loop Bars".to_string(),
+            "Pick Loop".to_string(),
             a.loop_range.is_some(),
             a.loop_range.is_some(),
             false,
             None,
         ),
         TabLoopPick::PickStart => (
-            "Pick start bar…".to_string(),
+            "Pick start beat…".to_string(),
             true,
             false,
             true,
             None,
         ),
-        TabLoopPick::PickEnd { bar_num, start_t, end_t } => (
-            format!("Bar {} → pick end…", bar_num),
+        TabLoopPick::PickEnd { bar_num, beat, start_t, end_t } => (
+            format!("Bar {}.{} → pick end…", bar_num, beat),
             true,
             false,
             true,
@@ -1977,6 +2950,7 @@ fn refresh_tab_loop_widgets(a: &App) {
     if let Some(ref cb) = a.tab_loop_clear_btn {
         cb.set_visible(clear_vis);
     }
+    sync_tab_loops(a);
     if let Some(ref tc) = a.tab_canvas {
         tc.set_bar_pick_mode(pick_active, pending);
     }
@@ -1989,38 +2963,35 @@ fn cancel_tab_loop_pick(a: &mut App) {
     }
 }
 
-fn handle_tab_bar_pick(app: &Rc<RefCell<App>>, bar_num: i32, start_t: f64, end_t: f64) {
+fn handle_tab_beat_pick(app: &Rc<RefCell<App>>, pick: BeatPick) {
     let range_to_apply = {
         let mut a = app.borrow_mut();
         match a.tab_loop_pick {
             TabLoopPick::Idle => None,
             TabLoopPick::PickStart => {
                 a.tab_loop_pick = TabLoopPick::PickEnd {
-                    bar_num,
-                    start_t,
-                    end_t,
+                    bar_num: pick.bar_number,
+                    beat: pick.beat,
+                    start_t: pick.start_t,
+                    end_t: pick.end_t,
                 };
                 refresh_tab_loop_widgets(&a);
                 None
             }
             TabLoopPick::PickEnd {
-                bar_num: a_bar,
                 start_t: a_s,
                 end_t: a_e,
+                ..
             } => {
                 a.tab_loop_pick = TabLoopPick::Idle;
-                let (lo, hi) = if bar_num == a_bar {
-                    (a_s, a_e)
-                } else {
-                    (a_s.min(start_t), a_e.max(end_t))
-                };
+                let (lo, hi) = (a_s.min(pick.start_t), a_e.max(pick.end_t));
                 refresh_tab_loop_widgets(&a);
                 Some((lo, hi))
             }
         }
     };
     if let Some((s, e)) = range_to_apply {
-        apply_loop_range(app, s, e, true);
+        add_loop_from_range(app, s, e, true, None);
     }
 }
 
@@ -2032,75 +3003,48 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_open {
             set_rec_open(app, false);
         }
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Looper));
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
-        if app.borrow().edit_open {
-            set_edit_open(app, false);
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
         }
+        close_tab_popups(app);
         {
-            let mut a = app.borrow_mut();
-            a.loop_open = true;
-            update_loop_entries(&a);
-            if a.loop_range.is_none() {
-                a.player.set_file_loop(true);
-            }
+            let a = app.borrow();
+            update_loop_controls(&a);
         }
         rebuild_loop_rows(app);
     } else {
         stop_nudge_repeat(app);
-        let mut a = app.borrow_mut();
-        a.loop_open = false;
-        RootExt::set_focus(&a.win, None::<&Widget>);
-        a.loop_start_idx = None;
-        a.loop_end_idx = None;
-        a.loop_range = None;
-        a.player.clear_ab_loop(false);
-        update_loop_entries(&a);
-        refresh_player_widgets(&a);
-    }
-    {
-        let a = app.borrow();
-        if let Some(ref d) = a.loop_drawer {
-            d.set_visible(open);
-        }
-        refresh_loop_btn(&a);
-    }
-    update_window_geometry(app);
-}
-
-fn apply_loop_range(app: &Rc<RefCell<App>>, start_t: f64, end_t: f64, seek: bool) {
-    {
-        let mut a = app.borrow_mut();
-        let dur = if a.cur_dur > 0.0 {
-            a.cur_dur
-        } else {
-            a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        let pending_rename = {
+            let mut a = app.borrow_mut();
+            a.editing_loop_entry.take().and_then(|ent| {
+                a.editing_loop_id
+                    .take()
+                    .map(|id| (id, ent.text().to_string()))
+            })
         };
-        let s = start_t.max(0.0);
-        let e = if dur > 0.0 {
-            end_t.min(dur).max(s + 0.2)
+        if let Some((id, txt)) = pending_rename {
+            rename_saved_loop(app, &id, &txt);
         } else {
-            end_t.max(s + 0.2)
-        };
-        a.loop_range = Some((s, e));
-        if seek {
-            a.cur_pos = s;
-            snap_tab_clock(&mut a, Some(s));
+            let mut a = app.borrow_mut();
+            a.editing_loop_id = None;
+            a.editing_loop_entry = None;
         }
-        a.player.set_ab_loop(s, e, false, seek);
-        update_loop_entries(&a);
-        refresh_loop_btn(&a);
-        refresh_tab_loop_widgets(&a);
-        refresh_player_widgets(&a);
+        RootExt::set_focus(&app.borrow().win, None::<&Widget>);
     }
-    rebuild_loop_rows(app);
+    let mut a = app.borrow_mut();
+    a.loop_open = open;
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Looper, open);
+    refresh_loop_btn(&a);
 }
 
 fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, sgs, markers, dur, l_start, l_end) = {
+    let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur, tab_grid) = {
         let a = app.borrow();
-        let (Some(rb), Some(sgs)) = (a.loop_rows_box.clone(), a.loop_sgs.clone()) else {
+        let Some(rb) = a.loop_rows_box.clone() else {
             return;
         };
         let d = if a.cur_dur > 0.0 {
@@ -2108,136 +3052,170 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
-        (rb, sgs, a.markers.clone(), d, a.loop_start_idx, a.loop_end_idx)
-    };
-    clear_box(&rows_box);
-    if markers.is_empty() {
-        let empty = Label::builder().label("No scenes in timeline").xalign(0.5).hexpand(true).build();
-        empty.add_css_class("edit-empty");
-        rows_box.append(&empty);
-        return;
-    }
-    for (idx, m) in markers.iter().enumerate() {
-        let st_t = if idx == 0 { 0.0 } else { m.time };
-        let en_t = markers.get(idx + 1).map(|nm| nm.time).unwrap_or(dur);
-        let in_sel = match (l_start, l_end) {
-            (Some(s), Some(e)) => idx >= s && idx <= e,
-            (Some(s), None) => idx == s,
-            _ => false,
+        let tg = if a
+            .saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+        {
+            current_tab_beat_grid(&a)
+        } else {
+            None
         };
-        let rb = gtk4::Box::new(Orientation::Horizontal, 6);
-        rb.add_css_class("loop-row-box");
-        if in_sel {
-            rb.add_css_class("in-loop");
-        }
-        let ord = Label::builder().label(&format!("{}.", idx + 1)).xalign(1.0).build();
-        ord.add_css_class("edit-ord");
-        ord.set_size_request(20, -1);
-        sgs.0.add_widget(&ord);
-        rb.append(&ord);
-
-        let badge = Label::builder().label(&m.scene.to_string()).xalign(0.5).build();
-        badge.add_css_class("loop-badge");
-        badge.add_css_class(&format!("sc-on-{}", m.scene));
-        sgs.1.add_widget(&badge);
-        rb.append(&badge);
-
-        let rng = Label::builder()
-            .label(&format!("{} – {}", fmt_time(st_t), fmt_time(en_t)))
+        (
+            rb,
+            a.loop_scene_box.clone(),
+            a.loop_scene_row.clone(),
+            a.saved_loops.clone(),
+            a.selected_loop_id.clone(),
+            a.loop_enabled,
+            a.editing_loop_id.clone(),
+            a.markers.clone(),
+            d,
+            tg,
+        )
+    };
+    app.borrow_mut().editing_loop_entry = None;
+    clear_box(&rows_box);
+    if loops.is_empty() {
+        let empty = Label::builder()
+            .label("No saved loops yet")
             .xalign(0.5)
             .hexpand(true)
             .build();
-        rng.add_css_class("loop-range");
-        rb.append(&rng);
+        empty.add_css_class("edit-empty");
+        rows_box.append(&empty);
+    } else {
+        for item in &loops {
+            let is_active = loop_enabled && selected_id.as_deref() == Some(item.id.as_str());
+            let is_editing = editing_id.as_deref() == Some(item.id.as_str());
+            let rb = gtk4::Box::new(Orientation::Horizontal, 4);
+            rb.add_css_class("loop-row-box");
+            if is_active {
+                rb.add_css_class("in-loop");
+            }
 
-        let kind = match (l_start, l_end) {
-            (Some(s), Some(e)) if s == idx && e == idx => "single",
-            (Some(s), _) if s == idx => "start",
-            (_, Some(e)) if e == idx => "end",
-            _ => "none",
-        };
-        let sb = Button::new();
-        sb.add_css_class("loop-ab-btn");
-        if kind != "none" {
-            sb.add_css_class("ab-on");
-        }
-        sb.set_focusable(false);
-        sb.set_focus_on_click(false);
-        sgs.2.add_widget(&sb);
-        let sic = DrawingArea::new();
-        sic.set_content_width(18);
-        sic.set_content_height(16);
-        sic.set_halign(Align::Center);
-        sic.set_valign(Align::Center);
-        let k_s = kind.to_string();
-        sic.set_draw_func(move |_a, cr, w, h| icons::draw_loop_mark_icon(cr, w as f64, h as f64, &k_s));
-        sb.set_child(Some(&sic));
-        let app_c = app.clone();
-        sb.connect_clicked(move |_| {
-            let mut action = None;
-            {
-                let mut a = app_c.borrow_mut();
-                match (a.loop_start_idx, a.loop_end_idx) {
-                    (None, _) => {
-                        a.loop_start_idx = Some(idx);
-                        a.loop_end_idx = None;
+            if is_editing {
+                let ent = Entry::new();
+                ent.add_css_class("loop-rename-entry");
+                ent.set_hexpand(true);
+                ent.set_text(&item.label);
+                let id_a = item.id.clone();
+                let app_a = app.clone();
+                ent.connect_activate(move |e| {
+                    rename_saved_loop(&app_a, &id_a, &e.text());
+                    RootExt::set_focus(&app_a.borrow().win, None::<&Widget>);
+                });
+                let fctrl = EventControllerFocus::new();
+                let id_f = item.id.clone();
+                let app_f = app.clone();
+                let ent_f = ent.clone();
+                fctrl.connect_leave(move |_| {
+                    let still_editing = app_f.borrow().editing_loop_id.as_deref() == Some(id_f.as_str());
+                    if still_editing {
+                        let txt = ent_f.text().to_string();
+                        let id_c = id_f.clone();
+                        let app_c = app_f.clone();
+                        glib::idle_add_local_once(move || {
+                            if app_c.borrow().editing_loop_id.as_deref() == Some(id_c.as_str()) {
+                                rename_saved_loop(&app_c, &id_c, &txt);
+                            }
+                        });
                     }
-                    (Some(s), None) if s == idx => {
-                        a.loop_end_idx = Some(idx);
-                        let t0 = if idx == 0 { 0.0 } else { a.markers[idx].time };
-                        let t1 = a.markers.get(idx + 1).map(|nm| nm.time).unwrap_or(dur);
-                        action = Some((t0, t1));
-                    }
-                    (Some(s), None) => {
-                        let (lo, hi) = if idx < s { (idx, s) } else { (s, idx) };
-                        a.loop_start_idx = Some(lo);
-                        a.loop_end_idx = Some(hi);
-                        let t0 = if lo == 0 { 0.0 } else { a.markers[lo].time };
-                        let t1 = a.markers.get(hi + 1).map(|nm| nm.time).unwrap_or(dur);
-                        action = Some((t0, t1));
-                    }
-                    (Some(s), Some(e)) if s == idx && e == idx => {
-                        action = None;
-                        a.loop_start_idx = None;
-                        a.loop_end_idx = None;
-                        a.loop_range = None;
-                        a.player.clear_ab_loop(true);
-                    }
-                    (Some(s), Some(_e)) if s == idx => {
-                        a.loop_start_idx = None;
-                        a.loop_end_idx = None;
-                        a.loop_range = None;
-                        a.player.clear_ab_loop(true);
-                    }
-                    (Some(_s), Some(e)) if e == idx => {
-                        a.loop_end_idx = None;
-                        a.loop_range = None;
-                        a.player.clear_ab_loop(true);
-                    }
-                    (Some(s), Some(_e)) => {
-                        let (lo, hi) = if idx < s { (idx, s) } else { (s, idx) };
-                        a.loop_start_idx = Some(lo);
-                        a.loop_end_idx = Some(hi);
-                        let t0 = if lo == 0 { 0.0 } else { a.markers[lo].time };
-                        let t1 = a.markers.get(hi + 1).map(|nm| nm.time).unwrap_or(dur);
-                        action = Some((t0, t1));
-                    }
-                }
-            }
-            if let Some((t0, t1)) = action {
-                apply_loop_range(&app_c, t0, t1, true);
+                });
+                ent.add_controller(fctrl);
+                app.borrow_mut().editing_loop_entry = Some(ent.clone());
+                rb.append(&ent);
+                let ent_g = ent.clone();
+                glib::idle_add_local_once(move || {
+                    ent_g.grab_focus();
+                    ent_g.select_region(0, -1);
+                });
             } else {
-                {
-                    let a = app_c.borrow();
-                    update_loop_entries(&a);
-                    refresh_loop_btn(&a);
-                    refresh_player_widgets(&a);
-                }
-                rebuild_loop_rows(&app_c);
+                let sel_btn = Button::new();
+                sel_btn.add_css_class("loop-select-btn");
+                sel_btn.set_hexpand(true);
+                sel_btn.set_focusable(false);
+                sel_btn.set_focus_on_click(false);
+                let inner = gtk4::Box::new(Orientation::Horizontal, 6);
+                let name_lbl = Label::builder()
+                    .label(&item.label)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .build();
+                name_lbl.add_css_class("loop-name");
+                let (res_s, res_e) =
+                    metronome::resolve_saved_loop_bounds(item, tab_grid.as_ref());
+                let time_lbl = Label::builder()
+                    .label(&format!("{}–{}", fmt_time(res_s), fmt_time(res_e)))
+                    .xalign(1.0)
+                    .build();
+                time_lbl.add_css_class("loop-time-meta");
+                inner.append(&name_lbl);
+                inner.append(&time_lbl);
+                sel_btn.set_child(Some(&inner));
+                let id_s = item.id.clone();
+                let app_s = app.clone();
+                sel_btn.connect_clicked(move |_| {
+                    select_saved_loop(&app_s, &id_s);
+                });
+                rb.append(&sel_btn);
+
+                let ren_btn = Button::with_label("✎");
+                ren_btn.add_css_class("loop-rename-btn");
+                ren_btn.set_focusable(false);
+                ren_btn.set_focus_on_click(false);
+                let id_r = item.id.clone();
+                let app_r = app.clone();
+                ren_btn.connect_clicked(move |_| {
+                    app_r.borrow_mut().editing_loop_id = Some(id_r.clone());
+                    rebuild_loop_rows(&app_r);
+                });
+                rb.append(&ren_btn);
             }
-        });
-        rb.append(&sb);
-        rows_box.append(&rb);
+
+            let del_btn = Button::with_label("×");
+            del_btn.add_css_class("edit-del");
+            del_btn.set_focusable(false);
+            del_btn.set_focus_on_click(false);
+            let id_d = item.id.clone();
+            let app_d = app.clone();
+            del_btn.connect_clicked(move |_| {
+                delete_saved_loop(&app_d, &id_d);
+            });
+            rb.append(&del_btn);
+            rows_box.append(&rb);
+        }
+    }
+
+    if let (Some(sb), Some(sr)) = (scene_box, scene_row) {
+        clear_box(&sr);
+        let has_scenes = !markers.is_empty();
+        sb.set_visible(has_scenes);
+        if has_scenes {
+            for (idx, m) in markers.iter().enumerate() {
+                let st_t = if idx == 0 { 0.0 } else { m.time };
+                let en_t = markers.get(idx + 1).map(|nm| nm.time).unwrap_or(dur);
+                let chip = Button::new();
+                chip.add_css_class("loop-scene-chip");
+                chip.set_focusable(false);
+                chip.set_focus_on_click(false);
+                let cbox = gtk4::Box::new(Orientation::Horizontal, 4);
+                let dot = Label::builder().label(&m.scene.to_string()).xalign(0.5).build();
+                dot.add_css_class("loop-scene-dot");
+                dot.add_css_class(&format!("sc-on-{}", m.scene));
+                let t_lbl = Label::builder().label(&fmt_time(st_t)).build();
+                cbox.append(&dot);
+                cbox.append(&t_lbl);
+                chip.set_child(Some(&cbox));
+                let app_sc = app.clone();
+                let sc_label = m.label.clone();
+                chip.connect_clicked(move |_| {
+                    add_loop_from_range(&app_sc, st_t, en_t, true, Some(sc_label.clone()));
+                });
+                sr.append(&chip);
+            }
+        }
     }
 }
 
@@ -2261,8 +3239,9 @@ fn recompute_tab_slots(a: &mut App) {
         a.tab_score_key, p_idx, tcfg.offset, tcfg.unroll_repeats, tcfg.sync_anchors
     );
     if a.tab_view_sig.as_deref() == Some(sig.as_str()) && !a.tab_slots.is_empty() {
+        sync_tab_loops(a);
         if let Some(ref tc) = a.tab_canvas {
-            tc.set_state(a.cur_pos, a.loop_range);
+            tc.set_state(a.cur_pos);
         }
         return;
     }
@@ -2271,7 +3250,12 @@ fn recompute_tab_slots(a: &mut App) {
     a.tab_view_sig = Some(sig);
     if let (Some(tc), Some(part)) = (&a.tab_canvas, score.parts.get(p_idx)) {
         tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
-        tc.set_state(a.cur_pos, a.loop_range);
+        tc.set_state(a.cur_pos);
+    }
+    if a.selected_loop_id.is_some() {
+        sync_active_loop_to_player(a, false);
+    } else {
+        sync_tab_loops(a);
     }
     refresh_play_metronome_beats(a);
 }
@@ -2591,9 +3575,6 @@ fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
-        if app.borrow().edit_open {
-            set_edit_open(app, false);
-        }
         {
             let mut a = app.borrow_mut();
             a.tabs_open = true;
@@ -2725,8 +3706,35 @@ fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
         }
         a.rec_preview.stop();
     }
+    let start_ci_at = {
+        let mut a = app.borrow_mut();
+        if a.play_metro.is_count_in_active() {
+            cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
+            a.player.pause();
+            a.cur_playing = false;
+            a.anim_active = false;
+            refresh_player_widgets(&a);
+            sync_play_metronome(&a);
+            return;
+        }
+        if !a.cur_playing && a.loop_enabled && a.loop_count_in {
+            if let Some((la, _lb)) = a.loop_range {
+                Some(la)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(la) = start_ci_at {
+        start_loop_count_in(app, la);
+        return;
+    }
     let playing = {
         let mut a = app.borrow_mut();
+        a.last_loop_check_pos = None;
         a.player.toggle_play();
         let snap = a.player.snapshot();
         a.cur_playing = snap.playing;
@@ -2767,29 +3775,14 @@ fn toggle_play(app: &Rc<RefCell<App>>) {
 fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
     let target = {
         let mut a = app.borrow_mut();
+        cancel_loop_count_in(&mut a);
+        a.last_loop_check_pos = None;
         let dur = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
         let t = (a.cur_pos + delta).clamp(0.0, if dur > 0.0 { (dur - 0.1).max(0.0) } else { 36000.0 });
-        if let Some((la, lb)) = a.loop_range {
-            if t < la - 0.5 || t > lb + 0.5 {
-                drop(a);
-                reset_loop_full(app);
-                let mut a2 = app.borrow_mut();
-                a2.cur_pos = t;
-                snap_tab_clock(&mut a2, Some(t));
-                a2.player.seek(t);
-                if let Some(ref tc) = a2.tab_canvas {
-                    tc.set_auto_follow(true);
-                    refresh_tab_follow_btn(&a2);
-                }
-                refresh_player_widgets(&a2);
-                maybe_auto_switch(app, true);
-                return;
-            }
-        }
         a.cur_pos = t;
         snap_tab_clock(&mut a, Some(t));
         a.player.seek(t);
@@ -2832,6 +3825,8 @@ fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
     if let Some(t) = target_opt {
         {
             let mut a = app.borrow_mut();
+            cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
             a.cur_pos = t;
             snap_tab_clock(&mut a, Some(t));
             a.player.seek(t);
@@ -2857,10 +3852,7 @@ fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
     }
 }
 
-fn toggle_mute(app: &Rc<RefCell<App>>) {
-    let a = app.borrow();
-    let muted = a.player.toggle_mute();
-    a.rec_live.muted.store(muted, Ordering::Relaxed);
+fn refresh_playback_vol_widgets(a: &App) {
     if let Some(ref vb) = a.vol_box {
         if a.player.muted() || a.player.volume() <= 0.5 {
             vb.add_css_class("vol-muted");
@@ -2871,6 +3863,99 @@ fn toggle_mute(app: &Rc<RefCell<App>>) {
     if let Some(ref vi) = a.vol_icon {
         vi.queue_draw();
     }
+    if let Some(ref pi) = a.sound_play_mute_icon {
+        pi.queue_draw();
+    }
+}
+
+fn refresh_instrument_vol_widgets(a: &mut App) {
+    let avail = a.inst_available;
+    let pct = a.inst_vol_pct.clamp(0.0, MAX_INSTRUMENT_PCT);
+    let muted = a.inst_vol_muted;
+    if let Some(ref box_w) = a.inst_vol_box {
+        box_w.set_sensitive(avail);
+        if avail {
+            box_w.remove_css_class("sound-row-disabled");
+        } else {
+            box_w.add_css_class("sound-row-disabled");
+        }
+        if avail && (muted || pct <= 0.5) {
+            box_w.add_css_class("vol-muted");
+        } else {
+            box_w.remove_css_class("vol-muted");
+        }
+    }
+    if let Some(ref sc) = a.inst_vol_scale {
+        a.syncing_inst_vol = true;
+        sc.set_value(pct);
+        a.syncing_inst_vol = false;
+    }
+    if let Some(ref lbl) = a.inst_vol_pct_lbl {
+        if avail {
+            lbl.set_text(&format!("{}%", pct.round() as i32));
+        } else {
+            lbl.set_text("—");
+        }
+    }
+    if let Some(ref ic) = a.inst_vol_icon {
+        ic.queue_draw();
+    }
+}
+
+fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
+    match st {
+        InstrumentAudioState::Unavailable => {
+            a.inst_available = false;
+        }
+        InstrumentAudioState::Available { volume, .. } => {
+            a.inst_available = true;
+            a.inst_vol_pct = volume.percent;
+            a.inst_vol_muted = volume.muted;
+        }
+    }
+    refresh_instrument_vol_widgets(a);
+}
+
+fn toggle_instrument_mute(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    if !a.inst_available {
+        return;
+    }
+    a.inst_vol_muted = !a.inst_vol_muted;
+    let muted = a.inst_vol_muted;
+    a.inst_audio.request_set_mute(muted);
+    refresh_instrument_vol_widgets(&mut a);
+}
+
+fn set_sound_open(app: &Rc<RefCell<App>>, open: bool) {
+    if open {
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Sound));
+        if app.borrow().songs_open {
+            set_songs_open(app, false);
+        }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
+        app.borrow().inst_audio.request_refresh();
+    }
+    let mut a = app.borrow_mut();
+    a.sound_open = open;
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Sound, open);
+    if let Some(ref b) = a.vol_btn {
+        if open {
+            b.add_css_class("sound-on");
+        } else {
+            b.remove_css_class("sound-on");
+        }
+    }
+}
+
+fn toggle_mute(app: &Rc<RefCell<App>>) {
+    let a = app.borrow();
+    let muted = a.player.toggle_mute();
+    a.rec_live.muted.store(muted, Ordering::Relaxed);
+    refresh_playback_vol_widgets(&a);
 }
 
 fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
@@ -2929,13 +4014,30 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
     }
     let app_c = app.clone();
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        let (playing, open_tabs) = {
+        let (playing, open_tabs, wrap_to) = {
             let mut a = app_c.borrow_mut();
             if a.song.is_none() {
                 a.tick_id = None;
                 return ControlFlow::Break;
             }
             if a.dragging {
+                refresh_player_widgets(&a);
+                return ControlFlow::Continue;
+            }
+            if let Some(ci_mode) = a.play_metro.active_count_in_mode() {
+                a.last_loop_check_pos = None;
+                a.cur_playing = true;
+                if ci_mode == metronome::LoopCountInMode::PreRoll {
+                    let snap = a.player.snapshot();
+                    a.cur_pos = snap.pos;
+                    if snap.duration > 0.0 {
+                        a.cur_dur = snap.duration;
+                    }
+                    a.cur_mode = snap.mode;
+                } else if let Some((la, _)) = a.loop_range {
+                    a.cur_pos = la;
+                }
+                refresh_count_in_badge(&a);
                 refresh_player_widgets(&a);
                 return ControlFlow::Continue;
             }
@@ -2947,15 +4049,54 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                 a.cur_dur = snap.duration;
             }
             a.cur_mode = snap.mode;
-            if snap.playing && !was_playing {
-                snap_tab_clock(&mut a, Some(snap.pos));
-            } else if !snap.playing {
-                a.tab_smooth_pos = snap.pos;
+            let wrap_to = if a.loop_enabled && a.loop_count_in && !a.rec_open {
+                if let Some((la, lb)) = a.loop_range {
+                    let audio_now = match snap.pos_mono {
+                        Some(m) if snap.playing => {
+                            snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25)
+                        }
+                        _ => snap.pos,
+                    };
+                    let prev_pos = a.last_loop_check_pos;
+                    if should_wrap_loop_count_in(
+                        prev_pos,
+                        audio_now,
+                        snap.pos,
+                        snap.playing,
+                        was_playing,
+                        la,
+                        lb,
+                    ) {
+                        a.last_loop_check_pos = None;
+                        Some(la)
+                    } else {
+                        a.last_loop_check_pos = if snap.playing { Some(audio_now) } else { None };
+                        None
+                    }
+                } else {
+                    a.last_loop_check_pos = None;
+                    None
+                }
+            } else {
+                a.last_loop_check_pos = None;
+                None
+            };
+            if wrap_to.is_none() {
+                if snap.playing && !was_playing {
+                    snap_tab_clock(&mut a, Some(snap.pos));
+                } else if !snap.playing {
+                    a.tab_smooth_pos = snap.pos;
+                }
+                refresh_count_in_badge(&a);
+                refresh_player_widgets(&a);
+                sync_play_metronome(&a);
             }
-            refresh_player_widgets(&a);
-            sync_play_metronome(&a);
-            (snap.playing, a.tabs_open)
+            (snap.playing, a.tabs_open, wrap_to)
         };
+        if let Some(la) = wrap_to {
+            start_loop_count_in(&app_c, la);
+            return ControlFlow::Continue;
+        }
         maybe_auto_switch(&app_c, false);
         if playing && open_tabs {
             ensure_tab_anim(&app_c);
@@ -3027,6 +4168,76 @@ fn sync_play_metronome(a: &App) {
     a.play_metro.sync_playback(a.cur_playing, rec_busy);
 }
 
+fn refresh_metro_dropdown_widgets(a: &App) {
+    let on = a.metronome_enabled;
+    if let Some(ref mb) = a.metro_btn {
+        if on {
+            mb.add_css_class("metro-on");
+        } else {
+            mb.remove_css_class("metro-on");
+        }
+    }
+    if let Some(ref mi) = a.metro_icon {
+        mi.queue_draw();
+    }
+    if let Some(ref pb) = a.metro_power_btn {
+        if on {
+            pb.add_css_class("metro-on");
+        } else {
+            pb.remove_css_class("metro-on");
+        }
+    }
+    if let Some(ref pi) = a.metro_power_icon {
+        pi.queue_draw();
+    }
+    if let Some(ref pl) = a.metro_power_lbl {
+        pl.set_text(if on { "ON" } else { "OFF" });
+    }
+    for (sound, btn) in &a.metro_preset_btns {
+        if *sound == a.metronome_sound {
+            btn.add_css_class("metro-preset-on");
+        } else {
+            btn.remove_css_class("metro-preset-on");
+        }
+    }
+}
+
+fn set_metronome_open(app: &Rc<RefCell<App>>, open: bool) {
+    if open {
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Metronome));
+        if app.borrow().songs_open {
+            set_songs_open(app, false);
+        }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
+    } else {
+        let a = app.borrow();
+        RootExt::set_focus(&a.win, None::<&Widget>);
+    }
+    let mut a = app.borrow_mut();
+    a.metro_open = open;
+    refresh_metro_dropdown_widgets(&a);
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Metronome, open);
+}
+
+fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {
+    let vol = {
+        let mut a = app.borrow_mut();
+        a.metronome_sound = sound;
+        a.rec_live.set_metronome_sound(sound);
+        if let Some(ref layout) = a.rec_layout {
+            let updated = Arc::new(rec_audio::rebuild_slot_overlays(layout, sound));
+            a.rec_layout = Some(updated);
+        }
+        refresh_metro_dropdown_widgets(&a);
+        a.metronome_volume
+    };
+    schedule_prefs_save(app, false);
+    crate::metronome::play_click_preview(sound, vol as f32);
+}
+
 fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
     a.metronome_enabled = !a.metronome_enabled;
@@ -3044,16 +4255,7 @@ fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
             a.rec_engine.is_running(),
         );
     }
-    if let Some(ref mb) = a.metro_btn {
-        if on {
-            mb.add_css_class("metro-on");
-        } else {
-            mb.remove_css_class("metro-on");
-        }
-    }
-    if let Some(ref mi) = a.metro_icon {
-        mi.queue_draw();
-    }
+    refresh_metro_dropdown_widgets(&a);
     sync_play_metronome(&a);
 }
 
@@ -3211,7 +4413,7 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
     if can_add {
         let add_b = Button::with_label("+");
         add_b.add_css_class("rec-slot-pill");
-        add_b.set_tooltip_text(Some("Add Recording Slot"));
+        add_b.set_tooltip_text(Some("Add Recording Loop"));
         add_b.set_focusable(false);
         add_b.set_focus_on_click(false);
         add_b.set_sensitive(!is_live);
@@ -3419,7 +4621,7 @@ fn rebuild_rec_layout_from_raw(
     raw_backing: Arc<Vec<f32>>,
     peaks_override: Option<WaveformPeaks>,
 ) {
-    let (slot, wf_opt, show_rf, show_ci, is_live) = {
+    let (slot, wf_opt, show_rf, show_ci, is_live, sound) = {
         let a = app.borrow();
         let Some(slot) = a.rec_slots.get(a.rec_slot_idx).cloned() else {
             return;
@@ -3430,6 +4632,7 @@ fn rebuild_rec_layout_from_raw(
             a.rec_live.riff_click_enabled.load(Ordering::Relaxed),
             a.rec_live.count_in_enabled.load(Ordering::Relaxed),
             a.rec_engine.is_running(),
+            a.metronome_sound,
         )
     };
     let raw_frames = raw_backing.len() / 2;
@@ -3438,6 +4641,7 @@ fn rebuild_rec_layout_from_raw(
         slot.entry_s,
         slot.bpm,
         slot.count_in_beats,
+        sound,
     ));
     let padded = Arc::new(rec_audio::pad_backing_with_prefix(
         &raw_backing,
@@ -3507,7 +4711,7 @@ fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str) {
             }
             _ => match slot.backing_wav {
                 Some(ref wp) if wp.is_file() => rec_audio::load_wav_stereo_f32(wp),
-                _ => Err("No FLAC Audio Mix or backing WAV available for this slot.".to_string()),
+                _ => Err("No FLAC Audio Mix or backing WAV available for this recording loop.".to_string()),
             },
         };
         match res {
@@ -3997,7 +5201,7 @@ fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                 ) {
                     if let Some(ss) = slot.song_start_s {
                         let song_pos = ss + (pos - layout.prefix_s).max(0.0);
-                        rtc.set_state(song_pos, None);
+                        rtc.set_state(song_pos);
                     }
                 }
             }
@@ -4134,17 +5338,14 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
-        if app.borrow().edit_open {
-            set_edit_open(app, false);
-        }
-        if app.borrow().loop_open {
-            set_loop_open(app, false);
-        }
+        close_other_toolbar_dropdowns(app, None);
         if app.borrow().tabs_open {
             set_tabs_open(app, false);
         }
         {
             let mut a = app.borrow_mut();
+            cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
             a.player.pause();
             a.cur_playing = false;
             a.anim_active = false;
@@ -4400,13 +5601,10 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             x_to_time(&a, &tl_de, ex)
         };
-        if let Some((la, lb)) = app_de.borrow().loop_range {
-            if target < la - 0.5 || target > lb + 0.5 {
-                reset_loop_full(&app_de);
-            }
-        }
         {
             let mut a = app_de.borrow_mut();
+            cancel_loop_count_in(&mut a);
+            a.last_loop_check_pos = None;
             if !a.rec_engine.is_running() {
                 a.rec_preview.stop();
             }
@@ -4443,30 +5641,31 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     timeline.add_controller(mot);
     panel.append(&timeline);
 
-    // Row 3: Timestamps
-    let meta = gtk4::Box::new(Orientation::Horizontal, 6);
-    let time_cur = Label::builder().label("0:00").xalign(0.0).hexpand(true).build();
+    // Row 3: Timestamps + centered Loop Count-In badge (zero layout shift)
+    let meta = CenterBox::new();
+    let time_cur = Label::builder().label("0:00").xalign(0.0).build();
     time_cur.add_css_class("tcode");
+    let count_in_lbl = Label::builder().label("").xalign(0.5).build();
+    count_in_lbl.add_css_class("count-in-badge");
+    count_in_lbl.set_valign(Align::Center);
+    count_in_lbl.set_visible(false);
     let time_tot = Label::builder().label(&fmt_time(song.duration)).xalign(1.0).build();
     time_tot.add_css_class("tcode");
-    meta.append(&time_cur);
-    meta.append(&time_tot);
+    meta.set_start_widget(Some(&time_cur));
+    meta.set_center_widget(Some(&count_in_lbl));
+    meta.set_end_widget(Some(&time_tot));
     panel.append(&meta);
 
-    // Row 4: Controls ([Vol+Slider+%] [Auto] [BIAS] [1 2 3 4] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Metro+Slider+%] [Edit] [Loop] [Tabs] [Rec])
+    // Row 4: Controls ([Sound] [Auto] [BIAS] [1 2 3 4] [Metro] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Edit] [Loop] [Tabs] [Rec])
     let controls = CenterBox::new();
     let left_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
 
-    let vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
-    vol_box.add_css_class("vol-box");
-    vol_box.set_valign(Align::Center);
-    vol_box.set_margin_end(3);
-    if player.muted() || player.volume() <= 0.5 {
-        vol_box.add_css_class("vol-muted");
-    }
-
+    // Compact toolbar speaker icon (tooltip-free): click toggles floating Sound dropdown,
+    // scroll wheel adjusts ONLY Playback volume by ±5% without opening the dropdown.
     let vol_btn = Button::new();
     vol_btn.add_css_class("vol-btn");
+    vol_btn.set_valign(Align::Center);
+    vol_btn.set_margin_end(3);
     vol_btn.set_focusable(false);
     vol_btn.set_focus_on_click(false);
     let vol_icon = DrawingArea::new();
@@ -4481,18 +5680,66 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     vol_btn.set_child(Some(&vol_icon));
     let app_vc = app.clone();
-    vol_btn.connect_clicked(move |_| toggle_mute(&app_vc));
+    vol_btn.connect_clicked(move |_| {
+        let op = !app_vc.borrow().sound_open;
+        set_sound_open(&app_vc, op);
+    });
+    let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_vs = app.clone();
+    vol_sc.connect_scroll(move |_c, _dx, dy| {
+        adjust_volume(&app_vs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
+        glib::Propagation::Stop
+    });
+    vol_btn.add_controller(vol_sc);
+    left_ctrls.append(&vol_btn);
 
+    // Floating Sound dropdown: Playback (0-100%) + live BIAS FX 2 Instrument (0-150%)
+    let sound_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    sound_drawer.add_css_class("sound-drawer");
+    sound_drawer.set_visible(false);
+    let sound_lbl_sg = SizeGroup::new(SizeGroupMode::Horizontal);
+
+    // Playback row
+    let vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    vol_box.add_css_class("sound-row");
+    if player.muted() || player.volume() <= 0.5 {
+        vol_box.add_css_class("vol-muted");
+    }
+    let play_vol_lbl = Label::builder().label("Playback").xalign(0.0).build();
+    play_vol_lbl.add_css_class("sound-lbl");
+    sound_lbl_sg.add_widget(&play_vol_lbl);
+    let sound_play_mute_btn = Button::new();
+    sound_play_mute_btn.add_css_class("sound-mute-btn");
+    sound_play_mute_btn.set_valign(Align::Center);
+    sound_play_mute_btn.set_focusable(false);
+    sound_play_mute_btn.set_focus_on_click(false);
+    let sound_play_mute_icon = DrawingArea::new();
+    sound_play_mute_icon.set_content_width(18);
+    sound_play_mute_icon.set_content_height(16);
+    sound_play_mute_icon.set_halign(Align::Center);
+    sound_play_mute_icon.set_valign(Align::Center);
+    let app_pmi = app.clone();
+    sound_play_mute_icon.set_draw_func(move |_da, cr, w, h| {
+        let a = app_pmi.borrow();
+        icons::draw_vol_icon(cr, w as f64, h as f64, a.player.volume(), a.player.muted());
+    });
+    sound_play_mute_btn.set_child(Some(&sound_play_mute_icon));
+    let app_pmc = app.clone();
+    sound_play_mute_btn.connect_clicked(move |_| toggle_mute(&app_pmc));
     let vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     vol_scale.add_css_class("vol-scale");
-    vol_scale.set_size_request(84, -1);
+    vol_scale.set_size_request(120, -1);
+    vol_scale.set_hexpand(true);
     vol_scale.set_valign(Align::Center);
     vol_scale.set_value(player.volume());
     vol_scale.set_focusable(false);
-    let vol_pct = Label::builder().label(&format!("{}%", player.volume().round() as i32)).xalign(1.0).build();
+    let vol_pct = Label::builder()
+        .label(&format!("{}%", player.volume().round() as i32))
+        .xalign(1.0)
+        .build();
     vol_pct.add_css_class("vol-pct");
-    vol_pct.set_width_chars(4);
-    let (app_vv, vp_c, vb_c) = (app.clone(), vol_pct.clone(), vol_box.clone());
+    vol_pct.set_width_chars(5);
+    let (app_vv, vp_c) = (app.clone(), vol_pct.clone());
     vol_scale.connect_value_changed(move |sc| {
         let v = sc.value();
         let a = app_vv.borrow();
@@ -4503,27 +5750,72 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             a.player.set_mute(false);
             a.rec_live.muted.store(false, Ordering::Relaxed);
         }
-        if a.player.muted() || v <= 0.5 {
-            vb_c.add_css_class("vol-muted");
-        } else {
-            vb_c.remove_css_class("vol-muted");
-        }
-        if let Some(ref vi) = a.vol_icon {
-            vi.queue_draw();
-        }
+        refresh_playback_vol_widgets(&a);
     });
-
-    vol_box.append(&vol_btn);
+    vol_box.append(&play_vol_lbl);
+    vol_box.append(&sound_play_mute_btn);
     vol_box.append(&vol_scale);
     vol_box.append(&vol_pct);
-    let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
-    let app_vs = app.clone();
-    vol_sc.connect_scroll(move |_c, _dx, dy| {
-        adjust_volume(&app_vs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
-        glib::Propagation::Stop
+    sound_drawer.append(&vol_box);
+
+    // Instrument row (live BIAS FX 2_x64 PipeWire stream, 0-150% software boost)
+    let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    inst_vol_box.add_css_class("sound-row");
+    let inst_vol_lbl = Label::builder().label("Instrument").xalign(0.0).build();
+    inst_vol_lbl.add_css_class("sound-lbl");
+    sound_lbl_sg.add_widget(&inst_vol_lbl);
+    let inst_vol_btn = Button::new();
+    inst_vol_btn.add_css_class("sound-mute-btn");
+    inst_vol_btn.set_valign(Align::Center);
+    inst_vol_btn.set_focusable(false);
+    inst_vol_btn.set_focus_on_click(false);
+    let inst_vol_icon = DrawingArea::new();
+    inst_vol_icon.set_content_width(18);
+    inst_vol_icon.set_content_height(16);
+    inst_vol_icon.set_halign(Align::Center);
+    inst_vol_icon.set_valign(Align::Center);
+    let app_ivi = app.clone();
+    inst_vol_icon.set_draw_func(move |_da, cr, w, h| {
+        let a = app_ivi.borrow();
+        let (vol, muted) = if a.inst_available {
+            (a.inst_vol_pct, a.inst_vol_muted)
+        } else {
+            (100.0, false)
+        };
+        icons::draw_vol_icon(cr, w as f64, h as f64, vol, muted);
     });
-    vol_box.add_controller(vol_sc);
-    left_ctrls.append(&vol_box);
+    inst_vol_btn.set_child(Some(&inst_vol_icon));
+    let app_ivc = app.clone();
+    inst_vol_btn.connect_clicked(move |_| toggle_instrument_mute(&app_ivc));
+    let inst_vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, MAX_INSTRUMENT_PCT, 1.0);
+    inst_vol_scale.add_css_class("vol-scale");
+    inst_vol_scale.set_size_request(120, -1);
+    inst_vol_scale.set_hexpand(true);
+    inst_vol_scale.set_valign(Align::Center);
+    inst_vol_scale.set_focusable(false);
+    let inst_vol_pct_lbl = Label::builder().label("—").xalign(1.0).build();
+    inst_vol_pct_lbl.add_css_class("vol-pct");
+    inst_vol_pct_lbl.set_width_chars(5);
+    let app_ivv = app.clone();
+    inst_vol_scale.connect_value_changed(move |sc| {
+        let v = sc.value().round().clamp(0.0, MAX_INSTRUMENT_PCT);
+        let mut a = app_ivv.borrow_mut();
+        if a.syncing_inst_vol || !a.inst_available {
+            return;
+        }
+        a.inst_vol_pct = v;
+        if a.inst_vol_muted && v > 0.5 {
+            a.inst_vol_muted = false;
+            a.inst_audio.request_set_mute(false);
+        }
+        a.inst_audio.request_set_volume(v);
+        refresh_instrument_vol_widgets(&mut a);
+    });
+    inst_vol_box.append(&inst_vol_lbl);
+    inst_vol_box.append(&inst_vol_btn);
+    inst_vol_box.append(&inst_vol_scale);
+    inst_vol_box.append(&inst_vol_pct_lbl);
+    sound_drawer.append(&inst_vol_box);
 
     let auto_btn = Button::new();
     auto_btn.add_css_class("auto-btn");
@@ -4605,15 +5897,12 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     }
     left_ctrls.append(&scene_group);
 
-    let metro_box = gtk4::Box::new(Orientation::Horizontal, 4);
-    metro_box.add_css_class("metro-box");
-    metro_box.set_valign(Align::Center);
     let metro_btn = Button::new();
     metro_btn.add_css_class("metro-btn");
     if app.borrow().metronome_enabled {
         metro_btn.add_css_class("metro-on");
     }
-    metro_btn.set_tooltip_text(Some("Metronome (Play & Record)"));
+    metro_btn.set_valign(Align::Center);
     metro_btn.set_focusable(false);
     metro_btn.set_focus_on_click(false);
     let metro_icon = DrawingArea::new();
@@ -4627,12 +5916,60 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     metro_btn.set_child(Some(&metro_icon));
     let app_mc = app.clone();
-    metro_btn.connect_clicked(move |_| toggle_global_metronome(&app_mc));
+    metro_btn.connect_clicked(move |_| {
+        let next = !app_mc.borrow().metro_open;
+        set_metronome_open(&app_mc, next);
+    });
+
+    // Floating Metronome dropdown (attached to card_overlay in render_song_info)
+    let metro_drawer = gtk4::Box::new(Orientation::Vertical, 8);
+    metro_drawer.set_focusable(false);
+
+    let metro_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
+    metro_hdr.set_valign(Align::Center);
+    let metro_title = Label::builder()
+        .label("METRONOME")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    metro_title.add_css_class("edit-hdr");
+    metro_hdr.append(&metro_title);
+
+    let init_metro_on = app.borrow().metronome_enabled;
+    let metro_power_btn = Button::new();
+    metro_power_btn.add_css_class("metro-power-btn");
+    if init_metro_on {
+        metro_power_btn.add_css_class("metro-on");
+    }
+    metro_power_btn.set_focusable(false);
+    metro_power_btn.set_focus_on_click(false);
+    let metro_power_inner = gtk4::Box::new(Orientation::Horizontal, 4);
+    metro_power_inner.set_valign(Align::Center);
+    let metro_power_icon = DrawingArea::new();
+    metro_power_icon.set_content_width(12);
+    metro_power_icon.set_content_height(12);
+    metro_power_icon.set_valign(Align::Center);
+    let app_mpi = app.clone();
+    metro_power_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_power_icon(cr, w as f64, h as f64, app_mpi.borrow().metronome_enabled);
+    });
+    let metro_power_lbl = Label::new(Some(if init_metro_on { "ON" } else { "OFF" }));
+    metro_power_inner.append(&metro_power_icon);
+    metro_power_inner.append(&metro_power_lbl);
+    metro_power_btn.set_child(Some(&metro_power_inner));
+    let app_mpb = app.clone();
+    metro_power_btn.connect_clicked(move |_| toggle_global_metronome(&app_mpb));
+    metro_hdr.append(&metro_power_btn);
+    metro_drawer.append(&metro_hdr);
 
     let init_metro_vol = app.borrow().metronome_volume;
+    let metro_vol_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    metro_vol_row.set_valign(Align::Center);
+    let metro_vol_lbl = Label::builder().label("VOLUME").xalign(0.0).build();
+    metro_vol_lbl.add_css_class("edit-hdr");
     let metro_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     metro_scale.add_css_class("vol-scale");
-    metro_scale.set_size_request(76, -1);
+    metro_scale.set_hexpand(true);
     metro_scale.set_valign(Align::Center);
     metro_scale.set_draw_value(false);
     metro_scale.set_focusable(false);
@@ -4655,6 +5992,41 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
         schedule_prefs_save(&app_mv, false);
     });
+    metro_vol_row.append(&metro_vol_lbl);
+    metro_vol_row.append(&metro_scale);
+    metro_vol_row.append(&metro_pct);
+    metro_drawer.append(&metro_vol_row);
+
+    let metro_sep = gtk4::Box::new(Orientation::Horizontal, 0);
+    metro_sep.add_css_class("settings-sep");
+    metro_drawer.append(&metro_sep);
+
+    let metro_snd_lbl = Label::builder().label("CLICK SOUND").xalign(0.0).build();
+    metro_snd_lbl.add_css_class("edit-hdr");
+    metro_drawer.append(&metro_snd_lbl);
+
+    let metro_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
+    let init_metro_sound = app.borrow().metronome_sound;
+    let mut metro_preset_btns = Vec::new();
+    for &sound in rec_audio::MetronomeSound::ALL {
+        let btn = Button::with_label(sound.label());
+        btn.add_css_class("metro-preset-btn");
+        if sound == init_metro_sound {
+            btn.add_css_class("metro-preset-on");
+        }
+        if let Some(child) = btn.child() {
+            child.set_halign(Align::Start);
+        }
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        let app_ps = app.clone();
+        btn.connect_clicked(move |_| select_metronome_sound(&app_ps, sound));
+        metro_presets_box.append(&btn);
+        metro_preset_btns.push((sound, btn));
+    }
+    metro_drawer.append(&metro_presets_box);
+
+    // Mouse-wheel over toolbar icon adjusts metronome volume in ±5% steps without opening dropdown.
     let ms_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let ms_c = metro_scale.clone();
     ms_scroll.connect_scroll(move |_c, _dx, dy| {
@@ -4662,11 +6034,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         ms_c.set_value(nv);
         glib::Propagation::Stop
     });
-    metro_box.add_controller(ms_scroll);
-    metro_box.append(&metro_btn);
-    metro_box.append(&metro_scale);
-    metro_box.append(&metro_pct);
-    metro_box.set_margin_end(6);
+    metro_btn.add_controller(ms_scroll);
+    left_ctrls.append(&metro_btn);
 
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     mid_ctrls.set_halign(Align::Center);
@@ -4713,7 +6082,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_lc = app.clone();
     let (loop_btn, loop_icon) = make_btn("loop-btn", Box::new(move |cr, w, h| {
         let a = app_li.borrow();
-        icons::draw_loop_icon(cr, w, h, a.loop_open || a.loop_range.is_some());
+        icons::draw_loop_icon(cr, w, h, a.loop_enabled);
     }), Box::new(move || {
         let op = !app_lc.borrow().loop_open;
         set_loop_open(&app_lc, op);
@@ -4733,8 +6102,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let op = !app_rc.borrow().rec_open;
         set_rec_open(&app_rc, op);
     }));
-    rec_btn.set_tooltip_text(Some("Record dry DI takes (R)"));
-    right_ctrls.append(&metro_box);
     right_ctrls.append(&edit_btn);
     right_ctrls.append(&loop_btn);
     right_ctrls.append(&tabs_btn);
@@ -4800,7 +6167,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         apply_markers(&app_add, ms, true);
     });
     edit_drawer.append(&add_btn);
-    panel.append(&edit_drawer);
 
     // Tabs drawer
     let tabs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
@@ -4872,16 +6238,18 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             a.tab_parts_open
         };
-        if open_now && app_ptb.borrow().app_settings_open {
-            set_app_settings_open(&app_ptb, false);
+        if open_now {
+            close_other_toolbar_dropdowns(&app_ptb, None);
+            if app_ptb.borrow().app_settings_open {
+                set_app_settings_open(&app_ptb, false);
+            }
         }
         refresh_tabs_widgets(&app_ptb);
     });
     tab_toolbar.append(&tab_part_btn);
 
-    let tab_loop_btn = Button::with_label("Loop Bars");
+    let tab_loop_btn = Button::with_label("Pick Loop");
     tab_loop_btn.add_css_class("tab-small-btn");
-    tab_loop_btn.set_tooltip_text(Some("Click start bar and end bar (same bar twice for 1-bar loop)"));
     tab_loop_btn.set_focusable(false);
     tab_loop_btn.set_focus_on_click(false);
     let app_tlb = app.clone();
@@ -4898,13 +6266,12 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let tab_loop_clear_btn = Button::with_label("✕");
     tab_loop_clear_btn.add_css_class("tab-small-btn");
-    tab_loop_clear_btn.set_tooltip_text(Some("Clear bar loop"));
     tab_loop_clear_btn.set_visible(false);
     tab_loop_clear_btn.set_focusable(false);
     tab_loop_clear_btn.set_focus_on_click(false);
     let app_tlc = app.clone();
     tab_loop_clear_btn.connect_clicked(move |_| {
-        reset_loop_full(&app_tlc);
+        deselect_active_loop(&app_tlc);
     });
     tab_toolbar.append(&tab_loop_clear_btn);
 
@@ -4981,8 +6348,11 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             a.tabs_settings_open
         };
-        if open_now && app_sc_b.borrow().app_settings_open {
-            set_app_settings_open(&app_sc_b, false);
+        if open_now {
+            close_other_toolbar_dropdowns(&app_sc_b, None);
+            if app_sc_b.borrow().app_settings_open {
+                set_app_settings_open(&app_sc_b, false);
+            }
         }
         refresh_tabs_widgets(&app_sc_b);
     });
@@ -5166,6 +6536,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         move |target| {
             {
                 let mut a = app_ts.borrow_mut();
+                cancel_loop_count_in(&mut a);
+                a.last_loop_check_pos = None;
                 RootExt::set_focus(&a.win, None::<&Widget>);
                 let dur = if a.cur_dur > 0.0 {
                     a.cur_dur
@@ -5194,8 +6566,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         },
     );
     let app_bp = app.clone();
-    tab_canvas.set_bar_pick_handler(move |bar_num, s, e| {
-        handle_tab_bar_pick(&app_bp, bar_num, s, e);
+    tab_canvas.set_beat_pick_handler(move |pick| {
+        handle_tab_beat_pick(&app_bp, pick);
     });
     tab_canvas.attach_scroll_window(&tabs_scroll);
     tabs_scroll.set_child(Some(&tab_canvas.widget()));
@@ -5212,10 +6584,59 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tabs_drawer.append(&tab_loaded_box);
     panel.append(&tabs_drawer);
 
-    // Loop drawer
+    // Floating Looper dropdown (anchored below loop_btn via card_overlay)
     let loop_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     loop_drawer.add_css_class("loop-drawer");
     loop_drawer.set_visible(false);
+
+    let lh_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let l_hdr = Label::builder().label("LOOPER").xalign(0.0).hexpand(true).build();
+    l_hdr.add_css_class("loop-hdr");
+    lh_row.append(&l_hdr);
+
+    let loop_power_btn = Button::new();
+    loop_power_btn.add_css_class("loop-power-btn");
+    loop_power_btn.set_focusable(false);
+    loop_power_btn.set_focus_on_click(false);
+    let loop_power_icon = DrawingArea::new();
+    loop_power_icon.set_content_width(14);
+    loop_power_icon.set_content_height(14);
+    let app_lpi = app.clone();
+    loop_power_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().loop_enabled);
+    });
+    loop_power_btn.set_child(Some(&loop_power_icon));
+    let app_lpc = app.clone();
+    loop_power_btn.connect_clicked(move |_| {
+        let next = !app_lpc.borrow().loop_enabled;
+        set_looper_enabled(&app_lpc, next);
+    });
+    lh_row.append(&loop_power_btn);
+    loop_drawer.append(&lh_row);
+
+    let loop_ci_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let loop_count_in_btn = Button::with_label("Count-In");
+    loop_count_in_btn.add_css_class("loop-toggle-btn");
+    loop_count_in_btn.set_hexpand(true);
+    loop_count_in_btn.set_focusable(false);
+    loop_count_in_btn.set_focus_on_click(false);
+    let app_lci = app.clone();
+    loop_count_in_btn.connect_clicked(move |_| {
+        toggle_loop_count_in(&app_lci);
+    });
+    let loop_silent_count_in_btn = Button::with_label("Silent Count-In");
+    loop_silent_count_in_btn.add_css_class("loop-toggle-btn");
+    loop_silent_count_in_btn.set_hexpand(true);
+    loop_silent_count_in_btn.set_focusable(false);
+    loop_silent_count_in_btn.set_focus_on_click(false);
+    let app_lsci = app.clone();
+    loop_silent_count_in_btn.connect_clicked(move |_| {
+        toggle_loop_silent_count_in(&app_lsci);
+    });
+    loop_ci_row.append(&loop_count_in_btn);
+    loop_ci_row.append(&loop_silent_count_in_btn);
+    loop_drawer.append(&loop_ci_row);
+
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
     let col_a = gtk4::Box::new(Orientation::Vertical, 2);
     col_a.set_hexpand(true);
@@ -5227,16 +6648,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     am.add_css_class("loop-nudge");
     am.set_focusable(false);
     am.set_focus_on_click(false);
-    let entry_a = Entry::new();
-    entry_a.add_css_class("edit-time");
-    entry_a.set_hexpand(true);
-    EditableExt::set_alignment(&entry_a, 0.5);
+    let loop_start_lbl = Label::builder().label("0:00.00").xalign(0.5).hexpand(true).build();
+    loop_start_lbl.add_css_class("loop-time-val");
     let ap = Button::with_label("+");
     ap.add_css_class("loop-nudge");
     ap.set_focusable(false);
     ap.set_focus_on_click(false);
     ra_box.append(&am);
-    ra_box.append(&entry_a);
+    ra_box.append(&loop_start_lbl);
     ra_box.append(&ap);
     col_a.append(&ra_box);
 
@@ -5254,16 +6673,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     bm.add_css_class("loop-nudge");
     bm.set_focusable(false);
     bm.set_focus_on_click(false);
-    let entry_b = Entry::new();
-    entry_b.add_css_class("edit-time");
-    entry_b.set_hexpand(true);
-    EditableExt::set_alignment(&entry_b, 0.5);
+    let loop_end_lbl = Label::builder().label("0:00.00").xalign(0.5).hexpand(true).build();
+    loop_end_lbl.add_css_class("loop-time-val");
     let bp = Button::with_label("+");
     bp.add_css_class("loop-nudge");
     bp.set_focusable(false);
     bp.set_focus_on_click(false);
     rb_box.append(&bm);
-    rb_box.append(&entry_b);
+    rb_box.append(&loop_end_lbl);
     rb_box.append(&bp);
     col_b.append(&rb_box);
 
@@ -5272,45 +6689,60 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     ab_bar.append(&col_b);
     loop_drawer.append(&ab_bar);
 
-    for (btn, is_start, delta) in [(&am, true, -LOOP_NUDGE), (&ap, true, LOOP_NUDGE), (&bm, false, -LOOP_NUDGE), (&bp, false, LOOP_NUDGE)] {
+    for (btn, is_start, delta_beats) in [
+        (&am, true, -1isize),
+        (&ap, true, 1isize),
+        (&bm, false, -1isize),
+        (&bp, false, 1isize),
+    ] {
         let app_n = app.clone();
         attach_hold_repeat(
             btn,
             Rc::new(move || {
-                let (s, e) = {
-                    let a = app_n.borrow();
-                    let dur = if a.cur_dur > 0.0 { a.cur_dur } else { a.song.as_ref().map(|x| x.duration).unwrap_or(0.0) };
-                    let (mut sa, mut eb) = a.loop_range.unwrap_or((0.0, dur));
-                    if is_start {
-                        sa = (sa + delta).clamp(0.0, (eb - 0.2).max(0.0));
-                    } else {
-                        eb = (eb + delta).clamp(sa + 0.2, if dur > 0.0 { dur } else { sa + 3600.0 });
-                    }
-                    (sa, eb)
-                };
-                apply_loop_range(&app_n, s, e, is_start);
+                nudge_selected_loop(&app_n, is_start, delta_beats);
             }),
             app.clone(),
-            |a| a.loop_open,
+            |a| a.loop_open && a.selected_loop_id.is_some(),
         );
     }
 
-    let lsg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
-    let lsg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
-    let lsg_sel = SizeGroup::new(SizeGroupMode::Horizontal);
     let loop_scroll = ScrolledWindow::new();
     loop_scroll.add_css_class("edit-scroll");
     loop_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     loop_scroll.set_overlay_scrolling(true);
     loop_scroll.set_kinetic_scrolling(false);
     loop_scroll.set_propagate_natural_height(true);
-    loop_scroll.set_max_content_height(510);
+    loop_scroll.set_max_content_height(LOOPER_DROPDOWN_MAX_H);
     loop_scroll.set_focusable(false);
     let loop_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
-    loop_rows_box.set_margin_end(12);
+    loop_rows_box.set_margin_end(8);
     loop_scroll.set_child(Some(&loop_rows_box));
     loop_drawer.append(&loop_scroll);
-    panel.append(&loop_drawer);
+
+    let loop_add_btn = Button::with_label("+");
+    loop_add_btn.add_css_class("edit-add");
+    loop_add_btn.set_focusable(false);
+    loop_add_btn.set_focus_on_click(false);
+    let app_la = app.clone();
+    loop_add_btn.connect_clicked(move |_| {
+        add_loop_at_playhead(&app_la);
+    });
+    loop_drawer.append(&loop_add_btn);
+
+    let loop_scene_box = gtk4::Box::new(Orientation::Vertical, 3);
+    loop_scene_box.set_visible(false);
+    let ls_hdr = Label::builder().label("ADD FROM SCENE").xalign(0.0).build();
+    ls_hdr.add_css_class("loop-scene-hdr");
+    loop_scene_box.append(&ls_hdr);
+    let ls_scroll = ScrolledWindow::new();
+    ls_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+    ls_scroll.set_overlay_scrolling(true);
+    ls_scroll.set_kinetic_scrolling(false);
+    ls_scroll.set_focusable(false);
+    let loop_scene_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    ls_scroll.set_child(Some(&loop_scene_row));
+    loop_scene_box.append(&ls_scroll);
+    loop_drawer.append(&loop_scene_box);
 
     // Record drawer (merged BIAS Loop Recorder — owns bottom area when open)
     let rec_drawer = gtk4::Box::new(Orientation::Vertical, 6);
@@ -5708,12 +7140,21 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.tl_hover_lbl = Some(tl_hover_lbl);
         a.player_overlay = Some(player_overlay.clone());
         a.time_cur = Some(time_cur);
+        a.count_in_lbl = Some(count_in_lbl);
         a.time_tot = Some(time_tot);
         a.vol_btn = Some(vol_btn);
         a.vol_icon = Some(vol_icon);
         a.vol_scale = Some(vol_scale);
         a.vol_pct = Some(vol_pct);
         a.vol_box = Some(vol_box);
+        a.sound_drawer = Some(sound_drawer);
+        a.sound_play_mute_icon = Some(sound_play_mute_icon);
+        a.inst_vol_box = Some(inst_vol_box);
+        a.inst_vol_btn = Some(inst_vol_btn);
+        a.inst_vol_icon = Some(inst_vol_icon);
+        a.inst_vol_scale = Some(inst_vol_scale);
+        a.inst_vol_pct_lbl = Some(inst_vol_pct_lbl);
+        refresh_instrument_vol_widgets(&mut a);
         a.auto_btn = Some(auto_btn);
         a.auto_icon = Some(auto_icon);
         a.bias_btn = Some(bias_btn);
@@ -5731,9 +7172,19 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.loop_drawer = Some(loop_drawer);
         a.loop_scroll = Some(loop_scroll);
         a.loop_rows_box = Some(loop_rows_box);
-        a.loop_sgs = Some((lsg_ord, lsg_sc, lsg_sel));
-        a.loop_a_entry = Some(entry_a);
-        a.loop_b_entry = Some(entry_b);
+        a.loop_power_btn = Some(loop_power_btn);
+        a.loop_power_icon = Some(loop_power_icon);
+        a.loop_count_in_btn = Some(loop_count_in_btn);
+        a.loop_silent_count_in_btn = Some(loop_silent_count_in_btn);
+        refresh_loop_count_in_btns(&a);
+        a.loop_start_lbl = Some(loop_start_lbl);
+        a.loop_end_lbl = Some(loop_end_lbl);
+        a.loop_start_minus_btn = Some(am);
+        a.loop_start_plus_btn = Some(ap);
+        a.loop_end_minus_btn = Some(bm);
+        a.loop_end_plus_btn = Some(bp);
+        a.loop_scene_box = Some(loop_scene_box);
+        a.loop_scene_row = Some(loop_scene_row);
         a.tabs_btn = Some(tabs_btn);
         a.tabs_icon = Some(tabs_icon);
         a.tabs_drawer = Some(tabs_drawer);
@@ -5786,9 +7237,13 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.rec_takes_box = Some(rec_takes_box);
         a.metro_btn = Some(metro_btn);
         a.metro_icon = Some(metro_icon);
-        a.metro_box = Some(metro_box);
+        a.metro_drawer = Some(metro_drawer);
+        a.metro_power_btn = Some(metro_power_btn);
+        a.metro_power_icon = Some(metro_power_icon);
+        a.metro_power_lbl = Some(metro_power_lbl);
         a.metro_scale = Some(metro_scale);
         a.metro_pct = Some(metro_pct);
+        a.metro_preset_btns = metro_preset_btns;
         refresh_play_metronome_beats(&a);
         refresh_player_widgets(&a);
     }
@@ -5820,6 +7275,17 @@ fn render_song_info(
             let new_markers = song.timelines.get(&ti).to_vec();
             let markers_changed = a.markers != new_markers;
             a.markers = new_markers;
+            let loops_changed = a.saved_loops != song.loops;
+            if loops_changed {
+                a.last_loop_check_pos = None;
+                a.saved_loops = song.loops.clone();
+                if let Some(ref sid) = a.selected_loop_id.clone() {
+                    if !a.saved_loops.iter().any(|x| &x.id == sid) {
+                        cancel_loop_count_in(&mut a);
+                        a.selected_loop_id = None;
+                    }
+                }
+            }
             a.song = Some(song);
             if markers_changed {
                 a.auto_last_key = None;
@@ -5827,11 +7293,15 @@ fn render_song_info(
                     ab.set_visible(!a.markers.is_empty());
                 }
             }
-            refresh_player_widgets(&a);
+            if loops_changed {
+                sync_active_loop_to_player(&mut a, false);
+            } else {
+                refresh_player_widgets(&a);
+            }
             (
                 a.songs_open,
                 a.edit_open && markers_changed,
-                a.loop_open && markers_changed,
+                a.loop_open && (markers_changed || loops_changed),
                 a.tabs_open && preset_changed,
             )
         };
@@ -5880,11 +7350,16 @@ fn render_song_info(
         a.songs_open = false;
         a.songs_expand = None;
         a.app_settings_open = false;
+        a.sound_open = false;
         a.edit_open = false;
         a.loop_open = false;
+        a.loop_enabled = false;
         a.loop_range = None;
-        a.loop_start_idx = None;
-        a.loop_end_idx = None;
+        a.saved_loops = song.loops.clone();
+        a.selected_loop_id = None;
+        a.editing_loop_id = None;
+        a.editing_loop_entry = None;
+        a.last_loop_check_pos = None;
         a.tabs_open = false;
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
@@ -5897,6 +7372,7 @@ fn render_song_info(
         a.rec_tab_parts_open = false;
         a.rec_preview.stop();
         a.play_metro.stop();
+        stop_count_in_ui_timer(&mut a);
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
@@ -6207,6 +7683,18 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
+    if let Some(metro_drawer) = app.borrow().metro_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &metro_drawer, METRO_DROPDOWN_W);
+    }
+    if let Some(sound_drawer) = app.borrow().sound_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &sound_drawer, SOUND_DROPDOWN_W);
+    }
+    if let Some(edit_drawer) = app.borrow().edit_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &edit_drawer, EDIT_DROPDOWN_W);
+    }
+    if let Some(loop_drawer) = app.borrow().loop_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &loop_drawer, LOOPER_DROPDOWN_W);
+    }
 
     {
         let mut a = app.borrow_mut();
@@ -6256,7 +7744,23 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     win.set_default_size(init_card_w, init_card_h);
 
     let init_live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false);
+    init_live.set_metronome_sound(prefs.metronome_sound);
     let init_metro = PlayMetronome::new(player.clone(), init_live.clone());
+
+    let (inst_tx, inst_rx) = std::sync::mpsc::channel::<InstrumentAudioState>();
+    let inst_pending = Arc::new(AtomicBool::new(false));
+    let inst_pending_tx = inst_pending.clone();
+    let init_inst_audio = InstrumentAudioWorker::new(move |st| {
+        let _ = inst_tx.send(st);
+        if !inst_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = INST_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
 
     let app = Rc::new(RefCell::new(App {
         win: win.clone(),
@@ -6298,11 +7802,19 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         syncing_width: false,
         syncing_height: false,
         width_save_timer: None,
+        sound_open: false,
         edit_open: false,
         loop_open: false,
+        loop_enabled: false,
+        loop_count_in: prefs.loop_count_in,
+        loop_silent_count_in: prefs.loop_silent_count_in,
         loop_range: None,
-        loop_start_idx: None,
-        loop_end_idx: None,
+        saved_loops: Vec::new(),
+        selected_loop_id: None,
+        editing_loop_id: None,
+        editing_loop_entry: None,
+        last_loop_check_pos: None,
+        count_in_timer: None,
         tabs_open: false,
         tabs_settings_open: false,
         tab_parts_open: false,
@@ -6344,12 +7856,25 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         timeline: None,
         tl_hover_lbl: None,
         time_cur: None,
+        count_in_lbl: None,
         time_tot: None,
         vol_btn: None,
         vol_icon: None,
         vol_scale: None,
         vol_pct: None,
         vol_box: None,
+        sound_drawer: None,
+        sound_play_mute_icon: None,
+        inst_audio: init_inst_audio,
+        inst_available: false,
+        inst_vol_pct: 100.0,
+        inst_vol_muted: false,
+        syncing_inst_vol: false,
+        inst_vol_box: None,
+        inst_vol_btn: None,
+        inst_vol_icon: None,
+        inst_vol_scale: None,
+        inst_vol_pct_lbl: None,
         auto_btn: None,
         auto_icon: None,
         edit_btn: None,
@@ -6363,9 +7888,18 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         loop_drawer: None,
         loop_scroll: None,
         loop_rows_box: None,
-        loop_sgs: None,
-        loop_a_entry: None,
-        loop_b_entry: None,
+        loop_power_btn: None,
+        loop_power_icon: None,
+        loop_count_in_btn: None,
+        loop_silent_count_in_btn: None,
+        loop_start_lbl: None,
+        loop_end_lbl: None,
+        loop_start_minus_btn: None,
+        loop_start_plus_btn: None,
+        loop_end_minus_btn: None,
+        loop_end_plus_btn: None,
+        loop_scene_box: None,
+        loop_scene_row: None,
         tabs_btn: None,
         tabs_icon: None,
         tabs_drawer: None,
@@ -6396,6 +7930,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_input_port_shared: Arc::new(Mutex::new(prefs.rec_input_port.clone())),
         metronome_enabled: false,
         metronome_volume: prefs.metronome_volume,
+        metronome_sound: prefs.metronome_sound,
+        metro_open: false,
         play_metro: init_metro,
         rec_open: false,
         rec_engine: LoopRecorderEngine::new(),
@@ -6448,9 +7984,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_port_entry: None,
         metro_btn: None,
         metro_icon: None,
-        metro_box: None,
+        metro_drawer: None,
+        metro_power_btn: None,
+        metro_power_icon: None,
+        metro_power_lbl: None,
         metro_scale: None,
         metro_pct: None,
+        metro_preset_btns: Vec::new(),
     }));
 
     // Click-away dismissal for floating overlays & Entry focus
@@ -6458,7 +7998,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     wc.set_propagation_phase(PropagationPhase::Capture);
     let app_wc = app.clone();
     wc.connect_pressed(move |_g, _n, x, y| {
-        let (picked, close_songs, close_app_set, close_set, close_parts, close_rec_parts, unfocus) = {
+        let (picked, close_songs, close_app_set, close_dd, close_set, close_parts, close_rec_parts, unfocus) = {
             let a = app_wc.borrow();
             let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
             let p_ref = picked.as_ref();
@@ -6468,6 +8008,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             let cas = a.app_settings_open
                 && !is_descendant(p_ref, a.app_settings_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()));
+            let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
             let ct = a.tabs_settings_open
                 && !is_descendant(p_ref, a.tab_settings_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.tab_settings_box.as_ref().map(|w| w.upcast_ref()));
@@ -6486,7 +8027,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     }
                 }
             }
-            (picked, cs, cas, ct, cp, crp, uf)
+            (picked, cs, cas, cdd, ct, cp, crp, uf)
         };
         let _ = picked;
         if close_songs {
@@ -6494,6 +8035,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
         if close_app_set {
             set_app_settings_open(&app_wc, false);
+        }
+        if let Some(dd) = close_dd {
+            set_toolbar_dropdown_open(&app_wc, dd, false);
         }
         if close_set || close_parts {
             {
@@ -6547,9 +8091,18 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 cancel_tab_loop_pick(&mut app_k.borrow_mut());
                 return glib::Propagation::Stop;
             }
+            if app_k.borrow().editing_loop_id.is_some() {
+                {
+                    let mut a = app_k.borrow_mut();
+                    a.editing_loop_id = None;
+                    a.editing_loop_entry = None;
+                }
+                rebuild_loop_rows(&app_k);
+                return glib::Propagation::Stop;
+            }
             let a_snap = {
                 let a = app_k.borrow();
-                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, a.edit_open, a.songs_open, a.tabs_open, a.loop_open, a.rec_open, a.rec_engine.is_running())
+                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, first_open_toolbar_dropdown(&a), a.songs_open, a.tabs_open, a.rec_open, a.rec_engine.is_running())
             };
             if a_snap.0 {
                 app_k.borrow_mut().tab_parts_open = false;
@@ -6567,11 +8120,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 return glib::Propagation::Stop;
             }
             if a_snap.3 { set_app_settings_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.4 { set_edit_open(&app_k, false); return glib::Propagation::Stop; }
+            if let Some(dd) = a_snap.4 { set_toolbar_dropdown_open(&app_k, dd, false); return glib::Propagation::Stop; }
             if a_snap.5 { set_songs_open(&app_k, false); return glib::Propagation::Stop; }
             if a_snap.6 { set_tabs_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.7 { set_loop_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.8 && !a_snap.9 { set_rec_open(&app_k, false); return glib::Propagation::Stop; }
+            if a_snap.7 && !a_snap.8 { set_rec_open(&app_k, false); return glib::Propagation::Stop; }
         }
         if is_editable_focus {
             return glib::Propagation::Proceed;
@@ -6643,14 +8195,33 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     });
     win.add_controller(kc);
 
+    let app_dw = app.clone();
+    win.connect_default_width_notify(move |_| schedule_reposition_toolbar_dropdowns(&app_dw));
+    let app_dh = app.clone();
+    win.connect_default_height_notify(move |_| schedule_reposition_toolbar_dropdowns(&app_dh));
+    let app_rz = app.clone();
+    win.connect_realize(move |w| {
+        if let Some(surface) = w.surface() {
+            let app_sw = app_rz.clone();
+            surface.connect_notify_local(Some("width"), move |_, _| {
+                schedule_reposition_toolbar_dropdowns(&app_sw);
+            });
+            let app_sh = app_rz.clone();
+            surface.connect_notify_local(Some("height"), move |_, _| {
+                schedule_reposition_toolbar_dropdowns(&app_sh);
+            });
+        }
+    });
+
     let app_cl = app.clone();
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
         {
-            let a = app_cl.borrow();
+            let mut a = app_cl.borrow_mut();
             a.rec_engine.stop();
             a.rec_preview.stop();
             a.play_metro.stop();
+            stop_count_in_ui_timer(&mut a);
             a.player.stop_and_close();
             a.main_loop.quit();
         }
@@ -6714,6 +8285,17 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
     crate::bias_audio::start_bias_audio_route_watcher(rec_input_port_shared);
 
+    let app_inst = app.clone();
+    let inst_pending_d = inst_pending;
+    let inst_drain: Rc<dyn Fn()> = Rc::new(move || {
+        inst_pending_d.store(false, Ordering::Release);
+        while let Ok(st) = inst_rx.try_recv() {
+            let mut a = app_inst.borrow_mut();
+            apply_instrument_audio_state(&mut a, st);
+        }
+    });
+    INST_DRAIN.with(|s| *s.borrow_mut() = Some(inst_drain));
+
     // Background BIAS FX 2 status watcher -> instant GTK main-thread wakeup via idle_add_once.
     enum BiasWatchMsg {
         State(BiasWinState),
@@ -6732,7 +8314,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     a.bias_state = st;
                     if st != BiasWinState::Stopped {
                         a.bias_launching = false;
+                    } else {
+                        a.inst_available = false;
+                        refresh_instrument_vol_widgets(&mut a);
                     }
+                    a.inst_audio.request_refresh();
                     refresh_bias_btn(&a);
                 }
                 BiasWatchMsg::Launching => {
@@ -6815,7 +8401,187 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);
     }
+    app.borrow().inst_audio.request_refresh();
     win.present();
 
     main_loop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song_store::LoopCoord;
+
+    #[test]
+    fn test_floating_dropdown_pos_right_aligned_and_clamped() {
+        // Button near right side of an 860x600 window: right edge aligns cleanly with button.
+        let pos = compute_floating_dropdown_pos(
+            750.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(pos.margin_start, 466); // 750 + 26 - 310 = 466
+        assert_eq!(pos.margin_top, 130); // 96 + 30 + 4 = 130
+        assert_eq!(pos.max_height, 392); // 600 - 130 - 16 - 62 = 392
+
+        // Button flush with right edge: clamped to overlay_w - dropdown_w - edge_pad.
+        let clamped_r = compute_floating_dropdown_pos(
+            830.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(clamped_r.margin_start, 538); // 860 - 310 - 12 = 538
+        assert_eq!(clamped_r.margin_top, 130);
+        assert_eq!(clamped_r.max_height, 392);
+
+        // Left-aligned button near left edge: clamped to edge_pad.
+        let clamped_l = compute_floating_dropdown_pos(
+            4.0, 96.0, 26.0, 30.0, 220, 860, 600, 0, 84, 320, DropdownAlign::Start,
+        );
+        assert_eq!(clamped_l.margin_start, 12);
+        assert_eq!(clamped_l.margin_top, 130);
+        assert_eq!(clamped_l.max_height, 320); // capped at max_h
+
+        // End-aligned button near left edge: never clips below edge_pad.
+        let end_near_left = compute_floating_dropdown_pos(
+            20.0, 96.0, 26.0, 30.0, 310, 860, 600, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(end_near_left.margin_start, 12);
+
+        // Center-aligned button in middle of window.
+        let centered = compute_floating_dropdown_pos(
+            400.0, 50.0, 30.0, 28.0, 200, 860, 200, 40, 84, 320, DropdownAlign::Center,
+        );
+        assert_eq!(centered.margin_start, 315); // 400 + 15 - 100 = 315
+        assert_eq!(centered.margin_top, 82); // 50 + 28 + 4 = 82
+        assert_eq!(centered.max_height, 84); // 200 - 82 - 16 - 40 = 62 -> clamped to min_h 84
+
+        // Narrow window barely wider than dropdown: falls back to [0, overlay_w - dropdown_w].
+        let narrow = compute_floating_dropdown_pos(
+            200.0, 80.0, 26.0, 30.0, 310, 320, 400, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(narrow.margin_start, 0);
+
+        // Window narrower than dropdown: margin_start stays at 0 instead of negative.
+        let tiny = compute_floating_dropdown_pos(
+            100.0, 0.0, 26.0, 30.0, 310, 250, 400, 62, 84, 460, DropdownAlign::End,
+        );
+        assert_eq!(tiny.margin_start, 0);
+        assert_eq!(tiny.margin_top, 34);
+    }
+
+    #[test]
+    fn test_resolve_timeline_loop_brackets() {
+        let loops = vec![
+            SavedLoop {
+                id: "l1".to_string(),
+                label: "Bars 1–4".to_string(),
+                start_s: 0.0,
+                end_s: 8.0,
+                start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
+                end_coord: Some(LoopCoord { bar: 4, pass: 1, beat: 4 }),
+            },
+            SavedLoop {
+                id: "l2".to_string(),
+                label: "Bars 9–12".to_string(),
+                start_s: 16.0,
+                end_s: 24.0,
+                start_coord: None,
+                end_coord: None,
+            },
+        ];
+
+        // Power OFF hides all Loop brackets even when a Loop was selected
+        let off = resolve_timeline_loop_brackets(false, &loops, Some("l1"), None);
+        assert!(off.active.is_none());
+        assert!(off.inactive.is_empty());
+
+        // Power ON with selected Loop renders active + inactive
+        let on_sel = resolve_timeline_loop_brackets(true, &loops, Some("l1"), None);
+        assert_eq!(on_sel.active, Some((0.0, 8.0)));
+        assert_eq!(on_sel.inactive, vec![(16.0, 24.0)]);
+
+        // Power ON with no selected Loop (whole-song loop) renders all saved Loops as inactive
+        let on_whole = resolve_timeline_loop_brackets(true, &loops, None, None);
+        assert!(on_whole.active.is_none());
+        assert_eq!(on_whole.inactive, vec![(0.0, 8.0), (16.0, 24.0)]);
+    }
+
+    #[test]
+    fn test_should_wrap_loop_count_in() {
+        let la = 10.0;
+        let lb = 20.0;
+
+        // Seeking past lb (prev_pos cleared to None) must NOT snap back into Count-In
+        assert!(!should_wrap_loop_count_in(None, lb + 5.0, lb + 5.0, true, true, la, lb));
+        assert!(!should_wrap_loop_count_in(None, lb + 0.1, lb + 0.1, true, true, la, lb));
+
+        // Already playing past lb (e.g. after seeking past lb) must NOT snap back
+        assert!(!should_wrap_loop_count_in(
+            Some(lb + 0.2),
+            lb + 0.3,
+            lb + 0.3,
+            true,
+            true,
+            la,
+            lb
+        ));
+
+        // Playing across lb from inside/before lb DOES trigger wrap
+        assert!(should_wrap_loop_count_in(
+            Some(lb - 0.2),
+            lb,
+            lb,
+            true,
+            true,
+            la,
+            lb
+        ));
+        assert!(should_wrap_loop_count_in(
+            Some(lb - 0.15),
+            lb - 0.03,
+            lb - 0.03,
+            true,
+            true,
+            la,
+            lb
+        ));
+
+        // Still well before lb does NOT wrap
+        assert!(!should_wrap_loop_count_in(
+            Some(la + 1.0),
+            la + 1.1,
+            la + 1.1,
+            true,
+            true,
+            la,
+            lb
+        ));
+
+        // Stopped right at loop/EOF end while playing inside loop DOES wrap
+        assert!(should_wrap_loop_count_in(
+            Some(lb - 0.1),
+            lb,
+            lb,
+            false,
+            true,
+            la,
+            lb
+        ));
+        // Stopped after seeking past lb does NOT wrap
+        assert!(!should_wrap_loop_count_in(
+            None,
+            lb + 5.0,
+            lb + 5.0,
+            false,
+            true,
+            la,
+            lb
+        ));
+        assert!(!should_wrap_loop_count_in(
+            Some(lb + 2.0),
+            lb + 2.0,
+            lb + 2.0,
+            false,
+            true,
+            la,
+            lb
+        ));
+    }
 }
