@@ -385,17 +385,24 @@ fn row_loop_span_hash(
     h
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct RowLoopView<'a> {
+    saved_loops: &'a [(f64, f64)],
+    active_loop_idx: Option<usize>,
+    show_saved_loops: bool,
+    active_loop_range: Option<(f64, f64)>,
+}
+
 fn draw_loop_repeat_signs(
     cr: &Context,
     row: &[CellBox],
     unroll: bool,
     slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
-    la: f64,
-    lb: f64,
+    range: (f64, f64),
     rgba: (f64, f64, f64, f64),
     wrap_alpha: f64,
 ) {
+    let (la, lb) = range;
     let thin_w = 1.2;
     let gap = 2.0;
     let thick_w = 3.0;
@@ -536,10 +543,7 @@ fn draw_row_static(
     hover_beat: i32,
     pick_mode: bool,
     active_loop_mask: u32,
-    saved_loops: &[(f64, f64)],
-    active_loop_idx: Option<usize>,
-    show_saved_loops: bool,
-    active_loop_range: Option<(f64, f64)>,
+    loops: RowLoopView<'_>,
 ) {
     let first = &row[0];
     if is_fretted {
@@ -822,16 +826,16 @@ fn draw_row_static(
     // so adjacent bars' BG_ROW_BAND fills never clip the outside thick bar.
     // Inactive Loops render first in muted grey; active Loop (or pick preview)
     // renders last in golden amber on top.
-    if show_saved_loops {
-        for (li, &(la, lb)) in saved_loops.iter().enumerate() {
-            if Some(li) == active_loop_idx {
+    if loops.show_saved_loops {
+        for (li, &range) in loops.saved_loops.iter().enumerate() {
+            if Some(li) == loops.active_loop_idx {
                 continue;
             }
-            draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, la, lb, COL_LOOP_INACTIVE, 0.35);
+            draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, range, COL_LOOP_INACTIVE, 0.35);
         }
     }
-    if let Some((la, lb)) = active_loop_range {
-        draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, la, lb, COL_ORANGE, 0.45);
+    if let Some(range) = loops.active_loop_range {
+        draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, range, COL_ORANGE, 0.45);
     }
 }
 
@@ -1302,10 +1306,12 @@ fn apply_crisp_font_options(cr: &Context) {
                             hover_beat,
                             pick_mode,
                             active_loop_mask,
-                            saved_loops,
-                            active_loop_idx,
-                            looper_enabled,
-                            active_loop_range,
+                            RowLoopView {
+                                saved_loops,
+                                active_loop_idx,
+                                show_saved_loops: looper_enabled,
+                                active_loop_range,
+                            },
                         );
                     } else {
                         draw_row_static(
@@ -1326,10 +1332,12 @@ fn apply_crisp_font_options(cr: &Context) {
                             hover_beat,
                             pick_mode,
                             active_loop_mask,
-                            saved_loops,
-                            active_loop_idx,
-                            looper_enabled,
-                            active_loop_range,
+                            RowLoopView {
+                                saved_loops,
+                                active_loop_idx,
+                                show_saved_loops: looper_enabled,
+                                active_loop_range,
+                            },
                         );
                     }
                 }

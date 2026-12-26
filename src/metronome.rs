@@ -2,7 +2,7 @@ use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{make_click, MetronomeSound, SR};
 use crate::rec_engine::{pct_to_click_gain, LiveMixParams};
-use crate::song_store::LoopCoord;
+use crate::song_store::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -145,7 +145,6 @@ impl BeatGrid {
         Some((s, e))
     }
 
-    #[allow(dead_code)]
     pub fn snap_coord_range(
         &self,
         a: &LoopCoord,
@@ -345,6 +344,18 @@ pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatG
         has_tabs: false,
         duration_s: effective_dur,
     }
+}
+
+/// Resolve a persisted `SavedLoop`'s `(start_s, end_s)` against the current `BeatGrid`
+/// using its `start_coord` / `end_coord` when present and matched, falling back to stored
+/// timestamps otherwise.
+pub fn resolve_saved_loop_bounds(l: &SavedLoop, grid: Option<&BeatGrid>) -> (f64, f64) {
+    if let (Some(g), Some(sc), Some(ec)) = (grid, l.start_coord.as_ref(), l.end_coord.as_ref()) {
+        if let Some((s, e)) = g.snap_coord_range(sc, ec) {
+            return (s.start_s, e.end_s);
+        }
+    }
+    (l.start_s, l.end_s)
 }
 
 pub fn format_default_loop_label(start: &BeatGridStep, end: &BeatGridStep) -> String {
@@ -952,6 +963,32 @@ pub struct PlayMetronome {
     state: Arc<Mutex<MetroState>>,
 }
 
+#[derive(Clone, Copy)]
+struct ClickVoice {
+    sound_idx: usize,
+    accent: bool,
+    pos: isize,
+}
+
+fn spawn_pw_cat_playback(node_name: &str) -> std::io::Result<Child> {
+    Command::new("pw-cat")
+        .args([
+            "--playback",
+            "--raw",
+            "--format=f32",
+            &format!("--rate={}", SR),
+            "--channels=2",
+            "--latency=10ms",
+            "-P",
+            &format!("node.name={}", node_name),
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
 fn terminate_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -1150,23 +1187,7 @@ impl PlayMetronome {
 
         thread::spawn(move || {
             let node = format!("bias_guide_metro_{}", std::process::id());
-            let mut proc = match Command::new("pw-cat")
-                .args([
-                    "--playback",
-                    "--raw",
-                    "--format=f32",
-                    &format!("--rate={}", SR),
-                    "--channels=2",
-                    "--latency=10ms",
-                    "-P",
-                    &format!("node.name={}", node),
-                    "-",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
+            let mut proc = match spawn_pw_cat_playback(&node) {
                 Ok(c) => c,
                 Err(_) => {
                     // Ensure Silent Count-In doesn't strand mpv paused if pw-cat fails to spawn
@@ -1204,7 +1225,7 @@ impl PlayMetronome {
                 .iter()
                 .map(|&s| (make_click(s, true, 0.68), make_click(s, false, 0.58)))
                 .collect();
-            let mut voices: Vec<(usize, bool, isize)> = Vec::new();
+            let mut voices: Vec<ClickVoice> = Vec::new();
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
             let mut seen_ci_gen: Option<u64> = None;
@@ -1238,18 +1259,13 @@ impl PlayMetronome {
                         let active_beats =
                             select_active_click_beats(cont_enabled, &cont_beats, Some(&plan.beats))
                                 .unwrap_or(&[]);
-                        let span = (win_end - win_start).max(1e-6);
-                        let mut idx = active_beats.partition_point(|b| b.time_s < win_start);
-                        while idx < active_beats.len() && active_beats[idx].time_s < win_end {
-                            let b = &active_beats[idx];
-                            let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
-                            let start_off = (frac * METRO_CHUNK_FRAMES as f64)
-                                .round()
-                                .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64)
-                                as isize;
-                            voices.push((cur_sound_idx, b.accent, -start_off));
-                            idx += 1;
-                        }
+                        schedule_beats_in_window(
+                            active_beats,
+                            win_start,
+                            win_end,
+                            cur_sound_idx,
+                            &mut voices,
+                        );
 
                         render_metro_chunk(
                             &click_bank,
@@ -1426,43 +1442,34 @@ fn advance_pll_window(
     chunk_s: f64,
     stream_pos: &mut Option<f64>,
     clock_rate: &mut f64,
-    voices: &mut Vec<(usize, bool, isize)>,
+    voices: &mut Vec<ClickVoice>,
     beats: &[BeatEvent],
     cur_sound_idx: usize,
 ) -> (f64, f64) {
-    let win = match *stream_pos {
-        None => {
-            voices.clear();
-            *clock_rate = 1.0;
-            let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
-            if let Some(b) = beats.get(lo_idx) {
-                if b.time_s <= target_pos + 0.008 {
-                    voices.push((cur_sound_idx, b.accent, 0));
-                }
+    let win = if stream_pos.is_none_or(|sp| (target_pos - sp).abs() > 0.08) {
+        voices.clear();
+        *clock_rate = 1.0;
+        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
+        if let Some(b) = beats.get(lo_idx) {
+            if b.time_s <= target_pos + 0.008 {
+                voices.push(ClickVoice {
+                    sound_idx: cur_sound_idx,
+                    accent: b.accent,
+                    pos: 0,
+                });
             }
-            (target_pos, target_pos + chunk_s)
         }
-        Some(sp) if (target_pos - sp).abs() > 0.08 => {
-            voices.clear();
-            *clock_rate = 1.0;
-            let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
-            if let Some(b) = beats.get(lo_idx) {
-                if b.time_s <= target_pos + 0.008 {
-                    voices.push((cur_sound_idx, b.accent, 0));
-                }
-            }
-            (target_pos, target_pos + chunk_s)
-        }
-        Some(sp) => {
-            let err = target_pos - sp;
-            let desired_rate = if err.abs() <= 0.004 {
-                1.0
-            } else {
-                (1.0 + 0.45 * err).clamp(0.985, 1.015)
-            };
-            *clock_rate += 0.15 * (desired_rate - *clock_rate);
-            (sp, sp + chunk_s * *clock_rate)
-        }
+        (target_pos, target_pos + chunk_s)
+    } else {
+        let sp = stream_pos.unwrap();
+        let err = target_pos - sp;
+        let desired_rate = if err.abs() <= 0.004 {
+            1.0
+        } else {
+            (1.0 + 0.45 * err).clamp(0.985, 1.015)
+        };
+        *clock_rate += 0.15 * (desired_rate - *clock_rate);
+        (sp, sp + chunk_s * *clock_rate)
     };
     *stream_pos = Some(win.1);
     win
@@ -1473,7 +1480,7 @@ fn schedule_beats_in_window(
     win_start: f64,
     win_end: f64,
     cur_sound_idx: usize,
-    voices: &mut Vec<(usize, bool, isize)>,
+    voices: &mut Vec<ClickVoice>,
 ) {
     let span = (win_end - win_start).max(1e-6);
     let mut idx = beats.partition_point(|b| b.time_s < win_start);
@@ -1483,39 +1490,43 @@ fn schedule_beats_in_window(
         let start_off = (frac * METRO_CHUNK_FRAMES as f64)
             .round()
             .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64) as isize;
-        voices.push((cur_sound_idx, b.accent, -start_off));
+        voices.push(ClickVoice {
+            sound_idx: cur_sound_idx,
+            accent: b.accent,
+            pos: -start_off,
+        });
         idx += 1;
     }
 }
 
 fn render_metro_chunk(
     click_bank: &[(Vec<f32>, Vec<f32>)],
-    voices: &mut Vec<(usize, bool, isize)>,
+    voices: &mut Vec<ClickVoice>,
     click_gain: f32,
     byte_buf: &mut Vec<u8>,
 ) {
     byte_buf.clear();
     for _frame in 0..METRO_CHUNK_FRAMES {
         let mut sum = 0.0f32;
-        for (snd_idx, is_hi, pos) in voices.iter_mut() {
-            if *pos >= 0 {
-                let (hi_click, lo_click) = &click_bank[*snd_idx];
-                let clk = if *is_hi { hi_click } else { lo_click };
-                if (*pos as usize) < clk.len() {
-                    sum += clk[*pos as usize] * click_gain;
+        for v in voices.iter_mut() {
+            if v.pos >= 0 {
+                let (hi_click, lo_click) = &click_bank[v.sound_idx];
+                let clk = if v.accent { hi_click } else { lo_click };
+                if (v.pos as usize) < clk.len() {
+                    sum += clk[v.pos as usize] * click_gain;
                 }
             }
-            *pos += 1;
+            v.pos += 1;
         }
-        let v = sum.clamp(-0.98, 0.98);
-        let bytes = v.to_le_bytes();
+        let sample = sum.clamp(-0.98, 0.98);
+        let bytes = sample.to_le_bytes();
         byte_buf.extend_from_slice(&bytes);
         byte_buf.extend_from_slice(&bytes);
     }
-    voices.retain(|(snd_idx, is_hi, pos)| {
-        let (hi_click, lo_click) = &click_bank[*snd_idx];
-        let len = if *is_hi { hi_click.len() } else { lo_click.len() } as isize;
-        *pos < len
+    voices.retain(|v| {
+        let (hi_click, lo_click) = &click_bank[v.sound_idx];
+        let len = if v.accent { hi_click.len() } else { lo_click.len() } as isize;
+        v.pos < len
     });
 }
 
@@ -1535,23 +1546,7 @@ pub fn play_click_preview(sound: MetronomeSound, volume_pct: f32) {
     }
     thread::spawn(move || {
         let node = format!("bias_guide_metro_preview_{}", std::process::id());
-        let Ok(mut proc) = Command::new("pw-cat")
-            .args([
-                "--playback",
-                "--raw",
-                "--format=f32",
-                &format!("--rate={}", SR),
-                "--channels=2",
-                "--latency=10ms",
-                "-P",
-                &format!("node.name={}", node),
-                "-",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
+        let Ok(mut proc) = spawn_pw_cat_playback(&node) else {
             return;
         };
 
@@ -2027,6 +2022,58 @@ mod tests {
         assert_eq!(
             select_active_click_beats(true, &continuous, Some(&count_in)),
             Some(count_in.as_slice())
+        );
+    }
+
+    #[test]
+    fn test_resolve_saved_loop_bounds_follows_shifted_grid_and_falls_back() {
+        let (score_b, slots_b) = mk_mixed_meter_score(&[
+            (1, 4, 4, 5.0, 7.0),
+            (2, 4, 4, 7.0, 9.0),
+            (3, 4, 4, 9.0, 11.0),
+        ]);
+        let grid_shifted = build_beat_grid_from_tabs(&score_b, &slots_b, 0, 11.0);
+
+        let with_coords = crate::song_store::SavedLoop {
+            id: "l1".to_string(),
+            label: "Bar 2".to_string(),
+            start_s: 2.0,
+            end_s: 4.0,
+            start_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 4 }),
+        };
+        assert_eq!(
+            resolve_saved_loop_bounds(&with_coords, Some(&grid_shifted)),
+            (7.0, 9.0)
+        );
+        // No grid falls back to stored timestamps
+        assert_eq!(resolve_saved_loop_bounds(&with_coords, None), (2.0, 4.0));
+
+        let no_coords = crate::song_store::SavedLoop {
+            id: "l2".to_string(),
+            label: "Stored".to_string(),
+            start_s: 1.25,
+            end_s: 3.75,
+            start_coord: None,
+            end_coord: None,
+        };
+        assert_eq!(
+            resolve_saved_loop_bounds(&no_coords, Some(&grid_shifted)),
+            (1.25, 3.75)
+        );
+
+        // Unmatched bar coord falls back cleanly
+        let missing_bar = crate::song_store::SavedLoop {
+            id: "l3".to_string(),
+            label: "Missing".to_string(),
+            start_s: 8.0,
+            end_s: 10.0,
+            start_coord: Some(LoopCoord { bar: 99, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 100, pass: 1, beat: 4 }),
+        };
+        assert_eq!(
+            resolve_saved_loop_bounds(&missing_bar, Some(&grid_shifted)),
+            (8.0, 10.0)
         );
     }
 }

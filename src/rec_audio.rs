@@ -549,28 +549,29 @@ pub fn make_stick_click(accent: bool, gain: f32) -> Vec<f32> {
 /// (100% volume) stays bounded well inside `[-0.98, 0.98]` without clipping.
 pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
     let sr = SR as f32;
-    let target_peak = (if accent { 0.145f32 } else { 0.095f32 }) * gain;
-
-    match sound {
-        MetronomeSound::Woodblock => {
-            let n = (0.042 * sr) as usize;
-            let att_n = (0.0025 * sr) as usize;
-            let f1 = if accent { 700.0f32 } else { 520.0f32 };
-            let f2 = f1 * 1.48;
-            let lvl = (if accent { 0.18f32 } else { 0.12f32 }) * gain;
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let t = i as f32 / sr;
-                let attack = raised_cosine_attack(i, att_n);
-                let env1 = (-t * 95.0).exp();
-                let env2 = (-t * 190.0).exp();
-                let sig = (0.78 * (2.0 * PI * f1 * t).sin() * env1
-                    + 0.22 * (2.0 * PI * f2 * t).sin() * env2)
-                    * attack;
-                out.push(sig * lvl);
-            }
-            out
+    if sound == MetronomeSound::Woodblock {
+        let n = (0.042 * sr) as usize;
+        let att_n = (0.0025 * sr) as usize;
+        let f1 = if accent { 700.0f32 } else { 520.0f32 };
+        let f2 = f1 * 1.48;
+        let lvl = (if accent { 0.18f32 } else { 0.12f32 }) * gain;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / sr;
+            let attack = raised_cosine_attack(i, att_n);
+            let env1 = (-t * 95.0).exp();
+            let env2 = (-t * 190.0).exp();
+            let sig = (0.78 * (2.0 * PI * f1 * t).sin() * env1
+                + 0.22 * (2.0 * PI * f2 * t).sin() * env2)
+                * attack;
+            out.push(sig * lvl);
         }
+        return out;
+    }
+
+    let target_peak = (if accent { 0.145f32 } else { 0.095f32 }) * gain;
+    let mut out = match sound {
+        MetronomeSound::Woodblock => unreachable!(),
         MetronomeSound::Rimshot => {
             let n = (0.038 * sr) as usize;
             let att_n = (0.0006 * sr) as usize;
@@ -590,7 +591,6 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
                 let body = (2.0 * PI * f_body * t).sin() * (-t * 110.0).exp() * 0.35;
                 out.push((crack + ring + body) * attack);
             }
-            scale_to_peak(&mut out, target_peak);
             out
         }
         MetronomeSound::Digital => {
@@ -606,7 +606,6 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
                 let sig = ((2.0 * PI * f1 * t).sin() + harm) * env * attack;
                 out.push(sig);
             }
-            scale_to_peak(&mut out, target_peak);
             out
         }
         MetronomeSound::Cowbell => {
@@ -625,7 +624,6 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
                 let metallic = (raw * 1.65).tanh();
                 out.push(metallic * attack);
             }
-            scale_to_peak(&mut out, target_peak);
             out
         }
         MetronomeSound::HiHat => {
@@ -653,10 +651,11 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
                 let env = (-t * decay).exp();
                 out.push((0.55 * metal + 0.65 * hp) * env * attack);
             }
-            scale_to_peak(&mut out, target_peak);
             out
         }
-    }
+    };
+    scale_to_peak(&mut out, target_peak);
+    out
 }
 
 pub fn compute_waveform_bins(stereo_interleaved: &[f32], bins: usize) -> WaveformPeaks {
