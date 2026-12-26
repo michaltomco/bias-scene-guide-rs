@@ -560,6 +560,49 @@ pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
 }
 
+pub fn draw_eye_icon(cr: &Context, w: f64, h: f64, visible: bool, enabled: bool) {
+    let col = if !enabled {
+        (0.45, 0.45, 0.45, 0.75)
+    } else if visible {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.75, 0.75, 0.75, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let _ = cr.save();
+    cr.push_group();
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    cr.set_line_width(1.5);
+    // Almond eye outline
+    cr.move_to(cx - 7.0, cy);
+    cr.curve_to(cx - 3.6, cy - 5.2, cx + 3.6, cy - 5.2, cx + 7.0, cy);
+    cr.curve_to(cx + 3.6, cy + 5.2, cx - 3.6, cy + 5.2, cx - 7.0, cy);
+    cr.close_path();
+    let _ = cr.stroke();
+    // Center pupil
+    cr.arc(cx, cy, 2.2, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    if !visible {
+        cr.set_operator(Operator::DestOut);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+        cr.set_line_width(3.2);
+        cr.move_to(cx - 6.8, cy - 5.8);
+        cr.line_to(cx + 6.8, cy + 5.8);
+        let _ = cr.stroke();
+        cr.set_operator(Operator::Over);
+        cr.set_source_rgba(col.0, col.1, col.2, col.3);
+        cr.set_line_width(1.55);
+        cr.move_to(cx - 6.8, cy - 5.8);
+        cr.line_to(cx + 6.8, cy + 5.8);
+        let _ = cr.stroke();
+    }
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint();
+    let _ = cr.restore();
+}
+
 pub fn draw_metronome_sound_icon(
     cr: &Context,
     w: f64,

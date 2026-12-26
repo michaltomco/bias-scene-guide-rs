@@ -231,6 +231,15 @@ pub fn show_bias_fx2() {
     }
 }
 
+pub fn close_bias_fx2() {
+    for (addr, _) in bias_client_rows() {
+        hypr_dispatch(&format!(
+            r#"hl.dsp.window.close({{ window = "address:{}" }})"#,
+            addr
+        ));
+    }
+}
+
 const BIAS_WAKE_PREFIXES: &[&str] = &[
     "openwindow>>",
     "closewindow>>",

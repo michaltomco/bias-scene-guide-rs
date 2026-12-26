@@ -330,9 +330,11 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .vol-btn.sound-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
 .bias-btn.bias-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
 .bias-btn.bias-on.bias-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
-.bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 9px; }
+.bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-height: 28px; padding: 0; }
 .bias-win-btn:hover { background: #383838; color: #ffffff; }
+.bias-win-btn:disabled { opacity: 0.38; }
 .bias-win-btn.bias-win-on { background: #ea9e24; color: #141414; }
+.bias-win-btn.bias-win-on:hover { background: #f0ab3a; color: #141414; }
 .sound-drawer { padding: 8px 10px; }
 .sound-row { background: #222222; border-radius: 7px; padding: 5px 8px; }
 .sound-row.vol-muted .vol-scale highlight { background: #555555; }
@@ -869,7 +871,10 @@ pub struct App {
     bias_btn: Option<Button>,
     bias_icon: Option<DrawingArea>,
     bias_drawer: Option<gtk4::Box>,
+    bias_power_btn: Option<Button>,
+    bias_power_icon: Option<DrawingArea>,
     bias_win_btn: Option<Button>,
+    bias_win_icon: Option<DrawingArea>,
     scene_btns: Vec<(i32, Button)>,
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
@@ -1245,24 +1250,42 @@ fn refresh_bias_btn(a: &App) {
             btn.remove_css_class("bias-panel-on");
         }
     }
-    if let Some(ref wb) = a.bias_win_btn {
-        let (lbl, active) = match a.bias_state {
-            BiasWinState::Stopped => {
-                if a.bias_launching {
-                    ("Starting…", false)
-                } else {
-                    ("Launch", false)
-                }
-            }
-            BiasWinState::Visible => ("Hide", true),
-            BiasWinState::Hidden => ("Show", false),
-        };
-        wb.set_label(lbl);
-        if active {
-            wb.add_css_class("bias-win-on");
+    let running = a.bias_state != BiasWinState::Stopped;
+    if let Some(ref pb) = a.bias_power_btn {
+        if running {
+            pb.add_css_class("bias-win-on");
+            pb.set_tooltip_text(Some("Stop BIAS FX 2"));
         } else {
-            wb.remove_css_class("bias-win-on");
+            pb.remove_css_class("bias-win-on");
+            pb.set_tooltip_text(Some(if a.bias_launching {
+                "Starting BIAS FX 2…"
+            } else {
+                "Launch BIAS FX 2"
+            }));
         }
+    }
+    if let Some(ref pi) = a.bias_power_icon {
+        pi.queue_draw();
+    }
+    if let Some(ref wb) = a.bias_win_btn {
+        wb.set_sensitive(running);
+        match a.bias_state {
+            BiasWinState::Visible => {
+                wb.add_css_class("bias-win-on");
+                wb.set_tooltip_text(Some("Hide BIAS FX 2 window"));
+            }
+            BiasWinState::Hidden => {
+                wb.remove_css_class("bias-win-on");
+                wb.set_tooltip_text(Some("Show BIAS FX 2 window"));
+            }
+            BiasWinState::Stopped => {
+                wb.remove_css_class("bias-win-on");
+                wb.set_tooltip_text(Some("BIAS FX 2 is not running"));
+            }
+        }
+    }
+    if let Some(ref wi) = a.bias_win_icon {
+        wi.queue_draw();
     }
     if let Some(ref icon) = a.bias_icon {
         icon.queue_draw();
@@ -4742,6 +4765,30 @@ fn toggle_instrument_mute(app: &Rc<RefCell<App>>) {
     refresh_instrument_vol_widgets(&mut a);
 }
 
+fn toggle_bias_power(app: &Rc<RefCell<App>>) {
+    let launch = {
+        let mut a = app.borrow_mut();
+        match a.bias_state {
+            BiasWinState::Stopped => {
+                if a.bias_launching {
+                    return;
+                }
+                a.bias_launching = true;
+                refresh_bias_btn(&a);
+                true
+            }
+            BiasWinState::Visible | BiasWinState::Hidden => false,
+        }
+    };
+    std::thread::spawn(move || {
+        if launch {
+            hypr::launch_bias_fx2();
+        } else {
+            hypr::close_bias_fx2();
+        }
+    });
+}
+
 fn toggle_bias_window(app: &Rc<RefCell<App>>) {
     let st = {
         let mut a = app.borrow_mut();
@@ -6874,14 +6921,58 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     bias_drawer.add_controller(bd_sc);
 
-    let bias_win_btn = Button::with_label("Launch");
+    let bias_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    bias_ctrl_row.set_homogeneous(true);
+
+    let bias_power_btn = Button::new();
+    bias_power_btn.add_css_class("bias-win-btn");
+    bias_power_btn.set_focusable(false);
+    bias_power_btn.set_focus_on_click(false);
+    let bias_power_icon = DrawingArea::new();
+    bias_power_icon.set_content_width(16);
+    bias_power_icon.set_content_height(16);
+    bias_power_icon.set_halign(Align::Center);
+    bias_power_icon.set_valign(Align::Center);
+    let app_bpi = app.clone();
+    bias_power_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_power_icon(
+            cr,
+            w as f64,
+            h as f64,
+            app_bpi.borrow().bias_state != BiasWinState::Stopped,
+        );
+    });
+    bias_power_btn.set_child(Some(&bias_power_icon));
+    let app_bpc = app.clone();
+    bias_power_btn.connect_clicked(move |_| toggle_bias_power(&app_bpc));
+
+    let bias_win_btn = Button::new();
     bias_win_btn.add_css_class("bias-win-btn");
-    bias_win_btn.set_hexpand(true);
     bias_win_btn.set_focusable(false);
     bias_win_btn.set_focus_on_click(false);
+    let bias_win_icon = DrawingArea::new();
+    bias_win_icon.set_content_width(20);
+    bias_win_icon.set_content_height(16);
+    bias_win_icon.set_halign(Align::Center);
+    bias_win_icon.set_valign(Align::Center);
+    let app_bwi = app.clone();
+    bias_win_icon.set_draw_func(move |_da, cr, w, h| {
+        let st = app_bwi.borrow().bias_state;
+        icons::draw_eye_icon(
+            cr,
+            w as f64,
+            h as f64,
+            st == BiasWinState::Visible,
+            st != BiasWinState::Stopped,
+        );
+    });
+    bias_win_btn.set_child(Some(&bias_win_icon));
     let app_bwc = app.clone();
     bias_win_btn.connect_clicked(move |_| toggle_bias_window(&app_bwc));
-    bias_drawer.append(&bias_win_btn);
+
+    bias_ctrl_row.append(&bias_power_btn);
+    bias_ctrl_row.append(&bias_win_btn);
+    bias_drawer.append(&bias_ctrl_row);
 
     // Instrument row (live BIAS FX 2_x64 PipeWire stream, 0-150% software boost)
     let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -8215,7 +8306,10 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.bias_btn = Some(bias_btn);
         a.bias_icon = Some(bias_icon);
         a.bias_drawer = Some(bias_drawer);
+        a.bias_power_btn = Some(bias_power_btn);
+        a.bias_power_icon = Some(bias_power_icon);
         a.bias_win_btn = Some(bias_win_btn);
+        a.bias_win_icon = Some(bias_win_icon);
         a.scene_btns = scene_btns;
         refresh_bias_btn(&a);
         refresh_scene_btns(&a);
@@ -8918,7 +9012,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_btn: None,
         bias_icon: None,
         bias_drawer: None,
+        bias_power_btn: None,
+        bias_power_icon: None,
         bias_win_btn: None,
+        bias_win_icon: None,
         scene_btns: Vec::new(),
         app_settings_btn: None,
         app_settings_icon: None,
