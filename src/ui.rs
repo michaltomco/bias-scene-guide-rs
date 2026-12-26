@@ -332,6 +332,11 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .stem-cancel-btn { background: rgba(235, 87, 82, 0.18); color: #f08a86; border-radius: 6px; font: 700 12px sans-serif; min-height: 28px; padding: 0 12px; }
 .stem-cancel-btn:hover { background: rgba(235, 87, 82, 0.30); color: #ffffff; }
 .vol-btn.sound-on { background: #383838; box-shadow: inset 0 0 0 1px #ea9e24; }
+.bias-btn.bias-panel-on { box-shadow: inset 0 0 0 1px #ea9e24; }
+.bias-btn.bias-on.bias-panel-on { box-shadow: inset 0 0 0 1px #ffffff; }
+.bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 9px; }
+.bias-win-btn:hover { background: #383838; color: #ffffff; }
+.bias-win-btn.bias-win-on { background: #ea9e24; color: #141414; }
 .sound-drawer { padding: 8px 10px; }
 .sound-row { background: #222222; border-radius: 7px; padding: 5px 8px; }
 .sound-row.vol-muted .vol-scale highlight { background: #555555; }
@@ -363,6 +368,7 @@ struct DropdownPos {
 enum ToolbarDropdown {
     Metronome,
     Sound,
+    BiasSound,
     Edit,
     Looper,
 }
@@ -371,10 +377,73 @@ impl ToolbarDropdown {
     const ALL: &'static [ToolbarDropdown] = &[
         ToolbarDropdown::Metronome,
         ToolbarDropdown::Sound,
+        ToolbarDropdown::BiasSound,
         ToolbarDropdown::Edit,
         ToolbarDropdown::Looper,
     ];
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HoverDropdownState {
+    open: bool,
+    pinned: bool,
+    btn_hovered: bool,
+    drawer_hovered: bool,
+}
+
+impl HoverDropdownState {
+    fn on_hover_enter_btn(&mut self, blocked_by_other: bool) -> bool {
+        self.btn_hovered = true;
+        if !blocked_by_other {
+            self.open = true;
+        }
+        self.open
+    }
+
+    fn on_hover_enter_drawer(&mut self) {
+        self.drawer_hovered = true;
+    }
+
+    fn on_hover_leave_btn(&mut self) -> bool {
+        self.btn_hovered = false;
+        !self.pinned && !self.drawer_hovered
+    }
+
+    fn on_hover_leave_drawer(&mut self) -> bool {
+        self.drawer_hovered = false;
+        !self.pinned && !self.btn_hovered
+    }
+
+    fn on_hover_timer_fire(&mut self) -> bool {
+        if !self.pinned && !self.btn_hovered && !self.drawer_hovered && self.open {
+            self.open = false;
+            return true;
+        }
+        false
+    }
+
+    fn on_click_toggle_pin(&mut self) -> bool {
+        if !self.pinned {
+            self.pinned = true;
+            self.open = true;
+        } else {
+            self.pinned = false;
+            self.open = false;
+            self.btn_hovered = false;
+            self.drawer_hovered = false;
+        }
+        self.open
+    }
+
+    fn force_close(&mut self) {
+        self.open = false;
+        self.pinned = false;
+        self.btn_hovered = false;
+        self.drawer_hovered = false;
+    }
+}
+
+const HOVER_CLOSE_DELAY_MS: u64 = 160;
 
 fn compute_floating_dropdown_pos(
     anchor_x: f64,
@@ -480,6 +549,7 @@ fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
     match which {
         ToolbarDropdown::Metronome => a.metro_open,
         ToolbarDropdown::Sound => a.sound_open,
+        ToolbarDropdown::BiasSound => a.bias_sound_open,
         ToolbarDropdown::Edit => a.edit_open,
         ToolbarDropdown::Looper => a.loop_open,
     }
@@ -489,6 +559,7 @@ fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>,
     match which {
         ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
         ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
+        ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
         ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
     }
@@ -498,9 +569,32 @@ fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, ope
     match which {
         ToolbarDropdown::Metronome => set_metronome_open(app, open),
         ToolbarDropdown::Sound => set_sound_open(app, open),
+        ToolbarDropdown::BiasSound => set_bias_sound_open(app, open),
         ToolbarDropdown::Edit => set_edit_open(app, open),
         ToolbarDropdown::Looper => set_loop_open(app, open),
     }
+}
+
+fn other_pinned_dropdown_open(a: &App, except: ToolbarDropdown) -> bool {
+    if a.songs_open || a.app_settings_open {
+        return true;
+    }
+    for &dd in ToolbarDropdown::ALL {
+        if dd == except {
+            continue;
+        }
+        let pinned_open = match dd {
+            ToolbarDropdown::Metronome => a.metro_open,
+            ToolbarDropdown::Edit => a.edit_open,
+            ToolbarDropdown::Looper => a.loop_open,
+            ToolbarDropdown::Sound => a.sound_open && a.sound_hover.pinned,
+            ToolbarDropdown::BiasSound => a.bias_sound_open && a.bias_hover.pinned,
+        };
+        if pinned_open {
+            return true;
+        }
+    }
+    false
 }
 
 fn close_other_toolbar_dropdowns(app: &Rc<RefCell<App>>, keep: Option<ToolbarDropdown>) {
@@ -545,7 +639,7 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
         return;
     };
     match which {
-        ToolbarDropdown::Metronome | ToolbarDropdown::Sound => {
+        ToolbarDropdown::Metronome | ToolbarDropdown::Sound | ToolbarDropdown::BiasSound => {
             position_floating_dropdown(a, d, btn, DropdownAlign::Start, None);
         }
         ToolbarDropdown::Edit => {
@@ -738,6 +832,11 @@ pub struct App {
     syncing_height: bool,
     width_save_timer: Option<SourceId>,
     sound_open: bool,
+    sound_hover: HoverDropdownState,
+    sound_hover_timer: Option<SourceId>,
+    bias_sound_open: bool,
+    bias_hover: HoverDropdownState,
+    bias_hover_timer: Option<SourceId>,
     edit_open: bool,
     loop_open: bool,
     loop_enabled: bool,
@@ -773,6 +872,8 @@ pub struct App {
     songs_btn: Option<Button>,
     bias_btn: Option<Button>,
     bias_icon: Option<DrawingArea>,
+    bias_drawer: Option<gtk4::Box>,
+    bias_win_btn: Option<Button>,
     scene_btns: Vec<(i32, Button)>,
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
@@ -1141,6 +1242,30 @@ fn refresh_bias_btn(a: &App) {
             btn.add_css_class("bias-on");
         } else {
             btn.remove_css_class("bias-on");
+        }
+        if a.bias_hover.pinned {
+            btn.add_css_class("bias-panel-on");
+        } else {
+            btn.remove_css_class("bias-panel-on");
+        }
+    }
+    if let Some(ref wb) = a.bias_win_btn {
+        let (lbl, active) = match a.bias_state {
+            BiasWinState::Stopped => {
+                if a.bias_launching {
+                    ("Starting…", false)
+                } else {
+                    ("Launch", false)
+                }
+            }
+            BiasWinState::Visible => ("Hide", true),
+            BiasWinState::Hidden => ("Show", false),
+        };
+        wb.set_label(lbl);
+        if active {
+            wb.add_css_class("bias-win-on");
+        } else {
+            wb.remove_css_class("bias-win-on");
         }
     }
     if let Some(ref icon) = a.bias_icon {
@@ -4621,6 +4746,55 @@ fn toggle_instrument_mute(app: &Rc<RefCell<App>>) {
     refresh_instrument_vol_widgets(&mut a);
 }
 
+fn toggle_bias_window(app: &Rc<RefCell<App>>) {
+    let st = {
+        let mut a = app.borrow_mut();
+        let s = a.bias_state;
+        if s == BiasWinState::Stopped {
+            a.bias_launching = true;
+            refresh_bias_btn(&a);
+        }
+        s
+    };
+    std::thread::spawn(move || match st {
+        BiasWinState::Stopped => hypr::launch_bias_fx2(),
+        BiasWinState::Visible => hypr::hide_bias_fx2(),
+        BiasWinState::Hidden => hypr::show_bias_fx2(),
+    });
+}
+
+fn adjust_instrument_volume(app: &Rc<RefCell<App>>, delta: f64) {
+    let mut a = app.borrow_mut();
+    if !a.inst_available {
+        a.inst_audio.request_refresh();
+        return;
+    }
+    let new_v = (a.inst_vol_pct + delta).round().clamp(0.0, MAX_INSTRUMENT_PCT);
+    a.inst_vol_pct = new_v;
+    if a.inst_vol_muted && new_v > 0.5 {
+        a.inst_vol_muted = false;
+        a.inst_audio.request_set_mute(false);
+    }
+    a.inst_audio.request_set_volume(new_v);
+    refresh_instrument_vol_widgets(&mut a);
+}
+
+fn cancel_hover_timer(slot: &mut Option<SourceId>) {
+    if let Some(tid) = slot.take() {
+        tid.remove();
+    }
+}
+
+fn refresh_sound_btn_style(a: &App) {
+    if let Some(ref b) = a.vol_btn {
+        if a.sound_hover.pinned {
+            b.add_css_class("sound-on");
+        } else {
+            b.remove_css_class("sound-on");
+        }
+    }
+}
+
 fn set_sound_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
         close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Sound));
@@ -4631,18 +4805,151 @@ fn set_sound_open(app: &Rc<RefCell<App>>, open: bool) {
             set_app_settings_open(app, false);
         }
         close_tab_popups(app);
+    }
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.sound_hover_timer);
+    if open {
+        a.sound_hover.open = true;
+        a.sound_hover.pinned = true;
+        a.sound_open = true;
+    } else {
+        a.sound_hover.force_close();
+        a.sound_open = false;
+    }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Sound, open);
+    refresh_sound_btn_style(&a);
+}
+
+fn set_bias_sound_open(app: &Rc<RefCell<App>>, open: bool) {
+    if open {
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::BiasSound));
+        if app.borrow().songs_open {
+            set_songs_open(app, false);
+        }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
         app.borrow().inst_audio.request_refresh();
     }
     let mut a = app.borrow_mut();
-    a.sound_open = open;
-    show_toolbar_dropdown(app, &a, ToolbarDropdown::Sound, open);
-    if let Some(ref b) = a.vol_btn {
-        if open {
-            b.add_css_class("sound-on");
-        } else {
-            b.remove_css_class("sound-on");
-        }
+    cancel_hover_timer(&mut a.bias_hover_timer);
+    if open {
+        a.bias_hover.open = true;
+        a.bias_hover.pinned = true;
+        a.bias_sound_open = true;
+    } else {
+        a.bias_hover.force_close();
+        a.bias_sound_open = false;
     }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::BiasSound, open);
+    refresh_bias_btn(&a);
+}
+
+fn toggle_sound_pin(app: &Rc<RefCell<App>>) {
+    let want_open = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.sound_hover_timer);
+        a.sound_hover.on_click_toggle_pin()
+    };
+    set_sound_open(app, want_open);
+}
+
+fn toggle_bias_sound_pin(app: &Rc<RefCell<App>>) {
+    let want_open = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.bias_hover_timer);
+        a.bias_hover.on_click_toggle_pin()
+    };
+    set_bias_sound_open(app, want_open);
+}
+
+fn show_sound_hover(app: &Rc<RefCell<App>>) {
+    let (blocked, close_bias) = {
+        let a = app.borrow();
+        (
+            other_pinned_dropdown_open(&a, ToolbarDropdown::Sound),
+            a.bias_sound_open && !a.bias_hover.pinned,
+        )
+    };
+    if close_bias {
+        set_bias_sound_open(app, false);
+    }
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.sound_hover_timer);
+    let was_open = a.sound_open;
+    let should_open = a.sound_hover.on_hover_enter_btn(blocked);
+    a.sound_open = should_open;
+    if should_open && !was_open {
+        show_toolbar_dropdown(app, &a, ToolbarDropdown::Sound, true);
+    }
+    refresh_sound_btn_style(&a);
+}
+
+fn show_bias_sound_hover(app: &Rc<RefCell<App>>) {
+    let (blocked, close_sound) = {
+        let a = app.borrow();
+        (
+            other_pinned_dropdown_open(&a, ToolbarDropdown::BiasSound),
+            a.sound_open && !a.sound_hover.pinned,
+        )
+    };
+    if close_sound {
+        set_sound_open(app, false);
+    }
+    let refresh_inst = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.bias_hover_timer);
+        let was_open = a.bias_sound_open;
+        let should_open = a.bias_hover.on_hover_enter_btn(blocked);
+        a.bias_sound_open = should_open;
+        if should_open && !was_open {
+            show_toolbar_dropdown(app, &a, ToolbarDropdown::BiasSound, true);
+        }
+        refresh_bias_btn(&a);
+        should_open && !was_open
+    };
+    if refresh_inst {
+        app.borrow().inst_audio.request_refresh();
+    }
+}
+
+fn schedule_sound_hover_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.sound_hover_timer);
+    let app_t = app.clone();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+        move || {
+            let mut a = app_t.borrow_mut();
+            a.sound_hover_timer = None;
+            if a.sound_hover.on_hover_timer_fire() {
+                a.sound_open = false;
+                show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Sound, false);
+                refresh_sound_btn_style(&a);
+            }
+        },
+    );
+    a.sound_hover_timer = Some(tid);
+}
+
+fn schedule_bias_hover_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.bias_hover_timer);
+    let app_t = app.clone();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+        move || {
+            let mut a = app_t.borrow_mut();
+            a.bias_hover_timer = None;
+            if a.bias_hover.on_hover_timer_fire() {
+                a.bias_sound_open = false;
+                show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::BiasSound, false);
+                refresh_bias_btn(&a);
+            }
+        },
+    );
+    a.bias_hover_timer = Some(tid);
 }
 
 fn toggle_mute(app: &Rc<RefCell<App>>) {
@@ -6352,8 +6659,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let controls = CenterBox::new();
     let left_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
 
-    // Compact toolbar speaker icon (tooltip-free): click toggles floating Sound dropdown,
-    // scroll wheel adjusts ONLY Playback volume by ±5% without opening the dropdown.
+    // Compact toolbar speaker icon (tooltip-free): hover previews Playback slider,
+    // scroll wheel adjusts Playback volume by ±5% and shows slider, click pins open/closed.
     let vol_btn = Button::new();
     vol_btn.add_css_class("vol-btn");
     vol_btn.set_valign(Align::Center);
@@ -6372,23 +6679,52 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     vol_btn.set_child(Some(&vol_icon));
     let app_vc = app.clone();
-    vol_btn.connect_clicked(move |_| {
-        let op = !app_vc.borrow().sound_open;
-        set_sound_open(&app_vc, op);
+    vol_btn.connect_clicked(move |_| toggle_sound_pin(&app_vc));
+    let vol_hover = EventControllerMotion::new();
+    let app_vhe = app.clone();
+    vol_hover.connect_enter(move |_c, _x, _y| show_sound_hover(&app_vhe));
+    let app_vhl = app.clone();
+    vol_hover.connect_leave(move |_c| {
+        if app_vhl.borrow_mut().sound_hover.on_hover_leave_btn() {
+            schedule_sound_hover_close(&app_vhl);
+        }
     });
+    vol_btn.add_controller(vol_hover);
     let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_vs = app.clone();
     vol_sc.connect_scroll(move |_c, _dx, dy| {
+        show_sound_hover(&app_vs);
         adjust_volume(&app_vs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
         glib::Propagation::Stop
     });
     vol_btn.add_controller(vol_sc);
     left_ctrls.append(&vol_btn);
 
-    // Floating Sound dropdown: Playback (0-100%) + live BIAS FX 2 Instrument (0-150%)
+    // Floating Playback Sound dropdown (0-100%)
     let sound_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     sound_drawer.add_css_class("sound-drawer");
     sound_drawer.set_visible(false);
+    let sd_hover = EventControllerMotion::new();
+    let app_sdhe = app.clone();
+    sd_hover.connect_enter(move |_c, _x, _y| {
+        let mut a = app_sdhe.borrow_mut();
+        cancel_hover_timer(&mut a.sound_hover_timer);
+        a.sound_hover.on_hover_enter_drawer();
+    });
+    let app_sdhl = app.clone();
+    sd_hover.connect_leave(move |_c| {
+        if app_sdhl.borrow_mut().sound_hover.on_hover_leave_drawer() {
+            schedule_sound_hover_close(&app_sdhl);
+        }
+    });
+    sound_drawer.add_controller(sd_hover);
+    let sd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_sds = app.clone();
+    sd_sc.connect_scroll(move |_c, _dx, dy| {
+        adjust_volume(&app_sds, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
+        glib::Propagation::Stop
+    });
+    sound_drawer.add_controller(sd_sc);
     let sound_lbl_sg = SizeGroup::new(SizeGroupMode::Horizontal);
 
     // Playback row
@@ -6450,12 +6786,127 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     vol_box.append(&vol_pct);
     sound_drawer.append(&vol_box);
 
+    let auto_btn = Button::new();
+    auto_btn.add_css_class("auto-btn");
+    auto_btn.set_focusable(false);
+    auto_btn.set_focus_on_click(false);
+    auto_btn.set_visible(!app.borrow().markers.is_empty());
+    let auto_icon = DrawingArea::new();
+    auto_icon.set_content_width(18);
+    auto_icon.set_content_height(16);
+    auto_icon.set_halign(Align::Center);
+    auto_icon.set_valign(Align::Center);
+    let app_ai = app.clone();
+    auto_icon.set_draw_func(move |_da, cr, w, h| {
+        let act = app_ai.borrow().auto_switch;
+        icons::draw_auto_icon(cr, w as f64, h as f64, act);
+    });
+    auto_btn.set_child(Some(&auto_icon));
+    let app_ac = app.clone();
+    auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
+    left_ctrls.append(&auto_btn);
+
+    // BIAS FX 2 button: hover previews Instrument volume, scroll adjusts ±5% and shows slider,
+    // left-click pins dropdown open/closed, right-click toggles BIAS FX 2 window.
+    let bias_btn = Button::new();
+    bias_btn.add_css_class("bias-btn");
+    bias_btn.set_valign(Align::Center);
+    bias_btn.set_focusable(false);
+    bias_btn.set_focus_on_click(false);
+    let bias_icon = DrawingArea::new();
+    bias_icon.set_content_width(18);
+    bias_icon.set_content_height(16);
+    bias_icon.set_halign(Align::Center);
+    bias_icon.set_valign(Align::Center);
+    let app_bi = app.clone();
+    bias_icon.set_draw_func(move |_da, cr, w, h| {
+        let a = app_bi.borrow();
+        icons::draw_bias_icon(
+            cr,
+            w as f64,
+            h as f64,
+            a.bias_state == BiasWinState::Visible,
+            a.bias_state == BiasWinState::Hidden,
+            a.bias_launching,
+        );
+    });
+    bias_btn.set_child(Some(&bias_icon));
+    let app_bb = app.clone();
+    bias_btn.connect_clicked(move |_| toggle_bias_sound_pin(&app_bb));
+    let bias_rclick = GestureClick::new();
+    bias_rclick.set_button(3);
+    let app_brc = app.clone();
+    bias_rclick.connect_pressed(move |_g, _n, _x, _y| toggle_bias_window(&app_brc));
+    bias_btn.add_controller(bias_rclick);
+    let bias_hover = EventControllerMotion::new();
+    let app_bhe = app.clone();
+    bias_hover.connect_enter(move |_c, _x, _y| show_bias_sound_hover(&app_bhe));
+    let app_bhl = app.clone();
+    bias_hover.connect_leave(move |_c| {
+        if app_bhl.borrow_mut().bias_hover.on_hover_leave_btn() {
+            schedule_bias_hover_close(&app_bhl);
+        }
+    });
+    bias_btn.add_controller(bias_hover);
+    let bias_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_bs = app.clone();
+    bias_sc.connect_scroll(move |_c, _dx, dy| {
+        show_bias_sound_hover(&app_bs);
+        adjust_instrument_volume(&app_bs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
+        glib::Propagation::Stop
+    });
+    bias_btn.add_controller(bias_sc);
+    left_ctrls.append(&bias_btn);
+
+    // Floating BIAS FX 2 / Instrument Sound dropdown (0-150% software boost)
+    let bias_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    bias_drawer.add_css_class("sound-drawer");
+    bias_drawer.set_visible(false);
+    let bd_hover = EventControllerMotion::new();
+    let app_bdhe = app.clone();
+    bd_hover.connect_enter(move |_c, _x, _y| {
+        let mut a = app_bdhe.borrow_mut();
+        cancel_hover_timer(&mut a.bias_hover_timer);
+        a.bias_hover.on_hover_enter_drawer();
+    });
+    let app_bdhl = app.clone();
+    bd_hover.connect_leave(move |_c| {
+        if app_bdhl.borrow_mut().bias_hover.on_hover_leave_drawer() {
+            schedule_bias_hover_close(&app_bdhl);
+        }
+    });
+    bias_drawer.add_controller(bd_hover);
+    let bd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_bds = app.clone();
+    bd_sc.connect_scroll(move |_c, _dx, dy| {
+        adjust_instrument_volume(&app_bds, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
+        glib::Propagation::Stop
+    });
+    bias_drawer.add_controller(bd_sc);
+
+    let bias_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
+    bias_hdr.set_valign(Align::Center);
+    let bias_title = Label::builder()
+        .label("BIAS FX 2")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    bias_title.add_css_class("edit-hdr");
+    let bias_win_btn = Button::with_label("Launch");
+    bias_win_btn.add_css_class("bias-win-btn");
+    bias_win_btn.set_focusable(false);
+    bias_win_btn.set_focus_on_click(false);
+    let app_bwc = app.clone();
+    bias_win_btn.connect_clicked(move |_| toggle_bias_window(&app_bwc));
+    bias_hdr.append(&bias_title);
+    bias_hdr.append(&bias_win_btn);
+    bias_drawer.append(&bias_hdr);
+
     // Instrument row (live BIAS FX 2_x64 PipeWire stream, 0-150% software boost)
     let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
     inst_vol_box.add_css_class("sound-row");
     let inst_vol_lbl = Label::builder().label("Instrument").xalign(0.0).build();
     inst_vol_lbl.add_css_class("sound-lbl");
-    sound_lbl_sg.add_widget(&inst_vol_lbl);
     let inst_vol_btn = Button::new();
     inst_vol_btn.add_css_class("sound-mute-btn");
     inst_vol_btn.set_valign(Align::Center);
@@ -6509,70 +6960,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     inst_vol_box.append(&inst_vol_btn);
     inst_vol_box.append(&inst_vol_scale);
     inst_vol_box.append(&inst_vol_pct_lbl);
-    sound_drawer.append(&inst_vol_box);
-
-    let auto_btn = Button::new();
-    auto_btn.add_css_class("auto-btn");
-    auto_btn.set_focusable(false);
-    auto_btn.set_focus_on_click(false);
-    auto_btn.set_visible(!app.borrow().markers.is_empty());
-    let auto_icon = DrawingArea::new();
-    auto_icon.set_content_width(18);
-    auto_icon.set_content_height(16);
-    auto_icon.set_halign(Align::Center);
-    auto_icon.set_valign(Align::Center);
-    let app_ai = app.clone();
-    auto_icon.set_draw_func(move |_da, cr, w, h| {
-        let act = app_ai.borrow().auto_switch;
-        icons::draw_auto_icon(cr, w as f64, h as f64, act);
-    });
-    auto_btn.set_child(Some(&auto_icon));
-    let app_ac = app.clone();
-    auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
-    left_ctrls.append(&auto_btn);
-
-    let bias_btn = Button::new();
-    bias_btn.add_css_class("bias-btn");
-    bias_btn.set_tooltip_text(Some("BIAS FX 2 (Launch / Show / Hide)"));
-    bias_btn.set_valign(Align::Center);
-    bias_btn.set_focusable(false);
-    bias_btn.set_focus_on_click(false);
-    let bias_icon = DrawingArea::new();
-    bias_icon.set_content_width(18);
-    bias_icon.set_content_height(16);
-    bias_icon.set_halign(Align::Center);
-    bias_icon.set_valign(Align::Center);
-    let app_bi = app.clone();
-    bias_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_bi.borrow();
-        icons::draw_bias_icon(
-            cr,
-            w as f64,
-            h as f64,
-            a.bias_state == BiasWinState::Visible,
-            a.bias_state == BiasWinState::Hidden,
-            a.bias_launching,
-        );
-    });
-    bias_btn.set_child(Some(&bias_icon));
-    let app_bb = app.clone();
-    bias_btn.connect_clicked(move |_| {
-        let st = {
-            let mut a = app_bb.borrow_mut();
-            let s = a.bias_state;
-            if s == BiasWinState::Stopped {
-                a.bias_launching = true;
-                refresh_bias_btn(&a);
-            }
-            s
-        };
-        std::thread::spawn(move || match st {
-            BiasWinState::Stopped => hypr::launch_bias_fx2(),
-            BiasWinState::Visible => hypr::hide_bias_fx2(),
-            BiasWinState::Hidden => hypr::show_bias_fx2(),
-        });
-    });
-    left_ctrls.append(&bias_btn);
+    bias_drawer.append(&inst_vol_box);
 
     let scene_group = gtk4::Box::new(Orientation::Horizontal, 2);
     scene_group.add_css_class("scene-group");
@@ -7859,7 +8247,10 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.auto_icon = Some(auto_icon);
         a.bias_btn = Some(bias_btn);
         a.bias_icon = Some(bias_icon);
+        a.bias_drawer = Some(bias_drawer);
+        a.bias_win_btn = Some(bias_win_btn);
         a.scene_btns = scene_btns;
+        refresh_bias_btn(&a);
         refresh_scene_btns(&a);
         a.edit_btn = Some(edit_btn);
         a.edit_icon = Some(edit_icon);
@@ -8399,6 +8790,9 @@ fn render_song_info(
     if let Some(sound_drawer) = app.borrow().sound_drawer.clone() {
         configure_floating_dropdown(&card_overlay, &sound_drawer, SOUND_DROPDOWN_W);
     }
+    if let Some(bias_drawer) = app.borrow().bias_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &bias_drawer, SOUND_DROPDOWN_W);
+    }
     if let Some(edit_drawer) = app.borrow().edit_drawer.clone() {
         configure_floating_dropdown(&card_overlay, &edit_drawer, EDIT_DROPDOWN_W);
     }
@@ -8519,6 +8913,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         syncing_height: false,
         width_save_timer: None,
         sound_open: false,
+        sound_hover: HoverDropdownState::default(),
+        sound_hover_timer: None,
+        bias_sound_open: false,
+        bias_hover: HoverDropdownState::default(),
+        bias_hover_timer: None,
         edit_open: false,
         loop_open: false,
         loop_enabled: false,
@@ -8551,6 +8950,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         songs_btn: None,
         bias_btn: None,
         bias_icon: None,
+        bias_drawer: None,
+        bias_win_btn: None,
         scene_btns: Vec::new(),
         app_settings_btn: None,
         app_settings_icon: None,
@@ -9366,5 +9767,47 @@ mod tests {
             la,
             lb
         ));
+    }
+
+    #[test]
+    fn test_hover_dropdown_state_lifecycle() {
+        // Hover enter -> hover leave -> timer fires -> closes
+        let mut st = HoverDropdownState::default();
+        assert!(st.on_hover_enter_btn(false));
+        assert!(st.open && !st.pinned);
+        assert!(st.on_hover_leave_btn());
+        assert!(st.on_hover_timer_fire());
+        assert!(!st.open);
+
+        // Hover enter -> move into drawer -> timer does not close -> leave drawer -> closes
+        let mut st = HoverDropdownState::default();
+        assert!(st.on_hover_enter_btn(false));
+        assert!(st.on_hover_leave_btn());
+        st.on_hover_enter_drawer();
+        assert!(!st.on_hover_timer_fire());
+        assert!(st.open);
+        assert!(st.on_hover_leave_drawer());
+        assert!(st.on_hover_timer_fire());
+        assert!(!st.open);
+
+        // Hover enter -> click (pins) -> hover leave -> stays open -> click again -> unpins & closes
+        let mut st = HoverDropdownState::default();
+        assert!(st.on_hover_enter_btn(false));
+        assert!(st.on_click_toggle_pin());
+        assert!(st.open && st.pinned);
+        assert!(!st.on_hover_leave_btn());
+        assert!(!st.on_hover_timer_fire());
+        assert!(st.open && st.pinned);
+        assert!(!st.on_click_toggle_pin());
+        assert!(!st.open && !st.pinned);
+
+        // Blocked by another pinned dropdown -> hover enter does not open; click still pins
+        let mut st = HoverDropdownState::default();
+        assert!(!st.on_hover_enter_btn(true));
+        assert!(!st.open);
+        assert!(st.on_click_toggle_pin());
+        assert!(st.open && st.pinned);
+        st.force_close();
+        assert!(!st.open && !st.pinned && !st.btn_hovered && !st.drawer_hovered);
     }
 }
