@@ -722,29 +722,25 @@ fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>,
     }
 }
 
+fn find_focused_or_editing_dropdown(
+    editing_loop: bool,
+    is_drawer_focused: impl Fn(ToolbarDropdown) -> bool,
+) -> Option<ToolbarDropdown> {
+    ToolbarDropdown::ALL
+        .iter()
+        .copied()
+        .filter(|d| d.spec().focus_protected)
+        .find(|&d| (d == ToolbarDropdown::Looper && editing_loop) || is_drawer_focused(d))
+}
+
 fn dropdown_context(a: &App) -> DropdownContext {
     let focused = RootExt::focus(&a.win);
     let focused_ref = focused.as_ref();
-    let focused_or_editing_dropdown = if is_descendant(
-        focused_ref,
-        a.edit_drawer.as_ref().map(|w| w.upcast_ref()),
-    ) {
-        Some(ToolbarDropdown::Edit)
-    } else if a.editing_loop_id.is_some()
-        || is_descendant(
-            focused_ref,
-            a.loop_drawer.as_ref().map(|w| w.upcast_ref()),
-        )
-    {
-        Some(ToolbarDropdown::Looper)
-    } else if is_descendant(
-        focused_ref,
-        a.transpose_drawer.as_ref().map(|w| w.upcast_ref()),
-    ) {
-        Some(ToolbarDropdown::Transpose)
-    } else {
-        None
-    };
+    let focused_or_editing_dropdown =
+        find_focused_or_editing_dropdown(a.editing_loop_id.is_some(), |d| {
+            let (_, drawer) = toolbar_dropdown_widgets(a, d);
+            is_descendant(focused_ref, drawer.as_ref().map(|w| w.upcast_ref()))
+        });
     DropdownContext {
         external_modal_open: a.songs_open || a.app_settings_open,
         rec_open: a.rec_open,
@@ -6409,7 +6405,7 @@ fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player:
         set_tab_status(a, "");
         return;
     }
-    let tab_path = songs_dir_path().join(&tcfg.file);
+    let tab_path = a.catalog.tab_file_path(&tcfg.file);
     let key = (song.slug.clone(), tab_path.clone(), mtime_secs(&tab_path));
     match plan_song_tabs_load(
         force_reload,
@@ -14162,5 +14158,22 @@ mod tests {
             None,
             "schism",
         ));
+    }
+
+    #[test]
+    fn test_find_focused_or_editing_dropdown_uses_spec_focus_protected() {
+        for &d in ToolbarDropdown::ALL {
+            let got = find_focused_or_editing_dropdown(false, |cand| cand == d);
+            let expected = if d.spec().focus_protected {
+                Some(d)
+            } else {
+                None
+            };
+            assert_eq!(got, expected, "unexpected result for dropdown {d:?}");
+        }
+        assert_eq!(
+            find_focused_or_editing_dropdown(true, |_| false),
+            Some(ToolbarDropdown::Looper)
+        );
     }
 }

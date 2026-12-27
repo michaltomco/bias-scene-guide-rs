@@ -135,6 +135,16 @@ fn parse_loop_num(key: &str) -> Option<i32> {
     key.strip_prefix("scene_").and_then(|s| s.parse::<i32>().ok())
 }
 
+fn is_valid_loop_key(loop_key: &str) -> bool {
+    !loop_key.is_empty()
+        && loop_key != "."
+        && loop_key != ".."
+        && !loop_key.contains("..")
+        && loop_key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordingLoop {
     pub key: String,
@@ -371,6 +381,43 @@ struct RecordingSessionInner {
     metro_data: Value,
     manifest_data: Value,
     manifest_dirty: bool,
+    in_flight_takes: BTreeMap<String, Vec<i32>>,
+}
+
+struct TakeReservationGuard {
+    inner: Arc<Mutex<RecordingSessionInner>>,
+    loop_key: String,
+    num: i32,
+    released: bool,
+}
+
+impl TakeReservationGuard {
+    fn release_locked(&mut self, inner: &mut RecordingSessionInner) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if let Some(nums) = inner.in_flight_takes.get_mut(&self.loop_key) {
+            if let Some(pos) = nums.iter().position(|&n| n == self.num) {
+                nums.swap_remove(pos);
+            }
+            if nums.is_empty() {
+                inner.in_flight_takes.remove(&self.loop_key);
+            }
+        }
+    }
+}
+
+impl Drop for TakeReservationGuard {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        let inner_arc = self.inner.clone();
+        if let Ok(mut inner) = inner_arc.lock() {
+            self.release_locked(&mut inner);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -540,6 +587,7 @@ impl RecordingSession {
                 metro_data,
                 manifest_data,
                 manifest_dirty,
+                in_flight_takes: BTreeMap::new(),
             })),
         })
     }
@@ -1045,16 +1093,20 @@ impl RecordingSession {
         }
     }
 
+    fn stage_file_copy_to(src: &Path, tmp: &Path) -> Result<PathBuf, String> {
+        if let Err(e) = fs::copy(src, tmp) {
+            Self::remove_file_logged(tmp);
+            return Err(format!("copy {} -> {}: {}", src.display(), tmp.display(), e));
+        }
+        Ok(tmp.to_path_buf())
+    }
+
     fn stage_file_copy(src: &Path, dst: &Path) -> Result<PathBuf, String> {
         let tmp = dst.with_file_name(format!(
             "{}.tmp",
             dst.file_name().unwrap().to_string_lossy()
         ));
-        if let Err(e) = fs::copy(src, &tmp) {
-            Self::remove_file_logged(&tmp);
-            return Err(format!("copy {} -> {}: {}", src.display(), tmp.display(), e));
-        }
-        Ok(tmp)
+        Self::stage_file_copy_to(src, &tmp)
     }
 
     #[allow(dead_code)]
@@ -1236,14 +1288,91 @@ impl RecordingSession {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn commit_main_staged_locked(
+        inner: &mut RecordingSessionInner,
+        loop_key: &str,
+        take_id: &str,
+        main_f32: &Path,
+        main_wav: &Path,
+        tmp_f32: &Path,
+        tmp_wav: Option<&Path>,
+        offset: Option<f64>,
+        prev_manifest: Value,
+    ) -> Result<(), String> {
+        {
+            let eo = inner
+                .manifest_data
+                .as_object_mut()
+                .unwrap()
+                .entry("scenes")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap()
+                .entry(loop_key.to_string())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            let entry_fb = eo.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            eo.insert("main_take".to_string(), json!(take_id));
+            eo.insert("main_f32".to_string(), json!(main_f32.to_string_lossy()));
+            eo.insert("main_wav".to_string(), json!(main_wav.to_string_lossy()));
+            eo.insert(
+                "main_backing_offset_s".to_string(),
+                json!(offset.unwrap_or(entry_fb)),
+            );
+            Self::refresh_entry_skipped_and_groups(&mut inner.manifest_data, loop_key);
+        }
+        if let Err(e) = Self::save_manifest_locked(inner) {
+            inner.manifest_data = prev_manifest;
+            Self::remove_file_logged(tmp_f32);
+            if let Some(tw) = tmp_wav {
+                Self::remove_file_logged(tw);
+            }
+            return Err(e);
+        }
+        let mut rename_err: Option<String> = None;
+        if let Err(e) = fs::rename(tmp_f32, main_f32) {
+            Self::remove_file_logged(tmp_f32);
+            if let Some(tw) = tmp_wav {
+                Self::remove_file_logged(tw);
+            }
+            rename_err = Some(format!("rename {}: {}", main_f32.display(), e));
+        } else if let Some(tw) = tmp_wav {
+            if let Err(e) = fs::rename(tw, main_wav) {
+                Self::remove_file_logged(tw);
+                rename_err = Some(format!("rename {}: {}", main_wav.display(), e));
+            }
+        }
+        if let Some(e) = rename_err {
+            inner.manifest_data = prev_manifest;
+            if let Err(rb_err) = Self::save_manifest_locked(inner) {
+                eprintln!(
+                    "Failed to roll back manifest after main rename failure: {}",
+                    rb_err
+                );
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
     pub fn add_take(
         &self,
         loop_key: &str,
         mono: &[f32],
         backing_offset_s: f64,
     ) -> Result<TakeRecord, String> {
-        let mut inner = self.inner.lock().unwrap();
-        let next_num = {
+        if !is_valid_loop_key(loop_key) {
+            return Err(format!("invalid Recording Loop key: {}", loop_key));
+        }
+
+        // Lock #1: validate loop_key, reserve next take number, compute paths (no disk I/O).
+        let (next_num, take_id, scene_dir, f32_path, wav_path, main_f32, main_wav, tmp_f32, tmp_wav) = {
+            let mut inner = self.inner.lock().unwrap();
+            if !inner.loops.iter().any(|l| l.key == loop_key) {
+                return Err(format!("unknown Recording Loop: {}", loop_key));
+            }
             let mut max_n = 0i32;
             if let Some(arr) = inner
                 .manifest_data
@@ -1261,16 +1390,56 @@ impl RecordingSession {
                     }
                 }
             }
-            max_n + 1
+            if let Some(in_flight) = inner.in_flight_takes.get(loop_key) {
+                for &n in in_flight {
+                    max_n = max_n.max(n);
+                }
+            }
+            let next_num = max_n + 1;
+            inner
+                .in_flight_takes
+                .entry(loop_key.to_string())
+                .or_default()
+                .push(next_num);
+            let take_id = format!("take_{:03}", next_num);
+            let scene_dir = inner.takes_root.join(loop_key);
+            let f32_path = scene_dir.join(format!("{}.f32", take_id));
+            let wav_path = scene_dir.join(format!("{}.wav", take_id));
+            let main_f32 = scene_dir.join("main.f32");
+            let main_wav = scene_dir.join("main.wav");
+            let tmp_f32 = scene_dir.join(format!("main.{}.f32.tmp", take_id));
+            let tmp_wav = scene_dir.join(format!("main.{}.wav.tmp", take_id));
+            (next_num, take_id, scene_dir, f32_path, wav_path, main_f32, main_wav, tmp_f32, tmp_wav)
+        };
+        let mut reservation = TakeReservationGuard {
+            inner: self.inner.clone(),
+            loop_key: loop_key.to_string(),
+            num: next_num,
+            released: false,
         };
 
-        let take_id = format!("take_{:03}", next_num);
-        let scene_dir = inner.takes_root.join(loop_key);
+        // Unlocked disk I/O so UI readers never block on audio writes / staging copies.
         fs::create_dir_all(&scene_dir)
             .map_err(|e| format!("mkdir {}: {}", scene_dir.display(), e))?;
-        let f32_path = scene_dir.join(format!("{}.f32", take_id));
-        let wav_path = scene_dir.join(format!("{}.wav", take_id));
-        let stats = save_mono_f32_and_wav(&f32_path, &wav_path, mono)?;
+        let stats = match save_mono_f32_and_wav(&f32_path, &wav_path, mono) {
+            Ok(s) => s,
+            Err(e) => {
+                Self::remove_file_logged(&f32_path);
+                Self::remove_file_logged(&wav_path);
+                return Err(e);
+            }
+        };
+        if let Err(e) = Self::stage_file_copy_to(&f32_path, &tmp_f32) {
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
+            return Err(e);
+        }
+        if let Err(e) = Self::stage_file_copy_to(&wav_path, &tmp_wav) {
+            Self::remove_file_logged(&tmp_f32);
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
+            return Err(e);
+        }
         let offset_r3 = r3(backing_offset_s);
         let created_at = now_hms();
 
@@ -1302,6 +1471,17 @@ impl RecordingSession {
             "clips": rec.clips,
         });
 
+        // Lock #2: validate loop still exists, commit manifest + main rename atomically.
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.loops.iter().any(|l| l.key == loop_key) {
+            reservation.release_locked(&mut inner);
+            drop(inner);
+            Self::remove_file_logged(&tmp_f32);
+            Self::remove_file_logged(&tmp_wav);
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
+            return Err(format!("unknown Recording Loop: {}", loop_key));
+        }
         let prev_manifest = inner.manifest_data.clone();
         {
             let sc_map = inner
@@ -1324,8 +1504,20 @@ impl RecordingSession {
                 .unwrap();
             takes.push(val);
         }
-        if let Err(e) = Self::set_main_locked(&mut inner, loop_key, &take_id) {
-            inner.manifest_data = prev_manifest;
+        let commit_res = Self::commit_main_staged_locked(
+            &mut inner,
+            loop_key,
+            &take_id,
+            &main_f32,
+            &main_wav,
+            &tmp_f32,
+            Some(&tmp_wav),
+            Some(offset_r3),
+            prev_manifest,
+        );
+        reservation.release_locked(&mut inner);
+        drop(inner);
+        if let Err(e) = commit_res {
             Self::remove_file_logged(&f32_path);
             Self::remove_file_logged(&wav_path);
             return Err(e);
@@ -1387,61 +1579,17 @@ impl RecordingSession {
             None
         };
         let prev_manifest = inner.manifest_data.clone();
-        {
-            let eo = inner
-                .manifest_data
-                .as_object_mut()
-                .unwrap()
-                .entry("scenes")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .unwrap()
-                .entry(loop_key.to_string())
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .unwrap();
-            let entry_fb = eo.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            eo.insert("main_take".to_string(), json!(take_id));
-            eo.insert("main_f32".to_string(), json!(main_f32.to_string_lossy()));
-            eo.insert("main_wav".to_string(), json!(main_wav.to_string_lossy()));
-            eo.insert(
-                "main_backing_offset_s".to_string(),
-                json!(offset.unwrap_or(entry_fb)),
-            );
-            Self::refresh_entry_skipped_and_groups(&mut inner.manifest_data, loop_key);
-        }
-        if let Err(e) = Self::save_manifest_locked(inner) {
-            inner.manifest_data = prev_manifest;
-            Self::remove_file_logged(&tmp_f32);
-            if let Some(ref tw) = tmp_wav {
-                Self::remove_file_logged(tw);
-            }
-            return Err(e);
-        }
-        let mut rename_err: Option<String> = None;
-        if let Err(e) = fs::rename(&tmp_f32, &main_f32) {
-            Self::remove_file_logged(&tmp_f32);
-            if let Some(ref tw) = tmp_wav {
-                Self::remove_file_logged(tw);
-            }
-            rename_err = Some(format!("rename {}: {}", main_f32.display(), e));
-        } else if let Some(ref tw) = tmp_wav {
-            if let Err(e) = fs::rename(tw, &main_wav) {
-                Self::remove_file_logged(tw);
-                rename_err = Some(format!("rename {}: {}", main_wav.display(), e));
-            }
-        }
-        if let Some(e) = rename_err {
-            inner.manifest_data = prev_manifest;
-            if let Err(rb_err) = Self::save_manifest_locked(inner) {
-                eprintln!(
-                    "Failed to roll back manifest after main rename failure: {}",
-                    rb_err
-                );
-            }
-            return Err(e);
-        }
-        Ok(())
+        Self::commit_main_staged_locked(
+            inner,
+            loop_key,
+            take_id,
+            &main_f32,
+            &main_wav,
+            &tmp_f32,
+            tmp_wav.as_deref(),
+            offset,
+            prev_manifest,
+        )
     }
 
     pub fn set_main_take(&self, loop_key: &str, take_id: &str) -> Result<(), String> {
@@ -2468,6 +2616,99 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(sess.get_loop("scene_01").unwrap().bpm, 128.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_add_take_rejects_unknown_loop_key() {
+        let dir = mk_temp_dir("rs_add_take_unknown");
+        let sess = RecordingSession::open(seed_four_markers(&dir)).unwrap();
+        let err = sess.add_take("scene_99", &vec![0.1f32; 480], 0.5);
+        assert!(err.is_err(), "expected unknown loop_key to be rejected");
+        assert!(!dir.join("takes/scene_99").exists());
+        assert!(!dir.join("takes/manifest.json").exists());
+        assert!(sess.loop_takes("scene_99").takes.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_add_take_rejects_path_traversal_and_invalid_loop_keys() {
+        let dir = mk_temp_dir("rs_add_take_traversal");
+        let sess = RecordingSession::open(seed_four_markers(&dir)).unwrap();
+        let bad_keys = [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "../../tmp/pwn",
+            "scene_01/../escape",
+            "scene_01/sub",
+            "scene_01\\sub",
+            "scene 01",
+            "scene_01\0",
+        ];
+        for key in bad_keys {
+            assert!(
+                sess.add_take(key, &vec![0.1f32; 480], 0.5).is_err(),
+                "expected invalid loop_key {key:?} to be rejected"
+            );
+        }
+        assert!(!dir.join("takes").exists());
+        assert!(!dir.join("escape").exists());
+
+        // Even if metronome.json contains a crafted traversal key, add_take must reject it.
+        let crafted_dir = mk_temp_dir("rs_add_take_crafted_key");
+        fs::create_dir_all(&crafted_dir).unwrap();
+        let crafted_key = "scene_01/../escape";
+        let crafted_metro = json!({
+            crafted_key: {
+                "name": "Crafted",
+                "target_scene": 1,
+                "entry_s": 0.0,
+                "bpm": 120.0,
+                "default_entry_s": 0.0,
+                "default_bpm": 120.0,
+                "count_in_beats": 4,
+                "song_start_s": 0.0,
+                "duration_s": 10.0
+            }
+        });
+        fs::write(
+            crafted_dir.join("metronome.json"),
+            serde_json::to_string_pretty(&crafted_metro).unwrap(),
+        )
+        .unwrap();
+        let crafted_sess = RecordingSession::open(seed_four_markers(&crafted_dir)).unwrap();
+        assert!(
+            crafted_sess
+                .add_take(crafted_key, &vec![0.1f32; 480], 0.5)
+                .is_err(),
+            "crafted traversal key from metronome.json must still be rejected"
+        );
+        assert!(!crafted_dir.join("takes").exists());
+        assert!(!crafted_dir.join("escape").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&crafted_dir);
+    }
+
+    #[test]
+    fn session_add_take_concurrent_calls_produce_distinct_takes() {
+        let dir = mk_temp_dir("rs_add_take_concurrent");
+        let sess = RecordingSession::open(seed_four_markers(&dir)).unwrap();
+        let s1 = sess.clone();
+        let s2 = sess.clone();
+        let h1 = std::thread::spawn(move || s1.add_take("scene_01", &vec![0.1f32; 4800], 0.5));
+        let h2 = std::thread::spawn(move || s2.add_take("scene_01", &vec![0.2f32; 4800], 1.0));
+        let r1 = h1.join().unwrap().expect("thread 1 add_take");
+        let r2 = h2.join().unwrap().expect("thread 2 add_take");
+        let mut ids = vec![r1.id.clone(), r2.id.clone()];
+        ids.sort();
+        assert_eq!(ids, vec!["take_001", "take_002"]);
+        assert!(Path::new(&r1.f32_path).is_file());
+        assert!(Path::new(&r2.f32_path).is_file());
+        let summary = sess.loop_takes("scene_01");
+        assert_eq!(summary.takes.len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 }

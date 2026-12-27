@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::SystemTime;
 
 use crate::util::{home_dir, read_json_optional};
 
@@ -70,22 +70,45 @@ fn parse_live_presets(pval: &Value, bank_name: &str) -> Option<Vec<PresetInfo>> 
     Some(presets)
 }
 
-type LibrarySig = (Option<u64>, Vec<(String, Option<u64>)>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileFingerprint {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+type LibrarySig = (
+    Option<FileFingerprint>,
+    Vec<(String, Option<FileFingerprint>)>,
+);
 
 struct CachedLibrary {
     sig: LibrarySig,
     banks: Vec<BankInfo>,
 }
 
-fn file_mtime_state(path: &Path) -> io::Result<Option<u64>> {
+fn file_fingerprint_state(path: &Path) -> io::Result<Option<FileFingerprint>> {
     match fs::metadata(path) {
         Ok(meta) => {
-            let nanos = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as u64);
-            Ok(nanos)
+            let modified = meta.modified().ok();
+            let len = meta.len();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                Ok(Some(FileFingerprint {
+                    modified,
+                    len,
+                    dev: meta.dev(),
+                    ino: meta.ino(),
+                }))
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(Some(FileFingerprint { modified, len }))
+            }
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -239,8 +262,8 @@ pub struct BiasLibrary {
     midi_path: PathBuf,
     settings_path: PathBuf,
     cache: Mutex<Option<CachedLibrary>>,
-    cc_cache: Mutex<Option<(Option<u64>, HashMap<i32, u8>)>>,
-    pc_cache: Mutex<Option<(Option<u64>, HashMap<String, u8>)>>,
+    cc_cache: Mutex<Option<(Option<FileFingerprint>, HashMap<i32, u8>)>>,
+    pc_cache: Mutex<Option<(Option<FileFingerprint>, HashMap<String, u8>)>>,
 }
 
 impl BiasLibrary {
@@ -281,16 +304,16 @@ impl BiasLibrary {
         &self.settings_path
     }
 
-    fn cache_matches(&self, bank_mtime: Option<u64>) -> Option<Vec<BankInfo>> {
+    fn cache_matches(&self, bank_fp: &Option<FileFingerprint>) -> Option<Vec<BankInfo>> {
         let guard = self.cache.lock().ok()?;
         let cached = guard.as_ref()?;
-        if cached.sig.0 != bank_mtime {
+        if cached.sig.0 != *bank_fp {
             return None;
         }
-        for (folder, expected_pm) in &cached.sig.1 {
+        for (folder, expected_fp) in &cached.sig.1 {
             let pf = self.global_presets_dir.join(folder).join("preset.json");
-            match file_mtime_state(&pf) {
-                Ok(actual_pm) if actual_pm == *expected_pm => {}
+            match file_fingerprint_state(&pf) {
+                Ok(actual_fp) if actual_fp == *expected_fp => {}
                 _ => return None,
             }
         }
@@ -331,8 +354,8 @@ impl BiasLibrary {
 
     pub fn list_banks(&self) -> Vec<BankInfo> {
         let bank_path = self.global_presets_dir.join("bank.json");
-        let bank_mtime = match file_mtime_state(&bank_path) {
-            Ok(m) => m,
+        let bank_fp = match file_fingerprint_state(&bank_path) {
+            Ok(fp) => fp,
             Err(e) => {
                 eprintln!(
                     "warning: failed to stat BIAS bank file {}: {e}",
@@ -345,11 +368,11 @@ impl BiasLibrary {
             }
         };
 
-        if let Some(hit) = self.cache_matches(bank_mtime) {
+        if let Some(hit) = self.cache_matches(&bank_fp) {
             return hit;
         }
 
-        let Some(bm) = bank_mtime else {
+        let Some(bfp) = bank_fp else {
             if let Ok(mut guard) = self.cache.lock() {
                 *guard = Some(CachedLibrary {
                     sig: (None, Vec::new()),
@@ -414,12 +437,12 @@ impl BiasLibrary {
             };
             let pf = self.global_presets_dir.join(&bank.folder).join("preset.json");
 
-            match file_mtime_state(&pf) {
+            match file_fingerprint_state(&pf) {
                 Ok(None) => {
                     bank_sigs.push((bank.folder.clone(), None));
                 }
-                Ok(Some(pm)) => {
-                    bank_sigs.push((bank.folder.clone(), Some(pm)));
+                Ok(Some(pfp)) => {
+                    bank_sigs.push((bank.folder.clone(), Some(pfp)));
                     match fs::read_to_string(&pf) {
                         Ok(ptxt) => match serde_json::from_str::<Value>(&ptxt) {
                             Ok(pval) => match parse_live_presets(&pval, &bank.name) {
@@ -471,7 +494,7 @@ impl BiasLibrary {
                 *guard = None;
             } else {
                 *guard = Some(CachedLibrary {
-                    sig: (Some(bm), bank_sigs),
+                    sig: (Some(bfp), bank_sigs),
                     banks: banks.clone(),
                 });
             }
@@ -495,11 +518,11 @@ impl BiasLibrary {
 
     fn load_midi_cached<T: Clone>(
         &self,
-        cache: &Mutex<Option<(Option<u64>, T)>>,
+        cache: &Mutex<Option<(Option<FileFingerprint>, T)>>,
         default_val: impl Fn() -> T,
         parse: impl Fn(&Value) -> T,
     ) -> T {
-        let mt = match file_mtime_state(&self.midi_path) {
+        let fp = match file_fingerprint_state(&self.midi_path) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!(
@@ -514,14 +537,14 @@ impl BiasLibrary {
         };
 
         if let Ok(guard) = cache.lock() {
-            if let Some((cached_mt, ref val)) = *guard {
-                if cached_mt == mt {
+            if let Some((ref cached_fp, ref val)) = *guard {
+                if *cached_fp == fp {
                     return val.clone();
                 }
             }
         }
 
-        let Some(mtime) = mt else {
+        let Some(file_fp) = fp else {
             let val = default_val();
             if let Ok(mut guard) = cache.lock() {
                 *guard = Some((None, val.clone()));
@@ -565,7 +588,7 @@ impl BiasLibrary {
 
         let val = parse(&raw);
         if let Ok(mut guard) = cache.lock() {
-            *guard = Some((Some(mtime), val.clone()));
+            *guard = Some((Some(file_fp), val.clone()));
         }
         val
     }
@@ -594,6 +617,7 @@ impl BiasLibrary {
                 return None;
             }
         };
+        let mut bank_dirs = Vec::new();
         for entry in entries {
             let entry = match entry {
                 Ok(ent) => ent,
@@ -606,9 +630,12 @@ impl BiasLibrary {
                 }
             };
             let p = entry.path();
-            if !p.is_dir() {
-                continue;
+            if p.is_dir() {
+                bank_dirs.push(p);
             }
+        }
+        bank_dirs.sort();
+        for p in bank_dirs {
             let data_path = p.join(uuid).join("data.json");
             let text = match fs::read_to_string(&data_path) {
                 Ok(t) => t,
@@ -618,7 +645,7 @@ impl BiasLibrary {
                         "warning: failed to read BIAS preset data file {}: {e}",
                         data_path.display()
                     );
-                    return None;
+                    continue;
                 }
             };
             let val: Value = match serde_json::from_str(&text) {
@@ -628,17 +655,19 @@ impl BiasLibrary {
                         "warning: failed to parse BIAS preset data file {}: {e}",
                         data_path.display()
                     );
-                    return None;
+                    continue;
                 }
             };
-            let slot = val
-                .get("scenes")?
-                .get("latestEditedSceneSlot")?
-                .as_i64()?;
+            let Some(slot) = val
+                .get("scenes")
+                .and_then(|s| s.get("latestEditedSceneSlot"))
+                .and_then(|v| v.as_i64())
+            else {
+                continue;
+            };
             if (0..=3).contains(&slot) {
                 return Some((slot + 1) as i32);
             }
-            return None;
         }
         None
     }
@@ -1061,11 +1090,17 @@ mod tests {
             HashMap::from([("u1".to_string(), 7u8)])
         );
 
-        // Same mtime serves cached values
+        // Same mtime and identical byte length/inode serves cached values
         dir.write_file(
             "midi.json",
             &json!({
-                "control_number": { "30": ["switch.scene2"] },
+                "control_number": {
+                    "30": ["switch.scene1"],
+                    "31": ["switch.scene3"],
+                    "99": ["switch.scene5"],
+                    "128": ["switch.scene2"],
+                    "bad": ["switch.scene4"]
+                },
                 "program_change": {
                     "9": [{ "behavior": "preset.goto", "preset_id": "u2" }]
                 }
@@ -1086,7 +1121,7 @@ mod tests {
         set_file_mtime_secs(&midi_path, 1_700_000_101);
         assert_eq!(
             lib.load_scene_cc_map(),
-            HashMap::from([(1, 0u8), (2, 30), (3, 2), (4, 3)])
+            HashMap::from([(1, 30u8), (2, 1), (3, 31), (4, 3)])
         );
         assert_eq!(
             lib.load_preset_pc_map(),
@@ -1383,5 +1418,140 @@ mod tests {
 
         let after = snapshot_tree(dir.path());
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn test_same_mtime_fingerprint_cache_invalidation() {
+        let dir = TestDir::new("fp_invalidate");
+        let bank_path = dir.write_file(
+            "GlobalPresets/bank.json",
+            &json!({
+                "LiveBanks": [{ "bank_folder": "b1", "bank_name": "AI Bass" }]
+            })
+            .to_string(),
+        );
+        let p_path = dir.write_file(
+            "GlobalPresets/b1/preset.json",
+            &json!({
+                "LivePresets": [{ "preset_name": "V1", "preset_uuid": "u1" }]
+            })
+            .to_string(),
+        );
+        let midi_path = dir.write_file(
+            "midi.json",
+            &json!({
+                "control_number": { "21": ["switch.scene1"] },
+                "program_change": {
+                    "7": [{ "behavior": "preset.goto", "preset_id": "u1" }]
+                }
+            })
+            .to_string(),
+        );
+        set_file_mtime_secs(&bank_path, 1_700_000_200);
+        set_file_mtime_secs(&p_path, 1_700_000_200);
+        set_file_mtime_secs(&midi_path, 1_700_000_200);
+
+        let lib = dir.library();
+        assert_eq!(lib.list_presets()[0].name, "V1");
+        assert_eq!(lib.load_scene_cc_map().get(&1), Some(&21));
+        assert_eq!(lib.load_preset_pc_map().get("u1"), Some(&7));
+
+        // Same mtime, different byte length on preset.json -> must invalidate
+        dir.write_file(
+            "GlobalPresets/b1/preset.json",
+            &json!({
+                "LivePresets": [{ "preset_name": "LongerNameV2", "preset_uuid": "u1" }]
+            })
+            .to_string(),
+        );
+        set_file_mtime_secs(&p_path, 1_700_000_200);
+        assert_eq!(lib.list_presets()[0].name, "LongerNameV2");
+
+        // Same mtime, different byte length on bank.json -> must invalidate
+        dir.write_file(
+            "GlobalPresets/bank.json",
+            &json!({
+                "LiveBanks": [{ "bank_folder": "b1", "bank_name": "AI Bass Renamed" }]
+            })
+            .to_string(),
+        );
+        set_file_mtime_secs(&bank_path, 1_700_000_200);
+        assert_eq!(lib.list_banks()[0].name, "AI Bass Renamed");
+
+        // Same mtime, different byte length on midi.json -> must invalidate
+        dir.write_file(
+            "midi.json",
+            &json!({
+                "control_number": { "33": ["switch.scene1"], "34": ["switch.scene2"] },
+                "program_change": {
+                    "15": [{ "behavior": "preset.goto", "preset_id": "u1" }]
+                }
+            })
+            .to_string(),
+        );
+        set_file_mtime_secs(&midi_path, 1_700_000_200);
+        assert_eq!(lib.load_scene_cc_map().get(&1), Some(&33));
+        assert_eq!(lib.load_preset_pc_map().get("u1"), Some(&15));
+
+        // On unix: same mtime AND identical byte length via atomic rename (new inode) -> must invalidate
+        #[cfg(unix)]
+        {
+            let tmp = dir.write_file(
+                "GlobalPresets/b1/preset.json.tmp",
+                &json!({
+                    "LivePresets": [{ "preset_name": "LongerNameV3", "preset_uuid": "u1" }]
+                })
+                .to_string(),
+            );
+            set_file_mtime_secs(&tmp, 1_700_000_200);
+            fs::rename(&tmp, &p_path).expect("atomic replace preset.json");
+            set_file_mtime_secs(&p_path, 1_700_000_200);
+            assert_eq!(lib.list_presets()[0].name, "LongerNameV3");
+        }
+    }
+
+    #[test]
+    fn test_read_preset_scene_sorted_order_and_corrupt_first_folder_fallback() {
+        let dir = TestDir::new("scene_sorted_fallback");
+        let lib = dir.library();
+
+        // Corrupt JSON in lexicographically earlier folder falls through to valid later folder
+        dir.write_file("GlobalPresets/01-corrupt/u1/data.json", "{corrupt");
+        dir.write_file(
+            "GlobalPresets/02-valid/u1/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 2 } }).to_string(),
+        );
+        assert_eq!(lib.read_preset_scene("u1"), Some(3));
+
+        // Unreadable data.json (directory) in earlier folder falls through to valid later folder
+        fs::create_dir_all(dir.path().join("GlobalPresets/00-unreadable/u2/data.json"))
+            .expect("create unreadable dir");
+        dir.write_file(
+            "GlobalPresets/01-valid/u2/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 1 } }).to_string(),
+        );
+        assert_eq!(lib.read_preset_scene("u2"), Some(2));
+
+        // Out-of-range slot in earlier folder falls through to valid later folder
+        dir.write_file(
+            "GlobalPresets/01-badslot/u3/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 9 } }).to_string(),
+        );
+        dir.write_file(
+            "GlobalPresets/02-valid/u3/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 0 } }).to_string(),
+        );
+        assert_eq!(lib.read_preset_scene("u3"), Some(1));
+
+        // Two valid folders: deterministically picks lexicographically first bank folder
+        dir.write_file(
+            "GlobalPresets/bank-b/u4/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 3 } }).to_string(),
+        );
+        dir.write_file(
+            "GlobalPresets/bank-a/u4/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 1 } }).to_string(),
+        );
+        assert_eq!(lib.read_preset_scene("u4"), Some(2));
     }
 }

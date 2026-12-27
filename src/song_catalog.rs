@@ -1205,6 +1205,10 @@ impl SongCatalog {
         })
     }
 
+    pub fn tab_file_path(&self, rel_file: &str) -> PathBuf {
+        self.songs_dir.join(rel_file)
+    }
+
     pub fn import_song_tab_file(&mut self, slug: &str, src_path: &Path) -> Result<TabsCfg, String> {
         if slug.is_empty()
             || slug.contains('/')
@@ -3422,6 +3426,17 @@ mod tests {
         assert!(!song_dir.join("tab.gp").exists());
         assert_eq!(catalog.song_tabs_cfg("schism").file, "");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_tab_file_path_resolves_under_injected_songs_dir() {
+        let dir = mk_temp_dir("tab_file_path_injected");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let catalog = SongCatalog::new(songs_file, songs_dir.clone());
+        let resolved = catalog.tab_file_path("schism/tab.gp5");
+        assert_eq!(resolved, songs_dir.join("schism/tab.gp5"));
+        assert_ne!(resolved, crate::util::songs_dir_path().join("schism/tab.gp5"));
         let _ = fs::remove_dir_all(&dir);
     }
 
