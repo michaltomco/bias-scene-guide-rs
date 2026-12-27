@@ -234,6 +234,18 @@ pub struct PresetSetEditorContext {
     pub match_prefixes: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyablePresetSet {
+    pub source_song_slug: String,
+    pub source_song_title: String,
+    pub set_id: String,
+    pub label: String,
+    pub instrument: String,
+    pub origin: PresetSetOrigin,
+    pub member_uuids: Vec<String>,
+    pub member_names: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlayableSong {
     pub slug: String,
@@ -512,6 +524,80 @@ impl SongCatalog {
             };
             let linked = song_linked_presets(raw, entry, all_presets);
             resolve_song_preset_sets(entry, &linked)
+        })
+    }
+
+    pub fn copyable_preset_sets(
+        &self,
+        target_slug: &str,
+        all_presets: &[PresetInfo],
+    ) -> Vec<CopyablePresetSet> {
+        let names_by_uuid: HashMap<&str, &str> = all_presets
+            .iter()
+            .filter(|p| !p.uuid.is_empty())
+            .map(|p| (p.uuid.as_str(), p.name.as_str()))
+            .collect();
+        self.with_raw(|raw| {
+            let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) else {
+                return Vec::new();
+            };
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for entry in songs {
+                let slug = entry
+                    .get("slug")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if slug.is_empty() || slug == target_slug || !seen.insert(slug.to_string()) {
+                    continue;
+                }
+                let title = entry
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| title_case_slug(slug));
+                let linked = song_linked_presets(raw, entry, all_presets);
+                let sets = resolve_song_preset_sets(entry, &linked);
+                for set in sets {
+                    let member_names = set
+                        .member_uuids
+                        .iter()
+                        .map(|u| {
+                            names_by_uuid
+                                .get(u.as_str())
+                                .copied()
+                                .unwrap_or(u.as_str())
+                                .to_string()
+                        })
+                        .collect();
+                    out.push(CopyablePresetSet {
+                        source_song_slug: slug.to_string(),
+                        source_song_title: title.clone(),
+                        set_id: set.id,
+                        label: set.label,
+                        instrument: set.instrument,
+                        origin: set.origin,
+                        member_uuids: set.member_uuids,
+                        member_names,
+                    });
+                }
+            }
+            out.sort_by(|a, b| {
+                a.source_song_title
+                    .to_ascii_lowercase()
+                    .cmp(&b.source_song_title.to_ascii_lowercase())
+                    .then_with(|| a.source_song_slug.cmp(&b.source_song_slug))
+                    .then_with(|| {
+                        a.label
+                            .to_ascii_lowercase()
+                            .cmp(&b.label.to_ascii_lowercase())
+                    })
+                    .then_with(|| a.set_id.cmp(&b.set_id))
+            });
+            out
         })
     }
 
@@ -4084,6 +4170,364 @@ mod tests {
             .expect("deleting auto record via manual delete should be a no-op");
         let recs = catalog.preset_set_editor_context("schism").existing_records;
         assert!(recs.iter().any(|r| r.id == "auto:u1,u2"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_copyable_preset_sets_lists_manual_and_auto_from_other_songs() {
+        let dir = mk_temp_dir("copyable_list");
+        let songs_file = dir.join("songs.json");
+        let songs_dir = dir.join("songs");
+        fs::create_dir_all(&songs_dir).unwrap();
+
+        let raw = json!({
+            "preset_links": {
+                "s-m1": ["schism"],
+                "s-m2": ["schism"],
+                "p-m1": ["pneuma"],
+                "p-m2": ["pneuma"],
+                "p-a1": ["pneuma"],
+                "p-a2": ["pneuma"],
+                "l-a1": ["lateralus"],
+                "l-a2": ["lateralus"],
+                "l-a3": ["lateralus"],
+                "bad-1": ["lateralus"],
+                "bad-g": ["lateralus"],
+                "inc-1": ["lateralus"]
+            },
+            "songs": [
+                {
+                    "slug": "schism",
+                    "title": "Tool - Schism",
+                    "timelines": {
+                        "bass": [{ "time": 0.0, "scene": 1, "label": "Schism Default" }],
+                        "guitar": []
+                    },
+                    "preset_sets": [
+                        {
+                            "id": "set-1",
+                            "label": "Schism Manual",
+                            "instrument": "bass",
+                            "members": ["s-m1", "s-m2"],
+                            "origin": "manual"
+                        }
+                    ]
+                },
+                {
+                    "slug": "pneuma",
+                    "title": "Tool - Pneuma",
+                    "preset_sets": [
+                        {
+                            "id": "set-1",
+                            "label": "Pneuma Manual",
+                            "instrument": "bass",
+                            "members": ["p-m1", "p-m2"],
+                            "origin": "manual",
+                            "timeline": [{ "time": 12.0, "scene": 2, "label": "Pneuma Custom" }]
+                        }
+                    ]
+                },
+                {
+                    "slug": "lateralus",
+                    "title": "Tool - Lateralus",
+                    "preset_sets": [
+                        {
+                            "id": "invalid-mix",
+                            "label": "Bad Mix",
+                            "instrument": "bass",
+                            "members": ["bad-1", "bad-g"],
+                            "origin": "manual"
+                        }
+                    ]
+                }
+            ]
+        });
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let presets = vec![
+            mk_preset("Schism One", "s-m1", "AI Bass"),
+            mk_preset("Schism Two", "s-m2", "AI Bass"),
+            mk_preset("Pneuma One", "p-m1", "AI Bass"),
+            mk_preset("Pneuma Two", "p-m2", "AI Bass"),
+            mk_preset("Tool - Pneuma - Auto (1/2)", "p-a1", "AI Guitar"),
+            mk_preset("Tool - Pneuma - Auto (2/2)", "p-a2", "AI Guitar"),
+            mk_preset("Tool - Lateralus - Rig (1/3)", "l-a1", "AI Bass"),
+            mk_preset("Tool - Lateralus - Rig (2/3)", "l-a2", "AI Bass"),
+            mk_preset("Tool - Lateralus - Rig (3/3)", "l-a3", "AI Bass"),
+            mk_preset("Bad Bass", "bad-1", "AI Bass"),
+            mk_preset("Bad Guitar", "bad-g", "AI Guitar"),
+            mk_preset("Incomplete (1/2)", "inc-1", "AI Bass"),
+        ];
+
+        let catalog = SongCatalog::new(songs_file, songs_dir);
+        let copyable = catalog.copyable_preset_sets("schism", &presets);
+
+        assert_eq!(copyable.len(), 3);
+        assert!(copyable.iter().all(|c| c.source_song_slug != "schism"));
+
+        // Sorted deterministically by (source_song_title, source_song_slug, label, set_id)
+        assert_eq!(
+            copyable[0],
+            CopyablePresetSet {
+                source_song_slug: "lateralus".to_string(),
+                source_song_title: "Tool - Lateralus".to_string(),
+                set_id: "auto:l-a1,l-a2,l-a3".to_string(),
+                label: "Tool - Lateralus - Rig".to_string(),
+                instrument: "bass".to_string(),
+                origin: PresetSetOrigin::AutoGrouped,
+                member_uuids: vec![
+                    "l-a1".to_string(),
+                    "l-a2".to_string(),
+                    "l-a3".to_string(),
+                ],
+                member_names: vec![
+                    "Tool - Lateralus - Rig (1/3)".to_string(),
+                    "Tool - Lateralus - Rig (2/3)".to_string(),
+                    "Tool - Lateralus - Rig (3/3)".to_string(),
+                ],
+            }
+        );
+        assert_eq!(
+            copyable[1],
+            CopyablePresetSet {
+                source_song_slug: "pneuma".to_string(),
+                source_song_title: "Tool - Pneuma".to_string(),
+                set_id: "set-1".to_string(),
+                label: "Pneuma Manual".to_string(),
+                instrument: "bass".to_string(),
+                origin: PresetSetOrigin::Manual,
+                member_uuids: vec!["p-m1".to_string(), "p-m2".to_string()],
+                member_names: vec!["Pneuma One".to_string(), "Pneuma Two".to_string()],
+            }
+        );
+        assert_eq!(
+            copyable[2],
+            CopyablePresetSet {
+                source_song_slug: "pneuma".to_string(),
+                source_song_title: "Tool - Pneuma".to_string(),
+                set_id: "auto:p-a1,p-a2".to_string(),
+                label: "Tool - Pneuma - Auto".to_string(),
+                instrument: "guitar".to_string(),
+                origin: PresetSetOrigin::AutoGrouped,
+                member_uuids: vec!["p-a1".to_string(), "p-a2".to_string()],
+                member_names: vec![
+                    "Tool - Pneuma - Auto (1/2)".to_string(),
+                    "Tool - Pneuma - Auto (2/2)".to_string(),
+                ],
+            }
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_copy_on_reuse_inherits_target_timeline_and_isolates_source() {
+        let dir = mk_temp_dir("copy_on_reuse_isolation");
+        let songs_file = dir.join("songs.json");
+        let songs_dir = dir.join("songs");
+        fs::create_dir_all(&songs_dir).unwrap();
+
+        let raw = json!({
+            "top_level_meta": { "keep": true },
+            "preset_links": {
+                "p-m1": ["pneuma"],
+                "p-m2": ["pneuma"],
+                "p-a1": ["pneuma"],
+                "p-a2": ["pneuma"]
+            },
+            "songs": [
+                {
+                    "slug": "schism",
+                    "title": "Tool - Schism",
+                    "timelines": {
+                        "bass": [{ "time": 0.0, "scene": 1, "label": "Schism Bass Default" }],
+                        "guitar": [{ "time": 5.0, "scene": 1, "label": "Schism Guitar Default" }]
+                    },
+                    "custom_field": "keep-schism"
+                },
+                {
+                    "slug": "pneuma",
+                    "title": "Tool - Pneuma",
+                    "timelines": {
+                        "bass": [{ "time": 2.0, "scene": 1, "label": "Pneuma Bass Default" }],
+                        "guitar": [{ "time": 4.0, "scene": 1, "label": "Pneuma Guitar Default" }]
+                    },
+                    "preset_sets": [
+                        {
+                            "id": "set-1",
+                            "label": "Pneuma Manual",
+                            "instrument": "bass",
+                            "members": ["p-m1", "p-m2"],
+                            "origin": "manual",
+                            "timeline": [
+                                { "time": 12.0, "scene": 2, "label": "Pneuma Custom" },
+                                { "time": 34.0, "scene": 5, "label": "Pneuma Bridge" }
+                            ],
+                            "extra_source_meta": "untouched"
+                        }
+                    ]
+                }
+            ]
+        });
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let presets = vec![
+            mk_preset("Pneuma One", "p-m1", "AI Bass"),
+            mk_preset("Pneuma Two", "p-m2", "AI Bass"),
+            mk_preset("Extra Bass", "b-extra", "AI Bass"),
+            mk_preset("Tool - Pneuma - Auto (1/2)", "p-a1", "AI Guitar"),
+            mk_preset("Tool - Pneuma - Auto (2/2)", "p-a2", "AI Guitar"),
+        ];
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+        let copyable = catalog.copyable_preset_sets("schism", &presets);
+        let src_manual = copyable
+            .iter()
+            .find(|c| c.origin == PresetSetOrigin::Manual)
+            .expect("source manual set listed")
+            .clone();
+        let src_auto = copyable
+            .iter()
+            .find(|c| c.origin == PresetSetOrigin::AutoGrouped)
+            .expect("source auto set listed")
+            .clone();
+
+        // Copy manual set onto schism (reordered/as-is) — atomically links members & starts with no override
+        let copied_manual = catalog
+            .create_manual_preset_set(
+                "schism",
+                &src_manual.label,
+                &src_manual.instrument,
+                &src_manual.member_uuids,
+                &presets,
+            )
+            .expect("copy manual preset set");
+        assert_eq!(copied_manual.origin, PresetSetOrigin::Manual);
+        assert!(copied_manual.timeline.is_none());
+        assert_eq!(catalog.preset_linked_songs("p-m1"), vec!["pneuma", "schism"]);
+        assert_eq!(catalog.preset_linked_songs("p-m2"), vec!["pneuma", "schism"]);
+
+        // Copy auto-grouped set onto schism — becomes independent Manual set with no override
+        let copied_auto = catalog
+            .create_manual_preset_set(
+                "schism",
+                &src_auto.label,
+                &src_auto.instrument,
+                &src_auto.member_uuids,
+                &presets,
+            )
+            .expect("copy auto preset set");
+        assert_eq!(copied_auto.origin, PresetSetOrigin::Manual);
+        assert!(copied_auto.timeline.is_none());
+        assert_eq!(catalog.preset_linked_songs("p-a1"), vec!["pneuma", "schism"]);
+        assert_eq!(catalog.preset_linked_songs("p-a2"), vec!["pneuma", "schism"]);
+
+        // Target Song inherits its own default Scene Change Timestamps, NOT source Song's override
+        let schism_timelines = catalog.song_timelines("schism").unwrap();
+        let schism_sets = catalog.song_preset_sets("schism", &presets);
+        let schism_manual_view = schism_sets
+            .iter()
+            .find(|s| s.id == copied_manual.id)
+            .expect("copied manual visible on schism");
+        assert!(schism_manual_view.timeline_override.is_none());
+        assert_eq!(
+            schism_manual_view.effective_timeline(&schism_timelines),
+            &[Marker {
+                time: 0.0,
+                scene: 1,
+                label: "Schism Bass Default".to_string(),
+            }]
+        );
+        let schism_auto_view = schism_sets
+            .iter()
+            .find(|s| s.id == copied_auto.id)
+            .expect("copied auto visible on schism");
+        assert!(schism_auto_view.timeline_override.is_none());
+        assert_eq!(
+            schism_auto_view.effective_timeline(&schism_timelines),
+            &[Marker {
+                time: 5.0,
+                scene: 1,
+                label: "Schism Guitar Default".to_string(),
+            }]
+        );
+
+        // Editing the copy on schism (rename, reorder, swap in extra member) does not touch pneuma
+        catalog
+            .update_manual_preset_set(
+                "schism",
+                &copied_manual.id,
+                "Schism Tweak",
+                "bass",
+                &["b-extra".to_string(), "p-m2".to_string()],
+                &presets,
+            )
+            .expect("edit copy");
+        // Write failure on copy leaves cache and disk unchanged
+        let bytes_before_fail = fs::read(&songs_file).unwrap();
+        let tmp_blocker = songs_file.with_extension("tmp.json");
+        fs::create_dir_all(&tmp_blocker).unwrap();
+        assert!(catalog
+            .create_manual_preset_set(
+                "schism",
+                "Should Fail",
+                "bass",
+                &["p-m1".to_string(), "p-m2".to_string()],
+                &presets,
+            )
+            .is_err());
+        assert_eq!(fs::read(&songs_file).unwrap(), bytes_before_fail);
+        fs::remove_dir_all(&tmp_blocker).unwrap();
+
+        // Deleting both copies on schism leaves pneuma's sets, timeline override, metadata, and shared links intact
+        catalog
+            .delete_manual_preset_set("schism", &copied_manual.id)
+            .expect("delete manual copy");
+        catalog
+            .delete_manual_preset_set("schism", &copied_auto.id)
+            .expect("delete auto copy");
+
+        assert!(catalog
+            .preset_set_editor_context("schism")
+            .existing_records
+            .is_empty());
+        let schism_after_delete = catalog.song_preset_sets("schism", &presets);
+        assert!(schism_after_delete
+            .iter()
+            .all(|s| s.origin != PresetSetOrigin::Manual));
+        assert!(schism_after_delete
+            .iter()
+            .all(|s| s.id != copied_manual.id && s.id != copied_auto.id));
+        let pneuma_sets = catalog.song_preset_sets("pneuma", &presets);
+        assert_eq!(pneuma_sets.len(), 2);
+        let pneuma_manual = pneuma_sets
+            .iter()
+            .find(|s| s.id == "set-1")
+            .expect("source manual still intact");
+        assert_eq!(pneuma_manual.label, "Pneuma Manual");
+        assert_eq!(pneuma_manual.member_uuids, vec!["p-m1", "p-m2"]);
+        assert_eq!(pneuma_manual.timeline_override.as_ref().map(|v| v.len()), Some(2));
+        let pneuma_auto = pneuma_sets
+            .iter()
+            .find(|s| s.origin == PresetSetOrigin::AutoGrouped)
+            .expect("source auto still intact");
+        assert_eq!(pneuma_auto.member_uuids, vec!["p-a1", "p-a2"]);
+
+        // Shared links stay intact (deleting a copy never unlinks members)
+        assert_eq!(catalog.preset_linked_songs("p-m1"), vec!["pneuma", "schism"]);
+        assert_eq!(catalog.preset_linked_songs("p-m2"), vec!["pneuma", "schism"]);
+        assert_eq!(catalog.preset_linked_songs("p-a1"), vec!["pneuma", "schism"]);
+        assert_eq!(catalog.preset_linked_songs("p-a2"), vec!["pneuma", "schism"]);
+        assert_eq!(catalog.preset_linked_songs("b-extra"), vec!["schism"]);
+
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk["top_level_meta"]["keep"], true);
+        assert_eq!(disk["songs"][0]["custom_field"], "keep-schism");
+        assert_eq!(
+            disk["songs"][1]["preset_sets"][0]["extra_source_meta"],
+            "untouched"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
