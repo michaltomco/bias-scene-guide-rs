@@ -120,6 +120,17 @@ fn loop_key_for_num(num: i32) -> String {
     format!("scene_{:02}", num)
 }
 
+fn is_valid_fallback_bpm(bpm: f64) -> bool {
+    bpm.is_finite() && (40.0..=240.0).contains(&bpm)
+}
+
+fn clear_main_fields(entry: &mut serde_json::Map<String, Value>) {
+    entry.insert("main_take".to_string(), Value::Null);
+    entry.insert("main_f32".to_string(), Value::Null);
+    entry.insert("main_wav".to_string(), Value::Null);
+    entry.insert("main_backing_offset_s".to_string(), Value::Null);
+}
+
 fn parse_loop_num(key: &str) -> Option<i32> {
     key.strip_prefix("scene_").and_then(|s| s.parse::<i32>().ok())
 }
@@ -378,9 +389,29 @@ impl RecordingSession {
         let manifest_path = takes_root.join("manifest.json");
 
         let metro_data = read_json_object_optional(&metro_path)?.unwrap_or_else(|| json!({}));
-        let mut manifest_data =
-            read_json_object_optional(&manifest_path)?.unwrap_or_else(|| json!({}));
-        let manifest_existed = manifest_path.exists();
+        let manifest_opt = read_json_object_optional(&manifest_path)?;
+        let manifest_existed = manifest_opt.is_some();
+        let mut manifest_data = manifest_opt.unwrap_or_else(|| json!({}));
+
+        if let Some(obj) = metro_data.as_object() {
+            for (k, v) in obj {
+                if k.starts_with("scene_") && !v.is_object() {
+                    return Err(format!(
+                        "invalid {}: expected JSON object for {}",
+                        metro_path.display(),
+                        k
+                    ));
+                }
+            }
+        }
+        if let Some(scenes) = manifest_data.get("scenes") {
+            if !scenes.is_object() {
+                return Err(format!(
+                    "invalid {}: expected JSON object for scenes",
+                    manifest_path.display()
+                ));
+            }
+        }
 
         let wav_by_key = discover_legacy_wavs(&song_dir);
         let metro_obj = metro_data.as_object().unwrap();
@@ -557,10 +588,7 @@ impl RecordingSession {
         eo.insert("skipped".to_string(), json!(is_skipped));
         let cur_main = eo.get("main_take").and_then(|v| v.as_str()).unwrap_or("");
         if !valid_ids.iter().any(|id| id == cur_main) {
-            eo.insert("main_take".to_string(), Value::Null);
-            eo.insert("main_f32".to_string(), Value::Null);
-            eo.insert("main_wav".to_string(), Value::Null);
-            eo.insert("main_backing_offset_s".to_string(), Value::Null);
+            clear_main_fields(eo);
         }
     }
 
@@ -779,6 +807,23 @@ impl RecordingSession {
         Ok(())
     }
 
+    fn mutate_loop_by_key(
+        &self,
+        loop_key: &str,
+        mutate: impl FnOnce(&mut RecordingLoop) -> bool,
+    ) -> Result<(bool, RecordingLoop), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(idx) = inner.loops.iter().position(|l| l.key == loop_key) else {
+            return Err(format!("unknown Recording Loop: {}", loop_key));
+        };
+        let prev_loops = inner.loops.clone();
+        let should_commit = mutate(&mut inner.loops[idx]);
+        if should_commit {
+            Self::commit_loops_locked(&mut inner, prev_loops, &[loop_key.to_string()])?;
+        }
+        Ok((should_commit, inner.loops[idx].clone()))
+    }
+
     pub fn update_window(
         &self,
         loop_key: &str,
@@ -787,32 +832,27 @@ impl RecordingSession {
         max_song_dur_s: f64,
     ) -> Result<bool, String> {
         if !new_start_s.is_finite() || !new_end_s.is_finite() || !max_song_dur_s.is_finite() {
-            return Err("loop window bounds must be finite".to_string());
+            return Err("Recording Loop window bounds must be finite".to_string());
         }
-        let mut inner = self.inner.lock().unwrap();
-        let Some(idx) = inner.loops.iter().position(|l| l.key == loop_key) else {
-            return Err(format!("unknown recording loop: {}", loop_key));
-        };
-        let s = new_start_s.max(0.0);
-        let e = if max_song_dur_s > 0.0 {
-            new_end_s.min(max_song_dur_s).max(s + 1.0)
-        } else {
-            new_end_s.max(s + 1.0)
-        };
-        let d = (e - s).max(1.0);
-        let lp = &inner.loops[idx];
-        let same = lp.song_start_s.map(|x| (x - s).abs() < 0.005).unwrap_or(false)
-            && (lp.duration_s - d).abs() < 0.005;
-        if same {
-            return Ok(false);
-        }
-        let prev_loops = inner.loops.clone();
-        let lp = &mut inner.loops[idx];
-        lp.song_start_s = Some(r3(s));
-        lp.duration_s = r3(d);
-        lp.recording_start_s = r3(lp.recording_start_s.clamp(0.0, (d - 0.5).max(0.0)));
-        Self::commit_loops_locked(&mut inner, prev_loops, &[loop_key.to_string()])?;
-        Ok(true)
+        let (changed, _) = self.mutate_loop_by_key(loop_key, |lp| {
+            let s = new_start_s.max(0.0);
+            let e = if max_song_dur_s > 0.0 {
+                new_end_s.min(max_song_dur_s).max(s + 1.0)
+            } else {
+                new_end_s.max(s + 1.0)
+            };
+            let d = (e - s).max(1.0);
+            let same = lp.song_start_s.map(|x| (x - s).abs() < 0.005).unwrap_or(false)
+                && (lp.duration_s - d).abs() < 0.005;
+            if same {
+                return false;
+            }
+            lp.song_start_s = Some(r3(s));
+            lp.duration_s = r3(d);
+            lp.recording_start_s = r3(lp.recording_start_s.clamp(0.0, (d - 0.5).max(0.0)));
+            true
+        })?;
+        Ok(changed)
     }
 
     pub fn set_recording_start(
@@ -821,46 +861,36 @@ impl RecordingSession {
         recording_start_s: f64,
     ) -> Result<RecordingLoop, String> {
         if !recording_start_s.is_finite() {
-            return Err("recording_start_s must be finite".to_string());
+            return Err("Recording Start must be finite".to_string());
         }
-        let mut inner = self.inner.lock().unwrap();
-        let Some(idx) = inner.loops.iter().position(|l| l.key == loop_key) else {
-            return Err(format!("unknown recording loop: {}", loop_key));
-        };
-        let prev_loops = inner.loops.clone();
-        let max_entry = (inner.loops[idx].duration_s - 0.5).max(0.0);
-        inner.loops[idx].recording_start_s = r3(recording_start_s.clamp(0.0, max_entry));
-        Self::commit_loops_locked(&mut inner, prev_loops, &[loop_key.to_string()])?;
-        Ok(inner.loops[idx].clone())
+        let (_, lp) = self.mutate_loop_by_key(loop_key, |lp| {
+            let max_entry = (lp.duration_s - 0.5).max(0.0);
+            lp.recording_start_s = r3(recording_start_s.clamp(0.0, max_entry));
+            true
+        })?;
+        Ok(lp)
     }
 
     pub fn set_bpm(&self, loop_key: &str, bpm: f64) -> Result<RecordingLoop, String> {
         if !bpm.is_finite() {
-            return Err("bpm must be finite".to_string());
+            return Err("BPM must be finite".to_string());
         }
-        let mut inner = self.inner.lock().unwrap();
-        let Some(idx) = inner.loops.iter().position(|l| l.key == loop_key) else {
-            return Err(format!("unknown recording loop: {}", loop_key));
-        };
-        let prev_loops = inner.loops.clone();
-        inner.loops[idx].bpm = r1(bpm.clamp(50.0, 220.0));
-        Self::commit_loops_locked(&mut inner, prev_loops, &[loop_key.to_string()])?;
-        Ok(inner.loops[idx].clone())
+        let (_, lp) = self.mutate_loop_by_key(loop_key, |lp| {
+            lp.bpm = r1(bpm.clamp(50.0, 220.0));
+            true
+        })?;
+        Ok(lp)
     }
 
     pub fn reset_defaults(&self, loop_key: &str) -> Result<RecordingLoop, String> {
-        let mut inner = self.inner.lock().unwrap();
-        let Some(idx) = inner.loops.iter().position(|l| l.key == loop_key) else {
-            return Err(format!("unknown recording loop: {}", loop_key));
-        };
-        let prev_loops = inner.loops.clone();
-        let lp = &mut inner.loops[idx];
-        lp.recording_start_s = r3(lp
-            .default_recording_start_s
-            .clamp(0.0, (lp.duration_s - 0.5).max(0.0)));
-        lp.bpm = r1(lp.default_bpm);
-        Self::commit_loops_locked(&mut inner, prev_loops, &[loop_key.to_string()])?;
-        Ok(inner.loops[idx].clone())
+        let (_, lp) = self.mutate_loop_by_key(loop_key, |lp| {
+            lp.recording_start_s = r3(lp
+                .default_recording_start_s
+                .clamp(0.0, (lp.duration_s - 0.5).max(0.0)));
+            lp.bpm = r1(lp.default_bpm);
+            true
+        })?;
+        Ok(lp)
     }
 
     pub fn add_loop(
@@ -870,14 +900,14 @@ impl RecordingSession {
         tab_slots: &[PlaybackSlot],
     ) -> Result<RecordingLoop, String> {
         if !start_s.is_finite() || !song_dur_s.is_finite() {
-            return Err("loop bounds must be finite".to_string());
+            return Err("Recording Loop bounds must be finite".to_string());
         }
         let mut inner = self.inner.lock().unwrap();
         if inner.loops.len() >= (MAX_SCENES as usize) {
-            return Err("maximum of 16 recording loops reached".to_string());
+            return Err("maximum of 16 Recording Loops reached".to_string());
         }
         let Some(next_num) = next_available_loop_num(&inner.loops, MAX_SCENES) else {
-            return Err("maximum of 16 recording loops reached".to_string());
+            return Err("maximum of 16 Recording Loops reached".to_string());
         };
         let start = start_s.max(0.0);
         let dur = if song_dur_s > 0.0 {
@@ -1007,14 +1037,24 @@ impl RecordingSession {
         Self::rebuild_groups_in_manifest(data);
     }
 
-    fn copy_atomic(src: &Path, dst: &Path) -> Result<(), String> {
+    fn remove_file_logged(path: &Path) {
+        if let Err(e) = fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Failed to remove {}: {}", path.display(), e);
+            }
+        }
+    }
+
+    fn stage_file_copy(src: &Path, dst: &Path) -> Result<PathBuf, String> {
         let tmp = dst.with_file_name(format!(
             "{}.tmp",
             dst.file_name().unwrap().to_string_lossy()
         ));
-        fs::copy(src, &tmp)
-            .map_err(|e| format!("copy {} -> {}: {}", src.display(), tmp.display(), e))?;
-        fs::rename(&tmp, dst).map_err(|e| format!("rename {}: {}", dst.display(), e))
+        if let Err(e) = fs::copy(src, &tmp) {
+            Self::remove_file_logged(&tmp);
+            return Err(format!("copy {} -> {}: {}", src.display(), tmp.display(), e));
+        }
+        Ok(tmp)
     }
 
     #[allow(dead_code)]
@@ -1286,8 +1326,8 @@ impl RecordingSession {
         }
         if let Err(e) = Self::set_main_locked(&mut inner, loop_key, &take_id) {
             inner.manifest_data = prev_manifest;
-            let _ = fs::remove_file(&f32_path);
-            let _ = fs::remove_file(&wav_path);
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
             return Err(e);
         }
         Ok(rec)
@@ -1306,7 +1346,7 @@ impl RecordingSession {
                 .and_then(|v| v.get("takes"))
                 .and_then(|v| v.as_array())
             else {
-                return Err(format!("unknown recording loop: {}", loop_key));
+                return Err(format!("unknown Recording Loop: {}", loop_key));
             };
             let Some(m) = arr
                 .iter()
@@ -1334,10 +1374,18 @@ impl RecordingSession {
             .map_err(|e| format!("mkdir {}: {}", scene_dir.display(), e))?;
         let main_f32 = scene_dir.join("main.f32");
         let main_wav = scene_dir.join("main.wav");
-        Self::copy_atomic(Path::new(&f32_src), &main_f32)?;
-        if !wav_src.is_empty() && Path::new(&wav_src).is_file() {
-            Self::copy_atomic(Path::new(&wav_src), &main_wav)?;
-        }
+        let tmp_f32 = Self::stage_file_copy(Path::new(&f32_src), &main_f32)?;
+        let tmp_wav = if !wav_src.is_empty() && Path::new(&wav_src).is_file() {
+            match Self::stage_file_copy(Path::new(&wav_src), &main_wav) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    Self::remove_file_logged(&tmp_f32);
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let prev_manifest = inner.manifest_data.clone();
         {
             let eo = inner
@@ -1364,6 +1412,33 @@ impl RecordingSession {
         }
         if let Err(e) = Self::save_manifest_locked(inner) {
             inner.manifest_data = prev_manifest;
+            Self::remove_file_logged(&tmp_f32);
+            if let Some(ref tw) = tmp_wav {
+                Self::remove_file_logged(tw);
+            }
+            return Err(e);
+        }
+        let mut rename_err: Option<String> = None;
+        if let Err(e) = fs::rename(&tmp_f32, &main_f32) {
+            Self::remove_file_logged(&tmp_f32);
+            if let Some(ref tw) = tmp_wav {
+                Self::remove_file_logged(tw);
+            }
+            rename_err = Some(format!("rename {}: {}", main_f32.display(), e));
+        } else if let Some(ref tw) = tmp_wav {
+            if let Err(e) = fs::rename(tw, &main_wav) {
+                Self::remove_file_logged(tw);
+                rename_err = Some(format!("rename {}: {}", main_wav.display(), e));
+            }
+        }
+        if let Some(e) = rename_err {
+            inner.manifest_data = prev_manifest;
+            if let Err(rb_err) = Self::save_manifest_locked(inner) {
+                eprintln!(
+                    "Failed to roll back manifest after main rename failure: {}",
+                    rb_err
+                );
+            }
             return Err(e);
         }
         Ok(())
@@ -1439,10 +1514,7 @@ impl RecordingSession {
                     .and_then(|s| s.get_mut(loop_key))
                     .and_then(|v| v.as_object_mut())
                 {
-                    eo.insert("main_take".to_string(), Value::Null);
-                    eo.insert("main_f32".to_string(), Value::Null);
-                    eo.insert("main_wav".to_string(), Value::Null);
-                    eo.insert("main_backing_offset_s".to_string(), Value::Null);
+                    clear_main_fields(eo);
                 }
                 Self::refresh_entry_skipped_and_groups(&mut inner.manifest_data, loop_key);
                 if let Err(e) = Self::save_manifest_locked(&mut inner) {
@@ -1450,8 +1522,8 @@ impl RecordingSession {
                     return Err(e);
                 }
                 let scene_dir = inner.takes_root.join(loop_key);
-                let _ = fs::remove_file(scene_dir.join("main.f32"));
-                let _ = fs::remove_file(scene_dir.join("main.wav"));
+                Self::remove_file_logged(&scene_dir.join("main.f32"));
+                Self::remove_file_logged(&scene_dir.join("main.wav"));
             }
         } else {
             Self::refresh_entry_skipped_and_groups(&mut inner.manifest_data, loop_key);
@@ -1462,10 +1534,10 @@ impl RecordingSession {
         }
 
         if !f32_p.is_empty() {
-            let _ = fs::remove_file(&f32_p);
+            Self::remove_file_logged(Path::new(&f32_p));
         }
         if !wav_p.is_empty() {
-            let _ = fs::remove_file(&wav_p);
+            Self::remove_file_logged(Path::new(&wav_p));
         }
         Ok(())
     }
@@ -1475,7 +1547,7 @@ impl RecordingSession {
         inner
             .loops
             .iter()
-            .filter(|l| l.bpm.is_finite() && (40.0..=240.0).contains(&l.bpm))
+            .filter(|l| is_valid_fallback_bpm(l.bpm))
             .min_by_key(|l| l.num)
             .map(|l| l.bpm)
     }
@@ -1496,7 +1568,14 @@ pub fn resolve_fallback_bpm(
         }
     }
     let metro_path = song_dir.join("metronome.json");
-    let val = read_json_object_optional(&metro_path).ok().flatten()?;
+    let val = match read_json_object_optional(&metro_path) {
+        Ok(Some(v)) => v,
+        Ok(None) => return None,
+        Err(e) => {
+            eprintln!("Ignoring invalid metronome.json for fallback BPM: {}", e);
+            return None;
+        }
+    };
     let obj = val.as_object()?;
     let mut entries: Vec<(i32, &str, &Value)> = obj
         .iter()
@@ -1505,7 +1584,7 @@ pub fn resolve_fallback_bpm(
     entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     for (_, _, v) in entries {
         if let Some(bpm) = v.get("bpm").and_then(|x| x.as_f64()) {
-            if bpm.is_finite() && (40.0..=240.0).contains(&bpm) {
+            if is_valid_fallback_bpm(bpm) {
                 return Some(bpm);
             }
         }
@@ -1868,6 +1947,45 @@ mod tests {
         let _ = fs::remove_dir_all(&dir3);
     }
 
+    #[test]
+    fn session_open_rejects_non_object_nested_json_without_overwriting() {
+        let dir = mk_temp_dir("rs_nested_non_obj");
+        fs::create_dir_all(dir.join("takes")).unwrap();
+        let metro = dir.join("metronome.json");
+        let manifest = dir.join("takes/manifest.json");
+        let seed = || RecordingSeedInput {
+            slug: "nested-bad".to_string(),
+            duration_s: 120.0,
+            markers: vec![mk_marker(10.0, 1, "Intro")],
+            tab_slots: Vec::new(),
+            loop_range: None,
+            max_scenes: Some(4),
+            explicit_dir: Some(dir.clone()),
+        };
+
+        // Non-object per-loop entry in metronome.json
+        let bad_loop = r#"{"scene_01": "bad"}"#;
+        fs::write(&metro, bad_loop).unwrap();
+        let err = RecordingSession::open(seed())
+            .err()
+            .expect("non-object loop entry in metronome.json must fail");
+        assert!(err.contains("metronome.json"), "unexpected err: {err}");
+        assert_eq!(fs::read_to_string(&metro).unwrap(), bad_loop);
+
+        // Valid metronome.json + non-object "scenes" in takes/manifest.json
+        let good_metro = r#"{"scene_01":{"name":"Intro","entry_s":1.0,"bpm":120.0,"duration_s":10.0}}"#;
+        fs::write(&metro, good_metro).unwrap();
+        let bad_scenes = r#"{"scenes": "bad"}"#;
+        fs::write(&manifest, bad_scenes).unwrap();
+        let err = RecordingSession::open(seed())
+            .err()
+            .expect("non-object scenes in manifest.json must fail");
+        assert!(err.contains("manifest.json"), "unexpected err: {err}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), bad_scenes);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn seed_four_markers(dir: &Path) -> RecordingSeedInput {
         RecordingSeedInput {
             slug: "siblings".to_string(),
@@ -2217,6 +2335,67 @@ mod tests {
         assert_eq!(reopened.loop_takes("scene_01").takes.len(), 1);
         assert!(Path::new(&t5.f32_path).is_file(), "take file must not be deleted if manifest save failed");
         assert!(reopened.set_main_take("scene_01", &t5.id).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_main_files_unchanged_when_manifest_write_fails() {
+        let dir = mk_temp_dir("rs_main_no_diverge");
+        let sess = RecordingSession::open(seed_four_markers(&dir)).unwrap();
+        let manifest_path = dir.join("takes/manifest.json");
+        let scene_dir = dir.join("takes/scene_01");
+        let main_f32 = scene_dir.join("main.f32");
+        let main_wav = scene_dir.join("main.wav");
+
+        let t1 = sess.add_take("scene_01", &vec![0.1f32; 4800], 0.5).unwrap();
+        let t2 = sess.add_take("scene_01", &vec![0.4f32; 4800], 1.0).unwrap();
+        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+
+        let orig_main_f32 = fs::read(&main_f32).unwrap();
+        let orig_main_wav = fs::read(&main_wav).unwrap();
+        assert_eq!(orig_main_f32, fs::read(&t2.f32_path).unwrap());
+        assert_eq!(orig_main_wav, fs::read(&t2.wav_path).unwrap());
+        let orig_manifest = fs::read_to_string(&manifest_path).unwrap();
+
+        // Force manifest.json write failure
+        fs::remove_file(&manifest_path).unwrap();
+        fs::create_dir(&manifest_path).unwrap();
+
+        // 1. set_main_take to t1 fails -> main.{f32,wav} must stay at t2 bytes, no .tmp left
+        assert!(sess.set_main_take("scene_01", &t1.id).is_err());
+        assert_eq!(fs::read(&main_f32).unwrap(), orig_main_f32, "set_main_take must not clobber main.f32 on manifest failure");
+        assert_eq!(fs::read(&main_wav).unwrap(), orig_main_wav, "set_main_take must not clobber main.wav on manifest failure");
+        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert!(!scene_dir.join("main.f32.tmp").exists());
+        assert!(!scene_dir.join("main.wav.tmp").exists());
+
+        // 2. add_take fails -> main.{f32,wav} must stay at t2 bytes, new take files removed, no .tmp left
+        assert!(sess.add_take("scene_01", &vec![0.7f32; 4800], 1.5).is_err());
+        assert_eq!(fs::read(&main_f32).unwrap(), orig_main_f32, "add_take must not clobber main.f32 on manifest failure");
+        assert_eq!(fs::read(&main_wav).unwrap(), orig_main_wav, "add_take must not clobber main.wav on manifest failure");
+        assert_eq!(sess.loop_takes("scene_01").takes.len(), 2);
+        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert!(!scene_dir.join("take_003.f32").exists());
+        assert!(!scene_dir.join("take_003.wav").exists());
+        assert!(!scene_dir.join("main.f32.tmp").exists());
+        assert!(!scene_dir.join("main.wav.tmp").exists());
+
+        // 3. delete_take on current main (t2, with fallback t1) fails -> main.{f32,wav} must stay at t2 bytes, t2 preserved
+        assert!(sess.delete_take("scene_01", &t2.id).is_err());
+        assert_eq!(fs::read(&main_f32).unwrap(), orig_main_f32, "delete_take must not clobber main.f32 on manifest failure");
+        assert_eq!(fs::read(&main_wav).unwrap(), orig_main_wav, "delete_take must not clobber main.wav on manifest failure");
+        assert_eq!(sess.loop_takes("scene_01").takes.len(), 2);
+        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert!(Path::new(&t2.f32_path).is_file());
+        assert!(!scene_dir.join("main.f32.tmp").exists());
+        assert!(!scene_dir.join("main.wav.tmp").exists());
+
+        // Restore manifest and verify consistency with disk
+        fs::remove_dir(&manifest_path).unwrap();
+        fs::write(&manifest_path, orig_manifest).unwrap();
+        let reopened = RecordingSession::open(seed_four_markers(&dir)).unwrap();
+        assert_eq!(reopened.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
 
         let _ = fs::remove_dir_all(&dir);
     }
