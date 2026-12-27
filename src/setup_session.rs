@@ -379,6 +379,7 @@ impl SetupSession {
 
     /// Unified core transition shared by preset-set selection, standalone
     /// preset selection, no-preset selection, and startup restore.
+    // All parameters are distinct per-call inputs for the single transition entrypoint.
     #[allow(clippy::too_many_arguments)]
     fn activate_setup(
         &mut self,

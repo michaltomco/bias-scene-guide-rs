@@ -183,6 +183,11 @@ pub trait PipeWireGraph: Send + Sync {
         let Ok(out_ports) = self.list_output_ports() else {
             return BiasPortStatus::Unavailable;
         };
+        if let Ok(in_ports) = self.list_input_ports()
+            && in_ports.iter().any(|p| is_reamp_port(p))
+        {
+            return BiasPortStatus::Unavailable;
+        }
         let refs: Vec<&str> = out_ports.iter().map(String::as_str).collect();
         discover_bias_ports(&refs)
     }
@@ -812,12 +817,19 @@ impl PipeWireGraph for FakeAudioIo {
 
 static PW_NODE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn run_pw_link_out(arg: &str) -> Option<String> {
-    let out = Command::new("pw-link").arg(arg).output().ok()?;
+fn pw_link_stdout(arg: &str) -> Result<String, String> {
+    let out = Command::new("pw-link")
+        .arg(arg)
+        .output()
+        .map_err(|e| format!("failed to run pw-link: {}", e))?;
     if !out.status.success() {
-        return None;
+        return Err(format!("pw-link {} failed; is PipeWire running?", arg));
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn run_pw_link_out(arg: &str) -> Option<String> {
+    pw_link_stdout(arg).ok()
 }
 
 fn find_node_input_ports(node_name: &str, expected: usize) -> Option<Vec<String>> {
@@ -1076,14 +1088,7 @@ impl AudioCapture for PipeWireAudioIo {
 
 impl PipeWireGraph for PipeWireAudioIo {
     fn list_output_ports(&self) -> Result<Vec<String>, String> {
-        let out = Command::new("pw-link")
-            .arg("-o")
-            .output()
-            .map_err(|e| format!("failed to run pw-link: {}", e))?;
-        if !out.status.success() {
-            return Err("pw-link -o failed; is PipeWire running?".to_string());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout)
+        Ok(pw_link_stdout("-o")?
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
@@ -1092,14 +1097,7 @@ impl PipeWireGraph for PipeWireAudioIo {
     }
 
     fn list_input_ports(&self) -> Result<Vec<String>, String> {
-        let out = Command::new("pw-link")
-            .arg("-i")
-            .output()
-            .map_err(|e| format!("failed to run pw-link: {}", e))?;
-        if !out.status.success() {
-            return Err("pw-link -i failed; is PipeWire running?".to_string());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout)
+        Ok(pw_link_stdout("-i")?
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
@@ -1108,14 +1106,7 @@ impl PipeWireGraph for PipeWireAudioIo {
     }
 
     fn list_links(&self) -> Result<HashSet<(String, String)>, String> {
-        let out = Command::new("pw-link")
-            .arg("-l")
-            .output()
-            .map_err(|e| format!("failed to run pw-link: {}", e))?;
-        if !out.status.success() {
-            return Err("pw-link -l failed; is PipeWire running?".to_string());
-        }
-        Ok(parse_pw_links(&String::from_utf8_lossy(&out.stdout)))
+        Ok(parse_pw_links(&pw_link_stdout("-l")?))
     }
 
     fn connect_link(&self, src: &str, dst: &str) -> Result<(), String> {
@@ -1500,13 +1491,24 @@ mod tests {
         assert!(fake.has_reamp_ports());
         assert_eq!(fake.detect_bias_wet_ports(), BiasPortStatus::Unavailable);
 
-        // Reamp input port is also detected.
+        // Reamp input port is also detected and suppresses BIAS wet port detection.
         fake.set_output_ports(vec![TEST_BIAS_OUT1.to_string(), TEST_BIAS_OUT2.to_string()]);
         fake.set_input_ports(vec![
             TEST_BIAS_IN.to_string(),
             "reamp_rec_99:input_FL".to_string(),
         ]);
         assert!(fake.has_reamp_ports());
+        assert_eq!(fake.detect_bias_wet_ports(), BiasPortStatus::Unavailable);
+    }
+
+    #[test]
+    fn graph_input_only_reamp_port_suppresses_bias_ready() {
+        let fake = FakeAudioIo::new(BiasPortStatus::Unavailable);
+        fake.set_output_ports(vec![TEST_BIAS_OUT1.to_string(), TEST_BIAS_OUT2.to_string()]);
+        fake.set_input_ports(vec!["reamp_rec_42:input_FL".to_string()]);
+
+        assert!(fake.has_reamp_ports());
+        assert_eq!(fake.detect_bias_wet_ports(), BiasPortStatus::Unavailable);
     }
 
     #[test]

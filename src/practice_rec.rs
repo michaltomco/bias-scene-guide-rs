@@ -1857,19 +1857,6 @@ struct CaptureWorkerParams {
     msg_tx: mpsc::Sender<CaptureWorkerMsg>,
 }
 
-fn live_master_gain(settings: &AudioMixSettings) -> f32 {
-    if settings.is_master_muted() {
-        0.0
-    } else {
-        let vol = settings.master_volume();
-        if vol.is_finite() {
-            vol.max(0.0)
-        } else {
-            0.0
-        }
-    }
-}
-
 fn build_worker_pass(
     scope: &PracticeScope,
     locked: LockedPlaybackSettings,
@@ -1934,14 +1921,12 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
         count_in_next_beat_idx = 1;
     }
 
-    let send_ev = |ev: PracticeEvent| {
-        let _ = p.msg_tx.send(CaptureWorkerMsg::Event(ev));
-    };
+    let send_ev = |ev: PracticeEvent| -> bool { p.msg_tx.send(CaptureWorkerMsg::Event(ev)).is_ok() };
 
     let mut stop_reason = CaptureStopReason::UserStopped;
     let mut allow_partial_salvage = true;
 
-    while !p.stop_flag.load(Ordering::Acquire) {
+    'capture: while !p.stop_flag.load(Ordering::Acquire) {
         let wet_ev = match p.sub.recv_timeout(Duration::from_millis(15)) {
             Ok(ev) => ev,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1966,7 +1951,7 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                 if total_in_frames == 0 {
                     continue;
                 }
-                let master_gain = live_master_gain(&p.audio_settings);
+                let master_gain = p.audio_settings.effective_volume();
                 let click_sound = p.audio_settings.metronome_sound();
                 let click_gain = p.audio_settings.effective_click_gain();
                 let mut offset = 0usize;
@@ -1988,7 +1973,10 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                             }
                             Err(e) => {
                                 scratch[..sample_len].fill(0.0);
-                                send_ev(PracticeEvent::Error(e));
+                                if !send_ev(PracticeEvent::Error(e)) {
+                                    allow_partial_salvage = false;
+                                    break 'capture;
+                                }
                             }
                         }
                     }
@@ -2002,11 +1990,14 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                         {
                             let accent = count_in_next_beat_idx == 0;
                             click_mixer.trigger(click_sound, accent, click_gain);
-                            send_ev(PracticeEvent::CountInTick {
+                            if !send_ev(PracticeEvent::CountInTick {
                                 beat_index: count_in_next_beat_idx,
                                 accent,
                                 silent: p.config.silent_count_in,
-                            });
+                            }) {
+                                allow_partial_salvage = false;
+                                break 'capture;
+                            }
                             count_in_next_beat_idx += 1;
                         }
                         let c = click_mixer.next_sample();
@@ -2016,26 +2007,34 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                         scratch[local_f * 2 + 1] = r;
                     }
 
-                    if let Err(e) = p.playback.write_frames(&scratch[..sample_len]) {
-                        send_ev(PracticeEvent::Error(e));
+                    if let Err(e) = p.playback.write_frames(&scratch[..sample_len])
+                        && !send_ev(PracticeEvent::Error(e))
+                    {
+                        allow_partial_salvage = false;
+                        break 'capture;
                     }
 
                     count_in_remaining -= ci_frames;
                     offset += ci_frames;
                     // Continuous backing alignment: NO rewind on non-silent pre-roll exit!
                     if count_in_remaining == 0 {
-                        send_ev(PracticeEvent::CountInComplete);
-                        send_ev(PracticeEvent::SceneCue { song_pos_s: start_s });
-                        send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
-                            scope_is_loop: is_loop,
-                            pass_index: completed_passes,
-                            frames_captured: 0,
-                        }));
-                    } else {
-                        send_ev(PracticeEvent::StateChanged(EngineState::CountIn {
-                            silent: p.config.silent_count_in,
-                            remaining_frames: count_in_remaining,
-                        }));
+                        if !send_ev(PracticeEvent::CountInComplete)
+                            || !send_ev(PracticeEvent::SceneCue { song_pos_s: start_s })
+                            || !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
+                                scope_is_loop: is_loop,
+                                pass_index: completed_passes,
+                                frames_captured: 0,
+                            }))
+                        {
+                            allow_partial_salvage = false;
+                            break 'capture;
+                        }
+                    } else if !send_ev(PracticeEvent::StateChanged(EngineState::CountIn {
+                        silent: p.config.silent_count_in,
+                        remaining_frames: count_in_remaining,
+                    })) {
+                        allow_partial_salvage = false;
+                        break 'capture;
                     }
                 }
 
@@ -2046,7 +2045,10 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                     if rem_in_pass == 0 {
                         if is_loop {
                             if let Err(e) = p.backing.seek_frame(p.loop_start_frame) {
-                                send_ev(PracticeEvent::Error(e));
+                                if !send_ev(PracticeEvent::Error(e)) {
+                                    allow_partial_salvage = false;
+                                    break 'capture;
+                                }
                                 break;
                             }
                             pass_frame = 0;
@@ -2068,7 +2070,10 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                         }
                         Err(e) => {
                             scratch[..sample_len].fill(0.0);
-                            send_ev(PracticeEvent::Error(e));
+                            if !send_ev(PracticeEvent::Error(e)) {
+                                allow_partial_salvage = false;
+                                break 'capture;
+                            }
                         }
                     }
 
@@ -2087,7 +2092,10 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                                 if p.config.metronome_enabled {
                                     click_mixer.trigger(click_sound, accent, click_gain);
                                 }
-                                send_ev(PracticeEvent::MetronomeTick { time_s: bt, accent });
+                                if !send_ev(PracticeEvent::MetronomeTick { time_s: bt, accent }) {
+                                    allow_partial_salvage = false;
+                                    break 'capture;
+                                }
                                 next_beat_idx += 1;
                             } else {
                                 break;
@@ -2100,8 +2108,11 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                         scratch[local_f * 2 + 1] = r;
                     }
 
-                    if let Err(e) = p.playback.write_frames(&scratch[..sample_len]) {
-                        send_ev(PracticeEvent::Error(e));
+                    if let Err(e) = p.playback.write_frames(&scratch[..sample_len])
+                        && !send_ev(PracticeEvent::Error(e))
+                    {
+                        allow_partial_salvage = false;
+                        break 'capture;
                     }
 
                     // Store UNTOUCHED wet audio (no click bleed).
@@ -2113,10 +2124,13 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
 
                     let song_pos_s =
                         start_s + (pass_frame as f64 / SAMPLE_RATE as f64) * locked.speed;
-                    send_ev(PracticeEvent::Playhead {
+                    if !send_ev(PracticeEvent::Playhead {
                         song_pos_s,
                         pass_frame,
-                    });
+                    }) {
+                        allow_partial_salvage = false;
+                        break 'capture;
+                    }
 
                     if pass_frame >= p.target_pass_frames {
                         let pcm = std::mem::take(&mut in_progress_pcm);
@@ -2131,14 +2145,28 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                         ) {
                             Ok(pass) => {
                                 completed_passes += 1;
-                                let _ = p.msg_tx.send(CaptureWorkerMsg::PassReady(Box::new(pass)));
+                                if p.msg_tx
+                                    .send(CaptureWorkerMsg::PassReady(Box::new(pass)))
+                                    .is_err()
+                                {
+                                    allow_partial_salvage = false;
+                                    break 'capture;
+                                }
                             }
-                            Err(e) => send_ev(PracticeEvent::Error(e)),
+                            Err(e) => {
+                                if !send_ev(PracticeEvent::Error(e)) {
+                                    allow_partial_salvage = false;
+                                    break 'capture;
+                                }
+                            }
                         }
 
                         if is_loop {
-                            if let Err(e) = p.backing.seek_frame(p.loop_start_frame) {
-                                send_ev(PracticeEvent::Error(e));
+                            if let Err(e) = p.backing.seek_frame(p.loop_start_frame)
+                                && !send_ev(PracticeEvent::Error(e))
+                            {
+                                allow_partial_salvage = false;
+                                break 'capture;
                             }
                             pass_frame = 0;
                             next_beat_idx = p
@@ -2147,22 +2175,27 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                                 .iter()
                                 .position(|&t| t >= start_s - 1e-6)
                                 .unwrap_or(p.config.beat_times_song_s.len());
-                            send_ev(PracticeEvent::SceneCue { song_pos_s: start_s });
-                            send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
-                                scope_is_loop: true,
-                                pass_index: completed_passes,
-                                frames_captured: 0,
-                            }));
+                            if !send_ev(PracticeEvent::SceneCue { song_pos_s: start_s })
+                                || !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
+                                    scope_is_loop: true,
+                                    pass_index: completed_passes,
+                                    frames_captured: 0,
+                                }))
+                            {
+                                allow_partial_salvage = false;
+                                break 'capture;
+                            }
                         } else {
                             song_ended = true;
                             break;
                         }
-                    } else {
-                        send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
-                            scope_is_loop: is_loop,
-                            pass_index: completed_passes,
-                            frames_captured: pass_frame,
-                        }));
+                    } else if !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
+                        scope_is_loop: is_loop,
+                        pass_index: completed_passes,
+                        frames_captured: pass_frame,
+                    })) {
+                        allow_partial_salvage = false;
+                        break 'capture;
                     }
                 }
 
@@ -2196,7 +2229,9 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                 completed_passes += 1;
                 let _ = p.msg_tx.send(CaptureWorkerMsg::PassReady(Box::new(pass)));
             }
-            Err(e) => send_ev(PracticeEvent::Error(e)),
+            Err(e) => {
+                let _ = send_ev(PracticeEvent::Error(e));
+            }
         }
     }
 
