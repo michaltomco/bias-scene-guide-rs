@@ -1,7 +1,7 @@
 use crate::bias_library::{
     ai_bank_instrument, is_bias_process_running, parse_midi_program_changes, BiasLibrary,
 };
-use crate::util::{atomic_write_json, songs_file_path};
+use crate::util::{atomic_write_json, read_json_optional, songs_file_path};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -121,17 +121,6 @@ fn read_bytes_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("Failed to read {}: {e}", path.display())),
     }
-}
-
-fn read_json_optional(path: &Path, label: &str) -> Result<Option<Value>, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Failed to read {label} {}: {e}", path.display())),
-    };
-    serde_json::from_str::<Value>(&text)
-        .map(Some)
-        .map_err(|e| format!("Failed to parse {label} {}: {e}", path.display()))
 }
 
 fn backup_copy(src: &Path, bak: &Path) -> Result<(), String> {
@@ -376,14 +365,18 @@ fn export_inner(ctx: &SyncContext) -> Result<(), String> {
     Ok(())
 }
 
-pub fn export(ctx: &SyncContext) -> i32 {
-    match export_inner(ctx) {
+fn run_sync_cmd(res: Result<(), String>) -> i32 {
+    match res {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");
             1
         }
     }
+}
+
+pub fn export(ctx: &SyncContext) -> i32 {
+    run_sync_cmd(export_inner(ctx))
 }
 
 pub fn cmd_export(repo_dir: &Path) -> i32 {
@@ -588,13 +581,7 @@ fn restore_inner(ctx: &SyncContext) -> Result<(), String> {
 }
 
 pub fn restore(ctx: &SyncContext) -> i32 {
-    match restore_inner(ctx) {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
+    run_sync_cmd(restore_inner(ctx))
 }
 
 pub fn cmd_restore(repo_dir: &Path) -> i32 {
@@ -641,7 +628,16 @@ fn sync_midi_inner(ctx: &SyncContext, write_live: bool, force: bool) -> Result<(
         midi_live
     };
     let raw_midi = read_json_optional(src_path, "MIDI file")?.unwrap_or_else(|| json!({}));
+    if write_live && midi_live.exists() && src_path != midi_live {
+        let _ = read_json_optional(midi_live, "live MIDI file")?;
+    }
     let updated = build_midi_program_changes(&raw_midi, &bank_presets);
+    let can_write_live = write_live && (!(ctx.is_bias_running)() || force);
+    if can_write_live && midi_live.exists() {
+        let bak = midi_live.with_file_name(format!("midi.json.bak.{}", timestamp()));
+        backup_copy(midi_live, &bak)?;
+        println!("Backed up existing midi.json -> {}", bak.display());
+    }
     atomic_write_json(&midi_repo, &updated)
         .map_err(|e| format!("Failed to write {}: {e}", midi_repo.display()))?;
     let pc_count = parse_midi_program_changes(&updated).len();
@@ -653,17 +649,12 @@ fn sync_midi_inner(ctx: &SyncContext, write_live: bool, force: bool) -> Result<(
     );
 
     if write_live {
-        if (ctx.is_bias_running)() && !force {
+        if !can_write_live {
             return Err(
                 "BIAS FX 2 is currently running; refusing to overwrite live midi.json without --force. \
                  Close BIAS FX 2 first, then re-run `./sync-data sync-midi --live`."
                     .to_string(),
             );
-        }
-        if midi_live.exists() {
-            let bak = midi_live.with_file_name(format!("midi.json.bak.{}", timestamp()));
-            backup_copy(midi_live, &bak)?;
-            println!("Backed up existing midi.json -> {}", bak.display());
         }
         atomic_write_json(midi_live, &updated)
             .map_err(|e| format!("Failed to write {}: {e}", midi_live.display()))?;
@@ -676,13 +667,7 @@ fn sync_midi_inner(ctx: &SyncContext, write_live: bool, force: bool) -> Result<(
 }
 
 pub fn sync_midi(ctx: &SyncContext, write_live: bool, force: bool) -> i32 {
-    match sync_midi_inner(ctx, write_live, force) {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
+    run_sync_cmd(sync_midi_inner(ctx, write_live, force))
 }
 
 pub fn cmd_sync_midi(repo_dir: &Path, write_live: bool, force: bool) -> i32 {
@@ -1194,5 +1179,70 @@ mod tests {
         ));
         let live_after = read_json_assert(c_running.bias_lib.midi_path());
         assert_eq!(live_after, repo_midi);
+    }
+
+    #[test]
+    fn test_sync_midi_live_validates_live_midi_even_when_repo_midi_exists() {
+        let d = TestDir::new("sync_live_corrupt_with_repo_midi");
+        let ctx = d.ctx(false);
+        d.write(
+            "live/BIAS_FX2/GlobalPresets/bank.json",
+            &json!({
+                "LiveBanks": [{ "bank_folder": "ai-b", "bank_name": "AI Bass", "is_factory": false }]
+            })
+            .to_string(),
+        );
+        d.write(
+            "live/BIAS_FX2/GlobalPresets/ai-b/preset.json",
+            &json!({ "LivePresets": [{ "preset_name": "P1", "preset_uuid": "u1" }] }).to_string(),
+        );
+        let original_repo_midi = r#"{"enabled":true,"program_change":{}}"#;
+        d.write("repo/data/midi.json", original_repo_midi);
+        d.write("live/BIAS_FX2/midi.json", "{corrupt live");
+
+        assert_eq!(sync_midi(&ctx, true, false), 1);
+        assert_eq!(
+            fs::read_to_string(ctx.repo_dir.join("data/midi.json")).unwrap(),
+            original_repo_midi
+        );
+        assert_eq!(
+            fs::read_to_string(ctx.bias_lib.midi_path()).unwrap(),
+            "{corrupt live"
+        );
+    }
+
+    #[test]
+    fn test_sync_midi_live_force_aborts_on_backup_failure_without_clobbering() {
+        let d = TestDir::new("sync_live_bak_fail");
+        let ctx = d.ctx(true);
+        d.write(
+            "live/BIAS_FX2/GlobalPresets/bank.json",
+            &json!({
+                "LiveBanks": [{ "bank_folder": "ai-b", "bank_name": "AI Bass", "is_factory": false }]
+            })
+            .to_string(),
+        );
+        d.write(
+            "live/BIAS_FX2/GlobalPresets/ai-b/preset.json",
+            &json!({ "LivePresets": [{ "preset_name": "P1", "preset_uuid": "u1" }] }).to_string(),
+        );
+        let original_repo_midi = r#"{"enabled":true,"program_change":{}}"#;
+        let original_live_midi = r#"{"enabled":true,"control_number":{"20":["switch.scene1"]}}"#;
+        d.write("repo/data/midi.json", original_repo_midi);
+        let live_midi_path = d.write("live/BIAS_FX2/midi.json", original_live_midi);
+
+        // Pre-create a directory at midi.json.bak.<ts> to force backup_copy to fail.
+        let ts = timestamp();
+        fs::create_dir_all(live_midi_path.with_file_name(format!("midi.json.bak.{}", ts))).unwrap();
+
+        assert_eq!(sync_midi(&ctx, true, true), 1);
+        assert_eq!(
+            fs::read_to_string(ctx.repo_dir.join("data/midi.json")).unwrap(),
+            original_repo_midi
+        );
+        assert_eq!(
+            fs::read_to_string(ctx.bias_lib.midi_path()).unwrap(),
+            original_live_midi
+        );
     }
 }

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
-use crate::util::home_dir;
+use crate::util::{home_dir, read_json_optional};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetInfo {
@@ -68,22 +68,6 @@ fn parse_live_presets(pval: &Value, bank_name: &str) -> Option<Vec<PresetInfo>> 
         });
     }
     Some(presets)
-}
-
-fn read_json_optional(path: &Path, label: &str) -> Result<Option<Value>, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(format!(
-                "failed to read {label} {}: {e}",
-                path.display()
-            ));
-        }
-    };
-    serde_json::from_str::<Value>(&text)
-        .map(Some)
-        .map_err(|e| format!("failed to parse {label} {}: {e}", path.display()))
 }
 
 type LibrarySig = (Option<u64>, Vec<(String, Option<u64>)>);
@@ -284,12 +268,10 @@ impl BiasLibrary {
         INSTANCE.get_or_init(Self::default_paths)
     }
 
-    #[allow(dead_code)]
     pub fn global_presets_dir(&self) -> &Path {
         &self.global_presets_dir
     }
 
-    #[allow(dead_code)]
     pub fn midi_path(&self) -> &Path {
         &self.midi_path
     }
@@ -612,7 +594,17 @@ impl BiasLibrary {
                 return None;
             }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(ent) => ent,
+                Err(e) => {
+                    eprintln!(
+                        "warning: failed to read entry in BIAS GlobalPresets dir {}: {e}",
+                        self.global_presets_dir.display()
+                    );
+                    continue;
+                }
+            };
             let p = entry.path();
             if !p.is_dir() {
                 continue;
@@ -1301,5 +1293,95 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        fn walk(base: &Path, cur: &Path, out: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+            let mut entries: Vec<_> = fs::read_dir(cur)
+                .expect("read dir")
+                .map(|e| e.expect("dir entry").path())
+                .collect();
+            entries.sort();
+            for p in entries {
+                let rel = p.strip_prefix(base).expect("strip prefix").to_path_buf();
+                if p.is_dir() {
+                    out.push((rel, None));
+                    walk(base, &p, out);
+                } else {
+                    out.push((rel, Some(fs::read(&p).expect("read file"))));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if root.exists() {
+            walk(root, root, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn test_read_only_invariant_when_absent_and_present() {
+        // Absent: none of GlobalPresets/, midi.json, or BIAS_FX2.settings are created.
+        let empty = TestDir::new("readonly_absent");
+        let empty_lib = empty.library();
+        assert!(empty_lib.list_banks().is_empty());
+        assert!(empty_lib.list_presets().is_empty());
+        assert_eq!(
+            empty_lib.load_scene_cc_map(),
+            HashMap::from([(1, 0u8), (2, 1), (3, 2), (4, 3)])
+        );
+        assert!(empty_lib.load_preset_pc_map().is_empty());
+        assert_eq!(empty_lib.resolve_bias_scene("u1"), 1);
+        assert!(!empty_lib.global_presets_dir().exists());
+        assert!(!empty_lib.midi_path().exists());
+        assert!(!empty_lib.settings_path().exists());
+
+        // Present: recursive file listing and byte contents are unchanged across all reads.
+        let dir = TestDir::new("readonly_present");
+        dir.write_file(
+            "GlobalPresets/bank.json",
+            &json!({
+                "LiveBanks": [{ "bank_folder": "b1", "bank_name": "AI Bass", "is_factory": false }]
+            })
+            .to_string(),
+        );
+        dir.write_file(
+            "GlobalPresets/b1/preset.json",
+            &json!({
+                "LivePresets": [{ "preset_name": "P1", "preset_uuid": "u1" }]
+            })
+            .to_string(),
+        );
+        dir.write_file(
+            "GlobalPresets/b1/u1/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 2 } }).to_string(),
+        );
+        dir.write_file(
+            "midi.json",
+            &json!({
+                "control_number": { "21": ["switch.scene1"] },
+                "program_change": {
+                    "3": [{ "behavior": "preset.goto", "preset_id": "u1" }]
+                }
+            })
+            .to_string(),
+        );
+        let encoded_slot1 = encode_juce_base64(br#"{"scenes":{"latestEditedSceneSlot":1}}"#);
+        dir.write_file(
+            "BIAS_FX2.settings",
+            &format!(r#"<VALUE name="filterState" val="{encoded_slot1}"/>"#),
+        );
+
+        let before = snapshot_tree(dir.path());
+        let lib = dir.library();
+        assert_eq!(lib.list_banks().len(), 1);
+        assert_eq!(lib.list_presets().len(), 1);
+        assert_eq!(lib.load_scene_cc_map().get(&1), Some(&21));
+        assert_eq!(lib.load_preset_pc_map().get("u1"), Some(&3));
+        assert_eq!(lib.resolve_bias_scene("u1"), 3);
+        assert_eq!(lib.resolve_bias_scene("missing"), 2);
+
+        let after = snapshot_tree(dir.path());
+        assert_eq!(before, after);
     }
 }
