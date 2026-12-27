@@ -15,6 +15,7 @@ mod prefs;
 mod rec_audio;
 mod rec_engine;
 mod rec_store;
+mod setup_session;
 mod song_catalog;
 mod stems;
 mod sync_data;
