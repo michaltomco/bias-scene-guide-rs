@@ -75,6 +75,10 @@ _Avoid_: Pitch shift, key change, detune
 
 ### Recording
 
+**Recording Session**:
+A **Song**'s persisted dry DI recording setup and captures, owning its **Recording Loops**, **Takes**, and per-loop **Main Takes** (including **Scene** grouping).
+_Avoid_: Recording store, manifest store, recording slots
+
 **Recording Loop**:
 A timed window of a **Song** assigned to a target **Scene**, defining the loop range, tempo, and **Recording Start** used to capture dry DI recordings for that **Scene**; multiple **Recording Loops** may be grouped onto the same **Scene**, and loops with no **Takes** are implicitly skipped.
 _Avoid_: Recording slot, playalong clip, scene clip, recording section
