@@ -1113,6 +1113,7 @@ mod tests {
             linked: LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
+            tabs: crate::tab_store::TabsCfg::default(),
         };
         let (out_dir, slots) = load_or_seed_slots(Some(&dir), &song, "bass", &[], None);
         assert_eq!(out_dir, dir);
@@ -1177,6 +1178,7 @@ mod tests {
                 linked: LinkedPresets::default(),
                 preset_sets: Vec::new(),
                 loops: Vec::new(),
+                tabs: crate::tab_store::TabsCfg::default(),
             };
             let (_, slots) = load_or_seed_slots(Some(pneuma), &song, "bass", &[], None);
             assert_eq!(slots.len(), 4);
@@ -1194,6 +1196,7 @@ mod tests {
                 linked: LinkedPresets::default(),
                 preset_sets: Vec::new(),
                 loops: Vec::new(),
+                tabs: crate::tab_store::TabsCfg::default(),
             };
             let (_, slots) = load_or_seed_slots(Some(mm), &song, "bass", &[], None);
             assert_eq!(slots.len(), 4);
@@ -1248,6 +1251,7 @@ mod tests {
             linked: LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
+            tabs: crate::tab_store::TabsCfg::default(),
         }
     }
 

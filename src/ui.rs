@@ -13,6 +13,7 @@ use crate::rec_audio::{
 };
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, ManifestStore, RecordingSlot};
+use crate::song_catalog::SongCatalog;
 use crate::song_store::{
     self, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
 };
@@ -1158,6 +1159,7 @@ pub struct App {
     win: Window,
     main_loop: glib::MainLoop,
     player: MpvPlayer,
+    catalog: SongCatalog,
     songs_cache: SongsCache,
     layout: Option<LayoutKey>,
     size: (i32, i32),
@@ -1326,6 +1328,7 @@ pub struct App {
     edit_set_bar: Option<gtk4::Box>,
     edit_reset_btn: Option<Button>,
     edit_promote_btn: Option<Button>,
+    edit_err_lbl: Option<Label>,
     loop_btn: Option<Button>,
     loop_icon: Option<DrawingArea>,
     loop_drawer: Option<gtk4::Box>,
@@ -2610,19 +2613,20 @@ fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, link_box, cfg, presets_all, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_linked, active_song_opt) = {
+    let (rows_box, link_box, cfg, items, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_linked, active_song_opt) = {
         let mut a = app.borrow_mut();
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
         };
         let cfg = load_songs_cfg(&mut a);
         let all_p = all_presets_list();
+        let items = a.catalog.list_playable_songs(&all_p);
         let pc_m = crate::midi::load_preset_pc_map();
         (
             rb,
             lb,
             cfg,
-            all_p,
+            items,
             pc_m,
             a.preset_uuid.clone(),
             a.active_preset_set.as_ref().map(|s| s.id.clone()),
@@ -2637,7 +2641,6 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         )
     };
     clear_box(&rows_box);
-    let items = song_store::list_playable_songs(&cfg, &songs_dir_path(), &presets_all);
     if items.is_empty() {
         let empty = Label::builder().label("No playable songs found").xalign(0.5).hexpand(true).build();
         empty.add_css_class("edit-empty");
@@ -2798,9 +2801,8 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         will_auto
                     } else {
                         let info_opt = {
-                            let mut a = app_p.borrow_mut();
-                            let c = load_songs_cfg(&mut a);
-                            song_store::load_song_by_slug(&c, &songs_dir_path(), &sl_p, &all_presets_list(), &ik)
+                            let a = app_p.borrow();
+                            a.catalog.load_song_by_slug(&sl_p, &all_presets_list(), &ik)
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
@@ -2927,9 +2929,8 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         }
                     } else {
                         let info_opt = {
-                            let mut a = app_p.borrow_mut();
-                            let c = load_songs_cfg(&mut a);
-                            song_store::load_song_by_slug(&c, &songs_dir_path(), &sl_p, &all_presets_list(), ik)
+                            let a = app_p.borrow();
+                            a.catalog.load_song_by_slug(&sl_p, &all_presets_list(), ik)
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
@@ -2995,8 +2996,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         None
                     } else {
                         let ti = a.timeline_inst.clone();
-                        let c = load_songs_cfg(&mut a);
-                        song_store::load_song_by_slug(&c, &songs_dir_path(), &sl_n, &all_presets_list(), &ti)
+                        a.catalog.load_song_by_slug(&sl_n, &all_presets_list(), &ti)
                     };
                     (same, info)
                 };
@@ -3818,12 +3818,11 @@ fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
     let info_opt = {
         let mut a = app.borrow_mut();
         invalidate_songs_cache(&mut a);
-        let cfg = load_songs_cfg(&mut a);
         let ti = a.timeline_inst.clone();
         a.manual_slug = Some(slug.to_string());
         a.last_song = slug.to_string();
         save_current_prefs(&a);
-        song_store::load_song_by_slug(&cfg, &songs_dir_path(), slug, &all_presets_list(), &ti)
+        a.catalog.load_song_by_slug(slug, &all_presets_list(), &ti)
     };
     if let Some(info) = info_opt {
         render_song_info(app, info, false, false, true);
@@ -4483,6 +4482,7 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
         a.edit_hover.force_close();
         a.edit_open = false;
         a.edit_picker_row = None;
+        set_edit_error(&a, None);
     }
     show_toolbar_dropdown(app, &a, ToolbarDropdown::Edit, open);
     refresh_edit_btn(&a);
@@ -4601,8 +4601,23 @@ fn sync_active_set_override_in_app(a: &mut App, set_id: &str, new_override: Opti
     }
 }
 
+fn set_edit_error(a: &App, msg: Option<&str>) {
+    if let Some(ref lbl) = a.edit_err_lbl {
+        match msg {
+            Some(m) if !m.is_empty() => {
+                lbl.set_label(m);
+                lbl.set_visible(true);
+            }
+            _ => {
+                lbl.set_label("");
+                lbl.set_visible(false);
+            }
+        }
+    }
+}
+
 fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
-    let saved_opt = {
+    let (saved_opt, edit_open) = {
         let mut a = app.borrow_mut();
         let (Some(slug), Some(set)) = (
             a.song.as_ref().map(|s| s.slug.clone()),
@@ -4610,36 +4625,39 @@ fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
         ) else {
             return;
         };
-        let default_markers = match
-            song_store::reset_preset_set_timeline_to_file(&songs_file_path(), &slug, &set)
-        {
-            Ok(m) => m,
+        match a.catalog.reset_preset_set_timeline(&slug, &set) {
+            Ok(default_markers) => {
+                set_edit_error(&a, None);
+                invalidate_songs_cache(&mut a);
+                sync_active_set_override_in_app(&mut a, &set.id, None);
+                a.markers = default_markers.clone();
+                a.edit_picker_row = None;
+                a.auto_last_key = None;
+                if let Some(ref ab) = a.auto_btn {
+                    ab.set_sensitive(!default_markers.is_empty());
+                }
+                refresh_edit_set_bar(&a);
+                (Some(default_markers), a.edit_open)
+            }
             Err(e) => {
                 eprintln!("failed to reset Preset Set '{}' timeline for '{}': {e}", set.id, slug);
-                return;
+                set_edit_error(&a, Some(&format!("Failed to reset timeline: {e}")));
+                (None, a.edit_open)
             }
-        };
-        invalidate_songs_cache(&mut a);
-        sync_active_set_override_in_app(&mut a, &set.id, None);
-        a.markers = default_markers.clone();
-        a.edit_picker_row = None;
-        a.auto_last_key = None;
-        if let Some(ref ab) = a.auto_btn {
-            ab.set_sensitive(!default_markers.is_empty());
         }
-        refresh_edit_set_bar(&a);
-        Some(default_markers)
     };
     if saved_opt.is_some() {
         rebuild_edit_rows(app);
         schedule_reposition_toolbar_dropdowns(app);
         refresh_player_widgets(&app.borrow());
         maybe_auto_switch(app, true);
+    } else if edit_open {
+        schedule_reposition_toolbar_dropdowns(app);
     }
 }
 
 fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
-    let saved_opt = {
+    let (saved_opt, edit_open) = {
         let mut a = app.borrow_mut();
         let (Some(slug), Some(set)) = (
             a.song.as_ref().map(|s| s.slug.clone()),
@@ -4648,36 +4666,39 @@ fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
             return;
         };
         let cur_markers = a.markers.clone();
-        let promoted = match song_store::promote_preset_set_timeline_to_song_default(
-            &songs_file_path(),
-            &slug,
-            &set,
-            &cur_markers,
-        ) {
-            Ok(m) => m,
+        match a
+            .catalog
+            .promote_preset_set_timeline_to_song_default(&slug, &set, &cur_markers)
+        {
+            Ok(promoted) => {
+                set_edit_error(&a, None);
+                invalidate_songs_cache(&mut a);
+                if let Some(ref mut song) = a.song {
+                    song.timelines.set(&set.instrument, promoted.clone());
+                }
+                sync_active_set_override_in_app(&mut a, &set.id, None);
+                a.markers = promoted.clone();
+                a.auto_last_key = None;
+                if let Some(ref ab) = a.auto_btn {
+                    ab.set_sensitive(!promoted.is_empty());
+                }
+                refresh_edit_set_bar(&a);
+                (Some(promoted), a.edit_open)
+            }
             Err(e) => {
                 eprintln!("failed to promote Preset Set '{}' timeline to Song '{}' default: {e}", set.id, slug);
-                return;
+                set_edit_error(&a, Some(&format!("Failed to save Song default: {e}")));
+                (None, a.edit_open)
             }
-        };
-        invalidate_songs_cache(&mut a);
-        if let Some(ref mut song) = a.song {
-            song.timelines.set(&set.instrument, promoted.clone());
         }
-        sync_active_set_override_in_app(&mut a, &set.id, None);
-        a.markers = promoted.clone();
-        a.auto_last_key = None;
-        if let Some(ref ab) = a.auto_btn {
-            ab.set_sensitive(!promoted.is_empty());
-        }
-        refresh_edit_set_bar(&a);
-        Some(promoted)
     };
     if saved_opt.is_some() {
         rebuild_edit_rows(app);
         schedule_reposition_toolbar_dropdowns(app);
         refresh_player_widgets(&app.borrow());
         maybe_auto_switch(app, true);
+    } else if edit_open {
+        schedule_reposition_toolbar_dropdowns(app);
     }
 }
 
@@ -4691,30 +4712,33 @@ fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool
         let ti = a.timeline_inst.clone();
         let active_set = a.active_preset_set_for_timeline().cloned();
         let saved_res = if let Some(ref set) = active_set {
-            song_store::save_preset_set_timeline_to_file(&songs_file_path(), &slug, set, &new_markers)
+            a.catalog.save_preset_set_timeline(&slug, set, &new_markers)
         } else {
-            song_store::save_song_timeline_to_file(&songs_file_path(), &slug, &new_markers, &ti)
+            a.catalog.save_song_timeline(&slug, &ti, &new_markers)
         };
-        let saved = match saved_res {
-            Ok(m) => m,
+        match saved_res {
+            Ok(saved) => {
+                set_edit_error(&a, None);
+                invalidate_songs_cache(&mut a);
+                if let Some(ref set) = active_set {
+                    sync_active_set_override_in_app(&mut a, &set.id, Some(saved.clone()));
+                } else if let Some(ref mut sm) = a.song {
+                    sm.timelines.set(&ti, saved.clone());
+                }
+                a.markers = saved.clone();
+                a.auto_last_key = None;
+                if let Some(ref ab) = a.auto_btn {
+                    ab.set_sensitive(!saved.is_empty());
+                }
+                refresh_edit_set_bar(&a);
+                (true, a.edit_open)
+            }
             Err(e) => {
                 eprintln!("failed to save timeline for '{}': {e}", slug);
-                return;
+                set_edit_error(&a, Some(&format!("Failed to save timeline: {e}")));
+                (false, a.edit_open)
             }
-        };
-        invalidate_songs_cache(&mut a);
-        if let Some(ref set) = active_set {
-            sync_active_set_override_in_app(&mut a, &set.id, Some(saved.clone()));
-        } else if let Some(ref mut sm) = a.song {
-            sm.timelines.set(&ti, saved.clone());
         }
-        a.markers = saved.clone();
-        a.auto_last_key = None;
-        if let Some(ref ab) = a.auto_btn {
-            ab.set_sensitive(!saved.is_empty());
-        }
-        refresh_edit_set_bar(&a);
-        (true, a.edit_open)
     };
     if changed {
         if rebuild {
@@ -4725,6 +4749,8 @@ fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool
         }
         refresh_player_widgets(&app.borrow());
         maybe_auto_switch(app, true);
+    } else if edit_open {
+        schedule_reposition_toolbar_dropdowns(app);
     }
 }
 
@@ -5432,7 +5458,7 @@ fn add_loop_from_range(
             start_coord: s_step.to_coord(),
             end_coord: e_step.to_coord(),
         };
-        match song_store::add_song_loop(&songs_file_path(), &slug, item) {
+        match a.catalog.add_song_loop(&slug, item) {
             Ok(saved) => {
                 invalidate_songs_cache(&mut a);
                 if let Some(ref mut sm) = a.song {
@@ -5457,7 +5483,10 @@ fn add_loop_from_range(
                     (true, None)
                 }
             }
-            Err(_) => (false, None),
+            Err(e) => {
+                eprintln!("failed to add Loop for '{slug}': {e}");
+                (false, None)
+            }
         }
     };
     if let Some(la) = start_ci_at {
@@ -5517,7 +5546,7 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
             start_coord: s_step.to_coord(),
             end_coord: e_step.to_coord(),
         };
-        match song_store::update_song_loop(&songs_file_path(), &slug, next) {
+        match a.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
                 invalidate_songs_cache(&mut a);
                 if let Some(ref mut sm) = a.song {
@@ -5532,7 +5561,10 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
                 sync_active_loop_to_player(&mut a, seek_now);
                 true
             }
-            Err(_) => false,
+            Err(e) => {
+                eprintln!("failed to update Loop '{}' for '{slug}': {e}", cur.id);
+                false
+            }
         }
     };
     if updated {
@@ -5544,33 +5576,48 @@ fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) {
     let trimmed = new_label.trim();
     let changed = {
         let mut a = app.borrow_mut();
-        if a.editing_loop_id.as_deref() == Some(loop_id) {
-            a.editing_loop_id = None;
-            a.editing_loop_entry = None;
-        }
         if trimmed.is_empty() {
+            if a.editing_loop_id.as_deref() == Some(loop_id) {
+                a.editing_loop_id = None;
+                a.editing_loop_entry = None;
+            }
             true
         } else if let (Some(slug), Some(mut item)) = (
             a.song.as_ref().map(|s| s.slug.clone()),
             a.saved_loops.iter().find(|l| l.id == loop_id).cloned(),
         ) {
             if item.label == trimmed {
+                if a.editing_loop_id.as_deref() == Some(loop_id) {
+                    a.editing_loop_id = None;
+                    a.editing_loop_entry = None;
+                }
                 true
             } else {
                 item.label = trimmed.to_string();
-                match song_store::update_song_loop(&songs_file_path(), &slug, item) {
+                match a.catalog.update_song_loop(&slug, item) {
                     Ok(saved) => {
                         invalidate_songs_cache(&mut a);
+                        if a.editing_loop_id.as_deref() == Some(loop_id) {
+                            a.editing_loop_id = None;
+                            a.editing_loop_entry = None;
+                        }
                         if let Some(ref mut sm) = a.song {
                             sm.loops = saved.clone();
                         }
                         a.saved_loops = saved;
                         true
                     }
-                    Err(_) => true,
+                    Err(e) => {
+                        eprintln!("failed to rename Loop '{loop_id}' for '{slug}': {e}");
+                        false
+                    }
                 }
             }
         } else {
+            if a.editing_loop_id.as_deref() == Some(loop_id) {
+                a.editing_loop_id = None;
+                a.editing_loop_entry = None;
+            }
             true
         }
     };
@@ -5585,7 +5632,7 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
         let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
             return;
         };
-        match song_store::delete_song_loop(&songs_file_path(), &slug, loop_id) {
+        match a.catalog.delete_song_loop(&slug, loop_id) {
             Ok(saved) => {
                 invalidate_songs_cache(&mut a);
                 if let Some(ref mut sm) = a.song {
@@ -5607,7 +5654,10 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
                 }
                 true
             }
-            Err(_) => false,
+            Err(e) => {
+                eprintln!("failed to delete Loop '{loop_id}' for '{slug}': {e}");
+                false
+            }
         }
     };
     if deleted {
@@ -9302,13 +9352,12 @@ fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLaunchRequest)
         return;
     }
     let switch_info = {
-        let mut a = app.borrow_mut();
+        let a = app.borrow();
         if let Some(ref slug) = req.slug {
             let same = a.song.as_ref().map(|s| s.slug == *slug).unwrap_or(false);
             if !same {
-                let cfg = load_songs_cfg(&mut a);
                 let ti = a.timeline_inst.clone();
-                song_store::load_song_by_slug(&cfg, &songs_dir_path(), slug, &all_presets_list(), &ti)
+                a.catalog.load_song_by_slug(slug, &all_presets_list(), &ti)
             } else {
                 None
             }
@@ -10497,6 +10546,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     edit_set_bar.append(&edit_reset_btn);
     edit_set_bar.append(&edit_promote_btn);
     edit_drawer.append(&edit_set_bar);
+    let edit_err_lbl = Label::builder()
+        .label("")
+        .xalign(0.5)
+        .wrap(true)
+        .visible(false)
+        .build();
+    edit_err_lbl.add_css_class("pset-err-lbl");
+    edit_drawer.append(&edit_err_lbl);
     let sg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_del = SizeGroup::new(SizeGroupMode::Horizontal);
@@ -11689,6 +11746,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.edit_set_bar = Some(edit_set_bar);
         a.edit_reset_btn = Some(edit_reset_btn);
         a.edit_promote_btn = Some(edit_promote_btn);
+        a.edit_err_lbl = Some(edit_err_lbl);
         a.loop_btn = Some(loop_btn);
         a.loop_icon = Some(loop_icon);
         a.loop_drawer = Some(loop_drawer);
@@ -11799,6 +11857,7 @@ fn render_song_info(
     if same_layout {
         let (songs_op, edit_op, loop_op, tabs_op) = {
             let mut a = app.borrow_mut();
+            set_edit_error(&a, None);
             if bank_changed {
                 a.timeline_inst = song.default_inst.clone();
             }
@@ -11874,6 +11933,7 @@ fn render_song_info(
     cancel_width_save_timer(app);
     let init_card_w = {
         let mut a = app.borrow_mut();
+        set_edit_error(&a, None);
         a.anim_active = false;
         a.player.clear_ab_loop(false);
         a.timeline_inst = song.default_inst.clone();
@@ -12389,6 +12449,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         win: win.clone(),
         main_loop: main_loop.clone(),
         player,
+        catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
         songs_cache: SongsCache { mtime: None, cfg: Value::Null },
         layout: None,
         size: (init_card_w, init_card_h),
@@ -12555,6 +12616,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         edit_set_bar: None,
         edit_reset_btn: None,
         edit_promote_btn: None,
+        edit_err_lbl: None,
         loop_btn: None,
         loop_icon: None,
         loop_drawer: None,
@@ -13215,7 +13277,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         let mut a = app.borrow_mut();
         let cfg = load_songs_cfg(&mut a);
         let all_p = all_presets_list();
-        let list = song_store::list_playable_songs(&cfg, &songs_dir_path(), &all_p);
+        let list = a.catalog.list_playable_songs(&all_p);
         let target_slug = if !a.last_song.is_empty() && list.iter().any(|s| s.slug == a.last_song) {
             Some(a.last_song.clone())
         } else {
@@ -13275,7 +13337,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 a.active_scene = Some(a.resolve_active_bias_scene());
             }
             a.manual_slug = Some(slug.clone());
-            song_store::load_song_by_slug(&cfg, &songs_dir_path(), &slug, &all_p, restored_inst)
+            a.catalog.load_song_by_slug(&slug, &all_p, restored_inst)
         })
     };
     if let Some(song) = init_song_opt {
@@ -13738,6 +13800,7 @@ mod tests {
             linked: song_store::LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
+            tabs: tab_store::TabsCfg::default(),
         };
         let active_set = song_store::PresetSet {
             id: "auto:u1,u2".to_string(),
@@ -13887,6 +13950,7 @@ mod tests {
             linked: song_store::LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
+            tabs: tab_store::TabsCfg::default(),
         };
         let pset = song_store::PresetSet {
             id: "set-1".to_string(),
