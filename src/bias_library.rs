@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,34 @@ pub fn ai_bank_instrument(bank_name: &str) -> Option<&'static str> {
     }
 }
 
+pub fn parse_midi_program_changes(raw_midi: &Value) -> HashMap<String, u8> {
+    let mut out = HashMap::new();
+    let Some(pc_map) = raw_midi.get("program_change").and_then(|v| v.as_object()) else {
+        return out;
+    };
+    for (pc_str, actions) in pc_map {
+        let Ok(pc) = pc_str.parse::<i32>() else {
+            continue;
+        };
+        if !(0..=127).contains(&pc) {
+            continue;
+        }
+        let Some(arr) = actions.as_array() else {
+            continue;
+        };
+        for act in arr {
+            if act.get("behavior").and_then(|v| v.as_str()) == Some("preset.goto") {
+                if let Some(pid) = act.get("preset_id").and_then(|v| v.as_str()) {
+                    if !pid.is_empty() {
+                        out.insert(pid.to_string(), pc as u8);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn is_bias_process_running() -> bool {
     Command::new("pgrep")
         .args(["-fi", r"BIAS FX 2_x64\.exe"])
@@ -66,14 +94,108 @@ pub fn is_bias_process_running() -> bool {
         .unwrap_or(false)
 }
 
+fn default_scene_cc_map() -> HashMap<i32, u8> {
+    HashMap::from([(1, 0u8), (2, 1), (3, 2), (4, 3)])
+}
+
+fn parse_scene_cc_map(raw_midi: &Value) -> HashMap<i32, u8> {
+    let mut cc_map = default_scene_cc_map();
+    let Some(cn) = raw_midi.get("control_number").and_then(|v| v.as_object()) else {
+        return cc_map;
+    };
+    for (cc_str, actions) in cn {
+        let Ok(cc) = cc_str.parse::<i32>() else {
+            continue;
+        };
+        if !(0..=127).contains(&cc) {
+            continue;
+        }
+        let Some(arr) = actions.as_array() else {
+            continue;
+        };
+        for act in arr {
+            if let Some(s) = act.as_str() {
+                if let Some(num_s) = s.strip_prefix("switch.scene") {
+                    if let Ok(sc) = num_s.parse::<i32>() {
+                        if (1..=4).contains(&sc) {
+                            cc_map.insert(sc, cc as u8);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cc_map
+}
+
+const JUCE_B64_ALPHA: &[u8; 64] =
+    b".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+
+pub fn decode_juce_base64(val: &str) -> Option<Vec<u8>> {
+    let (_, b64) = val.split_once('.')?;
+    let mut table = [255u8; 128];
+    for (idx, &ch) in JUCE_B64_ALPHA.iter().enumerate() {
+        table[ch as usize] = idx as u8;
+    }
+    let bytes = b64.as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let end = (i + 4).min(bytes.len());
+        let chunk = &bytes[i..end];
+        if chunk.len() < 2 {
+            break;
+        }
+        let mut bits: u32 = 0;
+        for (j, &c) in chunk.iter().enumerate() {
+            let v = if (c as usize) < 128 {
+                table[c as usize]
+            } else {
+                255
+            };
+            if v == 255 {
+                return None;
+            }
+            bits |= (v as u32) << (6 * j);
+        }
+        for k in 0..(chunk.len() - 1) {
+            out.push(((bits >> (8 * k)) & 0xff) as u8);
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+pub fn extract_latest_edited_scene_slot(text: &str) -> Option<i32> {
+    let needle = "latestEditedSceneSlot";
+    let mut search = text;
+    while let Some(pos) = search.find(needle) {
+        let after = &search[pos + needle.len()..];
+        let trimmed = after.trim_start_matches(|c: char| c == '\\' || c == '"' || c.is_whitespace());
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            let num_start = after_colon.trim_start();
+            let digits: String = num_start
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(slot) = digits.parse::<i32>() {
+                if (0..=3).contains(&slot) {
+                    return Some(slot + 1);
+                }
+            }
+        }
+        search = after;
+    }
+    None
+}
+
 pub struct BiasLibrary {
     global_presets_dir: PathBuf,
-    // Read-only paths consumed by MIDI/settings resolution (#40) and sync-data (#41).
-    #[allow(dead_code)]
     midi_path: PathBuf,
-    #[allow(dead_code)]
     settings_path: PathBuf,
     cache: Mutex<Option<CachedLibrary>>,
+    cc_cache: Mutex<Option<(Option<u64>, HashMap<i32, u8>)>>,
+    pc_cache: Mutex<Option<(Option<u64>, HashMap<String, u8>)>>,
 }
 
 impl BiasLibrary {
@@ -83,6 +205,8 @@ impl BiasLibrary {
             midi_path,
             settings_path,
             cache: Mutex::new(None),
+            cc_cache: Mutex::new(None),
+            pc_cache: Mutex::new(None),
         }
     }
 
@@ -324,6 +448,182 @@ impl BiasLibrary {
             }
         }
         out
+    }
+
+    fn load_midi_cached<T: Clone>(
+        &self,
+        cache: &Mutex<Option<(Option<u64>, T)>>,
+        default_val: impl Fn() -> T,
+        parse: impl Fn(&Value) -> T,
+    ) -> T {
+        let mt = match file_mtime_state(&self.midi_path) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!(
+                    "warning: failed to stat BIAS MIDI file {}: {e}",
+                    self.midi_path.display()
+                );
+                if let Ok(mut guard) = cache.lock() {
+                    *guard = None;
+                }
+                return default_val();
+            }
+        };
+
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_mt, ref val)) = *guard {
+                if cached_mt == mt {
+                    return val.clone();
+                }
+            }
+        }
+
+        let Some(mtime) = mt else {
+            let val = default_val();
+            if let Ok(mut guard) = cache.lock() {
+                *guard = Some((None, val.clone()));
+            }
+            return val;
+        };
+
+        let text = match fs::read_to_string(&self.midi_path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if let Ok(mut guard) = cache.lock() {
+                    *guard = None;
+                }
+                return default_val();
+            }
+            Err(e) => {
+                eprintln!(
+                    "warning: failed to read BIAS MIDI file {}: {e}",
+                    self.midi_path.display()
+                );
+                if let Ok(mut guard) = cache.lock() {
+                    *guard = None;
+                }
+                return default_val();
+            }
+        };
+
+        let raw = match serde_json::from_str::<Value>(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!(
+                    "warning: failed to parse BIAS MIDI file {}: {e}",
+                    self.midi_path.display()
+                );
+                if let Ok(mut guard) = cache.lock() {
+                    *guard = None;
+                }
+                return default_val();
+            }
+        };
+
+        let val = parse(&raw);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Some(mtime), val.clone()));
+        }
+        val
+    }
+
+    pub fn load_scene_cc_map(&self) -> HashMap<i32, u8> {
+        self.load_midi_cached(&self.cc_cache, default_scene_cc_map, parse_scene_cc_map)
+    }
+
+    pub fn load_preset_pc_map(&self) -> HashMap<String, u8> {
+        self.load_midi_cached(&self.pc_cache, HashMap::new, parse_midi_program_changes)
+    }
+
+    pub fn read_preset_scene(&self, preset_uuid: &str) -> Option<i32> {
+        let uuid = preset_uuid.trim();
+        if uuid.is_empty() {
+            return None;
+        }
+        let entries = match fs::read_dir(&self.global_presets_dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(e) => {
+                eprintln!(
+                    "warning: failed to read BIAS GlobalPresets dir {}: {e}",
+                    self.global_presets_dir.display()
+                );
+                return None;
+            }
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let data_path = p.join(uuid).join("data.json");
+            let text = match fs::read_to_string(&data_path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => {
+                    eprintln!(
+                        "warning: failed to read BIAS preset data file {}: {e}",
+                        data_path.display()
+                    );
+                    return None;
+                }
+            };
+            let val: Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!(
+                        "warning: failed to parse BIAS preset data file {}: {e}",
+                        data_path.display()
+                    );
+                    return None;
+                }
+            };
+            let slot = val
+                .get("scenes")?
+                .get("latestEditedSceneSlot")?
+                .as_i64()?;
+            if (0..=3).contains(&slot) {
+                return Some((slot + 1) as i32);
+            }
+            return None;
+        }
+        None
+    }
+
+    fn read_bias_settings_scene(&self) -> Option<i32> {
+        let xml = match fs::read_to_string(&self.settings_path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(e) => {
+                eprintln!(
+                    "warning: failed to read BIAS settings file {}: {e}",
+                    self.settings_path.display()
+                );
+                return None;
+            }
+        };
+        let marker = r#"name="filterState""#;
+        let idx = xml.find(marker)?;
+        let after_marker = &xml[idx + marker.len()..];
+        let val_marker = r#"val=""#;
+        let v_start = after_marker.find(val_marker)? + val_marker.len();
+        let v_rest = &after_marker[v_start..];
+        let v_end = v_rest.find('"')?;
+        let Some(decoded) = decode_juce_base64(&v_rest[..v_end]) else {
+            eprintln!(
+                "warning: failed to decode filterState in BIAS settings file {}",
+                self.settings_path.display()
+            );
+            return None;
+        };
+        let text = String::from_utf8_lossy(&decoded);
+        extract_latest_edited_scene_slot(&text)
+    }
+
+    pub fn resolve_bias_scene(&self, preset_uuid: &str) -> i32 {
+        self.read_preset_scene(preset_uuid)
+            .or_else(|| self.read_bias_settings_scene())
+            .unwrap_or(1)
     }
 }
 
@@ -640,5 +940,218 @@ mod tests {
         assert_eq!(second.len(), 2);
         assert_eq!(second[1].uuid, "ub");
         assert_eq!(second[1].name, "Recovered");
+    }
+
+    #[test]
+    fn test_parse_midi_program_changes_filters_valid_entries() {
+        let raw = json!({
+            "program_change": {
+                "0": [{ "behavior": "preset.goto", "preset_id": "p-zero" }],
+                "127": [{ "behavior": "preset.goto", "preset_id": "p-max" }],
+                "128": [{ "behavior": "preset.goto", "preset_id": "p-too-high" }],
+                "-1": [{ "behavior": "preset.goto", "preset_id": "p-neg" }],
+                "not-a-num": [{ "behavior": "preset.goto", "preset_id": "p-nan" }],
+                "5": [
+                    { "behavior": "bank.next", "preset_id": "p-wrong-behavior" },
+                    { "behavior": "preset.goto", "preset_id": "" },
+                    { "behavior": "preset.goto", "preset_id": "p-five" }
+                ],
+                "6": "not-an-array"
+            }
+        });
+        let parsed = parse_midi_program_changes(&raw);
+        assert_eq!(
+            parsed,
+            HashMap::from([
+                ("p-zero".to_string(), 0u8),
+                ("p-max".to_string(), 127u8),
+                ("p-five".to_string(), 5u8),
+            ])
+        );
+        assert!(parse_midi_program_changes(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn test_scene_cc_and_preset_pc_defaults_overrides_mtime_and_corrupt_recovery() {
+        let dir = TestDir::new("midi_cc_pc");
+        let lib = dir.library();
+        let default_cc = HashMap::from([(1, 0u8), (2, 1), (3, 2), (4, 3)]);
+
+        // Missing midi.json quietly returns safe defaults
+        assert_eq!(lib.load_scene_cc_map(), default_cc);
+        assert!(lib.load_preset_pc_map().is_empty());
+
+        // Valid midi.json overrides scene CCs and loads preset PCs
+        let midi_path = dir.write_file(
+            "midi.json",
+            &json!({
+                "control_number": {
+                    "21": ["switch.scene1"],
+                    "22": ["switch.scene3"],
+                    "99": ["switch.scene5"],
+                    "128": ["switch.scene2"],
+                    "bad": ["switch.scene4"]
+                },
+                "program_change": {
+                    "7": [{ "behavior": "preset.goto", "preset_id": "u1" }]
+                }
+            })
+            .to_string(),
+        );
+        set_file_mtime_secs(&midi_path, 1_700_000_100);
+        assert_eq!(
+            lib.load_scene_cc_map(),
+            HashMap::from([(1, 21u8), (2, 1), (3, 22), (4, 3)])
+        );
+        assert_eq!(
+            lib.load_preset_pc_map(),
+            HashMap::from([("u1".to_string(), 7u8)])
+        );
+
+        // Same mtime serves cached values
+        dir.write_file(
+            "midi.json",
+            &json!({
+                "control_number": { "30": ["switch.scene2"] },
+                "program_change": {
+                    "9": [{ "behavior": "preset.goto", "preset_id": "u2" }]
+                }
+            })
+            .to_string(),
+        );
+        set_file_mtime_secs(&midi_path, 1_700_000_100);
+        assert_eq!(
+            lib.load_scene_cc_map(),
+            HashMap::from([(1, 21u8), (2, 1), (3, 22), (4, 3)])
+        );
+        assert_eq!(
+            lib.load_preset_pc_map(),
+            HashMap::from([("u1".to_string(), 7u8)])
+        );
+
+        // Bumping mtime invalidates both caches
+        set_file_mtime_secs(&midi_path, 1_700_000_101);
+        assert_eq!(
+            lib.load_scene_cc_map(),
+            HashMap::from([(1, 0u8), (2, 30), (3, 2), (4, 3)])
+        );
+        assert_eq!(
+            lib.load_preset_pc_map(),
+            HashMap::from([("u2".to_string(), 9u8)])
+        );
+
+        // Corrupt midi.json returns defaults and does NOT poison either cache
+        dir.write_file("midi.json", "{not valid json");
+        set_file_mtime_secs(&midi_path, 1_700_000_102);
+        assert_eq!(lib.load_scene_cc_map(), default_cc);
+        assert!(lib.load_preset_pc_map().is_empty());
+
+        // Fixing midi.json with identical mtime recovers immediately
+        dir.write_file(
+            "midi.json",
+            &json!({
+                "control_number": { "40": ["switch.scene4"] },
+                "program_change": {
+                    "12": [{ "behavior": "preset.goto", "preset_id": "u-rec" }]
+                }
+            })
+            .to_string(),
+        );
+        set_file_mtime_secs(&midi_path, 1_700_000_102);
+        assert_eq!(
+            lib.load_scene_cc_map(),
+            HashMap::from([(1, 0u8), (2, 1), (3, 2), (4, 40)])
+        );
+        assert_eq!(
+            lib.load_preset_pc_map(),
+            HashMap::from([("u-rec".to_string(), 12u8)])
+        );
+    }
+
+    fn encode_juce_base64(data: &[u8]) -> String {
+        let mut out = format!("{}.", data.len());
+        let mut i = 0;
+        while i < data.len() {
+            let chunk = &data[i..(i + 3).min(data.len())];
+            let mut bits: u32 = 0;
+            for (k, &b) in chunk.iter().enumerate() {
+                bits |= (b as u32) << (8 * k);
+            }
+            for j in 0..(chunk.len() + 1) {
+                out.push(JUCE_B64_ALPHA[((bits >> (6 * j)) & 0x3f) as usize] as char);
+            }
+            i += 3;
+        }
+        out
+    }
+
+    #[test]
+    fn test_decode_juce_base64() {
+        let encoded = encode_juce_base64(b"Hi!");
+        assert_eq!(decode_juce_base64(&encoded), Some(b"Hi!".to_vec()));
+        assert_eq!(decode_juce_base64("no-dot"), None);
+    }
+
+    #[test]
+    fn test_extract_latest_edited_scene_slot() {
+        assert_eq!(
+            extract_latest_edited_scene_slot(r#"{"scenes":{"latestEditedSceneSlot":0}}"#),
+            Some(1)
+        );
+        assert_eq!(
+            extract_latest_edited_scene_slot(r#"latestEditedSceneSlot\" : 2,\n\"slot"#),
+            Some(3)
+        );
+        assert_eq!(
+            extract_latest_edited_scene_slot(r#"{"latestEditedSceneSlot":3}"#),
+            Some(4)
+        );
+        assert_eq!(
+            extract_latest_edited_scene_slot(r#"{"latestEditedSceneSlot":4}"#),
+            None
+        );
+        assert_eq!(extract_latest_edited_scene_slot("nothing here"), None);
+    }
+
+    #[test]
+    fn test_resolve_bias_scene_priority_and_corrupt_fallback() {
+        let dir = TestDir::new("resolve_scene");
+        let lib = dir.library();
+
+        // Neither data.json nor BIAS_FX2.settings exists -> quietly defaults to 1
+        assert_eq!(lib.resolve_bias_scene("missing-uuid"), 1);
+        assert_eq!(lib.resolve_bias_scene(""), 1);
+
+        // Write BIAS_FX2.settings with slot 2 (-> scene 3)
+        let encoded_slot2 = encode_juce_base64(br#"{"scenes":{"latestEditedSceneSlot":2}}"#);
+        dir.write_file(
+            "BIAS_FX2.settings",
+            &format!(r#"<VALUE name="filterState" val="{encoded_slot2}"/>"#),
+        );
+        assert_eq!(lib.resolve_bias_scene("missing-uuid"), 3);
+
+        // Preset data.json with slot 3 (-> scene 4) takes priority over BIAS_FX2.settings
+        dir.write_file(
+            "GlobalPresets/bank-a/u1/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 3 } }).to_string(),
+        );
+        assert_eq!(lib.resolve_bias_scene("u1"), 4);
+
+        // Corrupt data.json falls back to BIAS_FX2.settings (-> scene 3)
+        dir.write_file("GlobalPresets/bank-a/u-bad/data.json", "{corrupt");
+        assert_eq!(lib.resolve_bias_scene("u-bad"), 3);
+
+        // Out-of-range slot in data.json falls back to BIAS_FX2.settings (-> scene 3)
+        dir.write_file(
+            "GlobalPresets/bank-a/u-oob/data.json",
+            &json!({ "scenes": { "latestEditedSceneSlot": 9 } }).to_string(),
+        );
+        assert_eq!(lib.resolve_bias_scene("u-oob"), 3);
+
+        // Corrupt BIAS_FX2.settings falls back to 1
+        dir.write_file("BIAS_FX2.settings", r#"<VALUE name="filterState" val="bad"/>"#);
+        assert_eq!(lib.resolve_bias_scene("missing-uuid"), 1);
+        // Valid data.json still wins even when BIAS_FX2.settings is corrupt
+        assert_eq!(lib.resolve_bias_scene("u1"), 4);
     }
 }

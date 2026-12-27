@@ -1805,9 +1805,9 @@ impl App {
                 .or_else(|| set.member_uuids.first())
                 .map(|s| s.as_str())
                 .unwrap_or("");
-            (member_idx as i32) * 4 + crate::midi::resolve_bias_scene(uuid)
+            (member_idx as i32) * 4 + BiasLibrary::global().resolve_bias_scene(uuid)
         } else {
-            crate::midi::resolve_bias_scene(&self.preset_uuid)
+            BiasLibrary::global().resolve_bias_scene(&self.preset_uuid)
         }
     }
 }
@@ -2715,7 +2715,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 .or_insert_with(|| a.catalog.preset_linked_songs(&a.preset_uuid))
                 .iter()
                 .any(|s| s == &cur_slug);
-        let pc_m = crate::midi::load_preset_pc_map();
+        let pc_m = BiasLibrary::global().load_preset_pc_map();
         (
             rb,
             lb,
@@ -2913,7 +2913,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     {
                         let mut a = app_p.borrow_mut();
                         if a.bias_state != BiasWinState::Stopped {
-                            a.active_scene = Some(crate::midi::resolve_bias_scene(&member0_uuid));
+                            a.active_scene = Some(BiasLibrary::global().resolve_bias_scene(&member0_uuid));
                             refresh_scene_btns(&a);
                         }
                     }
@@ -3035,7 +3035,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     {
                         let mut a = app_p.borrow_mut();
                         if a.bias_state != BiasWinState::Stopped {
-                            a.active_scene = Some(crate::midi::resolve_bias_scene(&u_p));
+                            a.active_scene = Some(BiasLibrary::global().resolve_bias_scene(&u_p));
                             refresh_scene_btns(&a);
                         }
                     }
@@ -3440,7 +3440,7 @@ fn open_preset_set_dialog(
             all_presets,
             shared_other_uuids,
             copyable_sets,
-            crate::midi::load_preset_pc_map(),
+            BiasLibrary::global().load_preset_pc_map(),
             default_inst,
         )
     };
@@ -12901,7 +12901,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
         active_scene: if init_bias_state != BiasWinState::Stopped {
-            Some(crate::midi::resolve_bias_scene(&prefs.last_preset_uuid))
+            Some(BiasLibrary::global().resolve_bias_scene(&prefs.last_preset_uuid))
         } else {
             None
         },
