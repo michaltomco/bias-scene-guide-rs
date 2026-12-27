@@ -13,12 +13,11 @@ use crate::rec_audio::{
 };
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, ManifestStore, RecordingSlot};
-use crate::song_catalog::SongCatalog;
+use crate::song_catalog::{SongCatalog, SUPPORTED_TAB_EXTS};
 use crate::song_store::{
     self, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
-use crate::tab_store;
 use crate::tab_view::{BeatPick, TabCanvas};
 use crate::tuner::{NotePitch, TunerEngine, TunerUpdate, DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ};
 use crate::util::{
@@ -2781,10 +2780,10 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                             rebuild_loop_rows(&app_p);
                         }
                         let pref = {
-                            let mut a = app_p.borrow_mut();
-                            let c = load_songs_cfg(&mut a);
+                            let a = app_p.borrow();
+                            let slug = a.song.as_ref().map(|s| s.slug.as_str()).unwrap_or("");
                             a.active_tab_part_key()
-                                .and_then(|k| tab_store::get_preset_tab_part(&c, &k))
+                                .and_then(|k| a.catalog.preferred_tabs_part(slug, &k))
                         };
                         if let Some(pi) = pref {
                             let mut a = app_p.borrow_mut();
@@ -6091,8 +6090,7 @@ fn recompute_tab_slots(a: &mut App) {
         a.tab_view_sig = None;
         return;
     };
-    let cfg = load_songs_cfg(a);
-    let tcfg = tab_store::get_song_tabs_cfg(&cfg, &song.slug);
+    let tcfg = a.catalog.song_tabs_cfg(&song.slug);
     let p_idx = a.tab_part_idx.min(score.parts.len().saturating_sub(1));
     a.tab_part_idx = p_idx;
     let sig = format!(
@@ -6128,6 +6126,32 @@ fn set_tab_status(a: &App, msg: &str) {
     }
 }
 
+fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
+    let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+        return false;
+    };
+    let tk_opt = a.active_tab_part_key();
+    match a.catalog.select_tabs_part(&slug, tk_opt.as_deref(), part_idx) {
+        Ok(()) => {
+            a.tab_part_idx = part_idx;
+            set_tab_status(a, "");
+            if tk_opt.is_none() {
+                if let Some(ref mut sm) = a.song {
+                    sm.tabs.default_part = Some(part_idx);
+                }
+            }
+            invalidate_songs_cache(a);
+            recompute_tab_slots(a);
+            true
+        }
+        Err(e) => {
+            eprintln!("failed to save Tabs Part for '{}': {e}", slug);
+            set_tab_status(a, &format!("Failed to save Part: {e}"));
+            false
+        }
+    }
+}
+
 fn load_song_tabs_state(a: &mut App, force_reload: bool) {
     let Some(ref song) = a.song.clone() else {
         a.tab_score = None;
@@ -6136,8 +6160,7 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
         a.tab_slots.clear();
         return;
     };
-    let cfg = load_songs_cfg(a);
-    let tcfg = tab_store::get_song_tabs_cfg(&cfg, &song.slug);
+    let tcfg = a.catalog.song_tabs_cfg(&song.slug);
     if tcfg.file.is_empty() {
         a.tab_score = None;
         a.tab_score_key = None;
@@ -6165,7 +6188,7 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
             let slots = gp_parser::build_playback_slots(&score);
             let pref = a
                 .active_tab_part_key()
-                .and_then(|k| tab_store::get_preset_tab_part(&cfg, &k))
+                .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k))
                 .or(tcfg.default_part)
                 .or_else(|| score.parts.iter().find(|p| p.name.to_ascii_lowercase().contains("bass")).map(|p| p.index))
                 .unwrap_or(0);
@@ -6203,12 +6226,11 @@ fn refresh_tab_follow_btn(a: &App) {
 
 fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
     let (loaded, score_opt, part_idx, parts_open, settings_open, tcfg, parts_list_opt, transpose) = {
-        let mut a = app.borrow_mut();
-        let cfg = load_songs_cfg(&mut a);
+        let a = app.borrow();
         let tcfg = a
             .song
             .as_ref()
-            .map(|s| tab_store::get_song_tabs_cfg(&cfg, &s.slug))
+            .map(|s| a.catalog.song_tabs_cfg(&s.slug))
             .unwrap_or_default();
         let loaded = a.tab_score.is_some();
         if let Some(ref sb) = a.tab_setup_box {
@@ -6313,19 +6335,8 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 ib.connect_clicked(move |_| {
                     {
                         let mut a = app_c.borrow_mut();
-                        a.tab_part_idx = pi;
                         a.tab_parts_open = false;
-                        if let Some(tk) = a.active_tab_part_key() {
-                            let _ = tab_store::save_preset_tab_part(&songs_file_path(), &tk, pi);
-                        }
-                        if let Some(ref s) = a.song.clone() {
-                            let cfg = load_songs_cfg(&mut a);
-                            let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-                            tc.default_part = Some(pi);
-                            let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-                        }
-                        invalidate_songs_cache(&mut a);
-                        recompute_tab_slots(&mut a);
+                        select_active_tabs_part(&mut a, pi);
                     }
                     refresh_tabs_widgets(&app_c);
                 });
@@ -6343,7 +6354,7 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 empty.add_css_class("edit-empty");
                 abox.append(&empty);
             } else {
-                for (i, anc) in tcfg.sync_anchors.iter().enumerate() {
+                for anc in &tcfg.sync_anchors {
                     let row = gtk4::Box::new(Orientation::Horizontal, 6);
                     let lbl = Label::builder()
                         .label(&format!("Bar {}{}", anc.bar, if anc.pass > 1 { format!(" (pass {})", anc.pass) } else { String::new() }))
@@ -6360,17 +6371,25 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                     del.set_focusable(false);
                     del.set_focus_on_click(false);
                     let app_d = app.clone();
+                    let anc_bar = anc.bar;
+                    let anc_pass = anc.pass;
                     del.connect_clicked(move |_| {
                         {
                             let mut a = app_d.borrow_mut();
-                            if let Some(ref s) = a.song.clone() {
-                                let cfg = load_songs_cfg(&mut a);
-                                let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-                                if i < tc.sync_anchors.len() {
-                                    tc.sync_anchors.remove(i);
-                                    let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-                                    invalidate_songs_cache(&mut a);
-                                    recompute_tab_slots(&mut a);
+                            if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+                                match a.catalog.remove_sync_anchor(&slug, anc_bar, anc_pass) {
+                                    Ok(updated) => {
+                                        if let Some(ref mut sm) = a.song {
+                                            sm.tabs = updated;
+                                        }
+                                        set_tab_status(&a, "");
+                                        invalidate_songs_cache(&mut a);
+                                        recompute_tab_slots(&mut a);
+                                    }
+                                    Err(e) => {
+                                        eprintln!("failed to remove Sync Anchor for '{}': {e}", slug);
+                                        set_tab_status(&a, &format!("Failed to remove Sync Anchor: {e}"));
+                                    }
                                 }
                             }
                         }
@@ -6389,7 +6408,7 @@ fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
     let dialog = FileDialog::builder().title("Choose Guitar Pro Tab File").build();
     let filter = FileFilter::new();
     filter.set_name(Some("Guitar Pro (*.gp, *.gpx, *.gp5, *.gp4, *.gp3)"));
-    for ext in tab_store::SUPPORTED_TAB_EXTS {
+    for ext in SUPPORTED_TAB_EXTS {
         filter.add_pattern(&format!("*.{}", ext));
         filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
     }
@@ -6402,18 +6421,21 @@ fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
             if let Some(path) = file.path() {
                 let err_opt = {
                     let mut a = app_c.borrow_mut();
-                    if let Some(ref s) = a.song.clone() {
-                        match tab_store::import_tab_file(&songs_dir_path(), &s.slug, &path) {
-                            Ok(rel) => {
-                                let cfg = load_songs_cfg(&mut a);
-                                let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-                                tc.file = rel;
-                                let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
+                    if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+                        match a.catalog.import_song_tab_file(&slug, &path) {
+                            Ok(updated) => {
+                                if let Some(ref mut sm) = a.song {
+                                    sm.tabs = updated;
+                                }
+                                set_tab_status(&a, "");
                                 invalidate_songs_cache(&mut a);
                                 load_song_tabs_state(&mut a, true);
                                 None
                             }
-                            Err(e) => Some(format!("Could not import tab: {}", e)),
+                            Err(e) => {
+                                eprintln!("failed to import tab file for '{}': {e}", slug);
+                                Some(format!("Could not import tab: {e}"))
+                            }
                         }
                     } else {
                         None
@@ -6498,23 +6520,32 @@ fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
 
 fn commit_tab_url(app: &Rc<RefCell<App>>, text: &str) {
     let url = text.trim().to_string();
-    let changed = {
+    let refresh = {
         let mut a = app.borrow_mut();
-        let Some(ref s) = a.song.clone() else {
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
             return;
         };
-        let cfg = load_songs_cfg(&mut a);
-        let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-        if tc.songsterr_url == url {
+        let cur = a.catalog.song_tabs_cfg(&slug);
+        if cur.songsterr_url == url {
             false
         } else {
-            tc.songsterr_url = url;
-            let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-            invalidate_songs_cache(&mut a);
+            match a.catalog.update_tabs_songsterr_url(&slug, &url) {
+                Ok(updated) => {
+                    if let Some(ref mut sm) = a.song {
+                        sm.tabs = updated;
+                    }
+                    set_tab_status(&a, "");
+                    invalidate_songs_cache(&mut a);
+                }
+                Err(e) => {
+                    eprintln!("failed to save Songsterr URL for '{}': {e}", slug);
+                    set_tab_status(&a, &format!("Failed to save Songsterr URL: {e}"));
+                }
+            }
             true
         }
     };
-    if changed {
+    if refresh {
         refresh_tabs_widgets(app);
     }
 }
@@ -6525,39 +6556,58 @@ fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
     };
     {
         let mut a = app.borrow_mut();
-        let Some(ref s) = a.song.clone() else {
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
             return;
         };
-        let cfg = load_songs_cfg(&mut a);
-        let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-        if (tc.offset - off).abs() < 1e-4 {
+        let cur = a.catalog.song_tabs_cfg(&slug);
+        if (cur.offset - off).abs() < 1e-4 {
             return;
         }
-        tc.offset = off;
-        let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-        invalidate_songs_cache(&mut a);
-        recompute_tab_slots(&mut a);
+        match a.catalog.update_tabs_offset(&slug, off) {
+            Ok(updated) => {
+                if let Some(ref mut sm) = a.song {
+                    sm.tabs = updated;
+                }
+                set_tab_status(&a, "");
+                invalidate_songs_cache(&mut a);
+                recompute_tab_slots(&mut a);
+            }
+            Err(e) => {
+                eprintln!("failed to save Tabs offset for '{}': {e}", slug);
+                set_tab_status(&a, &format!("Failed to save offset: {e}"));
+            }
+        }
     }
     refresh_tabs_widgets(app);
 }
 
 fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
-    let new_off = {
+    let shown_off = {
         let mut a = app.borrow_mut();
-        let Some(ref s) = a.song.clone() else {
+        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
             return;
         };
-        let cfg = load_songs_cfg(&mut a);
-        let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-        let off = ((tc.offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0;
-        tc.offset = off;
-        let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-        invalidate_songs_cache(&mut a);
-        recompute_tab_slots(&mut a);
-        off
+        let cur = a.catalog.song_tabs_cfg(&slug);
+        let off = ((cur.offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0;
+        match a.catalog.update_tabs_offset(&slug, off) {
+            Ok(updated) => {
+                if let Some(ref mut sm) = a.song {
+                    sm.tabs = updated.clone();
+                }
+                set_tab_status(&a, "");
+                invalidate_songs_cache(&mut a);
+                recompute_tab_slots(&mut a);
+                updated.offset
+            }
+            Err(e) => {
+                eprintln!("failed to save Tabs offset for '{}': {e}", slug);
+                set_tab_status(&a, &format!("Failed to save offset: {e}"));
+                cur.offset
+            }
+        }
     };
     if let Some(ref oe) = app.borrow().tab_offset_entry {
-        oe.set_text(&fmt_offset(new_off));
+        oe.set_text(&fmt_offset(shown_off));
     }
 }
 
@@ -8528,22 +8578,8 @@ fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
                 ib.connect_clicked(move |_| {
                     {
                         let mut a = app_p.borrow_mut();
-                        a.tab_part_idx = idx;
                         a.rec_tab_parts_open = false;
-                        recompute_tab_slots(&mut a);
-                        if let Some(ref s) = a.song {
-                            let tk_opt = a.active_tab_part_key();
-                            let slug = s.slug.clone();
-                            if let Some(tk) = tk_opt {
-                                let _ = tab_store::save_preset_tab_part(&songs_file_path(), &tk, idx);
-                            } else {
-                                let cfg = load_songs_cfg(&mut a);
-                                let mut tcfg = tab_store::get_song_tabs_cfg(&cfg, &slug);
-                                tcfg.default_part = Some(idx);
-                                let _ = tab_store::save_song_tabs(&songs_file_path(), &slug, &tcfg);
-                            }
-                            invalidate_songs_cache(&mut a);
-                        }
+                        select_active_tabs_part(&mut a, idx);
                     }
                     refresh_rec_tabs(&app_p);
                 });
@@ -10640,10 +10676,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_so = app.clone();
     setup_open_btn.connect_clicked(move |_| {
         let url = {
-            let mut a = app_so.borrow_mut();
-            let s = a.song.as_ref().map(|x| x.slug.clone()).unwrap_or_default();
-            let c = load_songs_cfg(&mut a);
-            tab_store::get_song_tabs_cfg(&c, &s).songsterr_url
+            let a = app_so.borrow();
+            let s = a.song.as_ref().map(|x| x.slug.as_str()).unwrap_or("");
+            a.catalog.song_tabs_cfg(s).songsterr_url
         };
         if !url.is_empty() {
             let _ = std::process::Command::new("xdg-open").arg(url).spawn();
@@ -10753,10 +10788,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_ou = app.clone();
     tab_open_url_btn.connect_clicked(move |_| {
         let url = {
-            let mut a = app_ou.borrow_mut();
-            let s = a.song.as_ref().map(|x| x.slug.clone()).unwrap_or_default();
-            let c = load_songs_cfg(&mut a);
-            tab_store::get_song_tabs_cfg(&c, &s).songsterr_url
+            let a = app_ou.borrow();
+            let s = a.song.as_ref().map(|x| x.slug.as_str()).unwrap_or("");
+            a.catalog.song_tabs_cfg(s).songsterr_url
         };
         if !url.is_empty() {
             let _ = std::process::Command::new("xdg-open").arg(url).spawn();
@@ -10853,14 +10887,21 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     rm_btn.connect_clicked(move |_| {
         {
             let mut a = app_rm.borrow_mut();
-            if let Some(ref s) = a.song.clone() {
-                let cfg = load_songs_cfg(&mut a);
-                let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-                tab_store::remove_tab_file(&songs_dir_path(), &tc.file);
-                tc.file.clear();
-                let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-                invalidate_songs_cache(&mut a);
-                load_song_tabs_state(&mut a, true);
+            if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+                match a.catalog.remove_song_tab_file(&slug) {
+                    Ok(updated) => {
+                        if let Some(ref mut sm) = a.song {
+                            sm.tabs = updated;
+                        }
+                        set_tab_status(&a, "");
+                        invalidate_songs_cache(&mut a);
+                        load_song_tabs_state(&mut a, true);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to remove tab file for '{}': {e}", slug);
+                        set_tab_status(&a, &format!("Failed to remove tab: {e}"));
+                    }
+                }
             }
         }
         refresh_tabs_widgets(&app_rm);
@@ -10877,13 +10918,22 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tab_unroll_btn.connect_clicked(move |_| {
         {
             let mut a = app_un.borrow_mut();
-            if let Some(ref s) = a.song.clone() {
-                let cfg = load_songs_cfg(&mut a);
-                let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
-                tc.unroll_repeats = !tc.unroll_repeats;
-                let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-                invalidate_songs_cache(&mut a);
-                recompute_tab_slots(&mut a);
+            if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+                let next_unroll = !a.catalog.song_tabs_cfg(&slug).unroll_repeats;
+                match a.catalog.update_tabs_unroll_repeats(&slug, next_unroll) {
+                    Ok(updated) => {
+                        if let Some(ref mut sm) = a.song {
+                            sm.tabs = updated;
+                        }
+                        set_tab_status(&a, "");
+                        invalidate_songs_cache(&mut a);
+                        recompute_tab_slots(&mut a);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to update repeat unroll for '{}': {e}", slug);
+                        set_tab_status(&a, &format!("Failed to save unroll setting: {e}"));
+                    }
+                }
             }
         }
         refresh_tabs_widgets(&app_un);
@@ -10931,20 +10981,29 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         {
             let mut a = app_aa.borrow_mut();
             let slot_opt = a.tab_canvas.as_ref().and_then(|tc| tc.get_active_slot());
-            if let (Some(ref s), Some(sl)) = (a.song.clone(), slot_opt) {
-                let cfg = load_songs_cfg(&mut a);
-                let mut tc = tab_store::get_song_tabs_cfg(&cfg, &s.slug);
+            if let (Some(slug), Some(sl)) = (a.song.as_ref().map(|s| s.slug.clone()), slot_opt) {
                 let cur_t = (a.cur_pos * 100.0).round() / 100.0;
-                tc.sync_anchors.retain(|x| !(x.bar == sl.bar_number && x.pass == sl.pass_num));
-                tc.sync_anchors.push(SyncAnchor {
-                    bar: sl.bar_number,
-                    pass: sl.pass_num,
-                    time: cur_t,
-                });
-                tc.sync_anchors.sort_by_key(|x| (x.bar, x.pass));
-                let _ = tab_store::save_song_tabs(&songs_file_path(), &s.slug, &tc);
-                invalidate_songs_cache(&mut a);
-                recompute_tab_slots(&mut a);
+                match a.catalog.upsert_sync_anchor(
+                    &slug,
+                    SyncAnchor {
+                        bar: sl.bar_number,
+                        pass: sl.pass_num,
+                        time: cur_t,
+                    },
+                ) {
+                    Ok(updated) => {
+                        if let Some(ref mut sm) = a.song {
+                            sm.tabs = updated;
+                        }
+                        set_tab_status(&a, "");
+                        invalidate_songs_cache(&mut a);
+                        recompute_tab_slots(&mut a);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to save Sync Anchor for '{}': {e}", slug);
+                        set_tab_status(&a, &format!("Failed to save Sync Anchor: {e}"));
+                    }
+                }
             }
         }
         refresh_tabs_widgets(&app_aa);
@@ -11907,10 +11966,10 @@ fn render_song_info(
         }
         if tabs_op {
             let pref = {
-                let mut a = app.borrow_mut();
-                let cfg = load_songs_cfg(&mut a);
+                let a = app.borrow();
+                let slug = a.song.as_ref().map(|s| s.slug.as_str()).unwrap_or("");
                 a.active_tab_part_key()
-                    .and_then(|k| tab_store::get_preset_tab_part(&cfg, &k))
+                    .and_then(|k| a.catalog.preferred_tabs_part(slug, &k))
             };
             if let Some(pi) = pref {
                 let mut a = app.borrow_mut();
@@ -13800,7 +13859,7 @@ mod tests {
             linked: song_store::LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
-            tabs: tab_store::TabsCfg::default(),
+            tabs: crate::song_catalog::TabsCfg::default(),
         };
         let active_set = song_store::PresetSet {
             id: "auto:u1,u2".to_string(),
@@ -13950,7 +14009,7 @@ mod tests {
             linked: song_store::LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
-            tabs: tab_store::TabsCfg::default(),
+            tabs: crate::song_catalog::TabsCfg::default(),
         };
         let pset = song_store::PresetSet {
             id: "set-1".to_string(),
