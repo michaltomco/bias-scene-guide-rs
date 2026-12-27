@@ -190,6 +190,23 @@ fn map_footswitch_scene(local_sc: i32, active_scene: Option<i32>, max_scenes: i3
     }
 }
 
+fn preset_set_scene_range_label(member_idx: usize) -> String {
+    let start = member_idx * 4 + 1;
+    format!("S{}–{}", start, start + 3)
+}
+
+fn reorder_preset_set_members(members: &mut Vec<String>, idx: usize, delta: isize) -> bool {
+    if delta == 0 || idx >= members.len() {
+        return false;
+    }
+    let target = idx as isize + delta;
+    if target < 0 || target >= members.len() as isize {
+        return false;
+    }
+    members.swap(idx, target as usize);
+    true
+}
+
 const APP_CSS: &str = r#"
 window { background: #191919; color: #efefef; border: 0; border-radius: 0; }
 label { font: 14px sans-serif; }
@@ -233,6 +250,15 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .song-sub-item { background: #222222; border: 1px solid transparent; border-radius: 5px; padding: 4px 7px; min-height: 24px; }
 .song-sub-item:hover { background: #2c2c2c; }
 .song-sub-item.song-row-on { background: rgba(234, 158, 36, 0.12); border-color: rgba(234, 158, 36, 0.55); }
+.song-sub-new { color: #ea9e24; font: 600 11px sans-serif; }
+.pset-row-box { background: transparent; }
+.pset-sel-row { background: #222222; border: 1px solid #323232; border-radius: 6px; padding: 4px 6px; }
+.pset-avail-row { background: #1e1e1e; border: 1px solid #2b2b2b; border-radius: 6px; padding: 4px 6px; }
+.pset-range-pill { font: 700 10px monospace; border-radius: 4px; padding: 1px 5px; background: rgba(234, 158, 36, 0.18); color: #f6b84a; }
+.pset-order-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 4px; font: 700 11px sans-serif; min-width: 22px; min-height: 22px; padding: 0 4px; }
+.pset-order-btn:hover { background: #3c3c3c; color: #ffffff; }
+.pset-order-btn:disabled { opacity: 0.35; }
+.pset-err-lbl { font: 600 11px sans-serif; color: #f08a86; }
 .preset-hint { font: 10px sans-serif; color: #9a9a9a; }
 .tcode { font: 600 11px monospace; color: #888888; }
 .tl-hover-pill { background: #141414; color: #efefef; border: 1px solid #484848; border-radius: 5px; font: 700 11px monospace; padding: 2px 6px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55); }
@@ -2645,7 +2671,29 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     refresh_player_widgets(&app_p.borrow());
                     maybe_auto_switch(&app_p, true);
                 });
-                sub.append(&ib);
+                if pset.origin == song_store::PresetSetOrigin::Manual {
+                    let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
+                    row_wrap.add_css_class("pset-row-box");
+                    ib.set_hexpand(true);
+                    row_wrap.append(&ib);
+                    let edit_btn = Button::with_label("✎");
+                    edit_btn.add_css_class("loop-rename-btn");
+                    edit_btn.set_tooltip_text(Some("Edit Preset Set"));
+                    edit_btn.set_focusable(false);
+                    edit_btn.set_focus_on_click(false);
+                    let app_e = app.clone();
+                    let sl_e = item.slug.clone();
+                    let st_e = item.title.clone();
+                    let set_e = pset.clone();
+                    edit_btn.connect_clicked(move |_| {
+                        set_songs_open(&app_e, false);
+                        open_preset_set_dialog(&app_e, &sl_e, &st_e, Some(set_e.clone()));
+                    });
+                    row_wrap.append(&edit_btn);
+                    sub.append(&row_wrap);
+                } else {
+                    sub.append(&ib);
+                }
             }
 
             let mut effects = Vec::new();
@@ -2729,6 +2777,22 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 });
                 sub.append(&ib);
             }
+
+            let new_set_btn = Button::new();
+            new_set_btn.add_css_class("song-sub-item");
+            new_set_btn.set_focusable(false);
+            new_set_btn.set_focus_on_click(false);
+            let nsl = Label::builder().label("+ New Preset Set…").xalign(0.0).hexpand(true).build();
+            nsl.add_css_class("song-sub-new");
+            new_set_btn.set_child(Some(&nsl));
+            let app_ns = app.clone();
+            let sl_ns = item.slug.clone();
+            let st_ns = item.title.clone();
+            new_set_btn.connect_clicked(move |_| {
+                set_songs_open(&app_ns, false);
+                open_preset_set_dialog(&app_ns, &sl_ns, &st_ns, None);
+            });
+            sub.append(&new_set_btn);
 
             let none_btn = Button::new();
             none_btn.add_css_class("song-sub-item");
@@ -2856,6 +2920,671 @@ fn refresh_songs_add_btn(a: &App) {
         btn.set_label("+ Add / Separate Song");
         btn.remove_css_class("stem-running");
     }
+}
+
+fn sync_app_after_preset_set_change(
+    app: &Rc<RefCell<App>>,
+    slug: &str,
+    deleted_id: Option<&str>,
+    updated_id: Option<&str>,
+) {
+    let switch_inst: Option<String> = {
+        let mut a = app.borrow_mut();
+        invalidate_songs_cache(&mut a);
+        let cfg = load_songs_cfg(&mut a);
+        let all_p = all_presets_list();
+        let fresh_sets = if a.song.as_ref().map(|s| s.slug == slug).unwrap_or(false) {
+            if let Some(entry) = cfg
+                .get("songs")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
+            {
+                let linked = song_store::song_linked_presets(&cfg, entry, &all_p);
+                let psets = song_store::resolve_song_preset_sets(entry, &linked);
+                if let Some(ref mut s) = a.song {
+                    s.linked = linked;
+                    s.preset_sets = psets.clone();
+                }
+                psets
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        let mut next_inst = None;
+        if let Some(del_id) = deleted_id {
+            let active_match = a.active_preset_set.as_ref().map(|s| s.id == del_id).unwrap_or(false);
+            let pref_match = a.last_preset_set_id == del_id;
+            if active_match {
+                a.active_preset_set = None;
+                a.preset_uuid.clear();
+                a.preset_name.clear();
+                a.preset_bank.clear();
+                a.active_preset_linked_slug.clear();
+                a.auto_last_key = None;
+                a.active_scene = None;
+            }
+            if pref_match {
+                a.last_preset_set_id.clear();
+            }
+            if active_match || pref_match {
+                save_current_prefs(&a);
+            }
+        }
+        if let Some(upd_id) = updated_id {
+            let active_match = a.active_preset_set.as_ref().map(|s| s.id == upd_id).unwrap_or(false);
+            if active_match {
+                if let Some(new_set) = fresh_sets.iter().find(|s| s.id == upd_id).cloned() {
+                    a.preset_name = new_set.label.clone();
+                    if !new_set.member_uuids.iter().any(|u| u == &a.preset_uuid) {
+                        a.preset_uuid = new_set.member_uuids.first().cloned().unwrap_or_default();
+                    }
+                    let cap = new_set.scene_count();
+                    a.active_scene = a.active_scene.map(|sc| sc.clamp(1, cap));
+                    if new_set.instrument != a.timeline_inst {
+                        next_inst = Some(new_set.instrument.clone());
+                    }
+                    a.active_preset_set = Some(new_set);
+                    a.auto_last_key = None;
+                }
+            }
+        }
+        next_inst
+    };
+    if let Some(ik) = switch_inst {
+        set_timeline_inst(app, &ik);
+    }
+    rebuild_scene_semaphore(app);
+    refresh_player_widgets(&app.borrow());
+    if app.borrow().songs_open {
+        rebuild_songs_rows(app);
+    }
+}
+
+fn open_preset_set_dialog(
+    app: &Rc<RefCell<App>>,
+    slug: &str,
+    song_title: &str,
+    edit_set: Option<song_store::PresetSet>,
+) {
+    struct EditorState {
+        instrument: String,
+        members: Vec<String>,
+        show_all: bool,
+    }
+
+    let (parent, cfg, all_presets, pc_map, default_inst) = {
+        let mut a = app.borrow_mut();
+        let cfg = load_songs_cfg(&mut a);
+        let default_inst = if a.timeline_inst == "guitar" {
+            "guitar".to_string()
+        } else {
+            "bass".to_string()
+        };
+        (
+            a.win.clone(),
+            cfg,
+            all_presets_list(),
+            crate::midi::load_preset_pc_map(),
+            default_inst,
+        )
+    };
+
+    let song_entry = cfg
+        .get("songs")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({ "slug": slug, "title": song_title }));
+    let linked = song_store::song_linked_presets(&cfg, &song_entry, &all_presets);
+    let prefixes = song_store::song_match_prefixes(&song_entry);
+    let existing_records = song_store::parse_song_preset_sets(&song_entry);
+    let editing_id = edit_set.as_ref().map(|s| s.id.clone());
+    let claimed_by_other_manual: std::collections::HashSet<String> = existing_records
+        .iter()
+        .filter(|r| {
+            r.origin == song_store::PresetSetOrigin::Manual
+                && editing_id.as_deref() != Some(r.id.as_str())
+        })
+        .flat_map(|r| r.members.iter().cloned())
+        .collect();
+    let linked_uuids: std::collections::HashSet<String> = linked
+        .bass
+        .iter()
+        .chain(linked.guitar.iter())
+        .map(|p| p.uuid.clone())
+        .collect();
+    let preset_by_uuid: std::collections::HashMap<String, song_store::PresetInfo> = all_presets
+        .iter()
+        .cloned()
+        .map(|p| (p.uuid.clone(), p))
+        .collect();
+
+    let init_inst = edit_set
+        .as_ref()
+        .map(|s| {
+            if s.instrument == "guitar" {
+                "guitar".to_string()
+            } else {
+                "bass".to_string()
+            }
+        })
+        .unwrap_or(default_inst);
+    let init_label = edit_set.as_ref().map(|s| s.label.clone()).unwrap_or_default();
+    let init_members = edit_set
+        .as_ref()
+        .map(|s| s.member_uuids.clone())
+        .unwrap_or_default();
+
+    let dwin = Window::builder()
+        .title(if editing_id.is_some() {
+            "Edit Preset Set"
+        } else {
+            "New Preset Set"
+        })
+        .default_width(500)
+        .resizable(true)
+        .modal(true)
+        .transient_for(&parent)
+        .build();
+    dwin.add_css_class("stem-dialog");
+
+    let key_ctrl = EventControllerKey::new();
+    let dwin_esc = dwin.clone();
+    key_ctrl.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk4::gdk::Key::Escape {
+            dwin_esc.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    dwin.add_controller(key_ctrl);
+
+    let root = gtk4::Box::new(Orientation::Vertical, 10);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+
+    let song_lbl = Label::builder()
+        .label(&format!("Song: {song_title}"))
+        .xalign(0.0)
+        .build();
+    song_lbl.add_css_class("song-row-dur");
+    root.append(&song_lbl);
+
+    let name_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    let name_lbl = Label::builder().label("Name").xalign(0.0).build();
+    name_lbl.add_css_class("loop-hdr");
+    name_lbl.set_size_request(76, -1);
+    let name_entry = Entry::builder()
+        .placeholder_text("e.g. Live Rig")
+        .hexpand(true)
+        .build();
+    name_entry.set_text(&init_label);
+    name_entry.add_css_class("edit-time");
+    name_row.append(&name_lbl);
+    name_row.append(&name_entry);
+    root.append(&name_row);
+
+    let inst_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    let inst_lbl = Label::builder().label("Instrument").xalign(0.0).build();
+    inst_lbl.add_css_class("loop-hdr");
+    inst_lbl.set_size_request(76, -1);
+    let inst_seg = gtk4::Box::new(Orientation::Horizontal, 2);
+    inst_seg.add_css_class("seg-group");
+    let bass_btn = Button::with_label("Bass");
+    bass_btn.add_css_class("seg-btn");
+    bass_btn.set_focusable(false);
+    bass_btn.set_focus_on_click(false);
+    let guitar_btn = Button::with_label("Guitar");
+    guitar_btn.add_css_class("seg-btn");
+    guitar_btn.set_focusable(false);
+    guitar_btn.set_focus_on_click(false);
+    inst_seg.append(&bass_btn);
+    inst_seg.append(&guitar_btn);
+    inst_row.append(&inst_lbl);
+    inst_row.append(&inst_seg);
+    root.append(&inst_row);
+
+    let sel_hdr_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    let sel_hdr = Label::builder().label("SELECTED PRESETS (2–4)").xalign(0.0).hexpand(true).build();
+    sel_hdr.add_css_class("loop-hdr");
+    let sel_count_lbl = Label::builder().label("").xalign(1.0).build();
+    sel_count_lbl.add_css_class("song-row-dur");
+    sel_hdr_row.append(&sel_hdr);
+    sel_hdr_row.append(&sel_count_lbl);
+    root.append(&sel_hdr_row);
+
+    let sel_box = gtk4::Box::new(Orientation::Vertical, 4);
+    root.append(&sel_box);
+
+    let avail_hdr_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    let avail_hdr = Label::builder().label("AVAILABLE PRESETS").xalign(0.0).hexpand(true).build();
+    avail_hdr.add_css_class("loop-hdr");
+    let show_all_chk = CheckButton::with_label("Show all presets");
+    show_all_chk.set_focusable(false);
+    avail_hdr_row.append(&avail_hdr);
+    avail_hdr_row.append(&show_all_chk);
+    root.append(&avail_hdr_row);
+
+    let avail_scroll = ScrolledWindow::new();
+    avail_scroll.add_css_class("edit-scroll");
+    avail_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    avail_scroll.set_propagate_natural_height(true);
+    avail_scroll.set_min_content_height(110);
+    avail_scroll.set_max_content_height(200);
+    let avail_box = gtk4::Box::new(Orientation::Vertical, 4);
+    avail_scroll.set_child(Some(&avail_box));
+    root.append(&avail_scroll);
+
+    let err_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
+    err_lbl.add_css_class("pset-err-lbl");
+    err_lbl.set_visible(false);
+    root.append(&err_lbl);
+
+    let footer = gtk4::Box::new(Orientation::Horizontal, 8);
+    let del_btn = Button::with_label("Delete");
+    del_btn.add_css_class("stem-cancel-btn");
+    del_btn.set_focusable(false);
+    del_btn.set_focus_on_click(false);
+    del_btn.set_visible(editing_id.is_some());
+    footer.append(&del_btn);
+
+    let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    footer.append(&spacer);
+
+    let cancel_btn = Button::with_label("Cancel");
+    cancel_btn.add_css_class("seg-btn");
+    cancel_btn.set_focusable(false);
+    cancel_btn.set_focus_on_click(false);
+    let dwin_cancel = dwin.clone();
+    cancel_btn.connect_clicked(move |_| dwin_cancel.close());
+    footer.append(&cancel_btn);
+
+    let save_btn = Button::with_label(if editing_id.is_some() {
+        "Save Changes"
+    } else {
+        "Create Preset Set"
+    });
+    save_btn.add_css_class("stem-primary-btn");
+    save_btn.set_focusable(false);
+    save_btn.set_focus_on_click(false);
+    footer.append(&save_btn);
+    root.append(&footer);
+
+    dwin.set_child(Some(&root));
+
+    let state = Rc::new(RefCell::new(EditorState {
+        instrument: init_inst,
+        members: init_members,
+        show_all: false,
+    }));
+
+    let rebuild_fn: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let sync_save_btn = {
+        let name_entry_c = name_entry.clone();
+        let save_btn_c = save_btn.clone();
+        let state_c = state.clone();
+        Rc::new(move || {
+            let n = state_c.borrow().members.len();
+            let valid_name = !name_entry_c.text().trim().is_empty();
+            let valid_count =
+                (song_store::MIN_PRESET_SET_MEMBERS..=song_store::MAX_PRESET_SET_MEMBERS).contains(&n);
+            save_btn_c.set_sensitive(valid_name && valid_count);
+        })
+    };
+
+    let rebuild_cb: Rc<dyn Fn()> = {
+        let state_c = state.clone();
+        let bass_btn_c = bass_btn.clone();
+        let guitar_btn_c = guitar_btn.clone();
+        let sel_count_c = sel_count_lbl.clone();
+        let sel_box_c = sel_box.clone();
+        let avail_box_c = avail_box.clone();
+        let err_lbl_c = err_lbl.clone();
+        let linked_c = linked.clone();
+        let linked_uuids_c = linked_uuids.clone();
+        let all_presets_c = all_presets.clone();
+        let preset_by_uuid_c = preset_by_uuid.clone();
+        let claimed_c = claimed_by_other_manual.clone();
+        let pc_map_c = pc_map.clone();
+        let song_title_c = song_title.to_string();
+        let prefixes_c = prefixes.clone();
+        let sync_save_c = sync_save_btn.clone();
+        let rebuild_holder = rebuild_fn.clone();
+
+        Rc::new(move || {
+            let (inst, members, show_all) = {
+                let st = state_c.borrow();
+                (st.instrument.clone(), st.members.clone(), st.show_all)
+            };
+            if inst == "guitar" {
+                guitar_btn_c.add_css_class("seg-on");
+                bass_btn_c.remove_css_class("seg-on");
+            } else {
+                bass_btn_c.add_css_class("seg-on");
+                guitar_btn_c.remove_css_class("seg-on");
+            }
+
+            let count_txt = if members.len() < song_store::MIN_PRESET_SET_MEMBERS {
+                format!(
+                    "{} / {} selected · need at least {}",
+                    members.len(),
+                    song_store::MAX_PRESET_SET_MEMBERS,
+                    song_store::MIN_PRESET_SET_MEMBERS
+                )
+            } else {
+                format!(
+                    "{} / {} selected · {} Scenes",
+                    members.len(),
+                    song_store::MAX_PRESET_SET_MEMBERS,
+                    members.len() * 4
+                )
+            };
+            sel_count_c.set_label(&count_txt);
+
+            clear_box(&sel_box_c);
+            if members.is_empty() {
+                let empty = Label::builder()
+                    .label("Add 2–4 Presets below in the order you want Scenes 1..N.")
+                    .xalign(0.0)
+                    .build();
+                empty.add_css_class("edit-empty");
+                sel_box_c.append(&empty);
+            } else {
+                let len = members.len();
+                for (idx, uuid) in members.iter().enumerate() {
+                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                    row.add_css_class("pset-sel-row");
+                    let range_lbl = Label::builder()
+                        .label(&preset_set_scene_range_label(idx))
+                        .build();
+                    range_lbl.add_css_class("pset-range-pill");
+                    row.append(&range_lbl);
+
+                    let display = preset_by_uuid_c
+                        .get(uuid)
+                        .map(|p| song_store::preset_short_label(&p.name, &song_title_c, &prefixes_c))
+                        .unwrap_or_else(|| format!("Missing ({uuid})"));
+                    let nl = Label::builder()
+                        .label(&display)
+                        .xalign(0.0)
+                        .hexpand(true)
+                        .build();
+                    nl.add_css_class("song-row-title");
+                    nl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
+                    row.append(&nl);
+
+                    if !pc_map_c.contains_key(uuid) {
+                        let pill = Label::builder().label("Sync MIDI").build();
+                        pill.add_css_class("song-pill");
+                        pill.add_css_class("song-pill-warn");
+                        row.append(&pill);
+                    }
+
+                    let up_btn = Button::with_label("↑");
+                    up_btn.add_css_class("pset-order-btn");
+                    up_btn.set_focusable(false);
+                    up_btn.set_focus_on_click(false);
+                    up_btn.set_sensitive(idx > 0);
+                    let st_u = state_c.clone();
+                    let rh_u = rebuild_holder.clone();
+                    let err_u = err_lbl_c.clone();
+                    up_btn.connect_clicked(move |_| {
+                        if reorder_preset_set_members(&mut st_u.borrow_mut().members, idx, -1) {
+                            err_u.set_visible(false);
+                            if let Some(ref f) = *rh_u.borrow() {
+                                f();
+                            }
+                        }
+                    });
+                    row.append(&up_btn);
+
+                    let dn_btn = Button::with_label("↓");
+                    dn_btn.add_css_class("pset-order-btn");
+                    dn_btn.set_focusable(false);
+                    dn_btn.set_focus_on_click(false);
+                    dn_btn.set_sensitive(idx + 1 < len);
+                    let st_d = state_c.clone();
+                    let rh_d = rebuild_holder.clone();
+                    let err_d = err_lbl_c.clone();
+                    dn_btn.connect_clicked(move |_| {
+                        if reorder_preset_set_members(&mut st_d.borrow_mut().members, idx, 1) {
+                            err_d.set_visible(false);
+                            if let Some(ref f) = *rh_d.borrow() {
+                                f();
+                            }
+                        }
+                    });
+                    row.append(&dn_btn);
+
+                    let rm_btn = Button::with_label("×");
+                    rm_btn.add_css_class("edit-del");
+                    rm_btn.set_focusable(false);
+                    rm_btn.set_focus_on_click(false);
+                    let st_r = state_c.clone();
+                    let rh_r = rebuild_holder.clone();
+                    let err_r = err_lbl_c.clone();
+                    let uuid_r = uuid.clone();
+                    rm_btn.connect_clicked(move |_| {
+                        st_r.borrow_mut().members.retain(|u| u != &uuid_r);
+                        err_r.set_visible(false);
+                        if let Some(ref f) = *rh_r.borrow() {
+                            f();
+                        }
+                    });
+                    row.append(&rm_btn);
+
+                    sel_box_c.append(&row);
+                }
+            }
+
+            clear_box(&avail_box_c);
+            let selected_set: std::collections::HashSet<&str> =
+                members.iter().map(|s| s.as_str()).collect();
+            let mut shown_uuids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut candidates: Vec<(&song_store::PresetInfo, bool)> = Vec::new();
+            for p in linked_c.get(&inst) {
+                if !selected_set.contains(p.uuid.as_str())
+                    && !claimed_c.contains(&p.uuid)
+                    && shown_uuids.insert(p.uuid.as_str())
+                {
+                    candidates.push((p, true));
+                }
+            }
+            if show_all {
+                for p in &all_presets_c {
+                    if song_store::infer_instrument_from_bank(&p.bank) == inst
+                        && !selected_set.contains(p.uuid.as_str())
+                        && !claimed_c.contains(&p.uuid)
+                        && shown_uuids.insert(p.uuid.as_str())
+                    {
+                        let is_linked = linked_uuids_c.contains(&p.uuid);
+                        candidates.push((p, is_linked));
+                    }
+                }
+            }
+
+            if candidates.is_empty() {
+                let msg = if show_all {
+                    "No more available Presets for this Instrument."
+                } else {
+                    "No more linked Presets for this Song. Enable \"Show all presets\" to include others."
+                };
+                let empty = Label::builder().label(msg).xalign(0.0).wrap(true).build();
+                empty.add_css_class("edit-empty");
+                avail_box_c.append(&empty);
+            } else {
+                let can_add = members.len() < song_store::MAX_PRESET_SET_MEMBERS;
+                for (p, is_linked) in candidates {
+                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                    row.add_css_class("pset-avail-row");
+                    let nl = Label::builder()
+                        .label(&p.name)
+                        .xalign(0.0)
+                        .hexpand(true)
+                        .build();
+                    nl.add_css_class("song-row-title");
+                    nl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
+                    row.append(&nl);
+
+                    if !is_linked {
+                        let pill = Label::builder().label("Unlinked").build();
+                        pill.add_css_class("song-pill");
+                        row.append(&pill);
+                    }
+                    if !pc_map_c.contains_key(&p.uuid) {
+                        let pill = Label::builder().label("Sync MIDI").build();
+                        pill.add_css_class("song-pill");
+                        pill.add_css_class("song-pill-warn");
+                        row.append(&pill);
+                    }
+
+                    let add_btn = Button::with_label("+ Add");
+                    add_btn.add_css_class("pset-order-btn");
+                    add_btn.set_focusable(false);
+                    add_btn.set_focus_on_click(false);
+                    add_btn.set_sensitive(can_add);
+                    let st_a = state_c.clone();
+                    let rh_a = rebuild_holder.clone();
+                    let err_a = err_lbl_c.clone();
+                    let uuid_a = p.uuid.clone();
+                    add_btn.connect_clicked(move |_| {
+                        let mut st = st_a.borrow_mut();
+                        if st.members.len() < song_store::MAX_PRESET_SET_MEMBERS
+                            && !st.members.iter().any(|u| u == &uuid_a)
+                        {
+                            st.members.push(uuid_a.clone());
+                        }
+                        drop(st);
+                        err_a.set_visible(false);
+                        if let Some(ref f) = *rh_a.borrow() {
+                            f();
+                        }
+                    });
+                    row.append(&add_btn);
+                    avail_box_c.append(&row);
+                }
+            }
+
+            sync_save_c();
+        })
+    };
+    *rebuild_fn.borrow_mut() = Some(rebuild_cb.clone());
+
+    let sync_save_ne = sync_save_btn.clone();
+    let err_ne = err_lbl.clone();
+    name_entry.connect_changed(move |_| {
+        err_ne.set_visible(false);
+        sync_save_ne();
+    });
+
+    for (btn, target_inst) in [(&bass_btn, "bass"), (&guitar_btn, "guitar")] {
+        let st_i = state.clone();
+        let rf_i = rebuild_cb.clone();
+        let pmap_i = preset_by_uuid.clone();
+        let err_i = err_lbl.clone();
+        btn.connect_clicked(move |_| {
+            let mut st = st_i.borrow_mut();
+            if st.instrument == target_inst {
+                return;
+            }
+            st.instrument = target_inst.to_string();
+            st.members.retain(|u| {
+                pmap_i
+                    .get(u)
+                    .map(|p| song_store::infer_instrument_from_bank(&p.bank) == target_inst)
+                    .unwrap_or(false)
+            });
+            drop(st);
+            err_i.set_visible(false);
+            rf_i();
+        });
+    }
+
+    let st_sa = state.clone();
+    let rf_sa = rebuild_cb.clone();
+    show_all_chk.connect_toggled(move |chk| {
+        st_sa.borrow_mut().show_all = chk.is_active();
+        rf_sa();
+    });
+
+    if let Some(ref id_del_src) = editing_id {
+        let app_del = app.clone();
+        let slug_del = slug.to_string();
+        let id_del = id_del_src.clone();
+        let err_del = err_lbl.clone();
+        let dwin_del = dwin.clone();
+        del_btn.connect_clicked(move |_| {
+            match song_store::delete_manual_preset_set(&songs_file_path(), &slug_del, &id_del) {
+                Ok(_) => {
+                    sync_app_after_preset_set_change(&app_del, &slug_del, Some(&id_del), None);
+                    dwin_del.close();
+                }
+                Err(e) => {
+                    err_del.set_label(&format!("Delete failed: {e}"));
+                    err_del.set_visible(true);
+                }
+            }
+        });
+    }
+
+    {
+        let app_sv = app.clone();
+        let slug_sv = slug.to_string();
+        let title_sv = song_title.to_string();
+        let edit_id_sv = editing_id.clone();
+        let linked_uuids_sv = linked_uuids.clone();
+        let name_entry_sv = name_entry.clone();
+        let state_sv = state.clone();
+        let err_sv = err_lbl.clone();
+        let dwin_sv = dwin.clone();
+        save_btn.connect_clicked(move |_| {
+            let label = name_entry_sv.text().to_string();
+            let (inst, members) = {
+                let st = state_sv.borrow();
+                (st.instrument.clone(), st.members.clone())
+            };
+            let songs_file = songs_file_path();
+            let res = if let Some(ref id) = edit_id_sv {
+                song_store::update_manual_preset_set(&songs_file, &slug_sv, id, &label, &inst, &members)
+            } else {
+                song_store::create_manual_preset_set(&songs_file, &slug_sv, &label, &inst, &members)
+            };
+            match res {
+                Ok(saved) => {
+                    for uuid in &saved.members {
+                        if !linked_uuids_sv.contains(uuid) {
+                            let _ = song_store::link_preset_to_song(
+                                &songs_file,
+                                uuid,
+                                &slug_sv,
+                                &title_sv,
+                            );
+                        }
+                    }
+                    sync_app_after_preset_set_change(
+                        &app_sv,
+                        &slug_sv,
+                        None,
+                        Some(&saved.id),
+                    );
+                    dwin_sv.close();
+                }
+                Err(e) => {
+                    err_sv.set_label(&e.to_string());
+                    err_sv.set_visible(true);
+                }
+            }
+        });
+    }
+
+    rebuild_cb();
+    dwin.present();
 }
 
 fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
@@ -12163,5 +12892,23 @@ mod tests {
         assert_eq!(map_footswitch_scene(2, Some(5), 8), Some(6));
         assert_eq!(map_footswitch_scene(4, Some(9), 12), Some(12));
         assert_eq!(map_footswitch_scene(5, Some(1), 16), None);
+    }
+
+    #[test]
+    fn test_preset_set_editor_reorder_and_scene_range_labels() {
+        assert_eq!(preset_set_scene_range_label(0), "S1–4");
+        assert_eq!(preset_set_scene_range_label(1), "S5–8");
+        assert_eq!(preset_set_scene_range_label(2), "S9–12");
+        assert_eq!(preset_set_scene_range_label(3), "S13–16");
+
+        let mut members = vec!["u1".to_string(), "u2".to_string(), "u3".to_string()];
+        assert!(!reorder_preset_set_members(&mut members, 0, -1));
+        assert!(!reorder_preset_set_members(&mut members, 2, 1));
+        assert!(!reorder_preset_set_members(&mut members, 5, -1));
+        assert!(reorder_preset_set_members(&mut members, 2, -1));
+        assert_eq!(members, vec!["u1", "u3", "u2"]);
+        assert!(reorder_preset_set_members(&mut members, 0, 1));
+        assert_eq!(members, vec!["u3", "u1", "u2"]);
+        assert!(!reorder_preset_set_members(&mut members, 1, 0));
     }
 }
