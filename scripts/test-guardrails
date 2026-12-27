@@ -110,6 +110,36 @@ assert_contains "$out" ":11:" "std::process::Command fixture"
 assert_contains "$out" "std::process::Command" "std::process::Command fixture"
 echo "PASS: pure-domain std::process::Command negative fixture"
 
+# Test 2b: Raw byte string literal and char literal do not confuse scanning
+raw_byte_ok_repo="$TMPDIR_ROOT/raw-byte-ok"
+make_valid_repo "$raw_byte_ok_repo"
+cat >>"$raw_byte_ok_repo/src/prefs.rs" <<'EOF'
+pub fn ok_literals() {
+    let _b = br"x"; // gtk4::Application comment after raw byte string
+    let _br = br#"hello"#; // libc::getpid comment after hashed raw byte string
+    let _q = '"';
+    let _bq = b'"';
+    let _e = '\'';
+}
+EOF
+raw_byte_ok_out="$("$CHECK_GUARDRAILS" "$raw_byte_ok_repo" 2>&1)" \
+  || fail "raw byte / char literal ok fixture failed: $raw_byte_ok_out"
+echo "PASS: pure-domain raw byte string and char literal pass fixture"
+
+char_bad_repo="$TMPDIR_ROOT/char-bad-gtk"
+make_valid_repo "$char_bad_repo"
+cat >>"$char_bad_repo/src/prefs.rs" <<'EOF'
+pub fn bad_after_quote_char() {
+    let _q = '"';
+    let _ = gtk4::Application::default();
+}
+EOF
+out="$(run_expect_fail "gtk4 after quote char fixture" "$CHECK_GUARDRAILS" "$char_bad_repo")"
+assert_contains "$out" "src/prefs.rs" "gtk4 after quote char fixture"
+assert_contains "$out" ":3:" "gtk4 after quote char fixture"
+assert_contains "$out" "gtk4::" "gtk4 after quote char fixture"
+echo "PASS: pure-domain gtk4 after quote char literal caught"
+
 # Test 3: Dead doc-pointer negative fixture + valid fixture
 doc_ok_repo="$TMPDIR_ROOT/doc-ok"
 make_valid_repo "$doc_ok_repo"
@@ -148,6 +178,13 @@ if [[ "$wrapper_out" != "/custom/wrapper" ]]; then
   fail "custom RUSTC_WRAPPER test: expected '/custom/wrapper', got '$wrapper_out'"
 fi
 echo "PASS: explicit RUSTC_WRAPPER preserved"
+
+wrapper_out="$(env -u RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER="/custom/cargo-wrapper" PATH="$stub_bin:$PATH" "$CHECK_SCRIPT" --print-rustc-wrapper)" \
+  || fail "CARGO_BUILD_RUSTC_WRAPPER test failed"
+if [[ "$wrapper_out" != "<unset>" ]]; then
+  fail "CARGO_BUILD_RUSTC_WRAPPER test: expected '<unset>', got '$wrapper_out'"
+fi
+echo "PASS: RUSTC_WRAPPER stays <unset> when CARGO_BUILD_RUSTC_WRAPPER is set"
 
 empty_bin="$TMPDIR_ROOT/empty-bin"
 mkdir -p "$empty_bin"

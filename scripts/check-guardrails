@@ -26,15 +26,15 @@ root = pathlib.Path(sys.argv[1]).resolve()
 modules = sys.argv[2:]
 
 FORBIDDEN_PATTERNS = [
-    ("gtk4", re.compile(r"\bgtk4::")),
-    ("gtk4", re.compile(r"\buse\s+(?:::)?gtk4(?:\s|;|::|\{)")),
-    ("gtk4", re.compile(r"\bextern\s+crate\s+gtk4\b")),
-    ("libc", re.compile(r"\blibc::")),
-    ("libc", re.compile(r"\buse\s+(?:::)?libc(?:\s|;|::|\{)")),
-    ("libc", re.compile(r"\bextern\s+crate\s+libc\b")),
-    ("std::process", re.compile(r"\bstd::process::Command\b")),
-    ("std::process", re.compile(r"\bprocess::Command\b")),
-    ("std::process", re.compile(r"\buse\s+(?:::)?std::process(?:\s|;|::|\{)")),
+    re.compile(r"\bgtk4::"),
+    re.compile(r"\buse\s+(?:::)?gtk4(?:\s|;|::|\{)"),
+    re.compile(r"\bextern\s+crate\s+gtk4\b"),
+    re.compile(r"\blibc::"),
+    re.compile(r"\buse\s+(?:::)?libc(?:\s|;|::|\{)"),
+    re.compile(r"\bextern\s+crate\s+libc\b"),
+    re.compile(r"\bstd::process::Command\b"),
+    re.compile(r"\bprocess::Command\b"),
+    re.compile(r"\buse\s+(?:::)?std::process(?:\s|;|::|\{)"),
 ]
 
 
@@ -72,13 +72,20 @@ def strip_rust_comments(source: str) -> str:
             out.append(" ")
             continue
 
-        # Raw string literal: r"...", r#"..."#, br"..."
-        if ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
-            j = i + 1
+        # Raw string literal: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#
+        at_boundary = i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")
+        raw_prefix_len = 0
+        if at_boundary:
+            if ch == "r":
+                raw_prefix_len = 1
+            elif ch in ("b", "c") and nxt == "r":
+                raw_prefix_len = 2
+        if raw_prefix_len:
+            j = i + raw_prefix_len
             while j < n and source[j] == "#":
                 j += 1
             if j < n and source[j] == '"':
-                hashes = j - (i + 1)
+                hashes = j - (i + raw_prefix_len)
                 end_delim = '"' + ("#" * hashes)
                 out.append(source[i : j + 1])
                 i = j + 1
@@ -89,6 +96,27 @@ def strip_rust_comments(source: str) -> str:
                         break
                     out.append(source[i])
                     i += 1
+                continue
+
+        # Char / byte-char literal: 'a', '\'', '"', b'"', b'\''
+        char_q = -1
+        if ch == "'":
+            char_q = i
+        elif ch == "b" and nxt == "'" and at_boundary:
+            char_q = i + 1
+        if char_q >= 0:
+            if char_q + 1 < n and source[char_q + 1] == "\\":
+                k = char_q + 3
+                limit = min(n, char_q + 12)
+                while k < limit and source[k] not in ("\n", "'"):
+                    k += 1
+                if k < limit and source[k] == "'":
+                    out.append(source[i : k + 1])
+                    i = k + 1
+                    continue
+            elif char_q + 2 < n and source[char_q + 1] != "\n" and source[char_q + 2] == "'":
+                out.append(source[i : char_q + 3])
+                i = char_q + 3
                 continue
 
         # Normal string literal: "..."
@@ -171,7 +199,7 @@ for rel in modules:
     raw = path.read_text(encoding="utf-8")
     stripped = strip_rust_comments(raw)
     for line_no, line in enumerate(stripped.splitlines(), start=1):
-        for _category, pattern in FORBIDDEN_PATTERNS:
+        for pattern in FORBIDDEN_PATTERNS:
             match = pattern.search(line)
             if match:
                 errors.append(
