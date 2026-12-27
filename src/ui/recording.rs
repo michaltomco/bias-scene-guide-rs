@@ -326,12 +326,11 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             });
             let dz_begin = drop_zone_opt.clone();
             drag_src.connect_drag_begin(move |_, _| {
-                if is_grouped {
-                    if let Some(ref dz) = dz_begin {
+                if is_grouped
+                    && let Some(ref dz) = dz_begin {
                         dz.set_visible(true);
                         dz.add_css_class("rec-drop-active");
                     }
-                }
             });
             let dz_end = drop_zone_opt.clone();
             drag_src.connect_drag_end(move |_, _, _| {
@@ -357,15 +356,14 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             let b_drop = b.clone();
             drop_t.connect_drop(move |_, value, _, _| {
                 b_drop.remove_css_class("rec-slot-drop-hover");
-                if let Ok(src_idx_i32) = value.get::<i32>() {
-                    if src_idx_i32 >= 0 {
+                if let Ok(src_idx_i32) = value.get::<i32>()
+                    && src_idx_i32 >= 0 {
                         let src_idx = src_idx_i32 as usize;
                         if src_idx != i {
                             group_rec_slots(&app_d, src_idx, i);
                             return true;
                         }
                     }
-                }
                 false
             });
             b.add_controller(drop_t);
@@ -403,12 +401,11 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
         let ed_drop = empty_drop.clone();
         empty_dt.connect_drop(move |_, value, _, _| {
             ed_drop.remove_css_class("rec-drop-hover");
-            if let Ok(src_idx_i32) = value.get::<i32>() {
-                if src_idx_i32 >= 0 {
+            if let Ok(src_idx_i32) = value.get::<i32>()
+                && src_idx_i32 >= 0 {
                     ungroup_rec_slot(&app_ug, src_idx_i32 as usize);
                     return true;
                 }
-            }
             false
         });
         empty_drop.add_controller(empty_dt);
@@ -571,8 +568,8 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
     if let Some(pbox) = parts_box_opt {
         pbox.set_visible(show_strip && parts_open);
     }
-    if parts_open {
-        if let Some(plist) = parts_list_opt {
+    if parts_open
+        && let Some(plist) = parts_list_opt {
             clear_box(&plist);
             for (idx, pname) in all_parts {
                 let ib = Button::with_label(&pname);
@@ -594,7 +591,6 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
                 plist.append(&ib);
             }
         }
-    }
 }
 
 pub(super) fn rebuild_rec_layout_from_raw(
@@ -927,7 +923,7 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         let info = gtk4::Box::new(Orientation::Vertical, 1);
         info.set_hexpand(true);
         let top = gtk4::Box::new(Orientation::Horizontal, 6);
-        let title = Label::builder().label(&take.id.replace('_', " ").to_uppercase()).xalign(0.0).build();
+        let title = Label::builder().label(take.id.replace('_', " ").to_uppercase()).xalign(0.0).build();
         title.add_css_class("rec-take-title");
         top.append(&title);
         if is_main {
@@ -943,7 +939,7 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         info.append(&top);
 
         let meta = Label::builder()
-            .label(&format!(
+            .label(format!(
                 "{:.1}s  ·  peak {:.1} dBFS  ·  rms {:.1} dBFS  ·  {}",
                 take.duration, take.peak_dbfs, take.act_rms_dbfs, take.created_at
             ))
@@ -979,11 +975,10 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
             let tid_u = take.id.clone();
             use_b.connect_clicked(move |_| {
                 let s_opt = app_u.borrow().rec_session.clone();
-                if let Some(s) = s_opt {
-                    if let Err(e) = s.set_main_take(&sk_u, &tid_u) {
+                if let Some(s) = s_opt
+                    && let Err(e) = s.set_main_take(&sk_u, &tid_u) {
                         report_rec_error(&mut app_u.borrow_mut(), "failed to set main take", &e);
                     }
-                }
                 rebuild_rec_slot_pills(&app_u);
                 rebuild_rec_takes(&app_u);
             });
@@ -1007,11 +1002,10 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
             if stop_prev {
                 app_d.borrow().rec_preview.stop();
             }
-            if let Some(s) = s_opt {
-                if let Err(e) = s.delete_take(&sk_d, &tid_d) {
+            if let Some(s) = s_opt
+                && let Err(e) = s.delete_take(&sk_d, &tid_d) {
                     report_rec_error(&mut app_d.borrow_mut(), "failed to delete take", &e);
                 }
-            }
             rebuild_rec_slot_pills(&app_d);
             rebuild_rec_takes(&app_d);
         });
@@ -1222,12 +1216,11 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                     a.active_rec_loop(),
                     a.rec_layout.as_ref(),
                     a.rec_tab_canvas.as_ref(),
-                ) {
-                    if let Some(ss) = lp.song_start_s {
+                )
+                    && let Some(ss) = lp.song_start_s {
                         let song_pos = ss + (pos - layout.prefix_s).max(0.0);
                         rtc.set_state(song_pos);
                     }
-                }
             }
             ControlFlow::Continue
         });
@@ -1312,14 +1305,12 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                     failed,
                     error.as_deref(),
                 );
-                if failed > 0 {
-                    if let Some(ref save_err) = last_save_err {
-                        if !save_err.is_empty() {
+                if failed > 0
+                    && let Some(ref save_err) = last_save_err
+                        && !save_err.is_empty() {
                             stop_msg = stop_msg.trim_end_matches('.').to_string();
                             stop_msg.push_str(&format!(": {}", save_err));
                         }
-                    }
-                }
                 set_rec_status(&mut a, stop_msg);
                 sync_play_metronome(&a);
                 refresh_rec_controls(&a);
@@ -1519,9 +1510,9 @@ pub(super) fn start_ctl_ipc_listener(on_req: impl Fn(RecordLaunchRequest) + Send
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() && !line.trim().is_empty() {
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    if v.get("cmd").and_then(|c| c.as_str()) == Some("record") {
+            if reader.read_line(&mut line).is_ok() && !line.trim().is_empty()
+                && let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && v.get("cmd").and_then(|c| c.as_str()) == Some("record") {
                         let slug = v
                             .get("slug")
                             .and_then(|s| s.as_str())
@@ -1534,8 +1525,6 @@ pub(super) fn start_ctl_ipc_listener(on_req: impl Fn(RecordLaunchRequest) + Send
                             .map(PathBuf::from);
                         on_req(RecordLaunchRequest { slug, explicit_dir });
                     }
-                }
-            }
         }
     });
 }

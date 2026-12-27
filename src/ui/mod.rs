@@ -175,11 +175,10 @@ fn resolve_active_timeline_markers(
     active_set: Option<&song_catalog::PresetSet>,
     inst: &str,
 ) -> Vec<Marker> {
-    if let Some(set) = active_set {
-        if set.instrument == inst {
+    if let Some(set) = active_set
+        && set.instrument == inst {
             return set.effective_timeline(&song.timelines).to_vec();
         }
-    }
     song.timelines.get(inst).to_vec()
 }
 
@@ -289,7 +288,7 @@ fn preset_set_scene_range_label(member_idx: usize) -> String {
     format!("S{}–{}", start, start + 3)
 }
 
-fn reorder_preset_set_members(members: &mut Vec<String>, idx: usize, delta: isize) -> bool {
+fn reorder_preset_set_members(members: &mut [String], idx: usize, delta: isize) -> bool {
     if delta == 0 || idx >= members.len() {
         return false;
     }
@@ -308,6 +307,8 @@ enum TabsLoadAction {
     RecomputeSlots,
     ParseFile,
 }
+
+type RawBackingCache = BTreeMap<(String, String), (Arc<Vec<f32>>, WaveformPeaks)>;
 
 fn plan_song_tabs_load(
     force_reload: bool,
@@ -655,7 +656,7 @@ pub struct App {
     rec_session: Option<RecordingSession>,
     rec_slot_idx: usize,
     rec_layout: Option<Arc<PreparedSlotLayout>>,
-    rec_raw_backing_cache: BTreeMap<(String, String), (Arc<Vec<f32>>, WaveformPeaks)>,
+    rec_raw_backing_cache: RawBackingCache,
     rec_decode_gen: u64,
     rec_tabs_visible: bool,
     rec_mix_backing_preview: bool,
@@ -1289,11 +1290,10 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
     if let Some(lbl) = wl_opt {
         lbl.set_label(&format!("{} px", w));
     }
-    if let Some(sc) = ws_opt {
-        if (sc.value() - w as f64).abs() > 0.5 {
+    if let Some(sc) = ws_opt
+        && (sc.value() - w as f64).abs() > 0.5 {
             sc.set_value(w as f64);
         }
-    }
     for (pw, btn) in w_presets {
         if pw == w {
             btn.add_css_class("width-preset-on");
@@ -1304,11 +1304,10 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
     if let Some(lbl) = hl_opt {
         lbl.set_label(&format!("{} px", h));
     }
-    if let Some(sc) = hs_opt {
-        if (sc.value() - h as f64).abs() > 0.5 {
+    if let Some(sc) = hs_opt
+        && (sc.value() - h as f64).abs() > 0.5 {
             sc.set_value(h as f64);
         }
-    }
     for (ph, btn) in h_presets {
         if ph == h {
             btn.add_css_class("width-preset-on");
@@ -1366,8 +1365,8 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
         )
     };
     if let Some(drawer) = drawer_opt {
-        if open {
-            if let (Some(ov), Some(btn)) = (ov_opt, btn_opt.as_ref()) {
+        if open
+            && let (Some(ov), Some(btn)) = (ov_opt, btn_opt.as_ref()) {
                 let top_y = btn
                     .compute_point(&ov, &Point::new(0.0, btn.height() as f32))
                     .map(|pt| (pt.y() as f64 + 4.0).round() as i32)
@@ -1377,7 +1376,6 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
                     drawer.set_margin_top(top_y);
                 }
             }
-        }
         drawer.set_visible(open);
     }
     if let Some(btn) = btn_opt {
@@ -1691,11 +1689,10 @@ fn close_tab_popups(app: &Rc<RefCell<App>>) {
         }
         if a.tabs_settings_open {
             a.tabs_settings_open = false;
-            if let Some(fw) = RootExt::focus(&a.win) {
-                if is_descendant(Some(&fw), a.tab_settings_box.as_ref().map(|b| b.upcast_ref::<Widget>())) {
+            if let Some(fw) = RootExt::focus(&a.win)
+                && is_descendant(Some(&fw), a.tab_settings_box.as_ref().map(|b| b.upcast_ref::<Widget>())) {
                     RootExt::set_focus(&a.win, None::<&Widget>);
                 }
-            }
             ch = true;
         }
         ch
@@ -1754,12 +1751,11 @@ fn render_song_info(
             if loops_changed {
                 a.last_loop_check_pos = None;
                 a.saved_loops = song.loops.clone();
-                if let Some(ref sid) = a.selected_loop_id.clone() {
-                    if !a.saved_loops.iter().any(|x| &x.id == sid) {
+                if let Some(ref sid) = a.selected_loop_id.clone()
+                    && !a.saved_loops.iter().any(|x| &x.id == sid) {
                         cancel_loop_count_in(&mut a);
                         a.selected_loop_id = None;
                     }
-                }
             }
             a.song = Some(song);
             refresh_edit_set_bar(&a);
@@ -1809,12 +1805,11 @@ fn render_song_info(
             };
             if let Some(pi) = pref {
                 let mut a = app.borrow_mut();
-                if let Some(ref sc) = a.tab_score {
-                    if pi < sc.parts.len() {
+                if let Some(ref sc) = a.tab_score
+                    && pi < sc.parts.len() {
                         a.tab_part_idx = pi;
                         recompute_tab_slots(&mut a);
                     }
-                }
             }
             refresh_tabs_widgets(app);
         }
@@ -1950,7 +1945,7 @@ fn render_song_info(
     let width_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
     let width_title = Label::builder().label("WINDOW WIDTH").xalign(0.0).hexpand(true).build();
     width_title.add_css_class("edit-hdr");
-    let width_val_lbl = Label::builder().label(&format!("{} px", init_card_w)).xalign(1.0).width_chars(7).build();
+    let width_val_lbl = Label::builder().label(format!("{} px", init_card_w)).xalign(1.0).width_chars(7).build();
     width_val_lbl.add_css_class("width-val");
     width_hdr.append(&width_title);
     width_hdr.append(&width_val_lbl);
@@ -2036,7 +2031,7 @@ fn render_song_info(
     let height_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
     let height_title = Label::builder().label("WINDOW HEIGHT").xalign(0.0).hexpand(true).build();
     height_title.add_css_class("edit-hdr");
-    let height_val_lbl = Label::builder().label(&format!("{} px", init_card_h)).xalign(1.0).width_chars(7).build();
+    let height_val_lbl = Label::builder().label(format!("{} px", init_card_h)).xalign(1.0).width_chars(7).build();
     height_val_lbl.add_css_class("width-val");
     height_hdr.append(&height_title);
     height_hdr.append(&height_val_lbl);

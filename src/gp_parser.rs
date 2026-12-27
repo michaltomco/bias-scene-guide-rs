@@ -267,11 +267,10 @@ fn parse_xml_dom(xml_bytes: &[u8]) -> Result<XmlNode, String> {
                 }
             }
             Ok(Event::Text(e)) => {
-                if let Some(top) = stack.last_mut() {
-                    if let Ok(t) = e.unescape() {
+                if let Some(top) = stack.last_mut()
+                    && let Ok(t) = e.unescape() {
                         top.text.push_str(&t);
                     }
-                }
             }
             Ok(Event::CData(e)) => {
                 if let Some(top) = stack.last_mut() {
@@ -427,14 +426,12 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
     let mut cur_tempo = initial_tempo;
     for (idx, mb) in master_bars.iter().enumerate() {
         let t_txt = mb.text_at(&["Time"]);
-        if let Some((ns, ds)) = t_txt.split_once('/') {
-            if let (Ok(n), Ok(d)) = (ns.trim().parse::<i32>(), ds.trim().parse::<i32>()) {
-                if n > 0 && d > 0 {
+        if let Some((ns, ds)) = t_txt.split_once('/')
+            && let (Ok(n), Ok(d)) = (ns.trim().parse::<i32>(), ds.trim().parse::<i32>())
+                && n > 0 && d > 0 {
                     cur_num = n;
                     cur_den = d;
                 }
-            }
-        }
         let mut bar_tempo = cur_tempo;
         let mut changes = Vec::new();
         if let Some(evs) = tempo_events.get(&(idx as i32)) {
@@ -521,20 +518,18 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
         let mut bend = false;
         let mut palm_mute = false;
 
-        if let Some(tie_el) = n_el.child("Tie") {
-            if tie_el
+        if let Some(tie_el) = n_el.child("Tie")
+            && tie_el
                 .attr("destination")
                 .map(|s| s.eq_ignore_ascii_case("true"))
                 .unwrap_or(false)
             {
                 tied = true;
             }
-        }
-        if let Some(v) = n_el.text_at(&["AntiAccent"]).chars().next() {
-            if v == '(' || n_el.text_at(&["AntiAccent"]).eq_ignore_ascii_case("normal") {
+        if let Some(v) = n_el.text_at(&["AntiAccent"]).chars().next()
+            && (v == '(' || n_el.text_at(&["AntiAccent"]).eq_ignore_ascii_case("normal")) {
                 ghost = true;
             }
-        }
         if !n_el.text_at(&["Vibrato"]).is_empty() {
             vibrato = true;
         }
@@ -633,8 +628,8 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                 }
             }
         }
-        if tuning_pitches.is_empty() {
-            if let Some(props) = t_el.child("Properties") {
+        if tuning_pitches.is_empty()
+            && let Some(props) = t_el.child("Properties") {
                 for p in props.children_named("Property") {
                     if p.attr("name") == Some("Tuning") {
                         tuning_pitches = parse_int_list(&p.text_at(&["Pitches"]));
@@ -644,7 +639,6 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                     }
                 }
             }
-        }
 
         let is_fretted = !is_perc && !tuning_pitches.is_empty();
         let tuning_htl: Vec<i32> = if is_fretted {
@@ -665,8 +659,8 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
             let mut beats_out = Vec::new();
             if let Some(bel) = bar_el {
                 let voice_ids = parse_int_list(&bel.text_at(&["Voices"]));
-                if let Some(vid) = voice_ids.into_iter().find(|&v| v >= 0) {
-                    if let Some(vel) = voices_by_id.get(&vid.to_string()).copied() {
+                if let Some(vid) = voice_ids.into_iter().find(|&v| v >= 0)
+                    && let Some(vel) = voices_by_id.get(&vid.to_string()).copied() {
                         let beat_ids = parse_int_list(&vel.text_at(&["Beats"]));
                         let bar_quarters = (meta.time_num as f64 * (4.0 / meta.time_den as f64)).max(0.25);
                         let mut raw_beats = Vec::new();
@@ -701,8 +695,8 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                                     let (pn_opt, is_orig, is_dest) =
                                         parse_note(nel, is_perc, is_fretted, str_count);
                                     if let Some(mut pn) = pn_opt {
-                                        if is_fretted && is_dest {
-                                            if let (Some(&pf), Some(cf)) =
+                                        if is_fretted && is_dest
+                                            && let (Some(&pf), Some(cf)) =
                                                 (prev_hopo_origin.get(&pn.string), pn.fret)
                                             {
                                                 if cf > pf {
@@ -711,15 +705,13 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                                                     pn.hopo = "p".to_string();
                                                 }
                                             }
-                                        }
                                         if pn.palm_mute {
                                             beat_pm = true;
                                         }
-                                        if is_orig {
-                                            if let Some(cf) = pn.fret {
+                                        if is_orig
+                                            && let Some(cf) = pn.fret {
                                                 next_hopo.insert(pn.string, cf);
                                             }
-                                        }
                                         notes_list.push(pn);
                                     }
                                 }
@@ -736,7 +728,6 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                             });
                         }
                     }
-                }
             }
             measures.push(TabMeasure {
                 index: meta.index,
@@ -931,13 +922,11 @@ fn extract_gpx_gpif(raw: &[u8]) -> Result<Vec<u8>, String> {
     }
     if &raw[..4] == b"BCFZ" {
         for rev in [false, true] {
-            if let Ok(bcfs) = decompress_bcfz(raw, rev) {
-                if bcfs.starts_with(b"BCFS") {
-                    if let Ok(xml) = extract_bcfs_file(&bcfs, "score.gpif") {
+            if let Ok(bcfs) = decompress_bcfz(raw, rev)
+                && bcfs.starts_with(b"BCFS")
+                    && let Ok(xml) = extract_bcfs_file(&bcfs, "score.gpif") {
                         return Ok(xml);
                     }
-                }
-            }
         }
         return Err("Failed to decompress BCFZ stream in .gpx file".to_string());
     }
@@ -1330,8 +1319,7 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
     let mut cur_tempo = tempo;
     let voices = if ver >= (5, 0) { 2 } else { 1 };
 
-    for m_idx in 0..mc {
-        let hm = &headers[m_idx];
+    for (m_idx, hm) in headers.iter().enumerate().take(mc) {
         let mut bar_tempo = cur_tempo;
         let mut tempo_changes = Vec::new();
         let bar_quarters = (hm.time_num as f64 * (4.0 / hm.time_den as f64)).max(0.25);
@@ -1379,8 +1367,8 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                     if b_flags & 0x08 != 0 {
                         read_beat_fx(&mut r)?;
                     }
-                    if b_flags & 0x10 != 0 {
-                        if let Some(nt) = read_mix_table(&mut r)? {
+                    if b_flags & 0x10 != 0
+                        && let Some(nt) = read_mix_table(&mut r)? {
                             if total_q <= 1e-4 {
                                 bar_tempo = nt;
                                 cur_tempo = nt;
@@ -1389,7 +1377,6 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                                 cur_tempo = nt;
                             }
                         }
-                    }
                     let str_mask = r.u8()?;
                     let mut notes_list = Vec::new();
                     let mut beat_pm = false;
@@ -1758,11 +1745,11 @@ pub fn locate_time(slots: &[PlaybackSlot], t: f64) -> (usize, f64) {
     (idx, frac)
 }
 
-pub fn pick_slot_for_measure<'a>(
-    slots: &'a [PlaybackSlot],
+pub fn pick_slot_for_measure(
+    slots: &[PlaybackSlot],
     measure_idx: usize,
     current_time: f64,
-) -> Option<&'a PlaybackSlot> {
+) -> Option<&PlaybackSlot> {
     let mut best: Option<&PlaybackSlot> = None;
     let mut best_dist = f64::INFINITY;
     for s in slots {

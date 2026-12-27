@@ -110,11 +110,10 @@ impl MidiSwitcher {
                 };
 
                 let emit_scene = |sc: i32| {
-                    if let Some(cc) = cc_w().get(&sc).copied() {
-                        if still_current() {
+                    if let Some(cc) = cc_w().get(&sc).copied()
+                        && still_current() {
                             sink_w(MidiMessage::SceneCC { scene: sc, cc });
                         }
-                    }
                 };
 
                 match cmd {
@@ -127,13 +126,12 @@ impl MidiSwitcher {
                         let same_preset =
                             last_preset.as_deref() == Some(target.preset_uuid.as_str());
                         if same_preset {
-                            if wait_remaining(&mut settle_deadline) {
-                                if let Some(sc) = target.local_scene {
+                            if wait_remaining(&mut settle_deadline)
+                                && let Some(sc) = target.local_scene {
                                     emit_scene(sc);
                                 }
-                            }
-                        } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied() {
-                            if still_current() {
+                        } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied()
+                            && still_current() {
                                 sink_w(MidiMessage::ProgramChange(pc));
                                 last_preset = Some(target.preset_uuid.clone());
                                 {
@@ -141,13 +139,11 @@ impl MidiSwitcher {
                                     st.last_dispatched_preset = last_preset.clone();
                                 }
                                 settle_deadline = Some(Instant::now() + settle_delay);
-                                if wait_remaining(&mut settle_deadline) {
-                                    if let Some(sc) = target.local_scene {
+                                if wait_remaining(&mut settle_deadline)
+                                    && let Some(sc) = target.local_scene {
                                         emit_scene(sc);
                                     }
-                                }
                             }
-                        }
                     }
                 }
 
@@ -321,14 +317,13 @@ pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
         if let Some(stdout) = child.stdout.take() {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
-                if let Some((cc, val)) = parse_aseqdump_cc_line(&line) {
-                    if val > 0 {
+                if let Some((cc, val)) = parse_aseqdump_cc_line(&line)
+                    && val > 0 {
                         let map = BiasLibrary::global().load_scene_cc_map();
                         if let Some((&sc, _)) = map.iter().find(|&(_, &mapped_cc)| mapped_cc == cc) {
                             on_scene(sc);
                         }
                     }
-                }
             }
         }
         let _ = child.wait();

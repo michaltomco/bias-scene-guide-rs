@@ -394,7 +394,7 @@ impl PassAudio {
                 f.read_exact(&mut buf)
                     .map_err(|e| format!("read practice temp file: {e}"))?;
                 out.reserve(count * CHANNELS);
-                for pair in buf.chunks_exact(2) {
+                for pair in buf.as_chunks::<2>().0 {
                     let sample = i16::from_le_bytes([pair[0], pair[1]]);
                     out.push(i16_to_f32(sample));
                 }
@@ -474,6 +474,7 @@ pub struct PracticePass {
 }
 
 impl PracticePass {
+    #[allow(clippy::too_many_arguments)] // single pass-builder constructor with explicit inputs
     pub fn build(
         id: u64,
         label: String,
@@ -2009,11 +2010,10 @@ impl PracticeRecEngine {
             return Ok(Vec::new());
         };
         let events = self.session.step_review(stream.as_mut(), chunk_frames)?;
-        if events.iter().any(|e| matches!(e, PracticeEvent::ReviewEnded)) {
-            if let Some(mut s) = self.playback_stream.take() {
+        if events.iter().any(|e| matches!(e, PracticeEvent::ReviewEnded))
+            && let Some(mut s) = self.playback_stream.take() {
                 s.stop();
             }
-        }
         Ok(events)
     }
 
@@ -2171,9 +2171,9 @@ impl BackingSource for FfmpegBackingSource {
             }
         }
         let frames = total_read / (CHANNELS * 4);
-        for i in 0..(frames * CHANNELS) {
+        for (i, sample) in out.iter_mut().enumerate().take(frames * CHANNELS) {
             let b = i * 4;
-            out[i] = f32::from_le_bytes([
+            *sample = f32::from_le_bytes([
                 self.raw_buf[b],
                 self.raw_buf[b + 1],
                 self.raw_buf[b + 2],

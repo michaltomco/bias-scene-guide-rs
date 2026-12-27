@@ -44,9 +44,11 @@ struct WaveformInner {
     drag_start_x: f64,
     cache_sig: Option<CacheSig>,
     cache_surf: Option<ImageSurface>,
-    on_entry_preview: Rc<RefCell<Option<Box<dyn Fn(f64)>>>>,
-    on_entry_commit: Rc<RefCell<Option<Box<dyn Fn(f64)>>>>,
+    on_entry_preview: EntryCallbackCell,
+    on_entry_commit: EntryCallbackCell,
 }
+
+type EntryCallbackCell = Rc<RefCell<Option<Box<dyn Fn(f64)>>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WaveformPlayMode {

@@ -80,12 +80,11 @@ pub(super) fn worker_loop(shared: Arc<SharedMpv>, transport: &mut dyn MpvTranspo
                     st.worker_busy = true;
                     break WorkerTask::DirtyProps;
                 }
-                if has_runnable_actions(&st) {
-                    if let Some(action) = st.actions.pop_front() {
+                if has_runnable_actions(&st)
+                    && let Some(action) = st.actions.pop_front() {
                         st.worker_busy = true;
                         break WorkerTask::Action(action);
                     }
-                }
                 if st.ready {
                     let now = Instant::now();
                     if st.force_poll || now >= next_poll_at {
@@ -289,16 +288,13 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
         if is_load_preempted(shared, load.load_gen) {
             return;
         }
-        if let Some(res) = transport.send(&json!(["get_property", "duration"]), 250) {
-            if res.get("error").and_then(|v| v.as_str()) == Some("success") {
-                if let Some(d) = res.get("data").and_then(|v| v.as_f64()) {
-                    if d > 0.0 {
+        if let Some(res) = transport.send(&json!(["get_property", "duration"]), 250)
+            && res.get("error").and_then(|v| v.as_str()) == Some("success")
+                && let Some(d) = res.get("data").and_then(|v| v.as_f64())
+                    && d > 0.0 {
                         dur = d;
                         break;
                     }
-                }
-            }
-        }
         let st = shared.state.lock().unwrap();
         if st.shutdown || st.load_gen != load.load_gen {
             return;
@@ -503,9 +499,9 @@ fn worker_poll_once(shared: &SharedMpv, transport: &mut dyn MpvTransport) {
         {
             return;
         }
-        if let Some(ref r) = pos_r {
-            if r.get("error").and_then(|v| v.as_str()) == Some("success") {
-                if let Some(d) = r.get("data").and_then(|v| v.as_f64()) {
+        if let Some(ref r) = pos_r
+            && r.get("error").and_then(|v| v.as_str()) == Some("success")
+                && let Some(d) = r.get("data").and_then(|v| v.as_f64()) {
                     let stale = match (st.seek_guard_until, st.seek_target) {
                         (Some(until), Some(tgt)) if Instant::now() < until => {
                             (d - tgt).abs() > POST_SEEK_STALE_TOLERANCE_SEC
@@ -520,17 +516,13 @@ fn worker_poll_once(shared: &SharedMpv, transport: &mut dyn MpvTransport) {
                         st.has_pos_mono = true;
                     }
                 }
-            }
-        }
-        if let Some(ref r) = pause_r {
-            if r.get("error").and_then(|v| v.as_str()) == Some("success") {
-                if let Some(paused) = r.get("data").and_then(|v| v.as_bool()) {
+        if let Some(ref r) = pause_r
+            && r.get("error").and_then(|v| v.as_str()) == Some("success")
+                && let Some(paused) = r.get("data").and_then(|v| v.as_bool()) {
                     st.playing = !paused;
                 }
-            }
-        }
-        if let Some(ref r) = eof_r {
-            if r.get("error").and_then(|v| v.as_str()) == Some("success")
+        if let Some(ref r) = eof_r
+            && r.get("error").and_then(|v| v.as_str()) == Some("success")
                 && r.get("data").and_then(|v| v.as_bool()) == Some(true)
             {
                 if let (Some(a), true) = (st.loop_a, st.playing) {
@@ -542,7 +534,6 @@ fn worker_poll_once(shared: &SharedMpv, transport: &mut dyn MpvTransport) {
                     st.playing = false;
                 }
             }
-        }
     }
     if let Some(a) = wrap_loop_a {
         transport.send(&json!(["seek", a, "absolute", "exact"]), 300);
@@ -584,6 +575,11 @@ mod tests {
         p.stop_and_close();
     }
 
+    type EnsureStartedHook =
+        Box<dyn FnMut(&dyn Fn(Duration) -> bool, &mut FakeMpvState) -> Option<bool> + Send>;
+    type SendHook =
+        Box<dyn FnMut(&Value, &mut FakeMpvState) -> Option<Option<Value>> + Send>;
+
     struct FakeMpvState {
         alive: bool,
         ensure_started_ok: bool,
@@ -595,9 +591,8 @@ mod tests {
         time_pos: f64,
         pause: bool,
         eof_reached: bool,
-        on_ensure_started:
-            Option<Box<dyn FnMut(&dyn Fn(Duration) -> bool, &mut FakeMpvState) -> Option<bool> + Send>>,
-        on_send: Option<Box<dyn FnMut(&Value, &mut FakeMpvState) -> Option<Option<Value>> + Send>>,
+        on_ensure_started: Option<EnsureStartedHook>,
+        on_send: Option<SendHook>,
     }
 
     impl FakeMpvState {
