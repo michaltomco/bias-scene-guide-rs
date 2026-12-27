@@ -4559,7 +4559,7 @@ fn refresh_tab_follow_btn(a: &App) {
 }
 
 fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
-    let (loaded, score_opt, part_idx, parts_open, settings_open, tcfg, parts_list_opt) = {
+    let (loaded, score_opt, part_idx, parts_open, settings_open, tcfg, parts_list_opt, transpose) = {
         let mut a = app.borrow_mut();
         let cfg = load_songs_cfg(&mut a);
         let tcfg = a
@@ -4640,6 +4640,7 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             a.tabs_settings_open,
             tcfg,
             a.tab_parts_list.clone(),
+            a.player.transpose(),
         )
     };
 
@@ -4658,7 +4659,8 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 let nm = Label::builder().label(&format!("{}. {}", pt.index + 1, pt.name)).xalign(0.0).hexpand(true).build();
                 row.append(&nm);
                 if pt.is_fretted && !pt.tuning_labels.is_empty() {
-                    let meta = Label::builder().label(&gp_parser::format_tuning_short(&pt.tuning_labels)).build();
+                    let labels = gp_parser::transpose_tuning_labels(pt, transpose);
+                    let meta = Label::builder().label(&gp_parser::format_tuning_short(&labels)).build();
                     meta.add_css_class("tab-part-meta");
                     row.append(&meta);
                 }
@@ -5287,9 +5289,18 @@ fn refresh_transpose_widgets(a: &App) {
 
 fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let clamped = crate::mpv::clamp_transpose(semitones);
-    let a = app.borrow();
-    a.player.set_transpose(clamped);
-    refresh_transpose_widgets(&a);
+    let refresh_parts = {
+        let a = app.borrow();
+        a.player.set_transpose(clamped);
+        if let Some(ref tc) = a.tab_canvas {
+            tc.set_transpose(clamped);
+        }
+        refresh_transpose_widgets(&a);
+        a.tab_parts_open && a.tab_score.is_some()
+    };
+    if refresh_parts {
+        refresh_tabs_widgets(app);
+    }
 }
 
 fn set_transpose_open(app: &Rc<RefCell<App>>, open: bool) {
@@ -9985,6 +9996,9 @@ fn render_song_info(
         cancel_hover_timer(&mut a.transpose_hover_timer);
         a.transpose_hover.force_close();
         a.player.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
+        if let Some(ref tc) = a.tab_canvas {
+            tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
+        }
         a.bias_sound_open = false;
         cancel_hover_timer(&mut a.bias_hover_timer);
         a.bias_hover.force_close();
