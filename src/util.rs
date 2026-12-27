@@ -14,14 +14,6 @@ pub fn runtime_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
-pub fn bias_lib_dir() -> PathBuf {
-    home_dir().join("Games/bias-fx2/drive_c/users/steamuser/Documents/PositiveGrid/BIAS_FX2/GlobalPresets")
-}
-
-pub fn midi_file_path() -> PathBuf {
-    bias_lib_dir().parent().unwrap().join("midi.json")
-}
-
 pub fn songs_dir_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/songs")
 }
