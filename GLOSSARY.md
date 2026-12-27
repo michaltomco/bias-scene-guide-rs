@@ -124,3 +124,17 @@ _Avoid_: Rewind buffer, flashback buffer, always-on recorder
 **Practice Recording**:
 A wet (post-BIAS FX 2) stereo capture recorded in Play mode over a **Song** or **Loop** for synchronous in-mix self-review against **Audio Mixes**, distinct from a dry DI **Take** in a **Recording Session**.
 _Avoid_: Play-mode take, wet take, self-review take
+
+### Repertoire & Practice
+
+**Lick**:
+A short, standalone captured audio phrase stored in its own lightweight library (often saved from the **Recall Buffer**) and optionally linked to a **Preset** or **Song**, distinct from a full stem-separated **Song** in the **Song Catalog**.
+_Avoid_: Riff, clip, idea, snippet
+
+**Practice Routine**:
+An ordered queue of practice items (**Songs**, **Loops**, and **Licks**) with optional per-item time targets, serving as both a structured practice session and a timerless play-through setlist.
+_Avoid_: Setlist, playlist, drill list, schedule
+
+**Repertoire**:
+The catalog-wide readiness view across **Songs** and their **Loops**, surfacing rolled-up **Mastery State**, best clean speed, and practice recency across the **Song Catalog**.
+_Avoid_: Progress dashboard, song tracker, readiness board
