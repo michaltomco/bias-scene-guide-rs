@@ -1,0 +1,929 @@
+use super::*;
+
+pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> glib::MainLoop {
+    gtk4::init().expect("Failed to initialize GTK4");
+    let win = Window::new();
+    win.set_title(Some("Fretline"));
+    win.set_resizable(true);
+    win.set_decorated(false);
+
+    let css = CssProvider::new();
+    css.load_from_data(APP_CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(&display, &css, 800);
+    }
+
+    let main_loop = glib::MainLoop::new(None, false);
+    let prefs = prefs::load_prefs(&state_file_path());
+    let auto_switch = prefs.auto_switch;
+    let init_card_w = prefs.card_width;
+    let init_card_h = prefs.card_height;
+    let init_bias_state = hypr::query_bias_state();
+    win.set_default_size(init_card_w, init_card_h);
+
+    let init_live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false);
+    init_live.set_metronome_sound(prefs.metronome_sound);
+    let init_metro = PlayMetronome::new(player.clone(), init_live.clone());
+
+    let (inst_tx, inst_rx) = std::sync::mpsc::channel::<InstrumentAudioState>();
+    let inst_pending = Arc::new(AtomicBool::new(false));
+    let inst_pending_tx = inst_pending.clone();
+    let init_inst_audio = InstrumentAudioWorker::new(move |st| {
+        let _ = inst_tx.send(st);
+        if !inst_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = INST_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
+    let app = Rc::new(RefCell::new(App {
+        win: win.clone(),
+        main_loop: main_loop.clone(),
+        player,
+        catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
+        layout: None,
+        size: (init_card_w, init_card_h),
+        preset_uuid: String::new(),
+        preset_name: String::new(),
+        preset_bank: String::new(),
+        active_preset_set: None,
+        active_preset_linked_slug: String::new(),
+        manual_slug: None,
+        last_song: prefs.last_song.clone(),
+        last_preset_uuid: prefs.last_preset_uuid.clone(),
+        last_preset_set_id: prefs.last_preset_set_id.clone(),
+        bias_state: init_bias_state,
+        bias_launching: false,
+        launch_bias_on_start: prefs.launch_bias_on_start,
+        active_scene: if init_bias_state != BiasWinState::Stopped {
+            Some(BiasLibrary::global().resolve_bias_scene(&prefs.last_preset_uuid))
+        } else {
+            None
+        },
+        song: None,
+        timeline_inst: "bass".to_string(),
+        mix_inst: "bass".to_string(),
+        markers: Vec::new(),
+        cur_pos: 0.0,
+        cur_dur: 0.0,
+        cur_playing: false,
+        cur_mode: "full".to_string(),
+        hover_x: None,
+        dragging: false,
+        drag_start_x: 0.0,
+        auto_switch,
+        auto_last_key: None,
+        songs_open: false,
+        songs_expand: None,
+        nudge_timer: None,
+        card_width: init_card_w,
+        card_height: init_card_h,
+        app_settings_open: false,
+        syncing_width: false,
+        syncing_height: false,
+        width_save_timer: None,
+        dropdowns: ToolbarDropdownManager::default(),
+        dropdown_hover_timers: std::array::from_fn(|_| None),
+        loop_enabled: false,
+        loop_speed: crate::mpv::DEFAULT_SPEED,
+        syncing_loop_speed: Cell::new(false),
+        loop_count_in: prefs.loop_count_in,
+        loop_silent_count_in: prefs.loop_silent_count_in,
+        loop_range: None,
+        saved_loops: Vec::new(),
+        selected_loop_id: None,
+        editing_loop_id: None,
+        editing_loop_entry: None,
+        last_loop_check_pos: None,
+        count_in_timer: None,
+        tabs_open: false,
+        tabs_settings_open: false,
+        tab_parts_open: false,
+        tab_score: None,
+        tab_score_key: None,
+        tab_base_slots: Vec::new(),
+        tab_slots: Vec::new(),
+        tab_part_idx: 0,
+        tab_view_sig: None,
+        tab_smooth_pos: 0.0,
+        tab_smooth_frame_us: 0,
+        tab_clock_rate: 1.0,
+        anim_active: false,
+        tick_id: None,
+        root_box: None,
+        card_overlay: None,
+        player_overlay: None,
+        songs_btn: None,
+        bias_btn: None,
+        bias_icon: None,
+        bias_drawer: None,
+        bias_power_btn: None,
+        bias_power_icon: None,
+        bias_win_btn: None,
+        bias_win_icon: None,
+        scene_semaphore_box: None,
+        scene_btns: Vec::new(),
+        app_settings_btn: None,
+        app_settings_icon: None,
+        app_settings_drawer: None,
+        width_scale: None,
+        width_val_lbl: None,
+        width_preset_btns: Vec::new(),
+        height_scale: None,
+        height_val_lbl: None,
+        height_preset_btns: Vec::new(),
+        songs_drawer: None,
+        songs_scroll: None,
+        songs_rows_box: None,
+        songs_link_box: None,
+        songs_add_btn: None,
+        stem_runner: StemRunner::new(),
+        stem_emit: None,
+        stem_running_slug: None,
+        stem_progress: 0.0,
+        stem_stage: String::new(),
+        stem_log_lines: Vec::new(),
+        stem_last_finished: None,
+        stem_dialog: None,
+        play_btn: None,
+        play_icon: None,
+        mode_btns: BTreeMap::new(),
+        mode_icons: BTreeMap::new(),
+        timeline: None,
+        tl_hover_lbl: None,
+        time_cur: None,
+        count_in_lbl: None,
+        time_tot: None,
+        vol_btn: None,
+        vol_icon: None,
+        vol_scale: None,
+        vol_pct: None,
+        vol_box: None,
+        sound_drawer: None,
+        sound_play_mute_icon: None,
+        transpose_btn: None,
+        transpose_icon: None,
+        transpose_drawer: None,
+        transpose_entry: None,
+        transpose_minus_btn: None,
+        transpose_plus_btn: None,
+        inst_audio: init_inst_audio,
+        inst_available: false,
+        inst_vol_pct: 100.0,
+        inst_vol_muted: false,
+        syncing_inst_vol: false,
+        inst_vol_box: None,
+        inst_vol_btn: None,
+        inst_vol_icon: None,
+        inst_vol_scale: None,
+        inst_vol_pct_lbl: None,
+        auto_btn: None,
+        auto_icon: None,
+        edit_btn: None,
+        edit_icon: None,
+        edit_drawer: None,
+        edit_scroll: None,
+        edit_rows_box: None,
+        edit_sgs: None,
+        edit_picker_row: None,
+        edit_set_bar: None,
+        edit_reset_btn: None,
+        edit_promote_btn: None,
+        edit_err_lbl: None,
+        loop_btn: None,
+        loop_icon: None,
+        loop_drawer: None,
+        loop_scroll: None,
+        loop_rows_box: None,
+        loop_power_btn: None,
+        loop_power_icon: None,
+        loop_count_in_btn: None,
+        loop_silent_count_in_btn: None,
+        loop_speed_row: None,
+        loop_speed_scale: None,
+        loop_speed_reset_btn: None,
+        loop_start_lbl: None,
+        loop_end_lbl: None,
+        loop_start_minus_btn: None,
+        loop_start_plus_btn: None,
+        loop_end_minus_btn: None,
+        loop_end_plus_btn: None,
+        loop_scene_box: None,
+        loop_scene_row: None,
+        tabs_btn: None,
+        tabs_icon: None,
+        tabs_drawer: None,
+        tabs_scroll: None,
+        tab_canvas: None,
+        tab_part_btn: None,
+        tab_parts_box: None,
+        tab_parts_list: None,
+        tab_follow_btn: None,
+        tab_follow_icon: None,
+        tab_open_url_btn: None,
+        tab_setup_open_btn: None,
+        tab_url_entry: None,
+        tab_url_setup_entry: None,
+        tab_settings_btn: None,
+        tab_settings_icon: None,
+        tab_settings_box: None,
+        tab_setup_box: None,
+        tab_loaded_box: None,
+        tab_unroll_btn: None,
+        tab_offset_entry: None,
+        tab_anchors_box: None,
+        tab_status_lbl: None,
+        tab_loop_pick: TabLoopPick::Idle,
+        tab_loop_btn: None,
+        tab_loop_clear_btn: None,
+        rec_input_port: prefs.rec_input_port.clone(),
+        rec_input_port_shared: Arc::new(Mutex::new(prefs.rec_input_port.clone())),
+        metronome_enabled: false,
+        metronome_volume: prefs.metronome_volume,
+        metronome_sound: prefs.metronome_sound,
+        play_metro: init_metro,
+        rec_open: false,
+        rec_engine: LoopRecorderEngine::new(),
+        rec_preview: PreviewPlayer::new(),
+        rec_live: init_live,
+        rec_emit: None,
+        rec_explicit_dir: None,
+        rec_session: None,
+        rec_slot_idx: 0,
+        rec_layout: None,
+        rec_raw_backing_cache: BTreeMap::new(),
+        rec_decode_gen: 0,
+        rec_tabs_visible: true,
+        rec_mix_backing_preview: true,
+        rec_status_text: "Ready".to_string(),
+        rec_failed_saves: 0,
+        rec_last_save_error: None,
+        rec_play_pos_s: None,
+        rec_play_pos_mono: None,
+        rec_play_total_s: 1.0,
+        rec_play_mode: WaveformPlayMode::Idle,
+        rec_anim_active: false,
+        rec_di_peak_dbfs: -99.0,
+        syncing_rec_controls: false,
+        rec_tab_parts_open: false,
+        rec_btn: None,
+        rec_icon: None,
+        rec_drawer: None,
+        rec_slot_pills_box: None,
+        rec_slot_drop_zone: None,
+        rec_start_entry: None,
+        rec_end_entry: None,
+        rec_nudge_btns: Vec::new(),
+        rec_tabs_toggle_btn: None,
+        rec_tabs_box: None,
+        rec_tabs_scroll: None,
+        rec_tab_canvas: None,
+        rec_tab_part_btn: None,
+        rec_tab_parts_box: None,
+        rec_tab_parts_list: None,
+        rec_waveform: None,
+        rec_status_lbl: None,
+        rec_record_btn: None,
+        rec_backing_btn: None,
+        rec_countin_chk: None,
+        rec_bpm_spin: None,
+        rec_reset_btn: None,
+        rec_meter: None,
+        rec_mix_prev_chk: None,
+        rec_takes_scroll: None,
+        rec_takes_box: None,
+        rec_port_entry: None,
+        metro_btn: None,
+        metro_icon: None,
+        metro_drawer: None,
+        metro_vol_row: None,
+        metro_mute_icon: None,
+        metro_scale: None,
+        metro_pct: None,
+        metro_preset_btns: Vec::new(),
+        tuner_muted_bias: false,
+        tuner_a4_hz: DEFAULT_A4_HZ,
+        tuner_engine: TunerEngine::new(DEFAULT_A4_HZ),
+        tuner_emit: None,
+        tuner_pitch: None,
+        tuner_active: false,
+        tuner_level: 0.0,
+        tuner_error: None,
+        tuner_btn: None,
+        tuner_icon: None,
+        tuner_drawer: None,
+        tuner_canvas: None,
+        tuner_ref_lbl: None,
+    }));
+
+    // Click-away dismissal for floating overlays & Entry focus
+    let wc = GestureClick::new();
+    wc.set_propagation_phase(PropagationPhase::Capture);
+    let app_wc = app.clone();
+    wc.connect_pressed(move |_g, _n, x, y| {
+        let (picked, close_songs, close_app_set, close_dd, close_set, close_parts, close_rec_parts, unfocus) = {
+            let a = app_wc.borrow();
+            let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
+            let p_ref = picked.as_ref();
+            let cs = a.songs_open
+                && !is_descendant(p_ref, a.songs_btn.as_ref().map(|w| w.upcast_ref()))
+                && !is_descendant(p_ref, a.songs_drawer.as_ref().map(|w| w.upcast_ref()));
+            let cas = a.app_settings_open
+                && !is_descendant(p_ref, a.app_settings_btn.as_ref().map(|w| w.upcast_ref()))
+                && !is_descendant(p_ref, a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()));
+            let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
+            let ct = a.tabs_settings_open
+                && !is_descendant(p_ref, a.tab_settings_btn.as_ref().map(|w| w.upcast_ref()))
+                && !is_descendant(p_ref, a.tab_settings_box.as_ref().map(|w| w.upcast_ref()));
+            let cp = a.tab_parts_open
+                && !is_descendant(p_ref, a.tab_part_btn.as_ref().map(|w| w.upcast_ref()))
+                && !is_descendant(p_ref, a.tab_parts_box.as_ref().map(|w| w.upcast_ref()));
+            let crp = a.rec_tab_parts_open
+                && !is_descendant(p_ref, a.rec_tab_part_btn.as_ref().map(|w| w.upcast_ref()))
+                && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
+            let mut uf = false;
+            if let Some(fw) = RootExt::focus(&a.win) {
+                if fw.is::<Text>() || fw.is::<Entry>() {
+                    let fe = if fw.is::<Text>() { fw.parent().unwrap_or_else(|| fw.clone()) } else { fw.clone() };
+                    if !is_descendant(p_ref, Some(&fe)) && !is_descendant(p_ref, Some(&fw)) {
+                        uf = true;
+                    }
+                }
+            }
+            (picked, cs, cas, cdd, ct, cp, crp, uf)
+        };
+        let _ = picked;
+        if close_songs {
+            set_songs_open(&app_wc, false);
+        }
+        if close_app_set {
+            set_app_settings_open(&app_wc, false);
+        }
+        if let Some(dd) = close_dd {
+            set_toolbar_dropdown_open(&app_wc, dd, false);
+        }
+        if close_set || close_parts {
+            {
+                let mut a = app_wc.borrow_mut();
+                if close_set {
+                    a.tabs_settings_open = false;
+                }
+                if close_parts {
+                    a.tab_parts_open = false;
+                }
+            }
+            refresh_tabs_widgets(&app_wc);
+        }
+        if close_rec_parts {
+            app_wc.borrow_mut().rec_tab_parts_open = false;
+            refresh_rec_tabs(&app_wc);
+        }
+        if unfocus {
+            RootExt::set_focus(&app_wc.borrow().win, None::<&Widget>);
+        }
+    });
+    let app_wcr = app.clone();
+    wc.connect_released(move |_g, _n, _x, _y| stop_nudge_repeat(&app_wcr));
+    let app_wcs = app.clone();
+    wc.connect_stopped(move |_g| stop_nudge_repeat(&app_wcs));
+    let app_wcu = app.clone();
+    wc.connect_unpaired_release(move |_g, _x, _y, _b, _s| stop_nudge_repeat(&app_wcu));
+    win.add_controller(wc);
+
+    // Keyboard shortcuts (CAPTURE phase)
+    let kc = EventControllerKey::new();
+    kc.set_propagation_phase(PropagationPhase::Capture);
+    let app_k = app.clone();
+    kc.connect_key_pressed(move |_c, keyval, _code, state| {
+        let (has_song, is_editable_focus) = {
+            let a = app_k.borrow();
+            let ed = RootExt::focus(&a.win).map(|fw| fw.is_mapped() && (fw.is::<Text>() || fw.is::<Entry>())).unwrap_or(false);
+            (a.song.is_some(), ed)
+        };
+        if !has_song {
+            return glib::Propagation::Proceed;
+        }
+        if state.intersects(ModifierType::CONTROL_MASK | ModifierType::SUPER_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        let alt = state.contains(ModifierType::ALT_MASK);
+        let shift = state.contains(ModifierType::SHIFT_MASK);
+        let k = keyval.to_lower();
+        if k == Key::Escape {
+            if app_k.borrow().tab_loop_pick != TabLoopPick::Idle {
+                cancel_tab_loop_pick(&mut app_k.borrow_mut());
+                return glib::Propagation::Stop;
+            }
+            if app_k.borrow().editing_loop_id.is_some() {
+                {
+                    let mut a = app_k.borrow_mut();
+                    a.editing_loop_id = None;
+                    a.editing_loop_entry = None;
+                }
+                rebuild_loop_rows(&app_k);
+                notify_dropdown_focus_leave(&app_k, ToolbarDropdown::Looper);
+                return glib::Propagation::Stop;
+            }
+            let transpose_entry_focused = {
+                let a = app_k.borrow();
+                a.transpose_entry.as_ref().is_some_and(|e| {
+                    is_descendant(RootExt::focus(&a.win).as_ref(), Some(e.upcast_ref()))
+                })
+            };
+            if transpose_entry_focused {
+                let win = {
+                    let a = app_k.borrow();
+                    refresh_transpose_widgets(&a);
+                    a.win.clone()
+                };
+                RootExt::set_focus(&win, None::<&Widget>);
+                return glib::Propagation::Stop;
+            }
+            let a_snap = {
+                let a = app_k.borrow();
+                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, a.dropdowns.first_open(), a.songs_open, a.tabs_open, a.rec_open, a.rec_engine.is_running())
+            };
+            if a_snap.0 {
+                app_k.borrow_mut().tab_parts_open = false;
+                refresh_tabs_widgets(&app_k);
+                return glib::Propagation::Stop;
+            }
+            if a_snap.1 {
+                app_k.borrow_mut().tabs_settings_open = false;
+                refresh_tabs_widgets(&app_k);
+                return glib::Propagation::Stop;
+            }
+            if a_snap.2 {
+                app_k.borrow_mut().rec_tab_parts_open = false;
+                refresh_rec_tabs(&app_k);
+                return glib::Propagation::Stop;
+            }
+            if a_snap.3 { set_app_settings_open(&app_k, false); return glib::Propagation::Stop; }
+            if let Some(dd) = a_snap.4 { set_toolbar_dropdown_open(&app_k, dd, false); return glib::Propagation::Stop; }
+            if a_snap.5 { set_songs_open(&app_k, false); return glib::Propagation::Stop; }
+            if a_snap.6 { set_tabs_open(&app_k, false); return glib::Propagation::Stop; }
+            if a_snap.7 && !a_snap.8 { set_rec_open(&app_k, false); return glib::Propagation::Stop; }
+        }
+        if is_editable_focus {
+            return glib::Propagation::Proceed;
+        }
+        if alt {
+            match k {
+                Key::h | Key::Left | Key::KP_Left => { cycle_mode(&app_k, -1); return glib::Propagation::Stop; }
+                Key::l | Key::Right | Key::KP_Right => { cycle_mode(&app_k, 1); return glib::Propagation::Stop; }
+                Key::m => { toggle_auto(&app_k); return glib::Propagation::Stop; }
+                Key::Up | Key::KP_Up | Key::k => {
+                    adjust_transpose(&app_k, 1);
+                    return glib::Propagation::Stop;
+                }
+                Key::Down | Key::KP_Down | Key::j => {
+                    adjust_transpose(&app_k, -1);
+                    return glib::Propagation::Stop;
+                }
+                Key::_0 | Key::KP_0 => {
+                    set_transpose(&app_k, crate::mpv::DEFAULT_TRANSPOSE);
+                    return glib::Propagation::Stop;
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+        }
+        if shift {
+            match k {
+                Key::h | Key::Left | Key::KP_Left => { jump_marker(&app_k, -1); return glib::Propagation::Stop; }
+                Key::l | Key::Right | Key::KP_Right => { jump_marker(&app_k, 1); return glib::Propagation::Stop; }
+                _ => {}
+            }
+        }
+        let rec_open_now = app_k.borrow().rec_open;
+        if rec_open_now {
+            if k == Key::r {
+                toggle_rec_record(&app_k);
+                return glib::Propagation::Stop;
+            }
+            let slot_count = app_k
+                .borrow()
+                .rec_session
+                .as_ref()
+                .map(|s| s.loops().len())
+                .unwrap_or(0);
+            if let Some(idx) = rec_hotkey_to_slot_idx(k, slot_count) {
+                select_rec_slot(&app_k, idx);
+                return glib::Propagation::Stop;
+            }
+        } else {
+            let max_sc = app_k.borrow().active_scene_capacity();
+            if let Some(sc) = hotkey_to_scene(k, max_sc) {
+                select_scene_manual(&app_k, sc);
+                return glib::Propagation::Stop;
+            }
+        }
+        match k {
+            Key::space | Key::KP_Space => { toggle_play(&app_k); glib::Propagation::Stop }
+            Key::Left | Key::KP_Left | Key::h => { seek_by(&app_k, -SEEK_STEP); glib::Propagation::Stop }
+            Key::Right | Key::KP_Right | Key::l => { seek_by(&app_k, SEEK_STEP); glib::Propagation::Stop }
+            Key::Up | Key::KP_Up | Key::k => { adjust_volume(&app_k, VOL_STEP); glib::Propagation::Stop }
+            Key::Down | Key::KP_Down | Key::j => { adjust_volume(&app_k, -VOL_STEP); glib::Propagation::Stop }
+            Key::m => { toggle_mute(&app_k); glib::Propagation::Stop }
+            Key::r => {
+                if !rec_open_now {
+                    set_rec_open(&app_k, true);
+                }
+                glib::Propagation::Stop
+            }
+            Key::t => { let op = !app_k.borrow().tabs_open; set_tabs_open(&app_k, op); glib::Propagation::Stop }
+            Key::u => {
+                click_toggle_toolbar_dropdown(&app_k, ToolbarDropdown::Tuner);
+                glib::Propagation::Stop
+            }
+            Key::s => { let op = !app_k.borrow().songs_open; set_songs_open(&app_k, op); glib::Propagation::Stop }
+            Key::p => {
+                let (so, exp, cur_sl) = {
+                    let a = app_k.borrow();
+                    (a.songs_open, a.songs_expand.is_some(), a.song.as_ref().map(|s| s.slug.clone()))
+                };
+                if so && exp {
+                    set_songs_open(&app_k, false);
+                } else if let Some(sl) = cur_sl {
+                    app_k.borrow_mut().songs_expand = Some(sl);
+                    set_songs_open(&app_k, true);
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    win.add_controller(kc);
+
+    let app_dw = app.clone();
+    win.connect_default_width_notify(move |_| schedule_reposition_toolbar_dropdowns(&app_dw));
+    let app_dh = app.clone();
+    win.connect_default_height_notify(move |_| schedule_reposition_toolbar_dropdowns(&app_dh));
+    let app_rz = app.clone();
+    win.connect_realize(move |w| {
+        if let Some(surface) = w.surface() {
+            let app_sw = app_rz.clone();
+            surface.connect_notify_local(Some("width"), move |_, _| {
+                schedule_reposition_toolbar_dropdowns(&app_sw);
+            });
+            let app_sh = app_rz.clone();
+            surface.connect_notify_local(Some("height"), move |_, _| {
+                schedule_reposition_toolbar_dropdowns(&app_sh);
+            });
+        }
+    });
+
+    let app_cl = app.clone();
+    win.connect_close_request(move |_| {
+        flush_prefs_save(&app_cl);
+        {
+            let mut a = app_cl.borrow_mut();
+            a.rec_engine.stop();
+            a.rec_preview.stop();
+            a.play_metro.stop();
+            a.tuner_engine.stop();
+            if plan_tuner_close_unmute(&mut a.tuner_muted_bias) {
+                if let InstrumentAudioState::Available { id, .. } =
+                    crate::instrument_audio::query_bias_audio()
+                {
+                    let _ = crate::instrument_audio::set_stream_mute(id, false);
+                }
+            }
+            a.stem_runner.cancel();
+            if let Some(ref d) = a.stem_dialog {
+                d.win.set_visible(false);
+            }
+            stop_count_in_ui_timer(&mut a);
+            a.player.stop_and_close();
+            a.main_loop.quit();
+        }
+        glib::Propagation::Proceed
+    });
+
+    // Recording engine event drain -> instant GTK main-thread wakeup via idle_add_once
+    let (rtx, rrx) = std::sync::mpsc::channel::<RecEngineEvent>();
+    let r_pending = Arc::new(AtomicBool::new(false));
+    let app_r = app.clone();
+    let r_pending_d = r_pending.clone();
+    let r_drain: Rc<dyn Fn()> = Rc::new(move || {
+        r_pending_d.store(false, Ordering::Release);
+        while let Ok(ev) = rrx.try_recv() {
+            handle_rec_event(&app_r, ev);
+        }
+    });
+    REC_DRAIN.with(|s| *s.borrow_mut() = Some(r_drain));
+    let r_pending_tx = r_pending;
+    let rtx_m = Arc::new(std::sync::Mutex::new(rtx));
+    let rec_emit: Arc<dyn Fn(RecEngineEvent) + Send + Sync> = Arc::new(move |ev| {
+        if let Ok(g) = rtx_m.lock() {
+            let _ = g.send(ev);
+        }
+        if !r_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = REC_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+    app.borrow_mut().rec_emit = Some(rec_emit);
+
+    // Stem separator event drain -> instant GTK main-thread wakeup via idle_add_once
+    let (stx, srx) = std::sync::mpsc::channel::<StemEvent>();
+    let s_pending = Arc::new(AtomicBool::new(false));
+    let app_s = app.clone();
+    let s_pending_d = s_pending.clone();
+    let s_drain: Rc<dyn Fn()> = Rc::new(move || {
+        s_pending_d.store(false, Ordering::Release);
+        while let Ok(ev) = srx.try_recv() {
+            handle_stem_event(&app_s, ev);
+        }
+    });
+    STEM_DRAIN.with(|s| *s.borrow_mut() = Some(s_drain));
+    let s_pending_tx = s_pending;
+    let stx_m = Arc::new(std::sync::Mutex::new(stx));
+    let stem_emit: Arc<dyn Fn(StemEvent) + Send + Sync> = Arc::new(move |ev| {
+        if let Ok(g) = stx_m.lock() {
+            let _ = g.send(ev);
+        }
+        if !s_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = STEM_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+    app.borrow_mut().stem_emit = Some(stem_emit);
+
+    // Chromatic tuner event drain -> keep latest reading and redraw gauge
+    let (ttx, trx) = std::sync::mpsc::channel::<TunerUpdate>();
+    let t_pending = Arc::new(AtomicBool::new(false));
+    let app_t = app.clone();
+    let t_pending_d = t_pending.clone();
+    let t_drain: Rc<dyn Fn()> = Rc::new(move || {
+        t_pending_d.store(false, Ordering::Release);
+        let mut latest = None;
+        while let Ok(u) = trx.try_recv() {
+            latest = Some(u);
+        }
+        if let Some(u) = latest {
+            let mut a = app_t.borrow_mut();
+            if !a.dropdowns.is_open(ToolbarDropdown::Tuner) {
+                return;
+            }
+            match u {
+                TunerUpdate::Reading { pitch, active, level } => {
+                    a.tuner_pitch = pitch;
+                    a.tuner_active = active;
+                    a.tuner_level = level;
+                    a.tuner_error = None;
+                }
+                TunerUpdate::Error(msg) => {
+                    a.tuner_error = Some(msg);
+                    a.tuner_pitch = None;
+                    a.tuner_active = false;
+                    a.tuner_level = 0.0;
+                }
+            }
+            if let Some(ref cv) = a.tuner_canvas {
+                cv.queue_draw();
+            }
+        }
+    });
+    TUNER_DRAIN.with(|s| *s.borrow_mut() = Some(t_drain));
+    let t_pending_tx = t_pending;
+    let ttx_m = Arc::new(std::sync::Mutex::new(ttx));
+    let tuner_emit: Arc<dyn Fn(TunerUpdate) + Send + Sync> = Arc::new(move |u| {
+        if let Ok(g) = ttx_m.lock() {
+            let _ = g.send(u);
+        }
+        if !t_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = TUNER_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+    app.borrow_mut().tuner_emit = Some(tuner_emit);
+
+    // Single-instance control Unix socket IPC (--record forwarding)
+    let (itx, irx) = std::sync::mpsc::channel::<RecordLaunchRequest>();
+    let i_pending = Arc::new(AtomicBool::new(false));
+    let app_i = app.clone();
+    let i_pending_d = i_pending.clone();
+    let i_drain: Rc<dyn Fn()> = Rc::new(move || {
+        i_pending_d.store(false, Ordering::Release);
+        while let Ok(req) = irx.try_recv() {
+            apply_record_launch_request(&app_i, req);
+        }
+    });
+    IPC_DRAIN.with(|s| *s.borrow_mut() = Some(i_drain));
+    let i_pending_tx = i_pending;
+    start_ctl_ipc_listener(move |req| {
+        let _ = itx.send(req);
+        if !i_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = IPC_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
+    let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
+    crate::bias_audio::start_bias_audio_route_watcher(rec_input_port_shared);
+
+    let app_inst = app.clone();
+    let inst_pending_d = inst_pending;
+    let inst_drain: Rc<dyn Fn()> = Rc::new(move || {
+        inst_pending_d.store(false, Ordering::Release);
+        while let Ok(st) = inst_rx.try_recv() {
+            let mut a = app_inst.borrow_mut();
+            apply_instrument_audio_state(&mut a, st);
+        }
+    });
+    INST_DRAIN.with(|s| *s.borrow_mut() = Some(inst_drain));
+
+    // Background BIAS FX 2 status watcher -> instant GTK main-thread wakeup via idle_add_once.
+    enum BiasWatchMsg {
+        State(BiasWinState),
+        Launching,
+        Scene(i32),
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<BiasWatchMsg>();
+    let pending = Arc::new(AtomicBool::new(false));
+    let app_w = app.clone();
+    let pending_d = pending.clone();
+    let drain: Rc<dyn Fn()> = Rc::new(move || {
+        pending_d.store(false, Ordering::Release);
+        while let Ok(msg) = rx.try_recv() {
+            let mut a = app_w.borrow_mut();
+            match msg {
+                BiasWatchMsg::State(st) => {
+                    a.bias_state = st;
+                    if st != BiasWinState::Stopped {
+                        a.bias_launching = false;
+                        if a.active_scene.is_none() {
+                            a.active_scene = Some(a.resolve_active_bias_scene());
+                        }
+                    } else {
+                        a.active_scene = None;
+                        a.inst_available = false;
+                        refresh_instrument_vol_widgets(&mut a);
+                    }
+                    a.inst_audio.request_refresh();
+                    refresh_bias_btn(&a);
+                    refresh_scene_btns(&a);
+                }
+                BiasWatchMsg::Launching => {
+                    if a.bias_state == BiasWinState::Stopped {
+                        a.bias_launching = true;
+                        refresh_bias_btn(&a);
+                    }
+                }
+                BiasWatchMsg::Scene(sc) => {
+                    if a.bias_state != BiasWinState::Stopped {
+                        if let Some(mapped) = map_footswitch_scene(sc, a.active_preset_set.is_some()) {
+                            a.active_scene = Some(mapped);
+                            refresh_scene_btns(&a);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    WATCH_DRAIN.with(|s| *s.borrow_mut() = Some(drain));
+
+    let tx_watch = tx.clone();
+    let pending_tx = pending.clone();
+    hypr::start_bias_status_watcher(move |st| {
+        let _ = tx_watch.send(BiasWatchMsg::State(st));
+        if !pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
+    let tx_fs = tx.clone();
+    let pending_fs = pending.clone();
+    crate::midi::start_footswitch_scene_watcher(move |sc| {
+        let _ = tx_fs.send(BiasWatchMsg::Scene(sc));
+        if !pending_fs.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
+    if app.borrow().launch_bias_on_start {
+        let tx_launch = tx;
+        let pending_launch = pending;
+        std::thread::spawn(move || {
+            if hypr::query_bias_state() == BiasWinState::Stopped && !bias_library::is_bias_process_running() {
+                let _ = tx_launch.send(BiasWatchMsg::Launching);
+                if !pending_launch.swap(true, Ordering::AcqRel) {
+                    glib::idle_add_once(|| {
+                        let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
+                        if let Some(f) = cb {
+                            f();
+                        }
+                    });
+                }
+                hypr::launch_bias_fx2();
+            }
+        });
+    }
+
+    // Immediately load last played song (or first playable song) and show window.
+    let init_song_opt = {
+        let mut a = app.borrow_mut();
+        let all_p = BiasLibrary::global().list_presets();
+        let list = a.catalog.list_playable_songs(&all_p);
+        let target_slug = if !a.last_song.is_empty() && list.iter().any(|s| s.slug == a.last_song) {
+            Some(a.last_song.clone())
+        } else {
+            list.first().map(|s| s.slug.clone())
+        };
+        target_slug.and_then(|slug| {
+            let mut restored_inst = "bass";
+            let song_sets = list
+                .iter()
+                .find(|s| s.slug == slug)
+                .map(|s| (s.linked.clone(), s.preset_sets.clone()));
+            let mut restored_set = false;
+            if !a.last_preset_set_id.is_empty() {
+                if let Some((ref linked, ref sets)) = song_sets {
+                    if let Some(pset) = sets.iter().find(|s| s.id == a.last_preset_set_id) {
+                        let member0_uuid = pset.member_uuids.first().cloned().unwrap_or_default();
+                        let member0_bank = linked
+                            .get(&pset.instrument)
+                            .iter()
+                            .find(|p| p.uuid == member0_uuid)
+                            .map(|p| p.bank.clone())
+                            .unwrap_or_else(|| {
+                                if pset.instrument == "guitar" {
+                                    "AI Guitar".to_string()
+                                } else {
+                                    "AI Bass".to_string()
+                                }
+                            });
+                        a.active_preset_set = Some(pset.clone());
+                        a.preset_uuid = member0_uuid;
+                        a.preset_name = pset.label.clone();
+                        a.preset_bank = member0_bank;
+                        a.active_preset_linked_slug = slug.clone();
+                        restored_inst = if pset.instrument == "guitar" {
+                            "guitar"
+                        } else {
+                            "bass"
+                        };
+                        restored_set = true;
+                    }
+                }
+            }
+            if !restored_set && !a.last_preset_uuid.is_empty() {
+                if let Some(p) = all_p.iter().find(|p| p.uuid == a.last_preset_uuid) {
+                    let linked_slugs = a.catalog.song_ids_for_preset(&p.name, &p.uuid, &p.bank);
+                    if linked_slugs.iter().any(|s| s == &slug) {
+                        a.preset_uuid = p.uuid.clone();
+                        a.preset_name = p.name.clone();
+                        a.preset_bank = p.bank.clone();
+                        a.active_preset_linked_slug = slug.clone();
+                        restored_inst = song_catalog::infer_instrument_from_bank(&p.bank);
+                    }
+                }
+            }
+            if a.bias_state != BiasWinState::Stopped {
+                a.active_scene = Some(a.resolve_active_bias_scene());
+            }
+            a.manual_slug = Some(slug.clone());
+            a.catalog.load_song_by_slug(&slug, &all_p, restored_inst)
+        })
+    };
+    if let Some(song) = init_song_opt {
+        render_song_info(&app, song, true, false, false);
+    }
+    if let Some(req) = initial_record {
+        apply_record_launch_request(&app, req);
+    }
+    app.borrow().inst_audio.request_refresh();
+    win.present();
+
+    main_loop
+}
