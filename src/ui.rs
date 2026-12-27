@@ -5,7 +5,7 @@ use crate::instrument_audio::{
     InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT,
 };
 use crate::metronome::{self, PlayMetronome};
-use crate::midi::{send_preset_midi, send_scene_midi};
+use crate::midi::{send_preset_midi, send_scene_midi, send_target, SwitchTarget};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{
     self, PreparedSlotLayout, WaveformPeaks,
@@ -74,7 +74,8 @@ const DROPDOWN_BOTTOM_PAD: i32 = 16;
 const SOUND_DROPDOWN_W: i32 = 220;
 const TRANSPOSE_DROPDOWN_W: i32 = 128;
 const EDIT_DROPDOWN_W: i32 = 310;
-const EDIT_DROPDOWN_EXTRA_H: i32 = 100;
+const EDIT_DROPDOWN_BASE_EXTRA_H: i32 = 100;
+const EDIT_DROPDOWN_ROW_H: i32 = 30;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
 const EDIT_DROPDOWN_MAX_H: i32 = 460;
 const LOOPER_DROPDOWN_W: i32 = 328;
@@ -86,13 +87,108 @@ const TUNER_DROPDOWN_W: i32 = 248;
 const WIDTH_PRESETS: [i32; 4] = [720, 860, 1040, 1260];
 const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
 
-const SCENE_COLORS: [(f64, f64, f64); 5] = [
-    (0.24, 0.24, 0.24),
-    (0.92, 0.62, 0.14),
-    (0.88, 0.46, 0.34),
-    (0.36, 0.74, 0.72),
-    (0.92, 0.34, 0.32),
+const SCENE_COLORS: [(f64, f64, f64); 17] = [
+    (0.24, 0.24, 0.24), // 0: inactive
+    (0.92, 0.62, 0.14), // 1: amber     #eb9e24
+    (0.88, 0.46, 0.34), // 2: coral     #e07557
+    (0.36, 0.74, 0.72), // 3: teal      #5cbdb8
+    (0.92, 0.34, 0.32), // 4: red       #eb5752
+    (0.58, 0.78, 0.32), // 5: lime      #94c752
+    (0.36, 0.58, 0.94), // 6: sky       #5c94f0
+    (0.72, 0.48, 0.92), // 7: lavender  #b87aeb
+    (0.94, 0.80, 0.26), // 8: yellow    #f0cc42
+    (0.92, 0.44, 0.70), // 9: pink      #eb70b3
+    (0.28, 0.82, 0.58), // 10: mint     #47d194
+    (0.96, 0.54, 0.24), // 11: tangerine #f58a3d
+    (0.50, 0.66, 0.86), // 12: steel    #80a8db
+    (0.84, 0.66, 0.44), // 13: sand     #d6a870
+    (0.54, 0.86, 0.88), // 14: aqua     #8adbdf
+    (0.80, 0.40, 0.52), // 15: rose     #cc6685
+    (0.66, 0.84, 0.58), // 16: sage     #a8d694
 ];
+
+fn scene_color(scene: i32) -> (f64, f64, f64) {
+    if (1..=song_store::MAX_SCENES).contains(&scene) {
+        SCENE_COLORS[scene as usize]
+    } else {
+        SCENE_COLORS[0]
+    }
+}
+
+fn edit_dropdown_extra_h(member_count: usize) -> i32 {
+    let rows = member_count.clamp(1, song_store::MAX_PRESET_SET_MEMBERS) as i32;
+    EDIT_DROPDOWN_BASE_EXTRA_H + (rows - 1) * EDIT_DROPDOWN_ROW_H
+}
+
+fn hotkey_to_scene(key: Key, max_scenes: i32) -> Option<i32> {
+    let sc = match key {
+        Key::_1 => 1,
+        Key::_2 => 2,
+        Key::_3 => 3,
+        Key::_4 => 4,
+        Key::_5 => 5,
+        Key::_6 => 6,
+        Key::_7 => 7,
+        Key::_8 => 8,
+        Key::_9 => 9,
+        Key::_0 => 10,
+        Key::minus => 11,
+        Key::equal => 12,
+        _ => return None,
+    };
+    if sc <= max_scenes {
+        Some(sc)
+    } else {
+        None
+    }
+}
+
+fn scene_hotkey_label(scene: i32) -> Option<&'static str> {
+    match scene {
+        1 => Some("1"),
+        2 => Some("2"),
+        3 => Some("3"),
+        4 => Some("4"),
+        5 => Some("5"),
+        6 => Some("6"),
+        7 => Some("7"),
+        8 => Some("8"),
+        9 => Some("9"),
+        10 => Some("0"),
+        11 => Some("-"),
+        12 => Some("="),
+        _ => None,
+    }
+}
+
+fn resolve_tab_part_key<'a>(
+    active_set: Option<&'a song_store::PresetSet>,
+    preset_uuid: &'a str,
+) -> Option<&'a str> {
+    if let Some(set) = active_set {
+        Some(set.tab_part_key())
+    } else if !preset_uuid.is_empty() {
+        Some(preset_uuid)
+    } else {
+        None
+    }
+}
+
+fn map_footswitch_scene(local_sc: i32, active_scene: Option<i32>, max_scenes: i32) -> Option<i32> {
+    if !(1..=4).contains(&local_sc) {
+        return None;
+    }
+    let member_offset = active_scene
+        .filter(|&s| s >= 1 && s <= max_scenes)
+        .map(|s| ((s - 1) / 4) * 4)
+        .unwrap_or(0);
+    let mapped = member_offset + local_sc;
+    if (1..=max_scenes).contains(&mapped) {
+        Some(mapped)
+    } else {
+        None
+    }
+}
 
 const APP_CSS: &str = r#"
 window { background: #191919; color: #efefef; border: 0; border-radius: 0; }
@@ -130,7 +226,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .song-row-title { font: 600 12px sans-serif; color: #efefef; }
 .song-row-dur { font: 600 11px monospace; color: #888888; }
 .song-pill { font: 700 10px sans-serif; border-radius: 4px; padding: 1px 5px; background: #2d2d2d; color: #b0b0b0; }
-.song-pill-warn { background: rgba(235, 87, 82, 0.18); color: #f08a86; }
+.song-pill-warn { background: rgba(234, 158, 36, 0.18); color: #f6b84a; }
 .song-link-btn { background: #2c2c2c; color: #ea9e24; border-radius: 6px; font: 600 11px sans-serif; min-height: 26px; padding: 4px 8px; }
 .song-link-btn:hover { background: #383838; color: #f5b342; }
 .song-presets-sub { background: #161616; border: 1px solid #2e2e2e; border-radius: 6px; padding: 6px 8px; margin-left: 8px; }
@@ -231,6 +327,18 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-scene-dot.sc-on-2 { background: #e07557; color: #141414; }
 .loop-scene-dot.sc-on-3 { background: #5cbdb8; color: #141414; }
 .loop-scene-dot.sc-on-4 { background: #eb5752; color: #141414; }
+.loop-scene-dot.sc-on-5 { background: #94c752; color: #141414; }
+.loop-scene-dot.sc-on-6 { background: #5c94f0; color: #141414; }
+.loop-scene-dot.sc-on-7 { background: #b87aeb; color: #141414; }
+.loop-scene-dot.sc-on-8 { background: #f0cc42; color: #141414; }
+.loop-scene-dot.sc-on-9 { background: #eb70b3; color: #141414; }
+.loop-scene-dot.sc-on-10 { background: #47d194; color: #141414; }
+.loop-scene-dot.sc-on-11 { background: #f58a3d; color: #141414; }
+.loop-scene-dot.sc-on-12 { background: #80a8db; color: #141414; }
+.loop-scene-dot.sc-on-13 { background: #d6a870; color: #141414; }
+.loop-scene-dot.sc-on-14 { background: #8adbdf; color: #141414; }
+.loop-scene-dot.sc-on-15 { background: #cc6685; color: #141414; }
+.loop-scene-dot.sc-on-16 { background: #a8d694; color: #141414; }
 .tabs-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
 .tabs-btn:hover { background: #383838; color: #efefef; }
 .tabs-btn.tabs-on { background: #ea9e24; color: #141414; }
@@ -757,13 +865,14 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
             position_floating_dropdown(a, d, btn, align, None);
         }
         ToolbarDropdown::Edit => {
+            let extra_h = edit_dropdown_extra_h(a.active_member_count());
             position_floating_dropdown(
                 a,
                 d,
                 btn,
                 align,
                 a.edit_scroll.as_ref().map(|s| {
-                    (s, EDIT_DROPDOWN_EXTRA_H, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H)
+                    (s, extra_h, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H)
                 }),
             );
         }
@@ -913,10 +1022,12 @@ pub struct App {
     preset_uuid: String,
     preset_name: String,
     preset_bank: String,
+    active_preset_set: Option<song_store::PresetSet>,
     active_preset_linked_slug: String,
     manual_slug: Option<String>,
     last_song: String,
     last_preset_uuid: String,
+    last_preset_set_id: String,
     bias_state: BiasWinState,
     bias_launching: bool,
     launch_bias_on_start: bool,
@@ -1004,6 +1115,7 @@ pub struct App {
     bias_power_icon: Option<DrawingArea>,
     bias_win_btn: Option<Button>,
     bias_win_icon: Option<DrawingArea>,
+    scene_semaphore_box: Option<gtk4::Box>,
     scene_btns: Vec<(i32, Button, DrawingArea)>,
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
@@ -1452,19 +1564,152 @@ fn refresh_scene_btns(a: &App) {
     }
 }
 
-fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
-    if !(1..=4).contains(&scene_num) {
-        return;
+impl App {
+    fn active_member_count(&self) -> usize {
+        self.active_preset_set
+            .as_ref()
+            .map(|s| s.member_uuids.len().clamp(1, song_store::MAX_PRESET_SET_MEMBERS))
+            .unwrap_or(1)
     }
-    {
+
+    fn active_scene_capacity(&self) -> i32 {
+        self.active_preset_set
+            .as_ref()
+            .map(|s| s.scene_count())
+            .unwrap_or(4)
+    }
+
+    fn resolve_active_scene_target(&self, global_scene: i32) -> Option<SwitchTarget> {
+        if let Some(ref set) = self.active_preset_set {
+            set.resolve_scene(global_scene).map(|(uuid, local_sc)| SwitchTarget {
+                preset_uuid: uuid.to_string(),
+                local_scene: Some(local_sc),
+            })
+        } else if !self.preset_uuid.is_empty() && (1..=4).contains(&global_scene) {
+            Some(SwitchTarget {
+                preset_uuid: self.preset_uuid.clone(),
+                local_scene: Some(global_scene),
+            })
+        } else {
+            None
+        }
+    }
+
+    fn active_tab_part_key(&self) -> Option<String> {
+        resolve_tab_part_key(self.active_preset_set.as_ref(), &self.preset_uuid)
+            .map(|s| s.to_string())
+    }
+
+    fn resolve_active_bias_scene(&self) -> i32 {
+        if let Some(ref set) = self.active_preset_set {
+            let member_idx = self
+                .active_scene
+                .filter(|&s| (1..=set.scene_count()).contains(&s))
+                .map(|s| ((s - 1) / 4) as usize)
+                .unwrap_or(0);
+            let uuid = set
+                .member_uuids
+                .get(member_idx)
+                .or_else(|| set.member_uuids.first())
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            (member_idx as i32) * 4 + crate::midi::resolve_bias_scene(uuid)
+        } else {
+            crate::midi::resolve_bias_scene(&self.preset_uuid)
+        }
+    }
+}
+
+fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
+    let (sem_box_opt, cap, edit_open) = {
+        let a = app.borrow();
+        (a.scene_semaphore_box.clone(), a.active_scene_capacity(), a.edit_open)
+    };
+    let Some(sem_box) = sem_box_opt else {
+        return;
+    };
+    clear_box(&sem_box);
+    let mut scene_btns = Vec::new();
+    let mut row_start = 1;
+    while row_start <= cap {
+        let row_end = (row_start + 3).min(cap);
+        let row = gtk4::Box::new(Orientation::Horizontal, 4);
+        row.add_css_class("scene-semaphore");
+        row.set_halign(Align::Center);
+        for sc in row_start..=row_end {
+            let sb = Button::new();
+            sb.add_css_class("scene-dot-btn");
+            sb.set_focusable(false);
+            sb.set_focus_on_click(false);
+            let tip = match scene_hotkey_label(sc) {
+                Some(hk) => format!("Switch BIAS FX 2 to Scene {} ({})", sc, hk),
+                None => format!("Switch BIAS FX 2 to Scene {}", sc),
+            };
+            sb.set_tooltip_text(Some(&tip));
+            let dot = DrawingArea::new();
+            dot.set_content_width(24);
+            dot.set_content_height(24);
+            dot.set_halign(Align::Center);
+            dot.set_valign(Align::Center);
+            let app_di = app.clone();
+            dot.set_draw_func(move |_da, cr, w, h| {
+                let (running, selected) = {
+                    let a = app_di.borrow();
+                    let r = a.bias_state != BiasWinState::Stopped;
+                    (r, r && a.active_scene == Some(sc))
+                };
+                icons::draw_numbered_scene_dot(
+                    cr,
+                    w as f64,
+                    h as f64,
+                    scene_color(sc),
+                    sc,
+                    selected,
+                    running,
+                );
+            });
+            sb.set_child(Some(&dot));
+            let app_sc = app.clone();
+            sb.connect_clicked(move |_| select_scene_manual(&app_sc, sc));
+            row.append(&sb);
+            scene_btns.push((sc, sb, dot));
+        }
+        sem_box.append(&row);
+        row_start += 4;
+    }
+    let a = {
+        let mut a = app.borrow_mut();
+        a.scene_btns = scene_btns;
+        refresh_scene_btns(&a);
+        if edit_open {
+            Some(a.edit_open)
+        } else {
+            None
+        }
+    };
+    if a.is_some() {
+        position_toolbar_dropdown(&app.borrow(), ToolbarDropdown::Edit);
+    }
+}
+
+fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
+    let dispatch = {
         let mut a = app.borrow_mut();
         if a.bias_state == BiasWinState::Stopped {
             return;
         }
+        if !(1..=a.active_scene_capacity()).contains(&scene_num) {
+            return;
+        }
         a.active_scene = Some(scene_num);
         refresh_scene_btns(&a);
+        a.resolve_active_scene_target(scene_num)
+    };
+    if let Some(target) = dispatch {
+        send_target(target);
+    } else if (1..=4).contains(&scene_num) {
+        send_scene_midi(scene_num);
     }
-    send_scene_midi(scene_num);
 }
 
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
@@ -1546,6 +1791,7 @@ fn save_current_prefs(a: &App) {
             card_height: a.card_height,
             last_song: a.last_song.clone(),
             last_preset_uuid: a.last_preset_uuid.clone(),
+            last_preset_set_id: a.last_preset_set_id.clone(),
             rec_input_port: a.rec_input_port.clone(),
             metronome_volume: a.metronome_volume,
             launch_bias_on_start: a.launch_bias_on_start,
@@ -1694,14 +1940,22 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn preset_connected_for_auto(a: &App) -> bool {
-    if a.preset_uuid.is_empty() || a.song.is_none() || a.markers.is_empty() {
+    if (a.active_preset_set.is_none() && a.preset_uuid.is_empty())
+        || a.song.is_none()
+        || a.markers.is_empty()
+    {
         return false;
     }
     let slug = &a.song.as_ref().unwrap().slug;
     if &a.active_preset_linked_slug != slug {
         return false;
     }
-    song_store::infer_instrument_from_bank(&a.preset_bank) == a.timeline_inst
+    let inst = a
+        .active_preset_set
+        .as_ref()
+        .map(|s| s.instrument.as_str())
+        .unwrap_or_else(|| song_store::infer_instrument_from_bank(&a.preset_bank));
+    inst == a.timeline_inst
 }
 
 fn active_scene_at(markers: &[Marker], pos: f64) -> Option<(i32, i32)> {
@@ -1717,7 +1971,7 @@ fn active_scene_at(markers: &[Marker], pos: f64) -> Option<(i32, i32)> {
 }
 
 fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
-    let send_sc = {
+    let send = {
         let mut a = app.borrow_mut();
         if !a.auto_switch || !preset_connected_for_auto(&a) {
             return;
@@ -1728,6 +1982,9 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
         let Some((idx, sc)) = active_scene_at(&a.markers, a.cur_pos) else {
             return;
         };
+        if !(1..=a.active_scene_capacity()).contains(&sc) {
+            return;
+        }
         let slug = a.song.as_ref().unwrap().slug.clone();
         let key = (slug, idx, sc);
         if !force && a.auto_last_key.as_ref() == Some(&key) {
@@ -1736,10 +1993,14 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
         a.auto_last_key = Some(key);
         a.active_scene = Some(sc);
         refresh_scene_btns(&a);
-        Some(sc)
+        Some((sc, a.resolve_active_scene_target(sc)))
     };
-    if let Some(sc) = send_sc {
-        send_scene_midi(sc);
+    if let Some((sc, target_opt)) = send {
+        if let Some(target) = target_opt {
+            send_target(target);
+        } else if (1..=4).contains(&sc) {
+            send_scene_midi(sc);
+        }
     }
 }
 
@@ -1990,7 +2251,7 @@ fn draw_timeline(cr: &Context, width: f64, a: &App) {
     for &(s0, s1, sc) in &spans {
         let x0 = TIMELINE_PAD + (s0 / dur) * track_w;
         let x1 = TIMELINE_PAD + (s1 / dur) * track_w;
-        let (r, g, b) = SCENE_COLORS.get(sc as usize).copied().unwrap_or(SCENE_COLORS[0]);
+        let (r, g, b) = scene_color(sc);
         cr.set_source_rgba(r, g, b, if sc != 0 { 0.34 } else { 0.72 });
         cr.rectangle(x0, BAR_Y, (x1 - x0).max(1.0), BAR_H);
         let _ = cr.fill();
@@ -2001,7 +2262,7 @@ fn draw_timeline(cr: &Context, width: f64, a: &App) {
     for &(s0, s1, sc) in &spans {
         let x0 = TIMELINE_PAD + (s0 / dur) * track_w;
         let x1 = TIMELINE_PAD + (s1 / dur) * track_w;
-        let (r, g, b) = SCENE_COLORS.get(sc as usize).copied().unwrap_or(SCENE_COLORS[0]);
+        let (r, g, b) = scene_color(sc);
         cr.set_source_rgba(r, g, b, 0.96);
         cr.rectangle(x0, BAR_Y, (x1 - x0).max(1.0), BAR_H);
         let _ = cr.fill();
@@ -2193,7 +2454,7 @@ fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, link_box, cfg, presets_all, pc_map, cur_uuid, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_linked, active_song_opt) = {
+    let (rows_box, link_box, cfg, presets_all, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_linked, active_song_opt) = {
         let mut a = app.borrow_mut();
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
@@ -2208,11 +2469,13 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             all_p,
             pc_m,
             a.preset_uuid.clone(),
+            a.active_preset_set.as_ref().map(|s| s.id.clone()),
             a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default(),
             a.songs_expand.clone(),
             a.preset_uuid.clone(),
             a.preset_name.clone(),
             a.preset_bank.clone(),
+            a.active_preset_set.is_some(),
             a.active_preset_linked_slug.clone(),
             a.song.clone(),
         )
@@ -2271,16 +2534,127 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({ "slug": item.slug, "title": item.title }));
             let prefixes = song_store::song_match_prefixes(&entry);
-            let mut effects = Vec::new();
-            for p in &item.linked.bass {
-                effects.push(("bass", p.clone()));
-            }
-            for p in &item.linked.guitar {
-                effects.push(("guitar", p.clone()));
-            }
+            let setups = song_store::partition_song_setups(&item.linked, &item.preset_sets);
             let sub = gtk4::Box::new(Orientation::Vertical, 3);
             sub.add_css_class("song-presets-sub");
             let mut missing_pc = false;
+
+            for pset in &setups.sets {
+                let inst_lbl = if pset.instrument == "guitar" { "Guitar" } else { "Bass" };
+                let short = song_store::preset_short_label(&pset.label, &item.title, &prefixes);
+                let has_all_pc = !pset.has_missing_pc(&pc_map);
+                if !has_all_pc {
+                    missing_pc = true;
+                }
+                let ib = Button::new();
+                ib.add_css_class("song-sub-item");
+                ib.set_focusable(false);
+                ib.set_focus_on_click(false);
+                if cur_set_id.as_deref() == Some(pset.id.as_str()) {
+                    ib.add_css_class("song-row-on");
+                }
+                let ir = gtk4::Box::new(Orientation::Horizontal, 6);
+                let il = Label::builder().label(&short).xalign(0.0).hexpand(true).build();
+                il.add_css_class("song-row-title");
+                il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
+                ir.append(&il);
+                let pill_text = if has_all_pc {
+                    format!("{} · {}", inst_lbl, pset.scene_count())
+                } else {
+                    "Sync MIDI".to_string()
+                };
+                let pill = Label::builder().label(&pill_text).build();
+                pill.add_css_class("song-pill");
+                if !has_all_pc {
+                    pill.add_css_class("song-pill-warn");
+                }
+                ir.append(&pill);
+                ib.set_child(Some(&ir));
+                let app_p = app.clone();
+                let sl_p = item.slug.clone();
+                let set_clone = pset.clone();
+                let member0_bank = item
+                    .linked
+                    .get(&pset.instrument)
+                    .iter()
+                    .find(|p| pset.member_uuids.first().map(|u| u.as_str()) == Some(p.uuid.as_str()))
+                    .map(|p| p.bank.clone())
+                    .unwrap_or_else(|| if pset.instrument == "guitar" { "AI Guitar".to_string() } else { "AI Bass".to_string() });
+                ib.connect_clicked(move |_| {
+                    set_songs_open(&app_p, false);
+                    let member0_uuid = set_clone.member_uuids.first().cloned().unwrap_or_default();
+                    let ik = set_clone.instrument.clone();
+                    let (same, will_auto_switch) = {
+                        let mut a = app_p.borrow_mut();
+                        a.manual_slug = Some(sl_p.clone());
+                        a.active_preset_set = Some(set_clone.clone());
+                        a.preset_uuid = member0_uuid.clone();
+                        a.preset_name = set_clone.label.clone();
+                        a.preset_bank = member0_bank.clone();
+                        a.active_preset_linked_slug = sl_p.clone();
+                        a.last_song = sl_p.clone();
+                        a.last_preset_set_id = set_clone.id.clone();
+                        a.last_preset_uuid.clear();
+                        a.auto_last_key = None;
+                        save_current_prefs(&a);
+                        let same = a.song.as_ref().map(|s| s.slug == sl_p).unwrap_or(false);
+                        let will_auto = a.auto_switch && !a.markers.is_empty();
+                        (same, will_auto)
+                    };
+                    if same {
+                        set_timeline_inst(&app_p, &ik);
+                        let pref = {
+                            let mut a = app_p.borrow_mut();
+                            let c = load_songs_cfg(&mut a);
+                            a.active_tab_part_key()
+                                .and_then(|k| tab_store::get_preset_tab_part(&c, &k))
+                        };
+                        if let Some(pi) = pref {
+                            let mut a = app_p.borrow_mut();
+                            if let Some(ref sc) = a.tab_score {
+                                if pi < sc.parts.len() {
+                                    a.tab_part_idx = pi;
+                                    recompute_tab_slots(&mut a);
+                                }
+                            }
+                        }
+                        if app_p.borrow().tabs_open {
+                            refresh_tabs_widgets(&app_p);
+                        }
+                    } else {
+                        let info_opt = {
+                            let mut a = app_p.borrow_mut();
+                            let c = load_songs_cfg(&mut a);
+                            song_store::load_song_by_slug(&c, &songs_dir_path(), &sl_p, &all_presets_list(), &ik)
+                        };
+                        if let Some(info) = info_opt {
+                            render_song_info(&app_p, info, true, true, false);
+                        }
+                    }
+                    rebuild_scene_semaphore(&app_p);
+                    if !will_auto_switch && !member0_uuid.is_empty() {
+                        send_preset_midi(&member0_uuid);
+                    }
+                    {
+                        let mut a = app_p.borrow_mut();
+                        if a.bias_state != BiasWinState::Stopped {
+                            a.active_scene = Some(crate::midi::resolve_bias_scene(&member0_uuid));
+                            refresh_scene_btns(&a);
+                        }
+                    }
+                    refresh_player_widgets(&app_p.borrow());
+                    maybe_auto_switch(&app_p, true);
+                });
+                sub.append(&ib);
+            }
+
+            let mut effects = Vec::new();
+            for p in &setups.standalone_bass {
+                effects.push(("bass", p.clone()));
+            }
+            for p in &setups.standalone_guitar {
+                effects.push(("guitar", p.clone()));
+            }
 
             for (ik, pinfo) in effects {
                 let inst_lbl = if ik == "guitar" { "Guitar" } else { "Bass" };
@@ -2293,7 +2667,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 ib.add_css_class("song-sub-item");
                 ib.set_focusable(false);
                 ib.set_focus_on_click(false);
-                if pinfo.uuid == cur_uuid {
+                if cur_set_id.is_none() && pinfo.uuid == cur_uuid {
                     ib.add_css_class("song-row-on");
                 }
                 let ir = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -2317,12 +2691,14 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     let same = {
                         let mut a = app_p.borrow_mut();
                         a.manual_slug = Some(sl_p.clone());
+                        a.active_preset_set = None;
                         a.preset_uuid = p_clone.uuid.clone();
                         a.preset_name = p_clone.name.clone();
                         a.preset_bank = p_clone.bank.clone();
                         a.active_preset_linked_slug = sl_p.clone();
                         a.last_song = sl_p.clone();
                         a.last_preset_uuid = u_p.clone();
+                        a.last_preset_set_id.clear();
                         a.auto_last_key = None;
                         save_current_prefs(&a);
                         a.song.as_ref().map(|s| s.slug == sl_p).unwrap_or(false)
@@ -2339,6 +2715,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                             render_song_info(&app_p, info, true, true, false);
                         }
                     }
+                    rebuild_scene_semaphore(&app_p);
                     send_preset_midi(&u_p);
                     {
                         let mut a = app_p.borrow_mut();
@@ -2367,12 +2744,14 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 let (same, info_opt) = {
                     let mut a = app_n.borrow_mut();
                     a.manual_slug = Some(sl_n.clone());
+                    a.active_preset_set = None;
                     a.preset_uuid.clear();
                     a.preset_name.clear();
                     a.preset_bank.clear();
                     a.active_preset_linked_slug.clear();
                     a.last_song = sl_n.clone();
                     a.last_preset_uuid.clear();
+                    a.last_preset_set_id.clear();
                     a.auto_last_key = None;
                     save_current_prefs(&a);
                     let same = a.song.as_ref().map(|s| s.slug == sl_n).unwrap_or(false);
@@ -2392,6 +2771,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 } else {
                     refresh_player_widgets(&app_n.borrow());
                 }
+                rebuild_scene_semaphore(&app_n);
             });
             sub.append(&none_btn);
 
@@ -2427,7 +2807,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
 
     clear_box(&link_box);
     if let Some(ref s) = active_song_opt {
-        if !active_puuid.is_empty() && active_linked != s.slug {
+        if !active_set_some && !active_puuid.is_empty() && active_linked != s.slug {
             link_box.set_visible(true);
             let il = if song_store::infer_instrument_from_bank(&active_bname) == "guitar" {
                 "Guitar"
@@ -3300,7 +3680,7 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     cr,
                     w as f64,
                     h as f64,
-                    SCENE_COLORS[sc_num as usize],
+                    scene_color(sc_num),
                     selected,
                     true,
                 );
@@ -4526,7 +4906,9 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
     match gp_parser::parse_tab_file(&tab_path) {
         Ok(score) => {
             let slots = gp_parser::build_playback_slots(&score);
-            let pref = tab_store::get_preset_tab_part(&cfg, &a.preset_uuid)
+            let pref = a
+                .active_tab_part_key()
+                .and_then(|k| tab_store::get_preset_tab_part(&cfg, &k))
                 .or(tcfg.default_part)
                 .or_else(|| score.parts.iter().find(|p| p.name.to_ascii_lowercase().contains("bass")).map(|p| p.index))
                 .unwrap_or(0);
@@ -4676,8 +5058,8 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                         let mut a = app_c.borrow_mut();
                         a.tab_part_idx = pi;
                         a.tab_parts_open = false;
-                        if !a.preset_uuid.is_empty() {
-                            let _ = tab_store::save_preset_tab_part(&songs_file_path(), &a.preset_uuid, pi);
+                        if let Some(tk) = a.active_tab_part_key() {
+                            let _ = tab_store::save_preset_tab_part(&songs_file_path(), &tk, pi);
                         }
                         if let Some(ref s) = a.song.clone() {
                             let cfg = load_songs_cfg(&mut a);
@@ -6645,10 +7027,10 @@ fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
                         a.rec_tab_parts_open = false;
                         recompute_tab_slots(&mut a);
                         if let Some(ref s) = a.song {
-                            let pu = a.preset_uuid.clone();
+                            let tk_opt = a.active_tab_part_key();
                             let slug = s.slug.clone();
-                            if !pu.is_empty() {
-                                let _ = tab_store::save_preset_tab_part(&songs_file_path(), &pu, idx);
+                            if let Some(tk) = tk_opt {
+                                let _ = tab_store::save_preset_tab_part(&songs_file_path(), &tk, idx);
                             } else {
                                 let cfg = load_songs_cfg(&mut a);
                                 let mut tcfg = tab_store::get_song_tabs_cfg(&cfg, &slug);
@@ -6840,10 +7222,10 @@ fn select_rec_slot(app: &Rc<RefCell<App>>, idx: usize) {
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         let sc_num = a.rec_slots[idx].num;
-        let send_sc = if a.auto_switch && !a.preset_uuid.is_empty() {
+        let send_sc = if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
             a.active_scene = Some(sc_num);
             refresh_scene_btns(&a);
-            Some(sc_num)
+            Some((sc_num, a.resolve_active_scene_target(sc_num)))
         } else {
             None
         };
@@ -6855,8 +7237,12 @@ fn select_rec_slot(app: &Rc<RefCell<App>>, idx: usize) {
         }
         (send_sc, a.cur_mode.clone())
     };
-    if let Some(sc) = send_sc {
-        send_scene_midi(sc);
+    if let Some((sc, target_opt)) = send_sc {
+        if let Some(target) = target_opt {
+            send_target(target);
+        } else if (1..=4).contains(&sc) {
+            send_scene_midi(sc);
+        }
     }
     rebuild_rec_slot_pills(app);
     sync_rec_slot_entries(app);
@@ -7412,11 +7798,11 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             if let Some(ref tl) = a.timeline {
                 tl.queue_draw();
             }
-            if a.auto_switch && !a.preset_uuid.is_empty() {
+            if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
                 if let Some(sc) = a.rec_slots.get(a.rec_slot_idx).map(|s| s.num) {
                     a.active_scene = Some(sc);
                     refresh_scene_btns(&a);
-                    Some(sc)
+                    Some((sc, a.resolve_active_scene_target(sc)))
                 } else {
                     None
                 }
@@ -7424,8 +7810,12 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
                 None
             }
         };
-        if let Some(sc) = send_sc {
-            send_scene_midi(sc);
+        if let Some((sc, target_opt)) = send_sc {
+            if let Some(target) = target_opt {
+                send_target(target);
+            } else if (1..=4).contains(&sc) {
+                send_scene_midi(sc);
+            }
         }
         update_window_geometry(app);
     } else {
@@ -8516,9 +8906,10 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let (col, pinned) = {
             let a = app_ei.borrow();
             let c = if a.bias_state != BiasWinState::Stopped {
+                let cap = a.active_scene_capacity();
                 a.active_scene
-                    .filter(|&sc| (1..=4).contains(&sc))
-                    .map(|sc| SCENE_COLORS[sc as usize])
+                    .filter(|&sc| (1..=cap).contains(&sc))
+                    .map(scene_color)
             } else {
                 None
             };
@@ -8623,44 +9014,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     edit_ctrl_row.append(&auto_btn);
     edit_drawer.append(&edit_ctrl_row);
 
-    let scene_semaphore = gtk4::Box::new(Orientation::Horizontal, 4);
-    scene_semaphore.add_css_class("scene-semaphore");
-    scene_semaphore.set_halign(Align::Center);
-    let mut scene_btns = Vec::new();
-    for sc in 1..=4 {
-        let sb = Button::new();
-        sb.add_css_class("scene-dot-btn");
-        sb.set_focusable(false);
-        sb.set_focus_on_click(false);
-        sb.set_tooltip_text(Some(&format!("Switch BIAS FX 2 to Scene {} ({})", sc, sc)));
-        let dot = DrawingArea::new();
-        dot.set_content_width(24);
-        dot.set_content_height(24);
-        dot.set_halign(Align::Center);
-        dot.set_valign(Align::Center);
-        let app_di = app.clone();
-        dot.set_draw_func(move |_da, cr, w, h| {
-            let (running, selected) = {
-                let a = app_di.borrow();
-                let r = a.bias_state != BiasWinState::Stopped;
-                (r, r && a.active_scene == Some(sc))
-            };
-            icons::draw_scene_semaphore_dot(
-                cr,
-                w as f64,
-                h as f64,
-                SCENE_COLORS[sc as usize],
-                selected,
-                running,
-            );
-        });
-        sb.set_child(Some(&dot));
-        let app_sc = app.clone();
-        sb.connect_clicked(move |_| select_scene_manual(&app_sc, sc));
-        scene_semaphore.append(&sb);
-        scene_btns.push((sc, sb, dot));
-    }
-    edit_drawer.append(&scene_semaphore);
+    let scene_semaphore_box = gtk4::Box::new(Orientation::Vertical, 3);
+    scene_semaphore_box.set_halign(Align::Center);
+    edit_drawer.append(&scene_semaphore_box);
     let sg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_del = SizeGroup::new(SizeGroupMode::Horizontal);
@@ -9797,9 +10153,8 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.bias_power_icon = Some(bias_power_icon);
         a.bias_win_btn = Some(bias_win_btn);
         a.bias_win_icon = Some(bias_win_icon);
-        a.scene_btns = scene_btns;
+        a.scene_semaphore_box = Some(scene_semaphore_box);
         refresh_bias_btn(&a);
-        refresh_scene_btns(&a);
         a.edit_btn = Some(edit_btn);
         a.edit_icon = Some(edit_icon);
         a.edit_drawer = Some(edit_drawer);
@@ -9965,7 +10320,8 @@ fn render_song_info(
             let pref = {
                 let mut a = app.borrow_mut();
                 let cfg = load_songs_cfg(&mut a);
-                tab_store::get_preset_tab_part(&cfg, &a.preset_uuid)
+                a.active_tab_part_key()
+                    .and_then(|k| tab_store::get_preset_tab_part(&cfg, &k))
             };
             if let Some(pi) = pref {
                 let mut a = app.borrow_mut();
@@ -10454,6 +10810,7 @@ fn render_song_info(
         refresh_bias_btn(&a);
         a.win.set_child(Some(&card_overlay));
     }
+    rebuild_scene_semaphore(app);
 }
 
 pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> glib::MainLoop {
@@ -10506,10 +10863,12 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         preset_uuid: String::new(),
         preset_name: String::new(),
         preset_bank: String::new(),
+        active_preset_set: None,
         active_preset_linked_slug: String::new(),
         manual_slug: None,
         last_song: prefs.last_song.clone(),
         last_preset_uuid: prefs.last_preset_uuid.clone(),
+        last_preset_set_id: prefs.last_preset_set_id.clone(),
         bias_state: init_bias_state,
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
@@ -10596,6 +10955,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_power_icon: None,
         bias_win_btn: None,
         bias_win_icon: None,
+        scene_semaphore_box: None,
         scene_btns: Vec::new(),
         app_settings_btn: None,
         app_settings_icon: None,
@@ -10973,12 +11333,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 _ => {}
             }
         } else {
-            match k {
-                Key::_1 => { select_scene_manual(&app_k, 1); return glib::Propagation::Stop; }
-                Key::_2 => { select_scene_manual(&app_k, 2); return glib::Propagation::Stop; }
-                Key::_3 => { select_scene_manual(&app_k, 3); return glib::Propagation::Stop; }
-                Key::_4 => { select_scene_manual(&app_k, 4); return glib::Propagation::Stop; }
-                _ => {}
+            let max_sc = app_k.borrow().active_scene_capacity();
+            if let Some(sc) = hotkey_to_scene(k, max_sc) {
+                select_scene_manual(&app_k, sc);
+                return glib::Propagation::Stop;
             }
         }
         match k {
@@ -11237,7 +11595,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     if st != BiasWinState::Stopped {
                         a.bias_launching = false;
                         if a.active_scene.is_none() {
-                            a.active_scene = Some(crate::midi::resolve_bias_scene(&a.preset_uuid));
+                            a.active_scene = Some(a.resolve_active_bias_scene());
                         }
                     } else {
                         a.active_scene = None;
@@ -11255,9 +11613,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     }
                 }
                 BiasWatchMsg::Scene(sc) => {
-                    if a.bias_state != BiasWinState::Stopped && (1..=4).contains(&sc) {
-                        a.active_scene = Some(sc);
-                        refresh_scene_btns(&a);
+                    if a.bias_state != BiasWinState::Stopped {
+                        if let Some(mapped) = map_footswitch_scene(sc, a.active_scene, a.active_scene_capacity()) {
+                            a.active_scene = Some(mapped);
+                            refresh_scene_btns(&a);
+                        }
                     }
                 }
             }
@@ -11325,7 +11685,42 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         };
         target_slug.and_then(|slug| {
             let mut restored_inst = "bass";
-            if !a.last_preset_uuid.is_empty() {
+            let song_sets = list
+                .iter()
+                .find(|s| s.slug == slug)
+                .map(|s| (s.linked.clone(), s.preset_sets.clone()));
+            let mut restored_set = false;
+            if !a.last_preset_set_id.is_empty() {
+                if let Some((ref linked, ref sets)) = song_sets {
+                    if let Some(pset) = sets.iter().find(|s| s.id == a.last_preset_set_id) {
+                        let member0_uuid = pset.member_uuids.first().cloned().unwrap_or_default();
+                        let member0_bank = linked
+                            .get(&pset.instrument)
+                            .iter()
+                            .find(|p| p.uuid == member0_uuid)
+                            .map(|p| p.bank.clone())
+                            .unwrap_or_else(|| {
+                                if pset.instrument == "guitar" {
+                                    "AI Guitar".to_string()
+                                } else {
+                                    "AI Bass".to_string()
+                                }
+                            });
+                        a.active_preset_set = Some(pset.clone());
+                        a.preset_uuid = member0_uuid;
+                        a.preset_name = pset.label.clone();
+                        a.preset_bank = member0_bank;
+                        a.active_preset_linked_slug = slug.clone();
+                        restored_inst = if pset.instrument == "guitar" {
+                            "guitar"
+                        } else {
+                            "bass"
+                        };
+                        restored_set = true;
+                    }
+                }
+            }
+            if !restored_set && !a.last_preset_uuid.is_empty() {
                 if let Some(p) = all_p.iter().find(|p| p.uuid == a.last_preset_uuid) {
                     let linked_slug = song_store::find_song_for_preset(&cfg, &songs_dir_path(), &p.name, &p.uuid, &p.bank, &all_p)
                         .map(|s| s.slug);
@@ -11337,6 +11732,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                         restored_inst = song_store::infer_instrument_from_bank(&p.bank);
                     }
                 }
+            }
+            if a.bias_state != BiasWinState::Stopped {
+                a.active_scene = Some(a.resolve_active_bias_scene());
             }
             a.manual_slug = Some(slug.clone());
             song_store::load_song_by_slug(&cfg, &songs_dir_path(), &slug, &all_p, restored_inst)
@@ -11658,5 +12056,112 @@ mod tests {
         assert_eq!(parse_transpose_input("abc"), None);
         assert_eq!(parse_transpose_input("2 semitones"), None);
         assert_eq!(parse_transpose_input("999999999999"), None);
+    }
+
+    #[test]
+    fn test_scene_color_16_palette_and_css_coverage() {
+        // Scenes 1..=4 preserve original RGB triples
+        assert_eq!(scene_color(0), (0.24, 0.24, 0.24));
+        assert_eq!(scene_color(1), (0.92, 0.62, 0.14));
+        assert_eq!(scene_color(2), (0.88, 0.46, 0.34));
+        assert_eq!(scene_color(3), (0.36, 0.74, 0.72));
+        assert_eq!(scene_color(4), (0.92, 0.34, 0.32));
+        // Out of range falls back to inactive gray
+        assert_eq!(scene_color(-1), scene_color(0));
+        assert_eq!(scene_color(17), scene_color(0));
+
+        // All 16 scene colors are distinct and bright enough for dark UI
+        for i in 1..=16 {
+            let ci = scene_color(i);
+            assert!(ci.0.max(ci.1).max(ci.2) >= 0.65, "scene {i} color too dark");
+            for j in (i + 1)..=16 {
+                assert_ne!(ci, scene_color(j), "scene {i} and {j} share identical color");
+            }
+            assert!(
+                APP_CSS.contains(&format!(".loop-scene-dot.sc-on-{i} ")),
+                "APP_CSS missing .loop-scene-dot.sc-on-{i}"
+            );
+        }
+        // Amber Sync MIDI warning pill (not red)
+        assert!(APP_CSS.contains(".song-pill-warn { background: rgba(234, 158, 36,"));
+    }
+
+    #[test]
+    fn test_hotkey_to_scene_gating_1_to_12() {
+        let keys = [
+            (Key::_1, 1),
+            (Key::_2, 2),
+            (Key::_3, 3),
+            (Key::_4, 4),
+            (Key::_5, 5),
+            (Key::_6, 6),
+            (Key::_7, 7),
+            (Key::_8, 8),
+            (Key::_9, 9),
+            (Key::_0, 10),
+            (Key::minus, 11),
+            (Key::equal, 12),
+        ];
+        // Single preset caps at 4
+        for (k, sc) in keys {
+            if sc <= 4 {
+                assert_eq!(hotkey_to_scene(k, 4), Some(sc));
+            } else {
+                assert_eq!(hotkey_to_scene(k, 4), None);
+            }
+        }
+        // 2-preset set caps at 8
+        assert_eq!(hotkey_to_scene(Key::_8, 8), Some(8));
+        assert_eq!(hotkey_to_scene(Key::_9, 8), None);
+        // 3-preset set supports full 1..=12
+        for (k, sc) in keys {
+            assert_eq!(hotkey_to_scene(k, 12), Some(sc));
+        }
+        // 4-preset set supports 1..=12 (13..=16 have no hotkeys)
+        assert_eq!(hotkey_to_scene(Key::equal, 16), Some(12));
+        assert_eq!(hotkey_to_scene(Key::q, 16), None);
+    }
+
+    #[test]
+    fn test_edit_dropdown_extra_h_and_right_align_with_multi_row_semaphore() {
+        assert_eq!(ToolbarDropdown::Edit.align(), DropdownAlign::End);
+        assert_eq!(edit_dropdown_extra_h(1), 100);
+        assert_eq!(edit_dropdown_extra_h(2), 130);
+        assert_eq!(edit_dropdown_extra_h(3), 160);
+        assert_eq!(edit_dropdown_extra_h(4), 190);
+        // Clamped defensively
+        assert_eq!(edit_dropdown_extra_h(0), 100);
+        assert_eq!(edit_dropdown_extra_h(8), 190);
+
+        let pos = compute_floating_dropdown_pos(
+            750.0, 96.0, 26.0, 30.0, EDIT_DROPDOWN_W, 860, 600,
+            edit_dropdown_extra_h(4) - 38, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H,
+            ToolbarDropdown::Edit.align(),
+        );
+        assert_eq!(pos.margin_start, 0);
+        assert_eq!(pos.margin_end, 84);
+    }
+
+    #[test]
+    fn test_resolve_tab_part_key_and_footswitch_mapping() {
+        let set = song_store::PresetSet {
+            id: "auto:u1,u2".to_string(),
+            label: "Band - Song - Rig".to_string(),
+            instrument: "bass".to_string(),
+            member_uuids: vec!["u1".to_string(), "u2".to_string()],
+            timeline_override: None,
+            origin: song_store::PresetSetOrigin::AutoGrouped,
+        };
+        assert_eq!(resolve_tab_part_key(Some(&set), "u1"), Some("auto:u1,u2"));
+        assert_eq!(resolve_tab_part_key(Some(&set), "u2"), Some("auto:u1,u2"));
+        assert_eq!(resolve_tab_part_key(None, "u1"), Some("u1"));
+        assert_eq!(resolve_tab_part_key(None, ""), None);
+
+        // Footswitch maps local 1..=4 relative to current member in a Preset Set
+        assert_eq!(map_footswitch_scene(2, None, 4), Some(2));
+        assert_eq!(map_footswitch_scene(2, Some(1), 8), Some(2));
+        assert_eq!(map_footswitch_scene(2, Some(5), 8), Some(6));
+        assert_eq!(map_footswitch_scene(4, Some(9), 12), Some(12));
+        assert_eq!(map_footswitch_scene(5, Some(1), 16), None);
     }
 }

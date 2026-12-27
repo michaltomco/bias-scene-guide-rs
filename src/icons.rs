@@ -1,4 +1,4 @@
-use gtk4::cairo::{Context, LineCap, LineJoin, Operator};
+use gtk4::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
 use std::f64::consts::PI;
 
 pub fn rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
@@ -336,6 +336,44 @@ pub fn draw_scene_semaphore_dot(
     cr.set_source_rgba(color.0, color.1, color.2, alpha);
     cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
     let _ = cr.fill();
+}
+
+pub fn draw_numbered_scene_dot(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    color: (f64, f64, f64),
+    number: i32,
+    selected: bool,
+    enabled: bool,
+) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let s = w.min(h);
+    let (bg_alpha, radius) = if !enabled {
+        (0.14, s * 0.40)
+    } else if selected {
+        (1.0, s * 0.44)
+    } else {
+        (0.24, s * 0.40)
+    };
+    cr.set_source_rgba(color.0, color.1, color.2, bg_alpha);
+    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    let text = number.to_string();
+    cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
+    cr.set_font_size(if number >= 10 { 9.5 } else { 10.5 });
+    if let Ok(ext) = cr.text_extents(&text) {
+        if !enabled {
+            cr.set_source_rgba(color.0, color.1, color.2, 0.35);
+        } else if selected {
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+        } else {
+            cr.set_source_rgba(color.0, color.1, color.2, 0.92);
+        }
+        cr.move_to(cx - ext.width() / 2.0 - ext.x_bearing(), cy - ext.height() / 2.0 - ext.y_bearing());
+        let _ = cr.show_text(&text);
+    }
 }
 
 pub fn draw_loop_icon(cr: &Context, w: f64, h: f64, active: bool) {

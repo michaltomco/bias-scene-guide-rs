@@ -6,8 +6,236 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+pub const DEFAULT_SETTLE_DELAY: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchTarget {
+    pub preset_uuid: String,
+    pub local_scene: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MidiMessage {
+    ProgramChange(u8),
+    SceneCC { scene: i32, cc: u8 },
+}
+
+enum SwitchCommand {
+    Target(SwitchTarget),
+    CurrentPresetScene(i32),
+}
+
+struct WorkerState {
+    seq: u64,
+    pending: Option<(u64, SwitchCommand)>,
+    busy: bool,
+    stop: bool,
+    last_dispatched_preset: Option<String>,
+}
+
+struct SharedWorker {
+    lock: Mutex<WorkerState>,
+    cvar: Condvar,
+}
+
+pub struct MidiSwitcher {
+    shared: Arc<SharedWorker>,
+    pc_lookup: Arc<dyn Fn() -> HashMap<String, u8> + Send + Sync>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MidiSwitcher {
+    pub fn new(
+        settle_delay: Duration,
+        pc_lookup: Arc<dyn Fn() -> HashMap<String, u8> + Send + Sync>,
+        cc_lookup: Arc<dyn Fn() -> HashMap<i32, u8> + Send + Sync>,
+        sink: Arc<dyn Fn(MidiMessage) + Send + Sync>,
+    ) -> Self {
+        let shared = Arc::new(SharedWorker {
+            lock: Mutex::new(WorkerState {
+                seq: 0,
+                pending: None,
+                busy: false,
+                stop: false,
+                last_dispatched_preset: None,
+            }),
+            cvar: Condvar::new(),
+        });
+        let sh = shared.clone();
+        let pc_w = pc_lookup.clone();
+        let cc_w = cc_lookup;
+        let sink_w = sink;
+        let worker = std::thread::spawn(move || {
+            let mut last_preset: Option<String> = None;
+            let mut settle_deadline: Option<Instant> = None;
+
+            loop {
+                let (my_gen, cmd) = {
+                    let mut st = sh.lock.lock().unwrap();
+                    loop {
+                        if let Some(item) = st.pending.take() {
+                            st.busy = true;
+                            break item;
+                        }
+                        if st.stop {
+                            return;
+                        }
+                        st = sh.cvar.wait(st).unwrap();
+                    }
+                };
+
+                let wait_remaining = |deadline: &mut Option<Instant>| -> bool {
+                    while let Some(dl) = *deadline {
+                        let now = Instant::now();
+                        if now >= dl {
+                            *deadline = None;
+                            return true;
+                        }
+                        let rem = dl.duration_since(now);
+                        let st = sh.lock.lock().unwrap();
+                        if st.seq != my_gen || st.stop {
+                            return false;
+                        }
+                        let (st, _) = sh.cvar.wait_timeout(st, rem).unwrap();
+                        if st.seq != my_gen || st.stop {
+                            return false;
+                        }
+                    }
+                    true
+                };
+
+                let still_current = || {
+                    let st = sh.lock.lock().unwrap();
+                    st.seq == my_gen && !st.stop
+                };
+
+                let emit_scene = |sc: i32| {
+                    if let Some(cc) = cc_w().get(&sc).copied() {
+                        if still_current() {
+                            sink_w(MidiMessage::SceneCC { scene: sc, cc });
+                        }
+                    }
+                };
+
+                match cmd {
+                    SwitchCommand::CurrentPresetScene(sc) => {
+                        if wait_remaining(&mut settle_deadline) {
+                            emit_scene(sc);
+                        }
+                    }
+                    SwitchCommand::Target(target) => {
+                        let same_preset =
+                            last_preset.as_deref() == Some(target.preset_uuid.as_str());
+                        if same_preset {
+                            if wait_remaining(&mut settle_deadline) {
+                                if let Some(sc) = target.local_scene {
+                                    emit_scene(sc);
+                                }
+                            }
+                        } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied() {
+                            if still_current() {
+                                sink_w(MidiMessage::ProgramChange(pc));
+                                last_preset = Some(target.preset_uuid.clone());
+                                {
+                                    let mut st = sh.lock.lock().unwrap();
+                                    st.last_dispatched_preset = last_preset.clone();
+                                }
+                                settle_deadline = Some(Instant::now() + settle_delay);
+                                if wait_remaining(&mut settle_deadline) {
+                                    if let Some(sc) = target.local_scene {
+                                        emit_scene(sc);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let mut st = sh.lock.lock().unwrap();
+                st.busy = false;
+                sh.cvar.notify_all();
+            }
+        });
+
+        Self {
+            shared,
+            pc_lookup,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn global() -> &'static MidiSwitcher {
+        static GLOBAL: OnceLock<MidiSwitcher> = OnceLock::new();
+        GLOBAL.get_or_init(|| {
+            MidiSwitcher::new(
+                DEFAULT_SETTLE_DELAY,
+                Arc::new(load_preset_pc_map),
+                Arc::new(load_scene_cc_map),
+                Arc::new(dispatch_aseqsend),
+            )
+        })
+    }
+
+    pub fn switch_to(&self, target: SwitchTarget) -> bool {
+        let same_preset = {
+            let st = self.shared.lock.lock().unwrap();
+            st.last_dispatched_preset.as_deref() == Some(target.preset_uuid.as_str())
+        };
+        let has_pc = same_preset || (self.pc_lookup)().contains_key(&target.preset_uuid);
+        let mut st = self.shared.lock.lock().unwrap();
+        st.seq = st.seq.wrapping_add(1);
+        let seq = st.seq;
+        st.pending = Some((seq, SwitchCommand::Target(target)));
+        self.shared.cvar.notify_all();
+        has_pc
+    }
+
+    pub fn send_scene(&self, scene_num: i32) {
+        let mut st = self.shared.lock.lock().unwrap();
+        st.seq = st.seq.wrapping_add(1);
+        let seq = st.seq;
+        st.pending = Some((seq, SwitchCommand::CurrentPresetScene(scene_num)));
+        self.shared.cvar.notify_all();
+    }
+
+    #[cfg(test)]
+    pub fn flush(&self) {
+        let mut st = self.shared.lock.lock().unwrap();
+        while st.pending.is_some() || st.busy {
+            st = self.shared.cvar.wait(st).unwrap();
+        }
+    }
+}
+
+impl Drop for MidiSwitcher {
+    fn drop(&mut self) {
+        {
+            let mut st = self.shared.lock.lock().unwrap();
+            st.stop = true;
+            st.seq = st.seq.wrapping_add(1);
+            self.shared.cvar.notify_all();
+        }
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn dispatch_aseqsend(msg: MidiMessage) {
+    let payload = match msg {
+        MidiMessage::ProgramChange(pc) => format!("C0 {:02X}", pc),
+        MidiMessage::SceneCC { cc, .. } => format!("B0 {:02X} 7F", cc),
+    };
+    let _ = Command::new("/usr/bin/aseqsend")
+        .args(["-p", "Midi Through:0", &payload])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
 
 static CC_CACHE: Mutex<(Option<u64>, Option<HashMap<i32, u8>>)> = Mutex::new((None, None));
 static PC_CACHE: Mutex<(Option<u64>, Option<HashMap<String, u8>>)> = Mutex::new((None, None));
@@ -78,33 +306,22 @@ pub fn load_preset_pc_map() -> HashMap<String, u8> {
     pc_map
 }
 
+pub fn send_target(target: SwitchTarget) -> bool {
+    MidiSwitcher::global().switch_to(target)
+}
+
 pub fn send_scene_midi(scene_num: i32) {
-    let Some(cc) = load_scene_cc_map().get(&scene_num).copied() else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let _ = Command::new("/usr/bin/aseqsend")
-            .args(["-p", "Midi Through:0", &format!("B0 {:02X} 7F", cc)])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    });
+    MidiSwitcher::global().send_scene(scene_num);
 }
 
 pub fn send_preset_midi(preset_uuid: &str) -> bool {
-    let Some(pc) = load_preset_pc_map().get(preset_uuid).copied() else {
+    if preset_uuid.is_empty() {
         return false;
-    };
-    std::thread::spawn(move || {
-        let _ = Command::new("/usr/bin/aseqsend")
-            .args(["-p", "Midi Through:0", &format!("C0 {:02X}", pc)])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    });
-    true
+    }
+    MidiSwitcher::global().switch_to(SwitchTarget {
+        preset_uuid: preset_uuid.to_string(),
+        local_scene: None,
+    })
 }
 
 const JUCE_B64_ALPHA: &[u8; 64] =
@@ -363,5 +580,130 @@ mod tests {
     fn test_resolve_bias_scene_range() {
         let sc = resolve_bias_scene("00000000-0000-0000-0000-000000000000");
         assert!((1..=4).contains(&sc));
+    }
+
+    #[test]
+    fn test_midi_switcher_serialized_cross_preset_intra_cancel_and_missing_pc() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        let pc_map = HashMap::from([
+            ("p1".to_string(), 10u8),
+            ("p2".to_string(), 11u8),
+        ]);
+        let cc_map = HashMap::from([(1, 0u8), (2, 1u8), (3, 2u8), (4, 3u8)]);
+        let events: Arc<Mutex<Vec<(Instant, MidiMessage)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = events.clone();
+        let settle = Duration::from_millis(60);
+
+        let switcher = MidiSwitcher::new(
+            settle,
+            Arc::new(move || pc_map.clone()),
+            Arc::new(move || cc_map.clone()),
+            Arc::new(move |msg| {
+                events_sink.lock().unwrap().push((Instant::now(), msg));
+            }),
+        );
+
+        // 1. Cross-preset switch sends PC -> wait settle -> CC
+        let ok = switcher.switch_to(SwitchTarget {
+            preset_uuid: "p1".to_string(),
+            local_scene: Some(2),
+        });
+        assert!(ok);
+        switcher.flush();
+        {
+            let log = events.lock().unwrap();
+            assert_eq!(log.len(), 2);
+            assert_eq!(log[0].1, MidiMessage::ProgramChange(10));
+            assert_eq!(log[1].1, MidiMessage::SceneCC { scene: 2, cc: 1 });
+            assert!(
+                log[1].0.duration_since(log[0].0) >= Duration::from_millis(45),
+                "cross-preset CC must wait for settle delay"
+            );
+        }
+
+        // 2. Intra-preset switch after settle sends instant CC with no PC
+        events.lock().unwrap().clear();
+        let t0 = Instant::now();
+        assert!(switcher.switch_to(SwitchTarget {
+            preset_uuid: "p1".to_string(),
+            local_scene: Some(4),
+        }));
+        switcher.flush();
+        {
+            let log = events.lock().unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0].1, MidiMessage::SceneCC { scene: 4, cc: 3 });
+            assert!(
+                log[0].0.duration_since(t0) < Duration::from_millis(35),
+                "settled intra-preset switch must be instant"
+            );
+        }
+
+        // 3. Rapid superseded request during cross-preset settle cancels stale CC
+        //    and respects remaining settle before emitting the newest scene CC
+        events.lock().unwrap().clear();
+        assert!(switcher.switch_to(SwitchTarget {
+            preset_uuid: "p2".to_string(),
+            local_scene: Some(1),
+        }));
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(switcher.switch_to(SwitchTarget {
+            preset_uuid: "p2".to_string(),
+            local_scene: Some(3),
+        }));
+        switcher.flush();
+        {
+            let log = events.lock().unwrap();
+            assert_eq!(log.len(), 2, "stale CC for scene 1 must be cancelled: {log:?}");
+            assert_eq!(log[0].1, MidiMessage::ProgramChange(11));
+            assert_eq!(log[1].1, MidiMessage::SceneCC { scene: 3, cc: 2 });
+            assert!(
+                log[1].0.duration_since(log[0].0) >= Duration::from_millis(45),
+                "intra-preset change during load settle must honor remaining settle window"
+            );
+        }
+
+        // 4. Missing PC aborts cleanly without sending CC to wrong preset
+        events.lock().unwrap().clear();
+        let ok_missing = switcher.switch_to(SwitchTarget {
+            preset_uuid: "unmapped".to_string(),
+            local_scene: Some(2),
+        });
+        assert!(!ok_missing);
+        switcher.flush();
+        assert!(events.lock().unwrap().is_empty(), "missing PC must emit nothing");
+
+        // 5. Missing PC during settle of p1 cancels stale CC of p1 without corrupting active preset (still p1)
+        events.lock().unwrap().clear();
+        assert!(switcher.switch_to(SwitchTarget {
+            preset_uuid: "p1".to_string(),
+            local_scene: Some(1),
+        }));
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(!switcher.switch_to(SwitchTarget {
+            preset_uuid: "unmapped".to_string(),
+            local_scene: Some(4),
+        }));
+        switcher.flush();
+        {
+            let log = events.lock().unwrap();
+            assert_eq!(log.len(), 1, "only p1 PC may have gone out, never stale or wrong CC: {log:?}");
+            assert_eq!(log[0].1, MidiMessage::ProgramChange(10));
+        }
+
+        // Subsequent settled intra-preset switch on p1 sends only CC (active preset stayed p1)
+        events.lock().unwrap().clear();
+        assert!(switcher.switch_to(SwitchTarget {
+            preset_uuid: "p1".to_string(),
+            local_scene: Some(2),
+        }));
+        switcher.flush();
+        {
+            let log = events.lock().unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0].1, MidiMessage::SceneCC { scene: 2, cc: 1 });
+        }
     }
 }
