@@ -71,19 +71,41 @@ def ensure_venv() -> None:
         raise
 
 
-ensure_venv()
+# Heavy GPU/audio imports are loaded lazily inside main() so stdlib helpers
+# such as register_song() stay importable and testable under plain python3.
+np = None
+sf = None
+torch = None
+Separator = None
+MSSTModel = None
+resample_array = None
+smooth_softmax_stft = None
 
-# Ensure sibling module msst_runner.py is importable from any working directory.
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
 
-import numpy as np
-import soundfile as sf
-import torch
-from audio_separator.separator import Separator
+def _load_audio_deps() -> None:
+    global np, sf, torch, Separator, MSSTModel, resample_array, smooth_softmax_stft
+    ensure_venv()
+    # Ensure sibling module msst_runner.py is importable from any working directory.
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import numpy as _np
+    import soundfile as _sf
+    import torch as _torch
+    from audio_separator.separator import Separator as _Separator
+    from msst_runner import (
+        MSSTModel as _MSSTModel,
+        resample_array as _resample_array,
+        smooth_softmax_stft as _smooth_softmax_stft,
+    )
 
-from msst_runner import MSSTModel, resample_array, smooth_softmax_stft
+    np = _np
+    sf = _sf
+    torch = _torch
+    Separator = _Separator
+    MSSTModel = _MSSTModel
+    resample_array = _resample_array
+    smooth_softmax_stft = _smooth_softmax_stft
 
 
 def run(cmd: list[str], cwd: Path | None = None) -> None:
@@ -244,7 +266,7 @@ def register_song(out_dir: Path, slug: str, title: str, duration: float, match: 
         if match:
             existing["match"] = match
         if "timelines" not in existing and "timeline" not in existing:
-            existing["timeline"] = []
+            existing["timelines"] = {"bass": [], "guitar": []}
     else:
         display_title = title or slug
         default_match = match or [re.sub(r"\s+", " ", display_title.lower()).strip()]
@@ -292,6 +314,7 @@ def main() -> int:
     ap.add_argument("--progress", action="store_true", help="Emit machine-readable @@PROGRESS markers")
     ap.add_argument("--keep-tmp", action="store_true", help="Keep temporary working directory")
     args = ap.parse_args()
+    _load_audio_deps()
 
     t0 = time.time()
     song_dir = args.out_dir / args.slug

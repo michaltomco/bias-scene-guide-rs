@@ -9,19 +9,22 @@ use std::process::{Command, Stdio};
 
 const PRESET_FILES: &[&str] = &["data.json", "meta.json"];
 
-pub fn resolve_repo_dir() -> PathBuf {
-    if let Ok(env_dir) = std::env::var("BIAS_GUIDE_REPO_DIR") {
-        let p = PathBuf::from(env_dir);
-        if p.is_dir() {
-            return p;
+pub fn resolve_repo_dir_from(
+    env_dir: Option<&Path>,
+    exe: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = env_dir {
+        if dir.is_dir() {
+            return Ok(dir.to_path_buf());
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let mut cur = exe.parent();
+    if let Some(exe_path) = exe {
+        let mut cur = exe_path.parent();
         for _ in 0..4 {
             if let Some(dir) = cur {
                 if dir.join("Cargo.toml").is_file() {
-                    return dir.to_path_buf();
+                    return Ok(dir.to_path_buf());
                 }
                 cur = dir.parent();
             } else {
@@ -29,7 +32,22 @@ pub fn resolve_repo_dir() -> PathBuf {
             }
         }
     }
-    PathBuf::from("/home/mito/Projects/bias-scene-guide-rs")
+    if let Some(dir) = cwd {
+        if dir.join("Cargo.toml").is_file() {
+            return Ok(dir.to_path_buf());
+        }
+    }
+    Err(
+        "Could not locate repository directory. Set BIAS_GUIDE_REPO_DIR or run from the repository root."
+            .to_string(),
+    )
+}
+
+pub fn resolve_repo_dir() -> Result<PathBuf, String> {
+    let env_dir = std::env::var_os("BIAS_GUIDE_REPO_DIR").map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    resolve_repo_dir_from(env_dir.as_deref(), exe.as_deref(), cwd.as_deref())
 }
 
 fn timestamp() -> String {
@@ -554,5 +572,69 @@ mod tests {
         assert_eq!(parsed.get("P1"), Some(&1));
         assert_eq!(parsed.get("P2"), Some(&2));
         assert_eq!(parsed.len(), 3);
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "bias_sync_data_test_{}_{}_{}",
+                name,
+                std::process::id(),
+                timestamp()
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).expect("create temp dir");
+            Self(p)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_resolve_repo_dir_priority_and_errors() {
+        let env_repo = TempDir::new("env");
+        let exe_repo = TempDir::new("exe");
+        let cwd_repo = TempDir::new("cwd");
+        let empty = TempDir::new("empty");
+
+        fs::write(exe_repo.0.join("Cargo.toml"), "[package]\n").unwrap();
+        let fake_exe = exe_repo.0.join("target/release/bias-scene-guide-rs");
+        fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
+
+        fs::write(cwd_repo.0.join("Cargo.toml"), "[package]\n").unwrap();
+
+        // 1. BIAS_GUIDE_REPO_DIR wins when it is an existing directory.
+        assert_eq!(
+            resolve_repo_dir_from(Some(&env_repo.0), Some(&fake_exe), Some(&cwd_repo.0)),
+            Ok(env_repo.0.clone())
+        );
+
+        // 2. Falls back to executable ancestor containing Cargo.toml.
+        let missing_env = empty.0.join("does-not-exist");
+        assert_eq!(
+            resolve_repo_dir_from(Some(&missing_env), Some(&fake_exe), Some(&cwd_repo.0)),
+            Ok(exe_repo.0.clone())
+        );
+
+        // 3. Falls back to current working directory containing Cargo.toml.
+        let unrelated_exe = empty.0.join("bin/bias-scene-guide-rs");
+        assert_eq!(
+            resolve_repo_dir_from(None, Some(&unrelated_exe), Some(&cwd_repo.0)),
+            Ok(cwd_repo.0.clone())
+        );
+
+        // 4. Returns Err when no candidate resolves (no hardcoded personal fallback).
+        let err = resolve_repo_dir_from(None, Some(&unrelated_exe), Some(&empty.0))
+            .expect_err("should fail when no repo dir is found");
+        assert!(
+            err.contains("BIAS_GUIDE_REPO_DIR"),
+            "error should mention BIAS_GUIDE_REPO_DIR, got: {err}"
+        );
     }
 }

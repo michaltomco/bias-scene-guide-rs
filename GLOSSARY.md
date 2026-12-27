@@ -66,7 +66,7 @@ The moving vertical bar showing the current playback position across the **Playb
 _Avoid_: Cursor, scrubber, placement shower, tracker
 
 **Count-In**:
-A synthesized multi-beat lead-in ending at a **Loop** start or **Recording Start**, played only to monitoring output and never captured in a **Take**; supports song-audio pre-roll or **Silent Count-In** (pausing song audio during the lead-in).
+A synthesized multi-beat cue ending at a **Loop** start or **Recording Start**, played only to monitoring output and never captured in a **Take**; plays either over the preceding **Song** audio or as a **Silent Count-In** (pausing **Song** audio during the **Count-In**).
 _Avoid_: Stick click, pre-roll, lead-in, metronome counter
 
 **Transpose**:

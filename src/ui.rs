@@ -1079,6 +1079,29 @@ fn schedule_reposition_toolbar_dropdowns(app: &Rc<RefCell<App>>) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabsLoadAction {
+    Skip,
+    RecomputeSlots,
+    ParseFile,
+}
+
+fn plan_song_tabs_load(
+    force_reload: bool,
+    has_score: bool,
+    cached_key: Option<&(String, PathBuf, Option<u64>)>,
+    next_key: &(String, PathBuf, Option<u64>),
+) -> TabsLoadAction {
+    if !force_reload && cached_key == Some(next_key) {
+        return if has_score {
+            TabsLoadAction::RecomputeSlots
+        } else {
+            TabsLoadAction::Skip
+        };
+    }
+    TabsLoadAction::ParseFile
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct TimelineLoopBrackets {
     inactive: Vec<(f64, f64)>,
@@ -1110,6 +1133,46 @@ fn resolve_timeline_loop_brackets(
     TimelineLoopBrackets { inactive, active }
 }
 
+fn armed_loop_check_pos(
+    loop_enabled: bool,
+    loop_count_in: bool,
+    loop_range: Option<(f64, f64)>,
+) -> Option<f64> {
+    if loop_enabled && loop_count_in {
+        loop_range.map(|(la, _)| la)
+    } else {
+        None
+    }
+}
+
+fn has_coord_saved_loops(loops: &[SavedLoop]) -> bool {
+    loops
+        .iter()
+        .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+}
+
+fn should_resync_loop_after_reload(
+    loops_changed: bool,
+    tabs_changed: bool,
+    loop_enabled: bool,
+    has_selected_loop: bool,
+) -> bool {
+    loops_changed || (tabs_changed && loop_enabled && has_selected_loop)
+}
+
+fn resolve_count_in_start(
+    fallback_start_s: f64,
+    selected_loop: Option<&SavedLoop>,
+    tab_grid: Option<&metronome::BeatGrid>,
+) -> (f64, Option<(f64, f64)>) {
+    if let Some(l) = selected_loop {
+        let bounds = metronome::resolve_saved_loop_bounds(l, tab_grid);
+        (bounds.0, Some(bounds))
+    } else {
+        (fallback_start_s, None)
+    }
+}
+
 fn should_wrap_loop_count_in(
     prev_pos: Option<f64>,
     audio_now: f64,
@@ -1125,7 +1188,8 @@ fn should_wrap_loop_count_in(
     if playing {
         prev < lb && audio_now >= lb - 0.04
     } else {
-        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= lb - 0.5
+        let stop_floor = (lb - 0.5).max(la + 0.04);
+        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= stop_floor
     }
 }
 
@@ -1641,14 +1705,8 @@ fn refresh_bias_btn(a: &App) {
     if let Some(ref pb) = a.bias_power_btn {
         if running {
             pb.add_css_class("bias-win-on");
-            pb.set_tooltip_text(Some("Stop BIAS FX 2"));
         } else {
             pb.remove_css_class("bias-win-on");
-            pb.set_tooltip_text(Some(if a.bias_launching {
-                "Starting BIAS FX 2…"
-            } else {
-                "Launch BIAS FX 2"
-            }));
         }
     }
     if let Some(ref pi) = a.bias_power_icon {
@@ -1659,15 +1717,9 @@ fn refresh_bias_btn(a: &App) {
         match a.bias_state {
             BiasWinState::Visible => {
                 wb.add_css_class("bias-win-on");
-                wb.set_tooltip_text(Some("Hide BIAS FX 2 window"));
             }
-            BiasWinState::Hidden => {
+            BiasWinState::Hidden | BiasWinState::Stopped => {
                 wb.remove_css_class("bias-win-on");
-                wb.set_tooltip_text(Some("Show BIAS FX 2 window"));
-            }
-            BiasWinState::Stopped => {
-                wb.remove_css_class("bias-win-on");
-                wb.set_tooltip_text(Some("BIAS FX 2 is not running"));
             }
         }
     }
@@ -1909,12 +1961,27 @@ fn cancel_width_save_timer(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn flush_prefs_save(app: &Rc<RefCell<App>>) {
-    let had = app.borrow_mut().width_save_timer.take();
-    if let Some(tid) = had {
-        tid.remove();
-        save_current_prefs(&app.borrow());
+fn flush_pending_save<T, F, G>(pending: &mut Option<T>, cancel: F, save: G) -> bool
+where
+    F: FnOnce(T),
+    G: FnOnce(),
+{
+    if let Some(tid) = pending.take() {
+        cancel(tid);
+        save();
+        true
+    } else {
+        false
     }
+}
+
+fn flush_prefs_save(app: &Rc<RefCell<App>>) {
+    let mut had = app.borrow_mut().width_save_timer.take();
+    flush_pending_save(
+        &mut had,
+        |tid| tid.remove(),
+        || save_current_prefs(&app.borrow()),
+    );
 }
 
 fn save_current_prefs(a: &App) {
@@ -3080,7 +3147,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             none_btn.add_css_class("song-sub-item");
             none_btn.set_focusable(false);
             none_btn.set_focus_on_click(false);
-            let nl = Label::builder().label("No effect").xalign(0.0).hexpand(true).build();
+            let nl = Label::builder().label("No preset").xalign(0.0).hexpand(true).build();
             nl.add_css_class("song-row-dur");
             none_btn.set_child(Some(&nl));
             let app_n = app.clone();
@@ -5084,7 +5151,6 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     sb.add_css_class("edit-sc");
                     sb.set_focusable(false);
                     sb.set_focus_on_click(false);
-                    sb.set_tooltip_text(Some(&format!("Scene {}", sc_num)));
                     let dot = DrawingArea::new();
                     dot.set_content_width(20);
                     dot.set_content_height(20);
@@ -5541,9 +5607,18 @@ fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
 fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
     let is_preroll = {
         let mut a = app.borrow_mut();
-        a.last_loop_check_pos = None;
+        ensure_song_tabs_loaded(&mut a);
+        let tab_grid = current_tab_beat_grid(&a);
+        let (fresh_start_s, fresh_bounds) =
+            resolve_count_in_start(loop_start_s, selected_saved_loop(&a), tab_grid.as_ref());
+        if let Some(bounds) = fresh_bounds {
+            a.loop_range = Some(bounds);
+        }
+        // Seed check_pos at loop start so short loops that reach lb on the
+        // first poll tick after Count-In still wrap instead of latching past lb.
+        a.last_loop_check_pos = Some(fresh_start_s);
         let grid = current_beat_grid(&a);
-        let plan = metronome::plan_loop_count_in(&grid, loop_start_s, a.loop_silent_count_in);
+        let plan = metronome::plan_loop_count_in(&grid, fresh_start_s, a.loop_silent_count_in);
         let mode = plan.mode;
         a.player.clear_ab_loop(false);
         a.cur_playing = true;
@@ -5584,6 +5659,7 @@ fn toggle_loop_count_in(app: &Rc<RefCell<App>>) {
             refresh_count_in_badge(&a);
         }
         sync_active_loop_to_player(&mut a, false);
+        a.last_loop_check_pos = armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
         refresh_loop_count_in_btns(&a);
         (a.cur_playing, a.tabs_open)
     };
@@ -5627,6 +5703,7 @@ fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
         a.last_loop_check_pos = None;
         a.player.clear_ab_loop(false);
     } else if let Some(l) = selected_saved_loop(a).cloned() {
+        ensure_song_tabs_loaded(a);
         let tab_grid = current_tab_beat_grid(a);
         let (la, lb) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
         a.loop_range = Some((la, lb));
@@ -5677,6 +5754,7 @@ fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
         a.last_loop_check_pos = None;
         a.loop_enabled = enabled;
         sync_active_loop_to_player(&mut a, false);
+        a.last_loop_check_pos = armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
     }
     rebuild_loop_rows(app);
 }
@@ -5695,6 +5773,7 @@ fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
             a.selected_loop_id = Some(loop_id.to_string());
             a.loop_enabled = true;
             if a.cur_playing && a.loop_count_in {
+                ensure_song_tabs_loaded(&mut a);
                 let tab_grid = current_tab_beat_grid(&a);
                 let (la, _) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
                 sync_active_loop_to_player(&mut a, false);
@@ -5725,6 +5804,7 @@ fn add_loop_from_range(
         let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
             return;
         };
+        ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
         let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
             return;
@@ -5782,7 +5862,8 @@ fn add_loop_from_range(
 
 fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
     let span = {
-        let a = app.borrow();
+        let mut a = app.borrow_mut();
+        ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
         if grid.is_empty() {
             return;
@@ -5798,6 +5879,31 @@ fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
     add_loop_from_range(app, span.0, span.1, false, None);
 }
 
+fn compute_nudged_loop(
+    cur: &SavedLoop,
+    grid: &metronome::BeatGrid,
+    is_start: bool,
+    delta_beats: isize,
+) -> Option<SavedLoop> {
+    let (cur_start, cur_end) = metronome::resolve_saved_loop_bounds(cur, Some(grid));
+    let (s_step, e_step) = if is_start {
+        grid.step_range_start(cur_start, cur_end, delta_beats)?
+    } else {
+        grid.step_range_end(cur_start, cur_end, delta_beats)?
+    };
+    if (s_step.start_s - cur_start).abs() < 1e-4 && (e_step.end_s - cur_end).abs() < 1e-4 {
+        return None;
+    }
+    Some(SavedLoop {
+        id: cur.id.clone(),
+        label: cur.label.clone(),
+        start_s: s_step.start_s,
+        end_s: e_step.end_s,
+        start_coord: s_step.to_coord(),
+        end_coord: e_step.to_coord(),
+    })
+}
+
 fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isize) {
     let updated = {
         let mut a = app.borrow_mut();
@@ -5807,26 +5913,10 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
         let Some(cur) = selected_saved_loop(&a).cloned() else {
             return;
         };
+        ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
-        let (cur_start, cur_end) = metronome::resolve_saved_loop_bounds(&cur, Some(&grid));
-        let stepped = if is_start {
-            grid.step_range_start(cur_start, cur_end, delta_beats)
-        } else {
-            grid.step_range_end(cur_start, cur_end, delta_beats)
-        };
-        let Some((s_step, e_step)) = stepped else {
+        let Some(next) = compute_nudged_loop(&cur, &grid, is_start, delta_beats) else {
             return;
-        };
-        if (s_step.start_s - cur_start).abs() < 1e-4 && (e_step.end_s - cur_end).abs() < 1e-4 {
-            return;
-        }
-        let next = SavedLoop {
-            id: cur.id.clone(),
-            label: cur.label.clone(),
-            start_s: s_step.start_s,
-            end_s: e_step.end_s,
-            start_coord: s_step.to_coord(),
-            end_coord: e_step.to_coord(),
         };
         match a.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
@@ -6061,7 +6151,8 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         close_tab_popups(app);
         {
-            let a = app.borrow();
+            let mut a = app.borrow_mut();
+            ensure_song_tabs_loaded(&mut a);
             update_loop_controls(&a);
         }
         rebuild_loop_rows(app);
@@ -6132,6 +6223,7 @@ fn show_loop_hover(app: &Rc<RefCell<App>>) {
         let should_open = a.loop_hover.on_hover_enter_btn(blocked);
         a.loop_open = should_open;
         if should_open && !was_open {
+            ensure_song_tabs_loaded(&mut a);
             update_loop_controls(&a);
             show_toolbar_dropdown(app, &a, ToolbarDropdown::Looper, true);
         }
@@ -6176,22 +6268,25 @@ fn schedule_loop_hover_close(app: &Rc<RefCell<App>>) {
     a.loop_hover_timer = Some(tid);
 }
 
+fn ensure_tabs_for_saved_loops(a: &mut App) {
+    if has_coord_saved_loops(&a.saved_loops) {
+        ensure_song_tabs_loaded(a);
+    }
+}
+
 fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
     let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur, tab_grid) = {
-        let a = app.borrow();
+        let mut a = app.borrow_mut();
         let Some(rb) = a.loop_rows_box.clone() else {
             return;
         };
+        ensure_tabs_for_saved_loops(&mut a);
         let d = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
-        let tg = if a
-            .saved_loops
-            .iter()
-            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
-        {
+        let tg = if has_coord_saved_loops(&a.saved_loops) {
             current_tab_beat_grid(&a)
         } else {
             None
@@ -6356,6 +6451,10 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
 }
 
 fn recompute_tab_slots(a: &mut App) {
+    recompute_tab_slots_inner(a, true);
+}
+
+fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
     let Some(ref song) = a.song.clone() else {
         a.tab_slots.clear();
         a.tab_view_sig = None;
@@ -6387,7 +6486,7 @@ fn recompute_tab_slots(a: &mut App) {
         tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
         tc.set_state(a.cur_pos);
     }
-    if a.selected_loop_id.is_some() {
+    if sync_loop_player && a.selected_loop_id.is_some() {
         sync_active_loop_to_player(a, false);
     } else {
         sync_tab_loops(a);
@@ -6432,34 +6531,50 @@ fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
 }
 
 fn load_song_tabs_state(a: &mut App, force_reload: bool) {
+    load_song_tabs_state_inner(a, force_reload, true);
+}
+
+fn ensure_song_tabs_loaded(a: &mut App) {
+    load_song_tabs_state_inner(a, false, false);
+}
+
+fn clear_song_tabs_state(a: &mut App, key: Option<(String, PathBuf, Option<u64>)>) {
+    a.tab_score = None;
+    a.tab_score_key = key;
+    a.tab_base_slots.clear();
+    a.tab_slots.clear();
+    a.tab_view_sig = None;
+}
+
+fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
     let Some(ref song) = a.song.clone() else {
-        a.tab_score = None;
-        a.tab_score_key = None;
-        a.tab_base_slots.clear();
-        a.tab_slots.clear();
+        clear_song_tabs_state(a, None);
         return;
     };
     let tcfg = a.catalog.song_tabs_cfg(&song.slug);
     if tcfg.file.is_empty() {
-        a.tab_score = None;
-        a.tab_score_key = None;
-        a.tab_base_slots.clear();
-        a.tab_slots.clear();
+        clear_song_tabs_state(a, None);
         set_tab_status(a, "");
         return;
     }
     let tab_path = songs_dir_path().join(&tcfg.file);
     let key = (song.slug.clone(), tab_path.clone(), mtime_secs(&tab_path));
-    if !force_reload && a.tab_score_key.as_ref() == Some(&key) && a.tab_score.is_some() {
-        recompute_tab_slots(a);
-        return;
+    match plan_song_tabs_load(
+        force_reload,
+        a.tab_score.is_some(),
+        a.tab_score_key.as_ref(),
+        &key,
+    ) {
+        TabsLoadAction::Skip => return,
+        TabsLoadAction::RecomputeSlots => {
+            recompute_tab_slots_inner(a, sync_loop_player);
+            return;
+        }
+        TabsLoadAction::ParseFile => {}
     }
     if !tab_path.is_file() {
-        a.tab_score = None;
-        a.tab_score_key = Some(key);
-        a.tab_base_slots.clear();
-        a.tab_slots.clear();
-        set_tab_status(a, &format!("Missing local tab file: {}", tcfg.file));
+        clear_song_tabs_state(a, Some(key));
+        set_tab_status(a, &format!("Missing local Tabs: {}", tcfg.file));
         return;
     }
     match gp_parser::parse_tab_file(&tab_path) {
@@ -6477,14 +6592,11 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
             a.tab_base_slots = slots;
             a.tab_view_sig = None;
             set_tab_status(a, "");
-            recompute_tab_slots(a);
+            recompute_tab_slots_inner(a, sync_loop_player);
         }
         Err(e) => {
-            a.tab_score = None;
-            a.tab_score_key = Some(key);
-            a.tab_base_slots.clear();
-            a.tab_slots.clear();
-            set_tab_status(a, &format!("Failed to read tab: {}", e));
+            clear_song_tabs_state(a, Some(key));
+            set_tab_status(a, &format!("Failed to read Tabs: {}", e));
         }
     }
 }
@@ -6683,7 +6795,7 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
 
 fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
     let win = app.borrow().win.clone();
-    let dialog = FileDialog::builder().title("Choose Guitar Pro Tab File").build();
+    let dialog = FileDialog::builder().title("Choose Guitar Pro Tabs").build();
     let filter = FileFilter::new();
     filter.set_name(Some("Guitar Pro (*.gp, *.gpx, *.gp5, *.gp4, *.gp3)"));
     for ext in SUPPORTED_TAB_EXTS {
@@ -6711,7 +6823,7 @@ fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
                             }
                             Err(e) => {
                                 eprintln!("failed to import tab file for '{}': {e}", slug);
-                                Some(format!("Could not import tab: {e}"))
+                                Some(format!("Could not import Tabs: {e}"))
                             }
                         }
                     } else {
@@ -6748,10 +6860,7 @@ fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         {
             let mut a = app.borrow_mut();
             let snap = a.player.snapshot();
-            let live_pos = match (snap.playing, snap.pos_mono) {
-                (true, Some(m)) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
-                _ => snap.pos,
-            };
+            let live_pos = snap.extrapolated_pos();
             snap_tab_clock(&mut a, Some(live_pos));
             refresh_tab_canvas_pos(&a, snap.playing);
         }
@@ -7113,6 +7222,27 @@ fn restore_bias_mute_after_tuner(a: &mut App) {
     }
 }
 
+fn can_open_tuner(rec_running: bool) -> bool {
+    !rec_running
+}
+
+fn plan_tuner_open_async_mute(
+    tuner_open: bool,
+    live_muted: bool,
+    tuner_muted_bias: &mut bool,
+) -> bool {
+    if !tuner_open {
+        return false;
+    }
+    let (remember_unmute, send_mute) = plan_tuner_open_mute(true, live_muted);
+    if send_mute {
+        *tuner_muted_bias = remember_unmute;
+        true
+    } else {
+        false
+    }
+}
+
 fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
     match st {
         InstrumentAudioState::Unavailable => {
@@ -7122,8 +7252,11 @@ fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
             a.inst_available = true;
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
-            if a.tuner_open && !volume.muted {
-                a.tuner_muted_bias = true;
+            if plan_tuner_open_async_mute(
+                a.tuner_open,
+                volume.muted,
+                &mut a.tuner_muted_bias,
+            ) {
                 a.inst_vol_muted = true;
                 a.inst_audio.request_set_mute(true);
             }
@@ -7591,7 +7724,8 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                 return ControlFlow::Continue;
             }
             if let Some(ci_mode) = a.play_metro.active_count_in_mode() {
-                a.last_loop_check_pos = None;
+                a.last_loop_check_pos =
+                    armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
                 a.cur_playing = true;
                 if ci_mode == metronome::LoopCountInMode::PreRoll {
                     let snap = a.player.snapshot();
@@ -7864,26 +7998,6 @@ fn refresh_tuner_btn(a: &App) {
     }
 }
 
-fn apply_tuner_open_bias_mute(a: &mut App, st: InstrumentAudioState) {
-    match st {
-        InstrumentAudioState::Unavailable => {
-            a.inst_available = false;
-        }
-        InstrumentAudioState::Available { volume, .. } => {
-            a.inst_available = true;
-            a.inst_vol_pct = volume.percent;
-            a.inst_vol_muted = volume.muted;
-        }
-    }
-    let (remember_unmute, send_mute) = plan_tuner_open_mute(a.inst_available, a.inst_vol_muted);
-    a.tuner_muted_bias = remember_unmute;
-    if send_mute {
-        a.inst_vol_muted = true;
-        a.inst_audio.request_set_mute(true);
-    }
-    refresh_instrument_vol_widgets(a);
-}
-
 fn clear_tuner_readout(a: &mut App) {
     a.tuner_pitch = None;
     a.tuner_active = false;
@@ -7897,6 +8011,9 @@ fn clear_tuner_readout(a: &mut App) {
 fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
     let was_open = app.borrow().tuner_open;
     if open {
+        if !can_open_tuner(app.borrow().rec_engine.is_running()) {
+            return;
+        }
         close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Tuner));
         if app.borrow().songs_open {
             set_songs_open(app, false);
@@ -7909,23 +8026,16 @@ fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
         let a = app.borrow();
         RootExt::set_focus(&a.win, None::<&Widget>);
     }
-    let live_bias_state = if open && !was_open {
-        Some(crate::instrument_audio::query_bias_audio())
-    } else {
-        None
-    };
     let start_args = {
         let mut a = app.borrow_mut();
         cancel_hover_timer(&mut a.tuner_hover_timer);
-        if let Some(st) = live_bias_state {
-            apply_tuner_open_bias_mute(&mut a, st);
-        }
         if open {
             a.tuner_hover.open = true;
             a.tuner_hover.pinned = true;
             a.tuner_open = true;
             if !was_open {
                 clear_tuner_readout(&mut a);
+                a.inst_audio.request_refresh();
             }
             show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, true);
             refresh_tuner_btn(&a);
@@ -7958,37 +8068,38 @@ fn toggle_tuner_pin(app: &Rc<RefCell<App>>) {
     let want_open = {
         let mut a = app.borrow_mut();
         cancel_hover_timer(&mut a.tuner_hover_timer);
+        if !a.tuner_hover.pinned && !can_open_tuner(a.rec_engine.is_running()) {
+            return;
+        }
         a.tuner_hover.on_click_toggle_pin()
     };
     set_tuner_open(app, want_open);
 }
 
 fn show_tuner_hover(app: &Rc<RefCell<App>>) {
-    let (blocked, was_open) = {
+    let (blocked, was_open, rec_busy) = {
         let a = app.borrow();
         (
             other_pinned_dropdown_open(&a, ToolbarDropdown::Tuner),
             a.tuner_open,
+            !can_open_tuner(a.rec_engine.is_running()),
         )
     };
+    if rec_busy {
+        app.borrow_mut().tuner_hover.on_hover_enter_btn(true);
+        return;
+    }
     if !blocked {
         close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Tuner);
     }
-    let live_bias_state = if !blocked && !was_open {
-        Some(crate::instrument_audio::query_bias_audio())
-    } else {
-        None
-    };
     let start_args = {
         let mut a = app.borrow_mut();
         cancel_hover_timer(&mut a.tuner_hover_timer);
         let should_open = a.tuner_hover.on_hover_enter_btn(blocked);
         a.tuner_open = should_open;
         if should_open && !was_open {
-            if let Some(st) = live_bias_state {
-                apply_tuner_open_bias_mute(&mut a, st);
-            }
             clear_tuner_readout(&mut a);
+            a.inst_audio.request_refresh();
             show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, true);
             refresh_tuner_btn(&a);
             Some((
@@ -8647,7 +8758,6 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
     if can_add {
         let add_b = Button::with_label("+");
         add_b.add_css_class("rec-slot-pill");
-        add_b.set_tooltip_text(Some("Add Recording Loop"));
         add_b.set_focusable(false);
         add_b.set_focus_on_click(false);
         add_b.set_sensitive(!is_live);
@@ -10047,7 +10157,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_btn.set_valign(Align::Center);
     transpose_btn.set_focusable(false);
     transpose_btn.set_focus_on_click(false);
-    transpose_btn.set_tooltip_text(Some("Transpose (scroll ±1, right-click reset, Alt+Up/Down/0)"));
     let transpose_icon = DrawingArea::new();
     transpose_icon.set_content_width(18);
     transpose_icon.set_content_height(16);
@@ -10143,7 +10252,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_minus_btn.add_css_class("loop-nudge");
     transpose_minus_btn.set_focusable(false);
     transpose_minus_btn.set_focus_on_click(false);
-    transpose_minus_btn.set_tooltip_text(Some("Transpose down (−1 semitone)"));
     let app_trm = app.clone();
     transpose_minus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trm, -1);
@@ -10155,7 +10263,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_entry.set_max_width_chars(4);
     EditableExt::set_alignment(&transpose_entry, 0.5);
     transpose_entry.set_text(&format_transpose_semitones(app.borrow().player.transpose()));
-    transpose_entry.set_tooltip_text(Some("Transpose semitones (−12 to +12)"));
     let app_ta = app.clone();
     transpose_entry.connect_activate(move |e| {
         let txt = e.text().to_string();
@@ -10193,7 +10300,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_plus_btn.add_css_class("loop-nudge");
     transpose_plus_btn.set_focusable(false);
     transpose_plus_btn.set_focus_on_click(false);
-    transpose_plus_btn.set_tooltip_text(Some("Transpose up (+1 semitone)"));
     let app_trp = app.clone();
     transpose_plus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trp, 1);
@@ -10516,7 +10622,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     for &sound in rec_audio::MetronomeSound::ALL {
         let btn = Button::new();
         btn.add_css_class("metro-preset-btn");
-        btn.set_tooltip_text(Some(sound.label()));
         if sound == init_metro_sound {
             btn.add_css_class("metro-preset-on");
         }
@@ -10569,7 +10674,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_btn.set_valign(Align::Center);
     tuner_btn.set_focusable(false);
     tuner_btn.set_focus_on_click(false);
-    tuner_btn.set_tooltip_text(Some("Tuner (U)"));
     let tuner_icon = DrawingArea::new();
     tuner_icon.set_content_width(18);
     tuner_icon.set_content_height(16);
@@ -10631,7 +10735,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_ref_minus.add_css_class("tuner-ref-btn");
     tuner_ref_minus.set_focusable(false);
     tuner_ref_minus.set_focus_on_click(false);
-    tuner_ref_minus.set_tooltip_text(Some("Lower reference pitch (−1 Hz)"));
     let app_trm = app.clone();
     tuner_ref_minus.connect_clicked(move |_| {
         let hz = app_trm.borrow().tuner_a4_hz - 1.0;
@@ -10643,7 +10746,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         .label(&format!("A4 {}", init_a4 as i32))
         .build();
     tuner_ref_lbl.add_css_class("tuner-ref-lbl");
-    tuner_ref_lbl.set_tooltip_text(Some("Scroll ±1 Hz, double-click to reset to 440 Hz"));
     let ref_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_trs = app.clone();
     ref_scroll.connect_scroll(move |_c, _dx, dy| {
@@ -10666,7 +10768,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_ref_plus.add_css_class("tuner-ref-btn");
     tuner_ref_plus.set_focusable(false);
     tuner_ref_plus.set_focus_on_click(false);
-    tuner_ref_plus.set_tooltip_text(Some("Raise reference pitch (+1 Hz)"));
     let app_trp = app.clone();
     tuner_ref_plus.connect_clicked(move |_| {
         let hz = app_trp.borrow().tuner_a4_hz + 1.0;
@@ -10809,7 +10910,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     auto_btn.add_css_class("auto-btn");
     auto_btn.set_focusable(false);
     auto_btn.set_focus_on_click(false);
-    auto_btn.set_tooltip_text(Some("Auto-switch scenes (M)"));
     auto_btn.set_sensitive(!app.borrow().markers.is_empty());
     let auto_icon = DrawingArea::new();
     auto_icon.set_content_width(18);
@@ -11428,7 +11528,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     sp_minus.add_css_class("loop-nudge");
     sp_minus.set_focusable(false);
     sp_minus.set_focus_on_click(false);
-    sp_minus.set_tooltip_text(Some("Slow down loop (−5%)"));
     let app_spm = app.clone();
     sp_minus.connect_clicked(move |_| {
         let next = app_spm.borrow().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
@@ -11465,7 +11564,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     sp_plus.add_css_class("loop-nudge");
     sp_plus.set_focusable(false);
     sp_plus.set_focus_on_click(false);
-    sp_plus.set_tooltip_text(Some("Speed up loop (+5%)"));
     let app_spp = app.clone();
     sp_plus.connect_clicked(move |_| {
         let next = app_spp.borrow().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
@@ -11475,7 +11573,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     loop_speed_reset_btn.add_css_class("loop-speed-val");
     loop_speed_reset_btn.set_focusable(false);
     loop_speed_reset_btn.set_focus_on_click(false);
-    loop_speed_reset_btn.set_tooltip_text(Some("Reset loop speed to 100%"));
     let app_spr = app.clone();
     loop_speed_reset_btn.connect_clicked(move |_| {
         set_loop_speed(&app_spr, crate::mpv::DEFAULT_SPEED);
@@ -11940,7 +12037,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let rec_reset_btn = Button::with_label("start 0.00s ↺");
     rec_reset_btn.add_css_class("tab-small-btn");
-    rec_reset_btn.set_tooltip_text(Some("Reset Recording Start & BPM to defaults"));
     rec_reset_btn.set_focusable(false);
     rec_reset_btn.set_focus_on_click(false);
     let app_rrst = app.clone();
@@ -12214,7 +12310,17 @@ fn render_song_info(
                     ab.set_sensitive(!a.markers.is_empty());
                 }
             }
-            if loops_changed {
+            let prev_tab_sig = a.tab_view_sig.clone();
+            let had_tab_score = a.tab_score.is_some();
+            ensure_tabs_for_saved_loops(&mut a);
+            let tabs_changed =
+                a.tab_view_sig != prev_tab_sig || a.tab_score.is_some() != had_tab_score;
+            if should_resync_loop_after_reload(
+                loops_changed,
+                tabs_changed,
+                a.loop_enabled,
+                a.selected_loop_id.is_some(),
+            ) {
                 sync_active_loop_to_player(&mut a, false);
             } else {
                 refresh_player_widgets(&a);
@@ -12260,7 +12366,7 @@ fn render_song_info(
     }
 
     stop_nudge_repeat(app);
-    cancel_width_save_timer(app);
+    flush_prefs_save(app);
     let init_card_w = {
         let mut a = app.borrow_mut();
         set_edit_error(&a, None);
@@ -12310,9 +12416,7 @@ fn render_song_info(
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
         a.tab_loop_pick = TabLoopPick::Idle;
-        a.tab_score = None;
-        a.tab_score_key = None;
-        a.tab_view_sig = None;
+        clear_song_tabs_state(&mut a, None);
         a.rec_open = false;
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
@@ -12729,6 +12833,7 @@ fn render_song_info(
         refresh_songs_add_btn(&a);
         a.layout = Some(lkey);
         a.size = (init_card_w, init_card_h);
+        load_song_tabs_state(&mut a, false);
         refresh_bias_btn(&a);
         a.win.set_child(Some(&card_overlay));
     }
@@ -13789,6 +13894,217 @@ mod tests {
         let on_whole = resolve_timeline_loop_brackets(true, &loops, None, None);
         assert!(on_whole.active.is_none());
         assert_eq!(on_whole.inactive, vec![(0.0, 8.0), (16.0, 24.0)]);
+
+        // With a shifted Tabs BeatGrid, coord-bearing Loops follow the current grid while
+        // timestamp-only Loops keep their saved timestamps.
+        let shifted_grid = mk_test_tabs_grid(
+            &[
+                (1, 4, 4, 1.5, 3.5),
+                (2, 4, 4, 3.5, 5.5),
+                (3, 4, 4, 5.5, 7.5),
+                (4, 4, 4, 7.5, 9.5),
+            ],
+            25.0,
+        );
+        let on_shifted = resolve_timeline_loop_brackets(true, &loops, Some("l1"), Some(&shifted_grid));
+        assert_eq!(on_shifted.active, Some((1.5, 9.5)));
+        assert_eq!(on_shifted.inactive, vec![(16.0, 24.0)]);
+    }
+
+    #[test]
+    fn test_plan_song_tabs_load_cache_and_retry_behavior() {
+        let key_v1 = ("schism".to_string(), PathBuf::from("/tmp/schism.gp5"), Some(100));
+        let key_v2 = ("schism".to_string(), PathBuf::from("/tmp/schism.gp5"), Some(200));
+        let other_song = ("lateralus".to_string(), PathBuf::from("/tmp/lat.gp5"), Some(100));
+
+        // First access before opening Tabs -> parse file
+        assert_eq!(
+            plan_song_tabs_load(false, false, None, &key_v1),
+            TabsLoadAction::ParseFile
+        );
+
+        // Cached valid score for same (slug, path, mtime) -> recompute slots only
+        assert_eq!(
+            plan_song_tabs_load(false, true, Some(&key_v1), &key_v1),
+            TabsLoadAction::RecomputeSlots
+        );
+
+        // Cached failed/missing attempt for same (slug, path, mtime) -> skip retrying
+        assert_eq!(
+            plan_song_tabs_load(false, false, Some(&key_v1), &key_v1),
+            TabsLoadAction::Skip
+        );
+
+        // Force reload retries even when failed attempt was cached
+        assert_eq!(
+            plan_song_tabs_load(true, false, Some(&key_v1), &key_v1),
+            TabsLoadAction::ParseFile
+        );
+
+        // Changed mtime or Song slug -> parse again
+        assert_eq!(
+            plan_song_tabs_load(false, true, Some(&key_v1), &key_v2),
+            TabsLoadAction::ParseFile
+        );
+        assert_eq!(
+            plan_song_tabs_load(false, false, Some(&key_v1), &key_v2),
+            TabsLoadAction::ParseFile
+        );
+        assert_eq!(
+            plan_song_tabs_load(false, true, Some(&key_v1), &other_song),
+            TabsLoadAction::ParseFile
+        );
+    }
+
+    #[test]
+    fn test_should_resync_loop_after_reload() {
+        assert!(should_resync_loop_after_reload(true, false, false, false));
+        assert!(should_resync_loop_after_reload(false, true, true, true));
+        assert!(!should_resync_loop_after_reload(false, true, false, true));
+        assert!(!should_resync_loop_after_reload(false, true, true, false));
+        assert!(!should_resync_loop_after_reload(false, false, true, true));
+    }
+
+    #[test]
+    fn test_resolve_count_in_start_prefers_fresh_saved_loop() {
+        let saved = SavedLoop {
+            id: "l1".to_string(),
+            label: "Bars 1–4".to_string(),
+            start_s: 0.0,
+            end_s: 8.0,
+            start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 4, pass: 1, beat: 4 }),
+        };
+        let shifted_grid = mk_test_tabs_grid(
+            &[
+                (1, 4, 4, 2.25, 4.25),
+                (2, 4, 4, 4.25, 6.25),
+                (3, 4, 4, 6.25, 8.25),
+                (4, 4, 4, 8.25, 10.25),
+            ],
+            20.0,
+        );
+
+        // Selected saved Loop resolves against freshly loaded grid instead of stale caller start_s.
+        let (start_s, bounds) =
+            resolve_count_in_start(0.5, Some(&saved), Some(&shifted_grid));
+        assert_eq!(start_s, 2.25);
+        assert_eq!(bounds, Some((2.25, 10.25)));
+
+        // Without a selected saved Loop, keep the caller's fallback start_s.
+        let (fallback_s, no_bounds) = resolve_count_in_start(7.5, None, Some(&shifted_grid));
+        assert_eq!(fallback_s, 7.5);
+        assert_eq!(no_bounds, None);
+    }
+
+    fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metronome::BeatGrid {
+        let mut measures = Vec::new();
+        let mut slots = Vec::new();
+        for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
+            measures.push(crate::gp_parser::TabMeasure {
+                index: idx,
+                bar_number,
+                time_num: num,
+                time_den: den,
+                tempo_bpm: 120.0,
+                tempo_changes: vec![],
+                repeat_start: false,
+                repeat_end: 0,
+                alt_endings: vec![],
+                section: String::new(),
+                beats: vec![],
+            });
+            slots.push(PlaybackSlot {
+                slot_idx: idx,
+                measure_idx: idx,
+                bar_number,
+                pass_num: 1,
+                beat_quarters: num as f64 * (4.0 / den as f64),
+                nominal_duration: e - s,
+                start_time: s,
+                end_time: e,
+            });
+        }
+        let score = TabScore {
+            title: "Mixed".to_string(),
+            artist: "Test".to_string(),
+            bar_count: measures.len(),
+            source_path: String::new(),
+            parts: vec![crate::gp_parser::TabPart {
+                index: 0,
+                name: "Bass".to_string(),
+                is_percussion: false,
+                is_fretted: true,
+                string_count: 4,
+                tuning_midi: vec![43, 38, 33, 28],
+                tuning_labels: vec!["G".into(), "D".into(), "A".into(), "E".into()],
+                measures,
+            }],
+        };
+        metronome::build_beat_grid_from_tabs(&score, &slots, 0, dur)
+    }
+
+    #[test]
+    fn test_compute_nudged_loop_preserves_coords_on_tabs_grid() {
+        // Mixed-meter grid shifted by +1.0s offset (e.g. after a Sync Anchor or offset update)
+        let grid = mk_test_tabs_grid(
+            &[
+                (1, 4, 4, 1.0, 3.0),   // 4 beats @ 0.5s
+                (2, 5, 8, 3.0, 4.25),  // 5 beats @ 0.25s
+            ],
+            5.0,
+        );
+        // Saved loop has stale unshifted start_s/end_s, but valid bar/beat coords for Bar 1 beat 1 – Bar 2 beat 2
+        let cur = SavedLoop {
+            id: "l1".to_string(),
+            label: "Bar 1.1 – 2.2".to_string(),
+            start_s: 0.0,
+            end_s: 2.5,
+            start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 2 }),
+        };
+
+        // Nudging end +1 beat steps from Bar 2 beat 2 -> Bar 2 beat 3 on the shifted 5/8 bar
+        let nudged_end = compute_nudged_loop(&cur, &grid, false, 1).expect("nudged end");
+        assert!((nudged_end.start_s - 1.0).abs() < 1e-6);
+        assert!((nudged_end.end_s - 3.75).abs() < 1e-6);
+        assert_eq!(
+            nudged_end.start_coord,
+            Some(LoopCoord { bar: 1, pass: 1, beat: 1 })
+        );
+        assert_eq!(
+            nudged_end.end_coord,
+            Some(LoopCoord { bar: 2, pass: 1, beat: 3 })
+        );
+
+        // Nudging start +1 beat steps from Bar 1 beat 1 -> Bar 1 beat 2 preserving coords
+        let nudged_start = compute_nudged_loop(&nudged_end, &grid, true, 1).expect("nudged start");
+        assert!((nudged_start.start_s - 1.5).abs() < 1e-6);
+        assert!((nudged_start.end_s - 3.75).abs() < 1e-6);
+        assert_eq!(
+            nudged_start.start_coord,
+            Some(LoopCoord { bar: 1, pass: 1, beat: 2 })
+        );
+        assert_eq!(
+            nudged_start.end_coord,
+            Some(LoopCoord { bar: 2, pass: 1, beat: 3 })
+        );
+
+        // Fallback drum-onset/default grid continues to work without coords
+        let fallback_beats = metronome::build_beat_schedule(None, &[], 0, 120.0, 4.0);
+        let fallback_grid = metronome::build_beat_grid_from_beats(&fallback_beats, 4.0);
+        let fb_loop = SavedLoop {
+            id: "fb1".to_string(),
+            label: "0:00 – 0:02".to_string(),
+            start_s: 0.0,
+            end_s: 2.0,
+            start_coord: None,
+            end_coord: None,
+        };
+        let fb_nudged = compute_nudged_loop(&fb_loop, &fallback_grid, false, 1).expect("fb nudge");
+        assert!((fb_nudged.end_s - 2.5).abs() < 1e-6);
+        assert_eq!(fb_nudged.start_coord, None);
+        assert_eq!(fb_nudged.end_coord, None);
     }
 
     #[test]
@@ -13871,6 +14187,107 @@ mod tests {
             la,
             lb
         ));
+
+        // Short 1-beat loop (e.g. 200 BPM at 1.5x speed = 0.2s) seeded at la after Count-In:
+        let s_la = 10.0;
+        let s_lb = 10.2;
+        // Reached or crossed lb on first tick after Count-In -> wraps
+        assert!(should_wrap_loop_count_in(
+            Some(s_la),
+            s_lb - 0.03,
+            s_lb - 0.03,
+            true,
+            true,
+            s_la,
+            s_lb
+        ));
+        assert!(should_wrap_loop_count_in(
+            Some(s_la),
+            s_lb + 0.15,
+            s_lb + 0.15,
+            true,
+            true,
+            s_la,
+            s_lb
+        ));
+        // Still well inside short loop -> does not wrap yet
+        assert!(!should_wrap_loop_count_in(
+            Some(s_la),
+            s_la + 0.08,
+            s_la + 0.08,
+            true,
+            true,
+            s_la,
+            s_lb
+        ));
+        // Brief pause right at la before resume takes effect must NOT spuriously wrap
+        assert!(!should_wrap_loop_count_in(
+            Some(s_la),
+            s_la,
+            s_la,
+            false,
+            true,
+            s_la,
+            s_lb
+        ));
+        // Stopped at EOF of short loop -> wraps
+        assert!(should_wrap_loop_count_in(
+            Some(s_la),
+            s_lb,
+            s_lb,
+            false,
+            true,
+            s_la,
+            s_lb
+        ));
+
+        // Enabling Looper power while already playing past lb with seeded check_pos -> wraps
+        assert!(should_wrap_loop_count_in(
+            Some(la),
+            lb + 15.0,
+            lb + 15.0,
+            true,
+            true,
+            la,
+            lb
+        ));
+        // Enabling Looper power while paused past lb -> must NOT wrap/auto-start
+        assert!(!should_wrap_loop_count_in(
+            Some(la),
+            lb + 15.0,
+            lb + 15.0,
+            false,
+            false,
+            la,
+            lb
+        ));
+        // Enabling Looper power while playing before or inside loop -> must NOT wrap early
+        assert!(!should_wrap_loop_count_in(
+            Some(la),
+            la - 5.0,
+            la - 5.0,
+            true,
+            true,
+            la,
+            lb
+        ));
+        assert!(!should_wrap_loop_count_in(
+            Some(la),
+            la + 5.0,
+            la + 5.0,
+            true,
+            true,
+            la,
+            lb
+        ));
+    }
+
+    #[test]
+    fn test_armed_loop_check_pos() {
+        assert_eq!(armed_loop_check_pos(true, true, Some((10.0, 10.2))), Some(10.0));
+        assert_eq!(armed_loop_check_pos(false, true, Some((10.0, 20.0))), None);
+        assert_eq!(armed_loop_check_pos(true, false, Some((10.0, 20.0))), None);
+        assert_eq!(armed_loop_check_pos(true, true, None), None);
     }
 
     #[test]
@@ -13936,6 +14353,36 @@ mod tests {
         assert!(!remember);
         assert!(!send_mute);
         assert!(!plan_tuner_close_unmute(&mut remember));
+    }
+
+    #[test]
+    fn test_tuner_recording_guard_blocks_activation() {
+        assert!(!can_open_tuner(true));
+        assert!(can_open_tuner(false));
+    }
+
+    #[test]
+    fn test_tuner_async_mute_respects_open_state_and_preserves_prior_mute() {
+        // Refresh arrives after tuner already closed -> never mutes or sets remember flag.
+        let mut remember = false;
+        assert!(!plan_tuner_open_async_mute(false, false, &mut remember));
+        assert!(!remember);
+
+        // Open, BIAS available and unmuted -> mutes and remembers to unmute on close.
+        let mut remember = false;
+        assert!(plan_tuner_open_async_mute(true, false, &mut remember));
+        assert!(remember);
+
+        // Follow-up refresh arrives while tuner is open and stream is now muted -> keeps remember=true.
+        assert!(!plan_tuner_open_async_mute(true, true, &mut remember));
+        assert!(remember);
+        assert!(plan_tuner_close_unmute(&mut remember));
+        assert!(!remember);
+
+        // Open, BIAS was already muted externally -> neither mutes nor sets remember=true.
+        let mut remember = false;
+        assert!(!plan_tuner_open_async_mute(true, true, &mut remember));
+        assert!(!remember);
     }
 
     #[test]
@@ -14312,5 +14759,48 @@ mod tests {
         assert_eq!(pos.margin_end, 84);
         assert!(pos.max_height >= EDIT_DROPDOWN_MIN_H);
         assert!(pos.max_height <= EDIT_DROPDOWN_MAX_H);
+    }
+
+    #[test]
+    fn test_tabs_initial_playhead_extrapolates_with_loop_speed() {
+        let base_mono = std::time::Instant::now() - std::time::Duration::from_millis(120);
+        let mk = |playing: bool, speed: f64| crate::mpv::MpvSnapshot {
+            playing,
+            pos: 5.0,
+            duration: 120.0,
+            mode: "full".to_string(),
+            speed,
+            pos_mono: Some(base_mono),
+        };
+        assert!((mk(false, 0.75).extrapolated_pos() - 5.0).abs() < 1e-9);
+        let d_half = mk(true, 0.5).extrapolated_pos() - 5.0;
+        let d_one = mk(true, 1.0).extrapolated_pos() - 5.0;
+        let d_fast = mk(true, 1.5).extrapolated_pos() - 5.0;
+        assert!(d_half < d_one && d_one < d_fast);
+        assert!((d_half / d_one - 0.5).abs() < 0.05);
+        assert!((d_fast / d_one - 1.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn test_flush_pending_save_cancels_and_runs_once() {
+        let mut pending = Some(42u32);
+        let mut canceled = None;
+        let mut saved = 0usize;
+        assert!(flush_pending_save(
+            &mut pending,
+            |tid| canceled = Some(tid),
+            || saved += 1,
+        ));
+        assert!(pending.is_none());
+        assert_eq!(canceled, Some(42));
+        assert_eq!(saved, 1);
+
+        // Calling again with no pending timer is a no-op.
+        assert!(!flush_pending_save(
+            &mut pending,
+            |_| panic!("should not cancel when no timer is pending"),
+            || saved += 1,
+        ));
+        assert_eq!(saved, 1);
     }
 }
