@@ -25,6 +25,67 @@ pub struct BankInfo {
     pub presets: Vec<PresetInfo>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct BankFile {
+    pub raw: Value,
+    pub banks: Vec<BankInfo>,
+}
+
+fn parse_bank_entry(b: &Value) -> Option<BankInfo> {
+    let folder = b.get("bank_folder").and_then(|v| v.as_str())?;
+    let name = b
+        .get("bank_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let is_factory = b
+        .get("is_factory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Some(BankInfo {
+        folder: folder.to_string(),
+        name,
+        is_factory,
+        raw: b.clone(),
+        presets: Vec::new(),
+    })
+}
+
+fn parse_live_presets(pval: &Value, bank_name: &str) -> Option<Vec<PresetInfo>> {
+    let items = pval.get("LivePresets").and_then(|v| v.as_array())?;
+    let mut presets = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(pname) = item.get("preset_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(puuid) = item.get("preset_uuid").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        presets.push(PresetInfo {
+            name: pname.to_string(),
+            uuid: puuid.to_string(),
+            bank: bank_name.to_string(),
+        });
+    }
+    Some(presets)
+}
+
+fn read_json_optional(path: &Path, label: &str) -> Result<Option<Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "failed to read {label} {}: {e}",
+                path.display()
+            ));
+        }
+    };
+    serde_json::from_str::<Value>(&text)
+        .map(Some)
+        .map_err(|e| format!("failed to parse {label} {}: {e}", path.display()))
+}
+
 type LibrarySig = (Option<u64>, Vec<(String, Option<u64>)>);
 
 struct CachedLibrary {
@@ -254,6 +315,38 @@ impl BiasLibrary {
         Some(cached.banks.clone())
     }
 
+    pub fn read_bank_file(&self) -> Result<Option<BankFile>, String> {
+        let bank_path = self.global_presets_dir.join("bank.json");
+        let Some(raw) = read_json_optional(&bank_path, "BIAS bank file")? else {
+            return Ok(None);
+        };
+        let Some(raw_banks) = raw.get("LiveBanks").and_then(|v| v.as_array()) else {
+            return Err(format!(
+                "BIAS bank file {} is missing LiveBanks array",
+                bank_path.display()
+            ));
+        };
+        let banks = raw_banks.iter().filter_map(parse_bank_entry).collect();
+        Ok(Some(BankFile { raw, banks }))
+    }
+
+    pub fn read_bank_presets(
+        &self,
+        bank_folder: &str,
+        bank_name: &str,
+    ) -> Result<Option<Vec<PresetInfo>>, String> {
+        let pf = self.global_presets_dir.join(bank_folder).join("preset.json");
+        let Some(pval) = read_json_optional(&pf, "BIAS preset file")? else {
+            return Ok(None);
+        };
+        parse_live_presets(&pval, bank_name).map(Some).ok_or_else(|| {
+            format!(
+                "BIAS preset file {} is missing LivePresets array",
+                pf.display()
+            )
+        })
+    }
+
     pub fn list_banks(&self) -> Vec<BankInfo> {
         let bank_path = self.global_presets_dir.join("bank.json");
         let bank_mtime = match file_mtime_state(&bank_path) {
@@ -334,48 +427,22 @@ impl BiasLibrary {
         let mut banks = Vec::with_capacity(raw_banks.len());
 
         for b in raw_banks {
-            let Some(folder) = b.get("bank_folder").and_then(|v| v.as_str()) else {
+            let Some(mut bank) = parse_bank_entry(b) else {
                 continue;
             };
-            let name = b
-                .get("bank_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let is_factory = b
-                .get("is_factory")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let pf = self.global_presets_dir.join(folder).join("preset.json");
-            let mut presets = Vec::new();
+            let pf = self.global_presets_dir.join(&bank.folder).join("preset.json");
 
             match file_mtime_state(&pf) {
                 Ok(None) => {
-                    bank_sigs.push((folder.to_string(), None));
+                    bank_sigs.push((bank.folder.clone(), None));
                 }
                 Ok(Some(pm)) => {
-                    bank_sigs.push((folder.to_string(), Some(pm)));
+                    bank_sigs.push((bank.folder.clone(), Some(pm)));
                     match fs::read_to_string(&pf) {
                         Ok(ptxt) => match serde_json::from_str::<Value>(&ptxt) {
-                            Ok(pval) => match pval.get("LivePresets").and_then(|v| v.as_array()) {
-                                Some(items) => {
-                                    for item in items {
-                                        let Some(pname) =
-                                            item.get("preset_name").and_then(|v| v.as_str())
-                                        else {
-                                            continue;
-                                        };
-                                        let Some(puuid) =
-                                            item.get("preset_uuid").and_then(|v| v.as_str())
-                                        else {
-                                            continue;
-                                        };
-                                        presets.push(PresetInfo {
-                                            name: pname.to_string(),
-                                            uuid: puuid.to_string(),
-                                            bank: name.clone(),
-                                        });
-                                    }
+                            Ok(pval) => match parse_live_presets(&pval, &bank.name) {
+                                Some(presets) => {
+                                    bank.presets = presets;
                                 }
                                 None => {
                                     eprintln!(
@@ -414,13 +481,7 @@ impl BiasLibrary {
                 }
             }
 
-            banks.push(BankInfo {
-                folder: folder.to_string(),
-                name,
-                is_factory,
-                raw: b.clone(),
-                presets,
-            });
+            banks.push(bank);
         }
 
         if let Ok(mut guard) = self.cache.lock() {
@@ -1153,5 +1214,92 @@ mod tests {
         assert_eq!(lib.resolve_bias_scene("missing-uuid"), 1);
         // Valid data.json still wins even when BIAS_FX2.settings is corrupt
         assert_eq!(lib.resolve_bias_scene("u1"), 4);
+    }
+
+    #[test]
+    fn test_strict_read_bank_file_and_bank_presets() {
+        let dir = TestDir::new("strict_reads");
+        let lib = dir.library();
+
+        // Missing bank.json returns Ok(None), not Err
+        assert_eq!(lib.read_bank_file().unwrap(), None);
+        assert_eq!(lib.read_bank_presets("b1", "AI Bass").unwrap(), None);
+
+        // Corrupt bank.json returns Err
+        dir.write_file("GlobalPresets/bank.json", "{not valid json");
+        let err = lib.read_bank_file().unwrap_err();
+        assert!(err.contains("bank.json"), "got: {err}");
+
+        // Valid JSON missing LiveBanks array returns Err
+        dir.write_file("GlobalPresets/bank.json", &json!({ "Favorites": [] }).to_string());
+        let err = lib.read_bank_file().unwrap_err();
+        assert!(err.contains("LiveBanks"), "got: {err}");
+
+        // Valid bank.json returns raw value and parsed banks
+        dir.write_file(
+            "GlobalPresets/bank.json",
+            &json!({
+                "Favorites": [{ "preset_uuid": "fav-1" }],
+                "LiveBanks": [
+                    { "bank_folder": "b1", "bank_name": "AI Bass", "is_factory": false },
+                    { "bank_folder": "fac", "bank_name": "Factory", "is_factory": true }
+                ]
+            })
+            .to_string(),
+        );
+        let bank_file = lib.read_bank_file().unwrap().expect("bank file present");
+        assert_eq!(
+            bank_file.raw.get("Favorites").and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(1)
+        );
+        assert_eq!(bank_file.banks.len(), 2);
+        assert_eq!(bank_file.banks[0].folder, "b1");
+        assert_eq!(bank_file.banks[0].name, "AI Bass");
+        assert!(!bank_file.banks[0].is_factory);
+        assert!(bank_file.banks[1].is_factory);
+
+        // Missing preset.json returns Ok(None)
+        assert_eq!(lib.read_bank_presets("b1", "AI Bass").unwrap(), None);
+
+        // Corrupt preset.json returns Err
+        dir.write_file("GlobalPresets/b1/preset.json", "{corrupt");
+        let err = lib.read_bank_presets("b1", "AI Bass").unwrap_err();
+        assert!(err.contains("preset.json"), "got: {err}");
+
+        // Missing LivePresets array returns Err
+        dir.write_file("GlobalPresets/b1/preset.json", &json!({}).to_string());
+        let err = lib.read_bank_presets("b1", "AI Bass").unwrap_err();
+        assert!(err.contains("LivePresets"), "got: {err}");
+
+        // Valid preset.json returns ordered PresetInfo vec
+        dir.write_file(
+            "GlobalPresets/b1/preset.json",
+            &json!({
+                "LivePresets": [
+                    { "preset_name": "One", "preset_uuid": "u1" },
+                    { "preset_name": "Two", "preset_uuid": "u2" }
+                ]
+            })
+            .to_string(),
+        );
+        let presets = lib
+            .read_bank_presets("b1", "AI Bass")
+            .unwrap()
+            .expect("preset file present");
+        assert_eq!(
+            presets,
+            vec![
+                PresetInfo {
+                    name: "One".to_string(),
+                    uuid: "u1".to_string(),
+                    bank: "AI Bass".to_string(),
+                },
+                PresetInfo {
+                    name: "Two".to_string(),
+                    uuid: "u2".to_string(),
+                    bank: "AI Bass".to_string(),
+                },
+            ]
+        );
     }
 }
