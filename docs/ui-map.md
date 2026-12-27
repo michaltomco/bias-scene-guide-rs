@@ -7,7 +7,7 @@ Symbol-anchored index of `src/ui.rs` (~13.9k LOC). Search by symbol name rather 
 | Constants, 16-Scene palette, pure UI/hotkey/MIDI/edit/Preset-Set helpers | `SCENE_COLORS`, `scene_color`, `edit_scene_picker_mode`, `edit_grid_coords`, `hotkey_to_scene`, `dispatch_scene_midi`, `will_auto_switch_for_markers`, `song_for_rec_seeding`, `reorder_preset_set_members` | L1–270 |
 | Embedded GTK stylesheet | `APP_CSS` | L271–627 |
 | Floating toolbar dropdown positioning & hover/pin state | `DropdownAlign`, `ToolbarDropdown`, `HoverDropdownState`, `compute_floating_dropdown_pos`, `position_toolbar_dropdown` | L628–1150 |
-| `App` state struct & dialog caches | `SongsCache`, `pub struct App`, `StemDialogWidgets` | L1151–1494 |
+| `App` state struct & dialog caches | `pub struct App`, `StemDialogWidgets` | L1151–1494 |
 | General UI helpers, `impl App`, semaphore/scene switching, prefs & geometry, timeline drawing | `is_descendant`, `refresh_scene_btns`, `impl App`, `rebuild_scene_semaphore`, `select_scene_manual`, `maybe_auto_switch`, `draw_timeline` | L1495–2565 |
 | Song picker & manual Preset Set editor | `set_songs_open`, `rebuild_songs_rows`, `sync_app_after_preset_set_change`, `open_preset_set_dialog` | L2566–3828 |
 | Stem separation dialog & events | `ensure_stem_dialog`, `open_stem_dialog`, `handle_stem_event` | L3829–4401 |

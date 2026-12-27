@@ -1,6 +1,6 @@
 use crate::gp_parser::PlaybackSlot;
 use crate::rec_audio::{detect_entry_and_bpm, load_wav_stereo_f32, probe_wav_duration, save_mono_f32_and_wav};
-use crate::song_store::{SongInfo, MAX_SCENES};
+use crate::song_catalog::{SongInfo, MAX_SCENES};
 use crate::util::{atomic_write_json, playalong_dir_path};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1091,7 +1091,7 @@ impl ManifestStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song_store::{LinkedPresets, Timelines};
+    use crate::song_catalog::{LinkedPresets, Timelines};
 
     #[test]
     fn test_lazy_seed_does_not_create_dir() {
@@ -1104,8 +1104,8 @@ mod tests {
             tracks: BTreeMap::new(),
             timelines: Timelines {
                 bass: vec![
-                    crate::song_store::Marker { time: 5.0, scene: 1, label: "Intro".to_string() },
-                    crate::song_store::Marker { time: 40.0, scene: 2, label: "Verse".to_string() },
+                    crate::song_catalog::Marker { time: 5.0, scene: 1, label: "Intro".to_string() },
+                    crate::song_catalog::Marker { time: 40.0, scene: 2, label: "Verse".to_string() },
                 ],
                 guitar: vec![],
             },
@@ -1237,7 +1237,7 @@ mod tests {
         dir
     }
 
-    fn mk_test_song(markers: Vec<crate::song_store::Marker>) -> SongInfo {
+    fn mk_test_song(markers: Vec<crate::song_catalog::Marker>) -> SongInfo {
         SongInfo {
             slug: "test-16".to_string(),
             title: "Test 16".to_string(),
@@ -1259,14 +1259,14 @@ mod tests {
     fn test_seed_up_to_16_and_legacy_4_scene_target_default() {
         // 1. Seeding from timeline with 16 unique scenes seeds all 16 (and ignores >16)
         let dir = mk_temp_dir("seed_16");
-        let mut markers: Vec<crate::song_store::Marker> = (1..=16)
-            .map(|sc| crate::song_store::Marker {
+        let mut markers: Vec<crate::song_catalog::Marker> = (1..=16)
+            .map(|sc| crate::song_catalog::Marker {
                 time: (sc as f64) * 10.0,
                 scene: sc,
                 label: format!("Part {}", sc),
             })
             .collect();
-        markers.push(crate::song_store::Marker {
+        markers.push(crate::song_catalog::Marker {
             time: 200.0,
             scene: 17,
             label: "Ignored".to_string(),
@@ -1278,14 +1278,14 @@ mod tests {
         assert_eq!(slots[15].key, "scene_16");
         assert_eq!(slots[15].num, 16);
         assert_eq!(slots[15].target_scene, 16);
-        assert_eq!(next_available_slot_num(&slots, crate::song_store::MAX_SCENES), None);
+        assert_eq!(next_available_slot_num(&slots, crate::song_catalog::MAX_SCENES), None);
         assert!(!dir.exists(), "lazy seed must not create dir");
 
         // 2. Seeding gated by max_scenes = Some(8) seeds only scenes 1..=8
         let (_, capped) = load_or_seed_slots_for_max(Some(&dir), &song, "bass", &[], None, Some(8));
         assert_eq!(capped.len(), 8);
         assert_eq!(capped[7].num, 8);
-        assert_eq!(next_available_slot_num(&capped, crate::song_store::MAX_SCENES), Some(9));
+        assert_eq!(next_available_slot_num(&capped, crate::song_catalog::MAX_SCENES), Some(9));
 
         // 3. Legacy 4-scene metronome.json without target_scene defaults target_scene = num
         fs::create_dir_all(&dir).unwrap();
@@ -1450,7 +1450,7 @@ mod tests {
     fn test_save_metronome_slots_preserves_unpersisted_siblings_and_reports_errors() {
         let dir = mk_temp_dir("save_all_unpersisted");
         let markers = (1..=4)
-            .map(|sc| crate::song_store::Marker {
+            .map(|sc| crate::song_catalog::Marker {
                 time: (sc as f64) * 10.0,
                 scene: sc,
                 label: format!("Part {}", sc),

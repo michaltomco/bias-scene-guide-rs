@@ -13,9 +13,9 @@ use crate::rec_audio::{
 };
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, ManifestStore, RecordingSlot};
-use crate::song_catalog::{SongCatalog, SUPPORTED_TAB_EXTS};
-use crate::song_store::{
-    self, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
+use crate::song_catalog::{
+    self, Marker, SavedLoop, SongCatalog, SongInfo, ALL_TRACK_MODES, SUPPORTED_TAB_EXTS,
+    TIMELINE_INST_KEYS,
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
 use crate::tab_view::{BeatPick, TabCanvas};
@@ -110,7 +110,7 @@ const SCENE_COLORS: [(f64, f64, f64); 17] = [
 ];
 
 fn scene_color(scene: i32) -> (f64, f64, f64) {
-    if (1..=song_store::MAX_SCENES).contains(&scene) {
+    if (1..=song_catalog::MAX_SCENES).contains(&scene) {
         SCENE_COLORS[scene as usize]
     } else {
         SCENE_COLORS[0]
@@ -132,7 +132,7 @@ fn edit_scene_picker_mode(scene_capacity: i32) -> EditScenePickerMode {
 }
 
 fn edit_grid_coords(scene_num: i32) -> Option<(i32, i32)> {
-    if !(1..=song_store::MAX_SCENES).contains(&scene_num) {
+    if !(1..=song_catalog::MAX_SCENES).contains(&scene_num) {
         return None;
     }
     let idx = scene_num - 1;
@@ -149,7 +149,7 @@ fn edit_set_actions_visibility(has_matching_set: bool, diverged: bool) -> (bool,
 
 fn resolve_active_timeline_markers(
     song: &SongInfo,
-    active_set: Option<&song_store::PresetSet>,
+    active_set: Option<&song_catalog::PresetSet>,
     inst: &str,
 ) -> Vec<Marker> {
     if let Some(set) = active_set {
@@ -161,7 +161,7 @@ fn resolve_active_timeline_markers(
 }
 
 fn edit_dropdown_extra_h(member_count: usize, show_set_bar: bool) -> i32 {
-    let rows = member_count.clamp(1, song_store::MAX_PRESET_SET_MEMBERS) as i32;
+    let rows = member_count.clamp(1, song_catalog::MAX_PRESET_SET_MEMBERS) as i32;
     EDIT_DROPDOWN_BASE_EXTRA_H
         + (rows - 1) * EDIT_DROPDOWN_ROW_H
         + if show_set_bar { EDIT_DROPDOWN_SET_BAR_H } else { 0 }
@@ -209,7 +209,7 @@ fn scene_hotkey_label(scene: i32) -> Option<&'static str> {
 }
 
 fn resolve_tab_part_key<'a>(
-    active_set: Option<&'a song_store::PresetSet>,
+    active_set: Option<&'a song_catalog::PresetSet>,
     preset_uuid: &'a str,
 ) -> Option<&'a str> {
     if let Some(set) = active_set {
@@ -242,10 +242,10 @@ fn will_auto_switch_for_markers(auto_switch: bool, markers: &[Marker]) -> bool {
 }
 
 fn song_for_rec_seeding(
-    song: &song_store::SongInfo,
-    active_set: Option<&song_store::PresetSet>,
+    song: &song_catalog::SongInfo,
+    active_set: Option<&song_catalog::PresetSet>,
     inst: &str,
-) -> song_store::SongInfo {
+) -> song_catalog::SongInfo {
     let mut seeded_song = song.clone();
     let effective = resolve_active_timeline_markers(song, active_set, inst);
     seeded_song.timelines.set(inst, effective);
@@ -1149,25 +1149,18 @@ enum TabLoopPick {
     },
 }
 
-#[allow(dead_code)]
-struct SongsCache {
-    mtime: Option<u64>,
-    cfg: Value,
-}
-
 pub struct App {
     win: Window,
     main_loop: glib::MainLoop,
     player: MpvPlayer,
     catalog: SongCatalog,
-    songs_cache: SongsCache,
     layout: Option<LayoutKey>,
     size: (i32, i32),
 
     preset_uuid: String,
     preset_name: String,
     preset_bank: String,
-    active_preset_set: Option<song_store::PresetSet>,
+    active_preset_set: Option<song_catalog::PresetSet>,
     active_preset_linked_slug: String,
     manual_slug: Option<String>,
     last_song: String,
@@ -1636,25 +1629,6 @@ fn stop_nudge_repeat(app: &Rc<RefCell<App>>) {
     }
 }
 
-#[allow(dead_code)]
-fn load_songs_cfg(app: &mut App) -> Value {
-    let p = songs_file_path();
-    let mt = mtime_secs(&p);
-    if app.songs_cache.mtime == mt {
-        return app.songs_cache.cfg.clone();
-    }
-    let val = fs::read_to_string(&p)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({ "preset_links": {}, "preset_tab_parts": {}, "songs": [] }));
-    app.songs_cache = SongsCache { mtime: mt, cfg: val.clone() };
-    val
-}
-
-fn invalidate_songs_cache(app: &mut App) {
-    app.songs_cache.mtime = None;
-}
-
 fn refresh_bias_btn(a: &App) {
     if let Some(ref btn) = a.bias_btn {
         if a.bias_hover.pinned {
@@ -1720,7 +1694,7 @@ impl App {
     fn active_member_count(&self) -> usize {
         self.active_preset_set
             .as_ref()
-            .map(|s| s.member_uuids.len().clamp(1, song_store::MAX_PRESET_SET_MEMBERS))
+            .map(|s| s.member_uuids.len().clamp(1, song_catalog::MAX_PRESET_SET_MEMBERS))
             .unwrap_or(1)
     }
 
@@ -1731,7 +1705,7 @@ impl App {
             .unwrap_or(4)
     }
 
-    fn active_preset_set_for_timeline(&self) -> Option<&song_store::PresetSet> {
+    fn active_preset_set_for_timeline(&self) -> Option<&song_catalog::PresetSet> {
         self.active_preset_set
             .as_ref()
             .filter(|s| s.instrument == self.timeline_inst)
@@ -2118,7 +2092,7 @@ fn preset_connected_for_auto(a: &App) -> bool {
         .active_preset_set
         .as_ref()
         .map(|s| s.instrument.as_str())
-        .unwrap_or_else(|| song_store::infer_instrument_from_bank(&a.preset_bank));
+        .unwrap_or_else(|| song_catalog::infer_instrument_from_bank(&a.preset_bank));
     inst == a.timeline_inst
 }
 
@@ -2718,14 +2692,14 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 .get(&item.slug)
                 .cloned()
                 .unwrap_or_default();
-            let setups = song_store::partition_song_setups(&item.linked, &item.preset_sets);
+            let setups = song_catalog::partition_song_setups(&item.linked, &item.preset_sets);
             let sub = gtk4::Box::new(Orientation::Vertical, 3);
             sub.add_css_class("song-presets-sub");
             let mut missing_pc = false;
 
             for pset in &setups.sets {
                 let inst_lbl = if pset.instrument == "guitar" { "Guitar" } else { "Bass" };
-                let short = song_store::preset_short_label(&pset.label, &item.title, &prefixes);
+                let short = song_catalog::preset_short_label(&pset.label, &item.title, &prefixes);
                 let has_all_pc = !pset.has_missing_pc(&pc_map);
                 if !has_all_pc {
                     missing_pc = true;
@@ -2851,7 +2825,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     refresh_player_widgets(&app_p.borrow());
                     maybe_auto_switch(&app_p, true);
                 });
-                if pset.origin == song_store::PresetSetOrigin::Manual {
+                if pset.origin == song_catalog::PresetSetOrigin::Manual {
                     let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
                     row_wrap.add_css_class("pset-row-box");
                     ib.set_hexpand(true);
@@ -2886,7 +2860,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
 
             for (ik, pinfo) in effects {
                 let inst_lbl = if ik == "guitar" { "Guitar" } else { "Bass" };
-                let short = song_store::preset_short_label(&pinfo.name, &item.title, &prefixes);
+                let short = song_catalog::preset_short_label(&pinfo.name, &item.title, &prefixes);
                 let has_pc = pc_map.contains_key(&pinfo.uuid);
                 if !has_pc {
                     missing_pc = true;
@@ -3138,7 +3112,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
     if let Some(ref s) = active_song_opt {
         if !active_set_some && !active_puuid.is_empty() && !active_is_linked_to_cur {
             link_box.set_visible(true);
-            let il = if song_store::infer_instrument_from_bank(&active_bname) == "guitar" {
+            let il = if song_catalog::infer_instrument_from_bank(&active_bname) == "guitar" {
                 "Guitar"
             } else {
                 "Bass"
@@ -3287,7 +3261,7 @@ fn open_preset_set_dialog(
     app: &Rc<RefCell<App>>,
     slug: &str,
     song_title: &str,
-    edit_set: Option<song_store::PresetSet>,
+    edit_set: Option<song_catalog::PresetSet>,
 ) {
     struct EditorState {
         instrument: String,
@@ -3332,7 +3306,7 @@ fn open_preset_set_dialog(
     let claimed_by_other_manual: std::collections::HashSet<String> = existing_records
         .iter()
         .filter(|r| {
-            r.origin == song_store::PresetSetOrigin::Manual
+            r.origin == song_catalog::PresetSetOrigin::Manual
                 && editing_id.as_deref() != Some(r.id.as_str())
         })
         .flat_map(|r| r.members.iter().cloned())
@@ -3343,7 +3317,7 @@ fn open_preset_set_dialog(
         .chain(linked.guitar.iter())
         .map(|p| p.uuid.clone())
         .collect();
-    let preset_by_uuid: std::collections::HashMap<String, song_store::PresetInfo> = all_presets
+    let preset_by_uuid: std::collections::HashMap<String, song_catalog::PresetInfo> = all_presets
         .iter()
         .cloned()
         .map(|p| (p.uuid.clone(), p))
@@ -3520,7 +3494,7 @@ fn open_preset_set_dialog(
             let n = state_c.borrow().members.len();
             let valid_name = !name_entry_c.text().trim().is_empty();
             let valid_count =
-                (song_store::MIN_PRESET_SET_MEMBERS..=song_store::MAX_PRESET_SET_MEMBERS).contains(&n);
+                (song_catalog::MIN_PRESET_SET_MEMBERS..=song_catalog::MAX_PRESET_SET_MEMBERS).contains(&n);
             save_btn_c.set_sensitive(valid_name && valid_count);
         })
     };
@@ -3558,18 +3532,18 @@ fn open_preset_set_dialog(
                 guitar_btn_c.remove_css_class("seg-on");
             }
 
-            let count_txt = if members.len() < song_store::MIN_PRESET_SET_MEMBERS {
+            let count_txt = if members.len() < song_catalog::MIN_PRESET_SET_MEMBERS {
                 format!(
                     "{} / {} selected · need at least {}",
                     members.len(),
-                    song_store::MAX_PRESET_SET_MEMBERS,
-                    song_store::MIN_PRESET_SET_MEMBERS
+                    song_catalog::MAX_PRESET_SET_MEMBERS,
+                    song_catalog::MIN_PRESET_SET_MEMBERS
                 )
             } else {
                 format!(
                     "{} / {} selected · {} Scenes",
                     members.len(),
-                    song_store::MAX_PRESET_SET_MEMBERS,
+                    song_catalog::MAX_PRESET_SET_MEMBERS,
                     members.len() * 4
                 )
             };
@@ -3596,7 +3570,7 @@ fn open_preset_set_dialog(
 
                     let display = preset_by_uuid_c
                         .get(uuid)
-                        .map(|p| song_store::preset_short_label(&p.name, &song_title_c, &prefixes_c))
+                        .map(|p| song_catalog::preset_short_label(&p.name, &song_title_c, &prefixes_c))
                         .unwrap_or_else(|| format!("Missing ({uuid})"));
                     let nl = Label::builder()
                         .label(&display)
@@ -3675,7 +3649,7 @@ fn open_preset_set_dialog(
             let selected_set: std::collections::HashSet<&str> =
                 members.iter().map(|s| s.as_str()).collect();
             let mut shown_uuids: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            let mut candidates: Vec<(&song_store::PresetInfo, bool)> = Vec::new();
+            let mut candidates: Vec<(&song_catalog::PresetInfo, bool)> = Vec::new();
             for p in linked_c.get(&inst) {
                 if !selected_set.contains(p.uuid.as_str())
                     && !claimed_c.contains(&p.uuid)
@@ -3686,7 +3660,7 @@ fn open_preset_set_dialog(
             }
             if show_all {
                 for p in &all_presets_c {
-                    if song_store::infer_instrument_from_bank(&p.bank) == inst
+                    if song_catalog::infer_instrument_from_bank(&p.bank) == inst
                         && !selected_set.contains(p.uuid.as_str())
                         && !claimed_c.contains(&p.uuid)
                         && shown_uuids.insert(p.uuid.as_str())
@@ -3707,7 +3681,7 @@ fn open_preset_set_dialog(
                 empty.add_css_class("edit-empty");
                 avail_box_c.append(&empty);
             } else {
-                let can_add = members.len() < song_store::MAX_PRESET_SET_MEMBERS;
+                let can_add = members.len() < song_catalog::MAX_PRESET_SET_MEMBERS;
                 for (p, is_linked) in candidates {
                     let row = gtk4::Box::new(Orientation::Horizontal, 6);
                     row.add_css_class("pset-avail-row");
@@ -3748,7 +3722,7 @@ fn open_preset_set_dialog(
                     let uuid_a = p.uuid.clone();
                     add_btn.connect_clicked(move |_| {
                         let mut st = st_a.borrow_mut();
-                        if st.members.len() < song_store::MAX_PRESET_SET_MEMBERS
+                        if st.members.len() < song_catalog::MAX_PRESET_SET_MEMBERS
                             && !st.members.iter().any(|u| u == &uuid_a)
                         {
                             st.members.push(uuid_a.clone());
@@ -3790,7 +3764,7 @@ fn open_preset_set_dialog(
             st.members.retain(|u| {
                 pmap_i
                     .get(u)
-                    .map(|p| song_store::infer_instrument_from_bank(&p.bank) == target_inst)
+                    .map(|p| song_catalog::infer_instrument_from_bank(&p.bank) == target_inst)
                     .unwrap_or(false)
             });
             drop(st);
@@ -3893,7 +3867,6 @@ fn open_preset_set_dialog(
 fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
     let info_opt = {
         let mut a = app.borrow_mut();
-        invalidate_songs_cache(&mut a);
         let ti = a.timeline_inst.clone();
         a.manual_slug = Some(slug.to_string());
         a.last_song = slug.to_string();
@@ -4445,7 +4418,6 @@ fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 if ok {
                     a.stem_progress = 1.0;
                     a.stem_stage = "Complete".to_string();
-                    invalidate_songs_cache(&mut a);
                 }
                 if let Some(ref d) = a.stem_dialog {
                     d.start_btn.set_sensitive(true);
@@ -4647,7 +4619,7 @@ fn refresh_edit_set_bar(a: &App) {
         (Some(song), Some(set)) => (
             true,
             set.timeline_override.is_some(),
-            song_store::preset_set_has_divergence(set, &song.timelines),
+            song_catalog::preset_set_has_divergence(set, &song.timelines),
         ),
         _ => (false, false, false),
     };
@@ -4704,7 +4676,6 @@ fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
         match a.catalog.reset_preset_set_timeline(&slug, &set) {
             Ok(default_markers) => {
                 set_edit_error(&a, None);
-                invalidate_songs_cache(&mut a);
                 sync_active_set_override_in_app(&mut a, &set.id, None);
                 a.markers = default_markers.clone();
                 a.edit_picker_row = None;
@@ -4748,7 +4719,6 @@ fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
         {
             Ok(promoted) => {
                 set_edit_error(&a, None);
-                invalidate_songs_cache(&mut a);
                 if let Some(ref mut song) = a.song {
                     song.timelines.set(&set.instrument, promoted.clone());
                 }
@@ -4795,7 +4765,6 @@ fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool
         match saved_res {
             Ok(saved) => {
                 set_edit_error(&a, None);
-                invalidate_songs_cache(&mut a);
                 if let Some(ref set) = active_set {
                     sync_active_set_override_in_app(&mut a, &set.id, Some(saved.clone()));
                 } else if let Some(ref mut sm) = a.song {
@@ -5536,7 +5505,6 @@ fn add_loop_from_range(
         };
         match a.catalog.add_song_loop(&slug, item) {
             Ok(saved) => {
-                invalidate_songs_cache(&mut a);
                 if let Some(ref mut sm) = a.song {
                     sm.loops = saved.clone();
                 }
@@ -5624,7 +5592,6 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
         };
         match a.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
-                invalidate_songs_cache(&mut a);
                 if let Some(ref mut sm) = a.song {
                     sm.loops = saved.clone();
                 }
@@ -5672,7 +5639,6 @@ fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) {
                 item.label = trimmed.to_string();
                 match a.catalog.update_song_loop(&slug, item) {
                     Ok(saved) => {
-                        invalidate_songs_cache(&mut a);
                         if a.editing_loop_id.as_deref() == Some(loop_id) {
                             a.editing_loop_id = None;
                             a.editing_loop_entry = None;
@@ -5710,7 +5676,6 @@ fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
         };
         match a.catalog.delete_song_loop(&slug, loop_id) {
             Ok(saved) => {
-                invalidate_songs_cache(&mut a);
                 if let Some(ref mut sm) = a.song {
                     sm.loops = saved.clone();
                 }
@@ -6217,7 +6182,6 @@ fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
                     sm.tabs.default_part = Some(part_idx);
                 }
             }
-            invalidate_songs_cache(a);
             recompute_tab_slots(a);
             true
         }
@@ -6460,7 +6424,6 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                                             sm.tabs = updated;
                                         }
                                         set_tab_status(&a, "");
-                                        invalidate_songs_cache(&mut a);
                                         recompute_tab_slots(&mut a);
                                     }
                                     Err(e) => {
@@ -6505,7 +6468,6 @@ fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
                                     sm.tabs = updated;
                                 }
                                 set_tab_status(&a, "");
-                                invalidate_songs_cache(&mut a);
                                 load_song_tabs_state(&mut a, true);
                                 None
                             }
@@ -6612,7 +6574,6 @@ fn commit_tab_url(app: &Rc<RefCell<App>>, text: &str) {
                         sm.tabs = updated;
                     }
                     set_tab_status(&a, "");
-                    invalidate_songs_cache(&mut a);
                 }
                 Err(e) => {
                     eprintln!("failed to save Songsterr URL for '{}': {e}", slug);
@@ -6646,7 +6607,6 @@ fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
                     sm.tabs = updated;
                 }
                 set_tab_status(&a, "");
-                invalidate_songs_cache(&mut a);
                 recompute_tab_slots(&mut a);
             }
             Err(e) => {
@@ -6672,7 +6632,6 @@ fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
                     sm.tabs = updated.clone();
                 }
                 set_tab_status(&a, "");
-                invalidate_songs_cache(&mut a);
                 recompute_tab_slots(&mut a);
                 updated.offset
             }
@@ -8177,7 +8136,7 @@ fn update_rec_meter(a: &App, peak_dbfs: f64) {
 }
 
 fn rec_hotkey_to_slot_idx(key: Key, slot_count: usize) -> Option<usize> {
-    let cap = slot_count.min(song_store::MAX_SCENES as usize) as i32;
+    let cap = slot_count.min(song_catalog::MAX_SCENES as usize) as i32;
     hotkey_to_scene(key, cap).map(|n| (n - 1) as usize)
 }
 
@@ -8242,7 +8201,7 @@ fn build_rec_pill_meta(
     let group_css_class = if is_grouped {
         Some(format!(
             "rec-slot-grp-{}",
-            slot.target_scene.clamp(1, song_store::MAX_SCENES)
+            slot.target_scene.clamp(1, song_catalog::MAX_SCENES)
         ))
     } else {
         None
@@ -8344,7 +8303,7 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             a.rec_slot_idx,
             a.rec_engine.is_running(),
             a.rec_manifest.clone(),
-            a.rec_slots.len() < (song_store::MAX_SCENES as usize) && a.song.is_some(),
+            a.rec_slots.len() < (song_catalog::MAX_SCENES as usize) && a.song.is_some(),
         )
     };
     let Some(bx) = box_opt else {
@@ -8495,10 +8454,10 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
 fn add_rec_slot(app: &Rc<RefCell<App>>) {
     let new_idx = {
         let mut a = app.borrow_mut();
-        if a.rec_engine.is_running() || a.rec_slots.len() >= (song_store::MAX_SCENES as usize) {
+        if a.rec_engine.is_running() || a.rec_slots.len() >= (song_catalog::MAX_SCENES as usize) {
             return;
         }
-        let Some(next_num) = rec_store::next_available_slot_num(&a.rec_slots, song_store::MAX_SCENES) else {
+        let Some(next_num) = rec_store::next_available_slot_num(&a.rec_slots, song_catalog::MAX_SCENES) else {
             return;
         };
         let start = a.cur_pos.max(0.0);
@@ -8751,7 +8710,7 @@ fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str) {
 
     {
         let mut a = app.borrow_mut();
-        set_rec_status(&mut a, format!("Loading {} mix…", song_store::track_title(mix_mode)));
+        set_rec_status(&mut a, format!("Loading {} mix…", song_catalog::track_title(mix_mode)));
     }
 
     std::thread::spawn(move || {
@@ -9366,7 +9325,7 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                 a.rec_raw_backing_cache.insert((slot_key.clone(), mix_mode.clone()), (backing.clone(), peaks.clone()));
                 let cur_slot = a.rec_slots.get(a.rec_slot_idx).map(|s| s.key.as_str()) == Some(slot_key.as_str());
                 if cur_slot && decode_gen == a.rec_decode_gen {
-                    set_rec_status(&mut a, format!("Ready · {} mix", song_store::track_title(&mix_mode)));
+                    set_rec_status(&mut a, format!("Ready · {} mix", song_catalog::track_title(&mix_mode)));
                     true
                 } else {
                     false
@@ -9380,7 +9339,7 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
             let mut a = app.borrow_mut();
             let cur_slot = a.rec_slots.get(a.rec_slot_idx).map(|s| s.key.as_str()) == Some(slot_key.as_str());
             if cur_slot && decode_gen == a.rec_decode_gen {
-                set_rec_status(&mut a, format!("{} mix error: {}", song_store::track_title(&mix_mode), error));
+                set_rec_status(&mut a, format!("{} mix error: {}", song_catalog::track_title(&mix_mode), error));
                 refresh_rec_controls(&a);
             }
         }
@@ -10971,7 +10930,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                             sm.tabs = updated;
                         }
                         set_tab_status(&a, "");
-                        invalidate_songs_cache(&mut a);
                         load_song_tabs_state(&mut a, true);
                     }
                     Err(e) => {
@@ -11003,7 +10961,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                             sm.tabs = updated;
                         }
                         set_tab_status(&a, "");
-                        invalidate_songs_cache(&mut a);
                         recompute_tab_slots(&mut a);
                     }
                     Err(e) => {
@@ -11073,7 +11030,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                             sm.tabs = updated;
                         }
                         set_tab_status(&a, "");
-                        invalidate_songs_cache(&mut a);
                         recompute_tab_slots(&mut a);
                     }
                     Err(e) => {
@@ -12073,7 +12029,7 @@ fn render_song_info(
         a.anim_active = false;
         a.player.clear_ab_loop(false);
         a.timeline_inst = song.default_inst.clone();
-        a.mix_inst = song_store::pick_default_mix_instrument(&song.default_inst, &song.tracks);
+        a.mix_inst = song_catalog::pick_default_mix_instrument(&song.default_inst, &song.tracks);
         a.markers = resolve_active_timeline_markers(&song, a.active_preset_set.as_ref(), &a.timeline_inst);
         a.edit_picker_row = None;
         a.song = Some(song.clone());
@@ -12586,7 +12542,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         main_loop: main_loop.clone(),
         player,
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
-        songs_cache: SongsCache { mtime: None, cfg: Value::Null },
         layout: None,
         size: (init_card_w, init_card_h),
         preset_uuid: String::new(),
@@ -13463,7 +13418,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                         a.preset_name = p.name.clone();
                         a.preset_bank = p.bank.clone();
                         a.active_preset_linked_slug = slug.clone();
-                        restored_inst = song_store::infer_instrument_from_bank(&p.bank);
+                        restored_inst = song_catalog::infer_instrument_from_bank(&p.bank);
                     }
                 }
             }
@@ -13489,7 +13444,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song_store::LoopCoord;
+    use crate::song_catalog::LoopCoord;
 
     #[test]
     fn test_floating_dropdown_pos_right_aligned_and_clamped() {
@@ -13878,13 +13833,13 @@ mod tests {
 
     #[test]
     fn test_resolve_tab_part_key_and_footswitch_mapping() {
-        let set = song_store::PresetSet {
+        let set = song_catalog::PresetSet {
             id: "auto:u1,u2".to_string(),
             label: "Band - Song - Rig".to_string(),
             instrument: "bass".to_string(),
             member_uuids: vec!["u1".to_string(), "u2".to_string()],
             timeline_override: None,
-            origin: song_store::PresetSetOrigin::AutoGrouped,
+            origin: song_catalog::PresetSetOrigin::AutoGrouped,
         };
         assert_eq!(resolve_tab_part_key(Some(&set), "u1"), Some("auto:u1,u2"));
         assert_eq!(resolve_tab_part_key(Some(&set), "u2"), Some("auto:u1,u2"));
@@ -13916,7 +13871,7 @@ mod tests {
 
     #[test]
     fn test_song_for_rec_seeding_uses_active_preset_set_timeline_override() {
-        let mut timelines = song_store::Timelines::default();
+        let mut timelines = song_catalog::Timelines::default();
         timelines.set(
             "bass",
             vec![
@@ -13924,19 +13879,19 @@ mod tests {
                 Marker { time: 20.0, scene: 2, label: "Default 2".to_string() },
             ],
         );
-        let song = song_store::SongInfo {
+        let song = song_catalog::SongInfo {
             slug: "pneuma-rec-override".to_string(),
             title: "Pneuma".to_string(),
             duration: 240.0,
             tracks: std::collections::BTreeMap::new(),
             timelines,
             default_inst: "bass".to_string(),
-            linked: song_store::LinkedPresets::default(),
+            linked: song_catalog::LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
             tabs: crate::song_catalog::TabsCfg::default(),
         };
-        let active_set = song_store::PresetSet {
+        let active_set = song_catalog::PresetSet {
             id: "auto:u1,u2".to_string(),
             label: "Pneuma Live Set".to_string(),
             instrument: "bass".to_string(),
@@ -13946,7 +13901,7 @@ mod tests {
                 Marker { time: 30.0, scene: 5, label: "Verse P2".to_string() },
                 Marker { time: 60.0, scene: 8, label: "Outro P2".to_string() },
             ]),
-            origin: song_store::PresetSetOrigin::AutoGrouped,
+            origin: song_catalog::PresetSetOrigin::AutoGrouped,
         };
         let tmp = std::env::temp_dir().join(format!(
             "bias_scene_guide_rec_seed_override_{}",
@@ -14076,23 +14031,23 @@ mod tests {
             title: "Pneuma".to_string(),
             duration: 600.0,
             tracks: std::collections::BTreeMap::new(),
-            timelines: song_store::Timelines {
+            timelines: song_catalog::Timelines {
                 bass: default_bass.clone(),
                 guitar: default_gtr.clone(),
             },
             default_inst: "bass".to_string(),
-            linked: song_store::LinkedPresets::default(),
+            linked: song_catalog::LinkedPresets::default(),
             preset_sets: Vec::new(),
             loops: Vec::new(),
             tabs: crate::song_catalog::TabsCfg::default(),
         };
-        let pset = song_store::PresetSet {
+        let pset = song_catalog::PresetSet {
             id: "set-1".to_string(),
             label: "Rig".to_string(),
             instrument: "bass".to_string(),
             member_uuids: vec!["u1".to_string(), "u2".to_string()],
             timeline_override: Some(override_bass.clone()),
-            origin: song_store::PresetSetOrigin::Manual,
+            origin: song_catalog::PresetSetOrigin::Manual,
         };
         assert_eq!(resolve_active_timeline_markers(&song, Some(&pset), "bass"), override_bass);
         assert_eq!(resolve_active_timeline_markers(&song, Some(&pset), "guitar"), default_gtr);

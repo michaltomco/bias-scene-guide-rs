@@ -1,4 +1,4 @@
-use crate::song_store::ai_bank_instrument;
+use crate::song_catalog::ai_bank_instrument;
 use crate::util::{atomic_write_json, bias_lib_dir, midi_file_path, songs_file_path};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};

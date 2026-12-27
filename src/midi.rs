@@ -1,4 +1,4 @@
-use crate::song_store::parse_midi_program_changes;
+use crate::song_catalog::parse_midi_program_changes;
 use crate::util::{bias_lib_dir, home_dir, midi_file_path, mtime_secs};
 use serde_json::Value;
 use std::collections::HashMap;

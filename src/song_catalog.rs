@@ -1243,7 +1243,7 @@ impl SongCatalog {
     }
 }
 
-pub(crate) fn parse_tabs_from_entry(entry: &Value) -> TabsCfg {
+fn parse_tabs_from_entry(entry: &Value) -> TabsCfg {
     let Some(raw) = entry.get("tabs").and_then(|v| v.as_object()) else {
         return TabsCfg::default();
     };
@@ -1288,7 +1288,7 @@ pub(crate) fn parse_tabs_from_entry(entry: &Value) -> TabsCfg {
     }
 }
 
-pub(crate) fn parse_song_tabs_cfg(raw: &Value, slug: &str) -> TabsCfg {
+fn parse_song_tabs_cfg(raw: &Value, slug: &str) -> TabsCfg {
     if slug.is_empty() {
         return TabsCfg::default();
     }
@@ -1379,7 +1379,7 @@ pub fn parse_preset_series_suffix(name: &str) -> Option<(String, usize, usize)> 
     Some((base.to_string(), k, n))
 }
 
-pub fn parse_song_preset_sets(entry: &Value) -> Vec<PresetSetRecord> {
+fn parse_song_preset_sets(entry: &Value) -> Vec<PresetSetRecord> {
     let mut out = Vec::new();
     let Some(arr) = entry.get("preset_sets").and_then(|v| v.as_array()) else {
         return out;
@@ -1441,7 +1441,7 @@ pub fn parse_song_preset_sets(entry: &Value) -> Vec<PresetSetRecord> {
     out
 }
 
-pub fn resolve_song_preset_sets(entry: &Value, linked: &LinkedPresets) -> Vec<PresetSet> {
+fn resolve_song_preset_sets(entry: &Value, linked: &LinkedPresets) -> Vec<PresetSet> {
     let records = parse_song_preset_sets(entry);
     let mut linked_inst: HashMap<&str, &str> = HashMap::new();
     for p in &linked.bass {
@@ -1669,7 +1669,7 @@ fn validate_preset_set_member_instruments(
     Ok(())
 }
 
-pub(crate) fn check_manual_preset_set_conflicts(
+fn check_manual_preset_set_conflicts(
     existing: &[PresetSetRecord],
     exclude_id: Option<&str>,
     members: &[String],
@@ -1690,7 +1690,7 @@ pub(crate) fn check_manual_preset_set_conflicts(
     Ok(())
 }
 
-pub(crate) fn merge_preset_set_record_object(
+fn merge_preset_set_record_object(
     rec: &PresetSetRecord,
     existing: Option<&Map<String, Value>>,
 ) -> Value {
@@ -1714,7 +1714,7 @@ pub(crate) fn merge_preset_set_record_object(
     Value::Object(obj)
 }
 
-pub(crate) fn find_song_entry<'a>(raw: &'a Value, slug: &str) -> io::Result<&'a Value> {
+fn find_song_entry<'a>(raw: &'a Value, slug: &str) -> io::Result<&'a Value> {
     raw.get("songs")
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
@@ -1726,7 +1726,7 @@ pub(crate) fn find_song_entry<'a>(raw: &'a Value, slug: &str) -> io::Result<&'a 
         })
 }
 
-pub(crate) fn find_song_entry_mut<'a>(raw: &'a mut Value, slug: &str) -> io::Result<&'a mut Value> {
+fn find_song_entry_mut<'a>(raw: &'a mut Value, slug: &str) -> io::Result<&'a mut Value> {
     raw.get_mut("songs")
         .and_then(|v| v.as_array_mut())
         .and_then(|arr| {
@@ -1741,7 +1741,7 @@ pub(crate) fn find_song_entry_mut<'a>(raw: &'a mut Value, slug: &str) -> io::Res
         })
 }
 
-pub(crate) fn parse_prev_preset_sets_by_id(
+fn parse_prev_preset_sets_by_id(
     obj: &Map<String, Value>,
 ) -> HashMap<String, Map<String, Value>> {
     obj.get("preset_sets")
@@ -1762,7 +1762,7 @@ pub(crate) fn parse_prev_preset_sets_by_id(
         .unwrap_or_default()
 }
 
-pub(crate) fn write_preset_sets_into_song_obj(
+fn write_preset_sets_into_song_obj(
     obj: &mut Map<String, Value>,
     records: &[PresetSetRecord],
     prev_by_id: &HashMap<String, Map<String, Value>>,
@@ -1780,7 +1780,7 @@ pub(crate) fn write_preset_sets_into_song_obj(
     }
 }
 
-pub(crate) fn is_empty_auto_stub(
+fn is_empty_auto_stub(
     rec: &PresetSetRecord,
     existing: Option<&Map<String, Value>>,
 ) -> bool {
@@ -1798,7 +1798,7 @@ pub(crate) fn is_empty_auto_stub(
     }
 }
 
-pub(crate) fn clear_preset_set_timeline_override(entry: &mut Value, set: &PresetSet) -> bool {
+fn clear_preset_set_timeline_override(entry: &mut Value, set: &PresetSet) -> bool {
     let mut records = parse_song_preset_sets(entry);
     let Some(idx) = find_preset_set_record_idx(&records, set) else {
         return false;
@@ -1822,7 +1822,7 @@ pub(crate) fn clear_preset_set_timeline_override(entry: &mut Value, set: &Preset
     true
 }
 
-pub(crate) fn write_timeline_into_song_obj(
+fn write_timeline_into_song_obj(
     obj: &mut Map<String, Value>,
     instrument: &str,
     sorted: &[Marker],
@@ -1855,7 +1855,7 @@ pub(crate) fn write_timeline_into_song_obj(
     obj.remove("timeline");
 }
 
-pub(crate) fn sort_markers(markers: &[Marker]) -> Vec<Marker> {
+fn sort_markers(markers: &[Marker]) -> Vec<Marker> {
     let mut sorted = markers.to_vec();
     sorted.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.scene.cmp(&b.scene)));
     sorted
@@ -1875,7 +1875,7 @@ pub fn preset_set_has_divergence(set: &PresetSet, song_timelines: &Timelines) ->
     }
 }
 
-pub(crate) fn find_preset_set_record_idx(
+fn find_preset_set_record_idx(
     records: &[PresetSetRecord],
     set: &PresetSet,
 ) -> Option<usize> {
@@ -1907,7 +1907,7 @@ pub fn ai_bank_instrument(bank_name: &str) -> Option<&'static str> {
     }
 }
 
-pub fn parse_markers(raw: Option<&Value>) -> Vec<Marker> {
+fn parse_markers(raw: Option<&Value>) -> Vec<Marker> {
     let mut out = Vec::new();
     let Some(arr) = raw.and_then(|v| v.as_array()) else {
         return out;
@@ -1938,7 +1938,7 @@ pub fn parse_markers(raw: Option<&Value>) -> Vec<Marker> {
     out
 }
 
-pub fn parse_song_timelines(entry: &Value) -> Timelines {
+fn parse_song_timelines(entry: &Value) -> Timelines {
     if let Some(tls) = entry.get("timelines").and_then(|v| v.as_object()) {
         Timelines {
             bass: parse_markers(tls.get("bass")),
@@ -1952,7 +1952,7 @@ pub fn parse_song_timelines(entry: &Value) -> Timelines {
     }
 }
 
-pub fn discover_song_tracks(songs_dir: &Path, entry: &Value) -> BTreeMap<String, String> {
+fn discover_song_tracks(songs_dir: &Path, entry: &Value) -> BTreeMap<String, String> {
     let mut tracks = BTreeMap::new();
     let slug = entry.get("slug").and_then(|v| v.as_str()).unwrap_or("");
     let raw_tracks = entry.get("tracks").and_then(|v| v.as_object());
@@ -2003,7 +2003,7 @@ pub fn pick_default_mix_instrument(preferred: &str, tracks: &BTreeMap<String, St
     }
 }
 
-pub fn serialize_markers(markers: &[Marker]) -> Value {
+fn serialize_markers(markers: &[Marker]) -> Value {
     let sorted = sort_markers(markers);
     Value::Array(
         sorted
@@ -2056,7 +2056,7 @@ pub fn generate_loop_id(existing: &[SavedLoop]) -> String {
     }
 }
 
-pub fn parse_song_loops(entry: &Value) -> Vec<SavedLoop> {
+fn parse_song_loops(entry: &Value) -> Vec<SavedLoop> {
     let Some(arr) = entry.get("loops").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -2100,7 +2100,7 @@ pub fn parse_song_loops(entry: &Value) -> Vec<SavedLoop> {
     out
 }
 
-pub fn serialize_loops(loops: &[SavedLoop]) -> Value {
+fn serialize_loops(loops: &[SavedLoop]) -> Value {
     let round_ms = |t: f64| (t.max(0.0) * 1000.0).round() / 1000.0;
     Value::Array(
         loops
@@ -2192,7 +2192,7 @@ pub fn preset_short_label(
         .unwrap_or_else(|| preset_name.to_string())
 }
 
-pub fn song_match_prefixes(entry: &Value) -> Vec<String> {
+fn song_match_prefixes(entry: &Value) -> Vec<String> {
     entry
         .get("match")
         .and_then(|v| v.as_array())
@@ -2265,7 +2265,7 @@ fn song_ids_for_preset_in_value(
     out
 }
 
-pub(crate) fn parse_preset_link_slugs(val: &Value) -> Vec<String> {
+fn parse_preset_link_slugs(val: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |raw: &str| {
@@ -2336,7 +2336,7 @@ fn ensure_song_entry_in_value(raw: &mut Value, slug: &str) -> bool {
     true
 }
 
-pub fn song_linked_presets(
+fn song_linked_presets(
     cfg: &Value,
     song_entry: &Value,
     all_presets: &[PresetInfo],
@@ -2412,7 +2412,7 @@ pub fn parse_midi_program_changes(raw_midi: &Value) -> HashMap<String, u8> {
     out
 }
 
-pub(crate) fn title_case_slug(slug: &str) -> String {
+fn title_case_slug(slug: &str) -> String {
     slug.split('-')
         .filter(|s| !s.is_empty())
         .map(|w| {
@@ -3974,6 +3974,117 @@ mod tests {
         assert_eq!(fs::read(&songs_file).unwrap(), bytes_before);
 
         fs::remove_dir_all(&tmp_blocker).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_manual_preset_set_validation_bounds_and_auto_non_conflict() {
+        let dir = mk_temp_dir("manual_preset_set_validation");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["songs"][0]["preset_sets"] = json!([
+            {
+                "id": "auto:u1,u2",
+                "label": "Auto Pair",
+                "instrument": "bass",
+                "members": ["u1", "u2"],
+                "origin": "auto",
+                "timeline": [{ "time": 5.0, "scene": 2, "label": "Auto" }]
+            }
+        ]);
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let presets = vec![
+            mk_preset("B1", "u1", "AI Bass"),
+            mk_preset("B2", "u2", "AI Bass"),
+            mk_preset("B3", "u3", "AI Bass"),
+            mk_preset("B4", "u4", "AI Bass"),
+            mk_preset("B5", "u5", "AI Bass"),
+            mk_preset("G1", "g1", "AI Guitar"),
+            mk_preset("G2", "g2", "AI Guitar"),
+            mk_preset("G3", "g3", "AI Guitar"),
+            mk_preset("G4", "g4", "AI Guitar"),
+        ];
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        let cases: Vec<(&str, &str, Vec<&str>, &str)> = vec![
+            ("   ", "bass", vec!["u1", "u2"], "blank label"),
+            ("Rig", "drums", vec!["u1", "u2"], "invalid instrument"),
+            ("Rig", "bass", vec![], "0 members"),
+            ("Rig", "bass", vec!["u1"], "1 member"),
+            ("Rig", "bass", vec!["u1", "u2", "u3", "u4", "u5"], "5 members"),
+            ("Rig", "bass", vec!["u1", "u1"], "duplicate member"),
+            ("Rig", "bass", vec!["u1", "  "], "empty uuid"),
+        ];
+        for (lbl, inst, mems, desc) in cases {
+            let mv: Vec<String> = mems.into_iter().map(|s| s.to_string()).collect();
+            assert!(
+                catalog
+                    .create_manual_preset_set("schism", lbl, inst, &mv, &presets)
+                    .is_err(),
+                "expected error for {desc}"
+            );
+        }
+
+        // Unknown song slug
+        assert!(catalog
+            .create_manual_preset_set(
+                "missing-song",
+                "Rig",
+                "bass",
+                &["u1".to_string(), "u2".to_string()],
+                &presets,
+            )
+            .is_err());
+
+        // Auto override record does not block claiming a member in a manual set
+        let m1 = catalog
+            .create_manual_preset_set(
+                "schism",
+                "Manual Rig",
+                "bass",
+                &["u1".to_string(), "u3".to_string()],
+                &presets,
+            )
+            .expect("auto override must not block manual set");
+        assert_eq!(m1.id, "set-1");
+
+        // Second manual set cannot reuse u3 (already claimed by manual set-1)
+        assert!(catalog
+            .create_manual_preset_set(
+                "schism",
+                "Conflicting Rig",
+                "bass",
+                &["u3".to_string(), "u4".to_string()],
+                &presets,
+            )
+            .is_err());
+
+        // Max 4 members succeeds
+        let m2 = catalog
+            .create_manual_preset_set(
+                "schism",
+                "Full Quad",
+                "guitar",
+                &[
+                    "g1".to_string(),
+                    "g2".to_string(),
+                    "g3".to_string(),
+                    "g4".to_string(),
+                ],
+                &presets,
+            )
+            .expect("4-member set succeeds");
+        assert_eq!(m2.id, "set-2");
+        assert_eq!(m2.members.len(), 4);
+
+        // Deleting an auto record via manual delete is a no-op and preserves it
+        catalog
+            .delete_manual_preset_set("schism", "auto:u1,u2")
+            .expect("deleting auto record via manual delete should be a no-op");
+        let recs = catalog.preset_set_editor_context("schism").existing_records;
+        assert!(recs.iter().any(|r| r.id == "auto:u1,u2"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -2,7 +2,7 @@ use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{make_click, MetronomeSound, SR};
 use crate::rec_engine::{pct_to_click_gain, LiveMixParams};
-use crate::song_store::{LoopCoord, SavedLoop};
+use crate::song_catalog::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -1800,8 +1800,8 @@ mod tests {
         // Single whole bar Bar 13
         let (s1, e1) = grid
             .snap_coord_range(
-                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 1 },
-                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 4 },
+                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 1 },
+                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 4 },
             )
             .unwrap();
         assert_eq!(format_default_loop_label(s1, e1), "Bar 13");
@@ -1809,8 +1809,8 @@ mod tests {
         // Sub-bar across bars (even when supplied reversed)
         let (sr, er) = grid
             .snap_coord_range(
-                &crate::song_store::LoopCoord { bar: 15, pass: 1, beat: 2 },
-                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 3 },
+                &crate::song_catalog::LoopCoord { bar: 15, pass: 1, beat: 2 },
+                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 3 },
             )
             .unwrap();
         assert!((sr.start_s - 25.0).abs() < 1e-6);
@@ -1820,8 +1820,8 @@ mod tests {
         // Single beat Bar 13.2
         let (sb, eb) = grid
             .snap_coord_range(
-                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 2 },
-                &crate::song_store::LoopCoord { bar: 13, pass: 1, beat: 2 },
+                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 2 },
+                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 2 },
             )
             .unwrap();
         assert!((sb.start_s - 24.5).abs() < 1e-6);
@@ -2030,7 +2030,7 @@ mod tests {
         ]);
         let grid_shifted = build_beat_grid_from_tabs(&score_b, &slots_b, 0, 11.0);
 
-        let with_coords = crate::song_store::SavedLoop {
+        let with_coords = crate::song_catalog::SavedLoop {
             id: "l1".to_string(),
             label: "Bar 2".to_string(),
             start_s: 2.0,
@@ -2045,7 +2045,7 @@ mod tests {
         // No grid falls back to stored timestamps
         assert_eq!(resolve_saved_loop_bounds(&with_coords, None), (2.0, 4.0));
 
-        let no_coords = crate::song_store::SavedLoop {
+        let no_coords = crate::song_catalog::SavedLoop {
             id: "l2".to_string(),
             label: "Stored".to_string(),
             start_s: 1.25,
@@ -2059,7 +2059,7 @@ mod tests {
         );
 
         // Unmatched bar coord falls back cleanly
-        let missing_bar = crate::song_store::SavedLoop {
+        let missing_bar = crate::song_catalog::SavedLoop {
             id: "l3".to_string(),
             label: "Missing".to_string(),
             start_s: 8.0,
