@@ -1211,6 +1211,7 @@ fn save_current_prefs(a: &App) {
             metronome_sound: a.metronome_sound,
             loop_count_in: a.loop_count_in,
             loop_silent_count_in: a.loop_silent_count_in,
+            ..prefs::UserPrefs::default()
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);

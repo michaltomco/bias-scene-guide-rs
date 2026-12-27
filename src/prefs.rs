@@ -12,6 +12,13 @@ pub const MIN_CARD_H: i32 = 420;
 pub const DEFAULT_CARD_H: i32 = 600;
 pub const MAX_CARD_H: i32 = 1000;
 pub const DEFAULT_METRO_VOL: i32 = 60;
+pub const MIN_PRACTICE_LATENCY_MS: i32 = -100;
+pub const DEFAULT_PRACTICE_LATENCY_MS: i32 = 0;
+pub const MAX_PRACTICE_LATENCY_MS: i32 = 100;
+
+pub fn clamp_practice_latency_ms(ms: i32) -> i32 {
+    ms.clamp(MIN_PRACTICE_LATENCY_MS, MAX_PRACTICE_LATENCY_MS)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserPrefs {
@@ -27,6 +34,30 @@ pub struct UserPrefs {
     pub metronome_sound: MetronomeSound,
     pub loop_count_in: bool,
     pub loop_silent_count_in: bool,
+    pub practice_latency_ms: i32,
+}
+
+impl UserPrefs {
+    /// Manual latency stepper: updates the persisted default (clamped to `-100..=+100 ms`)
+    /// and returns the clamped value to apply to the active pass.
+    #[allow(dead_code)] // Wired into Practice Recording UI (#73).
+    pub fn apply_manual_practice_latency(&mut self, ms: i32) -> i32 {
+        let clamped = clamp_practice_latency_ms(ms);
+        self.practice_latency_ms = clamped;
+        clamped
+    }
+
+    /// `Auto` latency calibration: updates the persisted default only when it is still `0`.
+    /// Returns `true` if `practice_latency_ms` was updated.
+    #[allow(dead_code)] // Wired into Practice Recording UI (#73).
+    pub fn apply_auto_practice_latency(&mut self, detected_ms: i32) -> bool {
+        if self.practice_latency_ms == 0 {
+            self.practice_latency_ms = clamp_practice_latency_ms(detected_ms);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl Default for UserPrefs {
@@ -44,6 +75,7 @@ impl Default for UserPrefs {
             metronome_sound: MetronomeSound::Woodblock,
             loop_count_in: false,
             loop_silent_count_in: false,
+            practice_latency_ms: DEFAULT_PRACTICE_LATENCY_MS,
         }
     }
 }
@@ -111,6 +143,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .get("loop_silent_count_in")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let practice_latency_ms = raw
+        .get("practice_latency_ms")
+        .and_then(|v| v.as_i64())
+        .map(|v| clamp_practice_latency_ms(v as i32))
+        .unwrap_or(DEFAULT_PRACTICE_LATENCY_MS);
     UserPrefs {
         auto_switch,
         card_width,
@@ -124,6 +161,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         metronome_sound,
         loop_count_in,
         loop_silent_count_in,
+        practice_latency_ms,
     }
 }
 
@@ -131,6 +169,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
     let w = prefs.card_width.clamp(MIN_CARD_W, MAX_CARD_W);
     let h = prefs.card_height.clamp(MIN_CARD_H, MAX_CARD_H);
     let mv = prefs.metronome_volume.clamp(0, 100);
+    let pl = clamp_practice_latency_ms(prefs.practice_latency_ms);
     atomic_write_json(
         state_file,
         &json!({
@@ -146,6 +185,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "metronome_sound": prefs.metronome_sound.id(),
             "loop_count_in": prefs.loop_count_in,
             "loop_silent_count_in": prefs.loop_silent_count_in,
+            "practice_latency_ms": pl,
         }),
     )
 }
@@ -346,6 +386,82 @@ mod tests {
             !err.to_string().is_empty(),
             "error message should be descriptive"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_practice_latency_ms_default_legacy_roundtrip_clamping_and_auto_policy() {
+        let dir = mk_temp_dir("practice_latency");
+        let state_file = dir.join("state.json");
+
+        assert_eq!(UserPrefs::default().practice_latency_ms, DEFAULT_PRACTICE_LATENCY_MS);
+        assert_eq!(DEFAULT_PRACTICE_LATENCY_MS, 0);
+
+        // Missing file defaults to 0
+        assert_eq!(load_prefs(&state_file).practice_latency_ms, 0);
+
+        // Legacy state.json missing practice_latency_ms defaults to 0
+        fs::write(&state_file, r#"{"auto_switch":true,"card_width":920}"#).unwrap();
+        let legacy = load_prefs(&state_file);
+        assert!(legacy.auto_switch);
+        assert_eq!(legacy.practice_latency_ms, 0);
+
+        // Round-trip negative, zero, and positive values
+        for ms in [-100, -37, 0, 14, 100] {
+            let prefs = UserPrefs {
+                practice_latency_ms: ms,
+                ..UserPrefs::default()
+            };
+            save_prefs(&state_file, &prefs).unwrap();
+            assert_eq!(load_prefs(&state_file).practice_latency_ms, ms);
+        }
+
+        // Clamping on save
+        save_prefs(
+            &state_file,
+            &UserPrefs {
+                practice_latency_ms: 250,
+                ..UserPrefs::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(load_prefs(&state_file).practice_latency_ms, 100);
+
+        save_prefs(
+            &state_file,
+            &UserPrefs {
+                practice_latency_ms: -250,
+                ..UserPrefs::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(load_prefs(&state_file).practice_latency_ms, -100);
+
+        // Clamping on load
+        fs::write(&state_file, r#"{"practice_latency_ms":180}"#).unwrap();
+        assert_eq!(load_prefs(&state_file).practice_latency_ms, 100);
+        fs::write(&state_file, r#"{"practice_latency_ms":-180}"#).unwrap();
+        assert_eq!(load_prefs(&state_file).practice_latency_ms, -100);
+
+        // Auto calibration updates default ONLY when practice_latency_ms == 0
+        let mut p = UserPrefs::default();
+        assert!(p.apply_auto_practice_latency(32));
+        assert_eq!(p.practice_latency_ms, 32);
+
+        // Subsequent Auto does NOT overwrite non-zero default
+        assert!(!p.apply_auto_practice_latency(-15));
+        assert_eq!(p.practice_latency_ms, 32);
+
+        // Manual stepper always updates and clamps
+        assert_eq!(p.apply_manual_practice_latency(-140), -100);
+        assert_eq!(p.practice_latency_ms, -100);
+        assert_eq!(p.apply_manual_practice_latency(0), 0);
+        assert_eq!(p.practice_latency_ms, 0);
+
+        // Once manually reset to 0, Auto may update it again (with clamping)
+        assert!(p.apply_auto_practice_latency(150));
+        assert_eq!(p.practice_latency_ms, 100);
 
         let _ = fs::remove_dir_all(&dir);
     }
