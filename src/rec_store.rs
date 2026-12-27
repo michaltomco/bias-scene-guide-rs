@@ -242,6 +242,7 @@ pub fn snap_end_to_bar_end(
     clamped.max(start_s + 1.0)
 }
 
+#[cfg(test)]
 pub fn load_or_seed_slots(
     explicit_dir: Option<&Path>,
     song: &SongInfo,
@@ -454,15 +455,7 @@ pub fn load_or_seed_slots_for_max(
     (song_dir, seeded)
 }
 
-pub fn save_metronome_slot(song_dir: &Path, slot: &RecordingSlot) -> Result<(), String> {
-    fs::create_dir_all(song_dir).map_err(|e| format!("mkdir {}: {}", song_dir.display(), e))?;
-    let metro_path = song_dir.join("metronome.json");
-    let mut raw: Value = fs::read_to_string(&metro_path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .filter(|v: &Value| v.is_object())
-        .unwrap_or_else(|| json!({}));
-
+fn write_slot_to_metronome_json(raw: &mut Value, slot: &RecordingSlot) {
     let entry = raw
         .as_object_mut()
         .unwrap()
@@ -488,7 +481,31 @@ pub fn save_metronome_slot(song_dir: &Path, slot: &RecordingSlot) -> Result<(), 
         obj.insert("song_start_s".to_string(), json!(r3(ss)));
     }
     obj.insert("duration_s".to_string(), json!(r3(slot.duration_s)));
+}
 
+fn load_metronome_json(song_dir: &Path) -> Result<(PathBuf, Value), String> {
+    fs::create_dir_all(song_dir).map_err(|e| format!("mkdir {}: {}", song_dir.display(), e))?;
+    let metro_path = song_dir.join("metronome.json");
+    let raw: Value = fs::read_to_string(&metro_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(|v: &Value| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    Ok((metro_path, raw))
+}
+
+pub fn save_metronome_slot(song_dir: &Path, slot: &RecordingSlot) -> Result<(), String> {
+    let (metro_path, mut raw) = load_metronome_json(song_dir)?;
+    write_slot_to_metronome_json(&mut raw, slot);
+    atomic_write_json(&metro_path, &raw)
+        .map_err(|e| format!("write {}: {}", metro_path.display(), e))
+}
+
+pub fn save_metronome_slots(song_dir: &Path, slots: &[RecordingSlot]) -> Result<(), String> {
+    let (metro_path, mut raw) = load_metronome_json(song_dir)?;
+    for slot in slots {
+        write_slot_to_metronome_json(&mut raw, slot);
+    }
     atomic_write_json(&metro_path, &raw)
         .map_err(|e| format!("write {}: {}", metro_path.display(), e))
 }
@@ -1423,5 +1440,40 @@ mod tests {
         slots[1].target_scene = 4; // 1,2,4 taken; 3 is free
         assert!(ungroup_slot(&mut slots, 3, 4));
         assert_eq!(slots[3].target_scene, 3);
+    }
+
+    #[test]
+    fn test_save_metronome_slots_preserves_unpersisted_siblings_and_reports_errors() {
+        let dir = mk_temp_dir("save_all_unpersisted");
+        let markers = (1..=4)
+            .map(|sc| crate::song_store::Marker {
+                time: (sc as f64) * 10.0,
+                scene: sc,
+                label: format!("Part {}", sc),
+            })
+            .collect();
+        let song = mk_test_song(markers);
+        let (_, mut slots) = load_or_seed_slots(Some(&dir), &song, "bass", &[], None);
+        assert_eq!(slots.len(), 4);
+        assert!(slots.iter().all(|s| !s.persisted));
+
+        assert!(group_slots(&mut slots, 3, 1));
+        save_metronome_slots(&dir, &slots).unwrap();
+
+        let (_, reloaded) = load_or_seed_slots_for_max(Some(&dir), &song, "bass", &[], None, Some(4));
+        assert_eq!(reloaded.len(), 4, "all sibling loops must survive grouping from fresh seed");
+        assert_eq!(reloaded[0].target_scene, 1);
+        assert_eq!(reloaded[1].target_scene, 2);
+        assert_eq!(reloaded[2].target_scene, 3);
+        assert_eq!(reloaded[3].target_scene, 2);
+        assert!(reloaded.iter().all(|s| s.persisted));
+
+        // Failing write (directory at metronome.json) must return Err
+        let bad_dir = mk_temp_dir("save_slots_err");
+        fs::create_dir_all(bad_dir.join("metronome.json")).unwrap();
+        assert!(save_metronome_slots(&bad_dir, &slots).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&bad_dir);
     }
 }

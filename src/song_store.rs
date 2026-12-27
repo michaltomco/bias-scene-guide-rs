@@ -309,22 +309,23 @@ pub fn resolve_song_preset_sets(entry: &Value, linked: &LinkedPresets) -> Vec<Pr
         if !(MIN_PRESET_SET_MEMBERS..=MAX_PRESET_SET_MEMBERS).contains(&rec.members.len()) {
             continue;
         }
+        let Some(&first_inst) = linked_inst.get(rec.members[0].as_str()) else {
+            continue;
+        };
+        let instrument = if TIMELINE_INST_KEYS.contains(&rec.instrument.as_str()) {
+            rec.instrument.clone()
+        } else {
+            first_inst.to_string()
+        };
         let mut uniq = HashSet::new();
         let all_valid = rec.members.iter().all(|u| {
-            uniq.insert(u.as_str()) && linked_inst.contains_key(u.as_str()) && !claimed.contains(u)
+            uniq.insert(u.as_str())
+                && linked_inst.get(u.as_str()).copied() == Some(instrument.as_str())
+                && !claimed.contains(u)
         });
         if !all_valid {
             continue;
         }
-        let instrument = if TIMELINE_INST_KEYS.contains(&rec.instrument.as_str()) {
-            rec.instrument.clone()
-        } else {
-            linked_inst
-                .get(rec.members[0].as_str())
-                .copied()
-                .unwrap_or("bass")
-                .to_string()
-        };
         let label = if rec.label.is_empty() {
             rec.id.clone()
         } else {
@@ -533,16 +534,16 @@ fn merge_preset_set_record_object(rec: &PresetSetRecord, existing: Option<&Map<S
     Value::Object(obj)
 }
 
-pub fn read_song_preset_sets_from_file(
-    songs_file: &Path,
-    slug: &str,
-) -> std::io::Result<Vec<PresetSetRecord>> {
+fn load_songs_json(songs_file: &Path) -> std::io::Result<(PathBuf, Value)> {
     let target = fs::canonicalize(songs_file).unwrap_or_else(|_| songs_file.to_path_buf());
     let text = fs::read_to_string(&target)?;
     let raw: Value = serde_json::from_str(&text)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let entry = raw
-        .get("songs")
+    Ok((target, raw))
+}
+
+fn find_song_entry<'a>(raw: &'a Value, slug: &str) -> std::io::Result<&'a Value> {
+    raw.get("songs")
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
         .ok_or_else(|| {
@@ -550,7 +551,136 @@ pub fn read_song_preset_sets_from_file(
                 std::io::ErrorKind::NotFound,
                 format!("Song '{slug}' not found in songs.json."),
             )
-        })?;
+        })
+}
+
+fn find_song_entry_mut<'a>(raw: &'a mut Value, slug: &str) -> std::io::Result<&'a mut Value> {
+    raw.get_mut("songs")
+        .and_then(|v| v.as_array_mut())
+        .and_then(|arr| arr.iter_mut().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Song '{slug}' not found in songs.json."),
+            )
+        })
+}
+
+fn parse_prev_preset_sets_by_id(obj: &Map<String, Value>) -> HashMap<String, Map<String, Value>> {
+    obj.get("preset_sets")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_object())
+                .filter_map(|m| {
+                    let id = m.get("id").and_then(|v| v.as_str())?.trim();
+                    if id.is_empty() {
+                        None
+                    } else {
+                        Some((id.to_string(), m.clone()))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_preset_sets_into_song_obj(
+    obj: &mut Map<String, Value>,
+    records: &[PresetSetRecord],
+    prev_by_id: &HashMap<String, Map<String, Value>>,
+) {
+    if records.is_empty() {
+        obj.remove("preset_sets");
+    } else {
+        let payload = Value::Array(
+            records
+                .iter()
+                .map(|r| merge_preset_set_record_object(r, prev_by_id.get(&r.id)))
+                .collect(),
+        );
+        obj.insert("preset_sets".to_string(), payload);
+    }
+}
+
+fn is_empty_auto_stub(rec: &PresetSetRecord, existing: Option<&Map<String, Value>>) -> bool {
+    if rec.origin != PresetSetOrigin::AutoGrouped || rec.timeline.is_some() {
+        return false;
+    }
+    match existing {
+        None => true,
+        Some(prev) => prev.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "id" | "label" | "instrument" | "members" | "origin" | "timeline"
+            )
+        }),
+    }
+}
+
+fn clear_preset_set_timeline_override(entry: &mut Value, set: &PresetSet) -> bool {
+    let mut records = parse_song_preset_sets(entry);
+    let Some(idx) = find_preset_set_record_idx(&records, set) else {
+        return false;
+    };
+    let Some(obj) = entry.as_object_mut() else {
+        return false;
+    };
+    let prev_by_id = parse_prev_preset_sets_by_id(obj);
+    let had_timeline = records[idx].timeline.is_some();
+    if had_timeline {
+        records[idx].timeline = None;
+    }
+    let remove_stub = is_empty_auto_stub(&records[idx], prev_by_id.get(&records[idx].id));
+    if remove_stub {
+        records.remove(idx);
+    }
+    if !had_timeline && !remove_stub {
+        return false;
+    }
+    write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
+    true
+}
+
+fn write_timeline_into_song_obj(
+    obj: &mut Map<String, Value>,
+    instrument: &str,
+    sorted: &[Marker],
+) {
+    let inst = if TIMELINE_INST_KEYS.contains(&instrument) {
+        instrument
+    } else {
+        "bass"
+    };
+    let payload = serialize_markers(sorted);
+    let mut bass = if let Some(tls) = obj.get("timelines").and_then(|v| v.as_object()) {
+        serialize_markers(&parse_markers(tls.get("bass")))
+    } else {
+        serialize_markers(&parse_markers(obj.get("timeline")))
+    };
+    let mut guitar = if let Some(tls) = obj.get("timelines").and_then(|v| v.as_object()) {
+        serialize_markers(&parse_markers(tls.get("guitar")))
+    } else {
+        Value::Array(Vec::new())
+    };
+    if inst == "guitar" {
+        guitar = payload;
+    } else {
+        bass = payload;
+    }
+    let mut tls_map = Map::new();
+    tls_map.insert("bass".to_string(), bass);
+    tls_map.insert("guitar".to_string(), guitar);
+    obj.insert("timelines".to_string(), Value::Object(tls_map));
+    obj.remove("timeline");
+}
+
+pub fn read_song_preset_sets_from_file(
+    songs_file: &Path,
+    slug: &str,
+) -> std::io::Result<Vec<PresetSetRecord>> {
+    let (_target, raw) = load_songs_json(songs_file)?;
+    let entry = find_song_entry(&raw, slug)?;
     Ok(parse_song_preset_sets(entry))
 }
 
@@ -559,55 +689,11 @@ pub fn save_song_preset_sets_to_file(
     slug: &str,
     records: &[PresetSetRecord],
 ) -> std::io::Result<Vec<PresetSetRecord>> {
-    let target = fs::canonicalize(songs_file).unwrap_or_else(|_| songs_file.to_path_buf());
-    let text = fs::read_to_string(&target)?;
-    let mut raw: Value = serde_json::from_str(&text)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let mut found = false;
-    if let Some(songs) = raw.get_mut("songs").and_then(|v| v.as_array_mut()) {
-        for entry in songs.iter_mut() {
-            if entry.get("slug").and_then(|v| v.as_str()) != Some(slug) {
-                continue;
-            }
-            found = true;
-            if let Some(obj) = entry.as_object_mut() {
-                let prev_by_id: HashMap<String, Map<String, Value>> = obj
-                    .get("preset_sets")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|item| item.as_object())
-                            .filter_map(|m| {
-                                let id = m.get("id").and_then(|v| v.as_str())?.trim();
-                                if id.is_empty() {
-                                    None
-                                } else {
-                                    Some((id.to_string(), m.clone()))
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if records.is_empty() {
-                    obj.remove("preset_sets");
-                } else {
-                    let payload = Value::Array(
-                        records
-                            .iter()
-                            .map(|r| merge_preset_set_record_object(r, prev_by_id.get(&r.id)))
-                            .collect(),
-                    );
-                    obj.insert("preset_sets".to_string(), payload);
-                }
-            }
-            break;
-        }
-    }
-    if !found {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("Song '{slug}' not found in songs.json."),
-        ));
+    let (target, mut raw) = load_songs_json(songs_file)?;
+    let entry = find_song_entry_mut(&mut raw, slug)?;
+    if let Some(obj) = entry.as_object_mut() {
+        let prev_by_id = parse_prev_preset_sets_by_id(obj);
+        write_preset_sets_into_song_obj(obj, records, &prev_by_id);
     }
     atomic_write_json(&target, &raw)?;
     Ok(records.to_vec())
@@ -743,38 +829,19 @@ pub fn save_preset_set_timeline_to_file(
     Ok(sorted)
 }
 
-fn read_song_timelines_from_file(songs_file: &Path, slug: &str) -> std::io::Result<Timelines> {
-    let target = fs::canonicalize(songs_file).unwrap_or_else(|_| songs_file.to_path_buf());
-    let text = fs::read_to_string(&target)?;
-    let raw: Value = serde_json::from_str(&text)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let entry = raw
-        .get("songs")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("Song '{slug}' not found in songs.json."),
-            )
-        })?;
-    Ok(parse_song_timelines(entry))
-}
-
 pub fn reset_preset_set_timeline_to_file(
     songs_file: &Path,
     slug: &str,
     set: &PresetSet,
 ) -> std::io::Result<Vec<Marker>> {
-    let mut records = read_song_preset_sets_from_file(songs_file, slug)?;
-    if let Some(idx) = find_preset_set_record_idx(&records, set) {
-        if records[idx].timeline.is_some() {
-            records[idx].timeline = None;
-            save_song_preset_sets_to_file(songs_file, slug, &records)?;
-        }
+    let (target, mut raw) = load_songs_json(songs_file)?;
+    let entry = find_song_entry_mut(&mut raw, slug)?;
+    let modified = clear_preset_set_timeline_override(entry, set);
+    let default_markers = parse_song_timelines(entry).get(&set.instrument).to_vec();
+    if modified {
+        atomic_write_json(&target, &raw)?;
     }
-    let tls = read_song_timelines_from_file(songs_file, slug)?;
-    Ok(tls.get(&set.instrument).to_vec())
+    Ok(default_markers)
 }
 
 pub fn promote_preset_set_timeline_to_song_default(
@@ -783,15 +850,15 @@ pub fn promote_preset_set_timeline_to_song_default(
     set: &PresetSet,
     markers: &[Marker],
 ) -> std::io::Result<Vec<Marker>> {
-    let saved = save_song_timeline_to_file(songs_file, slug, markers, &set.instrument)?;
-    let mut records = read_song_preset_sets_from_file(songs_file, slug)?;
-    if let Some(idx) = find_preset_set_record_idx(&records, set) {
-        if records[idx].timeline.is_some() {
-            records[idx].timeline = None;
-            save_song_preset_sets_to_file(songs_file, slug, &records)?;
-        }
+    let sorted = sort_markers(markers);
+    let (target, mut raw) = load_songs_json(songs_file)?;
+    let entry = find_song_entry_mut(&mut raw, slug)?;
+    if let Some(obj) = entry.as_object_mut() {
+        write_timeline_into_song_obj(obj, &set.instrument, &sorted);
     }
-    Ok(saved)
+    clear_preset_set_timeline_override(entry, set);
+    atomic_write_json(&target, &raw)?;
+    Ok(sorted)
 }
 
 #[allow(dead_code)]
@@ -956,44 +1023,11 @@ pub fn save_song_timeline_to_file(
     markers: &[Marker],
     instrument: &str,
 ) -> std::io::Result<Vec<Marker>> {
-    let inst = if TIMELINE_INST_KEYS.contains(&instrument) {
-        instrument
-    } else {
-        "bass"
-    };
     let sorted = sort_markers(markers);
-    let payload = serialize_markers(&sorted);
-    let target = fs::canonicalize(songs_file).unwrap_or_else(|_| songs_file.to_path_buf());
-    let text = fs::read_to_string(&target)?;
-    let mut raw: Value = serde_json::from_str(&text)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if let Some(songs) = raw.get_mut("songs").and_then(|v| v.as_array_mut()) {
-        for entry in songs.iter_mut() {
-            if entry.get("slug").and_then(|v| v.as_str()) != Some(slug) {
-                continue;
-            }
-            let obj = entry.as_object_mut().unwrap();
-            let mut bass = if let Some(tls) = obj.get("timelines").and_then(|v| v.as_object()) {
-                serialize_markers(&parse_markers(tls.get("bass")))
-            } else {
-                serialize_markers(&parse_markers(obj.get("timeline")))
-            };
-            let mut guitar = if let Some(tls) = obj.get("timelines").and_then(|v| v.as_object()) {
-                serialize_markers(&parse_markers(tls.get("guitar")))
-            } else {
-                Value::Array(Vec::new())
-            };
-            if inst == "guitar" {
-                guitar = payload.clone();
-            } else {
-                bass = payload.clone();
-            }
-            let mut tls_map = Map::new();
-            tls_map.insert("bass".to_string(), bass);
-            tls_map.insert("guitar".to_string(), guitar);
-            obj.insert("timelines".to_string(), Value::Object(tls_map));
-            obj.remove("timeline");
-            break;
+    let (target, mut raw) = load_songs_json(songs_file)?;
+    if let Ok(entry) = find_song_entry_mut(&mut raw, slug) {
+        if let Some(obj) = entry.as_object_mut() {
+            write_timeline_into_song_obj(obj, instrument, &sorted);
         }
     }
     atomic_write_json(&target, &raw)?;
@@ -1523,11 +1557,61 @@ pub fn find_song_for_preset(
     })
 }
 
-pub fn link_preset_to_song(
+pub fn preset_uuids_linked_to_other_songs(cfg: &Value, slug: &str) -> HashSet<String> {
+    cfg.get("preset_links")
+        .and_then(|v| v.as_object())
+        .map(|links| {
+            links
+                .iter()
+                .filter_map(|(uuid, target)| {
+                    let s = target.as_str().unwrap_or("");
+                    if !s.is_empty() && s != slug {
+                        Some(uuid.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn check_presets_unowned_by_other_songs(
+    songs_file: &Path,
+    slug: &str,
+    preset_uuids: &[String],
+) -> std::io::Result<()> {
+    let target = fs::canonicalize(songs_file).unwrap_or_else(|_| songs_file.to_path_buf());
+    if !target.exists() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&target)?;
+    let raw: Value = serde_json::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let Some(links) = raw.get("preset_links").and_then(|v| v.as_object()) else {
+        return Ok(());
+    };
+    for uuid in preset_uuids {
+        if let Some(existing_slug) = links.get(uuid).and_then(|v| v.as_str()) {
+            if !existing_slug.is_empty() && existing_slug != slug {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Preset '{uuid}' is already linked to song '{existing_slug}'."
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn link_preset_to_song_inner(
     songs_file: &Path,
     preset_uuid: &str,
     slug: &str,
     title: &str,
+    reject_other_song: bool,
 ) -> std::io::Result<()> {
     if preset_uuid.is_empty() || slug.is_empty() {
         return Ok(());
@@ -1542,6 +1626,18 @@ pub fn link_preset_to_song(
     };
     if !raw.get("preset_links").map(|v| v.is_object()).unwrap_or(false) {
         raw["preset_links"] = json!({});
+    }
+    if reject_other_song {
+        if let Some(existing_slug) = raw["preset_links"].get(preset_uuid).and_then(|v| v.as_str()) {
+            if !existing_slug.is_empty() && existing_slug != slug {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Preset '{preset_uuid}' is already linked to song '{existing_slug}'."
+                    ),
+                ));
+            }
+        }
     }
     raw["preset_links"][preset_uuid] = json!(slug);
     if !raw.get("songs").map(|v| v.is_array()).unwrap_or(false) {
@@ -1568,6 +1664,24 @@ pub fn link_preset_to_song(
         }));
     }
     atomic_write_json(&target, &raw)
+}
+
+pub fn link_preset_to_song(
+    songs_file: &Path,
+    preset_uuid: &str,
+    slug: &str,
+    title: &str,
+) -> std::io::Result<()> {
+    link_preset_to_song_inner(songs_file, preset_uuid, slug, title, false)
+}
+
+pub fn link_preset_to_song_if_unowned(
+    songs_file: &Path,
+    preset_uuid: &str,
+    slug: &str,
+    title: &str,
+) -> std::io::Result<()> {
+    link_preset_to_song_inner(songs_file, preset_uuid, slug, title, true)
 }
 
 fn title_case_slug(slug: &str) -> String {
@@ -2632,24 +2746,57 @@ mod tests {
         // Song default untouched
         assert_eq!(parse_song_timelines(&raw_edited["songs"][0]).get("bass"), song_default.as_slice());
 
-        // Reset auto-grouped set restores Song default and removes "timeline" key (clearing divergence)
+        // Reset auto-grouped set restores Song default and removes the empty auto stub record
         let reset_tls = reset_preset_set_timeline_to_file(&songs_file, "schism", &auto_set).unwrap();
         assert_eq!(reset_tls, song_default);
         let raw_reset: Value =
             serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
-        let auto_reset_json = raw_reset["songs"][0]["preset_sets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["origin"] == "auto")
-            .unwrap();
-        assert!(auto_reset_json.get("timeline").is_none());
+        let ps_after_reset = raw_reset["songs"][0]["preset_sets"].as_array().unwrap();
+        assert!(
+            ps_after_reset.iter().all(|v| v["origin"] != "auto"),
+            "empty origin:'auto' stub must be removed after reset"
+        );
+        assert!(
+            ps_after_reset.iter().any(|v| v["id"] == manual.id),
+            "manual preset set must be preserved after auto reset"
+        );
         let sets_reset = resolve_song_preset_sets(&raw_reset["songs"][0], &linked);
         let auto_after_reset = sets_reset.iter().find(|s| s.id == auto_set.id).unwrap();
         assert!(!preset_set_has_divergence(
             auto_after_reset,
             &parse_song_timelines(&raw_reset["songs"][0]),
         ));
+
+        // Resetting an auto-grouped set with extra unknown metadata strips timeline but keeps the record
+        save_preset_set_timeline_to_file(&songs_file, "schism", &auto_set, &edit1).unwrap();
+        let mut raw_extra: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        for item in raw_extra["songs"][0]["preset_sets"].as_array_mut().unwrap() {
+            if item["origin"] == "auto" {
+                item.as_object_mut()
+                    .unwrap()
+                    .insert("custom_meta".to_string(), json!("keep-me"));
+            }
+        }
+        atomic_write_json(&songs_file, &raw_extra).unwrap();
+        reset_preset_set_timeline_to_file(&songs_file, "schism", &auto_set).unwrap();
+        let raw_extra_after: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let kept_auto = raw_extra_after["songs"][0]["preset_sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["origin"] == "auto")
+            .expect("auto record with unknown keys must be kept");
+        assert!(kept_auto.get("timeline").is_none());
+        assert_eq!(kept_auto["custom_meta"], "keep-me");
+        // Clean up the synthetic unknown key for the promote assertion below
+        let mut raw_clean: Value = raw_extra_after;
+        raw_clean["songs"][0]["preset_sets"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v["origin"] != "auto");
+        atomic_write_json(&songs_file, &raw_clean).unwrap();
 
         // Resetting an auto-grouped set that has no persisted record yet is a clean no-op
         let dir2 = mk_temp_dir("pset_tl_auto_noop_reset");
@@ -2661,7 +2808,7 @@ mod tests {
         assert!(raw2["songs"][0].get("preset_sets").is_none());
         let _ = fs::remove_dir_all(&dir2);
 
-        // Edit auto-grouped set again, then Save as Song default promotes it and clears divergence
+        // Edit auto-grouped set again, then Save as Song default promotes it and removes empty auto stub
         save_preset_set_timeline_to_file(&songs_file, "schism", &auto_set, &edit2).unwrap();
         let promoted =
             promote_preset_set_timeline_to_song_default(&songs_file, "schism", &auto_set, &edit2)
@@ -2671,6 +2818,14 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
         let tls_promoted = parse_song_timelines(&raw_promoted["songs"][0]);
         assert_eq!(tls_promoted.get("bass"), edit2.as_slice());
+        assert!(
+            raw_promoted["songs"][0]["preset_sets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["origin"] != "auto"),
+            "empty origin:'auto' stub must be removed after promote"
+        );
         let sets_promoted = resolve_song_preset_sets(&raw_promoted["songs"][0], &linked);
         let auto_promoted = sets_promoted.iter().find(|s| s.id == auto_set.id).unwrap();
         assert!(auto_promoted.timeline_override.is_none());
@@ -2685,6 +2840,83 @@ mod tests {
         let raw_solo: Value =
             serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
         assert_eq!(parse_song_timelines(&raw_solo["songs"][0]).get("bass"), solo_edit.as_slice());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_resolve_song_preset_sets_rejects_mixed_or_mismatched_instruments() {
+        let linked = LinkedPresets {
+            bass: vec![
+                mk_preset("Band - Song - Bass A", "b1", "AI Bass"),
+                mk_preset("Band - Song - Bass B", "b2", "AI Bass"),
+            ],
+            guitar: vec![
+                mk_preset("Band - Song - Guitar A", "g1", "AI Guitar"),
+                mk_preset("Band - Song - Guitar B", "g2", "AI Guitar"),
+            ],
+        };
+        let entry = json!({
+            "slug": "song",
+            "title": "Song",
+            "preset_sets": [
+                {
+                    "id": "mixed",
+                    "label": "Mixed Rig",
+                    "instrument": "bass",
+                    "members": ["b1", "g1"],
+                    "origin": "manual"
+                },
+                {
+                    "id": "wrong-inst",
+                    "label": "Wrong Inst",
+                    "instrument": "bass",
+                    "members": ["g1", "g2"],
+                    "origin": "manual"
+                },
+                {
+                    "id": "valid-bass",
+                    "label": "Valid Bass",
+                    "instrument": "bass",
+                    "members": ["b1", "b2"],
+                    "origin": "manual"
+                }
+            ]
+        });
+        let sets = resolve_song_preset_sets(&entry, &linked);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].id, "valid-bass");
+        assert_eq!(sets[0].instrument, "bass");
+    }
+
+    #[test]
+    fn test_link_preset_to_song_if_unowned_rejects_stealing() {
+        let dir = mk_temp_dir("link_if_unowned");
+        let (songs_file, _) = seed_legacy_songs_json(&dir);
+        let cfg: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let other = preset_uuids_linked_to_other_songs(&cfg, "other-song");
+        assert!(other.contains("preset-uuid-1"));
+        assert!(preset_uuids_linked_to_other_songs(&cfg, "schism").is_empty());
+
+        // Linking an already-owned preset to a different song is rejected
+        let err = link_preset_to_song_if_unowned(&songs_file, "preset-uuid-1", "other-song", "Other Song")
+            .expect_err("must reject stealing preset owned by another song");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let check_err = check_presets_unowned_by_other_songs(
+            &songs_file,
+            "other-song",
+            &["preset-uuid-1".to_string()],
+        )
+        .expect_err("pre-check must reject preset owned by another song");
+        assert_eq!(check_err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        // Linking an unowned preset succeeds
+        link_preset_to_song_if_unowned(&songs_file, "brand-new-uuid", "schism", "Schism").unwrap();
+        // Linking to the same song is idempotent
+        link_preset_to_song_if_unowned(&songs_file, "preset-uuid-1", "schism", "Schism").unwrap();
+        let after: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(after["preset_links"]["preset-uuid-1"], "schism");
+        assert_eq!(after["preset_links"]["brand-new-uuid"], "schism");
 
         let _ = fs::remove_dir_all(&dir);
     }

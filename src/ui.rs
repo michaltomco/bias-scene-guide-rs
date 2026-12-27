@@ -220,20 +220,35 @@ fn resolve_tab_part_key<'a>(
     }
 }
 
-fn map_footswitch_scene(local_sc: i32, active_scene: Option<i32>, max_scenes: i32) -> Option<i32> {
-    if !(1..=4).contains(&local_sc) {
-        return None;
-    }
-    let member_offset = active_scene
-        .filter(|&s| s >= 1 && s <= max_scenes)
-        .map(|s| ((s - 1) / 4) * 4)
-        .unwrap_or(0);
-    let mapped = member_offset + local_sc;
-    if (1..=max_scenes).contains(&mapped) {
-        Some(mapped)
-    } else {
+fn map_footswitch_scene(local_sc: i32, has_active_preset_set: bool) -> Option<i32> {
+    if has_active_preset_set || !(1..=4).contains(&local_sc) {
         None
+    } else {
+        Some(local_sc)
     }
+}
+
+fn dispatch_scene_midi(sc: i32, target_opt: Option<SwitchTarget>) {
+    if let Some(target) = target_opt {
+        send_target(target);
+    } else if (1..=4).contains(&sc) {
+        send_scene_midi(sc);
+    }
+}
+
+fn will_auto_switch_for_markers(auto_switch: bool, markers: &[Marker]) -> bool {
+    auto_switch && !markers.is_empty()
+}
+
+fn song_for_rec_seeding(
+    song: &song_store::SongInfo,
+    active_set: Option<&song_store::PresetSet>,
+    inst: &str,
+) -> song_store::SongInfo {
+    let mut seeded_song = song.clone();
+    let effective = resolve_active_timeline_markers(song, active_set, inst);
+    seeded_song.timelines.set(inst, effective);
+    seeded_song
 }
 
 fn preset_set_scene_range_label(member_idx: usize) -> String {
@@ -1850,11 +1865,7 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
         refresh_scene_btns(&a);
         a.resolve_active_scene_target(scene_num)
     };
-    if let Some(target) = dispatch {
-        send_target(target);
-    } else if (1..=4).contains(&scene_num) {
-        send_scene_midi(scene_num);
-    }
+    dispatch_scene_midi(scene_num, dispatch);
 }
 
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
@@ -2141,11 +2152,7 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
         Some((sc, a.resolve_active_scene_target(sc)))
     };
     if let Some((sc, target_opt)) = send {
-        if let Some(target) = target_opt {
-            send_target(target);
-        } else if (1..=4).contains(&sc) {
-            send_scene_midi(sc);
-        }
+        dispatch_scene_midi(sc, target_opt);
     }
 }
 
@@ -2703,17 +2710,17 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 il.add_css_class("song-row-title");
                 il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                 ir.append(&il);
-                let pill_text = if has_all_pc {
-                    format!("{} · {}", inst_lbl, pset.scene_count())
-                } else {
-                    "Sync MIDI".to_string()
-                };
-                let pill = Label::builder().label(&pill_text).build();
-                pill.add_css_class("song-pill");
+                let cap_pill = Label::builder()
+                    .label(&format!("{} · {}", inst_lbl, pset.scene_count()))
+                    .build();
+                cap_pill.add_css_class("song-pill");
+                ir.append(&cap_pill);
                 if !has_all_pc {
-                    pill.add_css_class("song-pill-warn");
+                    let warn_pill = Label::builder().label("Sync MIDI").build();
+                    warn_pill.add_css_class("song-pill");
+                    warn_pill.add_css_class("song-pill-warn");
+                    ir.append(&warn_pill);
                 }
-                ir.append(&pill);
                 ib.set_child(Some(&ir));
                 let app_p = app.clone();
                 let sl_p = item.slug.clone();
@@ -2729,7 +2736,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     set_songs_open(&app_p, false);
                     let member0_uuid = set_clone.member_uuids.first().cloned().unwrap_or_default();
                     let ik = set_clone.instrument.clone();
-                    let (same, will_auto_switch) = {
+                    let same = {
                         let mut a = app_p.borrow_mut();
                         a.manual_slug = Some(sl_p.clone());
                         a.active_preset_set = Some(set_clone.clone());
@@ -2742,13 +2749,11 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         a.last_preset_uuid.clear();
                         a.auto_last_key = None;
                         save_current_prefs(&a);
-                        let same = a.song.as_ref().map(|s| s.slug == sl_p).unwrap_or(false);
-                        let will_auto = a.auto_switch && !a.markers.is_empty();
-                        (same, will_auto)
+                        a.song.as_ref().map(|s| s.slug == sl_p).unwrap_or(false)
                     };
-                    if same {
+                    let will_auto_switch = if same {
                         set_timeline_inst(&app_p, &ik);
-                        let (edit_open, loop_open) = {
+                        let (edit_open, loop_open, will_auto) = {
                             let mut a = app_p.borrow_mut();
                             let markers = a.active_timeline_markers();
                             a.markers = markers.clone();
@@ -2758,7 +2763,8 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                                 ab.set_sensitive(!markers.is_empty());
                             }
                             refresh_edit_set_bar(&a);
-                            (a.edit_open, a.loop_open)
+                            let will_auto = will_auto_switch_for_markers(a.auto_switch, &a.markers);
+                            (a.edit_open, a.loop_open, will_auto)
                         };
                         if edit_open {
                             rebuild_edit_rows(&app_p);
@@ -2785,6 +2791,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         if app_p.borrow().tabs_open {
                             refresh_tabs_widgets(&app_p);
                         }
+                        will_auto
                     } else {
                         let info_opt = {
                             let mut a = app_p.borrow_mut();
@@ -2793,8 +2800,12 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
+                            let a = app_p.borrow();
+                            will_auto_switch_for_markers(a.auto_switch, &a.markers)
+                        } else {
+                            false
                         }
-                    }
+                    };
                     rebuild_scene_semaphore(&app_p);
                     if !will_auto_switch && !member0_uuid.is_empty() {
                         send_preset_midi(&member0_uuid);
@@ -3250,6 +3261,7 @@ fn open_preset_set_dialog(
         .chain(linked.guitar.iter())
         .map(|p| p.uuid.clone())
         .collect();
+    let owned_by_other_song = song_store::preset_uuids_linked_to_other_songs(&cfg, slug);
     let preset_by_uuid: std::collections::HashMap<String, song_store::PresetInfo> = all_presets
         .iter()
         .cloned()
@@ -3314,7 +3326,7 @@ fn open_preset_set_dialog(
     name_lbl.add_css_class("loop-hdr");
     name_lbl.set_size_request(76, -1);
     let name_entry = Entry::builder()
-        .placeholder_text("e.g. Live Rig")
+        .placeholder_text("e.g. Live Set")
         .hexpand(true)
         .build();
     name_entry.set_text(&init_label);
@@ -3442,6 +3454,7 @@ fn open_preset_set_dialog(
         let err_lbl_c = err_lbl.clone();
         let linked_c = linked.clone();
         let linked_uuids_c = linked_uuids.clone();
+        let owned_other_c = owned_by_other_song.clone();
         let all_presets_c = all_presets.clone();
         let preset_by_uuid_c = preset_by_uuid.clone();
         let claimed_c = claimed_by_other_manual.clone();
@@ -3595,6 +3608,7 @@ fn open_preset_set_dialog(
                     if song_store::infer_instrument_from_bank(&p.bank) == inst
                         && !selected_set.contains(p.uuid.as_str())
                         && !claimed_c.contains(&p.uuid)
+                        && !owned_other_c.contains(&p.uuid)
                         && shown_uuids.insert(p.uuid.as_str())
                     {
                         let is_linked = linked_uuids_c.contains(&p.uuid);
@@ -3744,6 +3758,12 @@ fn open_preset_set_dialog(
                 (st.instrument.clone(), st.members.clone())
             };
             let songs_file = songs_file_path();
+            if let Err(e) = song_store::check_presets_unowned_by_other_songs(&songs_file, &slug_sv, &members) {
+                eprintln!("preset set save blocked: {e}");
+                err_sv.set_label(&e.to_string());
+                err_sv.set_visible(true);
+                return;
+            }
             let res = if let Some(ref id) = edit_id_sv {
                 song_store::update_manual_preset_set(&songs_file, &slug_sv, id, &label, &inst, &members)
             } else {
@@ -3751,14 +3771,18 @@ fn open_preset_set_dialog(
             };
             match res {
                 Ok(saved) => {
+                    let mut link_errs = Vec::new();
                     for uuid in &saved.members {
                         if !linked_uuids_sv.contains(uuid) {
-                            let _ = song_store::link_preset_to_song(
+                            if let Err(e) = song_store::link_preset_to_song_if_unowned(
                                 &songs_file,
                                 uuid,
                                 &slug_sv,
                                 &title_sv,
-                            );
+                            ) {
+                                eprintln!("failed to link preset '{uuid}' to '{slug_sv}': {e}");
+                                link_errs.push(e.to_string());
+                            }
                         }
                     }
                     sync_app_after_preset_set_change(
@@ -3767,7 +3791,12 @@ fn open_preset_set_dialog(
                         None,
                         Some(&saved.id),
                     );
-                    dwin_sv.close();
+                    if link_errs.is_empty() {
+                        dwin_sv.close();
+                    } else {
+                        err_sv.set_label(&format!("Saved set, but failed to link preset(s): {}", link_errs.join("; ")));
+                        err_sv.set_visible(true);
+                    }
                 }
                 Err(e) => {
                     err_sv.set_label(&e.to_string());
@@ -4577,10 +4606,14 @@ fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
         ) else {
             return;
         };
-        let Ok(default_markers) =
+        let default_markers = match
             song_store::reset_preset_set_timeline_to_file(&songs_file_path(), &slug, &set)
-        else {
-            return;
+        {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("failed to reset Preset Set '{}' timeline for '{}': {e}", set.id, slug);
+                return;
+            }
         };
         invalidate_songs_cache(&mut a);
         sync_active_set_override_in_app(&mut a, &set.id, None);
@@ -4611,13 +4644,17 @@ fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
             return;
         };
         let cur_markers = a.markers.clone();
-        let Ok(promoted) = song_store::promote_preset_set_timeline_to_song_default(
+        let promoted = match song_store::promote_preset_set_timeline_to_song_default(
             &songs_file_path(),
             &slug,
             &set,
             &cur_markers,
-        ) else {
-            return;
+        ) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("failed to promote Preset Set '{}' timeline to Song '{}' default: {e}", set.id, slug);
+                return;
+            }
         };
         invalidate_songs_cache(&mut a);
         if let Some(ref mut song) = a.song {
@@ -4654,8 +4691,12 @@ fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool
         } else {
             song_store::save_song_timeline_to_file(&songs_file_path(), &slug, &new_markers, &ti)
         };
-        let Ok(saved) = saved_res else {
-            return;
+        let saved = match saved_res {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("failed to save timeline for '{}': {e}", slug);
+                return;
+            }
         };
         invalidate_songs_cache(&mut a);
         if let Some(ref set) = active_set {
@@ -7992,7 +8033,7 @@ fn build_rec_pill_meta(
     };
     let mut tooltip = if is_grouped {
         format!(
-            "Scene {} ({}, slot {}) — {} ({:.1}s riff · {:.0} BPM)",
+            "Scene {} ({}, loop {}) — {} ({:.1}s riff · {:.0} BPM)",
             slot.target_scene,
             badge,
             slot.num,
@@ -8034,17 +8075,45 @@ fn build_rec_pill_meta(
     }
 }
 
-fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target_idx: usize) {
+fn mutate_rec_slot_group(
+    app: &Rc<RefCell<App>>,
+    dragged_idx: usize,
+    mutate: impl FnOnce(&mut [RecordingSlot], i32) -> bool,
+) {
     let send_sc = {
         let mut a = app.borrow_mut();
-        if a.rec_engine.is_running() || !rec_store::group_slots(&mut a.rec_slots, dragged_idx, target_idx) {
+        if a.rec_engine.is_running() {
+            return;
+        }
+        let max_sc = a.active_scene_capacity();
+        let prev_target = a.rec_slots.get(dragged_idx).map(|s| s.target_scene);
+        if !mutate(&mut a.rec_slots, max_sc) {
             return;
         }
         let sd_opt = a.rec_song_dir.clone();
         if let Some(ref sd) = sd_opt {
-            if let Some(slot) = a.rec_slots.get_mut(dragged_idx) {
-                if rec_store::save_metronome_slot(sd, slot).is_ok() {
-                    slot.persisted = true;
+            let needs_all = a.rec_slots.iter().any(|s| !s.persisted);
+            let save_res = if needs_all {
+                rec_store::save_metronome_slots(sd, &a.rec_slots)
+            } else {
+                rec_store::save_metronome_slot(sd, &a.rec_slots[dragged_idx])
+            };
+            match save_res {
+                Ok(()) => {
+                    if needs_all {
+                        for s in &mut a.rec_slots {
+                            s.persisted = true;
+                        }
+                    } else if let Some(slot) = a.rec_slots.get_mut(dragged_idx) {
+                        slot.persisted = true;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("failed to save recording loop group to metronome.json: {e}");
+                    if let (Some(slot), Some(prev)) = (a.rec_slots.get_mut(dragged_idx), prev_target) {
+                        slot.target_scene = prev;
+                    }
+                    return;
                 }
             }
         }
@@ -8067,56 +8136,21 @@ fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target_idx: usize
         }
     };
     if let Some((sc, target_opt)) = send_sc {
-        if let Some(target) = target_opt {
-            send_target(target);
-        } else if (1..=4).contains(&sc) {
-            send_scene_midi(sc);
-        }
+        dispatch_scene_midi(sc, target_opt);
     }
     rebuild_rec_slot_pills(app);
 }
 
+fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target_idx: usize) {
+    mutate_rec_slot_group(app, dragged_idx, |slots, _max_sc| {
+        rec_store::group_slots(slots, dragged_idx, target_idx)
+    });
+}
+
 fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
-    let send_sc = {
-        let mut a = app.borrow_mut();
-        let max_sc = a.active_scene_capacity();
-        if a.rec_engine.is_running() || !rec_store::ungroup_slot(&mut a.rec_slots, dragged_idx, max_sc) {
-            return;
-        }
-        let sd_opt = a.rec_song_dir.clone();
-        if let Some(ref sd) = sd_opt {
-            if let Some(slot) = a.rec_slots.get_mut(dragged_idx) {
-                if rec_store::save_metronome_slot(sd, slot).is_ok() {
-                    slot.persisted = true;
-                }
-            }
-        }
-        if let Some(ref m) = a.rec_manifest {
-            m.update_slots_meta(&a.rec_slots, true);
-        }
-        if let Some(ref tl) = a.timeline {
-            tl.queue_draw();
-        }
-        if a.rec_slot_idx == dragged_idx
-            && a.auto_switch
-            && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty())
-        {
-            let target_sc = a.rec_slots[dragged_idx].target_scene;
-            a.active_scene = Some(target_sc);
-            refresh_scene_btns(&a);
-            Some((target_sc, a.resolve_active_scene_target(target_sc)))
-        } else {
-            None
-        }
-    };
-    if let Some((sc, target_opt)) = send_sc {
-        if let Some(target) = target_opt {
-            send_target(target);
-        } else if (1..=4).contains(&sc) {
-            send_scene_midi(sc);
-        }
-    }
-    rebuild_rec_slot_pills(app);
+    mutate_rec_slot_group(app, dragged_idx, |slots, max_sc| {
+        rec_store::ungroup_slot(slots, dragged_idx, max_sc)
+    });
 }
 
 fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
@@ -8604,9 +8638,10 @@ fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Option<PathBuf>
             &a.preset_uuid,
             a.active_scene_capacity(),
         );
+        let seed_song = song_for_rec_seeding(&song, a.active_preset_set.as_ref(), &ti);
         let (sd, slots) = rec_store::load_or_seed_slots_for_max(
             a.rec_explicit_dir.as_deref(),
-            &song,
+            &seed_song,
             &ti,
             &a.tab_slots,
             a.loop_range,
@@ -8661,11 +8696,7 @@ fn select_rec_slot(app: &Rc<RefCell<App>>, idx: usize) {
         (send_sc, a.cur_mode.clone())
     };
     if let Some((sc, target_opt)) = send_sc {
-        if let Some(target) = target_opt {
-            send_target(target);
-        } else if (1..=4).contains(&sc) {
-            send_scene_midi(sc);
-        }
+        dispatch_scene_midi(sc, target_opt);
     }
     rebuild_rec_slot_pills(app);
     sync_rec_slot_entries(app);
@@ -9234,11 +9265,7 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             }
         };
         if let Some((sc, target_opt)) = send_sc {
-            if let Some(target) = target_opt {
-                send_target(target);
-            } else if (1..=4).contains(&sc) {
-                send_scene_midi(sc);
-            }
+            dispatch_scene_midi(sc, target_opt);
         }
         update_window_geometry(app);
     } else {
@@ -13121,7 +13148,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 }
                 BiasWatchMsg::Scene(sc) => {
                     if a.bias_state != BiasWinState::Stopped {
-                        if let Some(mapped) = map_footswitch_scene(sc, a.active_scene, a.active_scene_capacity()) {
+                        if let Some(mapped) = map_footswitch_scene(sc, a.active_preset_set.is_some()) {
                             a.active_scene = Some(mapped);
                             refresh_scene_btns(&a);
                         }
@@ -13664,12 +13691,78 @@ mod tests {
         assert_eq!(resolve_tab_part_key(None, "u1"), Some("u1"));
         assert_eq!(resolve_tab_part_key(None, ""), None);
 
-        // Footswitch maps local 1..=4 relative to current member in a Preset Set
-        assert_eq!(map_footswitch_scene(2, None, 4), Some(2));
-        assert_eq!(map_footswitch_scene(2, Some(1), 8), Some(2));
-        assert_eq!(map_footswitch_scene(2, Some(5), 8), Some(6));
-        assert_eq!(map_footswitch_scene(4, Some(9), 12), Some(12));
-        assert_eq!(map_footswitch_scene(5, Some(1), 16), None);
+        // Physical footswitch multi-Preset mapping is deferred out of scope (ADR-0005):
+        // update 1..=4 only when no Preset Set is active.
+        assert_eq!(map_footswitch_scene(1, false), Some(1));
+        assert_eq!(map_footswitch_scene(4, false), Some(4));
+        assert_eq!(map_footswitch_scene(5, false), None);
+        assert_eq!(map_footswitch_scene(1, true), None);
+        assert_eq!(map_footswitch_scene(2, true), None);
+        assert_eq!(map_footswitch_scene(4, true), None);
+    }
+
+    #[test]
+    fn test_will_auto_switch_for_markers_transitions() {
+        let non_empty = vec![Marker { time: 0.0, scene: 1, label: "Intro".to_string() }];
+        // empty -> non-empty
+        assert!(!will_auto_switch_for_markers(true, &[]));
+        assert!(will_auto_switch_for_markers(true, &non_empty));
+        // non-empty -> empty
+        assert!(!will_auto_switch_for_markers(true, &[]));
+        // auto-switch disabled always returns false
+        assert!(!will_auto_switch_for_markers(false, &non_empty));
+        assert!(!will_auto_switch_for_markers(false, &[]));
+    }
+
+    #[test]
+    fn test_song_for_rec_seeding_uses_active_preset_set_timeline_override() {
+        let mut timelines = song_store::Timelines::default();
+        timelines.set(
+            "bass",
+            vec![
+                Marker { time: 0.0, scene: 1, label: "Default 1".to_string() },
+                Marker { time: 20.0, scene: 2, label: "Default 2".to_string() },
+            ],
+        );
+        let song = song_store::SongInfo {
+            slug: "pneuma-rec-override".to_string(),
+            title: "Pneuma".to_string(),
+            duration: 240.0,
+            tracks: std::collections::BTreeMap::new(),
+            timelines,
+            default_inst: "bass".to_string(),
+            linked: song_store::LinkedPresets::default(),
+            preset_sets: Vec::new(),
+            loops: Vec::new(),
+        };
+        let active_set = song_store::PresetSet {
+            id: "auto:u1,u2".to_string(),
+            label: "Pneuma Live Set".to_string(),
+            instrument: "bass".to_string(),
+            member_uuids: vec!["u1".to_string(), "u2".to_string()],
+            timeline_override: Some(vec![
+                Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
+                Marker { time: 30.0, scene: 5, label: "Verse P2".to_string() },
+                Marker { time: 60.0, scene: 8, label: "Outro P2".to_string() },
+            ]),
+            origin: song_store::PresetSetOrigin::AutoGrouped,
+        };
+        let tmp = std::env::temp_dir().join(format!(
+            "bias_scene_guide_rec_seed_override_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let seeded_song = song_for_rec_seeding(&song, Some(&active_set), "bass");
+        let (_, slots) =
+            rec_store::load_or_seed_slots_for_max(Some(&tmp), &seeded_song, "bass", &[], None, Some(8));
+        assert_eq!(
+            slots.iter().map(|s| s.num).collect::<Vec<_>>(),
+            vec![1, 5, 8],
+            "Record-mode lazy seeding must use the active Preset Set's custom timeline override"
+        );
+        assert_eq!(slots[1].name, "Verse P2");
+        assert_eq!(slots[2].name, "Outro P2");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -13739,6 +13832,7 @@ mod tests {
         assert_eq!(grp_done.group_css_class.as_deref(), Some("rec-slot-grp-2"));
         assert!(grp_done.tooltip.contains("Scene 2"));
         assert!(grp_done.tooltip.contains("2a"));
+        assert!(grp_done.tooltip.contains("loop 2"));
 
         let grp_empty = build_rec_pill_meta(&slots, 2, false, false, &badges[2]);
         assert_eq!(grp_empty.label, "2b");
