@@ -551,8 +551,6 @@ fn worker_poll_once(shared: &SharedMpv, transport: &mut dyn MpvTransport) {
 }
 
 #[cfg(test)]
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::mpv::{

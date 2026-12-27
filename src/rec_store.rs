@@ -137,9 +137,6 @@ fn parse_loop_num(key: &str) -> Option<i32> {
 
 fn is_valid_loop_key(loop_key: &str) -> bool {
     !loop_key.is_empty()
-        && loop_key != "."
-        && loop_key != ".."
-        && !loop_key.contains("..")
         && loop_key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
