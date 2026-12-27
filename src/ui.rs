@@ -2614,7 +2614,7 @@ fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, link_box, items, prefixes_by_slug, explicit_links_by_slug, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_is_linked_to_cur, active_song_opt) = {
+    let (rows_box, link_box, items, prefixes_by_slug, explicit_links_by_slug, expanded_has_copyable, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_is_linked_to_cur, active_song_opt) = {
         let a = app.borrow();
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
@@ -2642,6 +2642,11 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             }
             explicit_links_by_slug.insert(item.slug.clone(), set);
         }
+        let expanded_has_copyable = a
+            .songs_expand
+            .as_deref()
+            .map(|sl| !a.catalog.copyable_preset_sets(sl, &all_p).is_empty())
+            .unwrap_or(false);
         let active_is_linked_to_cur = !a.preset_uuid.is_empty()
             && !cur_slug.is_empty()
             && a.catalog
@@ -2655,6 +2660,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             items,
             prefixes_by_slug,
             explicit_links_by_slug,
+            expanded_has_copyable,
             pc_m,
             a.preset_uuid.clone(),
             a.active_preset_set.as_ref().map(|s| s.id.clone()),
@@ -2867,7 +2873,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     let set_e = pset.clone();
                     edit_btn.connect_clicked(move |_| {
                         set_songs_open(&app_e, false);
-                        open_preset_set_dialog(&app_e, &sl_e, &st_e, Some(set_e.clone()));
+                        open_preset_set_dialog(&app_e, &sl_e, &st_e, Some(set_e.clone()), false);
                     });
                     row_wrap.append(&edit_btn);
                     sub.append(&row_wrap);
@@ -3025,8 +3031,10 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 }
             }
 
+            let pset_actions = gtk4::Box::new(Orientation::Horizontal, 4);
             let new_set_btn = Button::new();
             new_set_btn.add_css_class("song-sub-item");
+            new_set_btn.set_hexpand(true);
             new_set_btn.set_focusable(false);
             new_set_btn.set_focus_on_click(false);
             let nsl = Label::builder().label("+ New Preset Set…").xalign(0.0).hexpand(true).build();
@@ -3037,9 +3045,32 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             let st_ns = item.title.clone();
             new_set_btn.connect_clicked(move |_| {
                 set_songs_open(&app_ns, false);
-                open_preset_set_dialog(&app_ns, &sl_ns, &st_ns, None);
+                open_preset_set_dialog(&app_ns, &sl_ns, &st_ns, None, false);
             });
-            sub.append(&new_set_btn);
+            pset_actions.append(&new_set_btn);
+
+            let copy_set_btn = Button::new();
+            copy_set_btn.add_css_class("song-sub-item");
+            copy_set_btn.set_focusable(false);
+            copy_set_btn.set_focus_on_click(false);
+            copy_set_btn.set_sensitive(expanded_has_copyable);
+            copy_set_btn.set_tooltip_text(Some(if expanded_has_copyable {
+                "Copy a Preset Set from another Song"
+            } else {
+                "No Preset Sets on other Songs to copy."
+            }));
+            let csl = Label::builder().label("Copy from…").xalign(0.5).build();
+            csl.add_css_class("song-row-dur");
+            copy_set_btn.set_child(Some(&csl));
+            let app_cp = app.clone();
+            let sl_cp = item.slug.clone();
+            let st_cp = item.title.clone();
+            copy_set_btn.connect_clicked(move |_| {
+                set_songs_open(&app_cp, false);
+                open_preset_set_dialog(&app_cp, &sl_cp, &st_cp, None, true);
+            });
+            pset_actions.append(&copy_set_btn);
+            sub.append(&pset_actions);
 
             let none_btn = Button::new();
             none_btn.add_css_class("song-sub-item");
@@ -3288,6 +3319,7 @@ fn open_preset_set_dialog(
     slug: &str,
     song_title: &str,
     edit_set: Option<song_store::PresetSet>,
+    open_copy_picker: bool,
 ) {
     struct EditorState {
         instrument: String,
@@ -3295,7 +3327,16 @@ fn open_preset_set_dialog(
         show_all: bool,
     }
 
-    let (parent, editor_ctx, linked, all_presets, shared_other_uuids, pc_map, default_inst) = {
+    let (
+        parent,
+        editor_ctx,
+        linked,
+        all_presets,
+        shared_other_uuids,
+        copyable_sets,
+        pc_map,
+        default_inst,
+    ) = {
         let a = app.borrow();
         let all_presets = all_presets_list();
         let editor_ctx = a.catalog.preset_set_editor_context(slug);
@@ -3310,6 +3351,11 @@ fn open_preset_set_dialog(
             })
             .map(|p| p.uuid.clone())
             .collect();
+        let copyable_sets = if edit_set.is_none() {
+            a.catalog.copyable_preset_sets(slug, &all_presets)
+        } else {
+            Vec::new()
+        };
         let default_inst = if a.timeline_inst == "guitar" {
             "guitar".to_string()
         } else {
@@ -3321,6 +3367,7 @@ fn open_preset_set_dialog(
             linked,
             all_presets,
             shared_other_uuids,
+            copyable_sets,
             crate::midi::load_preset_pc_map(),
             default_inst,
         )
@@ -3395,12 +3442,75 @@ fn open_preset_set_dialog(
     root.set_margin_top(12);
     root.set_margin_bottom(12);
 
+    let song_row = gtk4::Box::new(Orientation::Horizontal, 8);
     let song_lbl = Label::builder()
         .label(&format!("Song: {song_title}"))
         .xalign(0.0)
+        .hexpand(true)
         .build();
     song_lbl.add_css_class("song-row-dur");
-    root.append(&song_lbl);
+    song_row.append(&song_lbl);
+
+    let copy_panel = gtk4::Box::new(Orientation::Vertical, 4);
+    let copy_btn = if editing_id.is_none() {
+        let btn = Button::with_label("Copy from…");
+        btn.add_css_class("seg-btn");
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        btn.set_tooltip_text(Some(if copyable_sets.is_empty() {
+            "No Preset Sets on other Songs to copy."
+        } else {
+            "Pre-fill from another Song's Preset Set"
+        }));
+        if open_copy_picker {
+            btn.add_css_class("seg-on");
+        }
+        let cp_toggle = copy_panel.clone();
+        btn.connect_clicked(move |b| {
+            let show = !cp_toggle.is_visible();
+            cp_toggle.set_visible(show);
+            if show {
+                b.add_css_class("seg-on");
+            } else {
+                b.remove_css_class("seg-on");
+            }
+        });
+        song_row.append(&btn);
+        Some(btn)
+    } else {
+        None
+    };
+    root.append(&song_row);
+
+    let copy_list_box = gtk4::Box::new(Orientation::Vertical, 4);
+    if editing_id.is_none() {
+        copy_panel.set_visible(open_copy_picker);
+        let copy_hdr = Label::builder()
+            .label("COPY FROM ANOTHER SONG")
+            .xalign(0.0)
+            .build();
+        copy_hdr.add_css_class("loop-hdr");
+        copy_panel.append(&copy_hdr);
+
+        if copyable_sets.is_empty() {
+            let empty = Label::builder()
+                .label("No Preset Sets on other Songs to copy.")
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            empty.add_css_class("edit-empty");
+            copy_panel.append(&empty);
+        } else {
+            let copy_scroll = ScrolledWindow::new();
+            copy_scroll.add_css_class("edit-scroll");
+            copy_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+            copy_scroll.set_propagate_natural_height(true);
+            copy_scroll.set_max_content_height(180);
+            copy_scroll.set_child(Some(&copy_list_box));
+            copy_panel.append(&copy_scroll);
+        }
+        root.append(&copy_panel);
+    }
 
     let name_row = gtk4::Box::new(Orientation::Horizontal, 8);
     let name_lbl = Label::builder().label("Name").xalign(0.0).build();
@@ -3768,6 +3878,94 @@ fn open_preset_set_dialog(
         })
     };
     *rebuild_fn.borrow_mut() = Some(rebuild_cb.clone());
+
+    if editing_id.is_none() && !copyable_sets.is_empty() {
+        for c in &copyable_sets {
+            let btn = Button::new();
+            btn.add_css_class("song-sub-item");
+            btn.set_focusable(false);
+            btn.set_focus_on_click(false);
+
+            let col = gtk4::Box::new(Orientation::Vertical, 2);
+            let top = gtk4::Box::new(Orientation::Horizontal, 6);
+            let lbl = Label::builder()
+                .label(&c.label)
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            lbl.add_css_class("song-row-title");
+            lbl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
+            top.append(&lbl);
+
+            let inst_pill = Label::builder()
+                .label(if c.instrument == "guitar" {
+                    "Guitar"
+                } else {
+                    "Bass"
+                })
+                .build();
+            inst_pill.add_css_class("song-pill");
+            top.append(&inst_pill);
+
+            let origin_pill = Label::builder()
+                .label(match c.origin {
+                    song_store::PresetSetOrigin::AutoGrouped => "Auto",
+                    song_store::PresetSetOrigin::Manual => "Manual",
+                })
+                .build();
+            origin_pill.add_css_class("song-pill");
+            top.append(&origin_pill);
+
+            let count_pill = Label::builder()
+                .label(&format!("{} Presets", c.member_uuids.len()))
+                .build();
+            count_pill.add_css_class("song-pill");
+            top.append(&count_pill);
+
+            col.append(&top);
+
+            let detail = format!("{} · {}", c.source_song_title, c.member_names.join(", "));
+            let sub_lbl = Label::builder()
+                .label(&detail)
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            sub_lbl.add_css_class("song-row-dur");
+            sub_lbl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
+            col.append(&sub_lbl);
+
+            btn.set_child(Some(&col));
+
+            let st_cp = state.clone();
+            let ne_cp = name_entry.clone();
+            let err_cp = err_lbl.clone();
+            let panel_cp = copy_panel.clone();
+            let copy_btn_cp = copy_btn.clone();
+            let rf_cp = rebuild_cb.clone();
+            let copy_label = c.label.clone();
+            let copy_inst = if c.instrument == "guitar" {
+                "guitar".to_string()
+            } else {
+                "bass".to_string()
+            };
+            let copy_members = c.member_uuids.clone();
+            btn.connect_clicked(move |_| {
+                {
+                    let mut st = st_cp.borrow_mut();
+                    st.instrument = copy_inst.clone();
+                    st.members = copy_members.clone();
+                }
+                ne_cp.set_text(&copy_label);
+                err_cp.set_visible(false);
+                panel_cp.set_visible(false);
+                if let Some(ref b) = copy_btn_cp {
+                    b.remove_css_class("seg-on");
+                }
+                rf_cp();
+            });
+            copy_list_box.append(&btn);
+        }
+    }
 
     let sync_save_ne = sync_save_btn.clone();
     let err_ne = err_lbl.clone();
