@@ -32,11 +32,11 @@ use gtk4::glib::{self, ControlFlow, SourceId};
 use gtk4::graphene::Point;
 use gtk4::prelude::*;
 use gtk4::{
-    Adjustment, Align, Button, CenterBox, CheckButton, CssProvider, DrawingArea, Entry,
-    EventControllerFocus, EventControllerKey, EventControllerMotion, EventControllerScroll,
-    EventControllerScrollFlags, FileDialog, FileFilter, GestureClick, GestureDrag, Label,
-    Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale, ScrolledWindow,
-    SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
+    Adjustment, Align, Button, CenterBox, CheckButton, CssProvider, DragSource, DrawingArea,
+    DropTarget, Entry, EventControllerFocus, EventControllerKey, EventControllerMotion,
+    EventControllerScroll, EventControllerScrollFlags, FileDialog, FileFilter, GestureClick,
+    GestureDrag, Label, Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale,
+    ScrolledWindow, SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -413,10 +413,52 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rec-drawer { background: #161616; border-radius: 8px; padding: 8px 10px; }
 .rec-slot-pill { background: #222222; color: #cfcfcf; border: 1px solid #363636; border-radius: 6px; font: 700 11px sans-serif; min-height: 24px; padding: 0 9px; }
 .rec-slot-pill:hover { background: #2d2d2d; color: #efefef; }
+.rec-slot-pill.rec-slot-empty { opacity: 0.58; color: #9a9a9a; border-style: dashed; }
+.rec-slot-pill.rec-slot-on.rec-slot-empty { opacity: 1.0; color: #141414; border-style: solid; }
 .rec-slot-pill.rec-slot-done { border-color: rgba(61, 199, 117, 0.65); color: #67d694; }
 .rec-slot-pill.rec-slot-on { background: #ea9e24; border-color: #ea9e24; color: #141414; }
 .rec-slot-pill.rec-slot-on.rec-slot-done { background: #3dc775; border-color: #3dc775; color: #141414; }
+.rec-slot-pill.rec-slot-drop-hover { border-color: #ffffff; box-shadow: 0 0 0 1px #ffffff; }
 .rec-slot-pill:disabled { opacity: 0.45; }
+.rec-slot-pill.rec-slot-grp-1 { border-color: #eb9e24; color: #f6b84a; background: rgba(235, 158, 36, 0.16); }
+.rec-slot-pill.rec-slot-grp-2 { border-color: #e07557; color: #f0957a; background: rgba(224, 117, 87, 0.16); }
+.rec-slot-pill.rec-slot-grp-3 { border-color: #5cbdb8; color: #82d4cf; background: rgba(92, 189, 184, 0.16); }
+.rec-slot-pill.rec-slot-grp-4 { border-color: #eb5752; color: #f28480; background: rgba(235, 87, 82, 0.16); }
+.rec-slot-pill.rec-slot-grp-5 { border-color: #94c752; color: #b1da7b; background: rgba(148, 199, 82, 0.16); }
+.rec-slot-pill.rec-slot-grp-6 { border-color: #5c94f0; color: #86b2f6; background: rgba(92, 148, 240, 0.16); }
+.rec-slot-pill.rec-slot-grp-7 { border-color: #b87aeb; color: #cfa2f2; background: rgba(184, 122, 235, 0.16); }
+.rec-slot-pill.rec-slot-grp-8 { border-color: #f0cc42; color: #f5db74; background: rgba(240, 204, 66, 0.16); }
+.rec-slot-pill.rec-slot-grp-9 { border-color: #eb70b3; color: #f29ac9; background: rgba(235, 112, 179, 0.16); }
+.rec-slot-pill.rec-slot-grp-10 { border-color: #47d194; color: #75dfb0; background: rgba(71, 209, 148, 0.16); }
+.rec-slot-pill.rec-slot-grp-11 { border-color: #f58a3d; color: #f8ac73; background: rgba(245, 138, 61, 0.16); }
+.rec-slot-pill.rec-slot-grp-12 { border-color: #80a8db; color: #a5c3e8; background: rgba(128, 168, 219, 0.16); }
+.rec-slot-pill.rec-slot-grp-13 { border-color: #d6a870; color: #e2c299; background: rgba(214, 168, 112, 0.16); }
+.rec-slot-pill.rec-slot-grp-14 { border-color: #8adbdf; color: #ade8eb; background: rgba(138, 219, 223, 0.16); }
+.rec-slot-pill.rec-slot-grp-15 { border-color: #cc6685; color: #dc8fa6; background: rgba(204, 102, 133, 0.16); }
+.rec-slot-pill.rec-slot-grp-16 { border-color: #a8d694; color: #c3e4b4; background: rgba(168, 214, 148, 0.16); }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-1 { background: #eb9e24; border-color: #eb9e24; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-2 { background: #e07557; border-color: #e07557; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-3 { background: #5cbdb8; border-color: #5cbdb8; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-4 { background: #eb5752; border-color: #eb5752; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-5 { background: #94c752; border-color: #94c752; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-6 { background: #5c94f0; border-color: #5c94f0; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-7 { background: #b87aeb; border-color: #b87aeb; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-8 { background: #f0cc42; border-color: #f0cc42; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-9 { background: #eb70b3; border-color: #eb70b3; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-10 { background: #47d194; border-color: #47d194; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-11 { background: #f58a3d; border-color: #f58a3d; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-12 { background: #80a8db; border-color: #80a8db; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-13 { background: #d6a870; border-color: #d6a870; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-14 { background: #8adbdf; border-color: #8adbdf; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-15 { background: #cc6685; border-color: #cc6685; color: #141414; }
+.rec-slot-pill.rec-slot-on.rec-slot-grp-16 { background: #a8d694; border-color: #a8d694; color: #141414; }
+.rec-slot-drop-zone { min-width: 24px; min-height: 24px; border-radius: 6px; border: 1px dashed transparent; padding: 0 6px; font: 700 10px sans-serif; color: transparent; }
+.rec-slot-drop-zone.rec-drop-active { border-color: #666666; background: rgba(255, 255, 255, 0.05); color: #9a9a9a; }
+.rec-slot-drop-zone.rec-drop-hover { border-color: #ea9e24; background: rgba(234, 158, 36, 0.16); color: #f6b84a; }
+.rec-pills-scroll scrollbar, .rec-pills-scroll scrollbar.overlay-indicator, .rec-pills-scroll scrollbar.overlay-indicator.hovering, .rec-pills-scroll scrollbar.overlay-indicator.dragging { background: transparent; border: none; box-shadow: none; margin: 0; padding: 0; transition: none; }
+.rec-pills-scroll scrollbar trough { background: transparent; border: none; box-shadow: none; min-height: 4px; }
+.rec-pills-scroll scrollbar slider, .rec-pills-scroll scrollbar.hovering slider, .rec-pills-scroll scrollbar.dragging slider { background: #484848; border: none; border-radius: 99px; min-height: 3px; min-width: 20px; margin: 1px 0; transition: none; }
+.rec-pills-scroll overshoot, .rec-pills-scroll undershoot { background: none; border: none; box-shadow: none; }
 .rec-waveform { background: #161616; border: 1px solid #2b2b2b; border-radius: 6px; }
 .rec-rec-btn { background: #2d4c73; color: #efefef; border-radius: 6px; font: 700 12px sans-serif; min-height: 28px; padding: 0 12px; }
 .rec-rec-btn:hover { background: #385e8c; }
@@ -1290,6 +1332,7 @@ pub struct App {
     rec_icon: Option<DrawingArea>,
     rec_drawer: Option<gtk4::Box>,
     rec_slot_pills_box: Option<gtk4::Box>,
+    rec_slot_drop_zone: Option<gtk4::Box>,
     rec_start_entry: Option<Entry>,
     rec_end_entry: Option<Entry>,
     rec_tabs_toggle_btn: Option<Button>,
@@ -2352,7 +2395,7 @@ fn draw_timeline(cr: &Context, width: f64, a: &App) {
                 let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
                 if rx1 > rx0 {
                     let is_live = a.rec_engine.is_running();
-                    let col = if is_live { (0.92, 0.34, 0.32) } else { (0.92, 0.62, 0.14) };
+                    let col = if is_live { (0.92, 0.34, 0.32) } else { scene_color(slot.target_scene) };
                     icons::rounded_rect(cr, rx0, BAR_Y - 1.5, (rx1 - rx0).max(3.0), BAR_H + 3.0, (BAR_H + 3.0) / 2.0);
                     cr.set_source_rgba(col.0, col.1, col.2, 0.22);
                     let _ = cr.fill_preserve();
@@ -7521,46 +7564,220 @@ fn update_rec_meter(a: &App, peak_dbfs: f64) {
     }
 }
 
+fn rec_hotkey_to_slot_idx(key: Key, slot_count: usize) -> Option<usize> {
+    let cap = slot_count.min(song_store::MAX_SCENES as usize) as i32;
+    hotkey_to_scene(key, cap).map(|n| (n - 1) as usize)
+}
+
+fn rec_seed_max_scenes(has_active_preset_set: bool, preset_uuid: &str, active_capacity: i32) -> Option<i32> {
+    if has_active_preset_set || !preset_uuid.is_empty() {
+        Some(active_capacity)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecPillMeta {
+    label: String,
+    tooltip: String,
+    is_empty: bool,
+    is_done: bool,
+    group_css_class: Option<String>,
+}
+
+fn build_rec_pill_meta(
+    slots: &[RecordingSlot],
+    idx: usize,
+    has_any_take: bool,
+    has_main: bool,
+    badge: &str,
+) -> RecPillMeta {
+    let slot = &slots[idx];
+    let is_grouped = rec_store::slot_is_grouped(slots, idx);
+    let label = if has_main {
+        format!("{} ✓", badge)
+    } else {
+        badge.to_string()
+    };
+    let mut tooltip = if is_grouped {
+        format!(
+            "Scene {} ({}, slot {}) — {} ({:.1}s riff · {:.0} BPM)",
+            slot.target_scene,
+            badge,
+            slot.num,
+            slot.name,
+            slot.riff_duration_s(),
+            slot.bpm
+        )
+    } else {
+        format!(
+            "Scene {} — {} ({:.1}s riff · {:.0} BPM)",
+            slot.target_scene,
+            slot.name,
+            slot.riff_duration_s(),
+            slot.bpm
+        )
+    };
+    if !has_any_take {
+        tooltip.push_str(" · Empty (skipped)");
+    }
+    if is_grouped {
+        tooltip.push_str(" · Drag out to ungroup");
+    } else {
+        tooltip.push_str(" · Drag onto another pill to group");
+    }
+    let group_css_class = if is_grouped {
+        Some(format!(
+            "rec-slot-grp-{}",
+            slot.target_scene.clamp(1, song_store::MAX_SCENES)
+        ))
+    } else {
+        None
+    };
+    RecPillMeta {
+        label,
+        tooltip,
+        is_empty: !has_any_take,
+        is_done: has_main,
+        group_css_class,
+    }
+}
+
+fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target_idx: usize) {
+    let send_sc = {
+        let mut a = app.borrow_mut();
+        if a.rec_engine.is_running() || !rec_store::group_slots(&mut a.rec_slots, dragged_idx, target_idx) {
+            return;
+        }
+        let sd_opt = a.rec_song_dir.clone();
+        if let Some(ref sd) = sd_opt {
+            if let Some(slot) = a.rec_slots.get_mut(dragged_idx) {
+                if rec_store::save_metronome_slot(sd, slot).is_ok() {
+                    slot.persisted = true;
+                }
+            }
+        }
+        if let Some(ref m) = a.rec_manifest {
+            m.update_slots_meta(&a.rec_slots, true);
+        }
+        if let Some(ref tl) = a.timeline {
+            tl.queue_draw();
+        }
+        if a.rec_slot_idx == dragged_idx
+            && a.auto_switch
+            && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty())
+        {
+            let target_sc = a.rec_slots[dragged_idx].target_scene;
+            a.active_scene = Some(target_sc);
+            refresh_scene_btns(&a);
+            Some((target_sc, a.resolve_active_scene_target(target_sc)))
+        } else {
+            None
+        }
+    };
+    if let Some((sc, target_opt)) = send_sc {
+        if let Some(target) = target_opt {
+            send_target(target);
+        } else if (1..=4).contains(&sc) {
+            send_scene_midi(sc);
+        }
+    }
+    rebuild_rec_slot_pills(app);
+}
+
+fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
+    let send_sc = {
+        let mut a = app.borrow_mut();
+        let max_sc = a.active_scene_capacity();
+        if a.rec_engine.is_running() || !rec_store::ungroup_slot(&mut a.rec_slots, dragged_idx, max_sc) {
+            return;
+        }
+        let sd_opt = a.rec_song_dir.clone();
+        if let Some(ref sd) = sd_opt {
+            if let Some(slot) = a.rec_slots.get_mut(dragged_idx) {
+                if rec_store::save_metronome_slot(sd, slot).is_ok() {
+                    slot.persisted = true;
+                }
+            }
+        }
+        if let Some(ref m) = a.rec_manifest {
+            m.update_slots_meta(&a.rec_slots, true);
+        }
+        if let Some(ref tl) = a.timeline {
+            tl.queue_draw();
+        }
+        if a.rec_slot_idx == dragged_idx
+            && a.auto_switch
+            && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty())
+        {
+            let target_sc = a.rec_slots[dragged_idx].target_scene;
+            a.active_scene = Some(target_sc);
+            refresh_scene_btns(&a);
+            Some((target_sc, a.resolve_active_scene_target(target_sc)))
+        } else {
+            None
+        }
+    };
+    if let Some((sc, target_opt)) = send_sc {
+        if let Some(target) = target_opt {
+            send_target(target);
+        } else if (1..=4).contains(&sc) {
+            send_scene_midi(sc);
+        }
+    }
+    rebuild_rec_slot_pills(app);
+}
+
 fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
-    let (box_opt, slots, cur_idx, is_live, manifest_opt, can_add) = {
+    let (box_opt, drop_zone_opt, slots, cur_idx, is_live, manifest_opt, can_add) = {
         let a = app.borrow();
         (
             a.rec_slot_pills_box.clone(),
+            a.rec_slot_drop_zone.clone(),
             a.rec_slots.clone(),
             a.rec_slot_idx,
             a.rec_engine.is_running(),
             a.rec_manifest.clone(),
-            a.rec_slots.len() < 4 && a.song.is_some(),
+            a.rec_slots.len() < (song_store::MAX_SCENES as usize) && a.song.is_some(),
         )
     };
     let Some(bx) = box_opt else {
         return;
     };
     clear_box(&bx);
+    if let Some(ref dz) = drop_zone_opt {
+        dz.remove_css_class("rec-drop-active");
+        dz.remove_css_class("rec-drop-hover");
+        dz.set_visible(false);
+    }
+    let badges = rec_store::slot_badges(&slots);
     for (i, slot) in slots.iter().enumerate() {
-        let has_main = manifest_opt
+        let entry_opt = manifest_opt.as_ref().map(|m| m.get_slot_entry(&slot.key));
+        let has_any_take = entry_opt
             .as_ref()
-            .map(|m| m.get_slot_entry(&slot.key).main_take.is_some())
+            .map(|e| !e.takes.is_empty())
             .unwrap_or(false);
-        let txt = if has_main {
-            format!("S{} ✓", slot.num)
-        } else {
-            format!("S{}", slot.num)
-        };
-        let b = Button::with_label(&txt);
+        let has_main = entry_opt
+            .as_ref()
+            .map(|e| e.main_take.is_some())
+            .unwrap_or(false);
+        let meta = build_rec_pill_meta(&slots, i, has_any_take, has_main, &badges[i]);
+        let is_grouped = rec_store::slot_is_grouped(&slots, i);
+        let b = Button::with_label(&meta.label);
         b.add_css_class("rec-slot-pill");
-        b.set_tooltip_text(Some(&format!(
-            "Scene {} — {} ({:.1}s riff · {:.0} BPM)",
-            slot.num,
-            slot.name,
-            slot.riff_duration_s(),
-            slot.bpm
-        )));
+        b.set_tooltip_text(Some(&meta.tooltip));
         b.set_focusable(false);
         b.set_focus_on_click(false);
         b.set_sensitive(!is_live);
-        if has_main {
+        if meta.is_empty {
+            b.add_css_class("rec-slot-empty");
+        }
+        if meta.is_done {
             b.add_css_class("rec-slot-done");
+        }
+        if let Some(ref gcls) = meta.group_css_class {
+            b.add_css_class(gcls);
         }
         if i == cur_idx {
             b.add_css_class("rec-slot-on");
@@ -7569,6 +7786,60 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
         b.connect_clicked(move |_| {
             select_rec_slot(&app_c, i);
         });
+        if !is_live {
+            let drag_src = DragSource::new();
+            drag_src.set_actions(gdk::DragAction::MOVE);
+            let drag_idx_i32 = i as i32;
+            drag_src.connect_prepare(move |_, _, _| {
+                let val = glib::Value::from(&drag_idx_i32);
+                Some(gdk::ContentProvider::for_value(&val))
+            });
+            let dz_begin = drop_zone_opt.clone();
+            drag_src.connect_drag_begin(move |_, _| {
+                if is_grouped {
+                    if let Some(ref dz) = dz_begin {
+                        dz.set_visible(true);
+                        dz.add_css_class("rec-drop-active");
+                    }
+                }
+            });
+            let dz_end = drop_zone_opt.clone();
+            drag_src.connect_drag_end(move |_, _, _| {
+                if let Some(ref dz) = dz_end {
+                    dz.remove_css_class("rec-drop-active");
+                    dz.remove_css_class("rec-drop-hover");
+                    dz.set_visible(false);
+                }
+            });
+            b.add_controller(drag_src);
+
+            let drop_t = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
+            let b_enter = b.clone();
+            drop_t.connect_enter(move |_, _, _| {
+                b_enter.add_css_class("rec-slot-drop-hover");
+                gdk::DragAction::MOVE
+            });
+            let b_leave = b.clone();
+            drop_t.connect_leave(move |_| {
+                b_leave.remove_css_class("rec-slot-drop-hover");
+            });
+            let app_d = app.clone();
+            let b_drop = b.clone();
+            drop_t.connect_drop(move |_, value, _, _| {
+                b_drop.remove_css_class("rec-slot-drop-hover");
+                if let Ok(src_idx_i32) = value.get::<i32>() {
+                    if src_idx_i32 >= 0 {
+                        let src_idx = src_idx_i32 as usize;
+                        if src_idx != i {
+                            group_rec_slots(&app_d, src_idx, i);
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+            b.add_controller(drop_t);
+        }
         bx.append(&b);
     }
     if can_add {
@@ -7584,21 +7855,47 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
         });
         bx.append(&add_b);
     }
+    // Trailing empty space inside the pill strip acts as a drag-out-to-ungroup target
+    let empty_drop = gtk4::Box::new(Orientation::Horizontal, 0);
+    empty_drop.set_hexpand(true);
+    empty_drop.add_css_class("rec-slot-drop-zone");
+    if !is_live {
+        let empty_dt = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
+        let ed_enter = empty_drop.clone();
+        empty_dt.connect_enter(move |_, _, _| {
+            ed_enter.add_css_class("rec-drop-hover");
+            gdk::DragAction::MOVE
+        });
+        let ed_leave = empty_drop.clone();
+        empty_dt.connect_leave(move |_| {
+            ed_leave.remove_css_class("rec-drop-hover");
+        });
+        let app_ug = app.clone();
+        let ed_drop = empty_drop.clone();
+        empty_dt.connect_drop(move |_, value, _, _| {
+            ed_drop.remove_css_class("rec-drop-hover");
+            if let Ok(src_idx_i32) = value.get::<i32>() {
+                if src_idx_i32 >= 0 {
+                    ungroup_rec_slot(&app_ug, src_idx_i32 as usize);
+                    return true;
+                }
+            }
+            false
+        });
+        empty_drop.add_controller(empty_dt);
+    }
+    bx.append(&empty_drop);
 }
 
 fn add_rec_slot(app: &Rc<RefCell<App>>) {
     let new_idx = {
         let mut a = app.borrow_mut();
-        if a.rec_engine.is_running() || a.rec_slots.len() >= 4 {
+        if a.rec_engine.is_running() || a.rec_slots.len() >= (song_store::MAX_SCENES as usize) {
             return;
         }
-        let mut next_num = 1;
-        while next_num <= 4 && a.rec_slots.iter().any(|s| s.num == next_num) {
-            next_num += 1;
-        }
-        if next_num > 4 {
+        let Some(next_num) = rec_store::next_available_slot_num(&a.rec_slots, song_store::MAX_SCENES) else {
             return;
-        }
+        };
         let start = a.cur_pos.max(0.0);
         let dur = a.song.as_ref().map(|s| s.duration).unwrap_or(start + 20.0);
         let end = rec_store::snap_end_to_bar_end(&a.tab_slots, start, start + 20.0, dur);
@@ -7607,6 +7904,7 @@ fn add_rec_slot(app: &Rc<RefCell<App>>) {
         let slot = RecordingSlot {
             key: format!("scene_{:02}", next_num),
             num: next_num,
+            target_scene: next_num,
             name: format!("Scene {}", next_num),
             backing_wav: None,
             song_start_s: Some((start * 1000.0).round() / 1000.0),
@@ -7911,12 +8209,18 @@ fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Option<PathBuf>
             load_song_tabs_state(&mut a, false);
         }
         let ti = a.timeline_inst.clone();
-        let (sd, slots) = rec_store::load_or_seed_slots(
+        let max_sc = rec_seed_max_scenes(
+            a.active_preset_set.is_some(),
+            &a.preset_uuid,
+            a.active_scene_capacity(),
+        );
+        let (sd, slots) = rec_store::load_or_seed_slots_for_max(
             a.rec_explicit_dir.as_deref(),
             &song,
             &ti,
             &a.tab_slots,
             a.loop_range,
+            max_sc,
         );
         let store = ManifestStore::open_lazy(sd.clone(), &slots);
         a.rec_song_dir = Some(sd.clone());
@@ -7950,7 +8254,7 @@ fn select_rec_slot(app: &Rc<RefCell<App>>, idx: usize) {
         a.rec_layout = None;
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
-        let sc_num = a.rec_slots[idx].num;
+        let sc_num = a.rec_slots[idx].target_scene;
         let send_sc = if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
             a.active_scene = Some(sc_num);
             refresh_scene_btns(&a);
@@ -8528,7 +8832,7 @@ fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
                 tl.queue_draw();
             }
             if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
-                if let Some(sc) = a.rec_slots.get(a.rec_slot_idx).map(|s| s.num) {
+                if let Some(sc) = a.rec_slots.get(a.rec_slot_idx).map(|s| s.target_scene) {
                     a.active_scene = Some(sc);
                     refresh_scene_btns(&a);
                     Some((sc, a.resolve_active_scene_target(sc)))
@@ -10461,14 +10765,59 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     rec_drawer.set_vexpand(true);
     rec_drawer.set_visible(false);
 
-    // Band 1: Slot pills (S1-S4) + window Start/End + compact Tabs toggle
+    // Band 1: Scrollable slot pills (S1-S16, drag-to-group/ungroup) + window Start/End + compact Tabs toggle
     let rec_top_bar = gtk4::Box::new(Orientation::Horizontal, 6);
+    let rec_pills_scroll = ScrolledWindow::new();
+    rec_pills_scroll.add_css_class("rec-pills-scroll");
+    rec_pills_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+    rec_pills_scroll.set_overlay_scrolling(true);
+    rec_pills_scroll.set_kinetic_scrolling(false);
+    rec_pills_scroll.set_propagate_natural_width(false);
+    rec_pills_scroll.set_min_content_width(64);
+    rec_pills_scroll.set_hexpand(true);
+    rec_pills_scroll.set_focusable(false);
     let rec_slot_pills_box = gtk4::Box::new(Orientation::Horizontal, 4);
-    rec_top_bar.append(&rec_slot_pills_box);
+    rec_slot_pills_box.set_hexpand(true);
+    rec_pills_scroll.set_child(Some(&rec_slot_pills_box));
+    rec_top_bar.append(&rec_pills_scroll);
 
-    let win_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
-    win_spacer.set_hexpand(true);
-    rec_top_bar.append(&win_spacer);
+    // Compact ungroup drop zone shown while dragging a grouped pill (reachable even when 16 pills overflow)
+    let rec_slot_drop_zone = gtk4::Box::new(Orientation::Horizontal, 0);
+    rec_slot_drop_zone.add_css_class("rec-slot-drop-zone");
+    rec_slot_drop_zone.set_valign(Align::Center);
+    rec_slot_drop_zone.set_tooltip_text(Some("Drop grouped loop here to ungroup"));
+    rec_slot_drop_zone.set_visible(false);
+    let dz_lbl = Label::new(Some("Ungroup"));
+    dz_lbl.set_valign(Align::Center);
+    rec_slot_drop_zone.append(&dz_lbl);
+    {
+        let dz_dt = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
+        let dz_enter = rec_slot_drop_zone.clone();
+        dz_dt.connect_enter(move |_, _, _| {
+            dz_enter.add_css_class("rec-drop-hover");
+            gdk::DragAction::MOVE
+        });
+        let dz_leave = rec_slot_drop_zone.clone();
+        dz_dt.connect_leave(move |_| {
+            dz_leave.remove_css_class("rec-drop-hover");
+        });
+        let app_dz = app.clone();
+        let dz_drop = rec_slot_drop_zone.clone();
+        dz_dt.connect_drop(move |_, value, _, _| {
+            dz_drop.remove_css_class("rec-drop-hover");
+            dz_drop.remove_css_class("rec-drop-active");
+            dz_drop.set_visible(false);
+            if let Ok(src_idx_i32) = value.get::<i32>() {
+                if src_idx_i32 >= 0 {
+                    ungroup_rec_slot(&app_dz, src_idx_i32 as usize);
+                    return true;
+                }
+            }
+            false
+        });
+        rec_slot_drop_zone.add_controller(dz_dt);
+    }
+    rec_top_bar.append(&rec_slot_drop_zone);
 
     let rs_lbl = Label::new(Some("START"));
     rs_lbl.add_css_class("loop-ab-lbl");
@@ -10942,6 +11291,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.rec_icon = Some(rec_icon);
         a.rec_drawer = Some(rec_drawer);
         a.rec_slot_pills_box = Some(rec_slot_pills_box);
+        a.rec_slot_drop_zone = Some(rec_slot_drop_zone);
         a.rec_start_entry = Some(rec_start_entry);
         a.rec_end_entry = Some(rec_end_entry);
         a.rec_tabs_toggle_btn = Some(rec_tabs_toggle_btn);
@@ -11829,6 +12179,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_icon: None,
         rec_drawer: None,
         rec_slot_pills_box: None,
+        rec_slot_drop_zone: None,
         rec_start_entry: None,
         rec_end_entry: None,
         rec_tabs_toggle_btn: None,
@@ -12053,13 +12404,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
         let rec_open_now = app_k.borrow().rec_open;
         if rec_open_now {
-            match k {
-                Key::r => { toggle_rec_record(&app_k); return glib::Propagation::Stop; }
-                Key::_1 => { select_rec_slot(&app_k, 0); return glib::Propagation::Stop; }
-                Key::_2 => { select_rec_slot(&app_k, 1); return glib::Propagation::Stop; }
-                Key::_3 => { select_rec_slot(&app_k, 2); return glib::Propagation::Stop; }
-                Key::_4 => { select_rec_slot(&app_k, 3); return glib::Propagation::Stop; }
-                _ => {}
+            if k == Key::r {
+                toggle_rec_record(&app_k);
+                return glib::Propagation::Stop;
+            }
+            let slot_count = app_k.borrow().rec_slots.len();
+            if let Some(idx) = rec_hotkey_to_slot_idx(k, slot_count) {
+                select_rec_slot(&app_k, idx);
+                return glib::Propagation::Stop;
             }
         } else {
             let max_sc = app_k.borrow().active_scene_capacity();
@@ -12910,5 +13262,63 @@ mod tests {
         assert!(reorder_preset_set_members(&mut members, 0, 1));
         assert_eq!(members, vec!["u3", "u1", "u2"]);
         assert!(!reorder_preset_set_members(&mut members, 1, 0));
+    }
+
+    #[test]
+    fn test_rec_hotkeys_seed_cap_and_pill_meta() {
+        // Record-mode hotkeys 1..=9, 0, -, = map to indices 0..=11 gated by slot_count
+        assert_eq!(rec_hotkey_to_slot_idx(Key::_1, 4), Some(0));
+        assert_eq!(rec_hotkey_to_slot_idx(Key::_5, 4), None);
+        assert_eq!(rec_hotkey_to_slot_idx(Key::_5, 8), Some(4));
+        assert_eq!(rec_hotkey_to_slot_idx(Key::_0, 10), Some(9));
+        assert_eq!(rec_hotkey_to_slot_idx(Key::minus, 10), None);
+        assert_eq!(rec_hotkey_to_slot_idx(Key::minus, 12), Some(10));
+        assert_eq!(rec_hotkey_to_slot_idx(Key::equal, 16), Some(11));
+        assert_eq!(rec_hotkey_to_slot_idx(Key::q, 16), None);
+
+        // Seed cap respects active setup when selected, otherwise allows full 1..=16
+        assert_eq!(rec_seed_max_scenes(false, "", 4), None);
+        assert_eq!(rec_seed_max_scenes(false, "uuid-1", 4), Some(4));
+        assert_eq!(rec_seed_max_scenes(true, "uuid-1", 12), Some(12));
+
+        let mk_slot = |num: i32, target_scene: i32, name: &str| RecordingSlot {
+            key: format!("scene_{:02}", num),
+            num,
+            target_scene,
+            name: name.to_string(),
+            backing_wav: None,
+            song_start_s: Some(0.0),
+            duration_s: 12.0,
+            entry_s: 2.0,
+            bpm: 110.0,
+            default_entry_s: 2.0,
+            default_bpm: 110.0,
+            count_in_beats: 4,
+            persisted: false,
+        };
+        let slots = vec![mk_slot(1, 1, "Intro"), mk_slot(2, 2, "Verse A"), mk_slot(5, 2, "Verse B")];
+        let badges = rec_store::slot_badges(&slots);
+
+        let empty_meta = build_rec_pill_meta(&slots, 0, false, false, &badges[0]);
+        assert_eq!(empty_meta.label, "S1");
+        assert!(empty_meta.is_empty);
+        assert!(!empty_meta.is_done);
+        assert_eq!(empty_meta.group_css_class, None);
+        assert!(empty_meta.tooltip.contains("skipped"));
+
+        let grp_done = build_rec_pill_meta(&slots, 1, true, true, &badges[1]);
+        assert_eq!(grp_done.label, "2a ✓");
+        assert!(!grp_done.is_empty);
+        assert!(grp_done.is_done);
+        assert_eq!(grp_done.group_css_class.as_deref(), Some("rec-slot-grp-2"));
+        assert!(grp_done.tooltip.contains("Scene 2"));
+        assert!(grp_done.tooltip.contains("2a"));
+
+        let grp_empty = build_rec_pill_meta(&slots, 2, false, false, &badges[2]);
+        assert_eq!(grp_empty.label, "2b");
+        assert!(grp_empty.is_empty);
+        assert_eq!(grp_empty.group_css_class.as_deref(), Some("rec-slot-grp-2"));
+        assert!(grp_empty.tooltip.contains("Scene 2"));
+        assert!(grp_empty.tooltip.contains("skipped"));
     }
 }
