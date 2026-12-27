@@ -1,5 +1,6 @@
+use crate::bias_library::{self, BiasLibrary, PresetInfo};
 use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
-use crate::hypr::{self, all_presets_list, BiasWinState};
+use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{
     InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT,
@@ -1820,9 +1821,9 @@ impl App {
                 .or_else(|| set.member_uuids.first())
                 .map(|s| s.as_str())
                 .unwrap_or("");
-            (member_idx as i32) * 4 + crate::midi::resolve_bias_scene(uuid)
+            (member_idx as i32) * 4 + BiasLibrary::global().resolve_bias_scene(uuid)
         } else {
-            crate::midi::resolve_bias_scene(&self.preset_uuid)
+            BiasLibrary::global().resolve_bias_scene(&self.preset_uuid)
         }
     }
 }
@@ -2683,7 +2684,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
         };
-        let all_p = all_presets_list();
+        let all_p = BiasLibrary::global().list_presets();
         let items = a.catalog.list_playable_songs(&all_p);
         let cur_slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
         let mut prefixes_by_slug = std::collections::HashMap::new();
@@ -2704,7 +2705,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 if linked_slugs.iter().any(|s| s == &item.slug) {
                     let will_re_auto_match = linked_slugs.len() == 1
                         && linked_slugs[0] == item.slug
-                        && song_catalog::ai_bank_instrument(&p.bank).is_some()
+                        && bias_library::ai_bank_instrument(&p.bank).is_some()
                         && song_catalog::extract_preset_model_suffix(&p.name, &item.title, &prefixes)
                             .is_some();
                     if will_re_auto_match {
@@ -2730,7 +2731,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 .or_insert_with(|| a.catalog.preset_linked_songs(&a.preset_uuid))
                 .iter()
                 .any(|s| s == &cur_slug);
-        let pc_m = crate::midi::load_preset_pc_map();
+        let pc_m = BiasLibrary::global().load_preset_pc_map();
         (
             rb,
             lb,
@@ -2911,7 +2912,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     } else {
                         let info_opt = {
                             let a = app_p.borrow();
-                            a.catalog.load_song_by_slug(&sl_p, &all_presets_list(), &ik)
+                            a.catalog.load_song_by_slug(&sl_p, &BiasLibrary::global().list_presets(), &ik)
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
@@ -2928,7 +2929,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     {
                         let mut a = app_p.borrow_mut();
                         if a.bias_state != BiasWinState::Stopped {
-                            a.active_scene = Some(crate::midi::resolve_bias_scene(&member0_uuid));
+                            a.active_scene = Some(BiasLibrary::global().resolve_bias_scene(&member0_uuid));
                             refresh_scene_btns(&a);
                         }
                     }
@@ -3039,7 +3040,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     } else {
                         let info_opt = {
                             let a = app_p.borrow();
-                            a.catalog.load_song_by_slug(&sl_p, &all_presets_list(), ik)
+                            a.catalog.load_song_by_slug(&sl_p, &BiasLibrary::global().list_presets(), ik)
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
@@ -3050,7 +3051,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     {
                         let mut a = app_p.borrow_mut();
                         if a.bias_state != BiasWinState::Stopped {
-                            a.active_scene = Some(crate::midi::resolve_bias_scene(&u_p));
+                            a.active_scene = Some(BiasLibrary::global().resolve_bias_scene(&u_p));
                             refresh_scene_btns(&a);
                         }
                     }
@@ -3188,7 +3189,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         None
                     } else {
                         let ti = a.timeline_inst.clone();
-                        a.catalog.load_song_by_slug(&sl_n, &all_presets_list(), &ti)
+                        a.catalog.load_song_by_slug(&sl_n, &BiasLibrary::global().list_presets(), &ti)
                     };
                     (same, info)
                 };
@@ -3320,7 +3321,7 @@ fn sync_app_after_preset_set_change(
 ) {
     let switch_inst: Option<String> = {
         let mut a = app.borrow_mut();
-        let all_p = all_presets_list();
+        let all_p = BiasLibrary::global().list_presets();
         let fresh_sets = if a.song.as_ref().map(|s| s.slug == slug).unwrap_or(false) {
             let linked = a.catalog.linked_presets(slug, &all_p);
             let psets = a.catalog.song_preset_sets(slug, &all_p);
@@ -3425,7 +3426,7 @@ fn open_preset_set_dialog(
         default_inst,
     ) = {
         let a = app.borrow();
-        let all_presets = all_presets_list();
+        let all_presets = BiasLibrary::global().list_presets();
         let editor_ctx = a.catalog.preset_set_editor_context(slug);
         let linked = a.catalog.linked_presets(slug, &all_presets);
         let shared_other_uuids: std::collections::HashSet<String> = all_presets
@@ -3455,7 +3456,7 @@ fn open_preset_set_dialog(
             all_presets,
             shared_other_uuids,
             copyable_sets,
-            crate::midi::load_preset_pc_map(),
+            BiasLibrary::global().load_preset_pc_map(),
             default_inst,
         )
     };
@@ -3477,7 +3478,7 @@ fn open_preset_set_dialog(
         .chain(linked.guitar.iter())
         .map(|p| p.uuid.clone())
         .collect();
-    let preset_by_uuid: std::collections::HashMap<String, song_catalog::PresetInfo> = all_presets
+    let preset_by_uuid: std::collections::HashMap<String, PresetInfo> = all_presets
         .iter()
         .cloned()
         .map(|p| (p.uuid.clone(), p))
@@ -3873,7 +3874,7 @@ fn open_preset_set_dialog(
             let selected_set: std::collections::HashSet<&str> =
                 members.iter().map(|s| s.as_str()).collect();
             let mut shown_uuids: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            let mut candidates: Vec<(&song_catalog::PresetInfo, bool)> = Vec::new();
+            let mut candidates: Vec<(&PresetInfo, bool)> = Vec::new();
             for p in linked_c.get(&inst) {
                 if !selected_set.contains(p.uuid.as_str())
                     && !claimed_c.contains(&p.uuid)
@@ -4192,7 +4193,7 @@ fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
             a.active_preset_linked_slug = slug.to_string();
         }
         save_current_prefs(&a);
-        a.catalog.load_song_by_slug(slug, &all_presets_list(), &ti)
+        a.catalog.load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
     };
     if let Some(info) = info_opt {
         render_song_info(app, info, false, false, true);
@@ -9859,7 +9860,7 @@ fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLaunchRequest)
             let same = a.song.as_ref().map(|s| s.slug == *slug).unwrap_or(false);
             if !same {
                 let ti = a.timeline_inst.clone();
-                a.catalog.load_song_by_slug(slug, &all_presets_list(), &ti)
+                a.catalog.load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
             } else {
                 None
             }
@@ -13059,7 +13060,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
         active_scene: if init_bias_state != BiasWinState::Stopped {
-            Some(crate::midi::resolve_bias_scene(&prefs.last_preset_uuid))
+            Some(BiasLibrary::global().resolve_bias_scene(&prefs.last_preset_uuid))
         } else {
             None
         },
@@ -13856,7 +13857,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         let tx_launch = tx;
         let pending_launch = pending;
         std::thread::spawn(move || {
-            if hypr::query_bias_state() == BiasWinState::Stopped && !hypr::is_bias_process_running() {
+            if hypr::query_bias_state() == BiasWinState::Stopped && !bias_library::is_bias_process_running() {
                 let _ = tx_launch.send(BiasWatchMsg::Launching);
                 if !pending_launch.swap(true, Ordering::AcqRel) {
                     glib::idle_add_once(|| {
@@ -13874,7 +13875,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     // Immediately load last played song (or first playable song) and show window.
     let init_song_opt = {
         let mut a = app.borrow_mut();
-        let all_p = all_presets_list();
+        let all_p = BiasLibrary::global().list_presets();
         let list = a.catalog.list_playable_songs(&all_p);
         let target_slug = if !a.last_song.is_empty() && list.iter().any(|s| s.slug == a.last_song) {
             Some(a.last_song.clone())
