@@ -13,11 +13,42 @@ pub const MIN_SPEED: f64 = 0.5;
 pub const MAX_SPEED: f64 = 1.5;
 pub const DEFAULT_SPEED: f64 = 1.0;
 
+pub const MIN_TRANSPOSE: i32 = -12;
+pub const MAX_TRANSPOSE: i32 = 12;
+pub const DEFAULT_TRANSPOSE: i32 = 0;
+
 pub fn clamp_speed(speed: f64) -> f64 {
     if speed.is_finite() {
         speed.clamp(MIN_SPEED, MAX_SPEED)
     } else {
         DEFAULT_SPEED
+    }
+}
+
+pub fn clamp_transpose(semitones: i32) -> i32 {
+    semitones.clamp(MIN_TRANSPOSE, MAX_TRANSPOSE)
+}
+
+pub fn transpose_pitch_scale(semitones: i32) -> f64 {
+    2.0_f64.powf(clamp_transpose(semitones) as f64 / 12.0)
+}
+
+pub fn transpose_af_spec(semitones: i32) -> Option<String> {
+    let s = clamp_transpose(semitones);
+    if s == DEFAULT_TRANSPOSE {
+        None
+    } else {
+        Some(format!(
+            "rubberband=pitch-scale={:.8}:engine=finer:formant=preserved",
+            transpose_pitch_scale(s)
+        ))
+    }
+}
+
+fn transpose_ipc_cmd(semitones: i32) -> Value {
+    match transpose_af_spec(semitones) {
+        Some(spec) => json!(["af", "set", spec]),
+        None => json!(["af", "clr", ""]),
     }
 }
 
@@ -31,6 +62,7 @@ struct MpvState {
     volume: f64,
     muted: bool,
     speed: f64,
+    transpose: i32,
     playing: bool,
     pos: f64,
     pos_mono: Instant,
@@ -88,6 +120,7 @@ impl MpvPlayer {
             volume: 50.0,
             muted: false,
             speed: DEFAULT_SPEED,
+            transpose: DEFAULT_TRANSPOSE,
             playing: false,
             pos: 0.0,
             pos_mono: Instant::now(),
@@ -192,6 +225,9 @@ impl MpvPlayer {
             if st.muted {
                 cmd.arg("--mute=yes");
             }
+            if let Some(af) = transpose_af_spec(st.transpose) {
+                cmd.arg(format!("--af={af}"));
+            }
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -259,6 +295,29 @@ impl MpvPlayer {
         clamp_speed(self.state.lock().unwrap().speed)
     }
 
+    pub fn transpose(&self) -> i32 {
+        clamp_transpose(self.state.lock().unwrap().transpose)
+    }
+
+    pub fn set_transpose(&self, semitones: i32) {
+        let val = clamp_transpose(semitones);
+        let alive = {
+            let mut st = self.state.lock().unwrap();
+            if clamp_transpose(st.transpose) == val {
+                return;
+            }
+            st.transpose = val;
+            Self::alive_locked(&mut st)
+        };
+        if alive {
+            let cmd = transpose_ipc_cmd(val);
+            let this = self.clone();
+            std::thread::spawn(move || {
+                this.ipc(&cmd, 300);
+            });
+        }
+    }
+
     pub fn set_speed(&self, speed: f64) {
         let val = clamp_speed(speed);
         let (alive, changed) = {
@@ -286,9 +345,10 @@ impl MpvPlayer {
     }
 
     pub fn load_song(&self, slug: &str, tracks: BTreeMap<String, String>, fallback_duration: f64) {
-        let (load_gen, target_vol, target_mute) = {
+        let (load_gen, target_vol, target_mute, should_spawn) = {
             let mut st = self.state.lock().unwrap();
-            if st.loaded_slug == slug && st.tracks == tracks && Self::alive_locked(&mut st) {
+            let was_alive = Self::alive_locked(&mut st);
+            if st.loaded_slug == slug && st.tracks == tracks && was_alive {
                 return;
             }
             st.load_gen += 1;
@@ -306,6 +366,7 @@ impl MpvPlayer {
             st.loop_b = None;
             st.loop_file = false;
             st.speed = DEFAULT_SPEED;
+            st.transpose = DEFAULT_TRANSPOSE;
             if !st.tracks.contains_key(&st.mode) {
                 st.mode = if st.tracks.contains_key("full") {
                     "full".to_string()
@@ -313,8 +374,11 @@ impl MpvPlayer {
                     st.tracks.keys().next().cloned().unwrap_or_else(|| "full".to_string())
                 };
             }
-            (st.load_gen, st.volume, st.muted)
+            (st.load_gen, st.volume, st.muted, !tracks.is_empty() || was_alive)
         };
+        if !should_spawn {
+            return;
+        }
         let this = self.clone();
         std::thread::spawn(move || {
             if !this.ensure_proc() {
@@ -331,6 +395,7 @@ impl MpvPlayer {
             this.ipc(&json!(["set_property", "mute", target_mute]), 300);
             this.ipc(&json!(["set_property", "audio-pitch-correction", true]), 300);
             this.ipc(&json!(["set_property", "speed", DEFAULT_SPEED]), 300);
+            this.ipc(&transpose_ipc_cmd(DEFAULT_TRANSPOSE), 300);
             let Some(full_path) = tracks.get("full").or_else(|| tracks.values().next()) else {
                 return;
             };
@@ -851,5 +916,71 @@ mod tests {
         assert!(p_half < p_one && p_one < p_fast);
         assert!((p_half / p_one - 0.5).abs() < 0.05);
         assert!((p_fast / p_one - 1.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn test_clamp_transpose_bounds() {
+        assert_eq!(clamp_transpose(0), DEFAULT_TRANSPOSE);
+        assert_eq!(clamp_transpose(-12), MIN_TRANSPOSE);
+        assert_eq!(clamp_transpose(12), MAX_TRANSPOSE);
+        assert_eq!(clamp_transpose(-20), MIN_TRANSPOSE);
+        assert_eq!(clamp_transpose(25), MAX_TRANSPOSE);
+        assert_eq!(clamp_transpose(-3), -3);
+        assert_eq!(clamp_transpose(5), 5);
+    }
+
+    #[test]
+    fn test_transpose_pitch_scale_values() {
+        assert_eq!(transpose_pitch_scale(-12), 0.5);
+        assert_eq!(transpose_pitch_scale(0), 1.0);
+        assert_eq!(transpose_pitch_scale(12), 2.0);
+        assert_eq!(transpose_pitch_scale(-99), 0.5);
+        assert_eq!(transpose_pitch_scale(99), 2.0);
+        assert!((transpose_pitch_scale(1) - 2.0_f64.powf(1.0 / 12.0)).abs() < 1e-12);
+        assert!((transpose_pitch_scale(-1) - 2.0_f64.powf(-1.0 / 12.0)).abs() < 1e-12);
+        assert!((transpose_pitch_scale(7) - 2.0_f64.powf(7.0 / 12.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_transpose_af_spec_bypass_and_rubberband_params() {
+        assert_eq!(transpose_af_spec(0), None);
+        let down1 = transpose_af_spec(-1).expect("non-zero should attach rubberband");
+        assert!(down1.starts_with("rubberband="), "got: {down1}");
+        assert!(down1.contains("engine=finer"), "got: {down1}");
+        assert!(down1.contains("formant=preserved"), "got: {down1}");
+        assert!(down1.contains("pitch-scale=0.94387431"), "got: {down1}");
+
+        let up12 = transpose_af_spec(12).expect("octave up should attach rubberband");
+        assert!(up12.contains("pitch-scale=2.00000000"), "got: {up12}");
+        assert!(up12.contains("engine=finer"), "got: {up12}");
+        assert!(up12.contains("formant=preserved"), "got: {up12}");
+
+        let clamped = transpose_af_spec(-24).expect("clamped non-zero should attach rubberband");
+        assert!(clamped.contains("pitch-scale=0.50000000"), "got: {clamped}");
+    }
+
+    #[test]
+    fn test_transpose_coexists_with_speed_and_resets_on_load_song() {
+        let p = MpvPlayer::new();
+        assert_eq!(p.transpose(), DEFAULT_TRANSPOSE);
+        assert_eq!(p.speed(), DEFAULT_SPEED);
+
+        p.set_speed(0.75);
+        p.set_transpose(-2);
+        assert_eq!(p.speed(), 0.75);
+        assert_eq!(p.transpose(), -2);
+
+        p.set_speed(1.25);
+        assert_eq!(p.speed(), 1.25);
+        assert_eq!(p.transpose(), -2);
+
+        p.set_transpose(30);
+        assert_eq!(p.transpose(), MAX_TRANSPOSE);
+        assert_eq!(p.speed(), 1.25);
+
+        p.load_song("next-song", BTreeMap::new(), 120.0);
+        assert_eq!(p.transpose(), DEFAULT_TRANSPOSE);
+        assert_eq!(p.speed(), DEFAULT_SPEED);
+        p.stop_and_close();
     }
 }

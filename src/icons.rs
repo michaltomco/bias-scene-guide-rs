@@ -597,6 +597,39 @@ pub fn draw_tuner_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
+pub fn draw_transpose_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
+        (0.08, 0.08, 0.08, 1.0)
+    } else {
+        (0.69, 0.69, 0.69, 1.0)
+    };
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+
+    // Flat (♭) silhouette on the left
+    let fx = cx - 5.8;
+    cr.set_line_width(1.4);
+    cr.move_to(fx, cy - 5.4);
+    cr.line_to(fx, cy + 4.2);
+    cr.curve_to(fx + 3.6, cy + 2.4, fx + 4.0, cy - 1.2, fx, cy - 0.1);
+    let _ = cr.stroke();
+
+    // Sharp (♯) silhouette on the right
+    let sx = cx + 3.4;
+    cr.set_line_width(1.3);
+    cr.move_to(sx - 1.6, cy - 4.8);
+    cr.line_to(sx - 1.6, cy + 5.6);
+    cr.move_to(sx + 1.6, cy - 5.6);
+    cr.line_to(sx + 1.6, cy + 4.8);
+    cr.move_to(sx - 3.5, cy - 0.9);
+    cr.line_to(sx + 3.5, cy - 2.3);
+    cr.move_to(sx - 3.5, cy + 2.3);
+    cr.line_to(sx + 3.5, cy + 0.9);
+    let _ = cr.stroke();
+}
+
 pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let col = if active {
         (0.08, 0.08, 0.08, 1.0)

@@ -16,5 +16,5 @@ Single-context (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/do
 
 ### Floating toolbar dropdown alignment
 
-- **Left-side toolbar dropdowns** (`Sound`, `BiasSound`, `Metronome`, `Tuner`) MUST align their **left edge** to the anchor button's left edge (`DropdownAlign::Start`, GTK `Align::Start` + `margin_start`) and expand rightward.
+- **Left-side toolbar dropdowns** (`Sound`, `Transpose`, `BiasSound`, `Metronome`, `Tuner`) MUST align their **left edge** to the anchor button's left edge (`DropdownAlign::Start`, GTK `Align::Start` + `margin_start`) and expand rightward.
 - **Right-side toolbar dropdowns** (`Edit` [Scene], `Looper`) MUST align their **right edge** to the anchor button's right edge (`DropdownAlign::End`, GTK `Align::End` + `margin_end`) and expand leftward — never approximate right-edge alignment via `Align::Start` + `margin_start`.
