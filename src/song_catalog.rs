@@ -1,3 +1,4 @@
+use crate::bias_library::{ai_bank_instrument, PresetInfo};
 use crate::gp_parser::{self, SyncAnchor};
 use crate::util::{atomic_write_json, norm};
 use serde_json::{json, Map, Value};
@@ -56,13 +57,6 @@ pub struct Marker {
     pub time: f64,
     pub scene: i32,
     pub label: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PresetInfo {
-    pub name: String,
-    pub uuid: String,
-    pub bank: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2015,14 +2009,6 @@ pub fn infer_instrument_from_bank(bank_name: &str) -> &'static str {
         "guitar"
     } else {
         "bass"
-    }
-}
-
-pub fn ai_bank_instrument(bank_name: &str) -> Option<&'static str> {
-    match bank_name.trim().to_ascii_lowercase().as_str() {
-        "ai bass" => Some("bass"),
-        "ai guitar" => Some("guitar"),
-        _ => None,
     }
 }
 
