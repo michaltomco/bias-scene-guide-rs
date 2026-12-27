@@ -871,8 +871,7 @@ fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) {
     // 4. Refresh content BEFORE positioning and showing newly opened dropdown.
     if let Some(dd) = plan.to_open {
         run_dropdown_on_open(app, dd);
-        let a = app.borrow();
-        show_toolbar_dropdown(app, &a, dd, true);
+        show_toolbar_dropdown(app, dd, true);
     }
 
     // 5. Refresh affected toolbar button styles.
@@ -1009,6 +1008,28 @@ fn wire_toolbar_dropdown_motion(
     drawer.add_controller(drawer_motion);
 }
 
+fn should_commit_edit_marker_focus_leave(
+    edit_open: bool,
+    active_song_slug: Option<&str>,
+    orig_song_slug: &str,
+    current_marker: Option<&Marker>,
+    orig_time: f64,
+    orig_scene: i32,
+) -> bool {
+    edit_open
+        && active_song_slug == Some(orig_song_slug)
+        && current_marker
+            .is_some_and(|m| (m.time - orig_time).abs() < 1e-6 && m.scene == orig_scene)
+}
+
+fn should_commit_transpose_focus_leave(
+    transpose_open: bool,
+    active_song_slug: Option<&str>,
+    orig_song_slug: &str,
+) -> bool {
+    transpose_open && active_song_slug == Some(orig_song_slug)
+}
+
 fn connect_dropdown_entry_focus_leave<F>(
     entry: &Entry,
     app: &Rc<RefCell<App>>,
@@ -1025,10 +1046,17 @@ fn connect_dropdown_entry_focus_leave<F>(
         let txt = ent_f.text().to_string();
         let app_c = app_f.clone();
         let commit_c = commit.clone();
-        glib::idle_add_local_once(move || {
-            commit_c(&app_c, &txt);
-            notify_dropdown_focus_leave(&app_c, which);
-        });
+        if app_f.try_borrow().is_ok() {
+            commit_c(&app_f, &txt);
+            glib::idle_add_local_once(move || {
+                notify_dropdown_focus_leave(&app_c, which);
+            });
+        } else {
+            glib::idle_add_local_once(move || {
+                commit_c(&app_c, &txt);
+                notify_dropdown_focus_leave(&app_c, which);
+            });
+        }
     });
     entry.add_controller(fctrl);
 }
@@ -1072,19 +1100,22 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
     position_floating_dropdown(a, d, btn, spec.align, scroll);
 }
 
-fn show_toolbar_dropdown(
-    app: &Rc<RefCell<App>>,
-    a: &App,
-    which: ToolbarDropdown,
-    open: bool,
-) {
-    let (_, drawer_opt) = toolbar_dropdown_widgets(a, which);
-    let Some(d) = drawer_opt else {
+fn show_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
+    let drawer = {
+        let a = app.borrow();
+        let (_, drawer_opt) = toolbar_dropdown_widgets(&a, which);
+        if let Some(d) = drawer_opt {
+            if open {
+                position_toolbar_dropdown(&a, which);
+            }
+            Some(d)
+        } else {
+            None
+        }
+    };
+    let Some(d) = drawer else {
         return;
     };
-    if open {
-        position_toolbar_dropdown(a, which);
-    }
     d.set_visible(open);
     if open {
         let app_rp = app.clone();
@@ -5015,7 +5046,7 @@ fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool
 }
 
 fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, sgs, markers, dur, cap, picker_row) = {
+    let (rows_box, sgs, markers, dur, cap, picker_row, song_slug) = {
         let mut a = app.borrow_mut();
         let (Some(rb), Some(sgs)) = (a.edit_rows_box.clone(), a.edit_sgs.clone()) else {
             return;
@@ -5031,7 +5062,15 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         {
             a.edit_picker_row = None;
         }
-        (rb, sgs, a.markers.clone(), d, cap, a.edit_picker_row)
+        (
+            rb,
+            sgs,
+            a.markers.clone(),
+            d,
+            cap,
+            a.edit_picker_row,
+            a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default(),
+        )
     };
     clear_box(&rows_box);
     if markers.is_empty() {
@@ -5206,12 +5245,30 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             }
             let win = app_e.borrow().win.clone();
             RootExt::set_focus(&win, None::<&Widget>);
+            notify_dropdown_focus_leave(&app_e, ToolbarDropdown::Edit);
         });
+        let orig_time = m.time;
+        let orig_scene = m.scene;
+        let row_song_slug = song_slug.clone();
         connect_dropdown_entry_focus_leave(
             &entry,
             app,
             ToolbarDropdown::Edit,
             move |app_c, txt| {
+                let should_commit = {
+                    let a = app_c.borrow();
+                    should_commit_edit_marker_focus_leave(
+                        a.dropdowns.is_open(ToolbarDropdown::Edit),
+                        a.song.as_ref().map(|s| s.slug.as_str()),
+                        &row_song_slug,
+                        a.markers.get(idx),
+                        orig_time,
+                        orig_scene,
+                    )
+                };
+                if !should_commit {
+                    return;
+                }
                 if let Some(nt) = parse_time(txt, dur) {
                     let mut ms = app_c.borrow().markers.clone();
                     if idx < ms.len() && (ms[idx].time - nt).abs() >= 0.005 {
@@ -6122,7 +6179,12 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                     app,
                     ToolbarDropdown::Looper,
                     move |app_c, txt| {
-                        if app_c.borrow().editing_loop_id.as_deref() == Some(id_f.as_str()) {
+                        let should_commit = {
+                            let a = app_c.borrow();
+                            a.dropdowns.is_open(ToolbarDropdown::Looper)
+                                && a.editing_loop_id.as_deref() == Some(id_f.as_str())
+                        };
+                        if should_commit {
                             rename_saved_loop(app_c, &id_f, txt);
                         }
                     },
@@ -9573,11 +9635,24 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let win = app_ta.borrow().win.clone();
         RootExt::set_focus(&win, None::<&Widget>);
     });
+    let transpose_song_slug = song.slug.clone();
     connect_dropdown_entry_focus_leave(
         &transpose_entry,
         app,
         ToolbarDropdown::Transpose,
-        |app_c, txt| commit_transpose_entry(app_c, txt),
+        move |app_c, txt| {
+            let should_commit = {
+                let a = app_c.borrow();
+                should_commit_transpose_focus_leave(
+                    a.dropdowns.is_open(ToolbarDropdown::Transpose),
+                    a.song.as_ref().map(|s| s.slug.as_str()),
+                    &transpose_song_slug,
+                )
+            };
+            if should_commit {
+                commit_transpose_entry(app_c, txt);
+            }
+        },
     );
     let transpose_plus_btn = Button::with_label("+");
     transpose_plus_btn.add_css_class("loop-nudge");
@@ -10847,12 +10922,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     loop_scroll.set_overlay_scrolling(true);
     loop_scroll.set_kinetic_scrolling(false);
     loop_scroll.set_propagate_natural_height(true);
-    loop_scroll.set_max_content_height(
-        ToolbarDropdown::Looper
-            .spec()
-            .scroll_bounds
-            .map_or(340, |(_, max_h)| max_h),
-    );
+    if let Some((_, max_h)) = ToolbarDropdown::Looper.spec().scroll_bounds {
+        loop_scroll.set_max_content_height(max_h);
+    }
     loop_scroll.set_focusable(false);
     let loop_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
     loop_rows_box.set_margin_end(8);
@@ -13795,5 +13867,120 @@ mod tests {
             || saved += 1,
         ));
         assert_eq!(saved, 1);
+    }
+
+    #[test]
+    fn test_focus_leave_commit_guards() {
+        let marker = Marker {
+            time: 12.5,
+            scene: 2,
+            label: String::new(),
+        };
+
+        // Edit: matching open dropdown, song slug, time, and scene commits
+        assert!(should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        // Edit: floating-point rounding within tolerance still commits
+        assert!(should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&Marker {
+                time: 12.5 + 1e-7,
+                scene: 2,
+                label: String::new(),
+            }),
+            12.5,
+            2,
+        ));
+        // Edit: closed dropdown skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            false,
+            Some("schism"),
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        // Edit: stale song slug or no active song skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("lateralus"),
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            None,
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        // Edit: deleted row skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            None,
+            12.5,
+            2,
+        ));
+        // Edit: reordered or changed row (time or scene) skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&Marker {
+                time: 14.0,
+                scene: 2,
+                label: String::new(),
+            }),
+            12.5,
+            2,
+        ));
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&Marker {
+                time: 12.5,
+                scene: 3,
+                label: String::new(),
+            }),
+            12.5,
+            2,
+        ));
+
+        // Transpose: matching open dropdown and song slug commits
+        assert!(should_commit_transpose_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+        ));
+        // Transpose: closed dropdown or stale/missing song skips commit
+        assert!(!should_commit_transpose_focus_leave(
+            false,
+            Some("schism"),
+            "schism",
+        ));
+        assert!(!should_commit_transpose_focus_leave(
+            true,
+            Some("lateralus"),
+            "schism",
+        ));
+        assert!(!should_commit_transpose_focus_leave(
+            true,
+            None,
+            "schism",
+        ));
     }
 }
