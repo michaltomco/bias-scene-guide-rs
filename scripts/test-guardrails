@@ -45,6 +45,7 @@ pub fn ok() -> i32 {
 }
 EOF
   : >"$dir/src/prefs.rs"
+  : >"$dir/src/setup_session.rs"
   : >"$dir/src/toolbar_dropdowns.rs"
 }
 

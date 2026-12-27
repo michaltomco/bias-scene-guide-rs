@@ -9,6 +9,7 @@ TARGET_ROOT="${1:-$DEFAULT_ROOT}"
 PURE_DOMAIN_MODULES=(
   "src/practice_groove.rs"
   "src/prefs.rs"
+  "src/setup_session.rs"
   "src/toolbar_dropdowns.rs"
 )
 
