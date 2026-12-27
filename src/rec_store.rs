@@ -1,6 +1,6 @@
 use crate::gp_parser::PlaybackSlot;
 use crate::rec_audio::{detect_entry_and_bpm, load_wav_stereo_f32, probe_wav_duration, save_mono_f32_and_wav};
-use crate::song_store::SongInfo;
+use crate::song_store::{SongInfo, MAX_SCENES};
 use crate::util::{atomic_write_json, playalong_dir_path};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 pub struct RecordingSlot {
     pub key: String,
     pub num: i32,
+    pub target_scene: i32,
     pub name: String,
     pub backing_wav: Option<PathBuf>,
     pub song_start_s: Option<f64>,
@@ -22,6 +23,80 @@ pub struct RecordingSlot {
     pub default_bpm: f64,
     pub count_in_beats: usize,
     pub persisted: bool,
+}
+
+pub fn next_available_slot_num(slots: &[RecordingSlot], max_slots: i32) -> Option<i32> {
+    let limit = max_slots.clamp(1, MAX_SCENES);
+    (1..=limit).find(|n| !slots.iter().any(|s| s.num == *n))
+}
+
+pub fn slot_is_grouped(slots: &[RecordingSlot], idx: usize) -> bool {
+    let Some(target) = slots.get(idx).map(|s| s.target_scene) else {
+        return false;
+    };
+    slots.iter().filter(|s| s.target_scene == target).count() > 1
+}
+
+pub fn group_slots(slots: &mut [RecordingSlot], dragged_idx: usize, target_idx: usize) -> bool {
+    if dragged_idx >= slots.len() || target_idx >= slots.len() || dragged_idx == target_idx {
+        return false;
+    }
+    let new_target = slots[target_idx].target_scene.clamp(1, MAX_SCENES);
+    if slots[dragged_idx].target_scene == new_target {
+        return false;
+    }
+    slots[dragged_idx].target_scene = new_target;
+    true
+}
+
+pub fn ungroup_slot(slots: &mut [RecordingSlot], idx: usize, max_scenes: i32) -> bool {
+    if idx >= slots.len() || !slot_is_grouped(slots, idx) {
+        return false;
+    }
+    let cap = max_scenes.clamp(1, MAX_SCENES);
+    let used_by_others = |sc: i32| {
+        slots
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i != idx && s.target_scene == sc)
+    };
+    let pref = slots[idx].num;
+    let new_target = if (1..=cap).contains(&pref) && !used_by_others(pref) {
+        pref
+    } else if let Some(free_in_cap) = (1..=cap).find(|&sc| !used_by_others(sc)) {
+        free_in_cap
+    } else if let Some(free_any) = (1..=MAX_SCENES).find(|&sc| !used_by_others(sc)) {
+        free_any
+    } else {
+        return false;
+    };
+    slots[idx].target_scene = new_target;
+    true
+}
+
+pub fn slot_badges(slots: &[RecordingSlot]) -> Vec<String> {
+    let mut members_by_target: BTreeMap<i32, Vec<(i32, usize)>> = BTreeMap::new();
+    for (i, s) in slots.iter().enumerate() {
+        members_by_target
+            .entry(s.target_scene)
+            .or_default()
+            .push((s.num, i));
+    }
+    let mut badges = vec![String::new(); slots.len()];
+    for (target, mut members) in members_by_target {
+        if members.len() <= 1 {
+            if let Some(&(_, i)) = members.first() {
+                badges[i] = format!("S{}", target);
+            }
+        } else {
+            members.sort_by_key(|&(num, i)| (num, i));
+            for (pos, &(_, i)) in members.iter().enumerate() {
+                let letter = (b'a' + (pos.min(25) as u8)) as char;
+                badges[i] = format!("{}{}", target, letter);
+            }
+        }
+    }
+    badges
 }
 
 impl RecordingSlot {
@@ -53,16 +128,37 @@ pub struct TakeRecord {
 #[derive(Clone, Debug, Default)]
 pub struct SlotManifestEntry {
     pub num: i32,
+    pub target_scene: i32,
     pub name: String,
     pub backing_wav: String,
     pub backing_duration: f64,
     pub entry_s: f64,
     pub bpm: f64,
     pub takes: Vec<TakeRecord>,
+    pub skipped: bool,
     pub main_take: Option<String>,
     pub main_f32: Option<String>,
     pub main_wav: Option<String>,
     pub main_backing_offset_s: Option<f64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupedMainTake {
+    pub slot_key: String,
+    pub main_take: String,
+    pub main_f32: String,
+    pub main_wav: String,
+    pub main_backing_offset_s: f64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetSceneGroup {
+    pub target_scene: i32,
+    pub slots: Vec<String>,
+    pub main_takes: Vec<GroupedMainTake>,
+    pub skipped: bool,
 }
 
 fn title_case_words(s: &str) -> String {
@@ -152,6 +248,17 @@ pub fn load_or_seed_slots(
     inst: &str,
     tab_slots: &[PlaybackSlot],
     loop_range: Option<(f64, f64)>,
+) -> (PathBuf, Vec<RecordingSlot>) {
+    load_or_seed_slots_for_max(explicit_dir, song, inst, tab_slots, loop_range, None)
+}
+
+pub fn load_or_seed_slots_for_max(
+    explicit_dir: Option<&Path>,
+    song: &SongInfo,
+    inst: &str,
+    tab_slots: &[PlaybackSlot],
+    loop_range: Option<(f64, f64)>,
+    max_scenes: Option<i32>,
 ) -> (PathBuf, Vec<RecordingSlot>) {
     let song_dir = explicit_dir
         .map(|p| p.to_path_buf())
@@ -253,9 +360,16 @@ pub fn load_or_seed_slots(
 
             let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
             let r1 = |v: f64| (v * 10.0).round() / 10.0;
+            let target_scene = mc
+                .and_then(|v| v.get("target_scene"))
+                .and_then(|v| v.as_i64())
+                .map(|n| n as i32)
+                .filter(|&n| (1..=MAX_SCENES).contains(&n))
+                .unwrap_or_else(|| num.clamp(1, MAX_SCENES));
             slots.push(RecordingSlot {
                 key,
                 num,
+                target_scene,
                 name,
                 backing_wav,
                 song_start_s: song_start_s.map(r3),
@@ -272,11 +386,12 @@ pub fn load_or_seed_slots(
     }
 
     // Lazy in-memory seed from Song's Scene Change Timestamps (or loop_range / 0..20s)
+    let seed_cap = max_scenes.unwrap_or(MAX_SCENES).clamp(1, MAX_SCENES);
     let markers = song.timelines.get(inst);
     let mut seeded = Vec::new();
-    let mut seen_scenes = [false; 5];
+    let mut seen_scenes = [false; (MAX_SCENES as usize) + 1];
     for mk in markers {
-        if (1..=4).contains(&mk.scene) && !seen_scenes[mk.scene as usize] {
+        if (1..=seed_cap).contains(&mk.scene) && !seen_scenes[mk.scene as usize] {
             seen_scenes[mk.scene as usize] = true;
             let t = mk.time.max(0.0);
             let start = (t - 2.0).max(0.0);
@@ -287,6 +402,7 @@ pub fn load_or_seed_slots(
             seeded.push(RecordingSlot {
                 key: format!("scene_{:02}", mk.scene),
                 num: mk.scene,
+                target_scene: mk.scene,
                 name: if mk.label.is_empty() {
                     format!("Scene {}", mk.scene)
                 } else {
@@ -321,6 +437,7 @@ pub fn load_or_seed_slots(
         seeded.push(RecordingSlot {
             key: "scene_01".to_string(),
             num: 1,
+            target_scene: 1,
             name: "Scene 1".to_string(),
             backing_wav: None,
             song_start_s: Some(r3(start)),
@@ -358,6 +475,10 @@ pub fn save_metronome_slot(song_dir: &Path, slot: &RecordingSlot) -> Result<(), 
     let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
     let r1 = |v: f64| (v * 10.0).round() / 10.0;
     obj.insert("name".to_string(), json!(slot.name));
+    obj.insert(
+        "target_scene".to_string(),
+        json!(slot.target_scene.clamp(1, MAX_SCENES)),
+    );
     obj.insert("entry_s".to_string(), json!(r3(slot.entry_s)));
     obj.insert("bpm".to_string(), json!(r1(slot.bpm)));
     obj.insert("default_entry_s".to_string(), json!(r3(slot.default_entry_s)));
@@ -405,6 +526,7 @@ impl ManifestStore {
             for s in slots {
                 Self::sync_slot_in_map(sc_map, s);
             }
+            Self::rebuild_groups_in_data(&mut data);
         }
 
         Self {
@@ -424,6 +546,10 @@ impl ManifestStore {
         }
         let eo = entry.as_object_mut().unwrap();
         eo.insert("num".to_string(), json!(s.num));
+        eo.insert(
+            "target_scene".to_string(),
+            json!(s.target_scene.clamp(1, MAX_SCENES)),
+        );
         eo.insert("name".to_string(), json!(s.name));
         if let Some(ref w) = s.backing_wav {
             eo.insert("backing_wav".to_string(), json!(w.to_string_lossy()));
@@ -452,13 +578,106 @@ impl ManifestStore {
             .iter()
             .filter_map(|t| t.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
             .collect();
+        let is_skipped = takes.is_empty();
         eo.insert("takes".to_string(), Value::Array(takes));
+        eo.insert("skipped".to_string(), json!(is_skipped));
         let cur_main = eo.get("main_take").and_then(|v| v.as_str()).unwrap_or("");
         if !valid_ids.iter().any(|id| id == cur_main) {
             eo.insert("main_take".to_string(), Value::Null);
             eo.insert("main_f32".to_string(), Value::Null);
             eo.insert("main_wav".to_string(), Value::Null);
         }
+    }
+
+    fn rebuild_groups_in_data(data: &mut Value) {
+        let mut grouped: BTreeMap<i32, TargetSceneGroup> = BTreeMap::new();
+        if let Some(sc_map) = data.get("scenes").and_then(|v| v.as_object()) {
+            let mut entries: Vec<(i32, &String, &serde_json::Map<String, Value>)> = sc_map
+                .iter()
+                .filter_map(|(k, v)| {
+                    let eo = v.as_object()?;
+                    let num = eo.get("num").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+                    Some((num, k, eo))
+                })
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            for (num, key, eo) in entries {
+                let target_sc = eo
+                    .get("target_scene")
+                    .and_then(|x| x.as_i64())
+                    .map(|n| n as i32)
+                    .filter(|&n| (1..=MAX_SCENES).contains(&n))
+                    .unwrap_or_else(|| num.clamp(1, MAX_SCENES));
+                let g = grouped.entry(target_sc).or_insert_with(|| TargetSceneGroup {
+                    target_scene: target_sc,
+                    slots: Vec::new(),
+                    main_takes: Vec::new(),
+                    skipped: true,
+                });
+                g.slots.push(key.clone());
+                if let Some(main_take) = eo.get("main_take").and_then(|x| x.as_str()) {
+                    let main_f32 = eo.get("main_f32").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let main_wav = eo.get("main_wav").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let offset = eo
+                        .get("main_backing_offset_s")
+                        .and_then(|x| x.as_f64())
+                        .or_else(|| eo.get("entry_s").and_then(|x| x.as_f64()))
+                        .unwrap_or(0.0);
+                    g.main_takes.push(GroupedMainTake {
+                        slot_key: key.clone(),
+                        main_take: main_take.to_string(),
+                        main_f32,
+                        main_wav,
+                        main_backing_offset_s: offset,
+                    });
+                }
+            }
+        }
+        let mut out_map = serde_json::Map::new();
+        for (target_sc, mut g) in grouped {
+            g.skipped = g.main_takes.is_empty();
+            let main_takes_json: Vec<Value> = g
+                .main_takes
+                .iter()
+                .map(|mt| {
+                    json!({
+                        "slot": mt.slot_key,
+                        "main_take": mt.main_take,
+                        "main_f32": mt.main_f32,
+                        "main_wav": mt.main_wav,
+                        "main_backing_offset_s": mt.main_backing_offset_s,
+                    })
+                })
+                .collect();
+            out_map.insert(
+                target_sc.to_string(),
+                json!({
+                    "target_scene": target_sc,
+                    "slots": g.slots,
+                    "main_takes": main_takes_json,
+                    "skipped": g.skipped,
+                }),
+            );
+        }
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("target_scenes".to_string(), Value::Object(out_map));
+        }
+    }
+
+    fn refresh_entry_skipped_and_groups(data: &mut Value, slot_key: &str) {
+        if let Some(eo) = data
+            .get_mut("scenes")
+            .and_then(|s| s.get_mut(slot_key))
+            .and_then(|v| v.as_object_mut())
+        {
+            let empty = eo
+                .get("takes")
+                .and_then(|v| v.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
+            eo.insert("skipped".to_string(), json!(empty));
+        }
+        Self::rebuild_groups_in_data(data);
     }
 
     #[allow(dead_code)]
@@ -484,9 +703,90 @@ impl ManifestStore {
             .as_object_mut()
             .unwrap();
         Self::sync_slot_in_map(sc_map, slot);
+        Self::rebuild_groups_in_data(&mut inner.data);
         if persist_if_exists && inner.manifest_path.exists() {
             let _ = Self::save_locked(&inner);
         }
+    }
+
+    pub fn update_slots_meta(&self, slots: &[RecordingSlot], persist_if_exists: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        let sc_map = inner
+            .data
+            .as_object_mut()
+            .unwrap()
+            .entry("scenes")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .unwrap();
+        for slot in slots {
+            Self::sync_slot_in_map(sc_map, slot);
+        }
+        Self::rebuild_groups_in_data(&mut inner.data);
+        if persist_if_exists && inner.manifest_path.exists() {
+            let _ = Self::save_locked(&inner);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn get_target_scene_groups(&self) -> BTreeMap<i32, TargetSceneGroup> {
+        let inner = self.inner.lock().unwrap();
+        let mut out = BTreeMap::new();
+        let Some(ts_map) = inner.data.get("target_scenes").and_then(|v| v.as_object()) else {
+            return out;
+        };
+        for (k, v) in ts_map {
+            let Some(go) = v.as_object() else {
+                continue;
+            };
+            let target_scene = go
+                .get("target_scene")
+                .and_then(|x| x.as_i64())
+                .map(|n| n as i32)
+                .or_else(|| k.parse::<i32>().ok())
+                .unwrap_or(0);
+            let slots = go
+                .get("slots")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|s| s.as_str().map(|x| x.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let main_takes = go
+                .get("main_takes")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|mt| {
+                            let o = mt.as_object()?;
+                            Some(GroupedMainTake {
+                                slot_key: o.get("slot")?.as_str()?.to_string(),
+                                main_take: o.get("main_take")?.as_str()?.to_string(),
+                                main_f32: o.get("main_f32").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                main_wav: o.get("main_wav").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                main_backing_offset_s: o
+                                    .get("main_backing_offset_s")
+                                    .and_then(|x| x.as_f64())
+                                    .unwrap_or(0.0),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let skipped = go.get("skipped").and_then(|x| x.as_bool()).unwrap_or(true);
+            out.insert(
+                target_scene,
+                TargetSceneGroup {
+                    target_scene,
+                    slots,
+                    main_takes,
+                    skipped,
+                },
+            );
+        }
+        out
     }
 
     pub fn get_slot_entry(&self, slot_key: &str) -> SlotManifestEntry {
@@ -499,7 +799,7 @@ impl ManifestStore {
         else {
             return SlotManifestEntry::default();
         };
-        let takes = eo
+        let takes: Vec<TakeRecord> = eo
             .get("takes")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -524,14 +824,27 @@ impl ManifestStore {
             })
             .unwrap_or_default();
 
+        let num = eo.get("num").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let target_scene = eo
+            .get("target_scene")
+            .and_then(|v| v.as_i64())
+            .map(|n| n as i32)
+            .filter(|&n| (1..=MAX_SCENES).contains(&n))
+            .unwrap_or_else(|| num.clamp(1, MAX_SCENES));
+        let skipped = eo
+            .get("skipped")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| takes.is_empty());
         SlotManifestEntry {
-            num: eo.get("num").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            num,
+            target_scene,
             name: eo.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             backing_wav: eo.get("backing_wav").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             backing_duration: eo.get("backing_duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
             entry_s: eo.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0),
             bpm: eo.get("bpm").and_then(|v| v.as_f64()).unwrap_or(110.0),
             takes,
+            skipped,
             main_take: eo.get("main_take").and_then(|v| v.as_str()).map(|s| s.to_string()),
             main_f32: eo.get("main_f32").and_then(|v| v.as_str()).map(|s| s.to_string()),
             main_wav: eo.get("main_wav").and_then(|v| v.as_str()).map(|s| s.to_string()),
@@ -683,6 +996,7 @@ impl ManifestStore {
         eo.insert("main_f32".to_string(), json!(main_f32.to_string_lossy()));
         eo.insert("main_wav".to_string(), json!(main_wav.to_string_lossy()));
         eo.insert("main_backing_offset_s".to_string(), json!(offset.unwrap_or(entry_fb)));
+        Self::refresh_entry_skipped_and_groups(&mut inner.data, slot_key);
         Self::save_locked(inner)
     }
 
@@ -752,6 +1066,7 @@ impl ManifestStore {
                 eo.insert("main_wav".to_string(), Value::Null);
             }
         }
+        Self::refresh_entry_skipped_and_groups(&mut inner.data, slot_key);
         Self::save_locked(&inner)
     }
 }
@@ -801,6 +1116,7 @@ mod tests {
         let slot = RecordingSlot {
             key: "scene_01".to_string(),
             num: 1,
+            target_scene: 1,
             name: "Intro".to_string(),
             backing_wav: None,
             song_start_s: Some(0.0),
@@ -889,5 +1205,223 @@ mod tests {
         assert!((snap_end_to_bar_end(&bars, 0.0, 18.5, 19.5) - 19.5).abs() < 1e-6);
         // Empty tab_slots falls back to raw_end_s
         assert!((snap_end_to_bar_end(&[], 0.0, 18.5, 100.0) - 18.5).abs() < 1e-6);
+    }
+
+    fn mk_temp_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bias_{}_{}_{}", name, std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn mk_test_song(markers: Vec<crate::song_store::Marker>) -> SongInfo {
+        SongInfo {
+            slug: "test-16".to_string(),
+            title: "Test 16".to_string(),
+            duration: 600.0,
+            tracks: BTreeMap::new(),
+            timelines: Timelines {
+                bass: markers,
+                guitar: vec![],
+            },
+            default_inst: "bass".to_string(),
+            linked: LinkedPresets::default(),
+            preset_sets: Vec::new(),
+            loops: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_seed_up_to_16_and_legacy_4_scene_target_default() {
+        // 1. Seeding from timeline with 16 unique scenes seeds all 16 (and ignores >16)
+        let dir = mk_temp_dir("seed_16");
+        let mut markers: Vec<crate::song_store::Marker> = (1..=16)
+            .map(|sc| crate::song_store::Marker {
+                time: (sc as f64) * 10.0,
+                scene: sc,
+                label: format!("Part {}", sc),
+            })
+            .collect();
+        markers.push(crate::song_store::Marker {
+            time: 200.0,
+            scene: 17,
+            label: "Ignored".to_string(),
+        });
+        let song = mk_test_song(markers);
+        let (_, slots) = load_or_seed_slots(Some(&dir), &song, "bass", &[], None);
+        assert_eq!(slots.len(), 16);
+        assert_eq!(slots[0].key, "scene_01");
+        assert_eq!(slots[15].key, "scene_16");
+        assert_eq!(slots[15].num, 16);
+        assert_eq!(slots[15].target_scene, 16);
+        assert_eq!(next_available_slot_num(&slots, crate::song_store::MAX_SCENES), None);
+        assert!(!dir.exists(), "lazy seed must not create dir");
+
+        // 2. Seeding gated by max_scenes = Some(8) seeds only scenes 1..=8
+        let (_, capped) = load_or_seed_slots_for_max(Some(&dir), &song, "bass", &[], None, Some(8));
+        assert_eq!(capped.len(), 8);
+        assert_eq!(capped[7].num, 8);
+        assert_eq!(next_available_slot_num(&capped, crate::song_store::MAX_SCENES), Some(9));
+
+        // 3. Legacy 4-scene metronome.json without target_scene defaults target_scene = num
+        fs::create_dir_all(&dir).unwrap();
+        let legacy_json = json!({
+            "scene_01": {"name": "Intro", "entry_s": 1.0, "bpm": 120.0, "song_start_s": 0.0, "duration_s": 10.0},
+            "scene_02": {"name": "Verse", "entry_s": 1.5, "bpm": 120.0, "song_start_s": 10.0, "duration_s": 12.0},
+            "scene_03": {"name": "Chorus", "entry_s": 2.0, "bpm": 120.0, "song_start_s": 22.0, "duration_s": 14.0},
+            "scene_04": {"name": "Bridge", "entry_s": 1.0, "bpm": 120.0, "song_start_s": 36.0, "duration_s": 16.0}
+        });
+        fs::write(dir.join("metronome.json"), serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+        let (_, loaded) = load_or_seed_slots_for_max(Some(&dir), &song, "bass", &[], None, Some(2));
+        assert_eq!(loaded.len(), 4, "persisted legacy slots must never be dropped");
+        for (i, s) in loaded.iter().enumerate() {
+            assert_eq!(s.num, (i + 1) as i32);
+            assert_eq!(s.target_scene, (i + 1) as i32);
+            assert!(s.persisted);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_target_scene_persistence_skipped_and_grouped_manifest() {
+        let dir = mk_temp_dir("manifest_groups");
+        let mk_slot = |num: i32, target_scene: i32, name: &str| RecordingSlot {
+            key: format!("scene_{:02}", num),
+            num,
+            target_scene,
+            name: name.to_string(),
+            backing_wav: None,
+            song_start_s: Some((num as f64) * 10.0),
+            duration_s: 2.0,
+            entry_s: 0.25,
+            bpm: 120.0,
+            default_entry_s: 0.25,
+            default_bpm: 120.0,
+            count_in_beats: 4,
+            persisted: false,
+        };
+        let s1 = mk_slot(1, 1, "Empty Intro");
+        let s2 = mk_slot(2, 2, "Verse A");
+        let s5 = mk_slot(5, 2, "Verse B");
+
+        save_metronome_slot(&dir, &s1).unwrap();
+        save_metronome_slot(&dir, &s2).unwrap();
+        save_metronome_slot(&dir, &s5).unwrap();
+
+        let song = mk_test_song(Vec::new());
+        let (_, reloaded) = load_or_seed_slots(Some(&dir), &song, "bass", &[], None);
+        assert_eq!(reloaded.len(), 3);
+        assert_eq!(reloaded[0].target_scene, 1);
+        assert_eq!(reloaded[1].target_scene, 2);
+        assert_eq!(reloaded[2].target_scene, 2);
+
+        let store = ManifestStore::open_lazy(dir.clone(), &reloaded);
+        assert!(store.get_slot_entry("scene_01").skipped);
+        assert_eq!(store.get_slot_entry("scene_05").target_scene, 2);
+
+        let t2 = store.add_take("scene_02", &vec![0.1f32; 4800], 0.25).unwrap();
+        let t5 = store.add_take("scene_05", &vec![0.2f32; 4800], 0.50).unwrap();
+
+        assert!(store.get_slot_entry("scene_01").skipped);
+        assert!(!store.get_slot_entry("scene_02").skipped);
+        assert!(!store.get_slot_entry("scene_05").skipped);
+
+        let groups = store.get_target_scene_groups();
+        assert_eq!(groups.len(), 2);
+        assert!(groups[&1].skipped);
+        assert!(groups[&1].main_takes.is_empty());
+        assert_eq!(groups[&2].slots, vec!["scene_02", "scene_05"]);
+        assert!(!groups[&2].skipped);
+        assert_eq!(groups[&2].main_takes.len(), 2);
+        assert_eq!(groups[&2].main_takes[0].slot_key, "scene_02");
+        assert_eq!(groups[&2].main_takes[0].main_take, t2.id);
+        assert_eq!(groups[&2].main_takes[1].slot_key, "scene_05");
+        assert_eq!(groups[&2].main_takes[1].main_take, t5.id);
+
+        // Verify on-disk manifest.json preserves reamp.py fields and exposes skipped + target_scenes
+        let disk: Value = serde_json::from_str(&fs::read_to_string(dir.join("takes/manifest.json")).unwrap()).unwrap();
+        assert_eq!(disk["scenes"]["scene_01"]["skipped"], true);
+        assert_eq!(disk["scenes"]["scene_01"]["target_scene"], 1);
+        assert_eq!(disk["scenes"]["scene_02"]["skipped"], false);
+        assert_eq!(disk["scenes"]["scene_02"]["main_take"], t2.id);
+        assert!(disk["scenes"]["scene_02"]["main_f32"].as_str().unwrap().ends_with("scene_02/main.f32"));
+        assert_eq!(disk["scenes"]["scene_05"]["target_scene"], 2);
+        assert_eq!(disk["target_scenes"]["2"]["main_takes"].as_array().unwrap().len(), 2);
+        assert_eq!(disk["target_scenes"]["1"]["skipped"], true);
+
+        // Deleting all takes from scene_02 marks it skipped again, group 2 remains populated via scene_05
+        store.delete_take("scene_02", &t2.id).unwrap();
+        assert!(store.get_slot_entry("scene_02").skipped);
+        let groups_after = store.get_target_scene_groups();
+        assert!(!groups_after[&2].skipped);
+        assert_eq!(groups_after[&2].main_takes.len(), 1);
+        assert_eq!(groups_after[&2].main_takes[0].slot_key, "scene_05");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_group_ungroup_slots_and_badges() {
+        let mk_slot = |num: i32| RecordingSlot {
+            key: format!("scene_{:02}", num),
+            num,
+            target_scene: num,
+            name: format!("Scene {}", num),
+            backing_wav: None,
+            song_start_s: Some((num as f64) * 10.0),
+            duration_s: 12.0,
+            entry_s: 2.0,
+            bpm: 110.0,
+            default_entry_s: 2.0,
+            default_bpm: 110.0,
+            count_in_beats: 4,
+            persisted: false,
+        };
+        let mut slots = vec![mk_slot(1), mk_slot(2), mk_slot(3), mk_slot(5)];
+        assert_eq!(slot_badges(&slots), vec!["S1", "S2", "S3", "S5"]);
+        assert!(!slot_is_grouped(&slots, 1));
+        assert!(!ungroup_slot(&mut slots, 1, 8), "ungrouping standalone slot is a no-op");
+        assert!(!group_slots(&mut slots, 1, 1), "grouping slot onto itself is a no-op");
+
+        // Drag slot 5 (idx 3) onto slot 2 (idx 1) -> both target Scene 2 with 2a / 2b badges
+        assert!(group_slots(&mut slots, 3, 1));
+        assert_eq!(slots[1].target_scene, 2);
+        assert_eq!(slots[3].target_scene, 2);
+        assert!(slot_is_grouped(&slots, 1));
+        assert!(slot_is_grouped(&slots, 3));
+        assert!(!slot_is_grouped(&slots, 0));
+        assert_eq!(slot_badges(&slots), vec!["S1", "2a", "S3", "2b"]);
+
+        // Drag slot 3 (idx 2) onto slot 5 (idx 3, currently targeting Scene 2) -> 2a / 2b / 2c
+        assert!(group_slots(&mut slots, 2, 3));
+        assert_eq!(slots[2].target_scene, 2);
+        assert_eq!(slot_badges(&slots), vec!["S1", "2a", "2b", "2c"]);
+
+        // Backing windows remain completely independent
+        assert_eq!(slots[1].song_start_s, Some(20.0));
+        assert_eq!(slots[2].song_start_s, Some(30.0));
+        assert_eq!(slots[3].song_start_s, Some(50.0));
+
+        // Drag slot 5 (idx 3) out of group -> restores its own num (5)
+        assert!(ungroup_slot(&mut slots, 3, 8));
+        assert_eq!(slots[3].target_scene, 5);
+        assert_eq!(slot_badges(&slots), vec!["S1", "2a", "2b", "S5"]);
+
+        // Drag slot 2 (idx 1) out while slot 3 still holds target 2 -> slot 2 gets smallest free (3)
+        assert!(ungroup_slot(&mut slots, 1, 8));
+        assert_eq!(slots[1].target_scene, 3);
+        assert_eq!(slots[2].target_scene, 2);
+        assert!(!slot_is_grouped(&slots, 1));
+        assert!(!slot_is_grouped(&slots, 2));
+        assert_eq!(slot_badges(&slots), vec!["S1", "S3", "S2", "S5"]);
+
+        // If preferred num exceeds max_scenes (e.g. max_scenes=4), pick smallest free within 1..=4
+        slots[3].target_scene = 2; // group slot 5 onto 2
+        slots[1].target_scene = 4; // 1,2,4 taken; 3 is free
+        assert!(ungroup_slot(&mut slots, 3, 4));
+        assert_eq!(slots[3].target_scene, 3);
     }
 }
