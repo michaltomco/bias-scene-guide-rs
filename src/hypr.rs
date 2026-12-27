@@ -1,8 +1,6 @@
-use crate::song_catalog::PresetInfo;
-use crate::util::{bias_lib_dir, home_dir, mtime_secs, norm, runtime_dir};
+use crate::bias_library::is_bias_process_running;
+use crate::util::{home_dir, runtime_dir};
 use serde_json::Value;
-use std::collections::HashMap;
-use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
@@ -16,84 +14,6 @@ pub enum BiasWinState {
     Stopped,
     Visible,
     Hidden,
-}
-
-type IndexSig = (Option<u64>, Vec<(String, Option<u64>)>);
-static INDEX_CACHE: Mutex<Option<(IndexSig, HashMap<String, Vec<PresetInfo>>)>> = Mutex::new(None);
-
-pub fn index_presets() -> HashMap<String, Vec<PresetInfo>> {
-    let lib = bias_lib_dir();
-    let bank_file = lib.join("bank.json");
-    let bm = mtime_secs(&bank_file);
-    let Ok(raw_bytes) = fs::read_to_string(&bank_file) else {
-        return HashMap::new();
-    };
-    let Ok(raw) = serde_json::from_str::<Value>(&raw_bytes) else {
-        return HashMap::new();
-    };
-    let Some(banks) = raw.get("LiveBanks").and_then(|v| v.as_array()) else {
-        return HashMap::new();
-    };
-    let sig_banks: Vec<(String, Option<u64>)> = banks
-        .iter()
-        .filter_map(|b| {
-            let folder = b.get("bank_folder").and_then(|v| v.as_str())?;
-            let pf = lib.join(folder).join("preset.json");
-            Some((folder.to_string(), mtime_secs(&pf)))
-        })
-        .collect();
-    let sig = (bm, sig_banks);
-    if let Ok(guard) = INDEX_CACHE.lock() {
-        if let Some((ref old_sig, ref map)) = *guard {
-            if *old_sig == sig {
-                return map.clone();
-            }
-        }
-    }
-    let mut result: HashMap<String, Vec<PresetInfo>> = HashMap::new();
-    for b in banks {
-        let Some(folder) = b.get("bank_folder").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let bname = b.get("bank_name").and_then(|v| v.as_str()).unwrap_or("");
-        let pf = lib.join(folder).join("preset.json");
-        let Ok(ptxt) = fs::read_to_string(&pf) else {
-            continue;
-        };
-        let Ok(pval) = serde_json::from_str::<Value>(&ptxt) else {
-            continue;
-        };
-        let Some(presets) = pval.get("LivePresets").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        for item in presets {
-            let Some(pname) = item.get("preset_name").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(puuid) = item.get("preset_uuid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            result.entry(norm(pname)).or_default().push(PresetInfo {
-                name: pname.to_string(),
-                uuid: puuid.to_string(),
-                bank: bname.to_string(),
-            });
-        }
-    }
-    if let Ok(mut guard) = INDEX_CACHE.lock() {
-        *guard = Some((sig, result.clone()));
-    }
-    result
-}
-
-pub fn all_presets_list() -> Vec<PresetInfo> {
-    let mut seen = HashMap::new();
-    for list in index_presets().into_values() {
-        for p in list {
-            seen.entry(p.uuid.clone()).or_insert(p);
-        }
-    }
-    seen.into_values().collect()
 }
 
 fn hypr_json(cmd: &str) -> Option<Value> {
@@ -176,17 +96,6 @@ pub fn query_bias_state() -> BiasWinState {
     } else {
         BiasWinState::Visible
     }
-}
-
-pub fn is_bias_process_running() -> bool {
-    Command::new("pgrep")
-        .args(["-fi", r"BIAS FX 2_x64\.exe"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|st| st.success())
-        .unwrap_or(false)
 }
 
 pub fn launch_bias_fx2() {
