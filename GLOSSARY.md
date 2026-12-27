@@ -1,17 +1,22 @@
 # BIAS Scene Guide
 
-Play-along guide and dry DI loop recorder that pairs BIAS FX 2 **Presets** with synced **Audio Mixes**, automated scene switching, live **Tabs**, and per-**Scene** **Take** capture.
+Play-along guide and dry DI loop recorder that pairs BIAS FX 2 **Presets** and **Preset Sets** with synced **Audio Mixes**, automated scene switching, live **Tabs**, and per-**Scene** **Take** capture.
 
 ## Language
 
 **Song**:
-A piece of music shared across one or more **Presets**, owning its **Audio Mixes**, per-**Instrument** **Scene Change Timestamps**, and optional **Tabs**.
+A piece of music shared across one or more **Presets** or **Preset Sets**, owning its **Audio Mixes**, default per-**Instrument** **Scene Change Timestamps**, and optional **Tabs**.
 
 **Preset**:
-A saved BIAS FX 2 rig configuration linked to a **Song** and remembering its preferred **Part** when viewing **Tabs**.
+A saved BIAS FX 2 rig configuration of four **Scenes** linked to a **Song** (alone or inside a **Preset Set**) and remembering its preferred **Part** when viewing **Tabs**.
+_Avoid_: Effect, patch
+
+**Preset Set**:
+An ordered group of two to four **Presets** acting as one seamless multi-**Scene** setup (up to 16 **Scenes**) for a **Song**, with its own customizable copy of the **Song**'s **Scene Change Timestamps** and a shared preferred **Part**.
+_Avoid_: Effect set, preset group, rig, setup
 
 **Scene**:
-One of four switchable pedal/amp states (`1`–`4`) inside a **Preset**.
+One of four switchable pedal/amp states (`1`–`4`) inside a **Preset**, or one of up to 16 continuously numbered states (`1`–`N`) spanning the member **Presets** of a **Preset Set**.
 
 **Instrument**:
 One of the four selectable musical parts of a **Song** (`Bass`, `Guitar`, `Vocals`, or `Drums`), distinct from a **Tabs** **Part**.
@@ -25,7 +30,7 @@ _Avoid_: Track, stem, copy, mode
 An intermediate isolated **Instrument** signal produced by a separation model in `stems/` before rendering a **Song**'s final **Audio Mixes**.
 
 **Scene Change Timestamp**:
-A timestamped point in a **Song** for a specific **Instrument** (`Bass` or `Guitar`) where BIAS FX 2 switches to a numbered **Scene**.
+A timestamped point in a **Song** (or a **Preset Set**'s customized timeline) for a specific **Instrument** (`Bass` or `Guitar`) where BIAS FX 2 switches to a numbered **Scene**.
 _Avoid_: Marker, scene cue, timeline item
 
 **Tabs**:
@@ -67,7 +72,7 @@ _Avoid_: Pitch shift, key change, detune
 ### Recording
 
 **Recording Loop**:
-A timed window of a **Song** assigned to one **Scene** (`1`–`4`), defining the loop range, tempo, and **Recording Start** used to capture dry DI recordings for that **Scene**.
+A timed window of a **Song** assigned to a target **Scene**, defining the loop range, tempo, and **Recording Start** used to capture dry DI recordings for that **Scene**; multiple **Recording Loops** may be grouped onto the same **Scene**, and loops with no **Takes** are implicitly skipped.
 _Avoid_: Recording slot, playalong clip, scene clip, recording section
 
 **Recording Start**:
@@ -79,5 +84,5 @@ A single completed mono dry DI recording captured across one full loop of a **Re
 _Avoid_: Clip, recording, pass
 
 **Main Take**:
-The single **Take** chosen for a **Recording Loop** to represent that **Scene** during offline re-amping and tone-matching.
+The single **Take** chosen for a **Recording Loop** to represent that loop's section of its assigned **Scene** during offline re-amping and tone-matching.
 _Avoid_: Selected take, active take, FX take
