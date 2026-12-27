@@ -134,9 +134,15 @@ pub enum RecEngineEvent {
         take: TakeRecord,
         count_in_session: usize,
     },
+    TakeSaveFailed {
+        slot_key: String,
+        error: String,
+        failed_in_session: usize,
+    },
     RecordingStopped {
         slot_key: String,
-        completed: usize,
+        saved: usize,
+        failed: usize,
         error: Option<String>,
     },
     PreviewProgress {
@@ -160,6 +166,64 @@ pub enum RecEngineEvent {
         decode_gen: u64,
         error: String,
     },
+}
+
+pub fn format_recording_stopped_status(saved: usize, failed: usize, error: Option<&str>) -> String {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    if let Some(err) = error {
+        return match (saved, failed) {
+            (0, 0) => format!("Error: {}", err),
+            (s, 0) => format!("Error: {} ({} take{} saved)", err, s, plural(s)),
+            (0, f) => format!("Error: {} ({} take{} failed to save)", err, f, plural(f)),
+            (s, f) => format!("Error: {} ({} saved, {} failed to save)", err, s, f),
+        };
+    }
+    match (saved, failed) {
+        (0, f) if f > 0 => format!("Stopped (0 saved; {} take{} failed to save).", f, plural(f)),
+        (s, 0) => format!("Stopped ({} completed take{} saved).", s, plural(s)),
+        (s, f) => format!(
+            "Stopped ({} completed take{} saved; {} failed to save).",
+            s,
+            plural(s),
+            f
+        ),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SaveOutcomes {
+    saved: usize,
+    failed: usize,
+}
+
+fn run_take_saver(
+    save_rx: mpsc::Receiver<(String, Vec<f32>, f64)>,
+    mut save_fn: impl FnMut(&str, &[f32], f64) -> Result<TakeRecord, String>,
+    mut emit: impl FnMut(RecEngineEvent),
+) -> SaveOutcomes {
+    let mut outcomes = SaveOutcomes::default();
+    while let Ok((sk, mono, offset_s)) = save_rx.recv() {
+        match save_fn(&sk, &mono, offset_s) {
+            Ok(take) => {
+                outcomes.saved += 1;
+                emit(RecEngineEvent::TakeSaved {
+                    slot_key: sk,
+                    take,
+                    count_in_session: outcomes.saved,
+                });
+            }
+            Err(error) => {
+                eprintln!("Failed to save take: {}", error);
+                outcomes.failed += 1;
+                emit(RecEngineEvent::TakeSaveFailed {
+                    slot_key: sk,
+                    error,
+                    failed_in_session: outcomes.failed,
+                });
+            }
+        }
+    }
+    outcomes
 }
 
 struct LiveClickOverlays {
@@ -496,31 +560,21 @@ impl LoopRecorderEngine {
 
         thread::spawn(move || {
             let slot_key = recording_loop.key.clone();
-            let mut completed_in_session = 0usize;
             let mut error_msg: Option<String> = None;
             let mut linked: Option<(String, String)> = None;
             let mut rec_proc: Option<Child> = None;
             let mut play_proc: Option<Child> = None;
 
             // Dedicated disk-saver thread so disk I/O never pauses capture reads
-            let (save_tx, save_rx) = mpsc::channel::<(String, Vec<f32>, f64, usize)>();
+            let (save_tx, save_rx) = mpsc::channel::<(String, Vec<f32>, f64)>();
             let session_save = session.clone();
             let emit_save = emit.clone();
             let saver_handle = thread::spawn(move || {
-                while let Ok((sk, mono, offset_s, count)) = save_rx.recv() {
-                    match session_save.add_take(&sk, &mono, offset_s) {
-                        Ok(take) => {
-                            emit_save(RecEngineEvent::TakeSaved {
-                                slot_key: sk,
-                                take,
-                                count_in_session: count,
-                            });
-                        }
-                        Err(e) => {
-                            eprintln!("Failed to save take: {}", e);
-                        }
-                    }
-                }
+                run_take_saver(
+                    save_rx,
+                    move |sk, mono, offset_s| session_save.add_take(sk, mono, offset_s),
+                    emit_save,
+                )
             });
 
             let res: Result<(), String> = (|| {
@@ -733,14 +787,14 @@ impl LoopRecorderEngine {
                     while loop_buf.len() >= total_frames {
                         let riff_slice: Vec<f32> = loop_buf[entry_frame..total_frames].to_vec();
                         loop_buf.drain(..total_frames);
-                        completed_in_session += 1;
                         loop_num += 1;
-                        let _ = save_tx.send((
+                        if let Err(e) = save_tx.send((
                             slot_key.clone(),
                             riff_slice,
                             layout.orig_entry_s,
-                            completed_in_session,
-                        ));
+                        )) {
+                            eprintln!("Failed to enqueue take for saving: {}", e);
+                        }
                     }
                 }
 
@@ -769,12 +823,19 @@ impl LoopRecorderEngine {
 
             // Ensure all completed takes are persisted before emitting RecordingStopped
             drop(save_tx);
-            let _ = saver_handle.join();
+            let outcomes = saver_handle.join().unwrap_or_else(|_| {
+                eprintln!("Take saver thread panicked");
+                if error_msg.is_none() {
+                    error_msg = Some("Take saver thread panicked.".to_string());
+                }
+                SaveOutcomes::default()
+            });
 
             running.store(false, Ordering::Release);
             emit(RecEngineEvent::RecordingStopped {
                 slot_key,
-                completed: completed_in_session,
+                saved: outcomes.saved,
+                failed: outcomes.failed,
                 error: error_msg,
             });
         });
@@ -834,5 +895,189 @@ mod tests {
         assert_eq!(cb_rf.len(), layout.total_frames * 2);
         assert_ne!(dg_ci, cb_ci);
         assert_ne!(dg_rf, cb_rf);
+    }
+
+    #[test]
+    fn test_format_recording_stopped_status_cases() {
+        // Saved-only
+        assert_eq!(
+            format_recording_stopped_status(0, 0, None),
+            "Stopped (0 completed takes saved)."
+        );
+        assert_eq!(
+            format_recording_stopped_status(1, 0, None),
+            "Stopped (1 completed take saved)."
+        );
+        assert_eq!(
+            format_recording_stopped_status(2, 0, None),
+            "Stopped (2 completed takes saved)."
+        );
+
+        // Failed-only never claims completed takes saved
+        let failed_one = format_recording_stopped_status(0, 1, None);
+        assert_eq!(failed_one, "Stopped (0 saved; 1 take failed to save).");
+        assert!(!failed_one.contains("completed take"));
+
+        let failed_two = format_recording_stopped_status(0, 2, None);
+        assert_eq!(failed_two, "Stopped (0 saved; 2 takes failed to save).");
+        assert!(!failed_two.contains("completed take"));
+
+        // Mixed saved and failed
+        assert_eq!(
+            format_recording_stopped_status(1, 1, None),
+            "Stopped (1 completed take saved; 1 failed to save)."
+        );
+        assert_eq!(
+            format_recording_stopped_status(2, 1, None),
+            "Stopped (2 completed takes saved; 1 failed to save)."
+        );
+
+        // With recording error
+        assert_eq!(
+            format_recording_stopped_status(0, 0, Some("port gone")),
+            "Error: port gone"
+        );
+        assert_eq!(
+            format_recording_stopped_status(1, 0, Some("port gone")),
+            "Error: port gone (1 take saved)"
+        );
+        assert_eq!(
+            format_recording_stopped_status(0, 2, Some("port gone")),
+            "Error: port gone (2 takes failed to save)"
+        );
+        assert_eq!(
+            format_recording_stopped_status(1, 2, Some("port gone")),
+            "Error: port gone (1 saved, 2 failed to save)"
+        );
+    }
+
+    fn dummy_take(id: &str, num: i32) -> TakeRecord {
+        TakeRecord {
+            id: id.to_string(),
+            num,
+            f32_path: format!("/tmp/{}.f32", id),
+            wav_path: format!("/tmp/{}.wav", id),
+            complete: true,
+            backing_offset_s: 0.0,
+            created_at: "12:00:00".to_string(),
+            duration: 4.0,
+            peak_dbfs: -6.0,
+            act_rms_dbfs: -18.0,
+            clips: 0,
+        }
+    }
+
+    #[test]
+    fn test_run_take_saver_saved_only() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5)).unwrap();
+        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5)).unwrap();
+        drop(tx);
+
+        let mut next = 0i32;
+        let mut events = Vec::new();
+        let outcomes = run_take_saver(
+            rx,
+            |_sk, _mono, _offset| {
+                next += 1;
+                Ok(dummy_take(&format!("take_{:03}", next), next))
+            },
+            |ev| events.push(ev),
+        );
+
+        assert_eq!(outcomes, SaveOutcomes { saved: 2, failed: 0 });
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0],
+            RecEngineEvent::TakeSaved { slot_key, take, count_in_session: 1 }
+                if slot_key == "scene_01" && take.id == "take_001"
+        ));
+        assert!(matches!(
+            &events[1],
+            RecEngineEvent::TakeSaved { slot_key, take, count_in_session: 2 }
+                if slot_key == "scene_01" && take.id == "take_002"
+        ));
+        assert_eq!(
+            format_recording_stopped_status(outcomes.saved, outcomes.failed, None),
+            "Stopped (2 completed takes saved)."
+        );
+    }
+
+    #[test]
+    fn test_run_take_saver_failed_only() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5)).unwrap();
+        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5)).unwrap();
+        drop(tx);
+
+        let mut events = Vec::new();
+        let outcomes = run_take_saver(
+            rx,
+            |_sk, _mono, _offset| Err("disk full".to_string()),
+            |ev| events.push(ev),
+        );
+
+        assert_eq!(outcomes, SaveOutcomes { saved: 0, failed: 2 });
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0],
+            RecEngineEvent::TakeSaveFailed { slot_key, error, failed_in_session: 1 }
+                if slot_key == "scene_01" && error == "disk full"
+        ));
+        assert!(matches!(
+            &events[1],
+            RecEngineEvent::TakeSaveFailed { slot_key, error, failed_in_session: 2 }
+                if slot_key == "scene_01" && error == "disk full"
+        ));
+        let stop = format_recording_stopped_status(outcomes.saved, outcomes.failed, None);
+        assert_eq!(stop, "Stopped (0 saved; 2 takes failed to save).");
+        assert!(!stop.contains("completed take"));
+    }
+
+    #[test]
+    fn test_run_take_saver_mixed_does_not_count_failed_as_saved() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5)).unwrap();
+        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5)).unwrap();
+        tx.send(("scene_01".to_string(), vec![0.3; 8], 0.5)).unwrap();
+        drop(tx);
+
+        let mut attempt = 0usize;
+        let mut events = Vec::new();
+        let outcomes = run_take_saver(
+            rx,
+            |_sk, _mono, _offset| {
+                attempt += 1;
+                if attempt == 1 {
+                    Err("permission denied".to_string())
+                } else {
+                    let n = (attempt - 1) as i32;
+                    Ok(dummy_take(&format!("take_{:03}", n), n))
+                }
+            },
+            |ev| events.push(ev),
+        );
+
+        assert_eq!(outcomes, SaveOutcomes { saved: 2, failed: 1 });
+        assert_eq!(events.len(), 3);
+        assert!(matches!(
+            &events[0],
+            RecEngineEvent::TakeSaveFailed { slot_key, error, failed_in_session: 1 }
+                if slot_key == "scene_01" && error == "permission denied"
+        ));
+        assert!(matches!(
+            &events[1],
+            RecEngineEvent::TakeSaved { slot_key, take, count_in_session: 1 }
+                if slot_key == "scene_01" && take.id == "take_001"
+        ));
+        assert!(matches!(
+            &events[2],
+            RecEngineEvent::TakeSaved { slot_key, take, count_in_session: 2 }
+                if slot_key == "scene_01" && take.id == "take_002"
+        ));
+        assert_eq!(
+            format_recording_stopped_status(outcomes.saved, outcomes.failed, None),
+            "Stopped (2 completed takes saved; 1 failed to save)."
+        );
     }
 }
