@@ -681,6 +681,119 @@ pub fn delete_manual_preset_set(
     Ok(true)
 }
 
+fn sort_markers(markers: &[Marker]) -> Vec<Marker> {
+    let mut sorted = markers.to_vec();
+    sorted.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.scene.cmp(&b.scene)));
+    sorted
+}
+
+pub fn markers_equal(a: &[Marker], b: &[Marker]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| (x.time - y.time).abs() < 1e-6 && x.scene == y.scene && x.label == y.label)
+}
+
+pub fn preset_set_has_divergence(set: &PresetSet, song_timelines: &Timelines) -> bool {
+    match set.timeline_override {
+        Some(ref ovr) => !markers_equal(ovr, song_timelines.get(&set.instrument)),
+        None => false,
+    }
+}
+
+fn find_preset_set_record_idx(records: &[PresetSetRecord], set: &PresetSet) -> Option<usize> {
+    if set.origin == PresetSetOrigin::AutoGrouped {
+        records.iter().position(|r| {
+            r.id == set.id
+                || (r.origin == PresetSetOrigin::AutoGrouped && r.members == set.member_uuids)
+        })
+    } else {
+        records
+            .iter()
+            .position(|r| r.id == set.id && r.origin == PresetSetOrigin::Manual)
+    }
+}
+
+pub fn save_preset_set_timeline_to_file(
+    songs_file: &Path,
+    slug: &str,
+    set: &PresetSet,
+    markers: &[Marker],
+) -> std::io::Result<Vec<Marker>> {
+    let sorted = sort_markers(markers);
+    let mut records = read_song_preset_sets_from_file(songs_file, slug)?;
+    if let Some(idx) = find_preset_set_record_idx(&records, set) {
+        records[idx].timeline = Some(sorted.clone());
+    } else if set.origin == PresetSetOrigin::AutoGrouped {
+        records.push(PresetSetRecord {
+            id: auto_preset_set_id(&set.member_uuids),
+            label: set.label.clone(),
+            instrument: set.instrument.clone(),
+            members: set.member_uuids.clone(),
+            origin: PresetSetOrigin::AutoGrouped,
+            timeline: Some(sorted.clone()),
+        });
+    } else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Manual Preset Set '{}' not found on song '{slug}'.", set.id),
+        ));
+    }
+    save_song_preset_sets_to_file(songs_file, slug, &records)?;
+    Ok(sorted)
+}
+
+fn read_song_timelines_from_file(songs_file: &Path, slug: &str) -> std::io::Result<Timelines> {
+    let target = fs::canonicalize(songs_file).unwrap_or_else(|_| songs_file.to_path_buf());
+    let text = fs::read_to_string(&target)?;
+    let raw: Value = serde_json::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let entry = raw
+        .get("songs")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Song '{slug}' not found in songs.json."),
+            )
+        })?;
+    Ok(parse_song_timelines(entry))
+}
+
+pub fn reset_preset_set_timeline_to_file(
+    songs_file: &Path,
+    slug: &str,
+    set: &PresetSet,
+) -> std::io::Result<Vec<Marker>> {
+    let mut records = read_song_preset_sets_from_file(songs_file, slug)?;
+    if let Some(idx) = find_preset_set_record_idx(&records, set) {
+        if records[idx].timeline.is_some() {
+            records[idx].timeline = None;
+            save_song_preset_sets_to_file(songs_file, slug, &records)?;
+        }
+    }
+    let tls = read_song_timelines_from_file(songs_file, slug)?;
+    Ok(tls.get(&set.instrument).to_vec())
+}
+
+pub fn promote_preset_set_timeline_to_song_default(
+    songs_file: &Path,
+    slug: &str,
+    set: &PresetSet,
+    markers: &[Marker],
+) -> std::io::Result<Vec<Marker>> {
+    let saved = save_song_timeline_to_file(songs_file, slug, markers, &set.instrument)?;
+    let mut records = read_song_preset_sets_from_file(songs_file, slug)?;
+    if let Some(idx) = find_preset_set_record_idx(&records, set) {
+        if records[idx].timeline.is_some() {
+            records[idx].timeline = None;
+            save_song_preset_sets_to_file(songs_file, slug, &records)?;
+        }
+    }
+    Ok(saved)
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct SongInfo {
@@ -817,8 +930,7 @@ pub fn pick_default_mix_instrument(preferred: &str, tracks: &BTreeMap<String, St
 }
 
 pub fn serialize_markers(markers: &[Marker]) -> Value {
-    let mut sorted = markers.to_vec();
-    sorted.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.scene.cmp(&b.scene)));
+    let sorted = sort_markers(markers);
     Value::Array(
         sorted
             .into_iter()
@@ -849,8 +961,7 @@ pub fn save_song_timeline_to_file(
     } else {
         "bass"
     };
-    let mut sorted = markers.to_vec();
-    sorted.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.scene.cmp(&b.scene)));
+    let sorted = sort_markers(markers);
     let payload = serialize_markers(&sorted);
     let target = fs::canonicalize(songs_file).unwrap_or_else(|_| songs_file.to_path_buf());
     let text = fs::read_to_string(&target)?;
@@ -2379,6 +2490,201 @@ mod tests {
         let after_empty: Value =
             serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
         assert!(after_empty["songs"][0].get("preset_sets").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_manual_preset_set_timeline_seed_and_isolated_override() {
+        let dir = mk_temp_dir("pset_tl_manual");
+        let (songs_file, _) = seed_legacy_songs_json(&dir);
+        let song_default = vec![
+            Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
+            Marker { time: 30.0, scene: 2, label: "Verse".to_string() },
+        ];
+        save_song_timeline_to_file(&songs_file, "schism", &song_default, "bass").unwrap();
+
+        let rec1 = create_manual_preset_set(
+            &songs_file,
+            "schism",
+            "Main Rig",
+            "bass",
+            &["u1".to_string(), "u2".to_string()],
+        )
+        .unwrap();
+        let rec2 = create_manual_preset_set(
+            &songs_file,
+            "schism",
+            "Alt Rig",
+            "bass",
+            &["u3".to_string(), "u4".to_string()],
+        )
+        .unwrap();
+
+        let linked = LinkedPresets {
+            bass: vec![
+                mk_preset("P1", "u1", "AI Bass"),
+                mk_preset("P2", "u2", "AI Bass"),
+                mk_preset("P3", "u3", "AI Bass"),
+                mk_preset("P4", "u4", "AI Bass"),
+            ],
+            guitar: Vec::new(),
+        };
+        let raw_before: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let tls_before = parse_song_timelines(&raw_before["songs"][0]);
+        let sets_before = resolve_song_preset_sets(&raw_before["songs"][0], &linked);
+        let set1 = sets_before.iter().find(|s| s.id == rec1.id).unwrap();
+        // Copy-on-create seeding: without override, effective timeline equals Song default
+        assert!(set1.timeline_override.is_none());
+        assert_eq!(set1.effective_timeline(&tls_before), song_default.as_slice());
+        assert!(!preset_set_has_divergence(set1, &tls_before));
+
+        // Edit set1 timeline (unsorted input gets sorted, scene 6 allowed)
+        let custom = vec![
+            Marker { time: 45.0, scene: 6, label: "Bridge".to_string() },
+            Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
+        ];
+        let saved = save_preset_set_timeline_to_file(&songs_file, "schism", set1, &custom).unwrap();
+        assert_eq!(saved[0].time, 0.0);
+        assert_eq!(saved[1].scene, 6);
+
+        let raw_after: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let tls_after = parse_song_timelines(&raw_after["songs"][0]);
+        // Song default is unchanged
+        assert_eq!(tls_after.get("bass"), song_default.as_slice());
+        let sets_after = resolve_song_preset_sets(&raw_after["songs"][0], &linked);
+        let set1_after = sets_after.iter().find(|s| s.id == rec1.id).unwrap();
+        let set2_after = sets_after.iter().find(|s| s.id == rec2.id).unwrap();
+        assert!(preset_set_has_divergence(set1_after, &tls_after));
+        assert_eq!(set1_after.effective_timeline(&tls_after), saved.as_slice());
+        // Other manual set remains un-diverged on Song default
+        assert!(!preset_set_has_divergence(set2_after, &tls_after));
+        assert_eq!(set2_after.effective_timeline(&tls_after), song_default.as_slice());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_auto_grouped_auto_persist_reset_and_promote_song_default() {
+        let dir = mk_temp_dir("pset_tl_auto_reset_promote");
+        let (songs_file, _) = seed_legacy_songs_json(&dir);
+        let song_default = vec![
+            Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
+            Marker { time: 20.0, scene: 2, label: "Verse".to_string() },
+        ];
+        save_song_timeline_to_file(&songs_file, "schism", &song_default, "bass").unwrap();
+
+        let linked = LinkedPresets {
+            bass: vec![
+                mk_preset("Tool - Schism - Rig (1/2)", "a1", "AI Bass"),
+                mk_preset("Tool - Schism - Rig (2/2)", "a2", "AI Bass"),
+                mk_preset("Other - A", "m1", "AI Bass"),
+                mk_preset("Other - B", "m2", "AI Bass"),
+            ],
+            guitar: Vec::new(),
+        };
+        let manual = create_manual_preset_set(
+            &songs_file,
+            "schism",
+            "Other Rig",
+            "bass",
+            &["m1".to_string(), "m2".to_string()],
+        )
+        .unwrap();
+        let manual_tl = vec![Marker { time: 5.0, scene: 3, label: "ManualOnly".to_string() }];
+
+        let raw0: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let sets0 = resolve_song_preset_sets(&raw0["songs"][0], &linked);
+        let auto_set = sets0
+            .iter()
+            .find(|s| s.origin == PresetSetOrigin::AutoGrouped)
+            .unwrap()
+            .clone();
+        let manual_set = sets0.iter().find(|s| s.id == manual.id).unwrap().clone();
+        save_preset_set_timeline_to_file(&songs_file, "schism", &manual_set, &manual_tl).unwrap();
+
+        // First edit on auto-grouped set auto-creates an origin:"auto" record keyed by deterministic id/members
+        let edit1 = vec![
+            Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
+            Marker { time: 20.0, scene: 5, label: "Verse P2".to_string() },
+        ];
+        save_preset_set_timeline_to_file(&songs_file, "schism", &auto_set, &edit1).unwrap();
+
+        // Second edit updates in place without duplicating rows
+        let edit2 = vec![
+            Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
+            Marker { time: 22.5, scene: 6, label: "Chorus P2".to_string() },
+        ];
+        save_preset_set_timeline_to_file(&songs_file, "schism", &auto_set, &edit2).unwrap();
+
+        let raw_edited: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let ps_arr = raw_edited["songs"][0]["preset_sets"].as_array().unwrap();
+        assert_eq!(ps_arr.len(), 2, "must not duplicate auto-grouped record");
+        let auto_json = ps_arr
+            .iter()
+            .find(|v| v["origin"] == "auto")
+            .expect("auto override record");
+        assert_eq!(auto_json["id"], auto_preset_set_id(&["a1".to_string(), "a2".to_string()]));
+        assert_eq!(auto_json["members"], json!(["a1", "a2"]));
+        // Song default untouched
+        assert_eq!(parse_song_timelines(&raw_edited["songs"][0]).get("bass"), song_default.as_slice());
+
+        // Reset auto-grouped set restores Song default and removes "timeline" key (clearing divergence)
+        let reset_tls = reset_preset_set_timeline_to_file(&songs_file, "schism", &auto_set).unwrap();
+        assert_eq!(reset_tls, song_default);
+        let raw_reset: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let auto_reset_json = raw_reset["songs"][0]["preset_sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["origin"] == "auto")
+            .unwrap();
+        assert!(auto_reset_json.get("timeline").is_none());
+        let sets_reset = resolve_song_preset_sets(&raw_reset["songs"][0], &linked);
+        let auto_after_reset = sets_reset.iter().find(|s| s.id == auto_set.id).unwrap();
+        assert!(!preset_set_has_divergence(
+            auto_after_reset,
+            &parse_song_timelines(&raw_reset["songs"][0]),
+        ));
+
+        // Resetting an auto-grouped set that has no persisted record yet is a clean no-op
+        let dir2 = mk_temp_dir("pset_tl_auto_noop_reset");
+        let (songs_file2, _) = seed_legacy_songs_json(&dir2);
+        save_song_timeline_to_file(&songs_file2, "schism", &song_default, "bass").unwrap();
+        let noop_tls = reset_preset_set_timeline_to_file(&songs_file2, "schism", &auto_set).unwrap();
+        assert_eq!(noop_tls, song_default);
+        let raw2: Value = serde_json::from_str(&fs::read_to_string(&songs_file2).unwrap()).unwrap();
+        assert!(raw2["songs"][0].get("preset_sets").is_none());
+        let _ = fs::remove_dir_all(&dir2);
+
+        // Edit auto-grouped set again, then Save as Song default promotes it and clears divergence
+        save_preset_set_timeline_to_file(&songs_file, "schism", &auto_set, &edit2).unwrap();
+        let promoted =
+            promote_preset_set_timeline_to_song_default(&songs_file, "schism", &auto_set, &edit2)
+                .unwrap();
+        assert_eq!(promoted, edit2);
+        let raw_promoted: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let tls_promoted = parse_song_timelines(&raw_promoted["songs"][0]);
+        assert_eq!(tls_promoted.get("bass"), edit2.as_slice());
+        let sets_promoted = resolve_song_preset_sets(&raw_promoted["songs"][0], &linked);
+        let auto_promoted = sets_promoted.iter().find(|s| s.id == auto_set.id).unwrap();
+        assert!(auto_promoted.timeline_override.is_none());
+        assert!(!preset_set_has_divergence(auto_promoted, &tls_promoted));
+        // Unrelated manual set keeps its own independent override untouched
+        let manual_promoted = sets_promoted.iter().find(|s| s.id == manual.id).unwrap();
+        assert_eq!(manual_promoted.effective_timeline(&tls_promoted), manual_tl.as_slice());
+
+        // Single-preset/No-effect save_song_timeline_to_file still updates Song official default directly
+        let solo_edit = vec![Marker { time: 0.0, scene: 4, label: "SoloDefault".to_string() }];
+        save_song_timeline_to_file(&songs_file, "schism", &solo_edit, "bass").unwrap();
+        let raw_solo: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(parse_song_timelines(&raw_solo["songs"][0]).get("bass"), solo_edit.as_slice());
 
         let _ = fs::remove_dir_all(&dir);
     }
