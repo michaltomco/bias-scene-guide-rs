@@ -2,4 +2,4 @@
 export GDK_BACKEND=wayland
 export GSK_RENDERER=cairo
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-exec "$SCRIPT_DIR/target/release/bias-scene-guide-rs" "$@"
+exec "$SCRIPT_DIR/target/release/fretline" "$@"

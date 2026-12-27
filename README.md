@@ -1,6 +1,6 @@
-# BIAS Scene Guide (Rust)
+# Fretline
 
-Fast, native Rust + GTK4 + Cairo play-along guide and dry DI loop recorder for BIAS FX 2 on Linux/Wayland (Hyprland + PipeWire).
+Fast, native Rust + GTK4 + Cairo guitar & bass practice studio with first-class BIAS FX 2 integration on Linux/Wayland (Hyprland + PipeWire).
 
 ## Features
 
@@ -26,21 +26,21 @@ Fast, native Rust + GTK4 + Cairo play-along guide and dry DI loop recorder for B
 
 ```bash
 cargo build --release
-./bias-scene-guide-rs
+./fretline
 ```
 
 To jump straight into the **Record** drawer for a **Song** (or forward to an already-running instance over IPC):
 
 ```bash
-./bias-scene-guide-rs --record <slug-or-playalong-dir>
+./fretline --record <slug-or-playalong-dir>
 ```
 
 To separate or re-separate a **Song**'s 9 lossless 48 kHz FLAC **Audio Mixes** from the CLI (or open **Songs → + Add / Separate Song** in the app):
 
 ```bash
-./bias-scene-guide-rs separate --url "<url>" --slug "<slug>" --title "<Band - Song>" --register
-./bias-scene-guide-rs separate --input "/path/to/song.flac" --slug "<slug>" --title "<Band - Song>" --register
-./bias-scene-guide-rs separate --reseparate --slug "<slug>" [--quality fast]
+./fretline separate --url "<url>" --slug "<slug>" --title "<Band - Song>" --register
+./fretline separate --input "/path/to/song.flac" --slug "<slug>" --title "<Band - Song>" --register
+./fretline separate --reseparate --slug "<slug>" [--quality fast]
 ```
 
 Model checkpoints live outside git in `~/.local/share/bias-stems/models/`.
@@ -55,7 +55,7 @@ Metadata (`songs.json`, `midi.json`, and custom BIAS FX 2 preset JSONs) is store
 ./sync-data sync-midi [--live] [--force]
 ```
 
-Audio mixes (`.flac`, `.wav`, `.f32`) and imported Guitar Pro **Tabs** live locally under `~/Documents/BIAS-FX2/` and are gitignored.
+Audio mixes (`.flac`, `.wav`, `.f32`) and imported Guitar Pro **Tabs** live locally under `~/Documents/BIAS-FX2/` and are gitignored. Local data and state paths (`~/Documents/BIAS-FX2/`, `~/.local/share/bias-guide/`, and `~/.local/share/bias-stems/`) remain unchanged for compatibility.
 
 ## License
 

@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-GitHub Issues on `michaltomco/bias-scene-guide-rs` via `gh`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `michaltomco/fretline` via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

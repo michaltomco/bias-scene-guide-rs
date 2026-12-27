@@ -24,19 +24,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
-name = "bias-scene-guide-rs"
-version = "0.1.0"
-dependencies = [
- "claxon",
- "gtk4",
- "libc",
- "pangocairo",
- "quick-xml",
- "serde_json",
- "zip",
-]
-
-[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -142,6 +129,19 @@ checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+]
+
+[[package]]
+name = "fretline"
+version = "0.1.0"
+dependencies = [
+ "claxon",
+ "gtk4",
+ "libc",
+ "pangocairo",
+ "quick-xml",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]

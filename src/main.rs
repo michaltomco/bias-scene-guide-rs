@@ -141,7 +141,7 @@ fn main() {
             std::process::exit(stems::cmd_separate(&args));
         }
         CliAction::RunGui { record } => {
-            let lock_path = util::runtime_dir().join("bias-guide.lock");
+            let lock_path = util::runtime_dir().join("fretline.lock");
             let lock_file = OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -156,7 +156,7 @@ fn main() {
                     }
                 }
                 eprintln!(
-                    "bias-scene-guide is already running (lock held: {})",
+                    "fretline is already running (lock held: {})",
                     lock_path.display()
                 );
                 return;

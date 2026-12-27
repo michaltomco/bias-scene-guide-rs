@@ -1181,7 +1181,7 @@ impl PlayMetronome {
         let state_ref = self.state.clone();
 
         thread::spawn(move || {
-            let node = format!("bias_guide_metro_{}", std::process::id());
+            let node = format!("fretline_metro_{}", std::process::id());
             let mut proc = match spawn_pw_cat_playback(&node) {
                 Ok(c) => c,
                 Err(_) => {
@@ -1541,7 +1541,7 @@ pub fn play_click_preview(sound: MetronomeSound, volume_pct: f32) {
         return;
     }
     thread::spawn(move || {
-        let node = format!("bias_guide_metro_preview_{}", std::process::id());
+        let node = format!("fretline_metro_preview_{}", std::process::id());
         let Ok(mut proc) = spawn_pw_cat_playback(&node) else {
             return;
         };

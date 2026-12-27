@@ -229,12 +229,12 @@ mod tests {
     #[test]
     fn test_parse_pw_links_both_directions() {
         let sample = format!(
-            "{MIC1}\n  |-> {BIAS_IN}\n{SPK_FL}\n  |<- {BIAS_OUT1}\n  |<- BIAS Scene Guide:output_FL\n"
+            "{MIC1}\n  |-> {BIAS_IN}\n{SPK_FL}\n  |<- {BIAS_OUT1}\n  |<- Fretline:output_FL\n"
         );
         let links = parse_pw_links(&sample);
         assert!(links.contains(&(MIC1.to_string(), BIAS_IN.to_string())));
         assert!(links.contains(&(BIAS_OUT1.to_string(), SPK_FL.to_string())));
-        assert!(links.contains(&("BIAS Scene Guide:output_FL".to_string(), SPK_FL.to_string())));
+        assert!(links.contains(&("Fretline:output_FL".to_string(), SPK_FL.to_string())));
         assert_eq!(links.len(), 3);
     }
 

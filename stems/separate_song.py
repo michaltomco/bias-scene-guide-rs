@@ -26,7 +26,7 @@ Produces 16-bit 48 kHz stereo FLAC files in <out-dir>/<slug>/:
   - vocals.flac, no_vocals.flac
   - drums.flac, no_drums.flac
 and optionally registers/updates <out-dir>/songs.json (resolving symlinks so
-live links into bias-scene-guide-rs/data/songs.json stay intact).
+live links into fretline/data/songs.json stay intact).
 """
 
 from __future__ import annotations
@@ -294,7 +294,7 @@ def load_tmp_npy(path: Path) -> np.ndarray:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Phase 2 3-stage SOTA GPU Audio Mix separator for BIAS Scene Guide")
+    ap = argparse.ArgumentParser(description="Phase 2 3-stage SOTA GPU Audio Mix separator for Fretline")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--url", help="YouTube URL or video ID to download via yt-dlp")
     src.add_argument("--input", type=Path, help="Local audio file path")

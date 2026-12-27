@@ -4,6 +4,7 @@ use crate::bias_library::{
 use crate::util::{atomic_write_json, read_json_optional, songs_file_path};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
@@ -30,13 +31,16 @@ impl SyncContext {
 }
 
 pub fn resolve_repo_dir_from(
-    env_dir: Option<&Path>,
+    get_env: impl Fn(&str) -> Option<OsString>,
     exe: Option<&Path>,
     cwd: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    let env_dir = ["FRETLINE_REPO_DIR", "BIAS_GUIDE_REPO_DIR"]
+        .into_iter()
+        .find_map(|key| get_env(key).filter(|v| !v.is_empty()).map(PathBuf::from));
     if let Some(dir) = env_dir {
         if dir.is_dir() {
-            return Ok(dir.to_path_buf());
+            return Ok(dir);
         }
     }
     if let Some(exe_path) = exe {
@@ -58,16 +62,15 @@ pub fn resolve_repo_dir_from(
         }
     }
     Err(
-        "Could not locate repository directory. Set BIAS_GUIDE_REPO_DIR or run from the repository root."
+        "Could not locate repository directory. Set FRETLINE_REPO_DIR or run from the repository root."
             .to_string(),
     )
 }
 
 pub fn resolve_repo_dir() -> Result<PathBuf, String> {
-    let env_dir = std::env::var_os("BIAS_GUIDE_REPO_DIR").map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     let cwd = std::env::current_dir().ok();
-    resolve_repo_dir_from(env_dir.as_deref(), exe.as_deref(), cwd.as_deref())
+    resolve_repo_dir_from(|k| std::env::var_os(k), exe.as_deref(), cwd.as_deref())
 }
 
 fn timestamp() -> String {
@@ -768,43 +771,91 @@ mod tests {
 
     #[test]
     fn test_resolve_repo_dir_priority_and_errors() {
-        let env_repo = TestDir::new("env");
+        let fretline_repo = TestDir::new("fretline_env");
+        let legacy_repo = TestDir::new("legacy_env");
         let exe_repo = TestDir::new("exe");
         let cwd_repo = TestDir::new("cwd");
         let empty = TestDir::new("empty");
 
         fs::write(exe_repo.0.join("Cargo.toml"), "[package]\n").unwrap();
-        let fake_exe = exe_repo.0.join("target/release/bias-scene-guide-rs");
+        let fake_exe = exe_repo.0.join("target/release/fretline");
         fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
 
         fs::write(cwd_repo.0.join("Cargo.toml"), "[package]\n").unwrap();
 
-        // 1. BIAS_GUIDE_REPO_DIR wins when it is an existing directory.
+        let make_env = |fretline: Option<&std::ffi::OsStr>, legacy: Option<&std::ffi::OsStr>| {
+            let f = fretline.map(|v| v.to_os_string());
+            let l = legacy.map(|v| v.to_os_string());
+            move |key: &str| match key {
+                "FRETLINE_REPO_DIR" => f.clone(),
+                "BIAS_GUIDE_REPO_DIR" => l.clone(),
+                _ => None,
+            }
+        };
+
+        // 1. FRETLINE_REPO_DIR wins over BIAS_GUIDE_REPO_DIR, exe, and cwd.
         assert_eq!(
-            resolve_repo_dir_from(Some(&env_repo.0), Some(&fake_exe), Some(&cwd_repo.0)),
-            Ok(env_repo.0.clone())
+            resolve_repo_dir_from(
+                make_env(Some(fretline_repo.0.as_os_str()), Some(legacy_repo.0.as_os_str())),
+                Some(&fake_exe),
+                Some(&cwd_repo.0),
+            ),
+            Ok(fretline_repo.0.clone())
         );
 
-        // 2. Falls back to executable ancestor containing Cargo.toml.
+        // 2. Falls back to BIAS_GUIDE_REPO_DIR when FRETLINE_REPO_DIR is unset.
+        assert_eq!(
+            resolve_repo_dir_from(
+                make_env(None, Some(legacy_repo.0.as_os_str())),
+                Some(&fake_exe),
+                Some(&cwd_repo.0),
+            ),
+            Ok(legacy_repo.0.clone())
+        );
+
+        // 3. Falls back to BIAS_GUIDE_REPO_DIR when FRETLINE_REPO_DIR is empty.
+        assert_eq!(
+            resolve_repo_dir_from(
+                make_env(Some(std::ffi::OsStr::new("")), Some(legacy_repo.0.as_os_str())),
+                Some(&fake_exe),
+                Some(&cwd_repo.0),
+            ),
+            Ok(legacy_repo.0.clone())
+        );
+
+        // 4. Non-empty nonexistent FRETLINE_REPO_DIR does not fall back to BIAS_GUIDE_REPO_DIR;
+        //    it falls through to executable ancestor containing Cargo.toml.
         let missing_env = empty.0.join("does-not-exist");
         assert_eq!(
-            resolve_repo_dir_from(Some(&missing_env), Some(&fake_exe), Some(&cwd_repo.0)),
+            resolve_repo_dir_from(
+                make_env(Some(missing_env.as_os_str()), Some(legacy_repo.0.as_os_str())),
+                Some(&fake_exe),
+                Some(&cwd_repo.0),
+            ),
             Ok(exe_repo.0.clone())
         );
 
-        // 3. Falls back to current working directory containing Cargo.toml.
-        let unrelated_exe = empty.0.join("bin/bias-scene-guide-rs");
+        // 5. Falls back to current working directory containing Cargo.toml.
+        let unrelated_exe = empty.0.join("bin/fretline");
         assert_eq!(
-            resolve_repo_dir_from(None, Some(&unrelated_exe), Some(&cwd_repo.0)),
+            resolve_repo_dir_from(
+                make_env(None, None),
+                Some(&unrelated_exe),
+                Some(&cwd_repo.0),
+            ),
             Ok(cwd_repo.0.clone())
         );
 
-        // 4. Returns Err when no candidate resolves (no hardcoded personal fallback).
-        let err = resolve_repo_dir_from(None, Some(&unrelated_exe), Some(&empty.0))
-            .expect_err("should fail when no repo dir is found");
+        // 6. Returns Err when no candidate resolves (no hardcoded personal fallback).
+        let err = resolve_repo_dir_from(
+            make_env(None, None),
+            Some(&unrelated_exe),
+            Some(&empty.0),
+        )
+        .expect_err("should fail when no repo dir is found");
         assert!(
-            err.contains("BIAS_GUIDE_REPO_DIR"),
-            "error should mention BIAS_GUIDE_REPO_DIR, got: {err}"
+            err.contains("FRETLINE_REPO_DIR"),
+            "error should mention FRETLINE_REPO_DIR, got: {err}"
         );
     }
 

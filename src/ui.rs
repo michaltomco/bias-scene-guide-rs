@@ -12204,7 +12204,7 @@ fn render_song_info(
 pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> glib::MainLoop {
     gtk4::init().expect("Failed to initialize GTK4");
     let win = Window::new();
-    win.set_title(Some("BIAS Scene Guide"));
+    win.set_title(Some("Fretline"));
     win.set_resizable(true);
     win.set_decorated(false);
 
@@ -13818,7 +13818,7 @@ mod tests {
             origin: song_catalog::PresetSetOrigin::AutoGrouped,
         };
         let tmp = std::env::temp_dir().join(format!(
-            "bias_scene_guide_rec_seed_input_{}",
+            "fretline_rec_seed_input_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp);

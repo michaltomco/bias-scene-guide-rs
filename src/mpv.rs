@@ -196,7 +196,7 @@ impl MpvTransport for UnixSocketMpvTransport {
             "--keep-open=yes",
             "--ao=pipewire",
             "--audio-buffer=0.05",
-            "--audio-client-name=BIAS Scene Guide",
+            "--audio-client-name=Fretline",
             "--audio-pitch-correction=yes",
             &format!("--speed={:.4}", clamp_speed(cfg.speed)),
             &format!("--volume={:.1}", cfg.volume),

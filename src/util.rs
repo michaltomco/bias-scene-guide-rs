@@ -32,7 +32,7 @@ pub fn playalong_dir_path() -> PathBuf {
 }
 
 pub fn ctl_sock_path() -> PathBuf {
-    runtime_dir().join("bias-guide-ctl.sock")
+    runtime_dir().join("fretline-ctl.sock")
 }
 
 pub fn mtime_secs(p: &Path) -> Option<u64> {
