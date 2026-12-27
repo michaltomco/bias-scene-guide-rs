@@ -1,0 +1,2850 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE (throwaway, ticket #57):
+  "Four structurally different UI variants of Play-mode Practice Recording and in-mix self-review,
+   switchable via ?variant=A|B|C|D (default D: Hybrid A Controls + B Popover), hosted inside the real Play-mode window chrome."
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practice Recording Prototype (#57) — Variants A / B / C / D</title>
+<style>
+  :root {
+    --bg-win: #191919;
+    --bg-panel: #222222;
+    --bg-deep: #161616;
+    --bg-tab: #121212;
+    --bg-pop: #1e1e1e;
+    --bg-btn: #2c2c2c;
+    --bg-btn-hov: #383838;
+    --bd-sub: #2b2b2b;
+    --bd-mid: #363636;
+    --bd-hi: #444444;
+    --fg: #efefef;
+    --fg-mut: #b0b0b0;
+    --fg-dim: #888888;
+    --fg-faint: #6e6e6e;
+    --amber: #ea9e24;
+    --amber-hi: #f6b84a;
+    --red: #eb5752;
+    --red-soft: #f08a86;
+    --green: #3dc775;
+    --green-soft: #67d694;
+    --cyan: #5cbdb8;
+    --cyan-soft: #82d4cf;
+    --coral: #e07557;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #101010;
+    color: var(--fg);
+    font: 13px/1.35 var(--sans);
+    min-height: 100vh;
+  }
+
+  body {
+    padding: 0 16px 88px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+
+  /* ── Prototype Harness Bar (outside simulated app) ─────────────────────── */
+  .harness {
+    width: 100%;
+    max-width: 1280px;
+    background: #171a20;
+    border-bottom: 1px solid #2c3544;
+    border-left: 1px solid #242c38;
+    border-right: 1px solid #242c38;
+    border-radius: 0 0 10px 10px;
+    padding: 8px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    font-size: 11px;
+    color: #b8c4d6;
+  }
+  .harness-badge {
+    background: #2b3f60;
+    color: #dbe8ff;
+    font: 700 10px var(--mono);
+    letter-spacing: 0.4px;
+    padding: 3px 7px;
+    border-radius: 4px;
+    text-transform: uppercase;
+  }
+  .h-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .h-lbl {
+    font: 700 10px var(--sans);
+    letter-spacing: 0.4px;
+    color: #7e8ea8;
+    text-transform: uppercase;
+  }
+  .h-btn, .h-sel {
+    background: #202632;
+    color: #dbe4f3;
+    border: 1px solid #354155;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font: 600 11px var(--sans);
+    cursor: pointer;
+    height: 24px;
+  }
+  .h-btn:hover, .h-sel:hover { background: #2a3344; }
+  .h-btn.on {
+    background: #35507d;
+    border-color: #6389c7;
+    color: #fff;
+  }
+  .h-btn.warn-on {
+    background: rgba(235, 87, 82, 0.2);
+    border-color: var(--red);
+    color: #ffc2c0;
+  }
+  .h-chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    user-select: none;
+    font-weight: 600;
+  }
+  .h-chk input { accent-color: var(--amber); margin: 0; }
+
+  /* ── Simulated App Window (APP_CSS tokens) ─────────────────────────────── */
+  .app-shell {
+    width: 1040px;
+    max-width: calc(100vw - 32px);
+    background: var(--bg-win);
+    border: 1px solid #2e2e2e;
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    position: relative;
+    transition: width 160ms ease;
+  }
+
+  .app-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 2px;
+  }
+  .hdr-left { width: 32px; }
+  .song-title-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+  }
+  .song-btn {
+    background: transparent;
+    color: var(--fg);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 2px 10px;
+    font: 700 16px var(--sans);
+    cursor: default;
+  }
+  .preset-hint {
+    font: 10px var(--sans);
+    color: #9a9a9a;
+  }
+  .app-settings-btn {
+    background: var(--bg-btn);
+    color: var(--fg-mut);
+    border: 0;
+    border-radius: 8px;
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .app-settings-btn:hover { background: var(--bg-btn-hov); color: var(--fg); }
+
+  /* ── Player Panel ──────────────────────────────────────────────────────── */
+  .player {
+    background: var(--bg-panel);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    position: relative;
+  }
+
+  /* Row 1: 9-icon Audio Mix bar */
+  .seg-group {
+    background: var(--bg-deep);
+    border-radius: 8px;
+    padding: 2px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    align-self: center;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .seg-sep {
+    width: 1px;
+    height: 18px;
+    background: #2a2a2a;
+    margin: 0 2px;
+  }
+  .seg-btn {
+    background: transparent;
+    color: var(--fg-mut);
+    border: 0;
+    border-radius: 6px;
+    font: 700 11px var(--sans);
+    min-width: 60px;
+    height: 26px;
+    padding: 0 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--fg); background: #2a2a2a; }
+  .seg-btn.seg-on { background: var(--amber); color: #141414; }
+  .seg-dot {
+    width: 6px; height: 6px; border-radius: 99px; background: currentColor; opacity: 0.7;
+  }
+
+  /* Row 2: Playback Timeline */
+  .timeline-wrap {
+    width: 100%;
+    height: 26px;
+    position: relative;
+  }
+  .timeline-canvas {
+    width: 100%;
+    height: 26px;
+    display: block;
+    cursor: pointer;
+  }
+
+  /* Row 3: Timestamps + Centered Meta Badge */
+  .meta-row {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    min-height: 20px;
+    gap: 8px;
+  }
+  .tcode {
+    font: 600 11px var(--mono);
+    color: var(--fg-dim);
+  }
+  .tcode.right { text-align: right; }
+  .meta-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 20px;
+  }
+  .count-in-badge {
+    background: var(--amber);
+    color: #141414;
+    border-radius: 4px;
+    font: 700 11px var(--mono);
+    padding: 1px 9px;
+  }
+  .warn-badge {
+    background: rgba(235, 87, 82, 0.16);
+    color: var(--red-soft);
+    border: 1px solid rgba(235, 87, 82, 0.5);
+    border-radius: 4px;
+    font: 700 10px var(--sans);
+    padding: 1px 8px;
+    letter-spacing: 0.2px;
+  }
+  .live-badge {
+    background: rgba(235, 87, 82, 0.22);
+    color: #ff9c98;
+    border: 1px solid var(--red);
+    border-radius: 4px;
+    font: 700 10px var(--mono);
+    padding: 1px 8px;
+    animation: pulse 1.1s ease-in-out infinite;
+  }
+  .ok-badge {
+    background: rgba(61, 199, 117, 0.14);
+    color: var(--green-soft);
+    border: 1px solid rgba(61, 199, 117, 0.4);
+    border-radius: 4px;
+    font: 600 10px var(--mono);
+    padding: 1px 8px;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+
+  /* Row 4: Toolbar */
+  .controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    position: relative;
+  }
+  .ctrl-cluster {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+  .ctrl-center {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    justify-content: center;
+    flex: 1;
+    min-width: 0;
+  }
+  .tb-btn {
+    background: var(--bg-btn);
+    color: var(--fg-mut);
+    border: 0;
+    border-radius: 8px;
+    min-width: 30px;
+    height: 30px;
+    padding: 0 7px;
+    font: 600 11px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tb-btn:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .tb-btn.on { background: var(--amber); color: #141414; }
+  .tb-btn.on:hover { background: #f0ab3a; }
+  .tb-btn.live { background: var(--red); color: #141414; }
+  .tb-btn.bias-vis { background: var(--amber); color: #141414; }
+  .tb-btn.bias-off {
+    background: #251d1d;
+    color: var(--red-soft);
+    border: 1px solid rgba(235, 87, 82, 0.45);
+  }
+  .tb-btn.play-btn { min-width: 36px; }
+  .tb-btn.step-btn { min-width: 26px; padding: 0 5px; font-size: 10px; }
+  .tb-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .tb-btn.di-rec-btn {
+    border: 1px solid #3c3c3c;
+    font: 700 10px var(--sans);
+    padding: 0 8px;
+  }
+
+  /* Sibling Recall Buffer Pill */
+  .recall-pill {
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-mid);
+    color: var(--fg-mut);
+    border-radius: 99px;
+    height: 26px;
+    padding: 0 9px;
+    font: 600 10px var(--mono);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 4px;
+    white-space: nowrap;
+  }
+  .recall-pill .rdot {
+    width: 7px; height: 7px; border-radius: 99px; background: var(--amber);
+  }
+  .recall-pill.paused {
+    opacity: 0.62;
+    border-color: rgba(235, 87, 82, 0.4);
+    color: var(--red-soft);
+  }
+  .recall-pill.paused .rdot { background: var(--red); }
+
+  /* Variant A: Transport Practice Rec button */
+  .var-a-rec-btn {
+    border-radius: 8px;
+    min-width: 34px;
+    height: 30px;
+    padding: 0 9px;
+    background: #2f2424;
+    border: 1px solid rgba(235, 87, 82, 0.5);
+    color: #ff9c98;
+    font: 700 11px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    margin-left: 3px;
+  }
+  .var-a-rec-btn:hover { background: #3e2828; color: #ffd2d0; }
+  .var-a-rec-btn.live {
+    background: var(--red);
+    border-color: var(--red);
+    color: #141414;
+    animation: pulse 1.1s ease-in-out infinite;
+  }
+  .var-a-rec-btn.has-rec {
+    border-color: var(--cyan);
+    color: var(--cyan-soft);
+    background: rgba(92, 189, 184, 0.12);
+  }
+  .var-a-rec-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    border-color: var(--bd-mid);
+    color: var(--fg-dim);
+    background: #232323;
+  }
+
+  /* Variant B: Anchor button (right-aligned floating popover) */
+  .var-b-anchor-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .var-b-btn {
+    border: 1px solid #3c3c3c;
+  }
+  .var-b-btn.pinned {
+    background: var(--amber);
+    border-color: var(--amber);
+    color: #141414;
+  }
+  .var-b-btn.has-rec:not(.pinned):not(.live) {
+    border-color: rgba(92, 189, 184, 0.65);
+    color: var(--cyan-soft);
+  }
+  .var-b-popover {
+    position: absolute;
+    top: calc(100% + 5px);
+    right: 0; /* DropdownAlign::End — right edge aligned to anchor button, expands leftward */
+    width: 430px;
+    max-width: calc(100vw - 56px);
+    background: var(--bg-pop);
+    border: 1px solid var(--bd-hi);
+    border-radius: 8px;
+    padding: 9px 10px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pop-align-tag {
+    font: 600 9px var(--mono);
+    color: var(--fg-faint);
+    letter-spacing: 0.3px;
+  }
+
+  /* Variant C: Split Pill */
+  .split-pill {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-btn);
+    border: 1px solid #3e3e3e;
+    border-radius: 8px;
+    overflow: hidden;
+    height: 30px;
+  }
+  .split-pill button {
+    border: 0;
+    background: transparent;
+    color: var(--fg-mut);
+    height: 100%;
+    padding: 0 8px;
+    font: 700 11px var(--sans);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .split-pill button:hover:not(:disabled) { background: var(--bg-btn-hov); color: var(--fg); }
+  .split-pill .sp-div { width: 1px; height: 18px; background: #424242; }
+  .split-pill .sp-rec { color: #ff9c98; }
+  .split-pill .sp-rec.live { background: var(--red); color: #141414; animation: pulse 1.1s ease-in-out infinite; }
+  .split-pill .sp-rec:disabled { opacity: 0.42; color: var(--fg-dim); cursor: not-allowed; }
+  .split-pill .sp-rev.on { background: var(--amber); color: #141414; }
+  .split-pill .sp-rev.has-rec:not(.on) { color: var(--cyan-soft); }
+
+  /* ── Shared mini controls ──────────────────────────────────────────────── */
+  .rec-dot {
+    width: 8px; height: 8px; border-radius: 99px; background: var(--red); display: inline-block;
+  }
+  .live .rec-dot { background: #141414; }
+  .mini-btn {
+    background: var(--bg-btn);
+    color: var(--fg);
+    border: 1px solid #3a3a3a;
+    border-radius: 5px;
+    height: 24px;
+    padding: 0 7px;
+    font: 600 11px var(--sans);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .mini-btn:hover:not(:disabled) { background: var(--bg-btn-hov); }
+  .mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .mini-btn.on { background: var(--amber); border-color: var(--amber); color: #141414; }
+  .mini-btn.cyan-on { background: var(--cyan); border-color: var(--cyan); color: #141414; }
+  .mini-btn.green-on { background: var(--green); border-color: var(--green); color: #141414; }
+  .mini-btn.red-on { background: var(--red); border-color: var(--red); color: #141414; }
+  .mini-btn.nudge {
+    min-width: 24px;
+    padding: 0 5px;
+    font: 700 10px var(--mono);
+  }
+  .mini-btn.ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--fg-dim);
+  }
+  .mini-btn.ghost:hover { background: #2c2c2c; color: var(--fg); }
+
+  .pill-seg {
+    display: inline-flex;
+    background: var(--bg-deep);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .pill-seg button {
+    border: 0;
+    background: transparent;
+    color: var(--fg-mut);
+    border-radius: 4px;
+    padding: 0 7px;
+    height: 20px;
+    font: 700 10px var(--sans);
+    cursor: pointer;
+  }
+  .pill-seg button:hover { color: var(--fg); background: #262626; }
+  .pill-seg button.on { background: var(--amber); color: #141414; }
+  .pill-seg button.on-cyan { background: var(--cyan); color: #141414; }
+
+  .range-amber {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    height: 16px;
+    cursor: pointer;
+  }
+  .range-amber::-webkit-slider-runnable-track {
+    height: 4px;
+    background: #141414;
+    border-radius: 2px;
+    border: 1px solid #303030;
+  }
+  .range-amber::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--amber);
+    margin-top: -4.5px;
+    border: 0;
+  }
+  .range-amber::-moz-range-track {
+    height: 4px;
+    background: #141414;
+    border-radius: 2px;
+    border: 1px solid #303030;
+  }
+  .range-amber::-moz-range-thumb {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--amber);
+    border: 0;
+  }
+  .range-cyan::-webkit-slider-thumb { background: var(--cyan); }
+  .range-cyan::-moz-range-thumb { background: var(--cyan); }
+
+  .offset-readout {
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-mid);
+    border-radius: 5px;
+    padding: 0 7px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    font: 700 11px var(--mono);
+    color: var(--fg);
+    min-width: 56px;
+    justify-content: center;
+  }
+  .offset-readout.nonzero {
+    border-color: rgba(234, 158, 36, 0.65);
+    color: var(--amber-hi);
+  }
+
+  .summary-chip {
+    font: 700 10px var(--mono);
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-sub);
+    color: var(--fg-mut);
+    white-space: nowrap;
+  }
+  .summary-chip.pocket { color: var(--green-soft); border-color: rgba(61, 199, 117, 0.45); background: rgba(61, 199, 117, 0.1); }
+  .summary-chip.rush { color: #ff9c8a; border-color: rgba(224, 117, 87, 0.5); background: rgba(224, 117, 87, 0.12); }
+  .summary-chip.drag { color: var(--cyan-soft); border-color: rgba(92, 189, 184, 0.5); background: rgba(92, 189, 184, 0.12); }
+
+  /* ── Variant A: Inline Groove Dock ─────────────────────────────────────── */
+  .dock-a {
+    background: #171717;
+    border: 1px solid #323232;
+    border-radius: 8px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dock-a-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .dock-a-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font: 700 10px var(--sans);
+    letter-spacing: 0.5px;
+    color: var(--fg-dim);
+    text-transform: uppercase;
+  }
+  .dock-a-wave {
+    width: 100%;
+    height: 76px;
+    display: block;
+    background: var(--bg-tab);
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .dock-a-ctrls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .ab-xfade {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-panel);
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    padding: 2px 8px;
+    height: 26px;
+  }
+  .ab-xfade-lbl {
+    font: 700 10px var(--sans);
+    color: var(--fg-dim);
+    white-space: nowrap;
+  }
+  .ab-xfade-lbl.hi-mix { color: var(--amber-hi); }
+  .ab-xfade-lbl.hi-rec { color: var(--cyan-soft); }
+
+  /* ── Variant B: Floating Popover internals ─────────────────────────────── */
+  .pop-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .pop-title {
+    font: 700 10px var(--sans);
+    letter-spacing: 0.6px;
+    color: var(--fg-dim);
+    text-transform: uppercase;
+  }
+  .bias-stopped-banner {
+    background: rgba(235, 87, 82, 0.14);
+    border: 1px solid rgba(235, 87, 82, 0.5);
+    border-radius: 6px;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: #ffc2c0;
+  }
+  .pass-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .pass-pill {
+    background: var(--bg-panel);
+    border: 1px solid var(--bd-mid);
+    color: var(--fg-mut);
+    border-radius: 5px;
+    font: 600 10px var(--mono);
+    height: 22px;
+    padding: 0 7px;
+    cursor: pointer;
+  }
+  .pass-pill:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .pass-pill.on { background: rgba(92, 189, 184, 0.18); border-color: var(--cyan); color: var(--cyan-soft); }
+
+  .pop-canvas {
+    width: 100%;
+    height: 54px;
+    display: block;
+    background: var(--bg-tab);
+    border: 1px solid var(--bd-sub);
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .pop-lollipop {
+    width: 100%;
+    height: 62px;
+    display: block;
+    background: var(--bg-tab);
+    border: 1px solid var(--bd-sub);
+    border-radius: 5px;
+  }
+  .mixer-row {
+    background: var(--bg-panel);
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    padding: 4px 7px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mixer-row.muted { opacity: 0.48; }
+  .mixer-name {
+    font: 700 10px var(--sans);
+    width: 82px;
+    color: var(--fg-mut);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ms-btn {
+    width: 21px;
+    height: 21px;
+    border-radius: 4px;
+    border: 1px solid #3a3a3a;
+    background: var(--bg-btn);
+    color: var(--fg-mut);
+    font: 700 10px var(--mono);
+    cursor: pointer;
+    padding: 0;
+  }
+  .ms-btn:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .ms-btn.m-on { background: var(--red); border-color: var(--red); color: #141414; }
+  .ms-btn.s-on { background: var(--amber); border-color: var(--amber); color: #141414; }
+  .mixer-pct {
+    font: 600 10px var(--mono);
+    color: var(--fg-dim);
+    width: 34px;
+    text-align: right;
+  }
+
+  /* ── Variant C: Timeline-Integrated Review Stage ───────────────────────── */
+  .stage-c {
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-sub);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .stage-c-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .stage-c-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 232px;
+    gap: 10px;
+    align-items: stretch;
+  }
+  @media (max-width: 780px) {
+    .stage-c-grid { grid-template-columns: 1fr; }
+  }
+  .stage-lanes {
+    background: var(--bg-tab);
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .lane-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font: 700 10px var(--sans);
+    color: var(--fg-dim);
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+  }
+  .stage-dual-canvas {
+    width: 100%;
+    height: 158px;
+    display: block;
+    cursor: crosshair;
+  }
+  .stage-inspector {
+    background: var(--bg-panel);
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .insp-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .insp-lbl {
+    font: 700 9px var(--sans);
+    letter-spacing: 0.6px;
+    color: var(--fg-dim);
+    text-transform: uppercase;
+  }
+  .ab-flip-btn {
+    height: 32px;
+    border-radius: 6px;
+    border: 1px solid rgba(92, 189, 184, 0.55);
+    background: rgba(92, 189, 184, 0.14);
+    color: var(--cyan-soft);
+    font: 700 11px var(--sans);
+    cursor: pointer;
+  }
+  .ab-flip-btn.showing-mix {
+    border-color: rgba(234, 158, 36, 0.6);
+    background: rgba(234, 158, 36, 0.14);
+    color: var(--amber-hi);
+  }
+
+  /* ── Tabs Drawer (collapsible Tab Timeline) ────────────────────────────── */
+  .tabs-drawer {
+    background: var(--bg-deep);
+    border-radius: 8px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .tabs-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .tabs-part-pill {
+    background: var(--bg-panel);
+    border: 1px solid var(--bd-mid);
+    color: var(--fg);
+    border-radius: 5px;
+    padding: 2px 8px;
+    font: 600 11px var(--sans);
+  }
+  .tabs-canvas {
+    width: 100%;
+    height: 112px;
+    display: block;
+    background: var(--bg-tab);
+    border: 1px solid #262626;
+    border-radius: 6px;
+  }
+
+  /* Empty state strip */
+  .empty-strip {
+    background: #171717;
+    border: 1px dashed #3a3a3a;
+    border-radius: 7px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    color: var(--fg-dim);
+    font-size: 12px;
+  }
+
+  /* ── Live State Inspector ──────────────────────────────────────────────── */
+  .state-panel {
+    width: 1040px;
+    max-width: calc(100vw - 32px);
+    background: #151515;
+    border: 1px solid #2b2b2b;
+    border-radius: 8px;
+    padding: 8px 12px;
+  }
+  .state-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    user-select: none;
+    font: 700 10px var(--mono);
+    letter-spacing: 0.5px;
+    color: #8f9bb0;
+    text-transform: uppercase;
+  }
+  .state-grid {
+    margin-top: 8px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 6px;
+  }
+  .st-cell {
+    background: #1d1d1d;
+    border: 1px solid #2a2a2a;
+    border-radius: 5px;
+    padding: 4px 8px;
+    transition: border-color 180ms ease, background 180ms ease;
+  }
+  .st-cell.changed {
+    border-color: var(--amber);
+    background: rgba(234, 158, 36, 0.11);
+  }
+  .st-k {
+    font: 600 9px var(--mono);
+    color: #777;
+    text-transform: uppercase;
+  }
+  .st-v {
+    font: 700 11px var(--mono);
+    color: var(--fg);
+    margin-top: 1px;
+    word-break: break-word;
+  }
+
+  /* ── Floating Prototype Switcher (prototype/UI.md) ─────────────────────── */
+  .proto-switcher {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #f4f6fb;
+    color: #131720;
+    border: 2px solid #2a3447;
+    border-radius: 999px;
+    padding: 5px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+    z-index: 90;
+    font: 700 12px var(--sans);
+  }
+  .ps-arrow {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 1px solid #c5cddb;
+    background: #ffffff;
+    color: #131720;
+    font: 700 14px var(--sans);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  .ps-arrow:hover { background: #e6ecf5; }
+  .ps-label {
+    min-width: 248px;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .ps-key {
+    background: #131720;
+    color: #f4f6fb;
+    font: 700 11px var(--mono);
+    padding: 1px 6px;
+    border-radius: 4px;
+    margin-right: 5px;
+  }
+  .ps-hint {
+    font: 600 10px var(--mono);
+    color: #5b6577;
+    margin-left: 4px;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Harness Bar (distinct from simulated app chrome) -->
+  <div class="harness" id="harnessBar">
+    <span class="harness-badge">Prototype #57 · Throwaway</span>
+    <div class="h-group">
+      <span class="h-lbl">BIAS FX 2</span>
+      <button class="h-btn on" id="hBiasBtn" type="button">Running (out_1/out_2)</button>
+    </div>
+    <div class="h-group">
+      <span class="h-lbl">Scope</span>
+      <button class="h-btn on" id="hScopeLoop" type="button">Loop (0:42–0:58)</button>
+      <button class="h-btn" id="hScopeSong" type="button">Full Song</button>
+    </div>
+    <div class="h-group">
+      <span class="h-lbl">Groove</span>
+      <select class="h-sel" id="hGrooveSel">
+        <option value="rushing">Slightly Rushing (−16 ms)</option>
+        <option value="pocket">In the Pocket (±4 ms)</option>
+        <option value="dragging">Dragging Chorus (+22 ms)</option>
+        <option value="latency">Uncompensated Latency (+36 ms)</option>
+      </select>
+    </div>
+    <div class="h-group">
+      <span class="h-lbl">Width</span>
+      <button class="h-btn" data-w="720" type="button">720</button>
+      <button class="h-btn" data-w="860" type="button">860</button>
+      <button class="h-btn on" data-w="1040" type="button">1040</button>
+      <button class="h-btn" data-w="1260" type="button">1260</button>
+    </div>
+    <label class="h-chk">
+      <input type="checkbox" id="hRecallChk" checked>
+      Show Recall Buffer pill
+    </label>
+    <button class="h-btn" id="hAudioBtn" type="button">Audio Preview: Off</button>
+  </div>
+
+  <!-- Simulated App Window -->
+  <div class="app-shell" id="appShell">
+    <div class="app-header">
+      <div class="hdr-left"></div>
+      <div class="song-title-wrap">
+        <div class="song-btn">Metallica — Master of Puppets <span style="color:#888;font-size:12px;">▾</span></div>
+        <div class="preset-hint">AI Guitar · Tight Thrash · 142 BPM</div>
+      </div>
+      <button class="app-settings-btn" title="App Settings (simulated)" type="button">⚙</button>
+    </div>
+
+    <div class="player" id="playerPanel">
+      <!-- Row 1: 9-icon Audio Mix Bar -->
+      <div class="seg-group" id="mixBar"></div>
+
+      <!-- Row 2: Playback Timeline -->
+      <div class="timeline-wrap">
+        <canvas class="timeline-canvas" id="timelineCanvas"></canvas>
+      </div>
+
+      <!-- Row 3: Timestamps & centered meta slot -->
+      <div class="meta-row">
+        <span class="tcode" id="timeCur">0:42.0</span>
+        <div class="meta-center" id="metaCenter"></div>
+        <span class="tcode right" id="timeTot">3:48</span>
+      </div>
+
+      <!-- Row 4: Play-mode Toolbar -->
+      <div class="controls-row" id="toolbarRow"></div>
+
+      <!-- Variant A Inline Groove Dock mounts here (above Tabs) -->
+      <div id="variantASlot"></div>
+
+      <!-- Lower Area: Variant C Stage OR Collapsible Tabs Drawer -->
+      <div id="lowerArea"></div>
+    </div>
+  </div>
+
+  <!-- Live State Inspector -->
+  <div class="state-panel" id="statePanel">
+    <div class="state-hdr" id="stateToggle">
+      <span>Live Prototype State (updates on every action)</span>
+      <span id="stateToggleIcon">▾ hide</span>
+    </div>
+    <div class="state-grid" id="stateGrid"></div>
+  </div>
+
+  <!-- Floating Bottom Switcher -->
+  <div class="proto-switcher" role="region" aria-label="Prototype Variant Switcher">
+    <button class="ps-arrow" id="psPrev" title="Previous variant (←)" type="button">←</button>
+    <div class="ps-label" id="psLabel"><span class="ps-key">A</span>Inline Groove Dock</div>
+    <button class="ps-arrow" id="psNext" title="Next variant (→)" type="button">→</button>
+    <span class="ps-hint">← →</span>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  const VARIANTS = [
+    { key: "A", name: "Inline Groove Dock" },
+    { key: "B", name: "Right-Side Floating Popover" },
+    { key: "C", name: "Timeline-Integrated Review Stage" },
+    { key: "D", name: "Hybrid (A Controls + B Popover)" },
+  ];
+
+  const AUDIO_MIXES = [
+    { id: "full", label: "Full" },
+    { id: "no_bass", label: "No Bass", sepBefore: true },
+    { id: "bass", label: "Bass" },
+    { id: "no_guitar", label: "No Guitar", sepBefore: true },
+    { id: "guitar", label: "Guitar" },
+    { id: "no_vocals", label: "No Vocals", sepBefore: true },
+    { id: "vocals", label: "Vocals" },
+    { id: "no_drums", label: "No Drums", sepBefore: true },
+    { id: "drums", label: "Drums" },
+  ];
+
+  const SONG_DURATION_S = 228.0; // 3:48
+  const LOOP_START_S = 42.0;
+  const LOOP_END_S = 58.0;
+  const BPM = 142;
+  const BEAT_S = 60 / BPM;
+  const SCENE_SPANS = [
+    { start: 0, end: 42, scene: 1, color: "#eb9e24" },
+    { start: 42, end: 98, scene: 2, color: "#e07557" },
+    { start: 98, end: 158, scene: 3, color: "#5cbdb8" },
+    { start: 158, end: 228, scene: 4, color: "#eb5752" },
+  ];
+
+  const GROOVE_PRESETS = {
+    rushing: { label: "Slightly Rushing", biasMs: -16, jitter: [2, -4, 3, -5, 1, -3, 4, -2] },
+    pocket: { label: "In the Pocket", biasMs: 1, jitter: [-3, 4, -2, 3, 5, -4, 2, -3] },
+    dragging: { label: "Dragging Chorus", biasMs: 22, jitter: [-3, 4, 2, -2, 5, 1, -4, 3] },
+    latency: { label: "Uncompensated Latency", biasMs: 36, jitter: [-2, 3, -1, 2, -3, 1, 2, -2] },
+  };
+
+  function readInitialVariant() {
+    try {
+      const q = new URLSearchParams(window.location.search).get("variant");
+      if (q && ["A", "B", "C", "D"].includes(q.toUpperCase())) return q.toUpperCase();
+    } catch (_) {}
+    const h = (window.location.hash || "").match(/variant=([ABCD])/i);
+    if (h) return h[1].toUpperCase();
+    return "D";
+  }
+
+  function writeVariantToUrl(key) {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("variant", key);
+      window.history.replaceState(null, "", url.toString());
+    } catch (_) {
+      try { window.location.hash = `variant=${key}`; } catch (_) {}
+    }
+  }
+
+  function buildBeatsForPreset(presetKey, passSalt = 0) {
+    const p = GROOVE_PRESETS[presetKey] || GROOVE_PRESETS.rushing;
+    const count = 16; // 4 bars of 4/4 for the chorus loop
+    const beats = [];
+    for (let i = 0; i < count; i++) {
+      const bar = 13 + Math.floor(i / 4);
+      const beatInBar = (i % 4) + 1;
+      const saltOffset = passSalt === 0 ? 0 : ((i * 7 + passSalt * 5) % 9) - 4;
+      const rawDeltaMs = Math.round(p.biasMs + p.jitter[i % p.jitter.length] + saltOffset);
+      const amp = 0.62 + 0.34 * ((beatInBar === 1 ? 1.0 : 0.65) + 0.2 * Math.sin(i * 1.7 + passSalt));
+      beats.push({ idx: i, label: `M${bar}.${beatInBar}`, isDownbeat: beatInBar === 1, rawDeltaMs, amp: Math.min(1, amp) });
+    }
+    return beats;
+  }
+
+  const state = {
+    variant: readInitialVariant(),
+    biasRunning: true,
+    scope: "loop", // "loop" | "song"
+    audioMix: "no_guitar",
+    groovePreset: "rushing",
+    windowWidth: 1040,
+    showRecallPill: true,
+    audioPreview: false,
+
+    captureStatus: "ready", // "idle" | "count_in" | "recording" | "ready"
+    countInBeat: 0,
+    recProgress: 0,
+    reviewPlaying: false,
+    playheadS: LOOP_START_S,
+    hasRecording: true,
+    dockADismissed: false,
+
+    passes: [
+      { id: 1, name: "Pass 1", scope: "loop", startS: LOOP_START_S, endS: LOOP_END_S, preset: "rushing", salt: 0 },
+      { id: 2, name: "Pass 2", scope: "loop", startS: LOOP_START_S, endS: LOOP_END_S, preset: "pocket", salt: 1 },
+      { id: 3, name: "Pass 3", scope: "loop", startS: LOOP_START_S, endS: LOOP_END_S, preset: "dragging", salt: 2 },
+    ],
+    activePassIdx: 0,
+
+    mixGain: 82,
+    recGain: 88,
+    abBalance: 50, // 0 = Audio Mix, 100 = Practice Recording
+    soloTarget: "none", // "none" | "mix" | "rec"
+    mixMuted: false,
+    recMuted: false,
+    latencyOffsetMs: 0,
+    zoomBars: 4, // 2 | 4 | "all"
+    tabsVisible: true,
+    popoverOpen: true,
+    popoverPinned: true,
+    stageCOpen: true,
+    statePanelOpen: true,
+
+    lastAction: "Loaded seeded Practice Recording",
+    changedKeys: new Set(),
+  };
+
+  let prevStateSnap = {};
+  let timerHandle = null;
+  let audioCtx = null;
+  let lastAudioBeatIdx = -1;
+
+  function markAction(msg) {
+    state.lastAction = msg;
+    const snap = snapshotForDiff();
+    const changed = new Set();
+    for (const k of Object.keys(snap)) {
+      if (snap[k] !== prevStateSnap[k]) changed.add(k);
+    }
+    state.changedKeys = changed;
+    prevStateSnap = snap;
+  }
+
+  function activePass() {
+    if (!state.hasRecording || !state.passes.length) return null;
+    return state.passes[Math.min(state.activePassIdx, state.passes.length - 1)];
+  }
+
+  function activeCaptureRange() {
+    const p = activePass();
+    if (p) return { start: p.startS, end: p.endS };
+    return state.scope === "loop"
+      ? { start: LOOP_START_S, end: LOOP_END_S }
+      : { start: 0, end: SONG_DURATION_S };
+  }
+
+  function getCompensatedBeats() {
+    const p = activePass();
+    const presetKey = p ? p.preset : state.groovePreset;
+    const salt = p ? p.salt : 0;
+    const base = buildBeatsForPreset(presetKey, salt);
+    return base.map((b) => ({
+      ...b,
+      deltaMs: Math.round(b.rawDeltaMs - state.latencyOffsetMs),
+    }));
+  }
+
+  function grooveStats() {
+    if (!state.hasRecording) return { avgMs: 0, medianMs: 0, pocketPct: 0, verdict: "None", cls: "" };
+    const beats = getCompensatedBeats();
+    const deltas = beats.map((b) => b.deltaMs);
+    const avgMs = Math.round(deltas.reduce((a, c) => a + c, 0) / deltas.length);
+    const sorted = [...deltas].sort((a, b) => a - b);
+    const medianMs = sorted[Math.floor(sorted.length / 2)];
+    const inPocket = deltas.filter((d) => Math.abs(d) <= 8).length;
+    const pocketPct = Math.round((inPocket / deltas.length) * 100);
+    let verdict = "In pocket";
+    let cls = "pocket";
+    if (avgMs < -8) { verdict = "Rushing"; cls = "rush"; }
+    else if (avgMs > 8) { verdict = "Dragging"; cls = "drag"; }
+    return { avgMs, medianMs, pocketPct, verdict, cls };
+  }
+
+  function effectiveGains() {
+    const bal = state.abBalance / 100;
+    let m = (state.mixGain / 100) * Math.min(1, (1 - bal) * 1.85);
+    let r = (state.recGain / 100) * Math.min(1, bal * 1.85);
+    if (state.soloTarget === "mix") { m = state.mixGain / 100; r = 0; }
+    if (state.soloTarget === "rec") { m = 0; r = state.recGain / 100; }
+    if (state.mixMuted) m = 0;
+    if (state.recMuted) r = 0;
+    return { mix: m, rec: r };
+  }
+
+  function snapshotForDiff() {
+    const st = grooveStats();
+    const eff = effectiveGains();
+    return {
+      variant: `${state.variant} (${VARIANTS.find(v => v.key === state.variant).name})`,
+      biasRunning: state.biasRunning ? "Running (out_1/out_2)" : "Stopped (paused)",
+      captureStatus: state.captureStatus,
+      scope: state.scope === "loop" ? "Loop (Chorus Riff)" : "Full Song",
+      audioMix: mixLabel(state.audioMix),
+      abMix: `${Math.round(eff.mix * 100)}% Mix / ${Math.round(eff.rec * 100)}% Rec`,
+      solo: state.soloTarget,
+      muted: `Mix:${state.mixMuted ? "M" : "on"} Rec:${state.recMuted ? "M" : "on"}`,
+      latencyOffsetMs: `${state.latencyOffsetMs >= 0 ? "+" : ""}${state.latencyOffsetMs} ms`,
+      avgPocketDeltaMs: state.hasRecording ? `${st.avgMs >= 0 ? "+" : ""}${st.avgMs} ms (${st.verdict})` : "—",
+      inPocketPct: state.hasRecording ? `${st.pocketPct}%` : "—",
+      lastAction: state.lastAction,
+    };
+  }
+
+  function mixLabel(id) {
+    return (AUDIO_MIXES.find((m) => m.id === id) || {}).label || id;
+  }
+
+  function fmtTime(sec, withTenths = false) {
+    const s = Math.max(0, sec);
+    const m = Math.floor(s / 60);
+    const rem = s - m * 60;
+    if (withTenths) {
+      return `${m}:${rem < 10 ? "0" : ""}${rem.toFixed(1)}`;
+    }
+    const r = Math.floor(rem);
+    return `${m}:${r < 10 ? "0" : ""}${r}`;
+  }
+
+  function stopTimers() {
+    if (timerHandle) {
+      clearInterval(timerHandle);
+      timerHandle = null;
+    }
+  }
+
+  function ensureAudioCtx() {
+    if (!state.audioPreview) return null;
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playAudioBeat(beat) {
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    const eff = effectiveGains();
+    const now = ctx.currentTime;
+
+    // Audio Mix click/pulse
+    if (eff.mix > 0.02) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = beat.isDownbeat ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(beat.isDownbeat ? 130 : 88, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+      gain.gain.setValueAtTime(0.18 * eff.mix, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    }
+
+    // Practice Recording plucked note displaced by compensated deltaMs
+    if (eff.rec > 0.02 && state.hasRecording) {
+      const shiftS = Math.max(0, 0.045 + beat.deltaMs / 1000);
+      const t = now + shiftS;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sawtooth";
+      const freqs = [164.81, 164.81, 196.0, 164.81, 220.0, 164.81, 246.94, 196.0];
+      osc.frequency.setValueAtTime(freqs[beat.idx % freqs.length], t);
+      gain.gain.setValueAtTime(0.09 * eff.rec, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      const filt = ctx.createBiquadFilter();
+      filt.type = "lowpass";
+      filt.frequency.setValueAtTime(1400, t);
+      osc.connect(filt).connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.17);
+    }
+  }
+
+  function startCapture() {
+    if (!state.biasRunning) {
+      markAction("Capture blocked: BIAS FX 2 not running (no dry DI fallback)");
+      render();
+      return;
+    }
+    stopTimers();
+    state.reviewPlaying = false;
+    state.dockADismissed = false;
+    if (state.variant === "B" || state.variant === "D") { state.popoverOpen = true; state.popoverPinned = true; }
+    state.captureStatus = "count_in";
+    state.countInBeat = 4;
+    state.recProgress = 0;
+    const range = state.scope === "loop" ? { start: LOOP_START_S, end: LOOP_END_S } : { start: 0, end: SONG_DURATION_S };
+    state.playheadS = range.start;
+    markAction("Started wet Count-In (4 beats)");
+    render();
+
+    timerHandle = setInterval(() => {
+      if (state.captureStatus === "count_in") {
+        state.countInBeat -= 1;
+        if (state.countInBeat <= 0) {
+          state.captureStatus = "recording";
+          state.recProgress = 0;
+          markAction(`Recording wet Practice Recording (${state.scope === "loop" ? "Loop" : "Full Song"})`);
+        }
+        render();
+      } else if (state.captureStatus === "recording") {
+        state.recProgress = Math.min(1, state.recProgress + 0.045);
+        state.playheadS = range.start + (range.end - range.start) * state.recProgress;
+        if (state.recProgress >= 1) {
+          finishCapture();
+        } else {
+          renderCanvasesAndMeta();
+        }
+      }
+    }, 170);
+  }
+
+  function stopCapture() {
+    if (state.captureStatus === "count_in") {
+      stopTimers();
+      state.captureStatus = state.hasRecording ? "ready" : "idle";
+      state.countInBeat = 0;
+      markAction("Cancelled Count-In");
+      render();
+    } else if (state.captureStatus === "recording") {
+      finishCapture();
+    }
+  }
+
+  function finishCapture() {
+    stopTimers();
+    const range = state.scope === "loop"
+      ? { start: LOOP_START_S, end: LOOP_END_S }
+      : { start: 0, end: Math.max(24, state.playheadS) };
+    const nextId = (state.passes.reduce((m, p) => Math.max(m, p.id), 0) || 0) + 1;
+    const newPass = {
+      id: nextId,
+      name: `Pass ${Math.min(state.passes.length + 1, 9)}`,
+      scope: state.scope,
+      startS: range.start,
+      endS: range.end,
+      preset: state.groovePreset,
+      salt: nextId,
+    };
+    state.passes = [...state.passes.slice(-2), newPass];
+    state.activePassIdx = state.passes.length - 1;
+    state.hasRecording = true;
+    state.captureStatus = "ready";
+    state.recProgress = 1;
+    state.playheadS = range.start;
+    if (state.variant === "B" || state.variant === "D") { state.popoverOpen = true; state.popoverPinned = true; }
+    if (state.variant === "C") state.stageCOpen = true;
+    markAction(`Captured wet Practice Recording (${newPass.name})`);
+    render();
+  }
+
+  function toggleReviewPlay() {
+    if (state.captureStatus === "count_in" || state.captureStatus === "recording") {
+      stopCapture();
+      return;
+    }
+    if (state.reviewPlaying) {
+      stopTimers();
+      state.reviewPlaying = false;
+      markAction("Paused self-review playback");
+      render();
+      return;
+    }
+    state.reviewPlaying = true;
+    lastAudioBeatIdx = -1;
+    const range = activeCaptureRange();
+    if (state.playheadS < range.start || state.playheadS >= range.end) {
+      state.playheadS = range.start;
+    }
+    markAction("Playing in-mix self-review");
+    render();
+
+    timerHandle = setInterval(() => {
+      if (!state.reviewPlaying) return;
+      state.playheadS += 0.08;
+      if (state.playheadS >= range.end) state.playheadS = range.start;
+      const frac = (state.playheadS - range.start) / Math.max(0.1, range.end - range.start);
+      const beats = getCompensatedBeats();
+      const bIdx = Math.floor(frac * beats.length) % beats.length;
+      if (bIdx !== lastAudioBeatIdx) {
+        lastAudioBeatIdx = bIdx;
+        if (state.audioPreview) playAudioBeat(beats[bIdx]);
+      }
+      renderCanvasesAndMeta();
+    }, 60);
+  }
+
+  function autoAlignLatency() {
+    if (!state.hasRecording) return;
+    const p = activePass();
+    const base = buildBeatsForPreset(p ? p.preset : state.groovePreset, p ? p.salt : 0);
+    const sorted = base.map((b) => b.rawDeltaMs).sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    state.latencyOffsetMs = Math.max(-100, Math.min(100, median));
+    markAction(`Auto-aligned Latency Offset to ${state.latencyOffsetMs >= 0 ? "+" : ""}${state.latencyOffsetMs} ms`);
+    render();
+  }
+
+  function nudgeOffset(delta) {
+    state.latencyOffsetMs = Math.max(-100, Math.min(100, state.latencyOffsetMs + delta));
+    markAction(`Latency Offset → ${state.latencyOffsetMs >= 0 ? "+" : ""}${state.latencyOffsetMs} ms`);
+    render();
+  }
+
+  function setSolo(target) {
+    state.soloTarget = state.soloTarget === target ? "none" : target;
+    if (state.soloTarget === "mix") state.abBalance = 0;
+    else if (state.soloTarget === "rec") state.abBalance = 100;
+    else if (state.abBalance === 0 || state.abBalance === 100) state.abBalance = 50;
+    markAction(`Solo → ${state.soloTarget}`);
+    render();
+  }
+
+  function setVariant(key) {
+    state.variant = key;
+    writeVariantToUrl(key);
+    markAction(`Switched to Variant ${key}`);
+    render();
+  }
+
+  function cycleVariant(dir) {
+    const idx = VARIANTS.findIndex((v) => v.key === state.variant);
+    const next = VARIANTS[(idx + dir + VARIANTS.length) % VARIANTS.length];
+    setVariant(next.key);
+  }
+
+  // ── Canvas Rendering Helpers ────────────────────────────────────────────
+  function prepCanvas(canvas) {
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(120, Math.floor(rect.width));
+    const h = Math.max(20, Math.floor(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  function deltaColor(d) {
+    const ad = Math.abs(d);
+    if (ad <= 8) return "#3dc775";
+    return d < 0 ? "#e07557" : "#5cbdb8";
+  }
+
+  function drawPlaybackTimeline() {
+    const c = prepCanvas(document.getElementById("timelineCanvas"));
+    if (!c) return;
+    const { ctx, w, h } = c;
+    const pad = 8;
+    const trackW = w - pad * 2;
+    const barY = 9;
+    const barH = 8;
+
+    // Base track
+    ctx.fillStyle = "#161616";
+    ctx.beginPath();
+    ctx.roundRect(pad, barY, trackW, barH, 4);
+    ctx.fill();
+
+    // Scene spans
+    for (const sp of SCENE_SPANS) {
+      const x1 = pad + (sp.start / SONG_DURATION_S) * trackW;
+      const x2 = pad + (sp.end / SONG_DURATION_S) * trackW;
+      ctx.fillStyle = sp.color;
+      ctx.globalAlpha = 0.28;
+      ctx.fillRect(x1, barY + 1, Math.max(2, x2 - x1 - 1), barH - 2);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = sp.color;
+      ctx.fillRect(x1, barY - 2, 2, 2);
+    }
+
+    // Active Loop highlight
+    if (state.scope === "loop") {
+      const lx1 = pad + (LOOP_START_S / SONG_DURATION_S) * trackW;
+      const lx2 = pad + (LOOP_END_S / SONG_DURATION_S) * trackW;
+      ctx.fillStyle = "rgba(234, 158, 36, 0.25)";
+      ctx.fillRect(lx1, 3, lx2 - lx1, h - 6);
+      ctx.strokeStyle = "#ea9e24";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(lx1, 3, lx2 - lx1, h - 6);
+    }
+
+    // Variant C: Practice Recording span directly on Playback Timeline
+    if (state.variant === "C" && (state.hasRecording || state.captureStatus === "recording")) {
+      const range = activeCaptureRange();
+      const rx1 = pad + (range.start / SONG_DURATION_S) * trackW;
+      const rx2 = pad + (range.end / SONG_DURATION_S) * trackW;
+      ctx.fillStyle = state.captureStatus === "recording" ? "#eb5752" : "#5cbdb8";
+      ctx.fillRect(rx1, barY + barH + 2, Math.max(4, rx2 - rx1), 3);
+      ctx.font = "700 8px monospace";
+      ctx.fillStyle = state.captureStatus === "recording" ? "#ff9c98" : "#82d4cf";
+      ctx.fillText(state.captureStatus === "recording" ? "REC" : "PRAC", rx1, barY + barH + 1);
+    }
+
+    // Playhead
+    const px = pad + (Math.min(SONG_DURATION_S, Math.max(0, state.playheadS)) / SONG_DURATION_S) * trackW;
+    ctx.strokeStyle = "#efefef";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, 2);
+    ctx.lineTo(px, h - 2);
+    ctx.stroke();
+    ctx.fillStyle = "#efefef";
+    ctx.beginPath();
+    ctx.arc(px, 3.5, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawBeatWaveform(canvas, beats, opts = {}) {
+    const c = prepCanvas(canvas);
+    if (!c) return;
+    const { ctx, w, h } = c;
+    const padX = opts.padX ?? 10;
+    const innerW = w - padX * 2;
+    const visibleCount = opts.visibleCount ?? beats.length;
+    const slice = beats.slice(0, visibleCount);
+    const midY = opts.midY ?? h * 0.56;
+    const maxAmp = opts.maxAmp ?? h * 0.3;
+    const msPerPx = (visibleCount * BEAT_S * 1000) / Math.max(1, innerW);
+
+    ctx.fillStyle = "#121212";
+    ctx.fillRect(0, 0, w, h);
+
+    // BeatGrid lines + pocket halo
+    for (let i = 0; i < slice.length; i++) {
+      const b = slice[i];
+      const bx = padX + (i / slice.length) * innerW;
+
+      // Pocket ±8ms corridor
+      const pHalf = Math.max(2, 8 / msPerPx);
+      ctx.fillStyle = "rgba(61, 199, 117, 0.08)";
+      ctx.fillRect(bx - pHalf, 0, pHalf * 2, h);
+
+      ctx.strokeStyle = b.isDownbeat ? "#3b3b3b" : "#252525";
+      ctx.lineWidth = b.isDownbeat ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, 0);
+      ctx.lineTo(bx, h);
+      ctx.stroke();
+
+      if (opts.showLabels && (b.isDownbeat || slice.length <= 8)) {
+        ctx.fillStyle = b.isDownbeat ? "#9a9a9a" : "#5e5e5e";
+        ctx.font = "600 9px monospace";
+        ctx.fillText(b.label, bx + 3, 10);
+      }
+
+      // Waveform envelope centered at shifted onset
+      const shiftPx = (b.deltaMs / msPerPx) * (opts.visualScale ?? 1.8);
+      const ox = Math.max(padX + 2, Math.min(w - padX - 2, bx + shiftPx));
+      const col = deltaColor(b.deltaMs);
+
+      // Rush / drag shaded corridor between grid and onset
+      if (Math.abs(b.deltaMs) > 8 && opts.showCorridors) {
+        ctx.fillStyle = b.deltaMs < 0 ? "rgba(224, 117, 87, 0.22)" : "rgba(92, 189, 184, 0.22)";
+        const xMin = Math.min(bx, ox);
+        ctx.fillRect(xMin, 14, Math.abs(ox - bx), h - 18);
+      }
+
+      // Attack transient + decaying waveform bars
+      const segW = Math.max(6, innerW / slice.length - 4);
+      const bars = Math.max(4, Math.min(18, Math.floor(segW / 3)));
+      for (let k = 0; k < bars; k++) {
+        const decay = Math.exp(-k * 0.24) * b.amp;
+        const jitter = 0.72 + 0.28 * Math.sin(i * 3.1 + k * 2.3);
+        const bh = Math.max(2, decay * jitter * maxAmp);
+        const rx = ox + k * 2.6;
+        if (rx > w - padX) break;
+        ctx.fillStyle = k === 0 ? col : (opts.waveFill || "rgba(92, 189, 184, 0.62)");
+        ctx.fillRect(rx, midY - bh, 1.8, bh * 2);
+      }
+
+      // Onset tick
+      ctx.fillStyle = col;
+      ctx.fillRect(ox - 1, midY - maxAmp - 3, 2, maxAmp * 2 + 6);
+
+      // Delta ms pill
+      if (opts.showDeltas && (slice.length <= 8 || i % 2 === 0)) {
+        const txt = `${b.deltaMs > 0 ? "+" : ""}${b.deltaMs}`;
+        ctx.font = "700 9px monospace";
+        ctx.fillStyle = col;
+        ctx.fillText(txt, bx + 3, h - 4);
+      }
+    }
+
+    // Playhead
+    const range = activeCaptureRange();
+    const frac = Math.max(0, Math.min(1, (state.playheadS - range.start) / Math.max(0.1, range.end - range.start)));
+    const px = padX + frac * innerW;
+    ctx.strokeStyle = "#f4f6fb";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, h);
+    ctx.stroke();
+  }
+
+  function drawLollipopPlot(canvas, beats) {
+    const c = prepCanvas(canvas);
+    if (!c) return;
+    const { ctx, w, h } = c;
+    const padX = 28;
+    const innerW = w - padX - 8;
+    const midY = h / 2;
+    const maxMs = 50;
+
+    // ±8ms pocket band
+    const bandHalf = (8 / maxMs) * (h * 0.42);
+    ctx.fillStyle = "rgba(61, 199, 117, 0.14)";
+    ctx.fillRect(padX, midY - bandHalf, innerW, bandHalf * 2);
+
+    ctx.strokeStyle = "#333";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padX, midY);
+    ctx.lineTo(w - 6, midY);
+    ctx.stroke();
+
+    ctx.font = "600 8px monospace";
+    ctx.fillStyle = "#6e6e6e";
+    ctx.fillText("early", 2, 10);
+    ctx.fillText("0ms", 6, midY + 3);
+    ctx.fillText("late", 4, h - 4);
+
+    beats.forEach((b, i) => {
+      const x = padX + ((i + 0.5) / beats.length) * innerW;
+      const clamped = Math.max(-maxMs, Math.min(maxMs, b.deltaMs));
+      const y = midY + (clamped / maxMs) * (h * 0.42);
+      const col = deltaColor(b.deltaMs);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, midY);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function drawDualStageCanvas(canvas, beats) {
+    const c = prepCanvas(canvas);
+    if (!c) return;
+    const { ctx, w, h } = c;
+    const padX = 12;
+    const innerW = w - padX * 2;
+    const visibleCount = state.zoomBars === 2 ? 8 : (state.zoomBars === 4 ? 16 : 16);
+    const slice = beats.slice(0, visibleCount);
+    const topMid = h * 0.28;
+    const botMid = h * 0.74;
+    const maxAmp = h * 0.16;
+    const msPerPx = (visibleCount * BEAT_S * 1000) / Math.max(1, innerW);
+
+    ctx.fillStyle = "#121212";
+    ctx.fillRect(0, 0, w, h);
+
+    // Divider line between Audio Mix lane & Practice Recording lane
+    ctx.strokeStyle = "#2b2b2b";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
+    ctx.stroke();
+
+    // Lane tags
+    ctx.font = "700 9px sans-serif";
+    ctx.fillStyle = "#f6b84a";
+    ctx.fillText(`REF · ${mixLabel(state.audioMix).toUpperCase()}`, 8, 12);
+    ctx.fillStyle = "#82d4cf";
+    ctx.fillText(`PRACTICE RECORDING (${state.latencyOffsetMs >= 0 ? "+" : ""}${state.latencyOffsetMs}ms offset)`, 8, h * 0.5 + 12);
+
+    for (let i = 0; i < slice.length; i++) {
+      const b = slice[i];
+      const bx = padX + (i / slice.length) * innerW;
+
+      // Pocket halo spanning both lanes
+      const pHalf = Math.max(2, 8 / msPerPx);
+      ctx.fillStyle = "rgba(61, 199, 117, 0.06)";
+      ctx.fillRect(bx - pHalf, 16, pHalf * 2, h - 20);
+
+      // Vertical BeatGrid line
+      ctx.strokeStyle = b.isDownbeat ? "#404040" : "#242424";
+      ctx.lineWidth = b.isDownbeat ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, 16);
+      ctx.lineTo(bx, h - 4);
+      ctx.stroke();
+
+      if (b.isDownbeat || slice.length <= 8) {
+        ctx.fillStyle = b.isDownbeat ? "#aaa" : "#5e5e5e";
+        ctx.font = "600 9px monospace";
+        ctx.fillText(b.label, bx + 3, h * 0.5 - 3);
+      }
+
+      // Top lane: Reference Audio Mix transient locked to grid
+      const refBars = slice.length <= 8 ? 14 : 9;
+      for (let k = 0; k < refBars; k++) {
+        const decay = Math.exp(-k * 0.28) * (b.isDownbeat ? 0.95 : 0.65);
+        const bh = Math.max(2, decay * maxAmp);
+        ctx.fillStyle = k === 0 ? "#ea9e24" : "rgba(234, 158, 36, 0.42)";
+        ctx.fillRect(bx + k * 2.5, topMid - bh, 1.8, bh * 2);
+      }
+
+      // Bottom lane: Practice Recording shifted by compensated deltaMs
+      const shiftPx = (b.deltaMs / msPerPx) * 2.0;
+      const ox = Math.max(padX + 2, Math.min(w - padX - 2, bx + shiftPx));
+      const col = deltaColor(b.deltaMs);
+
+      if (Math.abs(b.deltaMs) > 8) {
+        ctx.fillStyle = b.deltaMs < 0 ? "rgba(224, 117, 87, 0.24)" : "rgba(92, 189, 184, 0.24)";
+        ctx.fillRect(Math.min(bx, ox), h * 0.5 + 16, Math.abs(ox - bx), h * 0.5 - 20);
+      }
+
+      for (let k = 0; k < refBars; k++) {
+        const decay = Math.exp(-k * 0.25) * b.amp;
+        const bh = Math.max(2, decay * maxAmp);
+        const rx = ox + k * 2.5;
+        if (rx > w - padX) break;
+        ctx.fillStyle = k === 0 ? col : "rgba(92, 189, 184, 0.55)";
+        ctx.fillRect(rx, botMid - bh, 1.8, bh * 2);
+      }
+
+      ctx.fillStyle = col;
+      ctx.font = "700 9px monospace";
+      if (slice.length <= 8 || i % 2 === 0) {
+        ctx.fillText(`${b.deltaMs > 0 ? "+" : ""}${b.deltaMs}`, bx + 3, h - 5);
+      }
+    }
+
+    // Playhead
+    const range = activeCaptureRange();
+    const frac = Math.max(0, Math.min(1, (state.playheadS - range.start) / Math.max(0.1, range.end - range.start)));
+    const px = padX + frac * innerW;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(px, 14);
+    ctx.lineTo(px, h - 2);
+    ctx.stroke();
+  }
+
+  function drawTabsCanvas() {
+    const c = prepCanvas(document.getElementById("tabsCanvas"));
+    if (!c) return;
+    const { ctx, w, h } = c;
+    const strings = ["e", "B", "G", "D", "A", "E"];
+    const topY = 20;
+    const stepY = 14;
+    const padX = 28;
+    const bars = 4;
+    const barW = (w - padX - 14) / bars;
+
+    // Loop repeat region highlight
+    if (state.scope === "loop") {
+      ctx.fillStyle = "rgba(234, 158, 36, 0.06)";
+      ctx.fillRect(padX, 6, w - padX - 14, h - 14);
+    }
+
+    // Strings
+    strings.forEach((lbl, idx) => {
+      const y = topY + idx * stepY;
+      ctx.strokeStyle = "#2d2d2d";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padX, y);
+      ctx.lineTo(w - 14, y);
+      ctx.stroke();
+      ctx.fillStyle = "#6e6e6e";
+      ctx.font = "700 10px monospace";
+      ctx.fillText(lbl, 11, y + 3);
+    });
+
+    // Measure bars + riff frets
+    const riffNotes = [
+      [5, "0"], [4, "2"], [5, "0"], [4, "3"],
+      [5, "0"], [4, "4"], [5, "0"], [4, "5"],
+    ];
+    for (let b = 0; b <= bars; b++) {
+      const x = padX + b * barW;
+      ctx.strokeStyle = (b === 0 || b === bars) && state.scope === "loop" ? "#ea9e24" : "#3a3a3a";
+      ctx.lineWidth = (b === 0 || b === bars) && state.scope === "loop" ? 2.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, topY);
+      ctx.lineTo(x, topY + 5 * stepY);
+      ctx.stroke();
+      if (b < bars) {
+        ctx.fillStyle = "#7a7a7a";
+        ctx.font = "600 9px monospace";
+        ctx.fillText(`M${13 + b}`, x + 4, 13);
+        riffNotes.forEach(([sIdx, fret], ni) => {
+          const nx = x + 16 + (ni / riffNotes.length) * (barW - 22);
+          const ny = topY + sIdx * stepY;
+          ctx.fillStyle = "#121212";
+          ctx.fillRect(nx - 5, ny - 5, 10, 10);
+          ctx.fillStyle = "#d8d8d8";
+          ctx.font = "700 10px monospace";
+          ctx.fillText(fret, nx - 3, ny + 3.5);
+        });
+      }
+    }
+
+    // Playhead
+    const range = activeCaptureRange();
+    const frac = Math.max(0, Math.min(1, (state.playheadS - range.start) / Math.max(0.1, range.end - range.start)));
+    const px = padX + frac * (w - padX - 14);
+    ctx.strokeStyle = "#ea9e24";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, 12);
+    ctx.lineTo(px, topY + 5 * stepY + 6);
+    ctx.stroke();
+  }
+
+  // ── UI Rendering ────────────────────────────────────────────────────────
+  function renderHarness() {
+    document.getElementById("appShell").style.width = `${state.windowWidth}px`;
+    const bBtn = document.getElementById("hBiasBtn");
+    bBtn.textContent = state.biasRunning ? "Running (out_1/out_2)" : "Stopped (BIAS FX 2 not running)";
+    bBtn.className = "h-btn " + (state.biasRunning ? "on" : "warn-on");
+
+    document.getElementById("hScopeLoop").className = "h-btn " + (state.scope === "loop" ? "on" : "");
+    document.getElementById("hScopeSong").className = "h-btn " + (state.scope === "song" ? "on" : "");
+    document.getElementById("hGrooveSel").value = state.groovePreset;
+    document.getElementById("hRecallChk").checked = state.showRecallPill;
+    const aBtn = document.getElementById("hAudioBtn");
+    aBtn.textContent = `Audio Preview: ${state.audioPreview ? "On" : "Off"}`;
+    aBtn.className = "h-btn " + (state.audioPreview ? "on" : "");
+
+    document.querySelectorAll("[data-w]").forEach((btn) => {
+      btn.classList.toggle("on", Number(btn.dataset.w) === state.windowWidth);
+    });
+  }
+
+  function renderMixBar() {
+    const bar = document.getElementById("mixBar");
+    bar.innerHTML = "";
+    AUDIO_MIXES.forEach((m) => {
+      if (m.sepBefore) {
+        const sep = document.createElement("div");
+        sep.className = "seg-sep";
+        bar.appendChild(sep);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "seg-btn" + (state.audioMix === m.id ? " seg-on" : "");
+      btn.innerHTML = `<span class="seg-dot"></span>${m.label}`;
+      btn.addEventListener("click", () => {
+        state.audioMix = m.id;
+        markAction(`Audio Mix → ${m.label}`);
+        render();
+      });
+      bar.appendChild(btn);
+    });
+  }
+
+  function renderMetaRow() {
+    document.getElementById("timeCur").textContent = fmtTime(state.playheadS, true);
+    document.getElementById("timeTot").textContent = fmtTime(SONG_DURATION_S, false);
+    const mc = document.getElementById("metaCenter");
+    mc.innerHTML = "";
+
+    if (state.captureStatus === "count_in") {
+      mc.innerHTML = `<span class="count-in-badge">COUNT-IN · ${state.countInBeat}</span>`;
+    } else if (state.captureStatus === "recording") {
+      mc.innerHTML = `<span class="live-badge">● WET PRACTICE REC · ${Math.round(state.recProgress * 100)}%</span>`;
+    } else if (!state.biasRunning) {
+      mc.innerHTML = `<span class="warn-badge">BIAS FX 2 not running — wet capture paused</span>`;
+    } else if (state.hasRecording && state.reviewPlaying) {
+      const st = grooveStats();
+      mc.innerHTML = `<span class="ok-badge">REVIEW · ${mixLabel(state.audioMix)} + Practice Rec · ${st.pocketPct}% pocket</span>`;
+    }
+  }
+
+  function renderToolbar() {
+    const row = document.getElementById("toolbarRow");
+    row.innerHTML = "";
+
+    // Left cluster
+    const left = document.createElement("div");
+    left.className = "ctrl-cluster";
+    left.innerHTML = `
+      <button class="tb-btn" type="button" title="Sound">🔊</button>
+      <button class="tb-btn" type="button" title="Transpose">♯♭</button>
+      <button class="tb-btn ${state.biasRunning ? "bias-vis" : "bias-off"}" id="tbBiasBtn" type="button" title="Toggle BIAS FX 2 Running/Stopped">BIAS</button>
+      <button class="tb-btn" type="button" title="Metronome">♩</button>
+      <button class="tb-btn" type="button" title="Tuner">Tuning</button>
+    `;
+    if (state.showRecallPill) {
+      const pill = document.createElement("span");
+      pill.className = "recall-pill" + (state.biasRunning ? "" : " paused");
+      pill.title = "Sibling passive Recall Buffer toolbar pill (separate from Practice Recording)";
+      pill.innerHTML = `<span class="rdot"></span>${state.biasRunning ? "Recall 3:42" : "Recall paused"}`;
+      left.appendChild(pill);
+    }
+    row.appendChild(left);
+
+    // Center cluster (Transport)
+    const center = document.createElement("div");
+    center.className = "ctrl-center";
+    center.innerHTML = `
+      <button class="tb-btn step-btn" type="button" title="Previous Scene">|◀</button>
+      <button class="tb-btn step-btn" type="button" title="Seek back">◀◀</button>
+      <button class="tb-btn play-btn ${state.reviewPlaying ? "on" : ""}" id="tbPlayBtn" type="button" title="Play / Review">${state.reviewPlaying ? "❚❚" : "▶"}</button>
+      <button class="tb-btn step-btn" type="button" title="Seek forward">▶▶</button>
+      <button class="tb-btn step-btn" type="button" title="Next Scene">▶|</button>
+    `;
+
+    // Variant A & D place dedicated wet Practice Rec trigger directly inside center transport
+    if (state.variant === "A" || state.variant === "D") {
+      const recBtn = document.createElement("button");
+      recBtn.type = "button";
+      const isLive = state.captureStatus === "count_in" || state.captureStatus === "recording";
+      recBtn.className = "var-a-rec-btn" + (isLive ? " live" : (state.hasRecording ? " has-rec" : ""));
+      recBtn.disabled = !state.biasRunning && !isLive;
+      recBtn.title = !state.biasRunning
+        ? "BIAS FX 2 not running — wet capture paused"
+        : "One-click wet Practice Recording over active Loop or Full Song";
+      recBtn.innerHTML = `<span class="rec-dot"></span>${isLive ? "Stop" : (state.hasRecording ? "Re-rec" : "Rec")}`;
+      recBtn.addEventListener("click", () => isLive ? stopCapture() : startCapture());
+      center.appendChild(recBtn);
+    }
+    row.appendChild(center);
+
+    // Right cluster
+    const right = document.createElement("div");
+    right.className = "ctrl-cluster";
+    right.innerHTML = `
+      <button class="tb-btn" type="button" title="Edit Scene Change Timestamps">Edit</button>
+      <button class="tb-btn ${state.scope === "loop" ? "on" : ""}" id="tbLoopBtn" type="button" title="Toggle Loop scope">Loop</button>
+    `;
+
+    // Variant B & D: Dedicated right-side floating dropdown button (DropdownAlign::End)
+    if (state.variant === "B" || state.variant === "D") {
+      const wrap = document.createElement("div");
+      wrap.className = "var-b-anchor-wrap";
+      const isLive = state.captureStatus === "count_in" || state.captureStatus === "recording";
+      const anchor = document.createElement("button");
+      anchor.type = "button";
+      anchor.className = "tb-btn var-b-btn" + (state.popoverOpen ? " pinned" : "") + (isLive ? " live" : "") + (state.hasRecording ? " has-rec" : "");
+      anchor.innerHTML = `<span class="rec-dot"></span>Practice`;
+      anchor.addEventListener("click", () => {
+        state.popoverOpen = !state.popoverOpen;
+        state.popoverPinned = state.popoverOpen;
+        markAction(`Practice Rec popover ${state.popoverOpen ? "opened" : "closed"}`);
+        render();
+      });
+      wrap.appendChild(anchor);
+
+      if (state.popoverOpen) {
+        wrap.appendChild(state.variant === "D" ? buildVariantDPopover() : buildVariantBPopover());
+      }
+      right.appendChild(wrap);
+    }
+
+    // Variant C: Split pill [● Practice | Review ▾]
+    if (state.variant === "C") {
+      const isLive = state.captureStatus === "count_in" || state.captureStatus === "recording";
+      const sp = document.createElement("div");
+      sp.className = "split-pill";
+      const recHalf = document.createElement("button");
+      recHalf.type = "button";
+      recHalf.className = "sp-rec" + (isLive ? " live" : "");
+      recHalf.disabled = !state.biasRunning && !isLive;
+      recHalf.title = !state.biasRunning ? "BIAS FX 2 stopped — wet capture paused" : "1-click wet Practice Recording";
+      recHalf.innerHTML = `<span class="rec-dot"></span>${isLive ? "Stop" : "Practice"}`;
+      recHalf.addEventListener("click", () => isLive ? stopCapture() : startCapture());
+
+      const div = document.createElement("span");
+      div.className = "sp-div";
+
+      const revHalf = document.createElement("button");
+      revHalf.type = "button";
+      revHalf.className = "sp-rev" + (state.stageCOpen ? " on" : (state.hasRecording ? " has-rec" : ""));
+      revHalf.textContent = "Review ▾";
+      revHalf.addEventListener("click", () => {
+        state.stageCOpen = !state.stageCOpen;
+        markAction(`Self-Review stage ${state.stageCOpen ? "opened" : "collapsed"}`);
+        render();
+      });
+      sp.appendChild(recHalf);
+      sp.appendChild(div);
+      sp.appendChild(revHalf);
+      right.appendChild(sp);
+    }
+
+    const tabsBtn = document.createElement("button");
+    tabsBtn.type = "button";
+    tabsBtn.className = "tb-btn" + (state.tabsVisible && !(state.variant === "C" && state.stageCOpen) ? " on" : "");
+    tabsBtn.textContent = "Tabs";
+    tabsBtn.addEventListener("click", () => {
+      if (state.variant === "C") {
+        state.stageCOpen = false;
+        state.tabsVisible = true;
+      } else {
+        state.tabsVisible = !state.tabsVisible;
+      }
+      markAction(`Tabs ${state.tabsVisible ? "shown" : "hidden"}`);
+      render();
+    });
+    right.appendChild(tabsBtn);
+
+    const diBtn = document.createElement("button");
+    diBtn.type = "button";
+    diBtn.className = "tb-btn di-rec-btn";
+    diBtn.title = "Existing dry DI Recording Session drawer (tone-matching & re-amping)";
+    diBtn.textContent = "DI Rec";
+    right.appendChild(diBtn);
+    row.appendChild(right);
+
+    // Wire toolbar shared buttons
+    row.querySelector("#tbBiasBtn").addEventListener("click", () => {
+      state.biasRunning = !state.biasRunning;
+      if (!state.biasRunning && (state.captureStatus === "recording" || state.captureStatus === "count_in")) {
+        stopTimers();
+        state.captureStatus = state.hasRecording ? "ready" : "idle";
+      }
+      markAction(`BIAS FX 2 → ${state.biasRunning ? "Running" : "Stopped"}`);
+      render();
+    });
+    row.querySelector("#tbPlayBtn").addEventListener("click", toggleReviewPlay);
+    row.querySelector("#tbLoopBtn").addEventListener("click", () => {
+      state.scope = state.scope === "loop" ? "song" : "loop";
+      markAction(`Scope → ${state.scope === "loop" ? "Loop" : "Full Song"}`);
+      render();
+    });
+  }
+
+  // ── Variant A: Inline Groove Dock ───────────────────────────────────────
+  function renderVariantASlot() {
+    const slot = document.getElementById("variantASlot");
+    slot.innerHTML = "";
+    if (state.variant !== "A") return;
+
+    if (!state.hasRecording && state.captureStatus !== "recording") {
+      const emp = document.createElement("div");
+      emp.className = "empty-strip";
+      emp.innerHTML = `<span>No wet Practice Recording yet for <strong>${state.scope === "loop" ? "Chorus Riff Loop" : "Full Song"}</strong>.</span>`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mini-btn red-on";
+      btn.disabled = !state.biasRunning;
+      btn.textContent = state.biasRunning ? "● Capture Now" : "BIAS FX 2 Stopped";
+      btn.addEventListener("click", startCapture);
+      emp.appendChild(btn);
+      slot.appendChild(emp);
+      return;
+    }
+
+    if (state.dockADismissed) return;
+
+    const st = grooveStats();
+    const dock = document.createElement("div");
+    dock.className = "dock-a";
+
+    dock.innerHTML = `
+      <div class="dock-a-top">
+        <div class="dock-a-title">
+          <span>Practice Recording · ${state.scope === "loop" ? "Loop 0:42–0:58" : "Full Song"}</span>
+          <span class="summary-chip ${st.cls}">Avg ${st.avgMs > 0 ? "+" : ""}${st.avgMs}ms · ${st.verdict} · ${st.pocketPct}% pocket</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:5px;">
+          <button class="mini-btn" id="aRetakeBtn" type="button" ${state.biasRunning ? "" : "disabled"}>↻ Re-take</button>
+          <button class="mini-btn ghost" id="aClearBtn" type="button" title="Clear capture">Clear</button>
+          <button class="mini-btn ghost" id="aCloseBtn" type="button" title="Dismiss dock">✕</button>
+        </div>
+      </div>
+      <canvas class="dock-a-wave" id="dockAWave"></canvas>
+      <div class="dock-a-ctrls">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button class="mini-btn ${state.reviewPlaying ? "cyan-on" : ""}" id="aPlayBtn" type="button">${state.reviewPlaying ? "❚❚ Pause" : "▶ Review"}</button>
+          <div class="pill-seg">
+            <button type="button" data-solo="mix" class="${state.soloTarget === "mix" ? "on" : ""}">Mix</button>
+            <button type="button" data-solo="none" class="${state.soloTarget === "none" ? "on-cyan" : ""}">Both</button>
+            <button type="button" data-solo="rec" class="${state.soloTarget === "rec" ? "on-cyan" : ""}">Rec</button>
+          </div>
+          <div class="ab-xfade">
+            <span class="ab-xfade-lbl ${state.abBalance < 45 ? "hi-mix" : ""}">${mixLabel(state.audioMix)}</span>
+            <input type="range" min="0" max="100" value="${state.abBalance}" class="range-amber" id="aXfade" style="width:110px;">
+            <span class="ab-xfade-lbl ${state.abBalance > 55 ? "hi-rec" : ""}">Rec</span>
+          </div>
+          <button class="mini-btn ${state.recMuted ? "red-on" : ""}" id="aMuteRecBtn" type="button" title="Mute Practice Recording">${state.recMuted ? "Rec Muted" : "Mute Rec"}</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:3px;">
+          <span class="h-lbl" style="margin-right:3px;color:#888;">Offset</span>
+          <button class="mini-btn nudge" data-off="-5" type="button">−5</button>
+          <button class="mini-btn nudge" data-off="-1" type="button">−1</button>
+          <span class="offset-readout ${state.latencyOffsetMs !== 0 ? "nonzero" : ""}">${state.latencyOffsetMs > 0 ? "+" : ""}${state.latencyOffsetMs} ms</span>
+          <button class="mini-btn nudge" data-off="1" type="button">+1</button>
+          <button class="mini-btn nudge" data-off="5" type="button">+5</button>
+          <button class="mini-btn" id="aAutoAlign" type="button" style="margin-left:3px;">Auto</button>
+        </div>
+      </div>
+    `;
+
+    slot.appendChild(dock);
+
+    dock.querySelector("#aPlayBtn").addEventListener("click", toggleReviewPlay);
+    dock.querySelector("#aRetakeBtn").addEventListener("click", startCapture);
+    dock.querySelector("#aClearBtn").addEventListener("click", () => {
+      stopTimers();
+      state.hasRecording = false;
+      state.reviewPlaying = false;
+      state.captureStatus = "idle";
+      markAction("Cleared Practice Recording");
+      render();
+    });
+    dock.querySelector("#aCloseBtn").addEventListener("click", () => {
+      state.dockADismissed = true;
+      markAction("Dismissed Inline Groove Dock");
+      render();
+    });
+    dock.querySelectorAll("[data-solo]").forEach((b) => {
+      b.addEventListener("click", () => setSolo(b.dataset.solo === "none" ? state.soloTarget : b.dataset.solo));
+    });
+    dock.querySelector("#aXfade").addEventListener("input", (e) => {
+      state.abBalance = Number(e.target.value);
+      state.soloTarget = "none";
+      markAction(`A/B Balance → ${state.abBalance}% Rec`);
+      renderStatePanel();
+      renderMetaRow();
+    });
+    dock.querySelector("#aMuteRecBtn").addEventListener("click", () => {
+      state.recMuted = !state.recMuted;
+      markAction(`Practice Recording ${state.recMuted ? "muted" : "unmuted"}`);
+      render();
+    });
+    dock.querySelectorAll("[data-off]").forEach((b) => {
+      b.addEventListener("click", () => nudgeOffset(Number(b.dataset.off)));
+    });
+    dock.querySelector("#aAutoAlign").addEventListener("click", autoAlignLatency);
+
+    const waveEl = dock.querySelector("#dockAWave");
+    waveEl.addEventListener("click", (e) => {
+      const rect = waveEl.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 10) / Math.max(1, rect.width - 20)));
+      const range = activeCaptureRange();
+      state.playheadS = range.start + frac * (range.end - range.start);
+      markAction(`Playhead scrubbed to ${fmtTime(state.playheadS, true)}`);
+      renderCanvasesAndMeta();
+      renderStatePanel();
+    });
+  }
+
+  // ── Variant B: Right-Side Floating Popover ──────────────────────────────
+  function buildVariantBPopover() {
+    const pop = document.createElement("div");
+    pop.className = "var-b-popover";
+    const isLive = state.captureStatus === "count_in" || state.captureStatus === "recording";
+    const st = grooveStats();
+
+    pop.innerHTML = `
+      <div class="pop-hdr">
+        <span class="pop-title">Practice Recording <span class="pop-align-tag">· DropdownAlign::End</span></span>
+        <span class="summary-chip ${state.hasRecording ? st.cls : ""}">${state.hasRecording ? `${st.avgMs > 0 ? "+" : ""}${st.avgMs}ms · ${st.pocketPct}%` : "No pass"}</span>
+      </div>
+      ${!state.biasRunning ? `
+        <div class="bias-stopped-banner">
+          <span><strong>BIAS FX 2 not running</strong> — wet capture paused</span>
+          <button class="mini-btn" id="bLaunchBias" type="button">Launch BIAS</button>
+        </div>
+      ` : ""}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <button class="mini-btn ${isLive ? "red-on" : "on"}" id="bCapBtn" type="button" ${!state.biasRunning && !isLive ? "disabled" : ""}>
+          ${isLive ? "■ Stop" : "● Capture"} (${state.scope === "loop" ? "Loop" : "Song"})
+        </button>
+        <button class="mini-btn ${state.reviewPlaying ? "cyan-on" : ""}" id="bPlayBtn" type="button" ${state.hasRecording ? "" : "disabled"}>
+          ${state.reviewPlaying ? "❚❚ Pause" : "▶ Review"}
+        </button>
+      </div>
+      <div class="pass-row" id="bPassRow"></div>
+      <canvas class="pop-canvas" id="bWaveCanvas"></canvas>
+      <canvas class="pop-lollipop" id="bLollipopCanvas"></canvas>
+      <div style="display:flex;flex-direction:column;gap:4px;">
+        <div class="mixer-row ${state.mixMuted || state.soloTarget === "rec" ? "muted" : ""}">
+          <span class="mixer-name">${mixLabel(state.audioMix)}</span>
+          <button class="ms-btn ${state.mixMuted ? "m-on" : ""}" id="bMixM" type="button">M</button>
+          <button class="ms-btn ${state.soloTarget === "mix" ? "s-on" : ""}" id="bMixS" type="button">S</button>
+          <input type="range" min="0" max="100" value="${state.mixGain}" class="range-amber" id="bMixGain" style="flex:1;">
+          <span class="mixer-pct">${state.mixGain}%</span>
+        </div>
+        <div class="mixer-row ${state.recMuted || state.soloTarget === "mix" ? "muted" : ""}">
+          <span class="mixer-name" style="color:var(--cyan-soft);">Practice Rec</span>
+          <button class="ms-btn ${state.recMuted ? "m-on" : ""}" id="bRecM" type="button">M</button>
+          <button class="ms-btn ${state.soloTarget === "rec" ? "s-on" : ""}" id="bRecS" type="button">S</button>
+          <input type="range" min="0" max="100" value="${state.recGain}" class="range-amber range-cyan" id="bRecGain" style="flex:1;">
+          <span class="mixer-pct">${state.recGain}%</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+        <span class="h-lbl" style="color:#888;">Latency Offset</span>
+        <div style="display:flex;align-items:center;gap:3px;">
+          <button class="mini-btn nudge" data-boff="-5" type="button">−5</button>
+          <button class="mini-btn nudge" data-boff="-1" type="button">−1</button>
+          <span class="offset-readout ${state.latencyOffsetMs !== 0 ? "nonzero" : ""}">${state.latencyOffsetMs > 0 ? "+" : ""}${state.latencyOffsetMs} ms</span>
+          <button class="mini-btn nudge" data-boff="1" type="button">+1</button>
+          <button class="mini-btn nudge" data-boff="5" type="button">+5</button>
+          <button class="mini-btn" id="bAutoAlign" type="button">Auto</button>
+        </div>
+      </div>
+    `;
+
+    const launchBtn = pop.querySelector("#bLaunchBias");
+    if (launchBtn) {
+      launchBtn.addEventListener("click", () => {
+        state.biasRunning = true;
+        markAction("Launched BIAS FX 2 (simulated)");
+        render();
+      });
+    }
+    pop.querySelector("#bCapBtn").addEventListener("click", () => isLive ? stopCapture() : startCapture());
+    pop.querySelector("#bPlayBtn").addEventListener("click", toggleReviewPlay);
+
+    const pr = pop.querySelector("#bPassRow");
+    state.passes.forEach((p, idx) => {
+      const pb = document.createElement("button");
+      pb.type = "button";
+      pb.className = "pass-pill" + (state.hasRecording && state.activePassIdx === idx ? " on" : "");
+      pb.textContent = p.name;
+      pb.addEventListener("click", () => {
+        state.hasRecording = true;
+        state.activePassIdx = idx;
+        markAction(`Selected ${p.name} (${GROOVE_PRESETS[p.preset].label})`);
+        render();
+      });
+      pr.appendChild(pb);
+    });
+
+    pop.querySelector("#bMixM").addEventListener("click", () => {
+      state.mixMuted = !state.mixMuted;
+      markAction(`Audio Mix ${state.mixMuted ? "muted" : "unmuted"}`);
+      render();
+    });
+    pop.querySelector("#bMixS").addEventListener("click", () => setSolo("mix"));
+    pop.querySelector("#bRecM").addEventListener("click", () => {
+      state.recMuted = !state.recMuted;
+      markAction(`Practice Recording ${state.recMuted ? "muted" : "unmuted"}`);
+      render();
+    });
+    pop.querySelector("#bRecS").addEventListener("click", () => setSolo("rec"));
+    pop.querySelector("#bMixGain").addEventListener("input", (e) => {
+      state.mixGain = Number(e.target.value);
+      pop.querySelectorAll(".mixer-pct")[0].textContent = `${state.mixGain}%`;
+      markAction(`Audio Mix gain → ${state.mixGain}%`);
+      renderStatePanel();
+    });
+    pop.querySelector("#bRecGain").addEventListener("input", (e) => {
+      state.recGain = Number(e.target.value);
+      pop.querySelectorAll(".mixer-pct")[1].textContent = `${state.recGain}%`;
+      markAction(`Practice Recording gain → ${state.recGain}%`);
+      renderStatePanel();
+    });
+    pop.querySelectorAll("[data-boff]").forEach((b) => {
+      b.addEventListener("click", () => nudgeOffset(Number(b.dataset.boff)));
+    });
+    pop.querySelector("#bAutoAlign").addEventListener("click", autoAlignLatency);
+
+    const bWave = pop.querySelector("#bWaveCanvas");
+    if (bWave) {
+      bWave.addEventListener("click", (e) => {
+        const rect = bWave.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 10) / Math.max(1, rect.width - 20)));
+        const range = activeCaptureRange();
+        state.playheadS = range.start + frac * (range.end - range.start);
+        markAction(`Playhead scrubbed to ${fmtTime(state.playheadS, true)}`);
+        renderCanvasesAndMeta();
+        renderStatePanel();
+      });
+    }
+
+    return pop;
+  }
+
+  // ── Variant D: Hybrid (A Controls + B Right-Side Floating Popover) ──────
+  function buildVariantDPopover() {
+    const pop = document.createElement("div");
+    pop.className = "var-b-popover";
+    const isLive = state.captureStatus === "count_in" || state.captureStatus === "recording";
+    const st = grooveStats();
+
+    pop.innerHTML = `
+      <div class="pop-hdr">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="pop-title">Practice Recording <span class="pop-align-tag">· DropdownAlign::End</span></span>
+          <span class="summary-chip">${state.scope === "loop" ? "Loop 0:42–0:58" : "Full Song"}</span>
+        </div>
+        <span class="summary-chip ${state.hasRecording ? st.cls : ""}">${state.hasRecording ? `${st.avgMs > 0 ? "+" : ""}${st.avgMs}ms · ${st.verdict} · ${st.pocketPct}%` : "No pass"}</span>
+      </div>
+      ${!state.biasRunning ? `
+        <div class="bias-stopped-banner">
+          <span><strong>BIAS FX 2 not running</strong> — wet capture paused</span>
+          <button class="mini-btn" id="dLaunchBias" type="button">Launch BIAS</button>
+        </div>
+      ` : ""}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        <div class="pass-row" id="dPassRow"></div>
+        <div style="display:flex;align-items:center;gap:4px;">
+          <button class="mini-btn" id="dRetakeBtn" type="button" ${!state.biasRunning && !isLive ? "disabled" : ""}>${isLive ? "■ Stop" : "↻ Re-take"}</button>
+          <button class="mini-btn ghost" id="dClearBtn" type="button" ${state.hasRecording ? "" : "disabled"}>Clear</button>
+        </div>
+      </div>
+      ${!state.hasRecording && state.captureStatus !== "recording" ? `
+        <div class="empty-strip" style="padding:10px 12px;font-size:11px;">
+          <span>No wet Practice Recording yet — click <strong>Rec</strong> in transport or <strong>↻ Re-take</strong>.</span>
+        </div>
+      ` : `
+        <canvas class="pop-canvas" id="dWaveCanvas"></canvas>
+        <canvas class="pop-lollipop" id="dLollipopCanvas"></canvas>
+      `}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        <button class="mini-btn ${state.reviewPlaying ? "cyan-on" : ""}" id="dPlayBtn" type="button" ${state.hasRecording ? "" : "disabled"}>${state.reviewPlaying ? "❚❚ Pause" : "▶ Review"}</button>
+        <div class="pill-seg">
+          <button type="button" data-dsolo="mix" class="${state.soloTarget === "mix" ? "on" : ""}">Mix</button>
+          <button type="button" data-dsolo="none" class="${state.soloTarget === "none" ? "on-cyan" : ""}">Both</button>
+          <button type="button" data-dsolo="rec" class="${state.soloTarget === "rec" ? "on-cyan" : ""}">Rec</button>
+        </div>
+        <button class="mini-btn ${state.recMuted ? "red-on" : ""}" id="dMuteRecBtn" type="button" title="Mute Practice Recording">${state.recMuted ? "Rec Muted" : "Mute Rec"}</button>
+      </div>
+      <div class="ab-xfade" style="width:100%;justify-content:space-between;">
+        <span class="ab-xfade-lbl ${state.abBalance < 45 ? "hi-mix" : ""}" id="dMixLbl">${mixLabel(state.audioMix)}</span>
+        <input type="range" min="0" max="100" value="${state.abBalance}" class="range-amber" id="dXfade" style="flex:1;">
+        <span class="ab-xfade-lbl ${state.abBalance > 55 ? "hi-rec" : ""}" id="dRecLbl">Rec</span>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+        <span class="h-lbl" style="color:#888;">Latency Offset</span>
+        <div style="display:flex;align-items:center;gap:3px;">
+          <button class="mini-btn nudge" data-doff="-5" type="button">−5</button>
+          <button class="mini-btn nudge" data-doff="-1" type="button">−1</button>
+          <span class="offset-readout ${state.latencyOffsetMs !== 0 ? "nonzero" : ""}">${state.latencyOffsetMs > 0 ? "+" : ""}${state.latencyOffsetMs} ms</span>
+          <button class="mini-btn nudge" data-doff="1" type="button">+1</button>
+          <button class="mini-btn nudge" data-doff="5" type="button">+5</button>
+          <button class="mini-btn" id="dAutoAlign" type="button">Auto</button>
+        </div>
+      </div>
+    `;
+
+    const launchBtn = pop.querySelector("#dLaunchBias");
+    if (launchBtn) {
+      launchBtn.addEventListener("click", () => {
+        state.biasRunning = true;
+        markAction("Launched BIAS FX 2 (simulated)");
+        render();
+      });
+    }
+
+    const pr = pop.querySelector("#dPassRow");
+    state.passes.forEach((p, idx) => {
+      const pb = document.createElement("button");
+      pb.type = "button";
+      pb.className = "pass-pill" + (state.hasRecording && state.activePassIdx === idx ? " on" : "");
+      pb.textContent = p.name;
+      pb.addEventListener("click", () => {
+        state.hasRecording = true;
+        state.activePassIdx = idx;
+        markAction(`Selected ${p.name} (${GROOVE_PRESETS[p.preset].label})`);
+        render();
+      });
+      pr.appendChild(pb);
+    });
+
+    pop.querySelector("#dRetakeBtn").addEventListener("click", () => isLive ? stopCapture() : startCapture());
+    pop.querySelector("#dClearBtn").addEventListener("click", () => {
+      stopTimers();
+      state.hasRecording = false;
+      state.reviewPlaying = false;
+      state.captureStatus = "idle";
+      markAction("Cleared Practice Recording");
+      render();
+    });
+    pop.querySelector("#dPlayBtn").addEventListener("click", toggleReviewPlay);
+    pop.querySelectorAll("[data-dsolo]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const val = b.dataset.dsolo;
+        if (val === "none") {
+          state.soloTarget = "none";
+          state.abBalance = 50;
+          markAction("Solo → none (Both)");
+          render();
+        } else {
+          setSolo(val);
+        }
+      });
+    });
+    pop.querySelector("#dMuteRecBtn").addEventListener("click", () => {
+      state.recMuted = !state.recMuted;
+      markAction(`Practice Recording ${state.recMuted ? "muted" : "unmuted"}`);
+      render();
+    });
+    const dMixLbl = pop.querySelector("#dMixLbl");
+    const dRecLbl = pop.querySelector("#dRecLbl");
+    pop.querySelector("#dXfade").addEventListener("input", (e) => {
+      state.abBalance = Number(e.target.value);
+      state.soloTarget = "none";
+      dMixLbl.classList.toggle("hi-mix", state.abBalance < 45);
+      dRecLbl.classList.toggle("hi-rec", state.abBalance > 55);
+      markAction(`A/B Balance → ${state.abBalance}% Rec`);
+      renderStatePanel();
+      renderMetaRow();
+    });
+    pop.querySelectorAll("[data-doff]").forEach((b) => {
+      b.addEventListener("click", () => nudgeOffset(Number(b.dataset.doff)));
+    });
+    pop.querySelector("#dAutoAlign").addEventListener("click", autoAlignLatency);
+
+    const dWave = pop.querySelector("#dWaveCanvas");
+    if (dWave) {
+      dWave.addEventListener("click", (e) => {
+        const rect = dWave.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 10) / Math.max(1, rect.width - 20)));
+        const range = activeCaptureRange();
+        state.playheadS = range.start + frac * (range.end - range.start);
+        markAction(`Playhead scrubbed to ${fmtTime(state.playheadS, true)}`);
+        renderCanvasesAndMeta();
+        renderStatePanel();
+      });
+    }
+
+    return pop;
+  }
+
+  // ── Lower Area (Variant C Split Stage OR Tabs Drawer) ───────────────────
+  function renderLowerArea() {
+    const area = document.getElementById("lowerArea");
+    area.innerHTML = "";
+
+    if (state.variant === "C" && state.stageCOpen) {
+      const st = grooveStats();
+      const stage = document.createElement("div");
+      stage.className = "stage-c";
+
+      stage.innerHTML = `
+        <div class="stage-c-bar">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="pill-seg">
+              <button type="button" id="cModeTabs">Tabs</button>
+              <button type="button" class="on-cyan" id="cModeReview">Self-Review</button>
+            </div>
+            <span class="summary-chip ${state.hasRecording ? st.cls : ""}">
+              ${state.hasRecording ? `Avg ${st.avgMs > 0 ? "+" : ""}${st.avgMs}ms · ${st.verdict} · ${st.pocketPct}% pocket` : "No Practice Recording"}
+            </span>
+          </div>
+          <div style="display:flex;align-items:center;gap:5px;">
+            <span class="h-lbl" style="color:#888;">Zoom</span>
+            <div class="pill-seg">
+              <button type="button" data-zoom="2" class="${state.zoomBars === 2 ? "on" : ""}">2 bars</button>
+              <button type="button" data-zoom="4" class="${state.zoomBars === 4 ? "on" : ""}">4 bars</button>
+              <button type="button" data-zoom="all" class="${state.zoomBars === "all" ? "on" : ""}">Loop</button>
+            </div>
+          </div>
+        </div>
+        ${!state.biasRunning ? `
+          <div class="bias-stopped-banner">
+            <span><strong>BIAS FX 2 stopped</strong> — wet capture paused (no silent dry DI fallback). Existing pass remains reviewable.</span>
+          </div>
+        ` : ""}
+        <div class="stage-c-grid">
+          <div class="stage-lanes">
+            <div class="lane-hdr">
+              <span>Stacked Dual-Waveform · BeatGrid Locked</span>
+              <span style="font-family:var(--mono);color:#6e6e6e;">drag to scrub</span>
+            </div>
+            <canvas class="stage-dual-canvas" id="stageDualCanvas"></canvas>
+          </div>
+          <div class="stage-inspector">
+            <div class="insp-sec">
+              <span class="insp-lbl">A / B Compare</span>
+              <button class="ab-flip-btn ${state.soloTarget === "mix" ? "showing-mix" : ""}" id="cFlipBtn" type="button">
+                ${state.soloTarget === "mix" ? `A: ${mixLabel(state.audioMix)} (click → Rec)` : "B: Practice Rec (click → Mix)"}
+              </button>
+              <div class="pill-seg" style="width:100%;justify-content:space-between;">
+                <button type="button" data-csolo="mix" style="flex:1;" class="${state.soloTarget === "mix" ? "on" : ""}">Solo Mix</button>
+                <button type="button" data-csolo="both" style="flex:1;" class="${state.soloTarget === "none" ? "on-cyan" : ""}">Both</button>
+                <button type="button" data-csolo="rec" style="flex:1;" class="${state.soloTarget === "rec" ? "on-cyan" : ""}">Solo Rec</button>
+              </div>
+              <input type="range" min="0" max="100" value="${state.abBalance}" class="range-amber" id="cBal" style="width:100%;">
+            </div>
+            <div class="insp-sec">
+              <span class="insp-lbl">Compare Audio Mix</span>
+              <div style="display:flex;gap:4px;">
+                <button class="mini-btn ${state.audioMix === "no_guitar" ? "on" : ""}" id="cMixNoGtr" style="flex:1;" type="button">No Guitar</button>
+                <button class="mini-btn ${state.audioMix === "full" ? "on" : ""}" id="cMixFull" style="flex:1;" type="button">Full Mix</button>
+              </div>
+            </div>
+            <div class="insp-sec">
+              <span class="insp-lbl">Latency Offset</span>
+              <div style="display:flex;align-items:center;gap:3px;">
+                <button class="mini-btn nudge" data-coff="-5" type="button">−5</button>
+                <button class="mini-btn nudge" data-coff="-1" type="button">−1</button>
+                <span class="offset-readout ${state.latencyOffsetMs !== 0 ? "nonzero" : ""}" style="flex:1;">${state.latencyOffsetMs > 0 ? "+" : ""}${state.latencyOffsetMs} ms</span>
+                <button class="mini-btn nudge" data-coff="1" type="button">+1</button>
+                <button class="mini-btn nudge" data-coff="5" type="button">+5</button>
+              </div>
+              <button class="mini-btn" id="cAutoAlign" type="button">Auto-Align to BeatGrid</button>
+            </div>
+          </div>
+        </div>
+      `;
+      area.appendChild(stage);
+
+      stage.querySelector("#cModeTabs").addEventListener("click", () => {
+        state.stageCOpen = false;
+        state.tabsVisible = true;
+        markAction("Switched stage → Tabs");
+        render();
+      });
+      stage.querySelectorAll("[data-zoom]").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.zoomBars = b.dataset.zoom === "all" ? "all" : Number(b.dataset.zoom);
+          markAction(`Dual-waveform zoom → ${b.textContent}`);
+          render();
+        });
+      });
+      stage.querySelector("#cFlipBtn").addEventListener("click", () => {
+        const next = state.soloTarget === "mix" ? "rec" : "mix";
+        setSolo(next);
+      });
+      stage.querySelectorAll("[data-csolo]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const val = b.dataset.csolo;
+          state.soloTarget = val === "both" ? "none" : val;
+          state.abBalance = val === "mix" ? 0 : (val === "rec" ? 100 : 50);
+          markAction(`Solo → ${state.soloTarget}`);
+          render();
+        });
+      });
+      stage.querySelector("#cBal").addEventListener("input", (e) => {
+        state.abBalance = Number(e.target.value);
+        state.soloTarget = "none";
+        markAction(`A/B Balance → ${state.abBalance}% Rec`);
+        renderStatePanel();
+        renderMetaRow();
+      });
+      stage.querySelector("#cMixNoGtr").addEventListener("click", () => {
+        state.audioMix = "no_guitar";
+        markAction("Audio Mix → No Guitar");
+        render();
+      });
+      stage.querySelector("#cMixFull").addEventListener("click", () => {
+        state.audioMix = "full";
+        markAction("Audio Mix → Full");
+        render();
+      });
+      stage.querySelectorAll("[data-coff]").forEach((b) => {
+        b.addEventListener("click", () => nudgeOffset(Number(b.dataset.coff)));
+      });
+      stage.querySelector("#cAutoAlign").addEventListener("click", autoAlignLatency);
+
+      const dual = stage.querySelector("#stageDualCanvas");
+      let scrubbing = false;
+      const scrubAt = (clientX) => {
+        const rect = dual.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (clientX - rect.left - 12) / Math.max(1, rect.width - 24)));
+        const range = activeCaptureRange();
+        state.playheadS = range.start + frac * (range.end - range.start);
+        renderCanvasesAndMeta();
+      };
+      dual.addEventListener("pointerdown", (e) => { scrubbing = true; scrubAt(e.clientX); });
+      window.addEventListener("pointermove", (e) => { if (scrubbing) scrubAt(e.clientX); });
+      window.addEventListener("pointerup", () => { scrubbing = false; });
+      return;
+    }
+
+    if (!state.tabsVisible) return;
+
+    const tabs = document.createElement("div");
+    tabs.className = "tabs-drawer";
+    tabs.innerHTML = `
+      <div class="tabs-hdr">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="tabs-part-pill">Lead Guitar · E Standard ▾</span>
+          ${state.variant === "C" ? `<button class="mini-btn cyan-on" id="backToReviewBtn" type="button">Self-Review</button>` : ""}
+        </div>
+        <span style="font:600 10px monospace;color:#6e6e6e;">Tab Timeline (mock)</span>
+      </div>
+      <canvas class="tabs-canvas" id="tabsCanvas"></canvas>
+    `;
+    area.appendChild(tabs);
+    const backBtn = tabs.querySelector("#backToReviewBtn");
+    if (backBtn) {
+      backBtn.addEventListener("click", () => {
+        state.stageCOpen = true;
+        markAction("Switched stage → Self-Review");
+        render();
+      });
+    }
+  }
+
+  function renderCanvasesAndMeta() {
+    renderMetaRow();
+    drawPlaybackTimeline();
+    const beats = getCompensatedBeats();
+
+    const waveA = document.getElementById("dockAWave");
+    if (waveA && state.hasRecording) {
+      drawBeatWaveform(waveA, beats, { showLabels: true, showDeltas: true, showCorridors: true, visualScale: 1.9 });
+    }
+    const waveB = document.getElementById("bWaveCanvas");
+    if (waveB && state.hasRecording) {
+      drawBeatWaveform(waveB, beats, { showLabels: true, showDeltas: false, showCorridors: true, visualScale: 1.4, maxAmp: 17, midY: 31 });
+    }
+    const lolB = document.getElementById("bLollipopCanvas");
+    if (lolB && state.hasRecording) {
+      drawLollipopPlot(lolB, beats);
+    }
+    const waveD = document.getElementById("dWaveCanvas");
+    if (waveD && state.hasRecording) {
+      drawBeatWaveform(waveD, beats, { showLabels: true, showDeltas: true, showCorridors: true, visualScale: 1.5, maxAmp: 17, midY: 31 });
+    }
+    const lolD = document.getElementById("dLollipopCanvas");
+    if (lolD && state.hasRecording) {
+      drawLollipopPlot(lolD, beats);
+    }
+    const dualC = document.getElementById("stageDualCanvas");
+    if (dualC && state.hasRecording) {
+      drawDualStageCanvas(dualC, beats);
+    }
+    drawTabsCanvas();
+  }
+
+  function renderStatePanel() {
+    const grid = document.getElementById("stateGrid");
+    const icon = document.getElementById("stateToggleIcon");
+    grid.style.display = state.statePanelOpen ? "grid" : "none";
+    icon.textContent = state.statePanelOpen ? "▾ hide" : "▸ show";
+    if (!state.statePanelOpen) return;
+
+    const snap = snapshotForDiff();
+    grid.innerHTML = "";
+    Object.entries(snap).forEach(([k, v]) => {
+      const cell = document.createElement("div");
+      cell.className = "st-cell" + (state.changedKeys.has(k) ? " changed" : "");
+      cell.innerHTML = `<div class="st-k">${k}</div><div class="st-v">${v}</div>`;
+      grid.appendChild(cell);
+    });
+  }
+
+  function renderSwitcher() {
+    const v = VARIANTS.find((x) => x.key === state.variant) || VARIANTS[0];
+    document.getElementById("psLabel").innerHTML = `<span class="ps-key">${v.key}</span>${v.name}`;
+  }
+
+  function render() {
+    renderHarness();
+    renderMixBar();
+    renderToolbar();
+    renderVariantASlot();
+    renderLowerArea();
+    renderCanvasesAndMeta();
+    renderStatePanel();
+    renderSwitcher();
+  }
+
+  // ── Wire Harness, Switcher, Keyboard, Resize ────────────────────────────
+  document.getElementById("hBiasBtn").addEventListener("click", () => {
+    state.biasRunning = !state.biasRunning;
+    if (!state.biasRunning && (state.captureStatus === "recording" || state.captureStatus === "count_in")) {
+      stopTimers();
+      state.captureStatus = state.hasRecording ? "ready" : "idle";
+    }
+    markAction(`BIAS FX 2 → ${state.biasRunning ? "Running" : "Stopped"}`);
+    render();
+  });
+  document.getElementById("hScopeLoop").addEventListener("click", () => {
+    state.scope = "loop";
+    state.playheadS = LOOP_START_S;
+    markAction("Scope → Active Loop (Chorus Riff)");
+    render();
+  });
+  document.getElementById("hScopeSong").addEventListener("click", () => {
+    state.scope = "song";
+    markAction("Scope → Full Song");
+    render();
+  });
+  document.getElementById("hGrooveSel").addEventListener("change", (e) => {
+    state.groovePreset = e.target.value;
+    const p = activePass();
+    if (p) p.preset = state.groovePreset;
+    state.latencyOffsetMs = 0;
+    markAction(`Groove preset → ${GROOVE_PRESETS[state.groovePreset].label}`);
+    render();
+  });
+  document.querySelectorAll("[data-w]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.windowWidth = Number(btn.dataset.w);
+      markAction(`Window width → ${state.windowWidth} px`);
+      render();
+    });
+  });
+  document.getElementById("hRecallChk").addEventListener("change", (e) => {
+    state.showRecallPill = e.target.checked;
+    markAction(`Recall Buffer pill ${state.showRecallPill ? "shown" : "hidden"}`);
+    render();
+  });
+  document.getElementById("hAudioBtn").addEventListener("click", () => {
+    state.audioPreview = !state.audioPreview;
+    if (state.audioPreview) ensureAudioCtx();
+    markAction(`Web Audio Preview → ${state.audioPreview ? "On" : "Off"}`);
+    render();
+  });
+
+  document.getElementById("timelineCanvas").addEventListener("click", (e) => {
+    const rect = e.target.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 8) / Math.max(1, rect.width - 16)));
+    state.playheadS = frac * SONG_DURATION_S;
+    markAction(`Playback Timeline scrubbed to ${fmtTime(state.playheadS, true)}`);
+    renderCanvasesAndMeta();
+    renderStatePanel();
+  });
+
+  document.getElementById("stateToggle").addEventListener("click", () => {
+    state.statePanelOpen = !state.statePanelOpen;
+    renderStatePanel();
+  });
+
+  document.getElementById("psPrev").addEventListener("click", () => cycleVariant(-1));
+  document.getElementById("psNext").addEventListener("click", () => cycleVariant(1));
+
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)) return;
+    if (e.key === "ArrowLeft") { e.preventDefault(); cycleVariant(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); cycleVariant(1); }
+  });
+
+  window.addEventListener("resize", () => renderCanvasesAndMeta());
+
+  prevStateSnap = snapshotForDiff();
+  render();
+})();
+</script>
+</body>
+</html>
