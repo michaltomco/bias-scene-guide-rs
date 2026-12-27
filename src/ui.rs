@@ -1,4 +1,4 @@
-use crate::gp_parser::{self, PlaybackSlot, TabScore};
+use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
 use crate::hypr::{self, all_presets_list, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{
@@ -7,6 +7,7 @@ use crate::instrument_audio::{
 use crate::metronome::{self, PlayMetronome};
 use crate::midi::{send_preset_midi, send_scene_midi, send_target, SwitchTarget};
 use crate::mpv::MpvPlayer;
+use crate::prefs;
 use crate::rec_audio::{
     self, PreparedSlotLayout, WaveformPeaks,
 };
@@ -16,7 +17,7 @@ use crate::song_store::{
     self, Marker, SavedLoop, SongInfo, ALL_TRACK_MODES, TIMELINE_INST_KEYS,
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
-use crate::tab_store::{self, SyncAnchor};
+use crate::tab_store;
 use crate::tab_view::{BeatPick, TabCanvas};
 use crate::tuner::{NotePitch, TunerEngine, TunerUpdate, DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ};
 use crate::util::{
@@ -1871,8 +1872,8 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
     let (win, ts_opt, td_opt, tl_box_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
         let mut a = app.borrow_mut();
-        let card_w = a.card_width.clamp(song_store::MIN_CARD_W, song_store::MAX_CARD_W);
-        let card_h = a.card_height.clamp(song_store::MIN_CARD_H, song_store::MAX_CARD_H);
+        let card_w = a.card_width.clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W);
+        let card_h = a.card_height.clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
         a.size = (card_w, card_h);
         (
             a.win.clone(),
@@ -1939,9 +1940,10 @@ fn flush_prefs_save(app: &Rc<RefCell<App>>) {
 }
 
 fn save_current_prefs(a: &App) {
-    song_store::save_prefs(
-        &state_file_path(),
-        &song_store::UserPrefs {
+    let state_file = state_file_path();
+    if let Err(e) = prefs::save_prefs(
+        &state_file,
+        &prefs::UserPrefs {
             auto_switch: a.auto_switch,
             card_width: a.card_width,
             card_height: a.card_height,
@@ -1955,7 +1957,9 @@ fn save_current_prefs(a: &App) {
             loop_count_in: a.loop_count_in,
             loop_silent_count_in: a.loop_silent_count_in,
         },
-    );
+    ) {
+        eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
+    }
 }
 
 fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
@@ -2025,7 +2029,7 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
 }
 
 fn set_card_width(app: &Rc<RefCell<App>>, new_w: i32, save_now: bool) {
-    let snapped = ((new_w + 5) / 10 * 10).clamp(song_store::MIN_CARD_W, song_store::MAX_CARD_W);
+    let snapped = ((new_w + 5) / 10 * 10).clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W);
     {
         let mut a = app.borrow_mut();
         a.card_width = snapped;
@@ -2036,7 +2040,7 @@ fn set_card_width(app: &Rc<RefCell<App>>, new_w: i32, save_now: bool) {
 }
 
 fn set_card_height(app: &Rc<RefCell<App>>, new_h: i32, save_now: bool) {
-    let snapped = ((new_h + 5) / 10 * 10).clamp(song_store::MIN_CARD_H, song_store::MAX_CARD_H);
+    let snapped = ((new_h + 5) / 10 * 10).clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
     {
         let mut a = app.borrow_mut();
         a.card_height = snapped;
@@ -11939,9 +11943,9 @@ fn render_song_info(
         a.hover_x = None;
         a.dragging = false;
         a.auto_last_key = None;
-        a.card_width.clamp(song_store::MIN_CARD_W, song_store::MAX_CARD_W)
+        a.card_width.clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W)
     };
-    let init_card_h = app.borrow().card_height.clamp(song_store::MIN_CARD_H, song_store::MAX_CARD_H);
+    let init_card_h = app.borrow().card_height.clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
     let root_box = gtk4::Box::new(Orientation::Vertical, 8);
     root_box.set_margin_top(16);
     root_box.set_margin_bottom(16);
@@ -12023,8 +12027,8 @@ fn render_song_info(
     );
     let width_scale = Scale::with_range(
         Orientation::Horizontal,
-        song_store::MIN_CARD_W as f64,
-        song_store::MAX_CARD_W as f64,
+        prefs::MIN_CARD_W as f64,
+        prefs::MAX_CARD_W as f64,
         10.0,
     );
     width_scale.add_css_class("vol-scale");
@@ -12109,8 +12113,8 @@ fn render_song_info(
     );
     let height_scale = Scale::with_range(
         Orientation::Horizontal,
-        song_store::MIN_CARD_H as f64,
-        song_store::MAX_CARD_H as f64,
+        prefs::MIN_CARD_H as f64,
+        prefs::MAX_CARD_H as f64,
         10.0,
     );
     height_scale.add_css_class("vol-scale");
@@ -12355,7 +12359,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     }
 
     let main_loop = glib::MainLoop::new(None, false);
-    let prefs = song_store::load_prefs(&state_file_path());
+    let prefs = prefs::load_prefs(&state_file_path());
     let auto_switch = prefs.auto_switch;
     let init_card_w = prefs.card_width;
     let init_card_h = prefs.card_height;
