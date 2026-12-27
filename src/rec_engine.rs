@@ -1,7 +1,7 @@
 use crate::rec_audio::{
     MetronomeSound, PreparedSlotLayout, WaveformPeaks, REC_CHUNK_FRAMES, SR,
 };
-use crate::rec_store::{ManifestStore, RecordingSlot, TakeRecord};
+use crate::rec_store::{RecordingLoop, RecordingSession, TakeRecord};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -480,10 +480,10 @@ impl LoopRecorderEngine {
 
     pub fn start(
         &self,
-        slot: RecordingSlot,
+        recording_loop: RecordingLoop,
         layout: Arc<PreparedSlotLayout>,
         live: LiveMixParams,
-        store: ManifestStore,
+        session: RecordingSession,
         override_port: String,
         emit: impl Fn(RecEngineEvent) + Send + Sync + Clone + 'static,
     ) {
@@ -495,7 +495,7 @@ impl LoopRecorderEngine {
         let stop_flag = self.stop_flag.clone();
 
         thread::spawn(move || {
-            let slot_key = slot.key.clone();
+            let slot_key = recording_loop.key.clone();
             let mut completed_in_session = 0usize;
             let mut error_msg: Option<String> = None;
             let mut linked: Option<(String, String)> = None;
@@ -504,11 +504,11 @@ impl LoopRecorderEngine {
 
             // Dedicated disk-saver thread so disk I/O never pauses capture reads
             let (save_tx, save_rx) = mpsc::channel::<(String, Vec<f32>, f64, usize)>();
-            let store_save = store.clone();
+            let session_save = session.clone();
             let emit_save = emit.clone();
             let saver_handle = thread::spawn(move || {
                 while let Ok((sk, mono, offset_s, count)) = save_rx.recv() {
-                    match store_save.add_take(&sk, &mono, offset_s) {
+                    match session_save.add_take(&sk, &mono, offset_s) {
                         Ok(take) => {
                             emit_save(RecEngineEvent::TakeSaved {
                                 slot_key: sk,

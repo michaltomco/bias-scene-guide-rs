@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 #[derive(Clone, Debug)]
 pub struct RecordingSlot {
     pub key: String,
@@ -25,11 +26,13 @@ pub struct RecordingSlot {
     pub persisted: bool,
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn next_available_slot_num(slots: &[RecordingSlot], max_slots: i32) -> Option<i32> {
     let limit = max_slots.clamp(1, MAX_SCENES);
     (1..=limit).find(|n| !slots.iter().any(|s| s.num == *n))
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn slot_is_grouped(slots: &[RecordingSlot], idx: usize) -> bool {
     let Some(target) = slots.get(idx).map(|s| s.target_scene) else {
         return false;
@@ -37,6 +40,7 @@ pub fn slot_is_grouped(slots: &[RecordingSlot], idx: usize) -> bool {
     slots.iter().filter(|s| s.target_scene == target).count() > 1
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn group_slots(slots: &mut [RecordingSlot], dragged_idx: usize, target_idx: usize) -> bool {
     if dragged_idx >= slots.len() || target_idx >= slots.len() || dragged_idx == target_idx {
         return false;
@@ -49,6 +53,7 @@ pub fn group_slots(slots: &mut [RecordingSlot], dragged_idx: usize, target_idx: 
     true
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn ungroup_slot(slots: &mut [RecordingSlot], idx: usize, max_scenes: i32) -> bool {
     if idx >= slots.len() || !slot_is_grouped(slots, idx) {
         return false;
@@ -74,6 +79,7 @@ pub fn ungroup_slot(slots: &mut [RecordingSlot], idx: usize, max_scenes: i32) ->
     true
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn slot_badges(slots: &[RecordingSlot]) -> Vec<String> {
     let mut members_by_target: BTreeMap<i32, Vec<(i32, usize)>> = BTreeMap::new();
     for (i, s) in slots.iter().enumerate() {
@@ -99,6 +105,7 @@ pub fn slot_badges(slots: &[RecordingSlot]) -> Vec<String> {
     badges
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 impl RecordingSlot {
     pub fn end_s(&self) -> Option<f64> {
         self.song_start_s.map(|ss| ss + self.duration_s)
@@ -253,6 +260,7 @@ pub fn load_or_seed_slots(
     load_or_seed_slots_for_max(explicit_dir, song, inst, tab_slots, loop_range, None)
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn load_or_seed_slots_for_max(
     explicit_dir: Option<&Path>,
     song: &SongInfo,
@@ -455,6 +463,7 @@ pub fn load_or_seed_slots_for_max(
     (song_dir, seeded)
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 fn write_slot_to_metronome_json(raw: &mut Value, slot: &RecordingSlot) {
     let entry = raw
         .as_object_mut()
@@ -483,6 +492,7 @@ fn write_slot_to_metronome_json(raw: &mut Value, slot: &RecordingSlot) {
     obj.insert("duration_s".to_string(), json!(r3(slot.duration_s)));
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 fn load_metronome_json(song_dir: &Path) -> Result<(PathBuf, Value), String> {
     fs::create_dir_all(song_dir).map_err(|e| format!("mkdir {}: {}", song_dir.display(), e))?;
     let metro_path = song_dir.join("metronome.json");
@@ -494,6 +504,7 @@ fn load_metronome_json(song_dir: &Path) -> Result<(PathBuf, Value), String> {
     Ok((metro_path, raw))
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn save_metronome_slot(song_dir: &Path, slot: &RecordingSlot) -> Result<(), String> {
     let (metro_path, mut raw) = load_metronome_json(song_dir)?;
     write_slot_to_metronome_json(&mut raw, slot);
@@ -501,6 +512,7 @@ pub fn save_metronome_slot(song_dir: &Path, slot: &RecordingSlot) -> Result<(), 
         .map_err(|e| format!("write {}: {}", metro_path.display(), e))
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 pub fn save_metronome_slots(song_dir: &Path, slots: &[RecordingSlot]) -> Result<(), String> {
     let (metro_path, mut raw) = load_metronome_json(song_dir)?;
     for slot in slots {
@@ -523,6 +535,7 @@ pub struct ManifestStore {
     inner: Arc<Mutex<ManifestInner>>,
 }
 
+#[allow(dead_code)] // Legacy shim; remove in #34.
 impl ManifestStore {
     pub fn open_lazy(song_dir: PathBuf, slots: &[RecordingSlot]) -> Self {
         let takes_root = song_dir.join("takes");
@@ -1089,31 +1102,25 @@ impl ManifestStore {
 }
 
 // ============================================================================
-// Unified RecordingSession core (Ticket #31)
-// Consumed by src/ui.rs and src/rec_engine.rs in tickets #32–#33.
+// Unified RecordingSession core
 // ============================================================================
 
-#[allow(dead_code)]
 fn r3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
-#[allow(dead_code)]
 fn r1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-#[allow(dead_code)]
 fn loop_key_for_num(num: i32) -> String {
     format!("scene_{:02}", num)
 }
 
-#[allow(dead_code)]
 fn parse_loop_num(key: &str) -> Option<i32> {
     key.strip_prefix("scene_").and_then(|s| s.parse::<i32>().ok())
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordingLoop {
     pub key: String,
@@ -1131,7 +1138,6 @@ pub struct RecordingLoop {
     pub persisted: bool,
 }
 
-#[allow(dead_code)]
 impl RecordingLoop {
     pub fn end_s(&self) -> Option<f64> {
         self.song_start_s.map(|ss| ss + self.duration_s)
@@ -1142,7 +1148,6 @@ impl RecordingLoop {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct RecordingSeedInput {
     pub slug: String,
@@ -1154,7 +1159,6 @@ pub struct RecordingSeedInput {
     pub explicit_dir: Option<PathBuf>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoopTakesSummary {
     pub num: i32,
@@ -1191,13 +1195,11 @@ pub struct TargetSceneLoopGroup {
     pub skipped: bool,
 }
 
-#[allow(dead_code)]
 pub fn next_available_loop_num(loops: &[RecordingLoop], max_loops: i32) -> Option<i32> {
     let limit = max_loops.clamp(1, MAX_SCENES);
     (1..=limit).find(|n| !loops.iter().any(|l| l.num == *n))
 }
 
-#[allow(dead_code)]
 pub fn loop_is_grouped(loops: &[RecordingLoop], idx: usize) -> bool {
     let Some(target) = loops.get(idx).map(|l| l.target_scene) else {
         return false;
@@ -1205,7 +1207,6 @@ pub fn loop_is_grouped(loops: &[RecordingLoop], idx: usize) -> bool {
     loops.iter().filter(|l| l.target_scene == target).count() > 1
 }
 
-#[allow(dead_code)]
 pub fn loop_badges(loops: &[RecordingLoop]) -> Vec<String> {
     let mut members_by_target: BTreeMap<i32, Vec<(i32, usize)>> = BTreeMap::new();
     for (i, l) in loops.iter().enumerate() {
@@ -1231,7 +1232,6 @@ pub fn loop_badges(loops: &[RecordingLoop]) -> Vec<String> {
     badges
 }
 
-#[allow(dead_code)]
 fn discover_legacy_wavs(song_dir: &Path) -> BTreeMap<String, (i32, String, PathBuf)> {
     let mut wav_by_key = BTreeMap::new();
     if song_dir.is_dir() {
@@ -1264,7 +1264,6 @@ fn discover_legacy_wavs(song_dir: &Path) -> BTreeMap<String, (i32, String, PathB
     wav_by_key
 }
 
-#[allow(dead_code)]
 fn seed_loops_from_input(seed: &RecordingSeedInput) -> Vec<RecordingLoop> {
     let seed_cap = seed.max_scenes.unwrap_or(MAX_SCENES).clamp(1, MAX_SCENES);
     let mut seeded = Vec::new();
@@ -1334,7 +1333,6 @@ fn seed_loops_from_input(seed: &RecordingSeedInput) -> Vec<RecordingLoop> {
     seeded
 }
 
-#[allow(dead_code)]
 fn read_json_object_optional(path: &Path) -> Result<Option<Value>, String> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
@@ -1349,7 +1347,6 @@ fn read_json_object_optional(path: &Path) -> Result<Option<Value>, String> {
     Ok(Some(val))
 }
 
-#[allow(dead_code)]
 struct RecordingSessionInner {
     slug: String,
     song_dir: PathBuf,
@@ -1367,7 +1364,6 @@ pub struct RecordingSession {
     inner: Arc<Mutex<RecordingSessionInner>>,
 }
 
-#[allow(dead_code)]
 impl RecordingSession {
     pub fn open(seed: RecordingSeedInput) -> Result<Self, String> {
         let song_dir = seed
@@ -1652,6 +1648,7 @@ impl RecordingSession {
         self.inner.lock().unwrap().slug.clone()
     }
 
+    #[allow(dead_code)]
     pub fn song_dir(&self) -> PathBuf {
         self.inner.lock().unwrap().song_dir.clone()
     }
@@ -1660,6 +1657,7 @@ impl RecordingSession {
         self.inner.lock().unwrap().loops.clone()
     }
 
+    #[allow(dead_code)]
     pub fn get_loop(&self, loop_key: &str) -> Option<RecordingLoop> {
         self.inner
             .lock()
@@ -2016,6 +2014,7 @@ impl RecordingSession {
         fs::rename(&tmp, dst).map_err(|e| format!("rename {}: {}", dst.display(), e))
     }
 
+    #[allow(dead_code)]
     pub fn target_scene_groups(&self) -> BTreeMap<i32, TargetSceneLoopGroup> {
         let inner = self.inner.lock().unwrap();
         let mut out = BTreeMap::new();
@@ -2483,7 +2482,6 @@ impl RecordingSession {
 /// Returns the lowest-numbered valid loop's BPM from `session` only when its
 /// Song slug matches `slug`; otherwise reads the lowest-numbered valid loop
 /// from `<song_dir>/metronome.json`.
-#[allow(dead_code)]
 pub fn resolve_fallback_bpm(
     session: Option<&RecordingSession>,
     slug: &str,
