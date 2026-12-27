@@ -1,10 +1,11 @@
+use crate::audio_settings::AudioMixSettings;
 use crate::rec_audio::{
     MetronomeSound, PreparedSlotLayout, WaveformPeaks, REC_CHUNK_FRAMES, SR,
 };
 use crate::rec_store::{RecordingLoop, RecordingSession, TakeRecord};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -41,40 +42,22 @@ pub fn find_di_input_port(override_port: &str) -> Result<String, String> {
     )
 }
 
-pub fn pct_to_click_gain(pct: f32) -> f32 {
-    (pct.clamp(0.0, 100.0) / 100.0) * 6.0
-}
-
 #[derive(Clone)]
 pub struct LiveMixParams {
     pub backing: Arc<Mutex<Arc<Vec<f32>>>>,
-    volume_bits: Arc<AtomicU32>,
-    click_gain_bits: Arc<AtomicU32>,
-    metronome_sound_id: Arc<AtomicU8>,
-    pub muted: Arc<AtomicBool>,
+    pub settings: Arc<AudioMixSettings>,
     pub count_in_enabled: Arc<AtomicBool>,
     pub riff_click_enabled: Arc<AtomicBool>,
 }
 
 impl LiveMixParams {
-    pub fn new(initial_backing: Arc<Vec<f32>>, volume_0_1: f32, click_pct: f32, muted: bool) -> Self {
+    pub fn new(initial_backing: Arc<Vec<f32>>, settings: Arc<AudioMixSettings>) -> Self {
         Self {
             backing: Arc::new(Mutex::new(initial_backing)),
-            volume_bits: Arc::new(AtomicU32::new(volume_0_1.clamp(0.0, 1.0).to_bits())),
-            click_gain_bits: Arc::new(AtomicU32::new(pct_to_click_gain(click_pct).to_bits())),
-            metronome_sound_id: Arc::new(AtomicU8::new(MetronomeSound::Woodblock.as_u8())),
-            muted: Arc::new(AtomicBool::new(muted)),
+            settings,
             count_in_enabled: Arc::new(AtomicBool::new(true)),
             riff_click_enabled: Arc::new(AtomicBool::new(false)),
         }
-    }
-
-    pub fn metronome_sound(&self) -> MetronomeSound {
-        MetronomeSound::from_u8(self.metronome_sound_id.load(Ordering::Relaxed))
-    }
-
-    pub fn set_metronome_sound(&self, sound: MetronomeSound) {
-        self.metronome_sound_id.store(sound.as_u8(), Ordering::Relaxed);
     }
 
     pub fn set_backing(&self, backing: Arc<Vec<f32>>) {
@@ -85,27 +68,6 @@ impl LiveMixParams {
 
     pub fn get_backing(&self) -> Arc<Vec<f32>> {
         self.backing.lock().unwrap().clone()
-    }
-
-    pub fn set_volume(&self, v: f32) {
-        self.volume_bits.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-    }
-
-    pub fn effective_volume(&self) -> f32 {
-        if self.muted.load(Ordering::Relaxed) {
-            0.0
-        } else {
-            f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
-        }
-    }
-
-    pub fn set_click_volume_pct(&self, pct: f32) {
-        self.click_gain_bits
-            .store(pct_to_click_gain(pct).to_bits(), Ordering::Relaxed);
-    }
-
-    pub fn effective_click_gain(&self) -> f32 {
-        f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed))
     }
 }
 
@@ -378,11 +340,11 @@ impl PreviewPlayer {
 
             while pos < total_frames && !stop_flag.load(Ordering::Acquire) {
                 let backing = live.get_backing();
-                let vol = live.effective_volume();
-                let click_gain = live.effective_click_gain();
+                let vol = live.settings.effective_volume();
+                let click_gain = live.settings.effective_click_gain();
                 let use_ci = live.count_in_enabled.load(Ordering::Relaxed);
                 let use_rf = live.riff_click_enabled.load(Ordering::Relaxed);
-                let (ci_ov, rf_ov) = live_clicks.resolve(&layout, live.metronome_sound());
+                let (ci_ov, rf_ov) = live_clicks.resolve(&layout, live.settings.metronome_sound());
                 let end = (pos + REC_CHUNK_FRAMES).min(total_frames);
 
                 byte_buf.clear();
@@ -488,7 +450,7 @@ impl PreviewPlayer {
 
             while pos < n && !stop_flag.load(Ordering::Acquire) {
                 let backing = if mix_backing { Some(live.get_backing()) } else { None };
-                let vol = live.effective_volume() * 0.55;
+                let vol = live.settings.effective_volume() * 0.55;
                 let end = (pos + REC_CHUNK_FRAMES).min(n);
 
                 byte_buf.clear();
@@ -709,12 +671,12 @@ impl LoopRecorderEngine {
                     let mut live_clicks = LiveClickOverlays::new(&layout_play);
                     while !stop_play.load(Ordering::Acquire) {
                         let backing = live_play.get_backing();
-                        let vol = live_play.effective_volume();
-                        let click_gain = live_play.effective_click_gain();
+                        let vol = live_play.settings.effective_volume();
+                        let click_gain = live_play.settings.effective_click_gain();
                         let use_ci = live_play.count_in_enabled.load(Ordering::Relaxed);
                         let use_rf = live_play.riff_click_enabled.load(Ordering::Relaxed);
                         let (ci_ov, rf_ov) =
-                            live_clicks.resolve(&layout_play, live_play.metronome_sound());
+                            live_clicks.resolve(&layout_play, live_play.settings.metronome_sound());
 
                         byte_buf.clear();
                         let mut written = 0usize;
@@ -871,33 +833,6 @@ impl LoopRecorderEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_click_volume_scaling_and_mute() {
-        assert!((pct_to_click_gain(0.0) - 0.0).abs() < 1e-6);
-        assert!((pct_to_click_gain(50.0) - 3.0).abs() < 1e-6);
-        assert!((pct_to_click_gain(100.0) - 6.0).abs() < 1e-6);
-
-        let live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, 60.0, false);
-        assert!((live.effective_click_gain() - 3.6).abs() < 1e-5);
-        live.set_click_volume_pct(100.0);
-        assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
-        live.muted.store(true, Ordering::Relaxed);
-        assert_eq!(live.effective_volume(), 0.0);
-        assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
-        live.set_click_volume_pct(0.0);
-        assert_eq!(live.effective_click_gain(), 0.0);
-        live.set_click_volume_pct(100.0);
-        live.muted.store(false, Ordering::Relaxed);
-        assert!((live.effective_volume() - 0.5).abs() < 1e-5);
-        assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
-
-        // Shared metronome sound preset across clones
-        let live_clone = live.clone();
-        assert_eq!(live.metronome_sound(), crate::rec_audio::MetronomeSound::Woodblock);
-        live_clone.set_metronome_sound(crate::rec_audio::MetronomeSound::Cowbell);
-        assert_eq!(live.metronome_sound(), crate::rec_audio::MetronomeSound::Cowbell);
-    }
 
     #[test]
     fn test_live_click_overlays_switches_sound_in_place() {

@@ -1,7 +1,7 @@
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{make_click, MetronomeSound, SR};
-use crate::rec_engine::{pct_to_click_gain, LiveMixParams};
+use crate::audio_settings::{pct_to_click_gain, AudioMixSettings};
 use crate::song_catalog::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
@@ -956,7 +956,7 @@ struct MetroState {
 #[derive(Clone)]
 pub struct PlayMetronome {
     player: MpvPlayer,
-    live: LiveMixParams,
+    audio_settings: Arc<AudioMixSettings>,
     state: Arc<Mutex<MetroState>>,
 }
 
@@ -992,10 +992,10 @@ fn terminate_child(child: &mut Child) {
 }
 
 impl PlayMetronome {
-    pub fn new(player: MpvPlayer, live: LiveMixParams) -> Self {
+    pub fn new(player: MpvPlayer, audio_settings: Arc<AudioMixSettings>) -> Self {
         Self {
             player,
-            live,
+            audio_settings,
             state: Arc::new(Mutex::new(MetroState {
                 enabled: false,
                 beats: Arc::new(Vec::new()),
@@ -1174,7 +1174,7 @@ impl PlayMetronome {
         };
 
         let player = self.player.clone();
-        let live = self.live.clone();
+        let audio_settings = self.audio_settings.clone();
         let state_ref = self.state.clone();
 
         thread::spawn(move || {
@@ -1242,7 +1242,7 @@ impl PlayMetronome {
                         seen_ci_gen = Some(ci_gen);
                     }
 
-                    let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
+                    let cur_sound_idx = (audio_settings.metronome_sound().as_u8() as usize)
                         .min(click_bank.len().saturating_sub(1));
 
                     if plan.mode == LoopCountInMode::Silent {
@@ -1263,7 +1263,7 @@ impl PlayMetronome {
                         render_metro_chunk(
                             &click_bank,
                             &mut voices,
-                            live.effective_click_gain(),
+                            audio_settings.effective_click_gain(),
                             &mut byte_buf,
                         );
                         if let Some(ref mut s) = stdin {
@@ -1357,7 +1357,7 @@ impl PlayMetronome {
                     render_metro_chunk(
                         &click_bank,
                         &mut voices,
-                        live.effective_click_gain(),
+                        audio_settings.effective_click_gain(),
                         &mut byte_buf,
                     );
                     if let Some(ref mut s) = stdin {
@@ -1384,7 +1384,7 @@ impl PlayMetronome {
                 let audio_now = snap.extrapolated_pos();
                 let speed = crate::mpv::clamp_speed(snap.speed);
                 let target_pos = audio_now + LOOKAHEAD_S * speed;
-                let cur_sound_idx = (live.metronome_sound().as_u8() as usize)
+                let cur_sound_idx = (audio_settings.metronome_sound().as_u8() as usize)
                     .min(click_bank.len().saturating_sub(1));
 
                 let (win_start, win_end) = advance_pll_window(
@@ -1407,7 +1407,7 @@ impl PlayMetronome {
                 render_metro_chunk(
                     &click_bank,
                     &mut voices,
-                    live.effective_click_gain(),
+                    audio_settings.effective_click_gain(),
                     &mut byte_buf,
                 );
 
