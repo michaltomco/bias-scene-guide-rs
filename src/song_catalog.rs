@@ -2487,34 +2487,6 @@ fn song_linked_presets(
     LinkedPresets { bass, guitar }
 }
 
-pub fn parse_midi_program_changes(raw_midi: &Value) -> HashMap<String, u8> {
-    let mut out = HashMap::new();
-    let Some(pc_map) = raw_midi.get("program_change").and_then(|v| v.as_object()) else {
-        return out;
-    };
-    for (pc_str, actions) in pc_map {
-        let Ok(pc) = pc_str.parse::<i32>() else {
-            continue;
-        };
-        if !(0..=127).contains(&pc) {
-            continue;
-        }
-        let Some(arr) = actions.as_array() else {
-            continue;
-        };
-        for act in arr {
-            if act.get("behavior").and_then(|v| v.as_str()) == Some("preset.goto") {
-                if let Some(pid) = act.get("preset_id").and_then(|v| v.as_str()) {
-                    if !pid.is_empty() {
-                        out.insert(pid.to_string(), pc as u8);
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 fn title_case_slug(slug: &str) -> String {
     slug.split('-')
         .filter(|s| !s.is_empty())
