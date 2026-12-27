@@ -1,3 +1,4 @@
+mod audio_io;
 mod bias_audio;
 mod bias_library;
 mod gp_parser;
