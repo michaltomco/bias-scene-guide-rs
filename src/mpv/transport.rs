@@ -265,7 +265,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "bias-guide-mpv-{name}-{}-{nanos}",
+            "fretline-mpv-{name}-{}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

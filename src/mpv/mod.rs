@@ -271,7 +271,7 @@ pub struct MpvPlayer {
 
 impl MpvPlayer {
     pub fn new() -> Self {
-        let sock_path = runtime_dir().join("bias-guide-mpv.sock");
+        let sock_path = runtime_dir().join("fretline-mpv.sock");
         Self::with_transport(Box::new(UnixSocketMpvTransport::new(sock_path)))
     }
 
