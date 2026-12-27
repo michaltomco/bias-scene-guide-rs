@@ -1,87 +1,160 @@
 {
   "preset_links": {
     "2BD4AAE5-142A-4B11-B5B8-0073FA984558": "forty-six-and-2",
+    "2CE934F5-9E14-4D50-83F3-93F72CF03E0F": "pneuma",
     "6B6EE64E-5CBC-4D6B-8DC7-52D5C5A7FC0A": "schism",
     "790E55C9-A89E-4C0B-A282-81770A332A9B": "pneuma",
     "B99EC6B6-A3EA-405F-83FD-2F754DFDC640": "schism",
+    "BCC18139-2A32-4740-8C2F-DAFB25F31E40": "pneuma",
     "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": "pneuma",
     "FC35ED71-B2FA-4074-B12A-32147784F8D2": "pneuma"
   },
   "preset_tab_parts": {
-    "790E55C9-A89E-4C0B-A282-81770A332A9B": 2,
+    "2CE934F5-9E14-4D50-83F3-93F72CF03E0F": 4,
+    "790E55C9-A89E-4C0B-A282-81770A332A9B": 4,
+    "BCC18139-2A32-4740-8C2F-DAFB25F31E40": 4,
     "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": 3
   },
   "songs": [
     {
       "duration": 714.76,
+      "loops": [
+        {
+          "end_coord": {
+            "bar": 38,
+            "beat": 2,
+            "pass": 1
+          },
+          "end_s": 84.167,
+          "id": "loop-2",
+          "label": "Bar 37.1 – 38.2",
+          "start_coord": {
+            "bar": 37,
+            "beat": 1,
+            "pass": 1
+          },
+          "start_s": 79.302
+        },
+        {
+          "end_coord": {
+            "bar": 58,
+            "beat": 7,
+            "pass": 1
+          },
+          "end_s": 145.857,
+          "id": "loop-3",
+          "label": "Bar 57.3 – 58.7",
+          "start_coord": {
+            "bar": 57,
+            "beat": 3,
+            "pass": 1
+          },
+          "start_s": 139.541
+        },
+        {
+          "end_coord": {
+            "bar": 139,
+            "beat": 3,
+            "pass": 1
+          },
+          "end_s": 355.271,
+          "id": "loop-4",
+          "label": "Bar 137.3 – 139.3",
+          "start_coord": {
+            "bar": 137,
+            "beat": 3,
+            "pass": 1
+          },
+          "start_s": 350.911
+        },
+        {
+          "end_coord": {
+            "bar": 110,
+            "beat": 7,
+            "pass": 1
+          },
+          "end_s": 282.995,
+          "id": "loop-1",
+          "label": "Bar 110",
+          "start_coord": {
+            "bar": 110,
+            "beat": 1,
+            "pass": 1
+          },
+          "start_s": 279.311
+        }
+      ],
       "match": [
         "tool - pneuma",
         "pneuma - tool"
       ],
       "slug": "pneuma",
       "tabs": {
-        "default_part": 2,
+        "default_part": 4,
         "file": "pneuma/tab.gp5",
         "offset": 0.78,
         "songsterr_url": "https://www.songsterr.com/a/wsa/tool-pneuma-bass-tab-s455388"
       },
-      "timeline": [
-        {
-          "label": "Intro · clean echo",
-          "scene": 1,
-          "time": 0
-        },
-        {
-          "label": "Heavy Groove",
-          "scene": 2,
-          "time": 198
-        },
-        {
-          "label": "Clean echo return",
-          "scene": 1,
-          "time": 232
-        },
-        {
-          "label": "Scene 3",
-          "scene": 3,
-          "time": 266
-        },
-        {
-          "label": "Scene 1",
-          "scene": 1,
-          "time": 301
-        },
-        {
-          "label": "Heavy return",
-          "scene": 2,
-          "time": 335
-        },
-        {
-          "label": "Interlude · chorus + echo",
-          "scene": 3,
-          "time": 374
-        },
-        {
-          "label": "Climax · heavy roar",
-          "scene": 4,
-          "time": 575
-        },
-        {
-          "label": "Scene 3",
-          "scene": 3,
-          "time": 600
-        },
-        {
-          "label": "Scene 4",
-          "scene": 4,
-          "time": 637
-        },
-        {
-          "label": "Scene 3",
-          "scene": 3,
-          "time": 682
-        }
-      ],
+      "timelines": {
+        "bass": [
+          {
+            "label": "Intro · clean echo",
+            "scene": 1,
+            "time": 0
+          },
+          {
+            "label": "Heavy Groove",
+            "scene": 2,
+            "time": 198
+          },
+          {
+            "label": "Clean echo return",
+            "scene": 1,
+            "time": 232
+          },
+          {
+            "label": "Scene 3",
+            "scene": 3,
+            "time": 266
+          },
+          {
+            "label": "Scene 1",
+            "scene": 1,
+            "time": 301
+          },
+          {
+            "label": "Heavy return",
+            "scene": 2,
+            "time": 335
+          },
+          {
+            "label": "Interlude · chorus + echo",
+            "scene": 3,
+            "time": 374
+          },
+          {
+            "label": "Climax · heavy roar",
+            "scene": 4,
+            "time": 575
+          },
+          {
+            "label": "Scene 3",
+            "scene": 3,
+            "time": 600
+          },
+          {
+            "label": "Scene 4",
+            "scene": 4,
+            "time": 637
+          },
+          {
+            "label": "Scene 3",
+            "scene": 3,
+            "time": 682
+          }
+        ],
+        "guitar": []
+      },
       "title": "Tool - Pneuma",
       "tracks": {
         "bass": "pneuma/bass.flac",
