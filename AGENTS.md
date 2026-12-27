@@ -12,14 +12,19 @@ Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, 
 
 Single-context (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/domain.md`.
 
+### Coding standards
+
+For code review and standards audits, read `CODING_STANDARDS.md` (review-only judgement rules not enforced by `./scripts/check`).
+
 ## Development
 
 - **Checks**: Run `./scripts/check` before pushing (fresh clones: `git config core.hooksPath .githooks`).
-- **`src/ui/` layout**: Split into cohesive submodules (`mod.rs`, `css.rs`, `dropdowns.rs`, `timeline.rs`, `songs_dialog.rs`, `stem_dialog.rs`, `edit_drawer.rs`, `looper.rs`, `practice_rec.rs`, `tabs_drawer.rs`, `transport.rs`, `tuner_view.rs`, `recording.rs`, `build_player.rs`, `run.rs`).
+- **`src/ui/` layout**: Split into cohesive submodules under `src/ui/`; inspect the directory directly rather than caching filenames here.
 
 ## UI rules
 
 ### Floating toolbar dropdown alignment
 
-- **Left-side toolbar dropdowns** (`Sound`, `Transpose`, `BiasSound`, `Metronome`, `Tuner`) MUST align their **left edge** to the anchor button's left edge (`DropdownAlign::Start`, GTK `Align::Start` + `margin_start`) and expand rightward.
-- **Right-side toolbar dropdowns** (`Edit` [Scene], `Looper`, `Practice`) MUST align their **right edge** to the anchor button's right edge (`DropdownAlign::End`, GTK `Align::End` + `margin_end`) and expand leftward — never approximate right-edge alignment via `Align::Start` + `margin_start`.
+- **Left-side toolbar dropdowns** MUST align their **left edge** to the anchor button's left edge (`DropdownAlign::Start`, GTK `Align::Start` + `margin_start`) and expand rightward.
+- **Right-side toolbar dropdowns** MUST align their **right edge** to the anchor button's right edge (`DropdownAlign::End`, GTK `Align::End` + `margin_end`) and expand leftward — never approximate right-edge alignment via `Align::Start` + `margin_start`.
+- The authoritative dropdown inventory lives in `src/toolbar_dropdowns.rs` and its unit tests.
