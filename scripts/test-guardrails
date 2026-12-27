@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+CHECK_GUARDRAILS="$REPO_ROOT/scripts/check-guardrails"
+CHECK_SCRIPT="$REPO_ROOT/scripts/check"
+
+TMPDIR_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_ROOT"' EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+assert_contains() {
+  local haystack="$1"
+  local needle="$2"
+  local label="$3"
+  if [[ "$haystack" != *"$needle"* ]]; then
+    fail "$label: expected output to contain '$needle', got: $haystack"
+  fi
+}
+
+make_valid_repo() {
+  local dir="$1"
+  mkdir -p "$dir/src" "$dir/docs/agents" "$dir/docs/adr"
+  cat >"$dir/AGENTS.md" <<'EOF'
+# Agent Guide
+
+See `docs/agents/domain.md` and `docs/adr/` and [GLOSSARY](GLOSSARY.md).
+Ignore https://example.com/nope.md and `<placeholder>.md`.
+EOF
+  : >"$dir/GLOSSARY.md"
+  : >"$dir/docs/agents/domain.md"
+  cat >"$dir/src/practice_groove.rs" <<'EOF'
+//! Pure-Rust groove analysis DSP.
+//! Zero `gtk4`, `libc`, or `std::process::Command` dependencies.
+/// Also mentions `gtk4::Widget` and `libc::c_int` in doc comments.
+// Line comment mentioning std::process::Command.
+/* Block comment mentioning
+   gtk4::Application and libc::open and process::Command */
+pub fn ok() -> i32 {
+    42
+}
+EOF
+  : >"$dir/src/prefs.rs"
+  : >"$dir/src/toolbar_dropdowns.rs"
+}
+
+run_expect_fail() {
+  local label="$1"
+  shift
+  local out
+  if out="$("$@" 2>&1)"; then
+    fail "$label: expected non-zero exit, got success (output: $out)"
+  fi
+  printf '%s' "$out"
+}
+
+# Test 1: Live-repo pass
+live_out="$("$CHECK_GUARDRAILS" 2>&1)" || fail "live-repo check failed: $live_out"
+if [[ -n "$live_out" ]]; then
+  fail "live-repo check expected zero diagnostics, got: $live_out"
+fi
+echo "PASS: live-repo check"
+
+# Test 2: Pure-domain negative fixtures + comment-only pass
+comment_repo="$TMPDIR_ROOT/comment-only"
+make_valid_repo "$comment_repo"
+comment_out="$("$CHECK_GUARDRAILS" "$comment_repo" 2>&1)" || fail "comment-only fixture failed: $comment_out"
+echo "PASS: pure-domain comment-only fixture"
+
+gtk_repo="$TMPDIR_ROOT/bad-gtk"
+make_valid_repo "$gtk_repo"
+cat >>"$gtk_repo/src/prefs.rs" <<'EOF'
+pub fn bad() {
+    let _ = gtk4::Application::default();
+}
+EOF
+out="$(run_expect_fail "gtk4 fixture" "$CHECK_GUARDRAILS" "$gtk_repo")"
+assert_contains "$out" "src/prefs.rs" "gtk4 fixture"
+assert_contains "$out" ":2:" "gtk4 fixture"
+assert_contains "$out" "gtk4::" "gtk4 fixture"
+echo "PASS: pure-domain gtk4 negative fixture"
+
+libc_repo="$TMPDIR_ROOT/bad-libc"
+make_valid_repo "$libc_repo"
+cat >>"$libc_repo/src/toolbar_dropdowns.rs" <<'EOF'
+pub fn bad() -> i32 {
+    unsafe { libc::getpid() }
+}
+EOF
+out="$(run_expect_fail "libc fixture" "$CHECK_GUARDRAILS" "$libc_repo")"
+assert_contains "$out" "src/toolbar_dropdowns.rs" "libc fixture"
+assert_contains "$out" ":2:" "libc fixture"
+assert_contains "$out" "libc::" "libc fixture"
+echo "PASS: pure-domain libc negative fixture"
+
+proc_repo="$TMPDIR_ROOT/bad-proc"
+make_valid_repo "$proc_repo"
+cat >>"$proc_repo/src/practice_groove.rs" <<'EOF'
+pub fn bad() {
+    let _ = std::process::Command::new("ls");
+}
+EOF
+out="$(run_expect_fail "std::process::Command fixture" "$CHECK_GUARDRAILS" "$proc_repo")"
+assert_contains "$out" "src/practice_groove.rs" "std::process::Command fixture"
+assert_contains "$out" ":11:" "std::process::Command fixture"
+assert_contains "$out" "std::process::Command" "std::process::Command fixture"
+echo "PASS: pure-domain std::process::Command negative fixture"
+
+# Test 3: Dead doc-pointer negative fixture + valid fixture
+doc_ok_repo="$TMPDIR_ROOT/doc-ok"
+make_valid_repo "$doc_ok_repo"
+doc_ok_out="$("$CHECK_GUARDRAILS" "$doc_ok_repo" 2>&1)" || fail "valid doc-pointer fixture failed: $doc_ok_out"
+echo "PASS: valid doc-pointer fixture"
+
+doc_bad_repo="$TMPDIR_ROOT/doc-bad"
+make_valid_repo "$doc_bad_repo"
+cat >>"$doc_bad_repo/AGENTS.md" <<'EOF'
+
+See `docs/ui-map.md` for layout.
+EOF
+out="$(run_expect_fail "dead doc-pointer fixture" "$CHECK_GUARDRAILS" "$doc_bad_repo")"
+assert_contains "$out" "docs/ui-map.md" "dead doc-pointer fixture"
+echo "PASS: dead doc-pointer negative fixture"
+
+# Test 4: Optional sccache detection via scripts/check --print-rustc-wrapper
+stub_bin="$TMPDIR_ROOT/stub-bin"
+mkdir -p "$stub_bin"
+cat >"$stub_bin/sccache" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$stub_bin/sccache"
+
+wrapper_out="$(env -u RUSTC_WRAPPER PATH="$stub_bin:$PATH" "$CHECK_SCRIPT" --print-rustc-wrapper)" \
+  || fail "sccache stub test failed"
+if [[ "$wrapper_out" != "sccache" ]]; then
+  fail "sccache stub test: expected 'sccache', got '$wrapper_out'"
+fi
+echo "PASS: sccache auto-detected when unset"
+
+wrapper_out="$(env RUSTC_WRAPPER="/custom/wrapper" PATH="$stub_bin:$PATH" "$CHECK_SCRIPT" --print-rustc-wrapper)" \
+  || fail "custom RUSTC_WRAPPER test failed"
+if [[ "$wrapper_out" != "/custom/wrapper" ]]; then
+  fail "custom RUSTC_WRAPPER test: expected '/custom/wrapper', got '$wrapper_out'"
+fi
+echo "PASS: explicit RUSTC_WRAPPER preserved"
+
+empty_bin="$TMPDIR_ROOT/empty-bin"
+mkdir -p "$empty_bin"
+for tool in bash env dirname readlink; do
+  tool_path="$(command -v "$tool")"
+  ln -s "$tool_path" "$empty_bin/$tool"
+done
+
+wrapper_out="$(env -u RUSTC_WRAPPER PATH="$empty_bin" "$CHECK_SCRIPT" --print-rustc-wrapper)" \
+  || fail "absent sccache test failed"
+if [[ "$wrapper_out" != "<unset>" ]]; then
+  fail "absent sccache test: expected '<unset>', got '$wrapper_out'"
+fi
+echo "PASS: RUSTC_WRAPPER stays <unset> when sccache absent"
