@@ -1,11 +1,8 @@
+use crate::audio_io::{AudioCapture, CaptureEvent, CaptureSource, PipeWireAudioIo};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
-use std::io::Read;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
 
 pub const INPUT_SR: f64 = 48_000.0;
 pub const DECIM: usize = 2;
@@ -35,8 +32,6 @@ const MAX_VALID_FREQ: f64 = 1250.0;
 const NOTE_NAMES: [&str; 12] = [
     "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
 ];
-
-static TUNER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NotePitch {
@@ -81,24 +76,30 @@ pub enum TunerUpdate {
 
 struct TunerInner {
     stop_flag: Option<Arc<AtomicBool>>,
-    child_pid: Option<u32>,
+    stream_stop: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Clone)]
 pub struct TunerEngine {
     inner: Arc<Mutex<TunerInner>>,
     a4_bits: Arc<AtomicU32>,
+    capture: Arc<dyn AudioCapture>,
 }
 
 impl TunerEngine {
     pub fn new(a4_hz: f64) -> Self {
+        Self::with_capture(a4_hz, Arc::new(PipeWireAudioIo::new()))
+    }
+
+    pub fn with_capture(a4_hz: f64, capture: Arc<dyn AudioCapture>) -> Self {
         let clamped = a4_hz.clamp(MIN_A4_HZ, MAX_A4_HZ) as f32;
         Self {
             inner: Arc::new(Mutex::new(TunerInner {
                 stop_flag: None,
-                child_pid: None,
+                stream_stop: None,
             })),
             a4_bits: Arc::new(AtomicU32::new(clamped.to_bits())),
+            capture,
         }
     }
 
@@ -108,17 +109,15 @@ impl TunerEngine {
     }
 
     pub fn stop(&self) {
-        let (flag, pid) = {
+        let (flag, cancel) = {
             let mut inner = self.inner.lock().unwrap();
-            (inner.stop_flag.take(), inner.child_pid.take())
+            (inner.stop_flag.take(), inner.stream_stop.take())
         };
         if let Some(f) = flag {
             f.store(true, Ordering::Release);
         }
-        if let Some(p) = pid {
-            unsafe {
-                libc::kill(p as i32, libc::SIGTERM);
-            }
+        if let Some(c) = cancel {
+            c();
         }
     }
 
@@ -128,172 +127,106 @@ impl TunerEngine {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.stop_flag = Some(stop_flag.clone());
-            inner.child_pid = None;
+            inner.stream_stop = None;
         }
         let inner_ref = self.inner.clone();
         let a4_bits = self.a4_bits.clone();
+        let capture = self.capture.clone();
 
         thread::spawn(move || {
-            let mut rec_proc: Option<Child> = None;
-            let mut linked: Option<(String, String)> = None;
-
             let res: Result<(), String> = (|| {
-                let di_port = crate::rec_engine::find_di_input_port(&override_port)?;
                 if stop_flag.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                let seq = TUNER_SEQ.fetch_add(1, Ordering::Relaxed);
-                let node_name = format!("bias_tuner_{}_{}", std::process::id(), seq);
-
-                let mut cmd = Command::new("pw-cat");
-                cmd.args([
-                    "--record",
-                    "--raw",
-                    "--format=f32",
-                    &format!("--rate={}", INPUT_SR as u32),
-                    "--channels=1",
-                    "--latency=16ms",
-                    "-P",
-                    &format!(
-                        "node.name={} stream.capture.sink=false node.autoconnect=false",
-                        node_name
-                    ),
-                    "-",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-                unsafe {
-                    cmd.pre_exec(|| {
-                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                        Ok(())
-                    });
-                }
-
-                let mut child = cmd
-                    .spawn()
-                    .map_err(|e| format!("failed to spawn pw-cat: {}", e))?;
-                let child_pid = child.id();
+                let mut stream = capture.open_capture(
+                    CaptureSource::DryDiMono { override_port },
+                    HOP_48K,
+                )?;
+                let cancel = stream.stop_handle();
                 {
                     let mut inner = inner_ref.lock().unwrap();
                     if stop_flag.load(Ordering::Acquire) {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        drop(inner);
+                        cancel();
+                        stream.stop();
                         return Ok(());
                     }
-                    inner.child_pid = Some(child_pid);
+                    inner.stream_stop = Some(cancel);
                 }
-
-                let mut stdout = child
-                    .stdout
-                    .take()
-                    .ok_or_else(|| "pw-cat stdout unavailable".to_string())?;
-                rec_proc = Some(child);
-
-                let prefix = format!("{}:", node_name);
-                let mut in_port: Option<String> = None;
-                for _ in 0..60 {
-                    if stop_flag.load(Ordering::Acquire) {
-                        return Ok(());
-                    }
-                    if let Ok(out) = Command::new("pw-link").arg("-i").output() {
-                        let text = String::from_utf8_lossy(&out.stdout);
-                        if let Some(m) =
-                            text.lines().map(str::trim).find(|p| p.starts_with(&prefix))
-                        {
-                            in_port = Some(m.to_string());
-                            break;
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                if stop_flag.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                let in_port =
-                    in_port.ok_or_else(|| "Timed out waiting for PipeWire tuner port.".to_string())?;
-
-                let status = Command::new("pw-link")
-                    .args([&di_port, &in_port])
-                    .status()
-                    .map_err(|e| format!("failed to run pw-link: {}", e))?;
-                if !status.success() {
-                    return Err(format!("pw-link {} {} failed", di_port, in_port));
-                }
-                linked = Some((di_port.clone(), in_port.clone()));
 
                 let mut filter = DiFilter::new(INPUT_SR, 1600.0);
                 let mut tracker = PitchTracker::new();
                 let mut win = vec![0.0f32; WIN_24K];
-                let mut hop_raw = vec![0u8; HOP_48K * 4];
                 let mut hop_dc = vec![0.0f32; HOP_48K];
                 let mut hop_dec = vec![0.0f32; HOP_24K];
                 let mut decim_phase = 0usize;
                 let mut filled = 0usize;
                 let mut hop_count = 0u64;
+                let mut pending: Vec<f32> = Vec::with_capacity(HOP_48K * 2);
 
                 while !stop_flag.load(Ordering::Acquire) {
-                    if stdout.read_exact(&mut hop_raw).is_err() {
-                        break;
-                    }
-                    if stop_flag.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let mut dec_idx = 0usize;
-                    for i in 0..HOP_48K {
-                        let b = i * 4;
-                        let s = f32::from_le_bytes([
-                            hop_raw[b],
-                            hop_raw[b + 1],
-                            hop_raw[b + 2],
-                            hop_raw[b + 3],
-                        ]);
-                        let (dc, lp) = filter.process_sample(s);
-                        hop_dc[i] = dc;
-                        if decim_phase == 0 && dec_idx < HOP_24K {
-                            hop_dec[dec_idx] = lp;
-                            dec_idx += 1;
+                    match stream.next_event() {
+                        CaptureEvent::Frames(samples) => {
+                            if stop_flag.load(Ordering::Acquire) {
+                                break;
+                            }
+                            pending.extend_from_slice(&samples);
+                            while pending.len() >= HOP_48K && !stop_flag.load(Ordering::Acquire) {
+                                let mut dec_idx = 0usize;
+                                for (i, &s) in pending.iter().take(HOP_48K).enumerate() {
+                                    let (dc, lp) = filter.process_sample(s);
+                                    hop_dc[i] = dc;
+                                    if decim_phase == 0 && dec_idx < HOP_24K {
+                                        hop_dec[dec_idx] = lp;
+                                        dec_idx += 1;
+                                    }
+                                    decim_phase = (decim_phase + 1) % DECIM;
+                                }
+                                pending.drain(..HOP_48K);
+
+                                // Shift rolling 24 kHz analysis buffer and append new decimated hop
+                                win.copy_within(HOP_24K.., 0);
+                                win[WIN_24K - HOP_24K..].copy_from_slice(&hop_dec);
+                                filled = (filled + HOP_24K).min(WIN_24K);
+
+                                let a4_hz = (f32::from_bits(a4_bits.load(Ordering::Relaxed))
+                                    as f64)
+                                    .clamp(MIN_A4_HZ, MAX_A4_HZ);
+                                let yin_est = if filled >= WIN_24K {
+                                    detect_pitch_yin(&win, WORK_SR)
+                                } else {
+                                    None
+                                };
+                                let update = tracker.update(&hop_dc, yin_est, a4_hz);
+                                hop_count = hop_count.wrapping_add(1);
+                                if hop_count % 2 == 0 {
+                                    emit(update);
+                                }
+                            }
                         }
-                        decim_phase = (decim_phase + 1) % DECIM;
-                    }
-
-                    // Shift rolling 24 kHz analysis buffer and append new decimated hop
-                    win.copy_within(HOP_24K.., 0);
-                    win[WIN_24K - HOP_24K..].copy_from_slice(&hop_dec);
-                    filled = (filled + HOP_24K).min(WIN_24K);
-
-                    let a4_hz = (f32::from_bits(a4_bits.load(Ordering::Relaxed)) as f64)
-                        .clamp(MIN_A4_HZ, MAX_A4_HZ);
-                    let yin_est = if filled >= WIN_24K {
-                        detect_pitch_yin(&win, WORK_SR)
-                    } else {
-                        None
-                    };
-                    let update = tracker.update(&hop_dc, yin_est, a4_hz);
-                    hop_count = hop_count.wrapping_add(1);
-                    if hop_count % 2 == 0 {
-                        emit(update);
+                        CaptureEvent::PortLost(reason) => {
+                            if !stop_flag.load(Ordering::Acquire) {
+                                stream.stop();
+                                return Err(reason);
+                            }
+                            break;
+                        }
+                        CaptureEvent::Eof => break,
                     }
                 }
+                stream.stop();
                 Ok(())
             })();
 
             // Guaranteed cleanup
             {
                 let mut inner = inner_ref.lock().unwrap();
-                inner.child_pid = None;
                 if let Some(ref f) = inner.stop_flag {
                     if Arc::ptr_eq(f, &stop_flag) {
                         inner.stop_flag = None;
+                        inner.stream_stop = None;
                     }
                 }
-            }
-            if let Some((src, dst)) = linked {
-                let _ = Command::new("pw-link").args(["-d", &src, &dst]).status();
-            }
-            if let Some(mut child) = rec_proc {
-                let _ = child.kill();
-                let _ = child.wait();
             }
             if let Err(err) = res {
                 if !stop_flag.load(Ordering::Acquire) {
@@ -828,5 +761,57 @@ mod tests {
 
         let np_440 = freq_to_note(432.0, 440.0);
         assert!(np_440.cents < -30.0 && np_440.cents > -33.0);
+    }
+
+    #[test]
+    fn tuner_engine_locks_onto_110hz_a2_via_fake_audio_io() {
+        use crate::audio_io::FakeAudioIo;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        let engine = TunerEngine::with_capture(DEFAULT_A4_HZ, fake.clone());
+
+        let (tx, rx) = mpsc::channel();
+        engine.start("Scarlett:capture_MONO".to_string(), move |u| {
+            let _ = tx.send(u);
+        });
+
+        // Push 16 hops (12,288 samples @ 48 kHz = 256 ms) of 110 Hz A2 sine wave.
+        let total = HOP_48K * 16;
+        let samples = synth_sine(110.0, INPUT_SR, total, 0.35);
+        for chunk in samples.chunks(HOP_48K) {
+            fake.push_frames(chunk.to_vec());
+        }
+        fake.push_eof();
+
+        let mut locked: Option<NotePitch> = None;
+        while let Ok(update) = rx.recv_timeout(Duration::from_secs(2)) {
+            match update {
+                TunerUpdate::Reading {
+                    pitch: Some(p),
+                    active: true,
+                    ..
+                } => {
+                    locked = Some(p);
+                    break;
+                }
+                TunerUpdate::Error(e) => panic!("unexpected tuner error: {}", e),
+                _ => {}
+            }
+        }
+        engine.stop();
+
+        let p = locked.expect("expected TunerEngine to lock onto A2");
+        assert_eq!(p.note_name, "A");
+        assert_eq!(p.octave, 2);
+        assert_eq!(p.midi, 45);
+        assert!(p.cents.abs() < 2.0, "cents={}", p.cents);
+        assert_eq!(
+            fake.opened_sources(),
+            vec![CaptureSource::DryDiMono {
+                override_port: "Scarlett:capture_MONO".to_string()
+            }]
+        );
     }
 }
