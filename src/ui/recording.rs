@@ -1396,6 +1396,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         return;
     }
     if open {
+        stop_practice_for_rec_drawer(app);
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }

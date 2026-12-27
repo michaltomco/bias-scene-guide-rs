@@ -858,12 +858,13 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let (rew_btn, _) = make_btn("step-btn", Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, -1)), Box::new(move || seek_by(&app_rew, -SEEK_STEP)));
     let app_pi = app.clone();
     let app_pc = app.clone();
-    let (play_btn, play_icon) = make_btn("play-btn", Box::new(move |cr, w, h| icons::draw_play_icon(cr, w, h, app_pi.borrow().cur_playing)), Box::new(move || toggle_full_song_play(&app_pc)));
+    let (play_btn, play_icon) = make_btn("play-btn", Box::new(move |cr, w, h| icons::draw_play_icon(cr, w, h, app_pi.borrow().cur_playing)), Box::new(move || toggle_play(&app_pc)));
+    let practice_rec_btn = build_practice_rec_btn(app);
     let app_fwd = app.clone();
     let (fwd_btn, _) = make_btn("step-btn", Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, 1)), Box::new(move || seek_by(&app_fwd, SEEK_STEP)));
     let app_next = app.clone();
     let (next_btn, _) = make_btn("step-btn", Box::new(|cr, w, h| icons::draw_step_icon(cr, w, h, 1)), Box::new(move || jump_marker(&app_next, 1)));
-    for b in [&prev_btn, &rew_btn, &play_btn, &fwd_btn, &next_btn] {
+    for b in [&prev_btn, &rew_btn, &play_btn, &practice_rec_btn, &fwd_btn, &next_btn] {
         mid_ctrls.append(b);
     }
 
@@ -915,8 +916,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let op = !app_rc.borrow().rec_open;
         set_rec_open(&app_rc, op);
     }));
+    let practice_btn = build_practice_toolbar_btn(app);
+    let practice_drawer = build_practice_drawer(app, &practice_btn);
     right_ctrls.append(&edit_btn);
     right_ctrls.append(&loop_btn);
+    right_ctrls.append(&practice_btn);
     right_ctrls.append(&tabs_btn);
     right_ctrls.append(&rec_btn);
 
@@ -2257,6 +2261,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.edit_err_lbl = Some(edit_err_lbl);
         a.loop_btn = Some(loop_btn);
         a.loop_icon = Some(loop_icon);
+        a.practice_rec_btn = Some(practice_rec_btn);
+        a.practice_btn = Some(practice_btn);
+        a.practice_drawer = Some(practice_drawer);
+        refresh_practice_ui(&a);
         a.loop_drawer = Some(loop_drawer);
         a.loop_scroll = Some(loop_scroll);
         a.loop_rows_box = Some(loop_rows_box);

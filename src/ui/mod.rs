@@ -3,6 +3,7 @@ mod css;
 mod dropdowns;
 mod edit_drawer;
 mod looper;
+mod practice_rec;
 mod recording;
 mod run;
 mod songs_dialog;
@@ -17,6 +18,7 @@ use css::*;
 use dropdowns::*;
 use edit_drawer::*;
 use looper::*;
+use practice_rec::*;
 use recording::*;
 use songs_dialog::*;
 use stem_dialog::*;
@@ -720,6 +722,37 @@ pub struct App {
     tuner_drawer: Option<gtk4::Box>,
     tuner_canvas: Option<DrawingArea>,
     tuner_ref_lbl: Option<Label>,
+
+    // Practice Recording state & widgets (Play-mode wet capture & self-review)
+    practice_latency_ms: i32,
+    practice_engine: Option<crate::practice_rec::PracticeRecEngine>,
+    practice_engine_slug: String,
+    practice_poll_timer: Option<SourceId>,
+    practice_banner_override: Option<String>,
+    syncing_practice_ui: bool,
+    practice_rec_btn: Option<Button>,
+    practice_btn: Option<Button>,
+    practice_drawer: Option<gtk4::Box>,
+    practice_scope_chip: Option<Label>,
+    practice_summary_lbl: Option<Label>,
+    practice_bias_banner: Option<gtk4::Box>,
+    practice_pass_pills_box: Option<gtk4::Box>,
+    practice_new_pass_btn: Option<Button>,
+    practice_clear_btn: Option<Button>,
+    practice_empty_lbl: Option<Label>,
+    practice_plots_box: Option<gtk4::Box>,
+    practice_waveform_da: Option<DrawingArea>,
+    practice_lollipop_da: Option<DrawingArea>,
+    practice_overview_da: Option<DrawingArea>,
+    practice_review_btn: Option<Button>,
+    practice_solo_mix_btn: Option<Button>,
+    practice_solo_both_btn: Option<Button>,
+    practice_solo_rec_btn: Option<Button>,
+    practice_mute_rec_btn: Option<Button>,
+    practice_ab_mix_lbl: Option<Label>,
+    practice_ab_scale: Option<Scale>,
+    practice_lat_val_lbl: Option<Label>,
+    practice_auto_lat_btn: Option<Button>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1211,7 +1244,7 @@ fn save_current_prefs(a: &App) {
             metronome_sound: a.metronome_sound,
             loop_count_in: a.loop_count_in,
             loop_silent_count_in: a.loop_silent_count_in,
-            ..prefs::UserPrefs::default()
+            practice_latency_ms: a.practice_latency_ms,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -1699,6 +1732,9 @@ fn render_song_info(
         tracks: song.tracks.clone(),
     };
     let same_layout = !force_rebuild && app.borrow().layout.as_ref() == Some(&lkey);
+    if !same_layout {
+        stop_practice_for_song_switch(&mut app.borrow_mut(), &song.slug);
+    }
     if same_layout {
         let (songs_op, edit_op, loop_op, tabs_op) = {
             let mut a = app.borrow_mut();

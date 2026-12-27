@@ -1,5 +1,5 @@
 //! Headless coordinator, declarative descriptor table, and placement geometry
-//! for the seven floating toolbar dropdowns.
+//! for the eight floating toolbar dropdowns.
 
 pub const HOVER_CLOSE_DELAY_MS: u64 = 160;
 pub const DROPDOWN_GAP_Y: f64 = 4.0;
@@ -78,10 +78,11 @@ pub enum ToolbarDropdown {
     Tuner,
     Edit,
     Looper,
+    Practice,
 }
 
 impl ToolbarDropdown {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 
     pub const ALL: &'static [ToolbarDropdown] = &[
         ToolbarDropdown::Sound,
@@ -91,6 +92,7 @@ impl ToolbarDropdown {
         ToolbarDropdown::Tuner,
         ToolbarDropdown::Edit,
         ToolbarDropdown::Looper,
+        ToolbarDropdown::Practice,
     ];
 
     pub const fn index(self) -> usize {
@@ -102,6 +104,7 @@ impl ToolbarDropdown {
             ToolbarDropdown::Tuner => 4,
             ToolbarDropdown::Edit => 5,
             ToolbarDropdown::Looper => 6,
+            ToolbarDropdown::Practice => 7,
         }
     }
 
@@ -172,6 +175,16 @@ impl ToolbarDropdown {
                 align: DropdownAlign::End,
                 width: 328,
                 scroll_bounds: Some((84, 340)),
+                focus_protected: true,
+                closes_rec_on_click: true,
+                blocks_hover_when_rec_open: true,
+                blocked_while_recording: true,
+            },
+            // Practice
+            ToolbarDropdownSpec {
+                align: DropdownAlign::End,
+                width: 430,
+                scroll_bounds: None,
                 focus_protected: true,
                 closes_rec_on_click: true,
                 blocks_hover_when_rec_open: true,
@@ -442,7 +455,7 @@ mod tests {
 
     #[test]
     fn descriptor_table_matches_alignment_and_policy_spec() {
-        assert_eq!(ToolbarDropdown::COUNT, 7);
+        assert_eq!(ToolbarDropdown::COUNT, 8);
         assert_eq!(ToolbarDropdown::ALL.len(), ToolbarDropdown::COUNT);
         for (i, &dd) in ToolbarDropdown::ALL.iter().enumerate() {
             assert_eq!(dd.index(), i);
@@ -527,6 +540,18 @@ mod tests {
                     align: DropdownAlign::End,
                     width: 328,
                     scroll_bounds: Some((84, 340)),
+                    focus_protected: true,
+                    closes_rec_on_click: true,
+                    blocks_hover_when_rec_open: true,
+                    blocked_while_recording: true,
+                },
+            ),
+            (
+                ToolbarDropdown::Practice,
+                ToolbarDropdownSpec {
+                    align: DropdownAlign::End,
+                    width: 430,
+                    scroll_bounds: None,
                     focus_protected: true,
                     closes_rec_on_click: true,
                     blocks_hover_when_rec_open: true,
