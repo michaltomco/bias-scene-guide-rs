@@ -1088,14 +1088,10 @@ enum TabsLoadAction {
 
 fn plan_song_tabs_load(
     force_reload: bool,
-    has_file: bool,
     has_score: bool,
     cached_key: Option<&(String, PathBuf, Option<u64>)>,
     next_key: &(String, PathBuf, Option<u64>),
 ) -> TabsLoadAction {
-    if !has_file {
-        return TabsLoadAction::Skip;
-    }
     if !force_reload && cached_key == Some(next_key) {
         return if has_score {
             TabsLoadAction::RecomputeSlots
@@ -1146,6 +1142,34 @@ fn armed_loop_check_pos(
         loop_range.map(|(la, _)| la)
     } else {
         None
+    }
+}
+
+fn has_coord_saved_loops(loops: &[SavedLoop]) -> bool {
+    loops
+        .iter()
+        .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+}
+
+fn should_resync_loop_after_reload(
+    loops_changed: bool,
+    tabs_changed: bool,
+    loop_enabled: bool,
+    has_selected_loop: bool,
+) -> bool {
+    loops_changed || (tabs_changed && loop_enabled && has_selected_loop)
+}
+
+fn resolve_count_in_start(
+    fallback_start_s: f64,
+    selected_loop: Option<&SavedLoop>,
+    tab_grid: Option<&metronome::BeatGrid>,
+) -> (f64, Option<(f64, f64)>) {
+    if let Some(l) = selected_loop {
+        let bounds = metronome::resolve_saved_loop_bounds(l, tab_grid);
+        (bounds.0, Some(bounds))
+    } else {
+        (fallback_start_s, None)
     }
 }
 
@@ -5583,12 +5607,18 @@ fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
 fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
     let is_preroll = {
         let mut a = app.borrow_mut();
+        ensure_song_tabs_loaded(&mut a);
+        let tab_grid = current_tab_beat_grid(&a);
+        let (fresh_start_s, fresh_bounds) =
+            resolve_count_in_start(loop_start_s, selected_saved_loop(&a), tab_grid.as_ref());
+        if let Some(bounds) = fresh_bounds {
+            a.loop_range = Some(bounds);
+        }
         // Seed check_pos at loop start so short loops that reach lb on the
         // first poll tick after Count-In still wrap instead of latching past lb.
-        a.last_loop_check_pos = Some(loop_start_s);
-        ensure_song_tabs_loaded(&mut a);
+        a.last_loop_check_pos = Some(fresh_start_s);
         let grid = current_beat_grid(&a);
-        let plan = metronome::plan_loop_count_in(&grid, loop_start_s, a.loop_silent_count_in);
+        let plan = metronome::plan_loop_count_in(&grid, fresh_start_s, a.loop_silent_count_in);
         let mode = plan.mode;
         a.player.clear_ab_loop(false);
         a.cur_playing = true;
@@ -5629,6 +5659,7 @@ fn toggle_loop_count_in(app: &Rc<RefCell<App>>) {
             refresh_count_in_badge(&a);
         }
         sync_active_loop_to_player(&mut a, false);
+        a.last_loop_check_pos = armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
         refresh_loop_count_in_btns(&a);
         (a.cur_playing, a.tabs_open)
     };
@@ -6237,28 +6268,25 @@ fn schedule_loop_hover_close(app: &Rc<RefCell<App>>) {
     a.loop_hover_timer = Some(tid);
 }
 
+fn ensure_tabs_for_saved_loops(a: &mut App) {
+    if has_coord_saved_loops(&a.saved_loops) {
+        ensure_song_tabs_loaded(a);
+    }
+}
+
 fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
     let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur, tab_grid) = {
         let mut a = app.borrow_mut();
         let Some(rb) = a.loop_rows_box.clone() else {
             return;
         };
-        if a.saved_loops
-            .iter()
-            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
-        {
-            ensure_song_tabs_loaded(&mut a);
-        }
+        ensure_tabs_for_saved_loops(&mut a);
         let d = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
-        let tg = if a
-            .saved_loops
-            .iter()
-            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
-        {
+        let tg = if has_coord_saved_loops(&a.saved_loops) {
             current_tab_beat_grid(&a)
         } else {
             None
@@ -6510,22 +6538,22 @@ fn ensure_song_tabs_loaded(a: &mut App) {
     load_song_tabs_state_inner(a, false, false);
 }
 
+fn clear_song_tabs_state(a: &mut App, key: Option<(String, PathBuf, Option<u64>)>) {
+    a.tab_score = None;
+    a.tab_score_key = key;
+    a.tab_base_slots.clear();
+    a.tab_slots.clear();
+    a.tab_view_sig = None;
+}
+
 fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
     let Some(ref song) = a.song.clone() else {
-        a.tab_score = None;
-        a.tab_score_key = None;
-        a.tab_base_slots.clear();
-        a.tab_slots.clear();
-        a.tab_view_sig = None;
+        clear_song_tabs_state(a, None);
         return;
     };
     let tcfg = a.catalog.song_tabs_cfg(&song.slug);
     if tcfg.file.is_empty() {
-        a.tab_score = None;
-        a.tab_score_key = None;
-        a.tab_base_slots.clear();
-        a.tab_slots.clear();
-        a.tab_view_sig = None;
+        clear_song_tabs_state(a, None);
         set_tab_status(a, "");
         return;
     }
@@ -6533,7 +6561,6 @@ fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player:
     let key = (song.slug.clone(), tab_path.clone(), mtime_secs(&tab_path));
     match plan_song_tabs_load(
         force_reload,
-        !tcfg.file.is_empty(),
         a.tab_score.is_some(),
         a.tab_score_key.as_ref(),
         &key,
@@ -6546,11 +6573,7 @@ fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player:
         TabsLoadAction::ParseFile => {}
     }
     if !tab_path.is_file() {
-        a.tab_score = None;
-        a.tab_score_key = Some(key);
-        a.tab_base_slots.clear();
-        a.tab_slots.clear();
-        a.tab_view_sig = None;
+        clear_song_tabs_state(a, Some(key));
         set_tab_status(a, &format!("Missing local Tabs: {}", tcfg.file));
         return;
     }
@@ -6572,11 +6595,7 @@ fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player:
             recompute_tab_slots_inner(a, sync_loop_player);
         }
         Err(e) => {
-            a.tab_score = None;
-            a.tab_score_key = Some(key);
-            a.tab_base_slots.clear();
-            a.tab_slots.clear();
-            a.tab_view_sig = None;
+            clear_song_tabs_state(a, Some(key));
             set_tab_status(a, &format!("Failed to read Tabs: {}", e));
         }
     }
@@ -7207,16 +7226,15 @@ fn can_open_tuner(rec_running: bool) -> bool {
     !rec_running
 }
 
-fn apply_tuner_open_async_result(
+fn plan_tuner_open_async_mute(
     tuner_open: bool,
-    avail: bool,
     live_muted: bool,
     tuner_muted_bias: &mut bool,
 ) -> bool {
     if !tuner_open {
         return false;
     }
-    let (remember_unmute, send_mute) = plan_tuner_open_mute(avail, live_muted);
+    let (remember_unmute, send_mute) = plan_tuner_open_mute(true, live_muted);
     if send_mute {
         *tuner_muted_bias = remember_unmute;
         true
@@ -7234,9 +7252,8 @@ fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
             a.inst_available = true;
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
-            if apply_tuner_open_async_result(
+            if plan_tuner_open_async_mute(
                 a.tuner_open,
-                a.inst_available,
                 volume.muted,
                 &mut a.tuner_muted_bias,
             ) {
@@ -12293,13 +12310,17 @@ fn render_song_info(
                     ab.set_sensitive(!a.markers.is_empty());
                 }
             }
-            if a.saved_loops
-                .iter()
-                .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
-            {
-                ensure_song_tabs_loaded(&mut a);
-            }
-            if loops_changed {
+            let prev_tab_sig = a.tab_view_sig.clone();
+            let had_tab_score = a.tab_score.is_some();
+            ensure_tabs_for_saved_loops(&mut a);
+            let tabs_changed =
+                a.tab_view_sig != prev_tab_sig || a.tab_score.is_some() != had_tab_score;
+            if should_resync_loop_after_reload(
+                loops_changed,
+                tabs_changed,
+                a.loop_enabled,
+                a.selected_loop_id.is_some(),
+            ) {
                 sync_active_loop_to_player(&mut a, false);
             } else {
                 refresh_player_widgets(&a);
@@ -12395,11 +12416,7 @@ fn render_song_info(
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
         a.tab_loop_pick = TabLoopPick::Idle;
-        a.tab_score = None;
-        a.tab_score_key = None;
-        a.tab_base_slots.clear();
-        a.tab_slots.clear();
-        a.tab_view_sig = None;
+        clear_song_tabs_state(&mut a, None);
         a.rec_open = false;
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
@@ -13900,53 +13917,84 @@ mod tests {
         let key_v2 = ("schism".to_string(), PathBuf::from("/tmp/schism.gp5"), Some(200));
         let other_song = ("lateralus".to_string(), PathBuf::from("/tmp/lat.gp5"), Some(100));
 
-        // No configured Tabs file -> skip even on force reload
-        assert_eq!(
-            plan_song_tabs_load(false, false, false, None, &key_v1),
-            TabsLoadAction::Skip
-        );
-        assert_eq!(
-            plan_song_tabs_load(true, false, true, Some(&key_v1), &key_v1),
-            TabsLoadAction::Skip
-        );
-
         // First access before opening Tabs -> parse file
         assert_eq!(
-            plan_song_tabs_load(false, true, false, None, &key_v1),
+            plan_song_tabs_load(false, false, None, &key_v1),
             TabsLoadAction::ParseFile
         );
 
         // Cached valid score for same (slug, path, mtime) -> recompute slots only
         assert_eq!(
-            plan_song_tabs_load(false, true, true, Some(&key_v1), &key_v1),
+            plan_song_tabs_load(false, true, Some(&key_v1), &key_v1),
             TabsLoadAction::RecomputeSlots
         );
 
         // Cached failed/missing attempt for same (slug, path, mtime) -> skip retrying
         assert_eq!(
-            plan_song_tabs_load(false, true, false, Some(&key_v1), &key_v1),
+            plan_song_tabs_load(false, false, Some(&key_v1), &key_v1),
             TabsLoadAction::Skip
         );
 
         // Force reload retries even when failed attempt was cached
         assert_eq!(
-            plan_song_tabs_load(true, true, false, Some(&key_v1), &key_v1),
+            plan_song_tabs_load(true, false, Some(&key_v1), &key_v1),
             TabsLoadAction::ParseFile
         );
 
         // Changed mtime or Song slug -> parse again
         assert_eq!(
-            plan_song_tabs_load(false, true, true, Some(&key_v1), &key_v2),
+            plan_song_tabs_load(false, true, Some(&key_v1), &key_v2),
             TabsLoadAction::ParseFile
         );
         assert_eq!(
-            plan_song_tabs_load(false, true, false, Some(&key_v1), &key_v2),
+            plan_song_tabs_load(false, false, Some(&key_v1), &key_v2),
             TabsLoadAction::ParseFile
         );
         assert_eq!(
-            plan_song_tabs_load(false, true, true, Some(&key_v1), &other_song),
+            plan_song_tabs_load(false, true, Some(&key_v1), &other_song),
             TabsLoadAction::ParseFile
         );
+    }
+
+    #[test]
+    fn test_should_resync_loop_after_reload() {
+        assert!(should_resync_loop_after_reload(true, false, false, false));
+        assert!(should_resync_loop_after_reload(false, true, true, true));
+        assert!(!should_resync_loop_after_reload(false, true, false, true));
+        assert!(!should_resync_loop_after_reload(false, true, true, false));
+        assert!(!should_resync_loop_after_reload(false, false, true, true));
+    }
+
+    #[test]
+    fn test_resolve_count_in_start_prefers_fresh_saved_loop() {
+        let saved = SavedLoop {
+            id: "l1".to_string(),
+            label: "Bars 1–4".to_string(),
+            start_s: 0.0,
+            end_s: 8.0,
+            start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 4, pass: 1, beat: 4 }),
+        };
+        let shifted_grid = mk_test_tabs_grid(
+            &[
+                (1, 4, 4, 2.25, 4.25),
+                (2, 4, 4, 4.25, 6.25),
+                (3, 4, 4, 6.25, 8.25),
+                (4, 4, 4, 8.25, 10.25),
+            ],
+            20.0,
+        );
+
+        // Selected saved Loop resolves against freshly loaded grid instead of stale caller start_s.
+        let (start_s, bounds) =
+            resolve_count_in_start(0.5, Some(&saved), Some(&shifted_grid));
+        assert_eq!(start_s, 2.25);
+        assert_eq!(bounds, Some((2.25, 10.25)));
+
+        // Without a selected saved Loop, keep the caller's fallback start_s.
+        let (fallback_s, no_bounds) = resolve_count_in_start(7.5, None, Some(&shifted_grid));
+        assert_eq!(fallback_s, 7.5);
+        assert_eq!(no_bounds, None);
     }
 
     fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metronome::BeatGrid {
@@ -14317,28 +14365,23 @@ mod tests {
     fn test_tuner_async_mute_respects_open_state_and_preserves_prior_mute() {
         // Refresh arrives after tuner already closed -> never mutes or sets remember flag.
         let mut remember = false;
-        assert!(!apply_tuner_open_async_result(false, true, false, &mut remember));
+        assert!(!plan_tuner_open_async_mute(false, false, &mut remember));
         assert!(!remember);
 
         // Open, BIAS available and unmuted -> mutes and remembers to unmute on close.
         let mut remember = false;
-        assert!(apply_tuner_open_async_result(true, true, false, &mut remember));
+        assert!(plan_tuner_open_async_mute(true, false, &mut remember));
         assert!(remember);
 
         // Follow-up refresh arrives while tuner is open and stream is now muted -> keeps remember=true.
-        assert!(!apply_tuner_open_async_result(true, true, true, &mut remember));
+        assert!(!plan_tuner_open_async_mute(true, true, &mut remember));
         assert!(remember);
         assert!(plan_tuner_close_unmute(&mut remember));
         assert!(!remember);
 
         // Open, BIAS was already muted externally -> neither mutes nor sets remember=true.
         let mut remember = false;
-        assert!(!apply_tuner_open_async_result(true, true, true, &mut remember));
-        assert!(!remember);
-
-        // Open, BIAS unavailable -> neither mutes nor sets remember=true.
-        let mut remember = false;
-        assert!(!apply_tuner_open_async_result(true, false, false, &mut remember));
+        assert!(!plan_tuner_open_async_mute(true, true, &mut remember));
         assert!(!remember);
     }
 

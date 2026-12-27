@@ -110,37 +110,29 @@ fn forward_record_request(req: &RecordLaunchRequest) -> bool {
     stream.write_all(line.as_bytes()).is_ok()
 }
 
+fn resolve_repo_or_exit() -> std::path::PathBuf {
+    match sync_data::resolve_repo_dir() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let action = parse_args();
     match action {
         CliAction::SyncExport => {
-            let repo = match sync_data::resolve_repo_dir() {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
-                }
-            };
+            let repo = resolve_repo_or_exit();
             std::process::exit(sync_data::cmd_export(&repo));
         }
         CliAction::SyncRestore => {
-            let repo = match sync_data::resolve_repo_dir() {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
-                }
-            };
+            let repo = resolve_repo_or_exit();
             std::process::exit(sync_data::cmd_restore(&repo));
         }
         CliAction::SyncMidi { write_live, force } => {
-            let repo = match sync_data::resolve_repo_dir() {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
-                }
-            };
+            let repo = resolve_repo_or_exit();
             std::process::exit(sync_data::cmd_sync_midi(&repo, write_live, force));
         }
         CliAction::Separate { args } => {
