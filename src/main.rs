@@ -14,7 +14,6 @@ mod song_catalog;
 mod song_store;
 mod stems;
 mod sync_data;
-mod tab_store;
 mod tab_view;
 mod tuner;
 mod ui;

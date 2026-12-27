@@ -1,4 +1,4 @@
-use crate::tab_store::{self, TabsCfg};
+use crate::gp_parser::{self, SyncAnchor};
 use crate::util::{atomic_write_json, norm};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -24,6 +24,17 @@ pub const TIMELINE_INST_KEYS: &[&str] = &["bass", "guitar"];
 pub const MIN_PRESET_SET_MEMBERS: usize = 2;
 pub const MAX_PRESET_SET_MEMBERS: usize = 4;
 pub const MAX_SCENES: i32 = 16;
+pub const SUPPORTED_TAB_EXTS: &[&str] = &["gp", "gpx", "gp5", "gp4", "gp3"];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TabsCfg {
+    pub file: String,
+    pub songsterr_url: String,
+    pub default_part: Option<usize>,
+    pub offset: f64,
+    pub unroll_repeats: bool,
+    pub sync_anchors: Vec<SyncAnchor>,
+}
 
 pub fn track_title(mode: &str) -> &'static str {
     match mode {
@@ -455,7 +466,7 @@ impl SongCatalog {
             let loops = parse_song_loops(entry);
             let linked = song_linked_presets(raw, entry, all_presets);
             let preset_sets = resolve_song_preset_sets(entry, &linked);
-            let tabs = tab_store::get_song_tabs_cfg(raw, slug);
+            let tabs = parse_song_tabs_cfg(raw, slug);
             let title = entry
                 .get("title")
                 .and_then(|v| v.as_str())
@@ -938,6 +949,406 @@ impl SongCatalog {
             }
             Ok((loops, dirty))
         })
+    }
+
+    pub fn song_tabs_cfg(&self, slug: &str) -> TabsCfg {
+        self.with_raw(|raw| parse_song_tabs_cfg(raw, slug))
+    }
+
+    pub fn preferred_tabs_part(
+        &self,
+        song_slug: &str,
+        preset_or_set_key: &str,
+    ) -> Option<usize> {
+        if preset_or_set_key.is_empty() {
+            return None;
+        }
+        self.with_raw(|raw| {
+            let parts = raw.get("preset_tab_parts")?.as_object()?;
+            if !song_slug.is_empty() {
+                if let Some(idx) = parts
+                    .get(song_slug)
+                    .and_then(|v| v.as_object())
+                    .and_then(|m| m.get(preset_or_set_key))
+                    .and_then(|v| v.as_u64())
+                {
+                    return Some(idx as usize);
+                }
+            }
+            parts
+                .get(preset_or_set_key)
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+        })
+    }
+
+    pub fn select_tabs_part(
+        &mut self,
+        slug: &str,
+        preset_or_set_key: Option<&str>,
+        part_idx: usize,
+    ) -> io::Result<()> {
+        if let Some(key) = preset_or_set_key {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Preset or Preset Set key cannot be empty.",
+                ));
+            }
+            self.mutate_existing(|raw| {
+                let _ = find_song_entry(raw, slug)?;
+                if !raw
+                    .get("preset_tab_parts")
+                    .map(|v| v.is_object())
+                    .unwrap_or(false)
+                {
+                    raw["preset_tab_parts"] = json!({});
+                }
+                let root_parts = raw
+                    .get_mut("preset_tab_parts")
+                    .and_then(|v| v.as_object_mut())
+                    .expect("preset_tab_parts object");
+                if !root_parts
+                    .get(slug)
+                    .map(|v| v.is_object())
+                    .unwrap_or(false)
+                {
+                    root_parts.insert(slug.to_string(), json!({}));
+                }
+                let song_parts = root_parts
+                    .get_mut(slug)
+                    .and_then(|v| v.as_object_mut())
+                    .expect("per-song preset_tab_parts object");
+                let dirty = song_parts.get(trimmed).and_then(|v| v.as_u64())
+                    != Some(part_idx as u64);
+                if dirty {
+                    song_parts.insert(trimmed.to_string(), json!(part_idx));
+                }
+                Ok(((), dirty))
+            })
+        } else {
+            self.mutate_existing(|raw| {
+                let entry = find_song_entry_mut(raw, slug)?;
+                let mut tc = parse_tabs_from_entry(entry);
+                let dirty = tc.default_part != Some(part_idx);
+                if dirty {
+                    tc.default_part = Some(part_idx);
+                    if let Some(obj) = entry.as_object_mut() {
+                        write_tabs_into_song_obj(obj, &tc);
+                    }
+                }
+                Ok(((), dirty))
+            })
+        }
+    }
+
+    pub fn upsert_sync_anchor(&mut self, slug: &str, anchor: SyncAnchor) -> io::Result<TabsCfg> {
+        let normalized = SyncAnchor {
+            bar: anchor.bar,
+            pass: anchor.pass.max(1),
+            time: (anchor.time * 100.0).round() / 100.0,
+        };
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            if let Some(existing) = tc
+                .sync_anchors
+                .iter_mut()
+                .find(|a| a.bar == normalized.bar && a.pass == normalized.pass)
+            {
+                *existing = normalized;
+            } else {
+                tc.sync_anchors.push(normalized);
+            }
+            tc.sync_anchors.sort_by_key(|a| (a.bar, a.pass));
+            if let Some(obj) = entry.as_object_mut() {
+                write_tabs_into_song_obj(obj, &tc);
+            }
+            Ok((tc, true))
+        })
+    }
+
+    pub fn remove_sync_anchor(&mut self, slug: &str, bar: i32, pass: i32) -> io::Result<TabsCfg> {
+        let target_pass = pass.max(1);
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            let before = tc.sync_anchors.len();
+            tc.sync_anchors
+                .retain(|a| !(a.bar == bar && a.pass == target_pass));
+            let dirty = tc.sync_anchors.len() != before;
+            if dirty {
+                if let Some(obj) = entry.as_object_mut() {
+                    write_tabs_into_song_obj(obj, &tc);
+                }
+            }
+            Ok((tc, dirty))
+        })
+    }
+
+    pub fn update_tabs_offset(&mut self, slug: &str, offset: f64) -> io::Result<TabsCfg> {
+        let off = (offset * 100.0).round() / 100.0;
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            let dirty = (tc.offset - off).abs() >= 1e-4;
+            if dirty {
+                tc.offset = off;
+                if let Some(obj) = entry.as_object_mut() {
+                    write_tabs_into_song_obj(obj, &tc);
+                }
+            }
+            Ok((tc, dirty))
+        })
+    }
+
+    pub fn update_tabs_songsterr_url(&mut self, slug: &str, url: &str) -> io::Result<TabsCfg> {
+        let trimmed = url.trim().to_string();
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            let dirty = tc.songsterr_url != trimmed;
+            if dirty {
+                tc.songsterr_url = trimmed;
+                if let Some(obj) = entry.as_object_mut() {
+                    write_tabs_into_song_obj(obj, &tc);
+                }
+            }
+            Ok((tc, dirty))
+        })
+    }
+
+    pub fn update_tabs_unroll_repeats(&mut self, slug: &str, unroll: bool) -> io::Result<TabsCfg> {
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            let dirty = tc.unroll_repeats != unroll;
+            if dirty {
+                tc.unroll_repeats = unroll;
+                if let Some(obj) = entry.as_object_mut() {
+                    write_tabs_into_song_obj(obj, &tc);
+                }
+            }
+            Ok((tc, dirty))
+        })
+    }
+
+    pub fn import_song_tab_file(&mut self, slug: &str, src_path: &Path) -> Result<TabsCfg, String> {
+        if slug.is_empty()
+            || slug.contains('/')
+            || slug.contains('\\')
+            || slug == "."
+            || slug == ".."
+        {
+            return Err(format!("Invalid song slug: '{}'", slug));
+        }
+        let ext = src_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !SUPPORTED_TAB_EXTS.contains(&ext.as_str()) {
+            return Err(format!("Unsupported file type: .{}", ext));
+        }
+        let song_exists = self.with_raw(|raw| find_song_entry(raw, slug).is_ok());
+        if !song_exists {
+            return Err(format!("Song '{}' not found in songs.json.", slug));
+        }
+        // Validate file before touching the destination directory
+        gp_parser::parse_tab_file(src_path)?;
+
+        let dest_dir = self.songs_dir.join(slug);
+        fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+        let dest = dest_dir.join(format!("tab.{}", ext));
+        let prev_bytes = if dest.is_file() {
+            Some(fs::read(&dest).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        fs::copy(src_path, &dest).map_err(|e| e.to_string())?;
+
+        let rel = format!("{}/tab.{}", slug, ext);
+        let save_res = self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            let dirty = tc.file != rel;
+            if dirty {
+                tc.file = rel.clone();
+                if let Some(obj) = entry.as_object_mut() {
+                    write_tabs_into_song_obj(obj, &tc);
+                }
+            }
+            Ok((tc, dirty))
+        });
+        let updated = match save_res {
+            Ok(tc) => tc,
+            Err(e) => {
+                // Roll back the destination file so disk matches the unchanged catalog
+                match prev_bytes {
+                    Some(bytes) => {
+                        let _ = fs::write(&dest, bytes);
+                    }
+                    None => {
+                        let _ = fs::remove_file(&dest);
+                    }
+                }
+                return Err(e.to_string());
+            }
+        };
+
+        // Remove any superseded tab.<other_ext> files only after catalog commit succeeds
+        if let Ok(rd) = fs::read_dir(&dest_dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p == dest {
+                    continue;
+                }
+                if p.file_stem().and_then(|s| s.to_str()) == Some("tab") {
+                    if let Some(ex) = p.extension().and_then(|s| s.to_str()) {
+                        if SUPPORTED_TAB_EXTS.contains(&ex.to_ascii_lowercase().as_str()) {
+                            let _ = fs::remove_file(p);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(updated)
+    }
+
+    pub fn remove_song_tab_file(&mut self, slug: &str) -> io::Result<TabsCfg> {
+        let (updated, old_rel) = self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            let old_rel = std::mem::take(&mut tc.file);
+            let dirty = !old_rel.is_empty();
+            if dirty {
+                if let Some(obj) = entry.as_object_mut() {
+                    write_tabs_into_song_obj(obj, &tc);
+                }
+            }
+            Ok(((tc, old_rel), dirty))
+        })?;
+        if !old_rel.is_empty() {
+            if let (Ok(root), Ok(target)) = (
+                fs::canonicalize(&self.songs_dir),
+                fs::canonicalize(self.songs_dir.join(&old_rel)),
+            ) {
+                if target.starts_with(&root) && target.is_file() {
+                    let _ = fs::remove_file(target);
+                }
+            }
+        }
+        Ok(updated)
+    }
+}
+
+pub(crate) fn parse_tabs_from_entry(entry: &Value) -> TabsCfg {
+    let Some(raw) = entry.get("tabs").and_then(|v| v.as_object()) else {
+        return TabsCfg::default();
+    };
+    let mut anchors = Vec::new();
+    if let Some(arr) = raw.get("sync_anchors").and_then(|v| v.as_array()) {
+        for item in arr {
+            let (Some(bar), Some(t_val)) = (
+                item.get("bar").and_then(|v| v.as_i64()),
+                item.get("time").and_then(|v| v.as_f64()),
+            ) else {
+                continue;
+            };
+            let pass_num = item.get("pass").and_then(|v| v.as_i64()).unwrap_or(1).max(1) as i32;
+            anchors.push(SyncAnchor {
+                bar: bar as i32,
+                pass: pass_num,
+                time: (t_val * 100.0).round() / 100.0,
+            });
+        }
+    }
+    TabsCfg {
+        file: raw
+            .get("file")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        songsterr_url: raw
+            .get("songsterr_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        default_part: raw
+            .get("default_part")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize),
+        offset: (raw.get("offset").and_then(|v| v.as_f64()).unwrap_or(0.0) * 100.0).round() / 100.0,
+        unroll_repeats: raw
+            .get("unroll_repeats")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        sync_anchors: anchors,
+    }
+}
+
+pub(crate) fn parse_song_tabs_cfg(raw: &Value, slug: &str) -> TabsCfg {
+    if slug.is_empty() {
+        return TabsCfg::default();
+    }
+    find_song_entry(raw, slug)
+        .ok()
+        .map(parse_tabs_from_entry)
+        .unwrap_or_default()
+}
+
+fn clean_tabs_value(tcfg: &TabsCfg) -> Option<Value> {
+    let mut map = Map::new();
+    if !tcfg.file.is_empty() {
+        map.insert("file".to_string(), json!(tcfg.file));
+    }
+    let url = tcfg.songsterr_url.trim();
+    if !url.is_empty() {
+        map.insert("songsterr_url".to_string(), json!(url));
+    }
+    if let Some(dp) = tcfg.default_part {
+        map.insert("default_part".to_string(), json!(dp));
+    }
+    let off = (tcfg.offset * 100.0).round() / 100.0;
+    if off.abs() >= 1e-4 {
+        map.insert("offset".to_string(), json!(off));
+    }
+    if tcfg.unroll_repeats {
+        map.insert("unroll_repeats".to_string(), json!(true));
+    }
+    if !tcfg.sync_anchors.is_empty() {
+        map.insert(
+            "sync_anchors".to_string(),
+            Value::Array(
+                tcfg.sync_anchors
+                    .iter()
+                    .map(|a| {
+                        json!({
+                            "bar": a.bar,
+                            "pass": a.pass.max(1),
+                            "time": (a.time * 100.0).round() / 100.0,
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(Value::Object(map))
+    }
+}
+
+fn write_tabs_into_song_obj(obj: &mut Map<String, Value>, tcfg: &TabsCfg) {
+    match clean_tabs_value(tcfg) {
+        Some(v) => {
+            obj.insert("tabs".to_string(), v);
+        }
+        None => {
+            obj.remove("tabs");
+        }
     }
 }
 
@@ -2534,6 +2945,412 @@ mod tests {
         assert_eq!(corrupt_err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(&songs_file).unwrap(), corrupt);
         assert_eq!(catalog.song_timelines("schism").unwrap().bass, ok_tl);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_sync_anchor_upsert_and_remove() {
+        let dir = mk_temp_dir("sync_anchors");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        // Initial seed has one anchor at bar 1 pass 1 time 0.5
+        let initial = catalog.song_tabs_cfg("schism");
+        assert_eq!(initial.sync_anchors.len(), 1);
+        assert_eq!(
+            initial.sync_anchors[0],
+            SyncAnchor { bar: 1, pass: 1, time: 0.5 }
+        );
+
+        // Upsert new anchor at bar 8 pass 2 with >2 decimal places (sorted after bar 1)
+        let after_add = catalog
+            .upsert_sync_anchor(
+                "schism",
+                SyncAnchor { bar: 8, pass: 2, time: 24.567 },
+            )
+            .expect("upsert bar 8");
+        assert_eq!(
+            after_add.sync_anchors,
+            vec![
+                SyncAnchor { bar: 1, pass: 1, time: 0.5 },
+                SyncAnchor { bar: 8, pass: 2, time: 24.57 },
+            ]
+        );
+        assert_eq!(catalog.song_tabs_cfg("schism").sync_anchors, after_add.sync_anchors);
+
+        // Upsert at bar 4 pass 0 clamps pass to 1 and inserts in sorted order
+        let after_insert = catalog
+            .upsert_sync_anchor(
+                "schism",
+                SyncAnchor { bar: 4, pass: 0, time: 11.2 },
+            )
+            .expect("upsert bar 4");
+        assert_eq!(
+            after_insert.sync_anchors,
+            vec![
+                SyncAnchor { bar: 1, pass: 1, time: 0.5 },
+                SyncAnchor { bar: 4, pass: 1, time: 11.2 },
+                SyncAnchor { bar: 8, pass: 2, time: 24.57 },
+            ]
+        );
+
+        // Replace existing (bar, pass)
+        let after_replace = catalog
+            .upsert_sync_anchor(
+                "schism",
+                SyncAnchor { bar: 4, pass: 1, time: 12.344 },
+            )
+            .expect("replace bar 4");
+        assert_eq!(
+            after_replace.sync_anchors,
+            vec![
+                SyncAnchor { bar: 1, pass: 1, time: 0.5 },
+                SyncAnchor { bar: 4, pass: 1, time: 12.34 },
+                SyncAnchor { bar: 8, pass: 2, time: 24.57 },
+            ]
+        );
+
+        // Remove existing anchor
+        let after_rm = catalog
+            .remove_sync_anchor("schism", 4, 1)
+            .expect("remove bar 4");
+        assert_eq!(
+            after_rm.sync_anchors,
+            vec![
+                SyncAnchor { bar: 1, pass: 1, time: 0.5 },
+                SyncAnchor { bar: 8, pass: 2, time: 24.57 },
+            ]
+        );
+
+        // Removing missing anchor is a no-op
+        let after_noop = catalog
+            .remove_sync_anchor("schism", 99, 1)
+            .expect("remove missing");
+        assert_eq!(after_noop.sync_anchors, after_rm.sync_anchors);
+
+        // Unknown slug returns NotFound
+        assert_eq!(
+            catalog
+                .upsert_sync_anchor("missing", SyncAnchor { bar: 1, pass: 1, time: 1.0 })
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+
+        // Unknown top-level and per-Song fields preserved
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk["top_level_meta"]["tool"], "sync-script");
+        assert_eq!(disk["songs"][0]["custom_song_field"], "preserve-me");
+        assert_eq!(disk["songs"][0]["tabs"]["file"], "schism/tab.gp5");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_tabs_settings_updates_and_clean_removal() {
+        let dir = mk_temp_dir("tabs_settings");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        // Offset rounds to 2 decimals and updates cache immediately
+        let t1 = catalog.update_tabs_offset("schism", -1.236).expect("offset");
+        assert!((t1.offset - (-1.24)).abs() < 1e-6);
+        assert!((catalog.song_tabs_cfg("schism").offset - (-1.24)).abs() < 1e-6);
+
+        // Songsterr URL is trimmed
+        let t2 = catalog
+            .update_tabs_songsterr_url("schism", "  https://songsterr.com/schism  ")
+            .expect("url");
+        assert_eq!(t2.songsterr_url, "https://songsterr.com/schism");
+
+        // Unroll repeats toggles cleanly
+        let t3 = catalog
+            .update_tabs_unroll_repeats("schism", false)
+            .expect("unroll false");
+        assert!(!t3.unroll_repeats);
+        let t4 = catalog
+            .update_tabs_unroll_repeats("schism", true)
+            .expect("unroll true");
+        assert!(t4.unroll_repeats);
+
+        // Clearing offset, URL, unroll, and anchors/file/default_part removes empty tabs object
+        let empty_dir = dir.join("songs").join("empty-song");
+        fs::create_dir_all(&empty_dir).unwrap();
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["songs"].as_array_mut().unwrap().push(json!({
+            "slug": "empty-song",
+            "title": "Empty Song",
+            "duration": 100.0
+        }));
+        atomic_write_json(&songs_file, &raw).unwrap();
+        catalog
+            .update_tabs_songsterr_url("empty-song", "https://example.com/e")
+            .unwrap();
+        catalog.update_tabs_offset("empty-song", 2.5).unwrap();
+        catalog.update_tabs_unroll_repeats("empty-song", true).unwrap();
+        catalog.update_tabs_songsterr_url("empty-song", "   ").unwrap();
+        catalog.update_tabs_offset("empty-song", 0.0).unwrap();
+        catalog.update_tabs_unroll_repeats("empty-song", false).unwrap();
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let empty_entry = disk["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["slug"] == "empty-song")
+            .unwrap();
+        assert!(empty_entry.get("tabs").is_none(), "empty tabs object should be pruned");
+
+        // Unknown slug returns NotFound
+        assert_eq!(
+            catalog.update_tabs_offset("missing", 1.0).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            catalog.update_tabs_songsterr_url("missing", "x").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            catalog.update_tabs_unroll_repeats("missing", true).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_preferred_tabs_part_per_song_and_legacy_fallback() {
+        let dir = mk_temp_dir("part_selection");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["preset_tab_parts"] = json!({
+            "shared-preset": 3,
+            "legacy-only": 4
+        });
+        raw["songs"].as_array_mut().unwrap().push(json!({
+            "slug": "pneuma",
+            "title": "Tool - Pneuma",
+            "duration": 713.0,
+            "tabs": { "default_part": 1 }
+        }));
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        // Legacy bare-key fallback works for both Songs
+        assert_eq!(catalog.preferred_tabs_part("schism", "shared-preset"), Some(3));
+        assert_eq!(catalog.preferred_tabs_part("pneuma", "shared-preset"), Some(3));
+        assert_eq!(catalog.preferred_tabs_part("schism", "legacy-only"), Some(4));
+        assert_eq!(catalog.preferred_tabs_part("schism", "unknown"), None);
+        assert_eq!(catalog.preferred_tabs_part("schism", ""), None);
+
+        // Selecting a Part with an active Preset/Set updates ONLY preset_tab_parts[song_slug][key]
+        // and does NOT alter songs[slug].tabs.default_part (which is 2 for schism, 1 for pneuma)
+        catalog
+            .select_tabs_part("schism", Some("shared-preset"), 0)
+            .expect("select schism part");
+        assert_eq!(catalog.preferred_tabs_part("schism", "shared-preset"), Some(0));
+        // Pneuma still falls back to legacy bare key 3, isolated from Schism
+        assert_eq!(catalog.preferred_tabs_part("pneuma", "shared-preset"), Some(3));
+        assert_eq!(catalog.song_tabs_cfg("schism").default_part, Some(2));
+
+        // Selecting a Part for pneuma under the same key stays isolated
+        catalog
+            .select_tabs_part("pneuma", Some("shared-preset"), 5)
+            .expect("select pneuma part");
+        assert_eq!(catalog.preferred_tabs_part("schism", "shared-preset"), Some(0));
+        assert_eq!(catalog.preferred_tabs_part("pneuma", "shared-preset"), Some(5));
+        assert_eq!(catalog.song_tabs_cfg("pneuma").default_part, Some(1));
+
+        // Selecting a Part with None updates ONLY songs[slug].tabs.default_part
+        catalog
+            .select_tabs_part("schism", None, 4)
+            .expect("select schism default part");
+        assert_eq!(catalog.song_tabs_cfg("schism").default_part, Some(4));
+        assert_eq!(catalog.preferred_tabs_part("schism", "shared-preset"), Some(0));
+
+        // Legacy bare entries remain untouched in JSON alongside nested per-Song maps
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk["preset_tab_parts"]["legacy-only"], 4);
+        assert_eq!(disk["preset_tab_parts"]["shared-preset"], 3);
+        assert_eq!(disk["preset_tab_parts"]["schism"]["shared-preset"], 0);
+        assert_eq!(disk["preset_tab_parts"]["pneuma"]["shared-preset"], 5);
+        assert_eq!(disk["top_level_meta"]["tool"], "sync-script");
+        assert_eq!(disk["songs"][0]["custom_song_field"], "preserve-me");
+
+        // Unknown song or empty key returns error
+        assert_eq!(
+            catalog.select_tabs_part("missing", None, 0).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            catalog.select_tabs_part("missing", Some("k"), 0).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            catalog.select_tabs_part("schism", Some("   "), 0).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Lookup using a song slug as the key must NOT accidentally treat nested object as integer
+        assert_eq!(catalog.preferred_tabs_part("pneuma", "schism"), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_minimal_gp_file(path: &Path, title: &str) {
+        use std::io::Write;
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<GPIF>
+  <Score><Title>{title}</Title><Artist>Test Artist</Artist></Score>
+  <MasterTrack><Tracks>0</Tracks></MasterTrack>
+  <MasterBars>
+    <MasterBar><Time>4/4</Time><Bars>0</Bars></MasterBar>
+  </MasterBars>
+  <Tracks>
+    <Track id="0"><Name>Bass</Name></Track>
+  </Tracks>
+  <Bars><Bar id="0"><Voices>0</Voices></Bar></Bars>
+  <Voices><Voice id="0"><Beats></Beats></Voice></Voices>
+  <Beats></Beats>
+  <Rhythms></Rhythms>
+</GPIF>"#
+        );
+        let file = fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("Content/score.gpif", opts).unwrap();
+        zw.write_all(xml.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn test_catalog_import_and_remove_tab_file_with_rollback() {
+        let dir = mk_temp_dir("tab_file_import_remove");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir.clone());
+
+        // Seed an old tab.gp5 file on disk so we verify cross-extension cleanup
+        let song_dir = songs_dir.join("schism");
+        let old_gp5 = song_dir.join("tab.gp5");
+        fs::write(&old_gp5, b"legacy-gp5").unwrap();
+
+        let src_dir = dir.join("imports");
+        fs::create_dir_all(&src_dir).unwrap();
+        let valid_gp = src_dir.join("source.gp");
+        write_minimal_gp_file(&valid_gp, "Schism V1");
+
+        // Unsupported extension rejected without touching existing tab.gp5
+        let bad_ext = src_dir.join("notes.txt");
+        fs::write(&bad_ext, b"not a tab").unwrap();
+        assert!(catalog.import_song_tab_file("schism", &bad_ext).is_err());
+        assert!(old_gp5.exists());
+        assert_eq!(catalog.song_tabs_cfg("schism").file, "schism/tab.gp5");
+
+        // Corrupt .gp rejected without touching existing tab.gp5
+        let corrupt_gp = src_dir.join("corrupt.gp");
+        fs::write(&corrupt_gp, b"not a zip").unwrap();
+        assert!(catalog.import_song_tab_file("schism", &corrupt_gp).is_err());
+        assert!(old_gp5.exists());
+        assert_eq!(catalog.song_tabs_cfg("schism").file, "schism/tab.gp5");
+
+        // Unknown song rejected without copying any file
+        assert!(catalog.import_song_tab_file("missing", &valid_gp).is_err());
+        assert!(!songs_dir.join("missing").exists());
+
+        // Write failure during import rolls back destination & keeps old tab.gp5 intact
+        let tmp_blocker = songs_file.with_extension("tmp.json");
+        fs::create_dir_all(&tmp_blocker).unwrap();
+        assert!(catalog.import_song_tab_file("schism", &valid_gp).is_err());
+        assert!(!song_dir.join("tab.gp").exists(), "new tab.gp must be rolled back on save failure");
+        assert!(old_gp5.exists(), "old tab.gp5 must survive failed import");
+        assert_eq!(catalog.song_tabs_cfg("schism").file, "schism/tab.gp5");
+        fs::remove_dir_all(&tmp_blocker).unwrap();
+
+        // Successful import copies tab.gp, updates catalog, and removes old tab.gp5
+        let imported = catalog
+            .import_song_tab_file("schism", &valid_gp)
+            .expect("valid import");
+        assert_eq!(imported.file, "schism/tab.gp");
+        assert!(song_dir.join("tab.gp").is_file());
+        assert!(!old_gp5.exists());
+        assert_eq!(catalog.song_tabs_cfg("schism").file, "schism/tab.gp");
+        let original_gp_bytes = fs::read(song_dir.join("tab.gp")).unwrap();
+
+        // Same-extension overwrite rollback restores original tab.gp bytes when catalog write fails
+        let valid_gp_v2 = src_dir.join("source_v2.gp");
+        write_minimal_gp_file(&valid_gp_v2, "Schism V2");
+        let mut stale_raw: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        stale_raw["songs"][0]["tabs"]["file"] = json!("");
+        atomic_write_json(&songs_file, &stale_raw).unwrap();
+        fs::create_dir_all(&tmp_blocker).unwrap();
+        assert!(catalog.import_song_tab_file("schism", &valid_gp_v2).is_err());
+        assert_eq!(
+            fs::read(song_dir.join("tab.gp")).unwrap(),
+            original_gp_bytes,
+            "failed overwrite must restore original tab.gp"
+        );
+        fs::remove_dir_all(&tmp_blocker).unwrap();
+        // Restore tabs.file to schism/tab.gp to test remove_song_tab_file rollback
+        stale_raw["songs"][0]["tabs"]["file"] = json!("schism/tab.gp");
+        atomic_write_json(&songs_file, &stale_raw).unwrap();
+        fs::create_dir_all(&tmp_blocker).unwrap();
+
+        // Remove failure keeps BOTH file on disk and tabs.file in catalog
+        assert!(catalog.remove_song_tab_file("schism").is_err());
+        assert!(song_dir.join("tab.gp").is_file());
+        assert_eq!(catalog.song_tabs_cfg("schism").file, "schism/tab.gp");
+        fs::remove_dir_all(&tmp_blocker).unwrap();
+
+        // Boundary safety: path escaping songs_dir must NOT be deleted when clearing tabs.file
+        let outside_file = dir.join("outside-secret.gp");
+        fs::write(&outside_file, b"keep-me").unwrap();
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["songs"][0]["tabs"]["file"] = json!("../outside-secret.gp");
+        atomic_write_json(&songs_file, &raw).unwrap();
+        let cleared_escape = catalog.remove_song_tab_file("schism").expect("clear escaping ref");
+        assert_eq!(cleared_escape.file, "");
+        assert!(outside_file.is_file(), "must never delete file outside songs_dir");
+
+        // Normal import followed by successful remove deletes tab.gp and clears tabs.file
+        catalog
+            .import_song_tab_file("schism", &valid_gp_v2)
+            .expect("re-import");
+        assert!(song_dir.join("tab.gp").is_file());
+        let removed = catalog.remove_song_tab_file("schism").expect("remove tab");
+        assert_eq!(removed.file, "");
+        assert!(!song_dir.join("tab.gp").exists());
+        assert_eq!(catalog.song_tabs_cfg("schism").file, "");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_tabs_write_failure_rolls_back_cache_and_disk() {
+        let dir = mk_temp_dir("tabs_write_rollback");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        let initial_tabs = catalog.song_tabs_cfg("schism");
+        let bytes_before = fs::read(&songs_file).unwrap();
+        let tmp_blocker = songs_file.with_extension("tmp.json");
+        fs::create_dir_all(&tmp_blocker).unwrap();
+
+        assert!(catalog
+            .upsert_sync_anchor("schism", SyncAnchor { bar: 20, pass: 1, time: 50.0 })
+            .is_err());
+        assert!(catalog.remove_sync_anchor("schism", 1, 1).is_err());
+        assert!(catalog.update_tabs_offset("schism", 9.9).is_err());
+        assert!(catalog.update_tabs_songsterr_url("schism", "https://bad.example").is_err());
+        assert!(catalog.update_tabs_unroll_repeats("schism", false).is_err());
+        assert!(catalog.select_tabs_part("schism", Some("p1"), 5).is_err());
+        assert!(catalog.select_tabs_part("schism", None, 5).is_err());
+
+        assert_eq!(catalog.song_tabs_cfg("schism"), initial_tabs);
+        assert_eq!(catalog.preferred_tabs_part("schism", "p1"), None);
+        assert_eq!(fs::read(&songs_file).unwrap(), bytes_before);
 
         let _ = fs::remove_dir_all(&dir);
     }

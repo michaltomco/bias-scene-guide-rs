@@ -1,5 +1,4 @@
 pub use crate::song_catalog::*;
-use crate::tab_store;
 use crate::util::{atomic_write_json, norm};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -369,7 +368,7 @@ pub fn load_song_by_slug(
     let loops = parse_song_loops(entry);
     let linked = song_linked_presets(cfg, entry, all_presets);
     let preset_sets = resolve_song_preset_sets(entry, &linked);
-    let tabs = tab_store::get_song_tabs_cfg(cfg, slug);
+    let tabs = parse_song_tabs_cfg(cfg, slug);
     let title = entry
         .get("title")
         .and_then(|v| v.as_str())
@@ -458,7 +457,7 @@ pub fn find_song_for_preset(
     let default_inst = infer_instrument_from_bank(bank_name).to_string();
     let linked = song_linked_presets(cfg, entry, all_presets);
     let preset_sets = resolve_song_preset_sets(entry, &linked);
-    let tabs = tab_store::get_song_tabs_cfg(cfg, slug);
+    let tabs = parse_song_tabs_cfg(cfg, slug);
     Some(SongInfo {
         slug: slug.to_string(),
         title,
