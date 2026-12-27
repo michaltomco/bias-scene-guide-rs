@@ -3,13 +3,15 @@
 //! and `Shift+R` hotkey routing).
 
 use super::*;
-use crate::audio_io::{PipeWireAudioIo, WetAudioHub};
+use crate::audio_io::{BiasPortStatus, PipeWireAudioIo, WetAudioHub};
 use crate::practice_groove::{
-    compute_beat_viewport, GrooveAnalysis, GrooveStatus, POCKET_BEAT_MS, VIEWPORT_MAX_BEATS,
+    compute_beat_viewport, GrooveAnalysis, GrooveStatus, GrooveViewport, POCKET_BEAT_MS,
+    VIEWPORT_MAX_BEATS,
 };
 use crate::practice_rec::{
     CaptureConfig, EngineState, FileBackingSourceFactory, LockedPlaybackSettings,
-    PracticeEvent, PracticeRecEngine, PracticeScope, SoloMode, BIAS_UNAVAILABLE_BANNER,
+    PracticeEvent, PracticePass, PracticeRecEngine, PracticeScope, SoloMode,
+    BIAS_UNAVAILABLE_BANNER,
 };
 
 pub(super) const AUTO_LATENCY_TOOLTIP: &str =
@@ -211,23 +213,95 @@ pub(super) fn format_pocket_summary(analysis: Option<&GrooveAnalysis>) -> String
 }
 
 pub(super) fn beat_delta_rgb(delta_ms: f64) -> (f64, f64, f64) {
-    let ad = delta_ms.abs();
-    if ad <= POCKET_BEAT_MS {
-        (0.239, 0.780, 0.459) // #3dc775 green
-    } else if ad <= 18.0 {
-        (0.918, 0.620, 0.141) // #ea9e24 amber
+    if delta_ms.abs() <= POCKET_BEAT_MS {
+        (0.239, 0.780, 0.459) // In pocket: #3dc775 green
+    } else if delta_ms < -POCKET_BEAT_MS {
+        (0.878, 0.459, 0.341) // Rushing: #e07557 coral
     } else {
-        (0.922, 0.341, 0.322) // #eb5752 red
+        (0.361, 0.741, 0.722) // Dragging: #5cbdb8 teal
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ViewportFracRange {
+    pub start_frac: f64,
+    pub end_frac: f64,
+}
+
+pub(super) fn viewport_frac_range(vp: &GrooveViewport) -> ViewportFracRange {
+    if !vp.is_windowed || vp.total_beats == 0 {
+        return ViewportFracRange {
+            start_frac: 0.0,
+            end_frac: 1.0,
+        };
+    }
+    let total = vp.total_beats as f64;
+    let start_frac = (vp.window_start as f64 / total).clamp(0.0, 1.0);
+    let end_frac = (vp.window_end as f64 / total).clamp(start_frac, 1.0);
+    ViewportFracRange {
+        start_frac,
+        end_frac,
+    }
+}
+
+pub(super) fn full_frac_to_viewport_frac(full_frac: f64, vp: &GrooveViewport) -> f64 {
+    let r = viewport_frac_range(vp);
+    let span = (r.end_frac - r.start_frac).max(1e-9);
+    ((full_frac - r.start_frac) / span).clamp(0.0, 1.0)
+}
+
+pub(super) fn viewport_frac_to_full_frac(local_frac: f64, vp: &GrooveViewport) -> f64 {
+    let r = viewport_frac_range(vp);
+    (r.start_frac + local_frac.clamp(0.0, 1.0) * (r.end_frac - r.start_frac)).clamp(0.0, 1.0)
+}
+
+/// Derive 4-beat count-in `(count_in_frames, count_in_beat_frames)` from the
+/// active song's BeatGrid intervals at the locked playback speed, falling back
+/// to 120 BPM (`0.5 s` per beat) only when no valid BeatGrid gap exists.
+pub(super) fn compute_practice_count_in_frames(
+    enabled: bool,
+    beat_times_song_s: &[f64],
+    speed: f64,
+    sample_rate: u32,
+) -> (usize, usize) {
+    let mut gaps: Vec<f64> = beat_times_song_s
+        .windows(2)
+        .filter_map(|w| {
+            let d = w[1] - w[0];
+            (d.is_finite() && d > 0.05 && d < 5.0).then_some(d)
+        })
+        .collect();
+    let beat_song_s = if gaps.is_empty() {
+        0.5 // 120 BPM fallback
+    } else {
+        gaps.sort_by(|a, b| a.total_cmp(b));
+        let mid = gaps.len() / 2;
+        if gaps.len() % 2 == 1 {
+            gaps[mid]
+        } else {
+            0.5 * (gaps[mid - 1] + gaps[mid])
+        }
+    };
+    let safe_speed = if speed.is_finite() {
+        speed.clamp(0.25, 1.50)
+    } else {
+        1.0
+    };
+    let beat_wall_s = beat_song_s / safe_speed;
+    let beat_frames = ((beat_wall_s * sample_rate as f64).round() as usize).max(1);
+    let total_frames = if enabled { beat_frames * 4 } else { 0 };
+    (total_frames, beat_frames)
 }
 
 // ---------------------------------------------------------------------------
 // Engine creation & App state helpers
 // ---------------------------------------------------------------------------
 
-pub(super) fn create_default_practice_engine(tracks: BTreeMap<String, PathBuf>) -> PracticeRecEngine {
-    let io = Arc::new(PipeWireAudioIo::new());
-    let hub = WetAudioHub::new(io.clone(), crate::audio_io::CHUNK_FRAMES);
+pub(super) fn create_practice_engine_with_hub(
+    hub: WetAudioHub,
+    io: Arc<PipeWireAudioIo>,
+    tracks: BTreeMap<String, PathBuf>,
+) -> PracticeRecEngine {
     let factory = Arc::new(FileBackingSourceFactory::new(tracks));
     PracticeRecEngine::new(hub, io, factory)
 }
@@ -254,13 +328,26 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
         let _ = eng.stop_capture();
     }
     let tracks = current_song_tracks_map(a);
-    let mut eng = create_default_practice_engine(tracks);
+    let mut eng = create_practice_engine_with_hub(
+        a.practice_wet_hub.clone(),
+        a.practice_audio_io.clone(),
+        tracks,
+    );
     eng.session_mut()
         .mixer_mut()
         .master_volume = (a.player.volume() / 100.0).clamp(0.0, 1.0) as f32;
     eng.session_mut().mixer_mut().master_muted = a.player.muted();
     a.practice_engine = Some(eng);
     a.practice_engine_slug = slug.to_string();
+}
+
+fn is_practice_bias_ready(a: &App) -> bool {
+    a.bias_state != BiasWinState::Stopped
+        && matches!(
+            a.practice_wet_hub.bias_port_status(),
+            BiasPortStatus::Ready { .. }
+        )
+        && a.practice_banner_override.is_none()
 }
 
 pub(super) fn is_practice_capturing(a: &App) -> bool {
@@ -371,6 +458,7 @@ fn start_practice_poll_timer(app: &Rc<RefCell<App>>) {
             };
 
             let mut need_refresh = false;
+            let mut need_rebuild_pills = false;
             let mut open_popover_on_complete = false;
             let mut stop_timer = false;
             let mut trigger_auto_switch = false;
@@ -387,9 +475,12 @@ fn start_practice_poll_timer(app: &Rc<RefCell<App>>) {
                         trigger_auto_switch = true;
                     }
                     PracticeEvent::PassCompleted { .. } => {
+                        need_rebuild_pills = true;
                         need_refresh = true;
                     }
                     PracticeEvent::CaptureStopped { .. } => {
+                        app_t.borrow_mut().practice_count_in_text = None;
+                        need_rebuild_pills = true;
                         open_popover_on_complete = true;
                         stop_timer = true;
                         need_refresh = true;
@@ -398,18 +489,37 @@ fn start_practice_poll_timer(app: &Rc<RefCell<App>>) {
                         stop_timer = true;
                         need_refresh = true;
                     }
-                    PracticeEvent::BiasStatusBanner { .. }
-                    | PracticeEvent::StateChanged(_)
-                    | PracticeEvent::CountInTick { .. }
-                    | PracticeEvent::CountInComplete
-                    | PracticeEvent::MetronomeTick { .. }
-                    | PracticeEvent::Error(_) => {
+                    PracticeEvent::BiasStatusBanner { message } => {
+                        let mut a = app_t.borrow_mut();
+                        a.practice_banner_override = message.filter(|m| !m.is_empty());
+                        need_refresh = true;
+                    }
+                    PracticeEvent::CountInTick { beat_index, .. } => {
+                        let mut a = app_t.borrow_mut();
+                        a.practice_count_in_text = Some(format!("Count-in {}/4", beat_index + 1));
+                        need_refresh = true;
+                    }
+                    PracticeEvent::CountInComplete => {
+                        let mut a = app_t.borrow_mut();
+                        a.practice_count_in_text = None;
+                        need_refresh = true;
+                    }
+                    PracticeEvent::Error(msg) => {
+                        eprintln!("practice engine error: {msg}");
+                        let mut a = app_t.borrow_mut();
+                        a.practice_error_msg = Some(msg);
+                        need_refresh = true;
+                    }
+                    PracticeEvent::StateChanged(_) | PracticeEvent::MetronomeTick { .. } => {
                         need_refresh = true;
                     }
                 }
             }
             if trigger_auto_switch {
                 maybe_auto_switch(&app_t, true);
+            }
+            if need_rebuild_pills {
+                rebuild_practice_pass_pills(&app_t);
             }
             if open_popover_on_complete {
                 set_toolbar_dropdown_open(&app_t, ToolbarDropdown::Practice, true);
@@ -455,12 +565,17 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
 
     let started = {
         let mut a = app.borrow_mut();
-        if a.bias_state == BiasWinState::Stopped {
+        let port_status = a.practice_wet_hub.refresh_bias_status();
+        if a.bias_state == BiasWinState::Stopped
+            || !matches!(port_status, BiasPortStatus::Ready { .. })
+        {
             a.practice_banner_override = Some(BIAS_UNAVAILABLE_BANNER.to_string());
             refresh_practice_ui(&a);
             return;
         }
         a.practice_banner_override = None;
+        a.practice_count_in_text = None;
+        a.practice_error_msg = None;
         ensure_practice_engine_tracks(&mut a);
         let Some(ref song) = a.song else {
             return;
@@ -477,12 +592,12 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         let mix_mode = a.cur_mode.clone();
         let latency_offset_ms = a.practice_latency_ms;
         let beat_times_song_s = current_practice_beat_times(&a);
-        let count_in_frames = if a.loop_count_in {
-            (2.0 * crate::audio_io::SAMPLE_RATE as f64) as usize
-        } else {
-            0
-        };
-        let count_in_beat_frames = (0.5 * crate::audio_io::SAMPLE_RATE as f64) as usize;
+        let (count_in_frames, count_in_beat_frames) = compute_practice_count_in_frames(
+            a.loop_count_in,
+            &beat_times_song_s,
+            speed,
+            crate::audio_io::SAMPLE_RATE,
+        );
         let silent_count_in = a.loop_silent_count_in;
         let cfg = CaptureConfig {
             song_slug: slug,
@@ -672,13 +787,18 @@ pub(super) fn select_practice_pass(app: &Rc<RefCell<App>>, pass_id: u64) {
 }
 
 pub(super) fn clear_practice_passes(app: &Rc<RefCell<App>>) {
-    let mut a = app.borrow_mut();
-    stop_practice_poll_timer(&mut a);
-    if let Some(ref mut eng) = a.practice_engine {
-        let _ = eng.stop_review();
-        eng.session_mut().clear_passes();
+    {
+        let mut a = app.borrow_mut();
+        stop_practice_poll_timer(&mut a);
+        a.practice_count_in_text = None;
+        a.practice_error_msg = None;
+        if let Some(ref mut eng) = a.practice_engine {
+            let _ = eng.stop_review();
+            eng.session_mut().clear_passes();
+        }
+        refresh_practice_ui(&a);
     }
-    refresh_practice_ui(&a);
+    rebuild_practice_pass_pills(app);
 }
 
 pub(super) fn set_practice_solo(app: &Rc<RefCell<App>>, mode: SoloMode) {
@@ -700,7 +820,7 @@ pub(super) fn toggle_practice_mute_rec(app: &Rc<RefCell<App>>) {
 
 pub(super) fn set_practice_ab_balance(app: &Rc<RefCell<App>>, val: u8) {
     let mut a = app.borrow_mut();
-    if a.syncing_practice_ui {
+    if a.syncing_practice_ui.get() {
         return;
     }
     if let Some(ref mut eng) = a.practice_engine {
@@ -736,21 +856,24 @@ pub(super) fn apply_practice_auto_latency(app: &Rc<RefCell<App>>) {
                 .and_then(|pass| pass.auto_align_latency(&beats).ok().flatten())
         });
     if let Some(ms) = detected {
-        let mut p = prefs::UserPrefs {
-            practice_latency_ms: a.practice_latency_ms,
-            ..prefs::UserPrefs::default()
-        };
-        if p.apply_auto_practice_latency(ms) {
-            a.practice_latency_ms = p.practice_latency_ms;
+        if a.practice_latency_ms == 0 {
+            a.practice_latency_ms = prefs::clamp_practice_latency_ms(ms);
             save_current_prefs(&a);
         }
     }
     refresh_practice_ui(&a);
 }
 
-fn scrub_practice_to_fraction(app: &Rc<RefCell<App>>, frac: f64) {
+fn scrub_practice_to_fraction(app: &Rc<RefCell<App>>, frac: f64, windowed: bool) {
     let frac = frac.clamp(0.0, 1.0);
     let mut a = app.borrow_mut();
+    let target_frac = if windowed {
+        selected_pass_viewport(&a)
+            .map(|(_, vp, _)| viewport_frac_to_full_frac(frac, &vp))
+            .unwrap_or(frac)
+    } else {
+        frac
+    };
     let Some(ref mut eng) = a.practice_engine else {
         return;
     };
@@ -760,7 +883,7 @@ fn scrub_practice_to_fraction(app: &Rc<RefCell<App>>, frac: f64) {
     if total_frames == 0 {
         return;
     }
-    let frame = ((total_frames as f64) * frac).round() as usize;
+    let frame = ((total_frames as f64) * target_frac).round() as usize;
     let _ = eng.session_mut().seek_review(frame.min(total_frames));
     refresh_practice_ui(&a);
 }
@@ -777,15 +900,21 @@ fn active_pass_playhead_frac(a: &App) -> Option<f64> {
     Some((frame as f64 / total as f64).clamp(0.0, 1.0))
 }
 
+fn selected_pass_viewport(a: &App) -> Option<(&PracticePass, GrooveViewport, f64)> {
+    let eng = a.practice_engine.as_ref()?;
+    let pass = eng.session().store().selected()?;
+    let playhead_frac = active_pass_playhead_frac(a).unwrap_or(0.0);
+    let total_beats = pass.groove.offsets.len();
+    let vp = compute_beat_viewport(total_beats, playhead_frac * total_beats as f64);
+    Some((pass, vp, playhead_frac))
+}
+
 fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
     cr.set_source_rgb(0.071, 0.071, 0.071); // #121212
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
-    let Some(eng) = a.practice_engine.as_ref() else {
-        return;
-    };
-    let Some(pass) = eng.session().store().selected() else {
+    let Some((pass, vp, playhead_frac)) = selected_pass_viewport(a) else {
         return;
     };
     let pad_x = 8.0;
@@ -793,12 +922,18 @@ fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
     let mid_y = h * 0.5;
     let peaks = &pass.peaks.peaks;
     let n = peaks.len();
+    let range = viewport_frac_range(&vp);
 
-    // Waveform bars
+    // Waveform bars (sliced to the visible beat window when > 32 beats)
     if n > 0 {
-        let step_w = inner_w / n as f64;
+        let start_i = ((n as f64) * range.start_frac).floor() as usize;
+        let end_i = ((n as f64) * range.end_frac).ceil() as usize;
+        let start_i = start_i.min(n.saturating_sub(1));
+        let end_i = end_i.clamp(start_i + 1, n);
+        let vis_peaks = &peaks[start_i..end_i];
+        let step_w = inner_w / vis_peaks.len() as f64;
         let bar_w = (step_w * 0.72).max(1.0);
-        for (i, &pk) in peaks.iter().enumerate() {
+        for (i, &pk) in vis_peaks.iter().enumerate() {
             let x = pad_x + i as f64 * step_w;
             let amp = (pk as f64).clamp(0.0, 1.0) * (h * 0.40);
             cr.set_source_rgba(0.361, 0.741, 0.722, 0.55); // #5cbdb8
@@ -809,11 +944,7 @@ fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
 
     // BeatGrid rush/drag corridors & ticks
     let offsets = &pass.groove.offsets;
-    let total_beats = offsets.len();
-    if total_beats > 0 {
-        let playhead_frac = active_pass_playhead_frac(a).unwrap_or(0.0);
-        let playhead_beat = playhead_frac * total_beats as f64;
-        let vp = compute_beat_viewport(total_beats, playhead_beat);
+    if !offsets.is_empty() {
         let vis = (vp.window_end.saturating_sub(vp.window_start)).max(1) as f64;
 
         for (local_i, off) in offsets[vp.window_start..vp.window_end].iter().enumerate() {
@@ -844,15 +975,14 @@ fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
         }
     }
 
-    // Playhead
-    if let Some(frac) = active_pass_playhead_frac(a) {
-        let px = pad_x + frac * inner_w;
-        cr.set_source_rgb(0.965, 0.722, 0.290); // #f6b84a
-        cr.set_line_width(1.5);
-        cr.move_to(px, 0.0);
-        cr.line_to(px, h);
-        let _ = cr.stroke();
-    }
+    // Playhead mapped into the active beat window
+    let local_frac = full_frac_to_viewport_frac(playhead_frac, &vp);
+    let px = pad_x + local_frac * inner_w;
+    cr.set_source_rgb(0.965, 0.722, 0.290); // #f6b84a
+    cr.set_line_width(1.5);
+    cr.move_to(px, 0.0);
+    cr.line_to(px, h);
+    let _ = cr.stroke();
 }
 
 fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
@@ -889,20 +1019,14 @@ fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
     cr.move_to(2.0, h - 4.0);
     let _ = cr.show_text("late");
 
-    let Some(eng) = a.practice_engine.as_ref() else {
-        return;
-    };
-    let Some(pass) = eng.session().store().selected() else {
+    let Some((pass, vp, _)) = selected_pass_viewport(a) else {
         return;
     };
     let offsets = &pass.groove.offsets;
-    let total_beats = offsets.len();
-    if total_beats == 0 {
+    if offsets.is_empty() {
         return;
     }
 
-    let playhead_frac = active_pass_playhead_frac(a).unwrap_or(0.0);
-    let vp = compute_beat_viewport(total_beats, playhead_frac * total_beats as f64);
     let vis = (vp.window_end.saturating_sub(vp.window_start)).max(1) as f64;
 
     for (local_i, off) in offsets[vp.window_start..vp.window_end].iter().enumerate() {
@@ -927,10 +1051,7 @@ fn draw_practice_overview(a: &App, cr: &Context, w: f64, h: f64) {
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
-    let Some(eng) = a.practice_engine.as_ref() else {
-        return;
-    };
-    let Some(pass) = eng.session().store().selected() else {
+    let Some((pass, vp, playhead_frac)) = selected_pass_viewport(a) else {
         return;
     };
     let offsets = &pass.groove.offsets;
@@ -939,8 +1060,6 @@ fn draw_practice_overview(a: &App, cr: &Context, w: f64, h: f64) {
         return;
     }
 
-    let playhead_frac = active_pass_playhead_frac(a).unwrap_or(0.0);
-    let vp = compute_beat_viewport(total_beats, playhead_frac * total_beats as f64);
     let win_x0 = (vp.window_start as f64 / total_beats as f64) * w;
     let win_x1 = (vp.window_end as f64 / total_beats as f64) * w;
 
@@ -1079,7 +1198,7 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
     let wf_ref = waveform_da.clone();
     wf_click.connect_pressed(move |_, _, x, _| {
         let w = wf_ref.width().max(1) as f64;
-        scrub_practice_to_fraction(&app_wfc, x / w);
+        scrub_practice_to_fraction(&app_wfc, x / w, true);
     });
     waveform_da.add_controller(wf_click);
 
@@ -1106,7 +1225,7 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
     let ov_ref = overview_da.clone();
     ov_click.connect_pressed(move |_, _, x, _| {
         let w = ov_ref.width().max(1) as f64;
-        scrub_practice_to_fraction(&app_ovc, x / w);
+        scrub_practice_to_fraction(&app_ovc, x / w, false);
     });
     overview_da.add_controller(ov_click);
 
@@ -1169,7 +1288,11 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
     ab_scale.set_focusable(false);
     ab_scale.add_css_class("practice-ab-scale");
     let app_ab = app.clone();
+    let syncing_ab = app.borrow().syncing_practice_ui.clone();
     ab_scale.connect_value_changed(move |sc| {
+        if syncing_ab.get() {
+            return;
+        }
         let v = sc.value().round().clamp(0.0, 100.0) as u8;
         set_practice_ab_balance(&app_ab, v);
     });
@@ -1278,8 +1401,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
     let capturing = is_practice_capturing(a);
     let reviewing = is_practice_reviewing(a);
     let rev_paused = is_practice_review_paused(a);
-    let bias_running =
-        a.bias_state != BiasWinState::Stopped && a.practice_banner_override.is_none();
+    let bias_running = is_practice_bias_ready(a);
     let has_passes = a
         .practice_engine
         .as_ref()
@@ -1304,11 +1426,21 @@ pub(super) fn refresh_practice_ui(a: &App) {
         }
     }
 
-    // Centered meta slot badge when BIAS FX 2 is stopped (and count-in not active)
+    // Centered meta slot badge (count-in, error, or BIAS unavailable banner)
     if let Some(ref lbl) = a.count_in_lbl {
         if a.play_metro.count_in_status().is_none() {
-            if !bias_running && !capturing {
-                lbl.set_text(BIAS_UNAVAILABLE_BANNER);
+            if let Some(ref ci) = a.practice_count_in_text {
+                lbl.set_text(ci);
+                lbl.set_visible(true);
+            } else if let Some(ref err) = a.practice_error_msg {
+                lbl.set_text(err);
+                lbl.set_visible(true);
+            } else if !bias_running && !capturing {
+                lbl.set_text(
+                    a.practice_banner_override
+                        .as_deref()
+                        .unwrap_or(BIAS_UNAVAILABLE_BANNER),
+                );
                 lbl.set_visible(true);
             } else {
                 lbl.set_visible(false);
@@ -1324,7 +1456,13 @@ pub(super) fn refresh_practice_ui(a: &App) {
         sc.set_text(&format_scope_chip(selected_pass.map(|p| &p.scope), loop_r));
     }
     if let Some(ref sum) = a.practice_summary_lbl {
-        sum.set_text(&format_pocket_summary(selected_pass.map(|p| &p.groove)));
+        if let Some(ref ci) = a.practice_count_in_text {
+            sum.set_text(ci);
+        } else if let Some(ref err) = a.practice_error_msg {
+            sum.set_text(err);
+        } else {
+            sum.set_text(&format_pocket_summary(selected_pass.map(|p| &p.groove)));
+        }
     }
 
     // BIAS unavailable banner
@@ -1406,7 +1544,9 @@ pub(super) fn refresh_practice_ui(a: &App) {
     if let Some(ref sc) = a.practice_ab_scale {
         let target = mixer.ab_balance as f64;
         if (sc.value() - target).abs() >= 0.5 {
+            a.syncing_practice_ui.set(true);
             sc.set_value(target);
+            a.syncing_practice_ui.set(false);
         }
     }
 
@@ -1591,5 +1731,77 @@ mod tests {
         assert_eq!(format_latency_ms(0), "+0 ms");
         assert_eq!(format_latency_ms(-5), "−5 ms");
         assert_eq!(format_latency_ms(12), "+12 ms");
+    }
+
+    #[test]
+    fn beat_delta_rgb_uses_distinct_pocket_rush_and_drag_colors() {
+        let pocket = beat_delta_rgb(0.0);
+        assert_eq!(beat_delta_rgb(-POCKET_BEAT_MS), pocket);
+        assert_eq!(beat_delta_rgb(POCKET_BEAT_MS), pocket);
+
+        let rushing = beat_delta_rgb(-8.1);
+        let dragging = beat_delta_rgb(8.1);
+
+        assert_eq!(pocket, (0.239, 0.780, 0.459)); // green
+        assert_eq!(rushing, (0.878, 0.459, 0.341)); // coral
+        assert_eq!(dragging, (0.361, 0.741, 0.722)); // teal
+        assert_ne!(pocket, rushing);
+        assert_ne!(pocket, dragging);
+        assert_ne!(rushing, dragging);
+    }
+
+    #[test]
+    fn viewport_fraction_mapping_identity_and_windowed() {
+        // <= 32 beats: unwindowed identity mapping
+        let full_vp = compute_beat_viewport(16, 8.0);
+        assert!(!full_vp.is_windowed);
+        let r_full = viewport_frac_range(&full_vp);
+        assert!((r_full.start_frac - 0.0).abs() < 1e-9);
+        assert!((r_full.end_frac - 1.0).abs() < 1e-9);
+        assert!((full_frac_to_viewport_frac(0.35, &full_vp) - 0.35).abs() < 1e-9);
+        assert!((viewport_frac_to_full_frac(0.75, &full_vp) - 0.75).abs() < 1e-9);
+
+        // > 32 beats: windowed mapping slices peaks/playhead and scrubs inside window
+        let win_vp = compute_beat_viewport(64, 48.0);
+        assert!(win_vp.is_windowed);
+        let r = viewport_frac_range(&win_vp);
+        let expected_start = win_vp.window_start as f64 / 64.0;
+        let expected_end = win_vp.window_end as f64 / 64.0;
+        assert!((r.start_frac - expected_start).abs() < 1e-9);
+        assert!((r.end_frac - expected_end).abs() < 1e-9);
+
+        // Midpoint of window maps cleanly both ways
+        let mid_full = 0.5 * (expected_start + expected_end);
+        assert!((full_frac_to_viewport_frac(mid_full, &win_vp) - 0.5).abs() < 1e-9);
+        assert!((viewport_frac_to_full_frac(0.5, &win_vp) - mid_full).abs() < 1e-9);
+        // Clicking left/right edges of detail waveform stays within window bounds
+        assert!((viewport_frac_to_full_frac(0.0, &win_vp) - expected_start).abs() < 1e-9);
+        assert!((viewport_frac_to_full_frac(1.0, &win_vp) - expected_end).abs() < 1e-9);
+    }
+
+    #[test]
+    fn compute_practice_count_in_frames_uses_beat_grid_tempo_and_speed() {
+        let sr = 48_000;
+        // Disabled -> 0 total frames, beat_frames still derived
+        let beats_60bpm = vec![0.0, 1.0, 2.0, 3.0];
+        assert_eq!(
+            compute_practice_count_in_frames(false, &beats_60bpm, 1.0, sr),
+            (0, 48_000)
+        );
+        // 60 BPM @ 1.0x -> 1.0s/beat, 4.0s total
+        assert_eq!(
+            compute_practice_count_in_frames(true, &beats_60bpm, 1.0, sr),
+            (4 * 48_000, 48_000)
+        );
+        // 60 BPM @ 0.5x -> 2.0s/beat, 8.0s total
+        assert_eq!(
+            compute_practice_count_in_frames(true, &beats_60bpm, 0.5, sr),
+            (4 * 96_000, 96_000)
+        );
+        // Fallback to 120 BPM (0.5s/beat) when no BeatGrid available
+        assert_eq!(
+            compute_practice_count_in_frames(true, &[], 1.0, sr),
+            (4 * 24_000, 24_000)
+        );
     }
 }

@@ -25,6 +25,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     init_live.set_metronome_sound(prefs.metronome_sound);
     let init_metro = PlayMetronome::new(player.clone(), init_live.clone());
 
+    let practice_audio_io = Arc::new(crate::audio_io::PipeWireAudioIo::new());
+    let practice_wet_hub =
+        crate::audio_io::WetAudioHub::new(practice_audio_io.clone(), crate::audio_io::CHUNK_FRAMES);
+
     let (inst_tx, inst_rx) = std::sync::mpsc::channel::<InstrumentAudioState>();
     let inst_pending = Arc::new(AtomicBool::new(false));
     let inst_pending_tx = inst_pending.clone();
@@ -319,11 +323,15 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tuner_canvas: None,
         tuner_ref_lbl: None,
         practice_latency_ms: prefs.practice_latency_ms,
+        practice_audio_io,
+        practice_wet_hub,
         practice_engine: None,
         practice_engine_slug: String::new(),
         practice_poll_timer: None,
         practice_banner_override: None,
-        syncing_practice_ui: false,
+        practice_count_in_text: None,
+        practice_error_msg: None,
+        syncing_practice_ui: Rc::new(Cell::new(false)),
         practice_rec_btn: None,
         practice_btn: None,
         practice_drawer: None,
@@ -817,9 +825,16 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                         if a.active_scene.is_none() {
                             a.active_scene = Some(a.resolve_active_bias_scene());
                         }
+                        if matches!(
+                            a.practice_wet_hub.refresh_bias_status(),
+                            crate::audio_io::BiasPortStatus::Ready { .. }
+                        ) {
+                            a.practice_banner_override = None;
+                        }
                     } else {
                         a.active_scene = None;
                         a.inst_available = false;
+                        let _ = a.practice_wet_hub.refresh_bias_status();
                         refresh_instrument_vol_widgets(&mut a);
                     }
                     a.inst_audio.request_refresh();
