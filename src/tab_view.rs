@@ -1,4 +1,4 @@
-use crate::gp_parser::{locate_time, pick_slot_for_measure, PlaybackSlot, TabPart};
+use crate::gp_parser::{locate_time, pick_slot_for_measure, transpose_tuning_labels, PlaybackSlot, TabPart};
 use crate::metronome::metric_beats_per_bar;
 use gtk4::cairo::{Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, LinearGradient, SurfaceType};
 use gtk4::glib;
@@ -87,6 +87,7 @@ struct RowSig {
     active_loop_mask: u32,
     active_loops_hash: u64,
     inactive_loops_hash: u64,
+    transpose: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,6 +123,7 @@ struct TabCanvasInner {
     saved_loops: Vec<(f64, f64)>,
     active_loop_idx: Option<usize>,
     looper_enabled: bool,
+    transpose: i32,
     active_slot_idx: Option<usize>,
     active_frac: f64,
     active_visual_idx: Option<usize>,
@@ -548,14 +550,17 @@ fn draw_row_static(
     pick_mode: bool,
     active_loop_mask: u32,
     loops: RowLoopView<'_>,
+    transpose: i32,
 ) {
     let first = &row[0];
     if is_fretted {
+        let labels = transpose_tuning_labels(part, transpose);
+        let col = if transpose != 0 { COL_ORANGE } else { COL_TUNING };
         for s_idx in 0..line_count {
             let sy = first.staff_y + s_idx as f64 * spacing;
-            if let Some(t_lbl) = part.tuning_labels.get(s_idx) {
+            if let Some(t_lbl) = labels.get(s_idx) {
                 if !t_lbl.is_empty() {
-                    draw_text(cr, layout, t_lbl, &fonts.tuning, PAD_X + TUNING_GUTTER - 6.0, sy, COL_TUNING, 2, None, 0.0);
+                    draw_text(cr, layout, t_lbl, &fonts.tuning, PAD_X + TUNING_GUTTER - 6.0, sy, col, 2, None, 0.0);
                 }
             }
         }
@@ -1140,6 +1145,7 @@ fn apply_crisp_font_options(cr: &Context) {
         let pick_mode = self.bar_pick_mode;
         let hover_beat_opt = if pick_mode { self.hover_beat } else { None };
         let looper_enabled = self.looper_enabled;
+        let transpose = self.transpose;
         let saved_loops = &self.saved_loops;
         let active_loop_idx = if looper_enabled {
             self.active_loop_idx.filter(|&i| i < saved_loops.len())
@@ -1259,6 +1265,7 @@ fn apply_crisp_font_options(cr: &Context) {
                 active_loop_mask,
                 active_loops_hash,
                 inactive_loops_hash,
+                transpose,
             };
 
             let cache_hit = row_cache
@@ -1306,6 +1313,7 @@ fn apply_crisp_font_options(cr: &Context) {
                             show_saved_loops: looper_enabled,
                             active_loop_range,
                         },
+                        transpose,
                     );
                 }
                 rsurf.flush();
@@ -1355,6 +1363,7 @@ impl TabCanvas {
             saved_loops: Vec::new(),
             active_loop_idx: None,
             looper_enabled: false,
+            transpose: crate::mpv::DEFAULT_TRANSPOSE,
             active_slot_idx: None,
             active_frac: 0.0,
             active_visual_idx: None,
@@ -1560,6 +1569,16 @@ impl TabCanvas {
         st.area.queue_draw();
     }
 
+    pub fn set_transpose(&self, semitones: i32) {
+        let clamped = crate::mpv::clamp_transpose(semitones);
+        let mut st = self.inner.borrow_mut();
+        if st.transpose == clamped {
+            return;
+        }
+        st.transpose = clamped;
+        st.area.queue_draw();
+    }
+
     pub fn set_auto_follow(&self, enabled: bool) {
         let cb = {
             let mut st = self.inner.borrow_mut();
@@ -1634,13 +1653,45 @@ mod tests {
     use std::path::Path;
     use std::time::Instant;
 
+    fn with_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        use std::sync::{mpsc, OnceLock};
+        type Job = Box<dyn FnOnce() + Send>;
+        static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("gtk-test".to_string())
+                .spawn(move || {
+                    gtk4::init().unwrap();
+                    while let Ok(job) = rx.recv() {
+                        job();
+                    }
+                })
+                .expect("spawn gtk test thread");
+            tx
+        });
+        let (done_tx, done_rx) = mpsc::channel();
+        tx.send(Box::new(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let _ = done_tx.send(res);
+        }))
+        .expect("send gtk test job");
+        match done_rx.recv().expect("recv gtk test result") {
+            Ok(v) => v,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
     #[test]
     fn test_uniform_3_bar_layout_and_cache_bench() {
+        with_gtk_thread(run_uniform_3_bar_layout_and_cache_bench);
+    }
+
+    fn run_uniform_3_bar_layout_and_cache_bench() {
         let p = Path::new("/home/mito/Downloads/Tool - Pneuma.gp5");
         if !p.is_file() {
             return;
         }
-        gtk4::init().unwrap();
         let sc = gp_parser::parse_tab_file(p).unwrap();
         let slots = gp_parser::compute_slot_timings(&gp_parser::build_playback_slots(&sc), &[], 0.78);
         let bass = sc.parts.iter().find(|pt| pt.name.to_ascii_lowercase().contains("bass")).unwrap().clone();
@@ -2095,5 +2146,266 @@ mod tests {
             assert_eq!(cached.bg.to_raw_none() as usize, bg_ptr_b0);
             assert_eq!(cached.notes.to_raw_none() as usize, notes_ptr_b0);
         }
+    }
+
+    fn snapshot_rect_bytes(surf: &mut ImageSurface, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<u8> {
+        surf.flush();
+        let stride = surf.stride() as usize;
+        let data = surf.data().unwrap();
+        let mut out = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+        for y in y0..y1 {
+            let row = &data[y as usize * stride..];
+            out.extend_from_slice(&row[(x0 as usize * 4)..(x1 as usize * 4)]);
+        }
+        out
+    }
+
+    fn copy_surface_bytes(src: &ImageSurface, w: i32, h: i32) -> Vec<u8> {
+        let mut copy = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+        let (sx, sy) = src.device_scale();
+        copy.set_device_scale(sx, sy);
+        {
+            let cr = Context::new(&copy).unwrap();
+            let _ = cr.set_source_surface(src, 0.0, 0.0);
+            let _ = cr.paint();
+        }
+        snapshot_rect_bytes(&mut copy, 0, 0, w, h)
+    }
+
+    fn count_matching_px(
+        surf: &mut ImageSurface,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        pred: impl Fn((f64, f64, f64)) -> bool,
+    ) -> usize {
+        let mut n = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if pred(read_px(surf, x, y)) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    fn make_fretted_part_with_notes() -> (TabPart, Vec<PlaybackSlot>) {
+        use crate::gp_parser::{TabBeat, TabMeasure, TabNote};
+        let mut part_slots = make_mixed_meter_fixture();
+        part_slots.0.measures[0].beats.push(TabBeat {
+            start_frac: 0.25,
+            dur_quarters: 1.0,
+            rest: false,
+            notes: vec![
+                TabNote {
+                    string: 3,
+                    fret: Some(5),
+                    midi: Some(33),
+                    label: String::new(),
+                    tied: false,
+                    dead: false,
+                    ghost: false,
+                    hopo: String::new(),
+                    slide: false,
+                    vibrato: false,
+                    bend: false,
+                    palm_mute: false,
+                },
+                TabNote {
+                    string: 2,
+                    fret: Some(12),
+                    midi: Some(45),
+                    label: String::new(),
+                    tied: false,
+                    dead: false,
+                    ghost: false,
+                    hopo: String::new(),
+                    slide: false,
+                    vibrato: false,
+                    bend: false,
+                    palm_mute: false,
+                },
+            ],
+            palm_mute: false,
+            text: String::new(),
+        });
+        part_slots.0.measures[1] = TabMeasure {
+            index: 1,
+            bar_number: 14,
+            time_num: 4,
+            time_den: 4,
+            tempo_bpm: 120.0,
+            tempo_changes: Vec::new(),
+            repeat_start: false,
+            repeat_end: 0,
+            alt_endings: Vec::new(),
+            section: String::new(),
+            beats: Vec::new(),
+        };
+        part_slots
+    }
+
+    fn make_percussion_part_with_notes() -> (TabPart, Vec<PlaybackSlot>) {
+        use crate::gp_parser::{TabBeat, TabNote};
+        let (mut part, slots) = make_mixed_meter_fixture();
+        part.name = "Drums".to_string();
+        part.is_percussion = true;
+        part.is_fretted = false;
+        part.string_count = 0;
+        part.tuning_midi.clear();
+        part.tuning_labels.clear();
+        part.measures[0].beats.push(TabBeat {
+            start_frac: 0.25,
+            dur_quarters: 1.0,
+            rest: false,
+            notes: vec![TabNote {
+                string: 0,
+                fret: None,
+                midi: Some(36),
+                label: "BD".to_string(),
+                tied: false,
+                dead: false,
+                ghost: false,
+                hopo: String::new(),
+                slide: false,
+                vibrato: false,
+                bend: false,
+                palm_mute: false,
+            }],
+            palm_mute: false,
+            text: String::new(),
+        });
+        (part, slots)
+    }
+
+    #[test]
+    fn test_transpose_gutter_and_cache_invalidation() {
+        with_gtk_thread(|| {
+            let w = 1200;
+            let h = 180;
+
+            // --- Fretted part: tuning gutter tint, label change, cache invalidation, preserved frets ---
+            let (part, slots) = make_fretted_part_with_notes();
+            let tc = TabCanvas::new(|_| {}, |_| {});
+            tc.set_data(Some(part), slots, false);
+
+            let mut s0 = render_tc(&tc, w, h);
+            let (sig0, bg_ptr0, notes_bytes0, gx0, gy0, gx1, gy1) = {
+                let st = tc.inner.borrow();
+                let c0 = st.rows[0][0];
+                let cached = st.row_cache.get(&0).unwrap();
+                let nb = copy_surface_bytes(&cached.notes, cached.notes.width(), cached.notes.height());
+                (
+                    cached.sig,
+                    cached.bg.to_raw_none() as usize,
+                    nb,
+                    4i32,
+                    ((c0.staff_y - 10.0) * 2.0).round() as i32,
+                    ((PAD_X + TUNING_GUTTER - 3.0) * 2.0).round() as i32,
+                    ((c0.staff_y + c0.staff_h + 10.0) * 2.0).round() as i32,
+                )
+            };
+
+            let gutter0 = snapshot_rect_bytes(&mut s0, gx0, gy0, gx1, gy1);
+            assert!(
+                notes_bytes0.iter().any(|&b| b != 0),
+                "expected non-empty rendered fret notes in cached.notes"
+            );
+            assert!(
+                count_matching_px(&mut s0, gx0, gy0, gx1, gy1, is_muted_grey) > 20,
+                "transpose=0 gutter must render muted grey tuning labels"
+            );
+            assert_eq!(
+                count_matching_px(&mut s0, gx0, gy0, gx1, gy1, is_golden),
+                0,
+                "transpose=0 gutter must not have amber pixels"
+            );
+
+            // Setting same value (0) reuses cached row surface
+            tc.set_transpose(0);
+            let _ = render_tc(&tc, w, h);
+            assert_eq!(
+                tc.inner.borrow().row_cache.get(&0).unwrap().bg.to_raw_none() as usize,
+                bg_ptr0
+            );
+
+            // Transpose down (-1): RowSig invalidates, gutter turns amber & pixels change, frets identical
+            tc.set_transpose(-1);
+            let mut sm1 = render_tc(&tc, w, h);
+            let (sig_m1, notes_bytes_m1) = {
+                let st = tc.inner.borrow();
+                let cached = st.row_cache.get(&0).unwrap();
+                let nb = copy_surface_bytes(&cached.notes, cached.notes.width(), cached.notes.height());
+                (cached.sig, nb)
+            };
+            assert_ne!(sig_m1, sig0, "RowSig must change when transpose changes");
+            let gutter_m1 = snapshot_rect_bytes(&mut sm1, gx0, gy0, gx1, gy1);
+            assert_ne!(gutter_m1, gutter0, "gutter pixels must change at -1");
+            assert!(
+                count_matching_px(&mut sm1, gx0, gy0, gx1, gy1, is_golden) > 20,
+                "transpose=-1 gutter must render amber tuning labels"
+            );
+            assert_eq!(
+                notes_bytes_m1, notes_bytes0,
+                "written fret numbers must remain pixel-identical under transpose=-1"
+            );
+
+            // Transpose up (+1): distinct from both 0 and -1, amber, frets identical
+            tc.set_transpose(1);
+            let mut sp1 = render_tc(&tc, w, h);
+            let gutter_p1 = snapshot_rect_bytes(&mut sp1, gx0, gy0, gx1, gy1);
+            assert_ne!(gutter_p1, gutter0);
+            assert_ne!(gutter_p1, gutter_m1);
+            assert!(
+                count_matching_px(&mut sp1, gx0, gy0, gx1, gy1, is_golden) > 20,
+                "transpose=+1 gutter must render amber tuning labels"
+            );
+
+            // Octave wrap (+12) differs from 0 only by amber tint; reset to 0 matches baseline exactly
+            tc.set_transpose(12);
+            let mut sp12 = render_tc(&tc, w, h);
+            assert!(count_matching_px(&mut sp12, gx0, gy0, gx1, gy1, is_golden) > 20);
+            tc.set_transpose(20); // clamps to +12
+            let mut sp20 = render_tc(&tc, w, h);
+            assert_eq!(
+                snapshot_rect_bytes(&mut sp20, gx0, gy0, gx1, gy1),
+                snapshot_rect_bytes(&mut sp12, gx0, gy0, gx1, gy1),
+                "out-of-range transpose must clamp to +12"
+            );
+
+            tc.set_transpose(0);
+            let mut s_reset = render_tc(&tc, w, h);
+            assert_eq!(
+                snapshot_rect_bytes(&mut s_reset, gx0, gy0, gx1, gy1),
+                gutter0,
+                "resetting transpose to 0 must restore exact muted grey original labels"
+            );
+
+            // --- Percussion part: HI/MD/LO stay untouched and muted grey ---
+            let (perc, perc_slots) = make_percussion_part_with_notes();
+            let ptc = TabCanvas::new(|_| {}, |_| {});
+            ptc.set_data(Some(perc), perc_slots, false);
+            let mut p0 = render_tc(&ptc, w, h);
+            let p_gutter0 = snapshot_rect_bytes(&mut p0, gx0, gy0, gx1, gy1);
+            assert!(
+                count_matching_px(&mut p0, gx0, gy0, gx1, gy1, is_muted_grey) > 20,
+                "percussion HI/MD/LO gutter must render muted grey"
+            );
+
+            ptc.set_transpose(-2);
+            let mut pm2 = render_tc(&ptc, w, h);
+            let p_gutter_m2 = snapshot_rect_bytes(&mut pm2, gx0, gy0, gx1, gy1);
+            assert_eq!(
+                p_gutter_m2, p_gutter0,
+                "percussion HI/MD/LO gutter must be completely unaffected by transpose"
+            );
+            assert_eq!(
+                count_matching_px(&mut pm2, gx0, gy0, gx1, gy1, is_golden),
+                0,
+                "percussion gutter must not turn amber"
+            );
+        });
     }
 }

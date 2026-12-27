@@ -10,6 +10,9 @@ use zip::ZipArchive;
 const PITCH_CLASS: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
+const PITCH_CLASS_FLAT: &[&str] = &[
+    "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
+];
 
 #[derive(Clone, Debug)]
 pub struct TabNote {
@@ -96,6 +99,21 @@ pub fn midi_to_note_name(midi: i32, include_octave: bool) -> String {
     } else {
         pc.to_string()
     }
+}
+
+pub fn transpose_tuning_labels(part: &TabPart, semitones: i32) -> Vec<String> {
+    if semitones == 0 || !part.is_fretted || part.is_percussion {
+        return part.tuning_labels.clone();
+    }
+    let table = if semitones < 0 {
+        PITCH_CLASS_FLAT
+    } else {
+        PITCH_CLASS
+    };
+    part.tuning_midi
+        .iter()
+        .map(|&m| table[(m + semitones).rem_euclid(12) as usize].to_string())
+        .collect()
 }
 
 pub fn format_tuning_short(labels: &[String]) -> String {
@@ -1752,4 +1770,182 @@ pub fn pick_slot_for_measure<'a>(
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fretted_part(midi: Vec<i32>, labels: Vec<&str>) -> TabPart {
+        TabPart {
+            index: 0,
+            name: "Guitar".to_string(),
+            is_percussion: false,
+            is_fretted: true,
+            string_count: midi.len(),
+            tuning_midi: midi,
+            tuning_labels: labels.into_iter().map(String::from).collect(),
+            measures: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn transpose_tuning_labels_zero_returns_original() {
+        let part = fretted_part(
+            vec![64, 59, 55, 50, 45, 40],
+            vec!["E", "B", "G", "D", "A", "E"],
+        );
+        assert_eq!(
+            transpose_tuning_labels(&part, 0),
+            vec!["E", "B", "G", "D", "A", "E"]
+        );
+
+        let custom = fretted_part(vec![63, 58, 54], vec!["Eb", "Bb", "Gb"]);
+        assert_eq!(
+            transpose_tuning_labels(&custom, 0),
+            vec!["Eb", "Bb", "Gb"]
+        );
+    }
+
+    #[test]
+    fn transpose_tuning_labels_down_uses_flats() {
+        let guitar = fretted_part(
+            vec![64, 59, 55, 50, 45, 40],
+            vec!["E", "B", "G", "D", "A", "E"],
+        );
+        assert_eq!(
+            transpose_tuning_labels(&guitar, -1),
+            vec!["Eb", "Bb", "Gb", "Db", "Ab", "Eb"]
+        );
+
+        let bass = fretted_part(vec![43, 38, 33, 28], vec!["G", "D", "A", "E"]);
+        assert_eq!(
+            transpose_tuning_labels(&bass, -2),
+            vec!["F", "C", "G", "D"]
+        );
+
+        // Full chromatic descending spell table from C (midi 60)
+        let c_part = fretted_part(vec![60], vec!["C"]);
+        let expected_down = [
+            (-1, "B"),
+            (-2, "Bb"),
+            (-3, "A"),
+            (-4, "Ab"),
+            (-5, "G"),
+            (-6, "Gb"),
+            (-7, "F"),
+            (-8, "E"),
+            (-9, "Eb"),
+            (-10, "D"),
+            (-11, "Db"),
+            (-12, "C"),
+        ];
+        for (semi, name) in expected_down {
+            assert_eq!(
+                transpose_tuning_labels(&c_part, semi),
+                vec![name],
+                "transpose {semi}"
+            );
+        }
+    }
+
+    #[test]
+    fn transpose_tuning_labels_up_uses_sharps() {
+        let guitar = fretted_part(
+            vec![64, 59, 55, 50, 45, 40],
+            vec!["E", "B", "G", "D", "A", "E"],
+        );
+        assert_eq!(
+            transpose_tuning_labels(&guitar, 1),
+            vec!["F", "C", "G#", "D#", "A#", "F"]
+        );
+
+        let bass = fretted_part(vec![43, 38, 33, 28], vec!["G", "D", "A", "E"]);
+        assert_eq!(
+            transpose_tuning_labels(&bass, 2),
+            vec!["A", "E", "B", "F#"]
+        );
+
+        // Full chromatic ascending spell table from C (midi 60)
+        let c_part = fretted_part(vec![60], vec!["C"]);
+        let expected_up = [
+            (1, "C#"),
+            (2, "D"),
+            (3, "D#"),
+            (4, "E"),
+            (5, "F"),
+            (6, "F#"),
+            (7, "G"),
+            (8, "G#"),
+            (9, "A"),
+            (10, "A#"),
+            (11, "B"),
+            (12, "C"),
+        ];
+        for (semi, name) in expected_up {
+            assert_eq!(
+                transpose_tuning_labels(&c_part, semi),
+                vec![name],
+                "transpose +{semi}"
+            );
+        }
+    }
+
+    #[test]
+    fn transpose_tuning_labels_wraps_octaves() {
+        let guitar = fretted_part(
+            vec![64, 59, 55, 50, 45, 40],
+            vec!["E", "B", "G", "D", "A", "E"],
+        );
+        assert_eq!(
+            transpose_tuning_labels(&guitar, -12),
+            vec!["E", "B", "G", "D", "A", "E"]
+        );
+        assert_eq!(
+            transpose_tuning_labels(&guitar, 12),
+            vec!["E", "B", "G", "D", "A", "E"]
+        );
+    }
+
+    #[test]
+    fn transpose_tuning_labels_noop_for_percussion_and_non_fretted() {
+        let drums = TabPart {
+            index: 1,
+            name: "Drums".to_string(),
+            is_percussion: true,
+            is_fretted: false,
+            string_count: 0,
+            tuning_midi: Vec::new(),
+            tuning_labels: Vec::new(),
+            measures: Vec::new(),
+        };
+        assert_eq!(transpose_tuning_labels(&drums, -3), Vec::<String>::new());
+
+        let flagged_perc = TabPart {
+            index: 2,
+            name: "Perc".to_string(),
+            is_percussion: true,
+            is_fretted: true,
+            string_count: 3,
+            tuning_midi: vec![64, 59, 55],
+            tuning_labels: vec!["HI", "MD", "LO"].into_iter().map(String::from).collect(),
+            measures: Vec::new(),
+        };
+        assert_eq!(
+            transpose_tuning_labels(&flagged_perc, 4),
+            vec!["HI", "MD", "LO"]
+        );
+
+        let keys = TabPart {
+            index: 3,
+            name: "Keys".to_string(),
+            is_percussion: false,
+            is_fretted: false,
+            string_count: 0,
+            tuning_midi: vec![60, 64, 67],
+            tuning_labels: vec!["C", "E", "G"].into_iter().map(String::from).collect(),
+            measures: Vec::new(),
+        };
+        assert_eq!(transpose_tuning_labels(&keys, -2), vec!["C", "E", "G"]);
+    }
 }
