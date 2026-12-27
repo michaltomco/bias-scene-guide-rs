@@ -353,8 +353,12 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .transpose-btn.transpose-on:hover { background: #f0ab3a; color: #141414; }
 .transpose-drawer { padding: 6px 8px; }
 .transpose-row { background: #222222; border-radius: 7px; padding: 4px 6px; }
-.transpose-val { background: #1a1a1a; border: 1px solid #363636; border-radius: 5px; font: 700 12px monospace; color: #efefef; min-width: 44px; min-height: 24px; padding: 0 6px; }
+.transpose-val { background: #1a1a1a; border: 1px solid #363636; border-radius: 5px; font: 700 12px monospace; color: #efefef; min-width: 44px; min-height: 24px; padding: 0 4px; caret-color: #ea9e24; outline: none; box-shadow: none; }
+.transpose-val:focus-within { border-color: #ea9e24; outline: none; box-shadow: none; }
+.transpose-val > text { outline: none; }
+.transpose-val > text > selection, .transpose-val selection { background-color: #ea9e24; color: #141414; }
 .transpose-val.transpose-active { background: rgba(234, 158, 36, 0.14); border-color: rgba(234, 158, 36, 0.65); color: #f6b84a; }
+.transpose-val.transpose-active:focus-within { border-color: #ea9e24; }
 .bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
 .bias-win-btn:hover { background: #383838; color: #ffffff; }
 .bias-win-btn:disabled { opacity: 0.38; }
@@ -1038,7 +1042,7 @@ pub struct App {
     transpose_btn: Option<Button>,
     transpose_icon: Option<DrawingArea>,
     transpose_drawer: Option<gtk4::Box>,
-    transpose_val_lbl: Option<Label>,
+    transpose_entry: Option<Entry>,
     transpose_minus_btn: Option<Button>,
     transpose_plus_btn: Option<Button>,
     inst_audio: InstrumentAudioWorker,
@@ -5244,6 +5248,10 @@ fn format_transpose_semitones(semitones: i32) -> String {
     }
 }
 
+fn parse_transpose_input(s: &str) -> Option<i32> {
+    s.trim().parse::<i32>().ok().map(crate::mpv::clamp_transpose)
+}
+
 fn refresh_transpose_btn_style(a: &App) {
     if let Some(ref b) = a.transpose_btn {
         if a.transpose_hover.pinned {
@@ -5259,12 +5267,15 @@ fn refresh_transpose_btn_style(a: &App) {
 
 fn refresh_transpose_widgets(a: &App) {
     let s = a.player.transpose();
-    if let Some(ref lbl) = a.transpose_val_lbl {
-        lbl.set_text(&format_transpose_semitones(s));
+    if let Some(ref entry) = a.transpose_entry {
+        let formatted = format_transpose_semitones(s);
+        if entry.text() != formatted {
+            entry.set_text(&formatted);
+        }
         if s != crate::mpv::DEFAULT_TRANSPOSE {
-            lbl.add_css_class("transpose-active");
+            entry.add_css_class("transpose-active");
         } else {
-            lbl.remove_css_class("transpose-active");
+            entry.remove_css_class("transpose-active");
         }
     }
     if let Some(ref btn) = a.transpose_minus_btn {
@@ -5351,7 +5362,11 @@ fn schedule_transpose_hover_close(app: &Rc<RefCell<App>>) {
         move || {
             let mut a = app_t.borrow_mut();
             a.transpose_hover_timer = None;
-            if a.transpose_hover.on_hover_timer_fire() {
+            let focus_inside = is_descendant(
+                RootExt::focus(&a.win).as_ref(),
+                a.transpose_drawer.as_ref().map(|w| w.upcast_ref()),
+            );
+            if !focus_inside && a.transpose_hover.on_hover_timer_fire() {
                 a.transpose_open = false;
                 show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Transpose, false);
                 refresh_transpose_btn_style(&a);
@@ -7802,13 +7817,14 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     vol_box.append(&vol_pct);
     sound_drawer.append(&vol_box);
 
-    // Transpose button (immediately after Playback Sound): hover previews, click pins open/closed.
+    // Transpose button (immediately after Playback Sound): hover previews, scroll steps ±1,
+    // click pins open/closed, right-click resets to 0.
     let transpose_btn = Button::new();
     transpose_btn.add_css_class("transpose-btn");
     transpose_btn.set_valign(Align::Center);
     transpose_btn.set_focusable(false);
     transpose_btn.set_focus_on_click(false);
-    transpose_btn.set_tooltip_text(Some("Transpose"));
+    transpose_btn.set_tooltip_text(Some("Transpose (scroll ±1, right-click reset, Alt+Up/Down/0)"));
     let transpose_icon = DrawingArea::new();
     transpose_icon.set_content_width(18);
     transpose_icon.set_content_height(16);
@@ -7826,6 +7842,13 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_btn.set_child(Some(&transpose_icon));
     let app_trc = app.clone();
     transpose_btn.connect_clicked(move |_| toggle_transpose_pin(&app_trc));
+    let tr_rclick = GestureClick::new();
+    tr_rclick.set_button(3);
+    let app_trr = app.clone();
+    tr_rclick.connect_pressed(move |_g, _n, _x, _y| {
+        set_transpose(&app_trr, crate::mpv::DEFAULT_TRANSPOSE);
+    });
+    transpose_btn.add_controller(tr_rclick);
     let tr_hover = EventControllerMotion::new();
     let app_trhe = app.clone();
     tr_hover.connect_enter(move |_c, _x, _y| show_transpose_hover(&app_trhe));
@@ -7836,6 +7859,24 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
     });
     transpose_btn.add_controller(tr_hover);
+    let tr_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_trs = app.clone();
+    tr_sc.connect_scroll(move |_c, _dx, dy| {
+        show_transpose_hover(&app_trs);
+        let step = if dy > 0.0 {
+            -1
+        } else if dy < 0.0 {
+            1
+        } else {
+            0
+        };
+        if step != 0 {
+            let next = app_trs.borrow().player.transpose() + step;
+            set_transpose(&app_trs, next);
+        }
+        glib::Propagation::Stop
+    });
+    transpose_btn.add_controller(tr_sc);
     left_ctrls.append(&transpose_btn);
 
     // Floating Transpose dropdown (attached to card_overlay in render_song_info)
@@ -7856,6 +7897,23 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
     });
     transpose_drawer.add_controller(trd_hover);
+    let trd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_trds = app.clone();
+    trd_sc.connect_scroll(move |_c, _dx, dy| {
+        let step = if dy > 0.0 {
+            -1
+        } else if dy < 0.0 {
+            1
+        } else {
+            0
+        };
+        if step != 0 {
+            let next = app_trds.borrow().player.transpose() + step;
+            set_transpose(&app_trds, next);
+        }
+        glib::Propagation::Stop
+    });
+    transpose_drawer.add_controller(trd_sc);
 
     let transpose_row = gtk4::Box::new(Orientation::Horizontal, 4);
     transpose_row.add_css_class("transpose-row");
@@ -7870,13 +7928,55 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let next = app_trm.borrow().player.transpose() - 1;
         set_transpose(&app_trm, next);
     });
-    let transpose_val_lbl = Label::builder()
-        .label(&format_transpose_semitones(app.borrow().player.transpose()))
-        .xalign(0.5)
-        .width_chars(3)
-        .hexpand(true)
-        .build();
-    transpose_val_lbl.add_css_class("transpose-val");
+    let transpose_entry = Entry::new();
+    transpose_entry.add_css_class("transpose-val");
+    transpose_entry.set_hexpand(true);
+    transpose_entry.set_width_chars(3);
+    transpose_entry.set_max_width_chars(4);
+    EditableExt::set_alignment(&transpose_entry, 0.5);
+    transpose_entry.set_text(&format_transpose_semitones(app.borrow().player.transpose()));
+    transpose_entry.set_tooltip_text(Some("Transpose semitones (−12 to +12)"));
+    let app_ta = app.clone();
+    transpose_entry.connect_activate(move |e| {
+        let txt = e.text().to_string();
+        if let Some(val) = parse_transpose_input(&txt) {
+            set_transpose(&app_ta, val);
+        } else {
+            refresh_transpose_widgets(&app_ta.borrow());
+        }
+        let win = app_ta.borrow().win.clone();
+        RootExt::set_focus(&win, None::<&Widget>);
+    });
+    let tr_focus = EventControllerFocus::new();
+    let app_tf = app.clone();
+    let ent_tf = transpose_entry.clone();
+    tr_focus.connect_leave(move |_| {
+        let txt = ent_tf.text().to_string();
+        let commit = |app_c: &Rc<RefCell<App>>, raw: &str| {
+            if let Some(val) = parse_transpose_input(raw) {
+                set_transpose(app_c, val);
+            } else {
+                refresh_transpose_widgets(&app_c.borrow());
+            }
+            let should_schedule_close = {
+                let a = app_c.borrow();
+                a.transpose_open
+                    && !a.transpose_hover.pinned
+                    && !a.transpose_hover.btn_hovered
+                    && !a.transpose_hover.drawer_hovered
+            };
+            if should_schedule_close {
+                schedule_transpose_hover_close(app_c);
+            }
+        };
+        if app_tf.try_borrow().is_ok() {
+            commit(&app_tf, &txt);
+        } else {
+            let app_c = app_tf.clone();
+            glib::idle_add_local_once(move || commit(&app_c, &txt));
+        }
+    });
+    transpose_entry.add_controller(tr_focus);
     let transpose_plus_btn = Button::with_label("+");
     transpose_plus_btn.add_css_class("loop-nudge");
     transpose_plus_btn.set_focusable(false);
@@ -7888,7 +7988,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         set_transpose(&app_trp, next);
     });
     transpose_row.append(&transpose_minus_btn);
-    transpose_row.append(&transpose_val_lbl);
+    transpose_row.append(&transpose_entry);
     transpose_row.append(&transpose_plus_btn);
     transpose_drawer.append(&transpose_row);
 
@@ -9670,7 +9770,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.transpose_btn = Some(transpose_btn);
         a.transpose_icon = Some(transpose_icon);
         a.transpose_drawer = Some(transpose_drawer);
-        a.transpose_val_lbl = Some(transpose_val_lbl);
+        a.transpose_entry = Some(transpose_entry);
         a.transpose_minus_btn = Some(transpose_minus_btn);
         a.transpose_plus_btn = Some(transpose_plus_btn);
         refresh_transpose_widgets(&a);
@@ -10530,7 +10630,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         transpose_btn: None,
         transpose_icon: None,
         transpose_drawer: None,
-        transpose_val_lbl: None,
+        transpose_entry: None,
         transpose_minus_btn: None,
         transpose_plus_btn: None,
         inst_audio: init_inst_audio,
@@ -10784,6 +10884,21 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 rebuild_loop_rows(&app_k);
                 return glib::Propagation::Stop;
             }
+            let transpose_entry_focused = {
+                let a = app_k.borrow();
+                a.transpose_entry.as_ref().is_some_and(|e| {
+                    is_descendant(RootExt::focus(&a.win).as_ref(), Some(e.upcast_ref()))
+                })
+            };
+            if transpose_entry_focused {
+                let win = {
+                    let a = app_k.borrow();
+                    refresh_transpose_widgets(&a);
+                    a.win.clone()
+                };
+                RootExt::set_focus(&win, None::<&Widget>);
+                return glib::Propagation::Stop;
+            }
             let a_snap = {
                 let a = app_k.borrow();
                 (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, first_open_toolbar_dropdown(&a), a.songs_open, a.tabs_open, a.rec_open, a.rec_engine.is_running())
@@ -10817,6 +10932,20 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 Key::h | Key::Left | Key::KP_Left => { cycle_mode(&app_k, -1); return glib::Propagation::Stop; }
                 Key::l | Key::Right | Key::KP_Right => { cycle_mode(&app_k, 1); return glib::Propagation::Stop; }
                 Key::m => { toggle_auto(&app_k); return glib::Propagation::Stop; }
+                Key::Up | Key::KP_Up | Key::k => {
+                    let next = app_k.borrow().player.transpose() + 1;
+                    set_transpose(&app_k, next);
+                    return glib::Propagation::Stop;
+                }
+                Key::Down | Key::KP_Down | Key::j => {
+                    let next = app_k.borrow().player.transpose() - 1;
+                    set_transpose(&app_k, next);
+                    return glib::Propagation::Stop;
+                }
+                Key::_0 | Key::KP_0 => {
+                    set_transpose(&app_k, crate::mpv::DEFAULT_TRANSPOSE);
+                    return glib::Propagation::Stop;
+                }
                 _ => return glib::Propagation::Proceed,
             }
         }
@@ -11497,5 +11626,31 @@ mod tests {
         assert_eq!(format_transpose_semitones(-12), "-12");
         assert_eq!(format_transpose_semitones(20), "+12");
         assert_eq!(format_transpose_semitones(-20), "-12");
+    }
+
+    #[test]
+    fn test_parse_transpose_input_whitespace_clamp_and_invalid() {
+        assert_eq!(parse_transpose_input("0"), Some(0));
+        assert_eq!(parse_transpose_input("+0"), Some(0));
+        assert_eq!(parse_transpose_input("-0"), Some(0));
+        assert_eq!(parse_transpose_input("3"), Some(3));
+        assert_eq!(parse_transpose_input("+3"), Some(3));
+        assert_eq!(parse_transpose_input("-2"), Some(-2));
+        assert_eq!(parse_transpose_input("  +4  "), Some(4));
+        assert_eq!(parse_transpose_input("\t -5 \n"), Some(-5));
+        assert_eq!(parse_transpose_input("12"), Some(12));
+        assert_eq!(parse_transpose_input("-12"), Some(-12));
+        assert_eq!(parse_transpose_input("20"), Some(12));
+        assert_eq!(parse_transpose_input("-25"), Some(-12));
+        assert_eq!(parse_transpose_input(""), None);
+        assert_eq!(parse_transpose_input("   "), None);
+        assert_eq!(parse_transpose_input("+"), None);
+        assert_eq!(parse_transpose_input("-"), None);
+        assert_eq!(parse_transpose_input("+ 3"), None);
+        assert_eq!(parse_transpose_input("--2"), None);
+        assert_eq!(parse_transpose_input("1.5"), None);
+        assert_eq!(parse_transpose_input("abc"), None);
+        assert_eq!(parse_transpose_input("2 semitones"), None);
+        assert_eq!(parse_transpose_input("999999999999"), None);
     }
 }
