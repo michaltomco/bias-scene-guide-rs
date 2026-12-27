@@ -1,0 +1,3010 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE (throwaway, ticket #62):
+  "Three structurally different UI variants of Tabs Re-Tuning picker and Tab Timeline feedback,
+   switchable via ?variant=A|B|C (default A: Toolbar Pill + Floating Popover), hosted inside the
+   real Play-mode and Record-mode chrome."
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabs Re-Tuning Prototype (#62) — Variants A / B / C</title>
+<style>
+  :root {
+    --bg-win: #191919;
+    --bg-panel: #222222;
+    --bg-deep: #161616;
+    --bg-canvas: #161616;
+    --bg-band: #1b1b1b;
+    --bg-tab: #121212;
+    --bg-pop: #1e1e1e;
+    --bg-btn: #2c2c2c;
+    --bg-btn-hov: #383838;
+    --bd-sub: #2b2b2b;
+    --bd-mid: #363636;
+    --bd-hi: #444444;
+    --fg: #efefef;
+    --fg-mut: #b0b0b0;
+    --fg-dim: #888888;
+    --fg-faint: #6e6e6e;
+    --amber: #ea9e24;
+    --amber-hi: #f6b84a;
+    --cyan: #5cbdb8;
+    --cyan-hi: #82d4cf;
+    --red: #eb5752;
+    --red-soft: #f08a86;
+    --violet: #b87aeb;
+    --violet-soft: #cfa2f2;
+    --coral: #f58a3d;
+    --coral-soft: #f8ac73;
+    --green: #3dc775;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #101010;
+    color: var(--fg);
+    font: 13px/1.35 var(--sans);
+    min-height: 100vh;
+  }
+
+  body {
+    padding: 0 16px 96px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+
+  button {
+    font-family: inherit;
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+    color: var(--fg-mut);
+  }
+  button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  /* ── Top Prototype Harness Bar (outside simulated app) ─────────────────── */
+  .harness {
+    width: 100%;
+    max-width: 1260px;
+    background: #171a20;
+    border-bottom: 1px solid #2c3544;
+    border-left: 1px solid #242c38;
+    border-right: 1px solid #242c38;
+    border-radius: 0 0 10px 10px;
+    padding: 8px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    font-size: 11px;
+    color: #b8c4d6;
+  }
+  .harness-badge {
+    background: #2b3f60;
+    color: #dbe8ff;
+    font: 700 10px var(--mono);
+    letter-spacing: 0.4px;
+    padding: 3px 7px;
+    border-radius: 4px;
+    text-transform: uppercase;
+  }
+  .h-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .h-lbl {
+    font: 700 10px var(--sans);
+    letter-spacing: 0.4px;
+    color: #7e8ea8;
+    text-transform: uppercase;
+    margin-right: 2px;
+  }
+  .h-btn {
+    background: #202632;
+    color: #dbe4f3;
+    border: 1px solid #354155;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font: 600 11px var(--sans);
+    height: 24px;
+  }
+  .h-btn:hover { background: #2a3344; }
+  .h-btn.on {
+    background: #35507d;
+    border-color: #6389c7;
+    color: #fff;
+  }
+  .h-sep {
+    width: 1px;
+    height: 18px;
+    background: #2b3546;
+  }
+
+  /* ── Collapsible Live State Inspector ──────────────────────────────────── */
+  .inspector {
+    width: 100%;
+    max-width: 1260px;
+    background: #14171d;
+    border: 1px solid #2b3546;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font: 11px/1.45 var(--mono);
+    color: #c8d3e6;
+    display: none;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 10px;
+  }
+  .inspector.open { display: grid; }
+  .ins-card {
+    background: #101318;
+    border: 1px solid #232b38;
+    border-radius: 6px;
+    padding: 8px 10px;
+    overflow-x: auto;
+  }
+  .ins-title {
+    font: 700 10px var(--sans);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #7e8ea8;
+    margin-bottom: 5px;
+  }
+  .ins-card pre {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #d8e2f0;
+  }
+
+  /* ── Simulated App Window Chrome ───────────────────────────────────────── */
+  .app-win {
+    width: 980px;
+    max-width: calc(100vw - 24px);
+    background: var(--bg-win);
+    border: 1px solid #2f2f2f;
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    position: relative;
+    transition: width 160ms ease;
+  }
+
+  .top-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .song-btn {
+    background: transparent;
+    color: var(--fg);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 3px 10px;
+    font: 700 17px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .song-btn:hover { background: #262626; border-color: #363636; }
+  .song-sub {
+    font: 600 11px var(--mono);
+    color: var(--fg-dim);
+  }
+
+  .scene-semaphore {
+    background: #141414;
+    border: 1px solid #2b2b2b;
+    border-radius: 99px;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .sc-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 99px;
+    font: 700 9px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #141414;
+  }
+  .sc-1 { background: #eb9e24; box-shadow: 0 0 8px rgba(235, 158, 36, 0.55); }
+  .sc-2 { background: #3b2d28; color: #a88a7f; }
+  .sc-3 { background: #203736; color: #78a8a5; }
+  .sc-4 { background: #3d2423; color: #a87b79; }
+
+  .player-card {
+    background: var(--bg-panel);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .timeline-strip {
+    height: 28px;
+    background: #161616;
+    border: 1px solid #2b2b2b;
+    border-radius: 6px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    justify-content: space-between;
+  }
+  .tl-span-1 { position: absolute; left: 0; width: 32%; top: 0; bottom: 0; background: rgba(235, 158, 36, 0.14); border-right: 1px solid rgba(235, 158, 36, 0.45); }
+  .tl-span-2 { position: absolute; left: 32%; width: 34%; top: 0; bottom: 0; background: rgba(92, 189, 184, 0.11); border-right: 1px solid rgba(92, 189, 184, 0.35); }
+  .tl-span-3 { position: absolute; left: 66%; width: 34%; top: 0; bottom: 0; background: rgba(224, 117, 87, 0.10); }
+  .tl-loop {
+    position: absolute;
+    left: 8%;
+    width: 38%;
+    top: 3px;
+    bottom: 3px;
+    border: 1px solid rgba(234, 158, 36, 0.65);
+    background: rgba(234, 158, 36, 0.10);
+    border-radius: 4px;
+  }
+  .tl-head {
+    position: absolute;
+    left: 24%;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--amber-hi);
+  }
+  .tl-meta {
+    position: relative;
+    z-index: 1;
+    font: 600 10px var(--mono);
+    color: #c8c8c8;
+  }
+
+  .toolbar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tb-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .tb-btn {
+    background: var(--bg-btn);
+    color: var(--fg-mut);
+    border-radius: 8px;
+    min-height: 28px;
+    padding: 0 9px;
+    font: 600 11px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tb-btn:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .tb-btn.active { background: var(--amber); color: #141414; }
+  .tb-btn.rec-on { background: var(--red); color: #141414; }
+
+  /* Play-mode Transpose Stepper */
+  .transpose-chip {
+    background: #1a1a1a;
+    border: 1px solid var(--bd-mid);
+    border-radius: 8px;
+    padding: 2px 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .transpose-chip.active {
+    border-color: rgba(234, 158, 36, 0.72);
+    background: rgba(234, 158, 36, 0.12);
+  }
+  .tr-lbl {
+    font: 700 10px var(--sans);
+    color: var(--fg-dim);
+    padding-left: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+  }
+  .transpose-chip.active .tr-lbl { color: var(--amber-hi); }
+  .tr-step {
+    background: #2c2c2c;
+    color: #dfdfdf;
+    border-radius: 5px;
+    width: 22px;
+    height: 22px;
+    font: 700 13px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tr-step:hover { background: #3c3c3c; }
+  .tr-val {
+    font: 700 11px var(--mono);
+    min-width: 38px;
+    text-align: center;
+    color: var(--fg);
+  }
+  .transpose-chip.active .tr-val { color: var(--amber-hi); }
+  .tr-reset {
+    background: #2c2c2c;
+    color: var(--fg-mut);
+    border-radius: 5px;
+    height: 22px;
+    padding: 0 5px;
+    font: 700 10px var(--sans);
+  }
+  .tr-reset:hover { background: #3c3c3c; color: var(--fg); }
+
+  /* ── Tabs Drawer & Toolbar ─────────────────────────────────────────────── */
+  .tabs-drawer {
+    background: var(--bg-deep);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    position: relative;
+  }
+  .tab-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    position: relative;
+    z-index: 5;
+  }
+  .tab-part-btn {
+    background: #222222;
+    color: var(--fg);
+    border: 1px solid var(--bd-mid);
+    border-radius: 6px;
+    min-height: 26px;
+    padding: 0 10px;
+    font: 600 12px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tab-part-btn:hover { background: #2d2d2d; border-color: #484848; }
+  .tab-part-btn.open { background: var(--amber); color: #141414; border-color: var(--amber); }
+
+  .tab-small-btn {
+    background: var(--bg-btn);
+    color: var(--fg-mut);
+    border-radius: 6px;
+    min-height: 26px;
+    padding: 0 8px;
+    font: 600 11px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tab-small-btn:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .tab-small-btn.on { background: var(--amber); color: #141414; }
+
+  .tab-icon-btn {
+    background: var(--bg-btn);
+    color: var(--fg-mut);
+    border-radius: 6px;
+    width: 26px;
+    height: 26px;
+    font: 700 12px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tab-icon-btn:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .tab-icon-btn.on { background: var(--amber); color: #141414; }
+  .tab-icon-btn.cyan-on { background: var(--cyan); color: #141414; }
+  .tb-spacer { flex: 1 1 auto; }
+
+  /* Variant A Toolbar Pill */
+  .tuning-pill-btn {
+    background: #222222;
+    color: #d6d6d6;
+    border: 1px solid var(--bd-mid);
+    border-radius: 6px;
+    min-height: 26px;
+    padding: 0 8px;
+    font: 600 11px var(--mono);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tuning-pill-btn:hover { background: #2d2d2d; border-color: #4f4f4f; color: #fff; }
+  .tuning-pill-btn.retuned {
+    background: rgba(92, 189, 184, 0.14);
+    border-color: rgba(92, 189, 184, 0.65);
+    color: var(--cyan-hi);
+  }
+  .tuning-pill-btn.open {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 1px rgba(92, 189, 184, 0.35);
+  }
+  .tuning-pill-btn.non-fretted {
+    opacity: 0.45;
+  }
+  .pill-tr-chip {
+    background: rgba(234, 158, 36, 0.22);
+    color: var(--amber-hi);
+    border-radius: 4px;
+    padding: 1px 4px;
+    font: 700 10px var(--mono);
+  }
+  .pill-warn-chip {
+    background: rgba(235, 87, 82, 0.24);
+    color: var(--red-soft);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font: 700 10px var(--mono);
+  }
+  .pill-fold-chip {
+    background: rgba(184, 122, 235, 0.24);
+    color: var(--violet-soft);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font: 700 10px var(--mono);
+  }
+
+  /* ── Tab Frame & Overlay Container ─────────────────────────────────────── */
+  .tab-overlay-wrap {
+    position: relative;
+    min-height: 220px;
+  }
+  .tab-frame {
+    background: var(--bg-canvas);
+    border: 1px solid #262626;
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .canvas-stage {
+    position: relative;
+    width: 100%;
+    overflow-x: auto;
+  }
+  canvas.tab-canvas {
+    display: block;
+    width: 100%;
+  }
+
+  /* Hover tooltip on diagnostic notes */
+  .note-tooltip {
+    position: fixed;
+    z-index: 90;
+    pointer-events: none;
+    background: #141414;
+    border: 1px solid #4d4d4d;
+    border-radius: 6px;
+    padding: 6px 8px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.72);
+    font: 11px/1.35 var(--sans);
+    color: var(--fg);
+    max-width: 260px;
+    display: none;
+  }
+  .note-tooltip.show { display: block; }
+  .nt-head {
+    font: 700 11px var(--mono);
+    margin-bottom: 2px;
+  }
+  .nt-oor { color: var(--red-soft); }
+  .nt-fold { color: var(--violet-soft); }
+  .nt-bend { color: var(--coral-soft); }
+  .nt-sub { color: var(--fg-mut); font: 11px var(--mono); }
+
+  /* ── Shared Floating Overlays (Part & Settings) ────────────────────────── */
+  .overlay-pop {
+    position: absolute;
+    top: 4px;
+    left: 0;
+    z-index: 30;
+    background: var(--bg-pop);
+    border: 1px solid var(--bd-hi);
+    border-radius: 8px;
+    padding: 8px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65);
+  }
+  .parts-pop {
+    width: 270px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .part-item {
+    background: #262626;
+    color: #cfcfcf;
+    border-radius: 5px;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font: 600 11px var(--sans);
+    text-align: left;
+  }
+  .part-item:hover { background: #333333; color: #fff; }
+  .part-item.active { background: var(--amber); color: #141414; }
+  .part-meta { font: 600 10px var(--mono); color: var(--fg-dim); }
+  .part-item.active .part-meta { color: #2a2010; }
+
+  .settings-pop {
+    left: 4px;
+    right: 4px;
+    width: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .set-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .set-entry {
+    flex: 1 1 200px;
+    background: #222222;
+    color: var(--fg);
+    border: 1px solid var(--bd-mid);
+    border-radius: 6px;
+    height: 26px;
+    padding: 0 8px;
+    font: 12px var(--sans);
+  }
+  .set-hdr {
+    font: 700 10px var(--sans);
+    color: var(--fg-faint);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }
+  .set-sep {
+    height: 1px;
+    background: #303030;
+    margin: 2px 0;
+  }
+
+  /* ── Variant A Floating Tuning Popover ─────────────────────────────────── */
+  .retune-pop-a {
+    left: 0;
+    width: 520px;
+    max-width: calc(100% - 4px);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rt-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .rt-title {
+    font: 700 12px var(--sans);
+    color: var(--fg);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .rt-tuning-readout {
+    font: 700 12px var(--mono);
+    color: var(--cyan-hi);
+    background: rgba(92, 189, 184, 0.12);
+    border: 1px solid rgba(92, 189, 184, 0.45);
+    border-radius: 5px;
+    padding: 2px 7px;
+  }
+  .rt-tuning-readout.orig {
+    color: #cfcfcf;
+    background: #262626;
+    border-color: #3a3a3a;
+  }
+  .rt-reset-btn {
+    background: #2c2c2c;
+    color: var(--fg);
+    border: 1px solid #444444;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font: 600 11px var(--sans);
+  }
+  .rt-reset-btn:hover { background: #3a3a3a; }
+  .rt-reset-btn.highlight {
+    border-color: rgba(234, 158, 36, 0.6);
+    color: var(--amber-hi);
+  }
+
+  .preset-tabs {
+    display: flex;
+    gap: 4px;
+    background: #141414;
+    border-radius: 7px;
+    padding: 3px;
+  }
+  .preset-tab {
+    flex: 1 1 0;
+    padding: 4px 6px;
+    border-radius: 5px;
+    font: 700 11px var(--sans);
+    color: var(--fg-mut);
+  }
+  .preset-tab:hover { background: #262626; color: var(--fg); }
+  .preset-tab.on { background: var(--cyan); color: #141414; }
+
+  .preset-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .preset-chip {
+    background: #262626;
+    border: 1px solid #353535;
+    color: #d6d6d6;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font: 600 11px var(--sans);
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    line-height: 1.2;
+  }
+  .preset-chip:hover { background: #323232; border-color: #4f4f4f; color: #fff; }
+  .preset-chip.on {
+    background: rgba(92, 189, 184, 0.18);
+    border-color: var(--cyan);
+    color: var(--cyan-hi);
+  }
+  .preset-chip span.pc-sub {
+    font: 600 9px var(--mono);
+    color: var(--fg-dim);
+  }
+  .preset-chip.on span.pc-sub { color: #a7e2df; }
+  .preset-chip-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .preset-chip.has-del {
+    padding-right: 20px;
+  }
+  .preset-del-btn {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    font: 700 10px/1 var(--sans);
+    color: var(--fg-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .preset-del-btn:hover { background: rgba(235, 87, 82, 0.28); color: #ffb4b1; }
+  .custom-chip {
+    background: rgba(234, 158, 36, 0.14);
+    border: 1px dashed rgba(234, 158, 36, 0.72);
+    color: var(--amber-hi);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font: 600 11px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    line-height: 1.2;
+  }
+  .custom-chip-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .custom-chip-meta span.pc-sub {
+    font: 600 9px var(--mono);
+    color: #f6d18a;
+  }
+  .custom-save-trigger {
+    background: var(--amber);
+    color: #141414;
+    border-radius: 4px;
+    padding: 2px 7px;
+    font: 700 10px var(--sans);
+  }
+  .custom-save-trigger:hover { background: var(--amber-hi); }
+  .custom-save-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #161616;
+    border: 1px solid rgba(234, 158, 36, 0.5);
+    border-radius: 6px;
+    padding: 5px 7px;
+  }
+  .custom-save-input {
+    flex: 1;
+    background: #222222;
+    color: var(--fg);
+    border: 1px solid var(--bd-mid);
+    border-radius: 5px;
+    height: 24px;
+    padding: 0 7px;
+    font: 11px var(--sans);
+    outline: none;
+  }
+  .custom-save-input:focus { border-color: var(--amber); }
+
+  .string-row-horiz {
+    display: flex;
+    align-items: stretch;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .str-card {
+    flex: 1 1 56px;
+    min-width: 54px;
+    background: #161616;
+    border: 1px solid #303030;
+    border-radius: 6px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  .str-card-lbl {
+    font: 700 9px var(--mono);
+    color: var(--fg-faint);
+  }
+  .str-card-note {
+    font: 700 13px var(--mono);
+    color: var(--fg);
+  }
+  .str-card-midi {
+    font: 600 9px var(--mono);
+    color: var(--fg-dim);
+  }
+  .str-step-btn {
+    width: 100%;
+    height: 18px;
+    background: #282828;
+    color: #d8d8d8;
+    border-radius: 4px;
+    font: 700 11px var(--sans);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .str-step-btn:hover { background: #383838; color: #fff; }
+
+  .str-count-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #161616;
+    border: 1px solid #303030;
+    border-radius: 6px;
+    padding: 3px 6px;
+    font: 600 11px var(--sans);
+    color: var(--fg-mut);
+  }
+  .mini-btn {
+    background: #2c2c2c;
+    color: #e0e0e0;
+    border-radius: 4px;
+    width: 22px;
+    height: 22px;
+    font: 700 12px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .mini-btn:hover { background: #3c3c3c; }
+
+  .rt-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    border-top: 1px solid #2e2e2e;
+    padding-top: 7px;
+  }
+  .fold-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: 600 11px var(--sans);
+    color: #dcdcdc;
+    cursor: pointer;
+    user-select: none;
+  }
+  .fold-toggle input { accent-color: var(--violet); }
+  .diag-summary {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .diag-chip {
+    border-radius: 4px;
+    padding: 2px 6px;
+    font: 700 10px var(--mono);
+    border: 1px solid transparent;
+  }
+  .dc-ok { background: rgba(61, 199, 117, 0.14); color: #67d694; border-color: rgba(61, 199, 117, 0.4); }
+  .dc-oor { background: rgba(235, 87, 82, 0.18); color: var(--red-soft); border-color: rgba(235, 87, 82, 0.45); }
+  .dc-fold { background: rgba(184, 122, 235, 0.18); color: var(--violet-soft); border-color: rgba(184, 122, 235, 0.45); }
+  .dc-bend { background: rgba(245, 138, 61, 0.18); color: var(--coral-soft); border-color: rgba(245, 138, 61, 0.45); }
+  .diag-chip.filter-btn { cursor: pointer; }
+  .diag-chip.filter-btn.active { box-shadow: 0 0 0 1px #ffffff; filter: brightness(1.15); }
+
+  .compose-banner {
+    background: rgba(234, 158, 36, 0.10);
+    border: 1px solid rgba(234, 158, 36, 0.35);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font: 11px/1.35 var(--sans);
+    color: #f6d18a;
+  }
+  .compose-banner code {
+    font: 600 10px var(--mono);
+    background: rgba(0, 0, 0, 0.28);
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+
+  /* ── Variant B: Two-Column Settings Panel + Slim Active Strip ──────────── */
+  .slim-strip {
+    min-height: 26px;
+    background: rgba(92, 189, 184, 0.09);
+    border-bottom: 1px solid rgba(92, 189, 184, 0.32);
+    padding: 3px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font: 11px var(--sans);
+    color: #d6f0ee;
+  }
+  .slim-strip.transposed-only {
+    background: rgba(234, 158, 36, 0.09);
+    border-bottom-color: rgba(234, 158, 36, 0.32);
+    color: #f6d18a;
+  }
+  .slim-tuning { font: 700 11px var(--mono); color: var(--cyan-hi); }
+  .slim-btn {
+    background: #242f2f;
+    color: #d8f2f0;
+    border: 1px solid #3c5452;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font: 600 10px var(--sans);
+  }
+  .slim-btn:hover { background: #30403f; }
+  .slim-btn.on { background: var(--violet); color: #141414; border-color: var(--violet); }
+  .slim-btn.reset { background: #2c2c2c; border-color: #444; color: #f6b84a; }
+
+  .settings-retune-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 0.9fr;
+    gap: 10px;
+  }
+  @media (max-width: 680px) {
+    .settings-retune-grid { grid-template-columns: 1fr; }
+  }
+  .preset-col {
+    background: #161616;
+    border: 1px solid #2b2b2b;
+    border-radius: 6px;
+    padding: 7px;
+    max-height: 230px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .preset-group-hdr {
+    font: 700 9px var(--sans);
+    color: var(--fg-faint);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    margin-bottom: 2px;
+  }
+  .preset-list-row {
+    width: 100%;
+    padding: 4px 6px;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font: 600 11px var(--sans);
+    color: #cfcfcf;
+    background: #202020;
+    margin-bottom: 2px;
+  }
+  .preset-list-row:hover { background: #2b2b2b; color: #fff; }
+  .preset-list-row.on { background: rgba(92, 189, 184, 0.22); color: var(--cyan-hi); }
+  .preset-list-row span { font: 600 10px var(--mono); color: var(--fg-dim); }
+  .preset-list-row.on span { color: #b6ece9; }
+
+  .string-stack {
+    background: #161616;
+    border: 1px solid #2b2b2b;
+    border-radius: 6px;
+    padding: 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .str-row-vert {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #1e1e1e;
+    border: 1px solid #2c2c2c;
+    border-radius: 5px;
+    padding: 3px 6px;
+  }
+  .str-v-idx { font: 700 10px var(--mono); color: var(--fg-faint); width: 22px; }
+  .str-v-note { font: 700 12px var(--mono); color: var(--fg); flex: 1; text-align: center; }
+  .str-v-midi { font: 600 10px var(--mono); color: var(--fg-dim); width: 26px; text-align: right; }
+
+  /* ── Variant C: Left Side-Rail Drawer ──────────────────────────────────── */
+  .side-rail-c {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 252px;
+    z-index: 25;
+    background: #1c1c1c;
+    border-right: 1px solid #444444;
+    border-top-left-radius: 6px;
+    border-bottom-left-radius: 6px;
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.65);
+    padding: 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow-y: auto;
+  }
+  .rail-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .rail-tuning {
+    font: 700 14px var(--mono);
+    color: var(--cyan-hi);
+    letter-spacing: 0.4px;
+  }
+  .rail-tuning.orig { color: #e2e2e2; }
+  .scount-pills {
+    display: flex;
+    gap: 3px;
+    background: #141414;
+    padding: 2px;
+    border-radius: 6px;
+  }
+  .scount-pill {
+    flex: 1;
+    height: 22px;
+    border-radius: 4px;
+    font: 700 11px var(--mono);
+    color: var(--fg-mut);
+  }
+  .scount-pill:hover { background: #262626; color: #fff; }
+  .scount-pill.on { background: var(--cyan); color: #141414; }
+  .rail-preset-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+  .rail-preset-btn {
+    background: #252525;
+    border: 1px solid #333;
+    border-radius: 5px;
+    padding: 4px 5px;
+    font: 600 10px var(--sans);
+    color: #d4d4d4;
+    text-align: left;
+  }
+  .rail-preset-btn:hover { background: #303030; }
+  .rail-preset-btn.on { background: rgba(92, 189, 184, 0.2); border-color: var(--cyan); color: var(--cyan-hi); }
+
+  /* ── Record Mode Drawer (`rec_drawer`) ─────────────────────────────────── */
+  .rec-drawer {
+    background: #161616;
+    border: 1px solid #2b2b2b;
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .rec-top-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .rec-slot-pill {
+    background: rgba(235, 158, 36, 0.16);
+    border: 1px solid var(--amber);
+    color: var(--amber-hi);
+    border-radius: 6px;
+    padding: 2px 9px;
+    font: 700 11px var(--sans);
+  }
+  .rec-note-badge {
+    font: 600 10px var(--mono);
+    color: #b7e6e3;
+    background: rgba(92, 189, 184, 0.12);
+    border: 1px solid rgba(92, 189, 184, 0.35);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+
+  /* ── Floating Bottom Prototype Switcher ────────────────────────────────── */
+  .proto-switcher {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    z-index: 80;
+    background: rgba(18, 22, 30, 0.96);
+    border: 1px solid #485b78;
+    border-radius: 99px;
+    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.72);
+    backdrop-filter: blur(8px);
+  }
+  .ps-arrow {
+    background: #253042;
+    color: #e4eeff;
+    border: 1px solid #3c4f6b;
+    border-radius: 99px;
+    width: 28px;
+    height: 28px;
+    font: 700 14px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ps-arrow:hover { background: #31415a; color: #fff; }
+  .ps-label {
+    font: 700 12px var(--sans);
+    color: #eaf2ff;
+    min-width: 235px;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .ps-label span {
+    font: 700 11px var(--mono);
+    color: #82b2ff;
+    margin-right: 4px;
+  }
+
+  .legend-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font: 11px var(--sans);
+    color: var(--fg-dim);
+    padding: 2px 4px;
+  }
+  .leg-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 99px;
+    margin-right: 4px;
+  }
+  .hint-inline {
+    font: 11px var(--sans);
+    color: var(--fg-dim);
+    font-style: italic;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Prototype Harness Bar -->
+  <div class="harness">
+    <span class="harness-badge">Prototype #62</span>
+
+    <div class="h-group">
+      <span class="h-lbl">Scenario</span>
+      <button class="h-btn" data-scenario="original">Original (.gp)</button>
+      <button class="h-btn" data-scenario="bass5to4">5→4 Bass (Out of Range)</button>
+      <button class="h-btn" data-scenario="bass5to4fold">5→4 Bass + Fold ±12</button>
+      <button class="h-btn" data-scenario="dropdTr">Drop D + Transpose −2</button>
+      <button class="h-btn" data-scenario="drums">Drums (Non-fretted)</button>
+    </div>
+
+    <div class="h-sep"></div>
+
+    <div class="h-group">
+      <span class="h-lbl">Surface</span>
+      <button class="h-btn" id="surfPlay">Play Mode</button>
+      <button class="h-btn" id="surfRec">Record Mode</button>
+    </div>
+
+    <div class="h-sep"></div>
+
+    <div class="h-group">
+      <span class="h-lbl">Width</span>
+      <button class="h-btn" data-width="760">760px</button>
+      <button class="h-btn" data-width="980">980px</button>
+      <button class="h-btn" data-width="1200">1200px</button>
+    </div>
+
+    <div class="h-sep"></div>
+
+    <button class="h-btn" id="inspectorToggle">State Inspector</button>
+  </div>
+
+  <!-- Live State Inspector -->
+  <div class="inspector" id="inspectorPanel">
+    <div class="ins-card">
+      <div class="ins-title">TabsCfg.retunings (persisted JSON, high-to-low)</div>
+      <pre id="insTabsCfg"></pre>
+    </div>
+    <div class="ins-card">
+      <div class="ins-title">RetuneRequest &amp; Effective Transpose</div>
+      <pre id="insRequest"></pre>
+    </div>
+    <div class="ins-card">
+      <div class="ins-title">RetuneReport &amp; Last Action</div>
+      <pre id="insReport"></pre>
+    </div>
+  </div>
+
+  <!-- Simulated App Window -->
+  <div class="app-win" id="appWin">
+    <div class="top-header">
+      <div>
+        <button class="song-btn" type="button">Tool — Schism <span class="song-sub">(Prototype Fixture)</span></button>
+      </div>
+      <div class="scene-semaphore" title="BIAS FX 2 Scenes">
+        <span class="sc-dot sc-1">1</span>
+        <span class="sc-dot sc-2">2</span>
+        <span class="sc-dot sc-3">3</span>
+        <span class="sc-dot sc-4">4</span>
+      </div>
+    </div>
+
+    <div class="player-card">
+      <div class="timeline-strip">
+        <div class="tl-span-1"></div>
+        <div class="tl-span-2"></div>
+        <div class="tl-span-3"></div>
+        <div class="tl-loop"></div>
+        <div class="tl-head"></div>
+        <span class="tl-meta">01:12 / 06:47 · Scene 1 Clean → Scene 2 Grit</span>
+        <span class="tl-meta" id="tlMixMeta">Audio Mix: No Bass · Playback Unshifted</span>
+      </div>
+
+      <div class="toolbar-row">
+        <div class="tb-group">
+          <button class="tb-btn" type="button">▶ Play</button>
+          <div class="transpose-chip" id="transposeChip" title="Session Transpose shifts Audio Mixes &amp; re-solves active Re-Tuning">
+            <span class="tr-lbl">Transpose</span>
+            <button class="tr-step" id="trMinus" type="button">−</button>
+            <span class="tr-val" id="trVal">0 st</span>
+            <button class="tr-step" id="trPlus" type="button">+</button>
+            <button class="tr-reset" id="trReset" type="button" style="display:none">0</button>
+          </div>
+          <button class="tb-btn" type="button">Sound</button>
+          <button class="tb-btn" type="button">Metronome</button>
+          <button class="tb-btn" type="button">Tuner</button>
+        </div>
+        <div class="tb-group">
+          <button class="tb-btn" id="modeTabsBtn" type="button">Tabs</button>
+          <button class="tb-btn" id="modeRecBtn" type="button">Record</button>
+          <button class="tb-btn" type="button">Looper</button>
+          <button class="tb-btn" type="button">Edit</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Dynamic Surface Host (Play Tabs Drawer OR Record Drawer) -->
+    <div id="surfaceHost"></div>
+
+    <div class="legend-bar" id="legendBar">
+      <span><span class="leg-dot" style="background:var(--fg-dim)"></span>Original .gp</span>
+      <span><span class="leg-dot" style="background:var(--amber)"></span>Transpose active</span>
+      <span><span class="leg-dot" style="background:var(--cyan)"></span>Re-Tuning active</span>
+      <span><span class="leg-dot" style="background:var(--red)"></span>Out of Range</span>
+      <span><span class="leg-dot" style="background:var(--violet)"></span>Octave Folded (±12)</span>
+      <span><span class="leg-dot" style="background:var(--coral)"></span>Degraded Bend (fret 0)</span>
+      <span class="hint-inline" style="margin-left:auto">Hover flagged notes for MIDI &amp; reason · ← / → keys switch variants</span>
+    </div>
+  </div>
+
+  <!-- Note Tooltip -->
+  <div class="note-tooltip" id="noteTooltip"></div>
+
+  <!-- Floating Bottom Prototype Switcher -->
+  <div class="proto-switcher" role="navigation" aria-label="Prototype variant switcher">
+    <button class="ps-arrow" id="psPrev" type="button" aria-label="Previous variant">←</button>
+    <div class="ps-label" id="psLabel"><span>A</span> Toolbar Pill + Popover</div>
+    <button class="ps-arrow" id="psNext" type="button" aria-label="Next variant">→</button>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  const VARIANTS = [
+    { key: "A", name: "Toolbar Pill + Popover" },
+    { key: "B", name: "Settings Embedded + Slim Strip" },
+    { key: "C", name: "Interactive Gutter + Side-Rail" },
+  ];
+
+  const NOTE_NAMES_SHARP = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+  const NOTE_NAMES_FLAT  = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
+  const MIDI_MIN = 21; // A0
+  const MIDI_MAX = 72; // C5
+  const FRET_MAX = 24;
+
+  function midiToName(midi, preferFlat = false) {
+    const table = preferFlat ? NOTE_NAMES_FLAT : NOTE_NAMES_SHARP;
+    return table[((midi % 12) + 12) % 12];
+  }
+  function midiToNameOct(midi, preferFlat = false) {
+    const oct = Math.floor(midi / 12) - 1;
+    return `${midiToName(midi, preferFlat)}${oct}`;
+  }
+  // Display low-to-high (reverse of internal high-to-low array)
+  function formatLowToHigh(tuningMidiHiLo, preferFlat = false) {
+    return [...tuningMidiHiLo].reverse().map((m) => midiToName(m, preferFlat)).join(" ");
+  }
+  function arraysEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  // All 24 built-in presets from #55 (stored high-to-low matching TabPart.tuning_midi)
+  const PRESET_GROUPS = [
+    {
+      id: "bass4",
+      label: "4-Bass",
+      fullLabel: "4-string Bass",
+      strings: 4,
+      presets: [
+        { name: "E Standard",  midi: [43, 38, 33, 28], flat: false },
+        { name: "Eb Standard", midi: [42, 37, 32, 27], flat: true  },
+        { name: "D Standard",  midi: [41, 36, 31, 26], flat: false },
+        { name: "Drop D",      midi: [43, 38, 33, 26], flat: false },
+        { name: "Drop C#",     midi: [42, 37, 32, 25], flat: false },
+        { name: "Drop C",      midi: [41, 36, 31, 24], flat: false },
+        { name: "C Standard",  midi: [39, 34, 29, 24], flat: false },
+        { name: "BEAD",        midi: [38, 33, 28, 23], flat: false },
+      ],
+    },
+    {
+      id: "bass5",
+      label: "5-Bass",
+      fullLabel: "5-string Bass",
+      strings: 5,
+      presets: [
+        { name: "B Standard",  midi: [43, 38, 33, 28, 23], flat: false },
+        { name: "Bb Standard", midi: [42, 37, 32, 27, 22], flat: true  },
+        { name: "Drop A",      midi: [43, 38, 33, 28, 21], flat: false },
+      ],
+    },
+    {
+      id: "gtr6",
+      label: "6-Guitar",
+      fullLabel: "6-string Guitar",
+      strings: 6,
+      presets: [
+        { name: "E Standard",  midi: [64, 59, 55, 50, 45, 40], flat: false },
+        { name: "Eb Standard", midi: [63, 58, 54, 49, 44, 39], flat: true  },
+        { name: "D Standard",  midi: [62, 57, 53, 48, 43, 38], flat: false },
+        { name: "Drop D",      midi: [64, 59, 55, 50, 45, 38], flat: false },
+        { name: "Drop C#",     midi: [63, 58, 54, 49, 44, 37], flat: false },
+        { name: "Drop C",      midi: [62, 57, 53, 48, 43, 36], flat: false },
+        { name: "C Standard",  midi: [60, 55, 51, 46, 41, 36], flat: false },
+        { name: "Drop B",      midi: [61, 56, 52, 47, 42, 35], flat: false },
+        { name: "Open G",      midi: [62, 59, 55, 50, 43, 38], flat: false },
+        { name: "Open D",      midi: [62, 57, 54, 50, 45, 38], flat: false },
+        { name: "DADGAD",      midi: [62, 57, 55, 50, 45, 38], flat: false },
+      ],
+    },
+    {
+      id: "gtr7",
+      label: "7-Guitar",
+      fullLabel: "7-string Guitar",
+      strings: 7,
+      presets: [
+        { name: "B Standard",  midi: [64, 59, 55, 50, 45, 40, 35], flat: false },
+        { name: "Drop A",      midi: [64, 59, 55, 50, 45, 40, 33], flat: false },
+      ],
+    },
+  ];
+
+  // Musical Part Fixtures (high-to-low tuning_midi)
+  const PARTS = [
+    {
+      name: "Bass (4-str E Std)",
+      shortName: "Bass",
+      is_fretted: true,
+      is_percussion: false,
+      tuning_midi: [43, 38, 33, 28],
+      measures: [
+        {
+          bar: 1, time: "5/4", section: "Main Riff", pm: true,
+          beats: [
+            { f: 0.06, notes: [{ s: 3, fr: 0, midi: 28 }] },
+            { f: 0.24, notes: [{ s: 2, fr: 5, midi: 38 }] },
+            { f: 0.42, notes: [{ s: 1, fr: 3, midi: 41 }] },
+            { f: 0.60, notes: [{ s: 2, fr: 5, midi: 38, hopo: "h" }] },
+            { f: 0.78, notes: [{ s: 3, fr: 0, midi: 28, dead: false }] },
+          ],
+        },
+        {
+          bar: 2, time: "7/4", section: "", pm: false,
+          beats: [
+            { f: 0.06, notes: [{ s: 3, fr: 0, midi: 28, tied: true }] },
+            { f: 0.22, notes: [{ s: 2, fr: 3, midi: 36 }] },
+            { f: 0.36, notes: [{ s: 2, fr: 5, midi: 38, slide: true }] },
+            { f: 0.52, notes: [{ s: 1, fr: 7, midi: 45, vibrato: true }] },
+            { f: 0.72, notes: [{ s: 1, fr: 5, midi: 43, hopo: "p" }] },
+            { f: 0.86, notes: [{ s: 2, fr: 5, midi: 38, ghost: true }] },
+          ],
+        },
+        {
+          bar: 3, time: "5/4", section: "Turnaround", pm: false,
+          beats: [
+            { f: 0.08, notes: [{ s: 3, fr: 3, midi: 31 }] },
+            { f: 0.26, notes: [{ s: 3, fr: 5, midi: 33 }] },
+            { f: 0.44, notes: [{ s: 2, fr: 5, midi: 38, bend: true }] },
+            { f: 0.66, notes: [{ s: 2, fr: 5, midi: 38, dead: true }] },
+            { f: 0.82, notes: [{ s: 0, fr: 7, midi: 50 }] },
+          ],
+        },
+      ],
+    },
+    {
+      name: "Bass (5-str B Std)",
+      shortName: "5-str Bass",
+      is_fretted: true,
+      is_percussion: false,
+      tuning_midi: [43, 38, 33, 28, 23],
+      measures: [
+        {
+          bar: 1, time: "4/4", section: "Sub Groove", pm: true,
+          beats: [
+            { f: 0.07, notes: [{ s: 4, fr: 0, midi: 23 }] },
+            { f: 0.26, notes: [{ s: 4, fr: 3, midi: 26 }] },
+            { f: 0.44, notes: [{ s: 3, fr: 0, midi: 28 }] },
+            { f: 0.62, notes: [{ s: 2, fr: 2, midi: 35, hopo: "h" }] },
+            { f: 0.80, notes: [{ s: 2, fr: 5, midi: 38, hopo: "h" }] },
+          ],
+        },
+        {
+          bar: 2, time: "4/4", section: "", pm: false,
+          beats: [
+            { f: 0.07, notes: [{ s: 4, fr: 1, midi: 24 }] },
+            { f: 0.28, notes: [{ s: 4, fr: 1, midi: 24, tied: true }] },
+            { f: 0.46, notes: [{ s: 3, fr: 5, midi: 33, slide: true }] },
+            { f: 0.64, notes: [{ s: 2, fr: 5, midi: 38, vibrato: true }] },
+            { f: 0.82, notes: [{ s: 4, fr: 0, midi: 23, dead: true }] },
+          ],
+        },
+        {
+          bar: 3, time: "4/4", section: "Bridge", pm: false,
+          beats: [
+            { f: 0.08, notes: [{ s: 4, fr: 2, midi: 25 }] },
+            { f: 0.28, notes: [{ s: 3, fr: 2, midi: 30 }] },
+            { f: 0.48, notes: [{ s: 1, fr: 5, midi: 43 }, { s: 2, fr: 5, midi: 38 }] },
+            { f: 0.68, notes: [{ s: 1, fr: 7, midi: 45, bend: true }] },
+            { f: 0.86, notes: [{ s: 4, fr: 0, midi: 23, ghost: true }] },
+          ],
+        },
+      ],
+    },
+    {
+      name: "Lead Guitar (Drop D)",
+      shortName: "Guitar",
+      is_fretted: true,
+      is_percussion: false,
+      tuning_midi: [64, 59, 55, 50, 45, 38],
+      measures: [
+        {
+          bar: 1, time: "4/4", section: "Heavy Riff", pm: true,
+          beats: [
+            { f: 0.07, notes: [{ s: 5, fr: 0, midi: 38 }, { s: 4, fr: 0, midi: 45 }, { s: 3, fr: 0, midi: 50 }] },
+            { f: 0.28, notes: [{ s: 5, fr: 0, midi: 38, dead: true }] },
+            { f: 0.46, notes: [{ s: 5, fr: 3, midi: 41 }] },
+            { f: 0.64, notes: [{ s: 5, fr: 5, midi: 43, hopo: "h" }] },
+            { f: 0.82, notes: [{ s: 5, fr: 4, midi: 42, bend: true }] }, // @ Transpose -2 + E Std -> MIDI 40 (fret 0 only!) => DegradedBend
+          ],
+        },
+        {
+          bar: 2, time: "4/4", section: "Chorus", pm: false,
+          beats: [
+            { f: 0.07, notes: [{ s: 5, fr: 0, midi: 38 }] },
+            { f: 0.26, notes: [{ s: 5, fr: 0, midi: 38, tied: true }] },
+            { f: 0.44, notes: [{ s: 3, fr: 7, midi: 57, slide: true }] },
+            { f: 0.62, notes: [{ s: 2, fr: 9, midi: 64, vibrato: true }] },
+            { f: 0.82, notes: [{ s: 1, fr: 10, midi: 69, ghost: true }] },
+          ],
+        },
+        {
+          bar: 3, time: "4/4", section: "Lead Hook", pm: false,
+          beats: [
+            { f: 0.08, notes: [{ s: 2, fr: 7, midi: 62 }, { s: 3, fr: 7, midi: 57 }] },
+            { f: 0.28, notes: [{ s: 1, fr: 8, midi: 67, hopo: "h" }] },
+            { f: 0.48, notes: [{ s: 1, fr: 10, midi: 69, bend: true }] },
+            { f: 0.68, notes: [{ s: 0, fr: 10, midi: 74, vibrato: true }] },
+            { f: 0.86, notes: [{ s: 5, fr: 2, midi: 40 }] },
+          ],
+        },
+      ],
+    },
+    {
+      name: "Drums (Percussion)",
+      shortName: "Drums",
+      is_fretted: false,
+      is_percussion: true,
+      tuning_midi: [],
+      measures: [
+        {
+          bar: 1, time: "4/4", section: "Groove", pm: false,
+          beats: [
+            { f: 0.10, notes: [{ line: 0, label: "CR" }, { line: 2, label: "BD" }] },
+            { f: 0.30, notes: [{ line: 0, label: "HH" }] },
+            { f: 0.50, notes: [{ line: 0, label: "HH" }, { line: 1, label: "SD" }] },
+            { f: 0.70, notes: [{ line: 0, label: "HH" }, { line: 2, label: "BD" }] },
+            { f: 0.88, notes: [{ line: 0, label: "OH" }] },
+          ],
+        },
+        {
+          bar: 2, time: "4/4", section: "Fill", pm: false,
+          beats: [
+            { f: 0.12, notes: [{ line: 1, label: "T1" }] },
+            { f: 0.36, notes: [{ line: 1, label: "T2" }] },
+            { f: 0.60, notes: [{ line: 2, label: "FT" }] },
+            { f: 0.82, notes: [{ line: 0, label: "CR" }, { line: 2, label: "BD" }] },
+          ],
+        },
+      ],
+    },
+  ];
+
+  // Live JS Solver (mirrors #55 contract)
+  function solveRetune(part, targetMidi, transposeSt, foldOctaves) {
+    if (!part.is_fretted || part.is_percussion || !targetMidi) {
+      return {
+        tuning_midi: part.tuning_midi.slice(),
+        measures: part.measures.map((m) => ({
+          ...m,
+          beats: m.beats.map((b) => ({ ...b, notes: b.notes.map((n) => ({ ...n, status: "ok", origMidi: n.midi, targetMidi: n.midi })) })),
+        })),
+        report: { out_of_range_count: 0, octave_folded_count: 0, degraded_bend_count: 0 },
+        isRetuned: false,
+      };
+    }
+
+    const nStr = targetMidi.length;
+    const minOpen = Math.min(...targetMidi);
+    const maxPlay = Math.max(...targetMidi) + FRET_MAX;
+    const report = { out_of_range_count: 0, octave_folded_count: 0, degraded_bend_count: 0 };
+
+    let handCenter = 3;
+    let prevByOrigStr = new Map();
+    const solvedMeasures = [];
+
+    for (const m of part.measures) {
+      const solvedBeats = [];
+      for (const bt of m.beats) {
+        const usedStrings = new Set();
+        const solvedNotes = [];
+        // Sort notes high-string-first to help chord assignment
+        const ordered = bt.notes.map((n, idx) => ({ n, idx }));
+
+        for (const { n } of ordered) {
+          const alignedStr = Math.min(n.s, nStr - 1);
+          if (n.dead) {
+            usedStrings.add(alignedStr);
+            solvedNotes.push({
+              ...n, s: alignedStr, fr: null, status: "ok",
+              origMidi: n.midi, targetMidi: n.midi != null ? n.midi + transposeSt : null,
+            });
+            continue;
+          }
+
+          const origMidi = n.midi != null ? n.midi : ((part.tuning_midi[n.s] ?? 40) + (n.fr ?? 0));
+          const desiredMidi = origMidi + transposeSt;
+
+          // Tied note locks to previous solved position on same original string
+          if (n.tied && prevByOrigStr.has(n.s)) {
+            const p = prevByOrigStr.get(n.s);
+            usedStrings.add(p.s);
+            solvedNotes.push({
+              ...n, s: p.s, fr: p.fr, status: p.status, foldOctavesDelta: p.foldOctavesDelta,
+              origMidi, targetMidi: desiredMidi, solvedMidi: p.solvedMidi,
+              reason: p.reason ? `Tied from previous: ${p.reason}` : "",
+            });
+            continue;
+          }
+
+          function findCandidates(midiVal, requireNonOpen) {
+            const cands = [];
+            for (let s = 0; s < nStr; s++) {
+              if (usedStrings.has(s)) continue;
+              const fr = midiVal - targetMidi[s];
+              if (fr < 0 || fr > FRET_MAX) continue;
+              if (requireNonOpen && fr === 0) continue;
+              let cost = 0;
+              // High-string-aligned locality bias
+              cost += Math.abs(s - alignedStr) * 3.0;
+              // Same-string bonus for hopo/slide
+              if ((n.hopo || n.slide) && prevByOrigStr.has(n.s) && prevByOrigStr.get(n.s).s === s) {
+                cost -= 12.0;
+              }
+              // Hand span / comfort
+              if (fr > 0) {
+                cost += Math.abs(fr - handCenter) * 1.1;
+                if (fr > 17 && (n.fr ?? 0) <= 17) cost += 8.0;
+              } else {
+                cost += n.fr === 0 ? -1.5 : 0.8;
+              }
+              cands.push({ s, fr, cost });
+            }
+            cands.sort((a, b) => a.cost - b.cost);
+            return cands;
+          }
+
+          let chosen = null;
+          let status = "ok";
+          let foldDelta = 0;
+          let solvedMidi = desiredMidi;
+          let reason = "";
+
+          // Normal lookup (bend avoids open string 0 whenever possible)
+          let cands = findCandidates(desiredMidi, Boolean(n.bend));
+          if (cands.length > 0) {
+            chosen = cands[0];
+          } else if (n.bend) {
+            // Check open-string degraded bend fallback
+            const openCands = findCandidates(desiredMidi, false);
+            if (openCands.length > 0) {
+              chosen = openCands[0];
+              status = "degraded_bend";
+              report.degraded_bend_count++;
+              reason = `Bend requires fret 0 (${midiToNameOct(desiredMidi)}) — no fretted position available in ${formatLowToHigh(targetMidi)}.`;
+            }
+          }
+
+          if (!chosen && foldOctaves) {
+            // Minimum ±12 octave multiple into playable range
+            for (const step of [1, -1, 2, -2]) {
+              const fm = desiredMidi + step * 12;
+              if (fm < minOpen || fm > maxPlay) continue;
+              const fc = findCandidates(fm, false);
+              if (fc.length > 0) {
+                chosen = fc[0];
+                status = "octave_folded";
+                foldDelta = step;
+                solvedMidi = fm;
+                report.octave_folded_count++;
+                reason = `Folded ${step > 0 ? "+" : ""}${step * 12} st (${midiToNameOct(desiredMidi)} → ${midiToNameOct(fm)}) to fit ${formatLowToHigh(targetMidi)}.`;
+                break;
+              }
+            }
+          }
+
+          if (!chosen) {
+            // Out of range or dense chord overflow — never drop note
+            const clampedStr = alignedStr;
+            usedStrings.add(clampedStr);
+            const rawFr = desiredMidi - targetMidi[clampedStr];
+            status = "out_of_range";
+            report.out_of_range_count++;
+            reason = desiredMidi < minOpen
+              ? `${midiToNameOct(desiredMidi)} (MIDI ${desiredMidi}) is ${minOpen - desiredMidi} st below lowest open string ${midiToNameOct(minOpen)} (MIDI ${minOpen}).`
+              : desiredMidi > maxPlay
+                ? `${midiToNameOct(desiredMidi)} (MIDI ${desiredMidi}) exceeds fret ${FRET_MAX} max (${midiToNameOct(maxPlay)}).`
+                : `Dense chord overflow (${bt.notes.length} notes on ${nStr} strings).`;
+            const sn = {
+              ...n, s: clampedStr, fr: rawFr, status, foldOctavesDelta: 0,
+              origMidi, targetMidi: desiredMidi, solvedMidi: desiredMidi, reason,
+            };
+            solvedNotes.push(sn);
+            prevByOrigStr.set(n.s, sn);
+            continue;
+          }
+
+          usedStrings.add(chosen.s);
+          if (chosen.fr > 0) handCenter = chosen.fr;
+
+          // Recompute h/p direction when hopo present
+          let hopo = n.hopo || "";
+          if (hopo && prevByOrigStr.has(n.s)) {
+            const pf = prevByOrigStr.get(n.s).fr;
+            if (pf != null && chosen.fr != null && chosen.fr !== pf) {
+              hopo = chosen.fr > pf ? "h" : "p";
+            }
+          }
+
+          const sn = {
+            ...n, s: chosen.s, fr: chosen.fr, hopo, status,
+            foldOctavesDelta: foldDelta, origMidi, targetMidi: desiredMidi, solvedMidi, reason,
+          };
+          solvedNotes.push(sn);
+          prevByOrigStr.set(n.s, sn);
+        }
+
+        solvedBeats.push({ ...bt, notes: solvedNotes });
+      }
+      solvedMeasures.push({ ...m, beats: solvedBeats });
+    }
+
+    return {
+      tuning_midi: targetMidi.slice(),
+      measures: solvedMeasures,
+      report,
+      isRetuned: true,
+    };
+  }
+
+  // ── App State ─────────────────────────────────────────────────────────────
+  function readInitialVariant() {
+    try {
+      const p = new URLSearchParams(location.search).get("variant");
+      if (p && VARIANTS.some((v) => v.key === p.toUpperCase())) return p.toUpperCase();
+    } catch (_) {}
+    const h = (location.hash || "").replace(/^#/, "").toUpperCase();
+    if (VARIANTS.some((v) => v.key === h)) return h;
+    return "A";
+  }
+
+  function writeVariantToUrl(key) {
+    try {
+      const url = new URL(location.href);
+      url.searchParams.set("variant", key);
+      history.replaceState(null, "", url.toString());
+    } catch (_) {
+      try { location.hash = key; } catch (__) {}
+    }
+  }
+
+  const state = {
+    variant: readInitialVariant(),
+    surface: "play", // "play" | "record"
+    windowWidth: 980,
+    partIdx: 1, // start on 5-str Bass so user immediately sees rich Re-Tuning behavior
+    transpose: 0,
+    retunings: {
+      // partIdx -> { tuning_midi: number[] (hi-to-lo), fold_octaves: boolean }
+      1: { tuning_midi: [43, 38, 33, 28], fold_octaves: false },
+    },
+    presetTab: "bass4",
+    popOpen: null, // null | "parts" | "tuning" | "settings" | "rail"
+    inspectorOpen: false,
+    diagFilter: null, // null | "out_of_range" | "octave_folded" | "degraded_bend"
+    customPresets: [], // [{ id, name, strings, midi }] — mirrors UserPrefs.custom_tunings
+    nextCustomId: 1,
+    savingCustom: false,
+    customNameDraft: "",
+    lastAction: "Loaded prototype scenario: 5→4 Bass (Out of Range)",
+    pulsePhase: 0,
+  };
+
+  let hitRegions = []; // for canvas note hover tooltips + Variant C gutter click
+  let pulseTimer = null;
+
+  function effectiveTranspose() {
+    return state.surface === "record" ? 0 : state.transpose;
+  }
+
+  function activePart() {
+    return PARTS[state.partIdx];
+  }
+
+  function activeRetuneCfg() {
+    return state.retunings[state.partIdx] || null;
+  }
+
+  function ensureRetuneCfgForEdit() {
+    const p = activePart();
+    if (!state.retunings[state.partIdx]) {
+      state.retunings[state.partIdx] = {
+        tuning_midi: p.tuning_midi.slice(),
+        fold_octaves: false,
+      };
+    }
+    return state.retunings[state.partIdx];
+  }
+
+  function currentSolved() {
+    const p = activePart();
+    const cfg = activeRetuneCfg();
+    const tr = effectiveTranspose();
+    if (!cfg) {
+      return solveRetune(p, null, tr, false);
+    }
+    return solveRetune(p, cfg.tuning_midi, tr, cfg.fold_octaves);
+  }
+
+  function buildPersistedTabsCfg() {
+    const out = {};
+    for (const [k, v] of Object.entries(state.retunings)) {
+      if (!v) continue;
+      const entry = { tuning_midi: v.tuning_midi.slice() };
+      if (v.fold_octaves) entry.fold_octaves = true;
+      out[k] = entry;
+    }
+    return { retunings: out };
+  }
+
+  function matchingPresetName(midi) {
+    for (const g of PRESET_GROUPS) {
+      for (const pr of g.presets) {
+        if (arraysEqual(pr.midi, midi)) return `${pr.name} (${g.label})`;
+      }
+    }
+    for (const cp of state.customPresets) {
+      if (arraysEqual(cp.midi, midi)) return `${cp.name} (Custom · ${cp.strings}-str)`;
+    }
+    return "Custom";
+  }
+
+  function matchesAnyPreset(midi) {
+    for (const g of PRESET_GROUPS) {
+      if (g.presets.some((pr) => arraysEqual(pr.midi, midi))) return true;
+    }
+    return state.customPresets.some((cp) => arraysEqual(cp.midi, midi));
+  }
+
+  function saveCustomTuning(rawName) {
+    const name = String(rawName || "").trim();
+    if (!name) return;
+    const p = activePart();
+    const cfg = activeRetuneCfg();
+    const midi = (cfg ? cfg.tuning_midi : p.tuning_midi).slice();
+    const id = state.nextCustomId++;
+    state.customPresets.push({ id, name, strings: midi.length, midi });
+    state.savingCustom = false;
+    state.customNameDraft = "";
+    state.lastAction = `Saved custom tuning "${name}" (${formatLowToHigh(midi)})`;
+    render();
+  }
+
+  function deleteCustomTuning(id) {
+    const idx = state.customPresets.findIndex((cp) => cp.id === id);
+    if (idx < 0) return;
+    const [removed] = state.customPresets.splice(idx, 1);
+    state.lastAction = `Deleted custom tuning "${removed.name}"`;
+    render();
+  }
+
+  function groupIdForStringCount(count, isBassHint) {
+    if (count === 4) return "bass4";
+    if (count === 5) return "bass5";
+    if (count === 6) return "gtr6";
+    if (count === 7) return "gtr7";
+    return isBassHint ? "bass4" : "gtr6";
+  }
+
+  function applyScenario(name) {
+    state.popOpen = null;
+    state.diagFilter = null;
+    if (name === "original") {
+      state.surface = "play";
+      state.partIdx = 0;
+      state.transpose = 0;
+      delete state.retunings[0];
+      state.presetTab = "bass4";
+      state.lastAction = "Scenario → Original (.gp) 4-str Bass E Standard";
+    } else if (name === "bass5to4") {
+      state.surface = "play";
+      state.partIdx = 1;
+      state.transpose = 0;
+      state.retunings[1] = { tuning_midi: [43, 38, 33, 28], fold_octaves: false };
+      state.presetTab = "bass4";
+      state.lastAction = "Scenario → 5→4 Bass (Out of Range flagged)";
+    } else if (name === "bass5to4fold") {
+      state.surface = "play";
+      state.partIdx = 1;
+      state.transpose = 0;
+      state.retunings[1] = { tuning_midi: [43, 38, 33, 28], fold_octaves: true };
+      state.presetTab = "bass4";
+      state.lastAction = "Scenario → 5→4 Bass + Fold ±12 enabled";
+    } else if (name === "dropdTr") {
+      state.surface = "play";
+      state.partIdx = 2;
+      state.transpose = -2;
+      state.retunings[2] = { tuning_midi: [64, 59, 55, 50, 45, 40], fold_octaves: false };
+      state.presetTab = "gtr6";
+      state.lastAction = "Scenario → Lead Guitar Drop D Re-Tuned to E Std + Transpose −2";
+    } else if (name === "drums") {
+      state.surface = "play";
+      state.partIdx = 3;
+      state.transpose = 0;
+      state.lastAction = "Scenario → Drums (non-fretted percussion)";
+    }
+    render();
+  }
+
+  function applyPreset(midi) {
+    const p = activePart();
+    if (!p.is_fretted || p.is_percussion) return;
+    const prev = state.retunings[state.partIdx];
+    state.retunings[state.partIdx] = {
+      tuning_midi: midi.slice(),
+      fold_octaves: prev ? prev.fold_octaves : false,
+    };
+    state.lastAction = `Applied preset ${matchingPresetName(midi)} → ${formatLowToHigh(midi)}`;
+    render();
+  }
+
+  function resetRetuning() {
+    delete state.retunings[state.partIdx];
+    state.diagFilter = null;
+    state.lastAction = `Reset ${activePart().shortName} to Original (.gp default)`;
+    render();
+  }
+
+  function stepString(hiIdx, delta) {
+    const cfg = ensureRetuneCfgForEdit();
+    const next = Math.max(MIDI_MIN, Math.min(MIDI_MAX, cfg.tuning_midi[hiIdx] + delta));
+    cfg.tuning_midi[hiIdx] = next;
+    state.lastAction = `String ${hiIdx + 1} (from top) → ${midiToNameOct(next)} (MIDI ${next})`;
+    render();
+  }
+
+  function addLowString() {
+    const cfg = ensureRetuneCfgForEdit();
+    if (cfg.tuning_midi.length >= 7) return;
+    const lowest = cfg.tuning_midi[cfg.tuning_midi.length - 1];
+    const next = Math.max(MIDI_MIN, lowest - 5);
+    cfg.tuning_midi.push(next);
+    state.presetTab = groupIdForStringCount(cfg.tuning_midi.length, activePart().shortName.includes("Bass"));
+    state.lastAction = `Added low string ${midiToNameOct(next)} (${cfg.tuning_midi.length} strings)`;
+    render();
+  }
+
+  function removeLowString() {
+    const cfg = ensureRetuneCfgForEdit();
+    if (cfg.tuning_midi.length <= 4) return;
+    const removed = cfg.tuning_midi.pop();
+    state.presetTab = groupIdForStringCount(cfg.tuning_midi.length, activePart().shortName.includes("Bass"));
+    state.lastAction = `Removed low string ${midiToNameOct(removed)} (${cfg.tuning_midi.length} strings)`;
+    render();
+  }
+
+  function toggleFold() {
+    const cfg = ensureRetuneCfgForEdit();
+    cfg.fold_octaves = !cfg.fold_octaves;
+    state.lastAction = `Fold out-of-range by octave → ${cfg.fold_octaves}`;
+    render();
+  }
+
+  function setVariant(key) {
+    state.variant = key;
+    state.popOpen = null;
+    state.diagFilter = null;
+    writeVariantToUrl(key);
+    state.lastAction = `Switched to Variant ${key}`;
+    render();
+  }
+
+  function cycleVariant(dir) {
+    const idx = VARIANTS.findIndex((v) => v.key === state.variant);
+    const next = VARIANTS[(idx + dir + VARIANTS.length) % VARIANTS.length];
+    setVariant(next.key);
+  }
+
+  // ── HTML Builders ─────────────────────────────────────────────────────────
+  function esc(s) {
+    return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  }
+
+  function diagChipsHtml(report, clickable = false) {
+    const total = report.out_of_range_count + report.octave_folded_count + report.degraded_bend_count;
+    if (total === 0) return `<span class="diag-chip dc-ok">✓ All in range</span>`;
+    const parts = [];
+    if (report.out_of_range_count > 0) {
+      const act = clickable && state.diagFilter === "out_of_range" ? " active" : "";
+      parts.push(`<${clickable ? "button type=\"button\" data-filter=\"out_of_range\"" : "span"} class="diag-chip dc-oor${clickable ? " filter-btn" : ""}${act}">${report.out_of_range_count} out of range</${clickable ? "button" : "span"}>`);
+    }
+    if (report.octave_folded_count > 0) {
+      const act = clickable && state.diagFilter === "octave_folded" ? " active" : "";
+      parts.push(`<${clickable ? "button type=\"button\" data-filter=\"octave_folded\"" : "span"} class="diag-chip dc-fold${clickable ? " filter-btn" : ""}${act}">${report.octave_folded_count} folded ±12</${clickable ? "button" : "span"}>`);
+    }
+    if (report.degraded_bend_count > 0) {
+      const act = clickable && state.diagFilter === "degraded_bend" ? " active" : "";
+      parts.push(`<${clickable ? "button type=\"button\" data-filter=\"degraded_bend\"" : "span"} class="diag-chip dc-bend${clickable ? " filter-btn" : ""}${act}">${report.degraded_bend_count} degraded bend</${clickable ? "button" : "span"}>`);
+    }
+    return parts.join("");
+  }
+
+  function composeBannerHtml(isRetuned, effTr) {
+    if (!isRetuned || effTr === 0) return "";
+    return `<div class="compose-banner">
+      Physical-Instrument Target: frets re-solved for <code>orig_midi ${effTr > 0 ? "+" : ""}${effTr}</code> on your target tuning. Gutter labels stay at your physical strings (no double-shift).
+    </div>`;
+  }
+
+  function buildPartsPopHtml() {
+    return `<div class="overlay-pop parts-pop">
+      ${PARTS.map((p, i) => `
+        <button class="part-item${i === state.partIdx ? " active" : ""}" data-part="${i}" type="button">
+          <span>${esc(p.name)}</span>
+          <span class="part-meta">${p.is_fretted ? formatLowToHigh(p.tuning_midi) : "PERC"}</span>
+        </button>
+      `).join("")}
+    </div>`;
+  }
+
+  function buildSettingsPopHtml(solved) {
+    const p = activePart();
+    const cfg = activeRetuneCfg();
+    const curMidi = cfg ? cfg.tuning_midi : p.tuning_midi;
+    const isRetuned = Boolean(cfg);
+    const effTr = effectiveTranspose();
+
+    let retuneSection = "";
+    if (state.variant === "B") {
+      if (!p.is_fretted || p.is_percussion) {
+        retuneSection = `<div class="set-sep"></div>
+          <div class="set-hdr">Re-Tuning</div>
+          <div class="hint-inline">Unavailable for non-fretted / percussion parts.</div>`;
+      } else {
+        retuneSection = `
+          <div class="set-sep"></div>
+          <div class="rt-top">
+            <div class="rt-title">
+              Re-Tuning
+              <span class="rt-tuning-readout${isRetuned ? "" : " orig"}">${formatLowToHigh(curMidi)}</span>
+              <span class="part-meta">${matchingPresetName(curMidi)}</span>
+            </div>
+            <button class="rt-reset-btn${isRetuned ? " highlight" : ""}" data-action="reset-retune" type="button" ${isRetuned ? "" : "disabled"}>Reset to Original (.gp default)</button>
+          </div>
+          ${composeBannerHtml(isRetuned, effTr)}
+          <div class="settings-retune-grid">
+            <div class="preset-col">
+              ${PRESET_GROUPS.map((g) => `
+                <div>
+                  <div class="preset-group-hdr">${esc(g.fullLabel)}</div>
+                  ${g.presets.map((pr) => {
+                    const on = arraysEqual(pr.midi, curMidi) ? " on" : "";
+                    return `<button class="preset-list-row${on}" data-preset="${esc(pr.midi.join(","))}" type="button">
+                      ${esc(pr.name)}<span>${formatLowToHigh(pr.midi, pr.flat)}</span>
+                    </button>`;
+                  }).join("")}
+                </div>
+              `).join("")}
+            </div>
+            <div class="string-stack">
+              <div class="rt-top" style="margin-bottom:2px">
+                <span class="preset-group-hdr" style="margin:0">Strings (top → bottom)</span>
+                <div style="display:flex;gap:3px;align-items:center">
+                  <button class="mini-btn" data-action="rm-str" type="button" ${curMidi.length <= 4 ? "disabled" : ""}>−</button>
+                  <span style="font:700 10px var(--mono)">${curMidi.length}</span>
+                  <button class="mini-btn" data-action="add-str" type="button" ${curMidi.length >= 7 ? "disabled" : ""}>+</button>
+                </div>
+              </div>
+              ${curMidi.map((m, hiIdx) => `
+                <div class="str-row-vert">
+                  <span class="str-v-idx">S${hiIdx + 1}</span>
+                  <button class="mini-btn" data-step="${hiIdx}:-1" type="button">−</button>
+                  <span class="str-v-note">${midiToNameOct(m)}</span>
+                  <button class="mini-btn" data-step="${hiIdx}:1" type="button">+</button>
+                  <span class="str-v-midi">${m}</span>
+                </div>
+              `).join("")}
+              <div class="rt-footer" style="margin-top:auto">
+                <label class="fold-toggle">
+                  <input type="checkbox" data-action="toggle-fold" ${cfg && cfg.fold_octaves ? "checked" : ""}>
+                  Fold out-of-range by octave
+                </label>
+                <div class="diag-summary">${diagChipsHtml(solved.report)}</div>
+              </div>
+            </div>
+          </div>`;
+      }
+    }
+
+    return `<div class="overlay-pop settings-pop">
+      <div class="set-row">
+        <input class="set-entry" type="text" value="https://www.songsterr.com/a/wsa/tool-schism" readonly>
+        <button class="tab-small-btn" type="button">Replace .gp</button>
+        <button class="tab-small-btn" type="button">×</button>
+      </div>
+      <div class="set-row">
+        <button class="tab-small-btn" type="button">Unroll</button>
+        <span style="flex:1"></span>
+        <span class="set-hdr">Offset</span>
+        <button class="mini-btn" type="button">−</button>
+        <span style="font:600 11px var(--mono);background:#222;border:1px solid #363636;border-radius:4px;padding:2px 7px">0.00s</span>
+        <button class="mini-btn" type="button">+</button>
+      </div>
+      ${retuneSection}
+    </div>`;
+  }
+
+  function buildTuningPopAHtml(solved) {
+    const p = activePart();
+    const cfg = activeRetuneCfg();
+    const curMidi = cfg ? cfg.tuning_midi : p.tuning_midi;
+    const isRetuned = Boolean(cfg);
+    const effTr = effectiveTranspose();
+    const grp = PRESET_GROUPS.find((g) => g.id === state.presetTab) || PRESET_GROUPS[0];
+    const savedForTab = state.customPresets.filter((cp) => cp.strings === grp.strings);
+    const isCustomHere = curMidi.length === grp.strings && !matchesAnyPreset(curMidi);
+    // Horizontal low-to-high stepper order
+    const lowToHighIndices = curMidi.map((_, i) => i).reverse();
+
+    return `<div class="overlay-pop retune-pop-a">
+      <div class="rt-top">
+        <div class="rt-title">
+          Re-Tuning
+          <span class="rt-tuning-readout${isRetuned ? "" : " orig"}">${formatLowToHigh(curMidi)}</span>
+          <span class="part-meta">${esc(matchingPresetName(curMidi))}</span>
+        </div>
+        <button class="rt-reset-btn${isRetuned ? " highlight" : ""}" data-action="reset-retune" type="button" ${isRetuned ? "" : "disabled"}>Reset to Original (.gp)</button>
+      </div>
+
+      ${composeBannerHtml(isRetuned, effTr)}
+
+      <div class="preset-tabs">
+        ${PRESET_GROUPS.map((g) => `
+          <button class="preset-tab${g.id === state.presetTab ? " on" : ""}" data-ptab="${g.id}" type="button">${esc(g.label)}</button>
+        `).join("")}
+      </div>
+
+      <div class="preset-chips">
+        ${grp.presets.map((pr) => {
+          const on = arraysEqual(pr.midi, curMidi) ? " on" : "";
+          return `<button class="preset-chip${on}" data-preset="${esc(pr.midi.join(","))}" type="button">
+            <span>${esc(pr.name)}</span>
+            <span class="pc-sub">${formatLowToHigh(pr.midi, pr.flat)}</span>
+          </button>`;
+        }).join("")}
+        ${savedForTab.map((cp) => {
+          const on = arraysEqual(cp.midi, curMidi) ? " on" : "";
+          return `<span class="preset-chip-wrap">
+            <button class="preset-chip has-del${on}" data-preset="${esc(cp.midi.join(","))}" type="button">
+              <span>${esc(cp.name)}</span>
+              <span class="pc-sub">${formatLowToHigh(cp.midi)}</span>
+            </button>
+            <button class="preset-del-btn" data-del-custom="${cp.id}" type="button" title="Delete saved tuning">×</button>
+          </span>`;
+        }).join("")}
+        ${isCustomHere ? `<div class="custom-chip">
+          <div class="custom-chip-meta">
+            <span>Custom</span>
+            <span class="pc-sub">${formatLowToHigh(curMidi)}</span>
+          </div>
+          ${state.savingCustom ? "" : `<button class="custom-save-trigger" data-action="start-save-custom" type="button">Save</button>`}
+        </div>` : ""}
+      </div>
+
+      ${isCustomHere && state.savingCustom ? `<div class="custom-save-row">
+        <input class="custom-save-input" id="customNameInput" type="text" placeholder="Name custom tuning…" value="${esc(state.customNameDraft)}">
+        <button class="custom-save-trigger" data-action="confirm-save-custom" type="button">Save</button>
+        <button class="rt-reset-btn" data-action="cancel-save-custom" type="button" style="padding:2px 7px;font-size:10px">Cancel</button>
+      </div>` : ""}
+
+      <div class="rt-top">
+        <span class="set-hdr">Custom per-string (low → high, A0–C5)</span>
+      </div>
+
+      <div class="string-row-horiz">
+        ${lowToHighIndices.map((hiIdx, visIdx) => {
+          const m = curMidi[hiIdx];
+          return `<div class="str-card">
+            <span class="str-card-lbl">${visIdx === 0 ? "LOW" : visIdx === lowToHighIndices.length - 1 ? "HIGH" : `S${hiIdx + 1}`}</span>
+            <button class="str-step-btn" data-step="${hiIdx}:1" type="button">+</button>
+            <span class="str-card-note">${midiToNameOct(m)}</span>
+            <span class="str-card-midi">${m}</span>
+            <button class="str-step-btn" data-step="${hiIdx}:-1" type="button">−</button>
+          </div>`;
+        }).join("")}
+      </div>
+
+      <div class="rt-footer">
+        <label class="fold-toggle">
+          <input type="checkbox" data-action="toggle-fold" ${cfg && cfg.fold_octaves ? "checked" : ""}>
+          Fold out-of-range by octave (±12)
+        </label>
+        <div class="diag-summary">${diagChipsHtml(solved.report)}</div>
+      </div>
+    </div>`;
+  }
+
+  function buildSideRailCHtml(solved) {
+    const p = activePart();
+    const cfg = activeRetuneCfg();
+    const curMidi = cfg ? cfg.tuning_midi : p.tuning_midi;
+    const isRetuned = Boolean(cfg);
+    const effTr = effectiveTranspose();
+    const grp = PRESET_GROUPS.find((g) => g.strings === curMidi.length) || PRESET_GROUPS[0];
+
+    return `<div class="side-rail-c">
+      <div class="rail-hdr">
+        <span class="set-hdr">Re-Tuning</span>
+        <button class="mini-btn" data-action="close-pop" type="button" title="Close">×</button>
+      </div>
+      <div class="rail-hdr">
+        <span class="rail-tuning${isRetuned ? "" : " orig"}">${formatLowToHigh(curMidi)}</span>
+        <button class="rt-reset-btn${isRetuned ? " highlight" : ""}" data-action="reset-retune" type="button" ${isRetuned ? "" : "disabled"}>Reset</button>
+      </div>
+      ${composeBannerHtml(isRetuned, effTr)}
+      <div class="scount-pills">
+        ${[4, 5, 6, 7].map((cnt) => `
+          <button class="scount-pill${curMidi.length === cnt ? " on" : ""}" data-scount="${cnt}" type="button">${cnt}-str</button>
+        `).join("")}
+      </div>
+      <div class="rail-preset-grid">
+        ${grp.presets.map((pr) => {
+          const on = arraysEqual(pr.midi, curMidi) ? " on" : "";
+          return `<button class="rail-preset-btn${on}" data-preset="${esc(pr.midi.join(","))}" type="button">${esc(pr.name)}</button>`;
+        }).join("")}
+      </div>
+      <div class="set-hdr" style="margin-top:2px">Peg Steppers (top → bottom)</div>
+      <div style="display:flex;flex-direction:column;gap:3px">
+        ${curMidi.map((m, hiIdx) => `
+          <div class="str-row-vert">
+            <span class="str-v-idx">S${hiIdx + 1}</span>
+            <button class="mini-btn" data-step="${hiIdx}:-1" type="button">−</button>
+            <span class="str-v-note">${midiToNameOct(m)}</span>
+            <button class="mini-btn" data-step="${hiIdx}:1" type="button">+</button>
+            <span class="str-v-midi">${m}</span>
+          </div>
+        `).join("")}
+      </div>
+      <label class="fold-toggle" style="margin-top:2px">
+        <input type="checkbox" data-action="toggle-fold" ${cfg && cfg.fold_octaves ? "checked" : ""}>
+        Fold out-of-range (±12)
+      </label>
+      <div class="set-hdr" style="margin-top:2px">Highlight Diagnostics</div>
+      <div class="diag-summary">${diagChipsHtml(solved.report, true)}</div>
+    </div>`;
+  }
+
+  function buildSlimStripBHtml(solved) {
+    if (state.variant !== "B") return "";
+    const p = activePart();
+    const cfg = activeRetuneCfg();
+    const effTr = effectiveTranspose();
+    if (!p.is_fretted || p.is_percussion) return "";
+    if (!cfg && effTr === 0) return "";
+    if (!cfg && effTr !== 0) {
+      return `<div class="slim-strip transposed-only">
+        <span>Transpose <strong>${effTr > 0 ? "+" : ""}${effTr} st</strong> (label-only shift · original .gp frets)</span>
+        <span style="flex:1"></span>
+        <button class="slim-btn" data-action="open-settings" type="button">Re-Tune…</button>
+      </div>`;
+    }
+    return `<div class="slim-strip">
+      <span>Re-Tuned: <span class="slim-tuning">${formatLowToHigh(cfg.tuning_midi)}</span> <span class="part-meta">(orig ${formatLowToHigh(p.tuning_midi)})</span></span>
+      ${effTr !== 0 ? `<span class="pill-tr-chip">Tr ${effTr > 0 ? "+" : ""}${effTr} st</span>` : ""}
+      <div class="diag-summary">${diagChipsHtml(solved.report)}</div>
+      <span style="flex:1"></span>
+      <button class="slim-btn${cfg.fold_octaves ? " on" : ""}" data-action="toggle-fold" type="button">Fold ±12</button>
+      <button class="slim-btn" data-action="open-settings" type="button">Edit…</button>
+      <button class="slim-btn reset" data-action="reset-retune" type="button">Reset</button>
+    </div>`;
+  }
+
+  function buildTuningPillButtonHtml(solved) {
+    const p = activePart();
+    const cfg = activeRetuneCfg();
+    const effTr = effectiveTranspose();
+    const isRetuned = Boolean(cfg);
+
+    if (state.variant === "A") {
+      if (!p.is_fretted || p.is_percussion) {
+        return `<button class="tuning-pill-btn non-fretted" type="button" disabled title="Re-Tuning unavailable for percussion parts">Percussion</button>`;
+      }
+      const curMidi = cfg ? cfg.tuning_midi : p.tuning_midi;
+      const warnCount = solved.report.out_of_range_count + solved.report.degraded_bend_count;
+      const foldCount = solved.report.octave_folded_count;
+      return `<button class="tuning-pill-btn${isRetuned ? " retuned" : ""}${state.popOpen === "tuning" ? " open" : ""}" id="tuningPillBtn" type="button" title="Configure Re-Tuning">
+        <span>${formatLowToHigh(curMidi)}</span>
+        ${effTr !== 0 ? `<span class="pill-tr-chip">${effTr > 0 ? "+" : ""}${effTr}st</span>` : ""}
+        ${warnCount > 0 ? `<span class="pill-warn-chip">! ${warnCount}</span>` : ""}
+        ${foldCount > 0 ? `<span class="pill-fold-chip">±${foldCount}</span>` : ""}
+        <span style="opacity:0.7">▾</span>
+      </button>`;
+    }
+
+    if (state.variant === "C") {
+      if (!p.is_fretted || p.is_percussion) return "";
+      const warnCount = solved.report.out_of_range_count + solved.report.degraded_bend_count;
+      return `<button class="tab-icon-btn${state.popOpen === "rail" ? " cyan-on" : ""}" id="railToggleBtn" type="button" title="Toggle Re-Tuning side-rail (or click tuning gutter)">
+        ♫
+      </button>${warnCount > 0 ? `<span class="pill-warn-chip">! ${warnCount}</span>` : ""}`;
+    }
+
+    return ""; // Variant B adds zero extra toolbar buttons
+  }
+
+  function buildSurfaceHtml(solved) {
+    const p = activePart();
+    const isRec = state.surface === "record";
+    const effTr = effectiveTranspose();
+
+    const overlays = `
+      ${state.popOpen === "parts" ? buildPartsPopHtml() : ""}
+      ${state.popOpen === "tuning" && state.variant === "A" ? buildTuningPopAHtml(solved) : ""}
+      ${state.popOpen === "settings" ? buildSettingsPopHtml(solved) : ""}
+      ${state.popOpen === "rail" && state.variant === "C" ? buildSideRailCHtml(solved) : ""}
+    `;
+
+    const canvasHeight = isRec ? 156 : Math.max(198, ((p.is_fretted ? (solved.tuning_midi.length || 4) : 3) * 19) + 115);
+
+    if (isRec) {
+      return `<div class="rec-drawer">
+        <div class="rec-top-bar">
+          <span class="rec-slot-pill">Loop 1 · Scene 1 (Clean)</span>
+          <span class="rec-note-badge">Record Mode · effective_transpose = 0${state.transpose !== 0 ? ` (Play Transpose ${state.transpose > 0 ? "+" : ""}${state.transpose} ignored)` : ""}</span>
+          <span style="flex:1"></span>
+          <button class="tab-part-btn${state.popOpen === "parts" ? " open" : ""}" id="partBtn" type="button">${esc(p.shortName)} ▾</button>
+          ${buildTuningPillButtonHtml(solved)}
+          ${state.variant === "B" ? `<button class="tab-icon-btn${state.popOpen === "settings" ? " on" : ""}" id="settingsBtn" type="button" title="Re-Tuning Settings">⚙</button>` : ""}
+        </div>
+        <div class="tab-overlay-wrap">
+          <div class="tab-frame">
+            ${buildSlimStripBHtml(solved)}
+            <div class="canvas-stage">
+              <canvas class="tab-canvas" id="tabCanvas" height="${canvasHeight}"></canvas>
+            </div>
+          </div>
+          ${overlays}
+        </div>
+        <div style="font:11px var(--mono);color:var(--fg-dim);padding:2px 2px">
+          Dry DI Take Recorder strip · active Re-Tuning carries into <code style="color:#b7e6e3">rec_tab_canvas</code> while audio stays unshifted.
+        </div>
+      </div>`;
+    }
+
+    return `<div class="tabs-drawer">
+      <div class="tab-toolbar">
+        <button class="tab-part-btn${state.popOpen === "parts" ? " open" : ""}" id="partBtn" type="button">${esc(p.shortName)} ▾</button>
+        ${state.variant === "A" ? buildTuningPillButtonHtml(solved) : ""}
+        <button class="tab-small-btn" type="button">Pick Loop</button>
+        <div class="tb-spacer"></div>
+        ${state.variant === "C" ? buildTuningPillButtonHtml(solved) : ""}
+        <button class="tab-icon-btn" type="button" title="Follow Playhead">◎</button>
+        <button class="tab-icon-btn" type="button" title="Open Songsterr">↗</button>
+        <button class="tab-icon-btn${state.popOpen === "settings" ? " on" : ""}" id="settingsBtn" type="button" title="Tabs Settings">⚙</button>
+      </div>
+      <div class="tab-overlay-wrap">
+        <div class="tab-frame">
+          ${buildSlimStripBHtml(solved)}
+          <div class="canvas-stage">
+            <canvas class="tab-canvas" id="tabCanvas" height="${canvasHeight}"></canvas>
+          </div>
+        </div>
+        ${overlays}
+      </div>
+    </div>`;
+  }
+
+  // ── Canvas Rendering ──────────────────────────────────────────────────────
+  function drawTabCanvas(solved) {
+    const canvas = document.getElementById("tabCanvas");
+    if (!canvas) return;
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const cssW = Math.max(520, Math.floor(rect.width));
+    const cssH = Number(canvas.getAttribute("height")) || 210;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(cssW * dpr);
+    canvas.height = Math.floor(cssH * dpr);
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    hitRegions = [];
+
+    const p = activePart();
+    const isFretted = p.is_fretted && !p.is_percussion;
+    const effTr = effectiveTranspose();
+    const isRetuned = solved.isRetuned;
+    const lineCount = isFretted ? solved.tuning_midi.length : 3;
+    const spacing = lineCount <= 5 ? 20 : lineCount === 6 ? 18 : 16;
+
+    const padX = 12;
+    const gutterW = state.variant === "C" ? 48 : 38;
+    const railOffset = (state.variant === "C" && state.popOpen === "rail") ? 252 : 0;
+    const staffY = 48;
+    const staffH = (lineCount - 1) * spacing;
+    const availW = Math.max(300, cssW - padX * 2 - gutterW - railOffset);
+    const measures = solved.measures;
+    const cellW = availW / Math.max(1, measures.length);
+
+    // Background
+    ctx.fillStyle = "#161616";
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // Row band fill
+    ctx.fillStyle = "#1b1b1b";
+    ctx.fillRect(railOffset + padX + gutterW, staffY - 14, availW, staffH + 28);
+
+    // Variant C: framed interactive gutter pill
+    const gx = railOffset + padX;
+    if (isFretted) {
+      if (state.variant === "C") {
+        ctx.save();
+        ctx.fillStyle = isRetuned ? "#1a2626" : effTr !== 0 ? "#251f14" : "#1f1f1f";
+        ctx.strokeStyle = isRetuned ? "#5cbdb8" : effTr !== 0 ? "#ea9e24" : "#3a3a3a";
+        ctx.lineWidth = 1.25;
+        roundRect(ctx, gx + 1, staffY - 16, gutterW - 8, staffH + 32, 7);
+        ctx.fill();
+        ctx.stroke();
+        if (isRetuned && effTr !== 0) {
+          ctx.fillStyle = "#ea9e24";
+          roundRect(ctx, gx + 4, staffY - 26, gutterW - 14, 13, 3);
+          ctx.fill();
+          ctx.fillStyle = "#141414";
+          ctx.font = "700 9px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`Tr${effTr > 0 ? "+" : ""}${effTr}`, gx + (gutterW - 6) / 2, staffY - 19.5);
+        }
+        ctx.restore();
+        hitRegions.push({ type: "gutter", x: gx, y: staffY - 24, w: gutterW - 6, h: staffH + 46 });
+      }
+
+      // Variant B: 2px accent rail
+      if (state.variant === "B" && (isRetuned || effTr !== 0)) {
+        if (isRetuned && effTr !== 0) {
+          ctx.fillStyle = "#5cbdb8";
+          ctx.fillRect(gx + gutterW - 5, staffY - 8, 2.5, (staffH + 16) / 2);
+          ctx.fillStyle = "#ea9e24";
+          ctx.fillRect(gx + gutterW - 5, staffY + staffH / 2, 2.5, (staffH + 16) / 2);
+        } else {
+          ctx.fillStyle = isRetuned ? "#5cbdb8" : "#ea9e24";
+          ctx.fillRect(gx + gutterW - 5, staffY - 8, 2.5, staffH + 16);
+        }
+      }
+
+      // Variant A: tiny amber Tr badge above gutter when both active
+      if (state.variant === "A" && isRetuned && effTr !== 0) {
+        ctx.fillStyle = "rgba(234, 158, 36, 0.24)";
+        roundRect(ctx, gx + 1, staffY - 28, gutterW - 9, 13, 3);
+        ctx.fill();
+        ctx.fillStyle = "#f6b84a";
+        ctx.font = "700 9px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`Tr${effTr > 0 ? "+" : ""}${effTr}`, gx + (gutterW - 7) / 2, staffY - 21.5);
+      }
+
+      // Gutter labels
+      const labelColor = isRetuned ? "#82d4cf" : effTr !== 0 ? "#ea9e24" : "#888888";
+      ctx.fillStyle = labelColor;
+      ctx.font = "700 11px ui-monospace, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (let s = 0; s < lineCount; s++) {
+        const midi = solved.tuning_midi[s] + (!isRetuned ? effTr : 0);
+        const lbl = midiToName(midi, effTr < 0);
+        const tx = state.variant === "C" ? gx + gutterW - 14 : gx + gutterW - 10;
+        ctx.fillText(lbl, tx, staffY + s * spacing);
+      }
+    } else {
+      ctx.fillStyle = "#888888";
+      ctx.font = "700 10px ui-monospace, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ["HI","MD","LO"].forEach((lbl, s) => ctx.fillText(lbl, gx + gutterW - 10, staffY + s * spacing));
+    }
+
+    // Measures
+    measures.forEach((m, mi) => {
+      const mx = railOffset + padX + gutterW + mi * cellW;
+      const hasOor = m.beats.some((b) => b.notes.some((n) => n.status === "out_of_range"));
+
+      // Variant C: crimson top bar-edge strip on measures with OutOfRange
+      if (state.variant === "C" && hasOor) {
+        ctx.fillStyle = "#eb5752";
+        ctx.fillRect(mx, staffY - 14, cellW, 3);
+      }
+
+      // Bar number + metadata
+      ctx.font = "600 10px ui-monospace, monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#808080";
+      ctx.fillText(`${m.bar}`, mx + 4, staffY - 26);
+
+      if (m.time) {
+        ctx.fillStyle = "#9a9a9a";
+        ctx.fillText(m.time, mx + 18, staffY - 26);
+      }
+      if (m.section) {
+        ctx.fillStyle = "#ea9e24";
+        ctx.font = "700 10px -apple-system, sans-serif";
+        ctx.fillText(m.section, mx + 44, staffY - 26);
+      }
+      // Variant B: red dot in measure header if OutOfRange
+      if (state.variant === "B" && hasOor) {
+        ctx.fillStyle = "#eb5752";
+        ctx.beginPath();
+        ctx.arc(mx + cellW - 10, staffY - 26, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // PM bracket
+      if (m.pm) {
+        ctx.fillStyle = "#b0b0b0";
+        ctx.font = "600 9px ui-monospace, monospace";
+        ctx.fillText("PM", mx + 10, staffY - 16);
+        ctx.strokeStyle = "rgba(180,180,180,0.45)";
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(mx + 26, staffY - 16);
+        ctx.lineTo(mx + cellW - 10, staffY - 16);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Staff strings
+      ctx.strokeStyle = "#3c3c3c";
+      ctx.lineWidth = 1;
+      for (let s = 0; s < lineCount; s++) {
+        const sy = Math.round(staffY + s * spacing) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(mx, sy);
+        ctx.lineTo(mx + cellW, sy);
+        ctx.stroke();
+      }
+
+      // Barlines
+      ctx.strokeStyle = "#555555";
+      ctx.lineWidth = 1.2;
+      if (mi === 0) {
+        ctx.beginPath();
+        ctx.moveTo(mx + 0.5, staffY);
+        ctx.lineTo(mx + 0.5, staffY + staffH);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(mx + cellW - 0.5, staffY);
+      ctx.lineTo(mx + cellW - 0.5, staffY + staffH);
+      ctx.stroke();
+
+      // Notes
+      const prevPos = new Map();
+      for (const bt of m.beats) {
+        const bx = mx + 14 + bt.f * (cellW - 28);
+        for (const n of bt.notes) {
+          const si = isFretted ? Math.min(n.s, lineCount - 1) : n.line;
+          const ny = staffY + si * spacing;
+          const txt = !isFretted
+            ? n.label
+            : n.dead
+              ? "x"
+              : (n.tied || n.ghost)
+                ? `(${n.fr})`
+                : `${n.fr}`;
+
+          const isFilteredMatch = state.diagFilter && n.status === state.diagFilter;
+          const isDimmedByFilter = state.diagFilter && n.status !== state.diagFilter;
+
+          ctx.save();
+          if (isDimmedByFilter) ctx.globalAlpha = 0.25;
+
+          // Pulse halo when Variant C filter active
+          if (isFilteredMatch) {
+            const pulse = 0.45 + 0.4 * Math.sin(state.pulsePhase);
+            ctx.strokeStyle = n.status === "out_of_range"
+              ? `rgba(235,87,82,${pulse})`
+              : n.status === "octave_folded"
+                ? `rgba(184,122,235,${pulse})`
+                : `rgba(245,138,61,${pulse})`;
+            ctx.lineWidth = 2.4;
+            roundRect(ctx, bx - 15, ny - 10, 30, 20, 6);
+            ctx.stroke();
+          }
+
+          drawNoteByVariant(ctx, bx, ny, txt, n, isFretted);
+
+          // Technique overlays
+          if (isFretted) {
+            if (n.hopo && prevPos.has(si)) {
+              const px = prevPos.get(si);
+              ctx.strokeStyle = "rgba(234, 158, 36, 0.85)";
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.moveTo(px + 5, ny - 6);
+              ctx.quadraticCurveTo((px + bx) / 2, ny - 14, bx - 5, ny - 6);
+              ctx.stroke();
+            }
+            if (n.slide) {
+              ctx.strokeStyle = "#b8b8b8";
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.moveTo(bx + 9, ny + 3);
+              ctx.lineTo(bx + 17, ny - 3);
+              ctx.stroke();
+            }
+            if (n.vibrato) {
+              ctx.fillStyle = "#b8b8b8";
+              ctx.font = "700 10px ui-monospace, monospace";
+              ctx.textAlign = "left";
+              ctx.textBaseline = "middle";
+              ctx.fillText("~", bx + 9, ny - 5);
+            }
+            if (n.bend && n.status !== "degraded_bend") {
+              ctx.fillStyle = "#ea9e24";
+              ctx.font = "700 10px ui-monospace, monospace";
+              ctx.textAlign = "left";
+              ctx.textBaseline = "middle";
+              ctx.fillText("b", bx + 9, ny - 4);
+            }
+            prevPos.set(si, bx);
+          }
+          ctx.restore();
+
+          if (n.status && n.status !== "ok") {
+            hitRegions.push({ type: "note", x: bx - 16, y: ny - 11, w: 32, h: 22, note: n });
+          }
+        }
+      }
+    });
+
+    // Playhead needle
+    const px = railOffset + padX + gutterW + cellW * 0.62;
+    const grad = ctx.createLinearGradient(px - 12, 0, px + 12, 0);
+    grad.addColorStop(0, "rgba(234,158,36,0)");
+    grad.addColorStop(0.5, "rgba(234,158,36,0.20)");
+    grad.addColorStop(1, "rgba(234,158,36,0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(px - 12, staffY - 14, 24, staffH + 28);
+    ctx.fillStyle = "#f6b84a";
+    ctx.fillRect(px - 1.1, staffY - 14, 2.2, staffH + 28);
+  }
+
+  function drawNoteByVariant(ctx, bx, ny, txt, n, isFretted) {
+    const isDim = n.tied || n.ghost;
+    const status = n.status || "ok";
+
+    if (status === "ok" || !isFretted) {
+      // Standard TabCanvas halo note
+      ctx.font = "700 12px ui-monospace, monospace";
+      const tw = ctx.measureText(txt).width;
+      ctx.fillStyle = "#1b1b1b";
+      ctx.fillRect(bx - tw / 2 - 2.5, ny - 6.5, tw + 5, 13);
+      ctx.fillStyle = isDim ? "#8a8a8a" : "#efefef";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, bx, ny + 0.5);
+      return;
+    }
+
+    if (state.variant === "A") {
+      // Semantic Color Pills
+      if (status === "out_of_range") {
+        const lbl = `${txt}!`;
+        ctx.fillStyle = "rgba(235, 87, 82, 0.28)";
+        ctx.strokeStyle = "#eb5752";
+        ctx.lineWidth = 1.2;
+        roundRect(ctx, bx - 13, ny - 8, 26, 16, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#ffb4b1";
+        ctx.font = "700 11px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(lbl, bx, ny + 0.5);
+      } else if (status === "octave_folded") {
+        const arrow = n.foldOctavesDelta > 0 ? "↑8" : "↓8";
+        ctx.fillStyle = "rgba(184, 122, 235, 0.24)";
+        ctx.strokeStyle = "#b87aeb";
+        ctx.lineWidth = 1.2;
+        roundRect(ctx, bx - 12, ny - 8, 24, 16, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#e3c8fa";
+        ctx.font = "700 11px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, bx, ny + 0.5);
+        ctx.fillStyle = "#cfa2f2";
+        ctx.font = "700 8px ui-monospace, monospace";
+        ctx.fillText(arrow, bx + 15, ny - 6);
+      } else if (status === "degraded_bend") {
+        ctx.fillStyle = "#1b1b1b";
+        ctx.fillRect(bx - 7, ny - 6.5, 14, 13);
+        ctx.fillStyle = "#f8ac73";
+        ctx.font = "700 12px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, bx, ny + 0.5);
+        ctx.strokeStyle = "#f58a3d";
+        ctx.setLineDash([2, 2]);
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(bx - 7, ny + 7);
+        ctx.lineTo(bx + 7, ny + 7);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#f58a3d";
+        ctx.font = "700 9px ui-monospace, monospace";
+        ctx.textAlign = "left";
+        ctx.fillText("b!", bx + 7, ny - 5);
+      }
+      return;
+    }
+
+    if (state.variant === "B") {
+      // Minimalist Notation (no heavy pill fills)
+      ctx.fillStyle = "#1b1b1b";
+      ctx.fillRect(bx - 9, ny - 6.5, 18, 13);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (status === "out_of_range") {
+        ctx.fillStyle = "#f08a86";
+        ctx.font = "700 11px ui-monospace, monospace";
+        ctx.fillText(`[${txt}]`, bx, ny + 0.5);
+      } else if (status === "octave_folded") {
+        ctx.fillStyle = "#cfa2f2";
+        ctx.font = "italic 700 12px ui-monospace, monospace";
+        ctx.fillText(txt, bx, ny + 0.5);
+        ctx.font = "700 8px ui-monospace, monospace";
+        ctx.textAlign = "left";
+        ctx.fillText(n.foldOctavesDelta > 0 ? "8va" : "8vb", bx + 6, ny - 6);
+      } else if (status === "degraded_bend") {
+        ctx.fillStyle = "#f8ac73";
+        ctx.font = "700 12px ui-monospace, monospace";
+        ctx.fillText(txt, bx, ny + 0.5);
+        ctx.font = "700 9px ui-monospace, monospace";
+        ctx.textAlign = "left";
+        ctx.fillText("b⚠", bx + 6, ny - 5);
+      }
+      return;
+    }
+
+    // Variant C: High-Contrast Stage Readability
+    if (status === "out_of_range") {
+      ctx.fillStyle = "#eb5752";
+      roundRect(ctx, bx - 12, ny - 8, 24, 16, 4);
+      ctx.fill();
+      ctx.fillStyle = "#141414";
+      ctx.font = "800 11px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, bx, ny + 0.5);
+    } else if (status === "octave_folded") {
+      ctx.fillStyle = "#22182d";
+      ctx.strokeStyle = "#b87aeb";
+      ctx.lineWidth = 1.6;
+      roundRect(ctx, bx - 14, ny - 8, 28, 16, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#f0dcff";
+      ctx.font = "700 11px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, bx, ny + 0.5);
+      ctx.fillStyle = "#b87aeb";
+      ctx.font = "700 8px ui-monospace, monospace";
+      ctx.fillText(n.foldOctavesDelta > 0 ? "↑12" : "↓12", bx + 18, ny - 7);
+    } else if (status === "degraded_bend") {
+      ctx.fillStyle = "#2b1c12";
+      ctx.strokeStyle = "#f58a3d";
+      ctx.lineWidth = 1.4;
+      roundRect(ctx, bx - 14, ny - 8, 28, 16, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#ffd0ad";
+      ctx.font = "700 10px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`${txt}⊘b`, bx, ny + 0.5);
+    }
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  // ── Render & Event Wiring ─────────────────────────────────────────────────
+  function render() {
+    const solved = currentSolved();
+    const effTr = effectiveTranspose();
+
+    // Window width
+    document.getElementById("appWin").style.width = `${state.windowWidth}px`;
+
+    // Harness active states
+    document.querySelectorAll("[data-width]").forEach((b) => b.classList.toggle("on", Number(b.dataset.width) === state.windowWidth));
+    document.getElementById("surfPlay").classList.toggle("on", state.surface === "play");
+    document.getElementById("surfRec").classList.toggle("on", state.surface === "record");
+    document.getElementById("inspectorToggle").classList.toggle("on", state.inspectorOpen);
+    document.getElementById("inspectorPanel").classList.toggle("open", state.inspectorOpen);
+
+    // Toolbar controls
+    const trChip = document.getElementById("transposeChip");
+    trChip.classList.toggle("active", state.transpose !== 0);
+    document.getElementById("trVal").textContent = `${state.transpose > 0 ? "+" : ""}${state.transpose} st`;
+    document.getElementById("trReset").style.display = state.transpose !== 0 ? "inline-flex" : "none";
+    document.getElementById("modeTabsBtn").classList.toggle("active", state.surface === "play");
+    document.getElementById("modeRecBtn").classList.toggle("rec-on", state.surface === "record");
+    document.getElementById("tlMixMeta").textContent =
+      `Audio Mix: No Bass · ${effTr === 0 ? "Playback Unshifted" : `Audio Shifted ${effTr > 0 ? "+" : ""}${effTr} st`}`;
+
+    // Render surface
+    const host = document.getElementById("surfaceHost");
+    host.innerHTML = buildSurfaceHtml(solved);
+
+    // Wire surface buttons
+    const partBtn = document.getElementById("partBtn");
+    if (partBtn) partBtn.onclick = () => { state.popOpen = state.popOpen === "parts" ? null : "parts"; render(); };
+
+    const settingsBtn = document.getElementById("settingsBtn");
+    if (settingsBtn) settingsBtn.onclick = () => { state.popOpen = state.popOpen === "settings" ? null : "settings"; render(); };
+
+    const tuningPillBtn = document.getElementById("tuningPillBtn");
+    if (tuningPillBtn) tuningPillBtn.onclick = () => { state.popOpen = state.popOpen === "tuning" ? null : "tuning"; render(); };
+
+    const railToggleBtn = document.getElementById("railToggleBtn");
+    if (railToggleBtn) railToggleBtn.onclick = () => { state.popOpen = state.popOpen === "rail" ? null : "rail"; render(); };
+
+    host.querySelectorAll("[data-part]").forEach((btn) => {
+      btn.onclick = () => {
+        state.partIdx = Number(btn.dataset.part);
+        state.popOpen = null;
+        state.diagFilter = null;
+        const p = activePart();
+        if (p.is_fretted) {
+          const cfg = activeRetuneCfg();
+          state.presetTab = groupIdForStringCount((cfg ? cfg.tuning_midi : p.tuning_midi).length, p.shortName.includes("Bass"));
+        }
+        state.lastAction = `Selected Part → ${p.name}`;
+        render();
+      };
+    });
+
+    host.querySelectorAll("[data-ptab]").forEach((btn) => {
+      btn.onclick = () => { state.presetTab = btn.dataset.ptab; render(); };
+    });
+
+    host.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.onclick = () => { state.savingCustom = false; applyPreset(btn.dataset.preset.split(",").map(Number)); };
+    });
+
+    host.querySelectorAll("[data-del-custom]").forEach((btn) => {
+      btn.onclick = (e) => { e.stopPropagation(); deleteCustomTuning(Number(btn.dataset.delCustom)); };
+    });
+
+    host.querySelectorAll("[data-action='start-save-custom']").forEach((btn) => {
+      btn.onclick = () => {
+        state.savingCustom = true;
+        state.customNameDraft = "";
+        render();
+        const inp = document.getElementById("customNameInput");
+        if (inp) inp.focus();
+      };
+    });
+    host.querySelectorAll("[data-action='confirm-save-custom']").forEach((btn) => {
+      btn.onclick = () => {
+        const inp = document.getElementById("customNameInput");
+        saveCustomTuning(inp ? inp.value : state.customNameDraft);
+      };
+    });
+    host.querySelectorAll("[data-action='cancel-save-custom']").forEach((btn) => {
+      btn.onclick = () => { state.savingCustom = false; state.customNameDraft = ""; render(); };
+    });
+    const customInp = document.getElementById("customNameInput");
+    if (customInp) {
+      customInp.oninput = (e) => { state.customNameDraft = e.target.value; };
+      customInp.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); saveCustomTuning(customInp.value); }
+        else if (e.key === "Escape") { e.preventDefault(); state.savingCustom = false; state.customNameDraft = ""; render(); }
+      };
+    }
+
+    host.querySelectorAll("[data-scount]").forEach((btn) => {
+      btn.onclick = () => {
+        const cnt = Number(btn.dataset.scount);
+        const grp = PRESET_GROUPS.find((g) => g.strings === cnt);
+        if (grp && grp.presets[0]) applyPreset(grp.presets[0].midi);
+      };
+    });
+
+    host.querySelectorAll("[data-step]").forEach((btn) => {
+      btn.onclick = () => {
+        const [idx, d] = btn.dataset.step.split(":").map(Number);
+        stepString(idx, d);
+      };
+    });
+
+    host.querySelectorAll("[data-action='reset-retune']").forEach((btn) => btn.onclick = resetRetuning);
+    host.querySelectorAll("[data-action='add-str']").forEach((btn) => btn.onclick = addLowString);
+    host.querySelectorAll("[data-action='rm-str']").forEach((btn) => btn.onclick = removeLowString);
+    host.querySelectorAll("[data-action='toggle-fold']").forEach((el) => {
+      el.onchange = toggleFold;
+      if (el.tagName === "BUTTON") el.onclick = toggleFold;
+    });
+    host.querySelectorAll("[data-action='open-settings']").forEach((btn) => {
+      btn.onclick = () => { state.popOpen = "settings"; render(); };
+    });
+    host.querySelectorAll("[data-action='close-pop']").forEach((btn) => {
+      btn.onclick = () => { state.popOpen = null; render(); };
+    });
+    host.querySelectorAll("[data-filter]").forEach((btn) => {
+      btn.onclick = () => {
+        const f = btn.dataset.filter;
+        state.diagFilter = state.diagFilter === f ? null : f;
+        state.lastAction = state.diagFilter ? `Filter highlight → ${state.diagFilter}` : "Filter highlight cleared";
+        ensurePulseTimer();
+        render();
+      };
+    });
+
+    // Draw canvas + wire hover tooltip & Variant C gutter click
+    drawTabCanvas(solved);
+    const canvas = document.getElementById("tabCanvas");
+    const tooltip = document.getElementById("noteTooltip");
+    if (canvas) {
+      canvas.onmousemove = (e) => {
+        const r = canvas.getBoundingClientRect();
+        const x = e.clientX - r.left;
+        const y = e.clientY - r.top;
+        const hitGutter = hitRegions.find((h) => h.type === "gutter" && x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+        const hitNote = hitRegions.find((h) => h.type === "note" && x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+        canvas.style.cursor = hitGutter ? "pointer" : hitNote ? "help" : "default";
+        if (hitNote) {
+          const n = hitNote.note;
+          const cls = n.status === "out_of_range" ? "nt-oor" : n.status === "octave_folded" ? "nt-fold" : "nt-bend";
+          const title = n.status === "out_of_range" ? "Out of Range" : n.status === "octave_folded" ? `Octave Folded (${n.foldOctavesDelta > 0 ? "+" : ""}${n.foldOctavesDelta * 12} st)` : "Degraded Bend (fret 0)";
+          tooltip.innerHTML = `<div class="nt-head ${cls}">${title}</div>
+            <div>${esc(n.reason || "")}</div>
+            <div class="nt-sub">orig MIDI ${n.origMidi} → target MIDI ${n.targetMidi}</div>`;
+          tooltip.style.left = `${Math.min(window.innerWidth - 270, e.clientX + 12)}px`;
+          tooltip.style.top = `${Math.max(12, e.clientY - 56)}px`;
+          tooltip.classList.add("show");
+        } else {
+          tooltip.classList.remove("show");
+        }
+      };
+      canvas.onmouseleave = () => tooltip.classList.remove("show");
+      canvas.onclick = (e) => {
+        const r = canvas.getBoundingClientRect();
+        const x = e.clientX - r.left;
+        const y = e.clientY - r.top;
+        const hitGutter = hitRegions.find((h) => h.type === "gutter" && x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+        if (hitGutter && state.variant === "C") {
+          state.popOpen = state.popOpen === "rail" ? null : "rail";
+          state.lastAction = "Clicked interactive tuning gutter → toggled Side-Rail";
+          render();
+        }
+      };
+    }
+
+    // Update Inspector
+    document.getElementById("insTabsCfg").textContent = JSON.stringify(
+      {
+        ...buildPersistedTabsCfg(),
+        user_prefs_custom_tunings: state.customPresets.map((cp) => ({
+          name: cp.name,
+          tuning_midi: cp.midi,
+        })),
+      },
+      null,
+      2
+    );
+    const cfg = activeRetuneCfg();
+    document.getElementById("insRequest").textContent = JSON.stringify(
+      cfg
+        ? {
+            target_tuning_midi: cfg.tuning_midi,
+            transpose_semitones: effTr,
+            fold_octaves: cfg.fold_octaves,
+            ui_display_low_to_high: formatLowToHigh(cfg.tuning_midi),
+          }
+        : { retuning: null, effective_transpose: effTr },
+      null,
+      2
+    );
+    document.getElementById("insReport").textContent = JSON.stringify(
+      { ...solved.report, surface: state.surface, variant: state.variant, last_action: state.lastAction },
+      null,
+      2
+    );
+
+    // Update floating bottom switcher
+    const vObj = VARIANTS.find((v) => v.key === state.variant) || VARIANTS[0];
+    document.getElementById("psLabel").innerHTML = `<span>${vObj.key}</span> ${esc(vObj.name)}`;
+  }
+
+  function ensurePulseTimer() {
+    if (state.diagFilter && !pulseTimer) {
+      pulseTimer = setInterval(() => {
+        if (!state.diagFilter) {
+          clearInterval(pulseTimer);
+          pulseTimer = null;
+          return;
+        }
+        state.pulsePhase += 0.35;
+        drawTabCanvas(currentSolved());
+      }, 60);
+    } else if (!state.diagFilter && pulseTimer) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+    }
+  }
+
+  // ── Global Wiring ─────────────────────────────────────────────────────────
+  document.querySelectorAll("[data-scenario]").forEach((btn) => {
+    btn.onclick = () => applyScenario(btn.dataset.scenario);
+  });
+  document.querySelectorAll("[data-width]").forEach((btn) => {
+    btn.onclick = () => { state.windowWidth = Number(btn.dataset.width); render(); };
+  });
+  document.getElementById("surfPlay").onclick = () => { state.surface = "play"; state.popOpen = null; render(); };
+  document.getElementById("surfRec").onclick = () => { state.surface = "record"; state.popOpen = null; render(); };
+  document.getElementById("modeTabsBtn").onclick = () => { state.surface = "play"; state.popOpen = null; render(); };
+  document.getElementById("modeRecBtn").onclick = () => { state.surface = "record"; state.popOpen = null; render(); };
+  document.getElementById("inspectorToggle").onclick = () => { state.inspectorOpen = !state.inspectorOpen; render(); };
+
+  document.getElementById("trMinus").onclick = () => { state.transpose = Math.max(-12, state.transpose - 1); state.lastAction = `Transpose → ${state.transpose} st`; render(); };
+  document.getElementById("trPlus").onclick = () => { state.transpose = Math.min(12, state.transpose + 1); state.lastAction = `Transpose → ${state.transpose} st`; render(); };
+  document.getElementById("trReset").onclick = () => { state.transpose = 0; state.lastAction = "Transpose reset to 0 st"; render(); };
+
+  document.getElementById("psPrev").onclick = () => cycleVariant(-1);
+  document.getElementById("psNext").onclick = () => cycleVariant(1);
+
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)) return;
+    if (e.key === "ArrowLeft") { e.preventDefault(); cycleVariant(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); cycleVariant(1); }
+  });
+
+  window.addEventListener("resize", () => drawTabCanvas(currentSolved()));
+
+  render();
+})();
+</script>
+</body>
+</html>
