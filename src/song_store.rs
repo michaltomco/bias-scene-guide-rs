@@ -17,6 +17,9 @@ pub const ALL_TRACK_MODES: &[&str] = &[
     "drums",
 ];
 pub const TIMELINE_INST_KEYS: &[&str] = &["bass", "guitar"];
+pub const MIN_PRESET_SET_MEMBERS: usize = 2;
+pub const MAX_PRESET_SET_MEMBERS: usize = 4;
+pub const MAX_SCENES: i32 = 16;
 
 pub fn track_title(mode: &str) -> &'static str {
     match mode {
@@ -104,6 +107,329 @@ pub struct SavedLoop {
     pub end_coord: Option<LoopCoord>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PresetSetOrigin {
+    AutoGrouped,
+    Manual,
+}
+
+#[allow(dead_code)]
+impl PresetSetOrigin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PresetSetOrigin::AutoGrouped => "auto",
+            PresetSetOrigin::Manual => "manual",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("auto") {
+            PresetSetOrigin::AutoGrouped
+        } else {
+            PresetSetOrigin::Manual
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetSetRecord {
+    pub id: String,
+    pub label: String,
+    pub instrument: String,
+    pub members: Vec<String>,
+    pub origin: PresetSetOrigin,
+    pub timeline: Option<Vec<Marker>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetSet {
+    pub id: String,
+    pub label: String,
+    pub instrument: String,
+    pub member_uuids: Vec<String>,
+    pub timeline_override: Option<Vec<Marker>>,
+    pub origin: PresetSetOrigin,
+}
+
+#[allow(dead_code)]
+impl PresetSet {
+    pub fn scene_count(&self) -> i32 {
+        (self.member_uuids.len() as i32) * 4
+    }
+
+    pub fn resolve_scene(&self, global_scene: i32) -> Option<(&str, i32)> {
+        if !(1..=self.scene_count()).contains(&global_scene) {
+            return None;
+        }
+        let idx = ((global_scene - 1) / 4) as usize;
+        let local = ((global_scene - 1) % 4) + 1;
+        self.member_uuids.get(idx).map(|u| (u.as_str(), local))
+    }
+
+    pub fn missing_pc_members(&self, pc_map: &HashMap<String, u8>) -> Vec<String> {
+        self.member_uuids
+            .iter()
+            .filter(|u| !pc_map.contains_key(u.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    pub fn has_missing_pc(&self, pc_map: &HashMap<String, u8>) -> bool {
+        self.member_uuids
+            .iter()
+            .any(|u| !pc_map.contains_key(u.as_str()))
+    }
+
+    pub fn tab_part_key(&self) -> &str {
+        &self.id
+    }
+
+    pub fn effective_timeline<'a>(&'a self, song_timelines: &'a Timelines) -> &'a [Marker] {
+        self.timeline_override
+            .as_deref()
+            .unwrap_or_else(|| song_timelines.get(&self.instrument))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SongSetups {
+    pub sets: Vec<PresetSet>,
+    pub standalone_bass: Vec<PresetInfo>,
+    pub standalone_guitar: Vec<PresetInfo>,
+}
+
+pub fn auto_preset_set_id(member_uuids: &[String]) -> String {
+    format!("auto:{}", member_uuids.join(","))
+}
+
+pub fn parse_preset_series_suffix(name: &str) -> Option<(String, usize, usize)> {
+    let trimmed = name.trim();
+    if !trimmed.ends_with(')') {
+        return None;
+    }
+    let open = trimmed.rfind('(')?;
+    let inside = &trimmed[open + 1..trimmed.len() - 1];
+    let (k_str, n_str) = inside.split_once('/')?;
+    if !k_str.chars().all(|c| c.is_ascii_digit()) || !n_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let k = k_str.parse::<usize>().ok()?;
+    let n = n_str.parse::<usize>().ok()?;
+    if k == 0 || n == 0 || k > n {
+        return None;
+    }
+    let base = trimmed[..open].trim_end();
+    if base.is_empty() {
+        return None;
+    }
+    Some((base.to_string(), k, n))
+}
+
+pub fn parse_song_preset_sets(entry: &Value) -> Vec<PresetSetRecord> {
+    let mut out = Vec::new();
+    let Some(arr) = entry.get("preset_sets").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let label = obj
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let instrument = obj
+            .get("instrument")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let members: Vec<String> = obj
+            .get("members")
+            .and_then(|v| v.as_array())
+            .map(|m_arr| {
+                m_arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let origin = obj
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .map(PresetSetOrigin::from_str_lossy)
+            .unwrap_or(PresetSetOrigin::Manual);
+        let timeline = match obj.get("timeline") {
+            Some(v) if v.is_array() => Some(parse_markers(Some(v))),
+            _ => None,
+        };
+        out.push(PresetSetRecord {
+            id,
+            label,
+            instrument,
+            members,
+            origin,
+            timeline,
+        });
+    }
+    out
+}
+
+pub fn resolve_song_preset_sets(entry: &Value, linked: &LinkedPresets) -> Vec<PresetSet> {
+    let records = parse_song_preset_sets(entry);
+    let mut linked_inst: HashMap<&str, &str> = HashMap::new();
+    for p in &linked.bass {
+        linked_inst.insert(p.uuid.as_str(), "bass");
+    }
+    for p in &linked.guitar {
+        linked_inst.insert(p.uuid.as_str(), "guitar");
+    }
+
+    let mut claimed: HashSet<String> = HashSet::new();
+    let mut sets: Vec<PresetSet> = Vec::new();
+    let mut auto_overrides: Vec<&PresetSetRecord> = Vec::new();
+
+    for rec in &records {
+        if rec.origin == PresetSetOrigin::AutoGrouped {
+            auto_overrides.push(rec);
+            continue;
+        }
+        if !(MIN_PRESET_SET_MEMBERS..=MAX_PRESET_SET_MEMBERS).contains(&rec.members.len()) {
+            continue;
+        }
+        let mut uniq = HashSet::new();
+        let all_valid = rec.members.iter().all(|u| {
+            uniq.insert(u.as_str()) && linked_inst.contains_key(u.as_str()) && !claimed.contains(u)
+        });
+        if !all_valid {
+            continue;
+        }
+        let instrument = if TIMELINE_INST_KEYS.contains(&rec.instrument.as_str()) {
+            rec.instrument.clone()
+        } else {
+            linked_inst
+                .get(rec.members[0].as_str())
+                .copied()
+                .unwrap_or("bass")
+                .to_string()
+        };
+        let label = if rec.label.is_empty() {
+            rec.id.clone()
+        } else {
+            rec.label.clone()
+        };
+        for u in &rec.members {
+            claimed.insert(u.clone());
+        }
+        sets.push(PresetSet {
+            id: rec.id.clone(),
+            label,
+            instrument,
+            member_uuids: rec.members.clone(),
+            timeline_override: rec.timeline.clone(),
+            origin: PresetSetOrigin::Manual,
+        });
+    }
+
+    // Auto-group remaining unclaimed presets matching "<base> (k/N)" within same bank and instrument
+    let mut auto_sets: Vec<PresetSet> = Vec::new();
+    for (inst, list) in [("bass", &linked.bass), ("guitar", &linked.guitar)] {
+        let mut groups: BTreeMap<(String, String, usize), Vec<(usize, String, &PresetInfo)>> =
+            BTreeMap::new();
+        for p in list {
+            if claimed.contains(&p.uuid) {
+                continue;
+            }
+            let Some((base, k, n)) = parse_preset_series_suffix(&p.name) else {
+                continue;
+            };
+            let bank_key = p.bank.trim().to_ascii_lowercase();
+            let base_key = base.to_ascii_lowercase();
+            groups
+                .entry((bank_key, base_key, n))
+                .or_default()
+                .push((k, base, p));
+        }
+        for ((_bank_key, _base_key, n), mut items) in groups {
+            if !(MIN_PRESET_SET_MEMBERS..=MAX_PRESET_SET_MEMBERS).contains(&n) {
+                continue;
+            }
+            if items.len() != n {
+                continue;
+            }
+            items.sort_by_key(|(k, _, _)| *k);
+            let complete = items
+                .iter()
+                .enumerate()
+                .all(|(idx, (k, _, _))| *k == idx + 1);
+            if !complete {
+                continue;
+            }
+            let member_uuids: Vec<String> = items.iter().map(|(_, _, p)| p.uuid.clone()).collect();
+            let det_id = auto_preset_set_id(&member_uuids);
+            let label = items[0].1.clone();
+            let timeline_override = auto_overrides
+                .iter()
+                .find(|r| r.id == det_id || r.members == member_uuids)
+                .and_then(|r| r.timeline.clone());
+            for u in &member_uuids {
+                claimed.insert(u.clone());
+            }
+            auto_sets.push(PresetSet {
+                id: det_id,
+                label,
+                instrument: inst.to_string(),
+                member_uuids,
+                timeline_override,
+                origin: PresetSetOrigin::AutoGrouped,
+            });
+        }
+    }
+    auto_sets.sort_by(|a, b| {
+        a.instrument
+            .cmp(&b.instrument)
+            .then_with(|| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()))
+    });
+    sets.extend(auto_sets);
+    sets
+}
+
+pub fn partition_song_setups(linked: &LinkedPresets, preset_sets: &[PresetSet]) -> SongSetups {
+    let hidden: HashSet<&str> = preset_sets
+        .iter()
+        .flat_map(|s| s.member_uuids.iter().map(|u| u.as_str()))
+        .collect();
+    let standalone_bass = linked
+        .bass
+        .iter()
+        .filter(|p| !hidden.contains(p.uuid.as_str()))
+        .cloned()
+        .collect();
+    let standalone_guitar = linked
+        .guitar
+        .iter()
+        .filter(|p| !hidden.contains(p.uuid.as_str()))
+        .cloned()
+        .collect();
+    SongSetups {
+        sets: preset_sets.to_vec(),
+        standalone_bass,
+        standalone_guitar,
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct SongInfo {
@@ -114,6 +440,7 @@ pub struct SongInfo {
     pub timelines: Timelines,
     pub default_inst: String,
     pub linked: LinkedPresets,
+    pub preset_sets: Vec<PresetSet>,
     pub loops: Vec<SavedLoop>,
 }
 
@@ -123,6 +450,7 @@ pub struct PlayableSong {
     pub title: String,
     pub duration: f64,
     pub linked: LinkedPresets,
+    pub preset_sets: Vec<PresetSet>,
 }
 
 pub fn infer_instrument_from_bank(bank_name: &str) -> &'static str {
@@ -668,11 +996,13 @@ pub fn list_playable_songs(
                 .to_string();
             let duration = entry.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let linked = song_linked_presets(cfg, entry, all_presets);
+            let preset_sets = resolve_song_preset_sets(entry, &linked);
             out.push(PlayableSong {
                 slug: slug.to_string(),
                 title,
                 duration,
                 linked,
+                preset_sets,
             });
         }
     }
@@ -704,6 +1034,7 @@ pub fn list_playable_songs(
                 title,
                 duration: 0.0,
                 linked: LinkedPresets::default(),
+                preset_sets: Vec::new(),
             });
         }
     }
@@ -734,6 +1065,7 @@ pub fn load_song_by_slug(
     let timelines = parse_song_timelines(entry);
     let loops = parse_song_loops(entry);
     let linked = song_linked_presets(cfg, entry, all_presets);
+    let preset_sets = resolve_song_preset_sets(entry, &linked);
     let title = entry
         .get("title")
         .and_then(|v| v.as_str())
@@ -752,6 +1084,7 @@ pub fn load_song_by_slug(
         timelines,
         default_inst: inst.to_string(),
         linked,
+        preset_sets,
         loops,
     })
 }
@@ -814,6 +1147,7 @@ pub fn find_song_for_preset(
     let loops = parse_song_loops(entry);
     let default_inst = infer_instrument_from_bank(bank_name).to_string();
     let linked = song_linked_presets(cfg, entry, all_presets);
+    let preset_sets = resolve_song_preset_sets(entry, &linked);
     Some(SongInfo {
         slug: slug.to_string(),
         title,
@@ -822,6 +1156,7 @@ pub fn find_song_for_preset(
         timelines,
         default_inst,
         linked,
+        preset_sets,
         loops,
     })
 }
@@ -902,6 +1237,7 @@ pub struct UserPrefs {
     pub card_height: i32,
     pub last_song: String,
     pub last_preset_uuid: String,
+    pub last_preset_set_id: String,
     pub rec_input_port: String,
     pub metronome_volume: i32,
     pub launch_bias_on_start: bool,
@@ -918,6 +1254,7 @@ impl Default for UserPrefs {
             card_height: DEFAULT_CARD_H,
             last_song: String::new(),
             last_preset_uuid: String::new(),
+            last_preset_set_id: String::new(),
             rec_input_port: String::new(),
             metronome_volume: DEFAULT_METRO_VOL,
             launch_bias_on_start: true,
@@ -959,6 +1296,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let last_preset_set_id = raw
+        .get("last_preset_set_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let rec_input_port = raw
         .get("rec_input_port")
         .and_then(|v| v.as_str())
@@ -992,6 +1334,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         card_height,
         last_song,
         last_preset_uuid,
+        last_preset_set_id,
         rec_input_port,
         metronome_volume,
         launch_bias_on_start,
@@ -1013,6 +1356,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) {
             "card_height": h,
             "last_song": prefs.last_song,
             "last_preset_uuid": prefs.last_preset_uuid,
+            "last_preset_set_id": prefs.last_preset_set_id,
             "rec_input_port": prefs.rec_input_port,
             "metronome_volume": mv,
             "launch_bias_on_start": prefs.launch_bias_on_start,
@@ -1301,6 +1645,186 @@ mod tests {
             assert_eq!(loaded.loop_count_in, ci);
             assert_eq!(loaded.loop_silent_count_in, sci);
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn mk_preset(name: &str, uuid: &str, bank: &str) -> PresetInfo {
+        PresetInfo {
+            name: name.to_string(),
+            uuid: uuid.to_string(),
+            bank: bank.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_auto_group_preset_sets_and_edge_cases() {
+        let linked = LinkedPresets {
+            bass: vec![
+                // Valid 2-part series out of order
+                mk_preset("Tool - Pneuma - Opus High (2/2)", "u2", "AI Bass"),
+                mk_preset("Tool - Pneuma - Opus High (1/2)", "u1", "AI Bass"),
+                // Valid 3-part series
+                mk_preset("Tool - Pneuma - Gemini Pro (3/3)", "g3", "AI Bass"),
+                mk_preset("Tool - Pneuma - Gemini Pro (1/3)", "g1", "AI Bass"),
+                mk_preset("Tool - Pneuma - Gemini Pro (2/3)", "g2", "AI Bass"),
+                // Incomplete series (missing 2/2) -> stays standalone
+                mk_preset("Tool - Pneuma - Incomplete (1/2)", "i1", "AI Bass"),
+                // Duplicate index -> stays standalone
+                mk_preset("Tool - Pneuma - Dup (1/2)", "d1a", "AI Bass"),
+                mk_preset("Tool - Pneuma - Dup (1/2)", "d1b", "AI Bass"),
+                mk_preset("Tool - Pneuma - Dup (2/2)", "d2", "AI Bass"),
+                // >4 series -> stays standalone
+                mk_preset("Tool - Pneuma - TooBig (1/5)", "b1", "AI Bass"),
+                mk_preset("Tool - Pneuma - TooBig (2/5)", "b2", "AI Bass"),
+                mk_preset("Tool - Pneuma - TooBig (3/5)", "b3", "AI Bass"),
+                mk_preset("Tool - Pneuma - TooBig (4/5)", "b4", "AI Bass"),
+                mk_preset("Tool - Pneuma - TooBig (5/5)", "b5", "AI Bass"),
+                // Cross-bank mismatch -> stays standalone
+                mk_preset("Tool - Pneuma - Split (1/2)", "s1", "AI Bass"),
+                mk_preset("Tool - Pneuma - Split (2/2)", "s2", "Custom Bass"),
+                // 1/1 -> stays standalone
+                mk_preset("Tool - Pneuma - Single (1/1)", "o1", "AI Bass"),
+                // Standalone normal preset
+                mk_preset("Tool - Pneuma - Classic", "c1", "AI Bass"),
+            ],
+            guitar: Vec::new(),
+        };
+        let entry = json!({ "slug": "pneuma", "title": "Tool - Pneuma" });
+        let sets = resolve_song_preset_sets(&entry, &linked);
+        assert_eq!(sets.len(), 2);
+
+        let opus = sets.iter().find(|s| s.label == "Tool - Pneuma - Opus High").expect("opus set");
+        assert_eq!(opus.origin, PresetSetOrigin::AutoGrouped);
+        assert_eq!(opus.instrument, "bass");
+        assert_eq!(opus.member_uuids, vec!["u1", "u2"]);
+        assert_eq!(opus.id, auto_preset_set_id(&["u1".to_string(), "u2".to_string()]));
+        assert_eq!(opus.scene_count(), 8);
+
+        let gem = sets.iter().find(|s| s.label == "Tool - Pneuma - Gemini Pro").expect("gemini set");
+        assert_eq!(gem.member_uuids, vec!["g1", "g2", "g3"]);
+        assert_eq!(gem.scene_count(), 12);
+
+        let setups = partition_song_setups(&linked, &sets);
+        assert_eq!(setups.sets.len(), 2);
+        let standalone_uuids: HashSet<&str> = setups.standalone_bass.iter().map(|p| p.uuid.as_str()).collect();
+        for grouped in ["u1", "u2", "g1", "g2", "g3"] {
+            assert!(!standalone_uuids.contains(grouped), "{grouped} must be hidden from standalone list");
+        }
+        for kept in ["i1", "d1a", "d1b", "d2", "b1", "b2", "b3", "b4", "b5", "s1", "s2", "o1", "c1"] {
+            assert!(standalone_uuids.contains(kept), "{kept} must remain standalone");
+        }
+
+        // Manual set claims its members BEFORE auto-grouping runs, and auto override attaches without duplicating
+        let entry_with_records = json!({
+            "slug": "pneuma",
+            "title": "Tool - Pneuma",
+            "preset_sets": [
+                {
+                    "id": "manual-1",
+                    "label": "Custom Rig",
+                    "instrument": "bass",
+                    "members": ["u1", "c1"],
+                    "origin": "manual"
+                },
+                {
+                    "id": "custom-auto-override-id",
+                    "label": "Tool - Pneuma - Gemini Pro",
+                    "instrument": "bass",
+                    "members": ["g1", "g2", "g3"],
+                    "origin": "auto",
+                    "timeline": [
+                        { "time": 0.0, "scene": 1, "label": "Intro" },
+                        { "time": 12.5, "scene": 5, "label": "Verse" }
+                    ]
+                }
+            ]
+        });
+        let sets2 = resolve_song_preset_sets(&entry_with_records, &linked);
+        assert_eq!(sets2.len(), 2);
+        let manual = sets2.iter().find(|s| s.id == "manual-1").expect("manual set");
+        assert_eq!(manual.origin, PresetSetOrigin::Manual);
+        assert_eq!(manual.member_uuids, vec!["u1", "c1"]);
+        // u2 lost u1 to manual-1 so it falls back to standalone
+        let setups2 = partition_song_setups(&linked, &sets2);
+        assert!(setups2.standalone_bass.iter().any(|p| p.uuid == "u2"));
+        assert!(!setups2.standalone_bass.iter().any(|p| p.uuid == "u1"));
+        assert!(!setups2.standalone_bass.iter().any(|p| p.uuid == "c1"));
+        // Auto override attached to Gemini Pro without duplicating
+        let gem2 = sets2.iter().find(|s| s.member_uuids == vec!["g1", "g2", "g3"]).expect("gemini set");
+        assert_eq!(gem2.timeline_override.as_ref().map(|v| v.len()), Some(2));
+    }
+
+    #[test]
+    fn test_preset_set_scene_resolution_pc_and_tab_part_key() {
+        let set = PresetSet {
+            id: "auto:u1,u2,u3,u4".to_string(),
+            label: "Tool - Pneuma - Max".to_string(),
+            instrument: "bass".to_string(),
+            member_uuids: vec![
+                "u1".to_string(),
+                "u2".to_string(),
+                "u3".to_string(),
+                "u4".to_string(),
+            ],
+            timeline_override: None,
+            origin: PresetSetOrigin::AutoGrouped,
+        };
+        assert_eq!(set.scene_count(), 16);
+        assert_eq!(set.resolve_scene(0), None);
+        assert_eq!(set.resolve_scene(1), Some(("u1", 1)));
+        assert_eq!(set.resolve_scene(4), Some(("u1", 4)));
+        assert_eq!(set.resolve_scene(5), Some(("u2", 1)));
+        assert_eq!(set.resolve_scene(8), Some(("u2", 4)));
+        assert_eq!(set.resolve_scene(9), Some(("u3", 1)));
+        assert_eq!(set.resolve_scene(12), Some(("u3", 4)));
+        assert_eq!(set.resolve_scene(13), Some(("u4", 1)));
+        assert_eq!(set.resolve_scene(16), Some(("u4", 4)));
+        assert_eq!(set.resolve_scene(17), None);
+
+        // Shared tab_part_key stays stable across all member Presets
+        assert_eq!(set.tab_part_key(), "auto:u1,u2,u3,u4");
+
+        // Aggregate missing PC detection
+        let mut pc_map = HashMap::from([
+            ("u1".to_string(), 10u8),
+            ("u2".to_string(), 11u8),
+            ("u4".to_string(), 13u8),
+        ]);
+        assert!(set.has_missing_pc(&pc_map));
+        assert_eq!(set.missing_pc_members(&pc_map), vec!["u3".to_string()]);
+        pc_map.insert("u3".to_string(), 12u8);
+        assert!(!set.has_missing_pc(&pc_map));
+        assert!(set.missing_pc_members(&pc_map).is_empty());
+
+        // Suffix parser edge cases
+        assert_eq!(parse_preset_series_suffix("Band - Song (0/2)"), None);
+        assert_eq!(parse_preset_series_suffix("Band - Song (3/2)"), None);
+        assert_eq!(parse_preset_series_suffix("Band - Song (Live) (2/4)"), Some(("Band - Song (Live)".to_string(), 2, 4)));
+    }
+
+    #[test]
+    fn test_user_prefs_last_preset_set_id_roundtrip_and_legacy_default() {
+        let dir = mk_temp_dir("last_preset_set_id");
+        let state_file = dir.join("state.json");
+
+        assert_eq!(UserPrefs::default().last_preset_set_id, "");
+        fs::write(&state_file, r#"{"last_song":"pneuma","last_preset_uuid":"u1"}"#).unwrap();
+        let legacy = load_prefs(&state_file);
+        assert_eq!(legacy.last_song, "pneuma");
+        assert_eq!(legacy.last_preset_uuid, "u1");
+        assert_eq!(legacy.last_preset_set_id, "");
+
+        let prefs = UserPrefs {
+            last_song: "pneuma".to_string(),
+            last_preset_uuid: String::new(),
+            last_preset_set_id: "auto:u1,u2".to_string(),
+            ..UserPrefs::default()
+        };
+        save_prefs(&state_file, &prefs);
+        let reloaded = load_prefs(&state_file);
+        assert_eq!(reloaded.last_preset_set_id, "auto:u1,u2");
+        assert_eq!(reloaded.last_preset_uuid, "");
 
         let _ = fs::remove_dir_all(&dir);
     }

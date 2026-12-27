@@ -779,6 +779,7 @@ mod tests {
             },
             default_inst: "bass".to_string(),
             linked: LinkedPresets::default(),
+            preset_sets: Vec::new(),
             loops: Vec::new(),
         };
         let (out_dir, slots) = load_or_seed_slots(Some(&dir), &song, "bass", &[], None);
@@ -841,6 +842,7 @@ mod tests {
                 timelines: Timelines::default(),
                 default_inst: "bass".to_string(),
                 linked: LinkedPresets::default(),
+                preset_sets: Vec::new(),
                 loops: Vec::new(),
             };
             let (_, slots) = load_or_seed_slots(Some(pneuma), &song, "bass", &[], None);
@@ -857,6 +859,7 @@ mod tests {
                 timelines: Timelines::default(),
                 default_inst: "bass".to_string(),
                 linked: LinkedPresets::default(),
+                preset_sets: Vec::new(),
                 loops: Vec::new(),
             };
             let (_, slots) = load_or_seed_slots(Some(mm), &song, "bass", &[], None);
