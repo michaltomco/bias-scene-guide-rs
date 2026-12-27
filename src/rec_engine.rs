@@ -190,10 +190,37 @@ pub fn format_recording_stopped_status(saved: usize, failed: usize, error: Optio
     }
 }
 
+pub fn format_failed_saves_suffix(failed: usize, last_error: Option<&str>) -> String {
+    if failed == 0 {
+        return String::new();
+    }
+    let noun = if failed == 1 { "save" } else { "saves" };
+    match last_error {
+        Some(err) if !err.is_empty() => format!(" · {} {} failed: {}", failed, noun, err),
+        _ => format!(" · {} {} failed", failed, noun),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct SaveOutcomes {
     saved: usize,
     failed: usize,
+}
+
+fn enqueue_take(
+    save_tx: &mpsc::Sender<(String, Vec<f32>, f64)>,
+    payload: (String, Vec<f32>, f64),
+    dropped_sends: &mut usize,
+) {
+    if let Err(e) = save_tx.send(payload) {
+        eprintln!("Failed to enqueue take for saving: {}", e);
+        *dropped_sends += 1;
+    }
+}
+
+fn merge_dropped_saves(mut outcomes: SaveOutcomes, dropped_sends: usize) -> SaveOutcomes {
+    outcomes.failed += dropped_sends;
+    outcomes
 }
 
 fn run_take_saver(
@@ -567,6 +594,7 @@ impl LoopRecorderEngine {
 
             // Dedicated disk-saver thread so disk I/O never pauses capture reads
             let (save_tx, save_rx) = mpsc::channel::<(String, Vec<f32>, f64)>();
+            let mut dropped_sends = 0usize;
             let session_save = session.clone();
             let emit_save = emit.clone();
             let saver_handle = thread::spawn(move || {
@@ -788,13 +816,11 @@ impl LoopRecorderEngine {
                         let riff_slice: Vec<f32> = loop_buf[entry_frame..total_frames].to_vec();
                         loop_buf.drain(..total_frames);
                         loop_num += 1;
-                        if let Err(e) = save_tx.send((
-                            slot_key.clone(),
-                            riff_slice,
-                            layout.orig_entry_s,
-                        )) {
-                            eprintln!("Failed to enqueue take for saving: {}", e);
-                        }
+                        enqueue_take(
+                            &save_tx,
+                            (slot_key.clone(), riff_slice, layout.orig_entry_s),
+                            &mut dropped_sends,
+                        );
                     }
                 }
 
@@ -823,13 +849,16 @@ impl LoopRecorderEngine {
 
             // Ensure all completed takes are persisted before emitting RecordingStopped
             drop(save_tx);
-            let outcomes = saver_handle.join().unwrap_or_else(|_| {
-                eprintln!("Take saver thread panicked");
-                if error_msg.is_none() {
-                    error_msg = Some("Take saver thread panicked.".to_string());
-                }
-                SaveOutcomes::default()
-            });
+            let outcomes = merge_dropped_saves(
+                saver_handle.join().unwrap_or_else(|_| {
+                    eprintln!("Take saver thread panicked");
+                    if error_msg.is_none() {
+                        error_msg = Some("Take saver thread panicked.".to_string());
+                    }
+                    SaveOutcomes::default()
+                }),
+                dropped_sends,
+            );
 
             running.store(false, Ordering::Release);
             emit(RecEngineEvent::RecordingStopped {
@@ -1079,5 +1108,26 @@ mod tests {
             format_recording_stopped_status(outcomes.saved, outcomes.failed, None),
             "Stopped (2 completed takes saved; 1 failed to save)."
         );
+    }
+
+    #[test]
+    fn test_enqueue_take_counts_dropped_sends_into_failed_outcomes() {
+        let (tx, rx) = mpsc::channel();
+        drop(rx); // simulate exited/panicked saver thread
+
+        let mut dropped = 0usize;
+        enqueue_take(&tx, ("scene_01".to_string(), vec![0.1; 4], 0.5), &mut dropped);
+        enqueue_take(&tx, ("scene_01".to_string(), vec![0.2; 4], 0.5), &mut dropped);
+        assert_eq!(dropped, 2);
+
+        let merged = merge_dropped_saves(SaveOutcomes { saved: 1, failed: 1 }, dropped);
+        assert_eq!(merged, SaveOutcomes { saved: 1, failed: 3 });
+
+        assert_eq!(
+            format_failed_saves_suffix(2, Some("disk full")),
+            " · 2 saves failed: disk full"
+        );
+        assert_eq!(format_failed_saves_suffix(1, None), " · 1 save failed");
+        assert_eq!(format_failed_saves_suffix(0, Some("disk full")), "");
     }
 }
