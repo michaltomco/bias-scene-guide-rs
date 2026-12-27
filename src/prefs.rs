@@ -58,6 +58,7 @@ impl UserPrefs {
 
     /// `Auto` latency calibration: updates the persisted default only when it is still `0`.
     /// Returns `true` if `practice_latency_ms` was updated.
+    #[allow(dead_code)]
     pub fn apply_auto_practice_latency(&mut self, detected_ms: i32) -> bool {
         if let Some(next) = auto_apply_practice_latency(self.practice_latency_ms, detected_ms) {
             self.practice_latency_ms = next;

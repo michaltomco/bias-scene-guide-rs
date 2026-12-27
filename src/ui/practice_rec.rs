@@ -856,8 +856,8 @@ pub(super) fn apply_practice_auto_latency(app: &Rc<RefCell<App>>) {
                 .and_then(|pass| pass.auto_align_latency(&beats).ok().flatten())
         });
     if let Some(ms) = detected {
-        if a.practice_latency_ms == 0 {
-            a.practice_latency_ms = prefs::clamp_practice_latency_ms(ms);
+        if let Some(next) = prefs::auto_apply_practice_latency(a.practice_latency_ms, ms) {
+            a.practice_latency_ms = next;
             save_current_prefs(&a);
         }
     }
