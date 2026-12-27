@@ -383,14 +383,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 && !is_descendant(p_ref, a.rec_tab_part_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
             let mut uf = false;
-            if let Some(fw) = RootExt::focus(&a.win) {
-                if fw.is::<Text>() || fw.is::<Entry>() {
+            if let Some(fw) = RootExt::focus(&a.win)
+                && (fw.is::<Text>() || fw.is::<Entry>()) {
                     let fe = if fw.is::<Text>() { fw.parent().unwrap_or_else(|| fw.clone()) } else { fw.clone() };
                     if !is_descendant(p_ref, Some(&fe)) && !is_descendant(p_ref, Some(&fw)) {
                         uf = true;
                     }
                 }
-            }
             (picked, cs, cas, cdd, ct, cp, crp, uf)
         };
         let _ = picked;
@@ -635,13 +634,12 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             }
             a.play_metro.stop();
             a.tuner_engine.stop();
-            if plan_tuner_close_unmute(&mut a.tuner_muted_bias) {
-                if let InstrumentAudioState::Available { id, .. } =
+            if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
+                && let InstrumentAudioState::Available { id, .. } =
                     crate::instrument_audio::query_bias_audio()
                 {
                     let _ = crate::instrument_audio::set_stream_mute(id, false);
                 }
-            }
             a.stem_runner.cancel();
             if let Some(ref d) = a.stem_dialog {
                 d.win.set_visible(false);
@@ -849,12 +847,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     }
                 }
                 BiasWatchMsg::Scene(sc) => {
-                    if a.bias_state != BiasWinState::Stopped {
-                        if let Some(mapped) = map_footswitch_scene(sc, a.active_preset_set.is_some()) {
+                    if a.bias_state != BiasWinState::Stopped
+                        && let Some(mapped) = map_footswitch_scene(sc, a.active_preset_set.is_some()) {
                             a.active_scene = Some(mapped);
                             refresh_scene_btns(&a);
                         }
-                    }
                 }
             }
         }
@@ -925,9 +922,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 .find(|s| s.slug == slug)
                 .map(|s| (s.linked.clone(), s.preset_sets.clone()));
             let mut restored_set = false;
-            if !a.last_preset_set_id.is_empty() {
-                if let Some((ref linked, ref sets)) = song_sets {
-                    if let Some(pset) = sets.iter().find(|s| s.id == a.last_preset_set_id) {
+            if !a.last_preset_set_id.is_empty()
+                && let Some((ref linked, ref sets)) = song_sets
+                    && let Some(pset) = sets.iter().find(|s| s.id == a.last_preset_set_id) {
                         let member0_uuid = pset.member_uuids.first().cloned().unwrap_or_default();
                         let member0_bank = linked
                             .get(&pset.instrument)
@@ -953,10 +950,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                         };
                         restored_set = true;
                     }
-                }
-            }
-            if !restored_set && !a.last_preset_uuid.is_empty() {
-                if let Some(p) = all_p.iter().find(|p| p.uuid == a.last_preset_uuid) {
+            if !restored_set && !a.last_preset_uuid.is_empty()
+                && let Some(p) = all_p.iter().find(|p| p.uuid == a.last_preset_uuid) {
                     let linked_slugs = a.catalog.song_ids_for_preset(&p.name, &p.uuid, &p.bank);
                     if linked_slugs.iter().any(|s| s == &slug) {
                         a.preset_uuid = p.uuid.clone();
@@ -966,7 +961,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                         restored_inst = song_catalog::infer_instrument_from_bank(&p.bank);
                     }
                 }
-            }
             if a.bias_state != BiasWinState::Stopped {
                 a.active_scene = Some(a.resolve_active_bias_scene());
             }

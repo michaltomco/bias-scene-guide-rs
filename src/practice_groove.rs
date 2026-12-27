@@ -67,7 +67,7 @@ pub struct GrooveViewport {
 /// Convert interleaved stereo PCM into a mono sum (`0.5 * (L + R)`).
 pub fn mono_sum_stereo_interleaved(stereo: &[f32]) -> Vec<f32> {
     stereo
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|lr| 0.5 * (lr[0] + lr[1]))
         .collect()
 }
@@ -150,14 +150,13 @@ pub fn detect_onsets_ms_mono(mono_48k: &[f32]) -> Vec<f64> {
             continue;
         }
 
-        if let Some(last) = peaks.last_mut() {
-            if i - last.0 < MIN_ONSET_GAP_HOPS {
+        if let Some(last) = peaks.last_mut()
+            && i - last.0 < MIN_ONSET_GAP_HOPS {
                 if v > last.1 {
                     *last = (i, v);
                 }
                 continue;
             }
-        }
         peaks.push((i, v));
     }
 

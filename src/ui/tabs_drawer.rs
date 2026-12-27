@@ -60,11 +60,10 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
         Ok(()) => {
             a.tab_part_idx = part_idx;
             set_tab_status(a, "");
-            if tk_opt.is_none() {
-                if let Some(ref mut sm) = a.song {
+            if tk_opt.is_none()
+                && let Some(ref mut sm) = a.song {
                     sm.tabs.default_part = Some(part_idx);
                 }
-            }
             recompute_tab_slots(a);
             true
         }
@@ -192,11 +191,10 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             } else {
                 pb.remove_css_class("tab-on");
             }
-            if let Some(ref sc) = a.tab_score {
-                if let Some(pt) = sc.parts.get(a.tab_part_idx) {
+            if let Some(ref sc) = a.tab_score
+                && let Some(pt) = sc.parts.get(a.tab_part_idx) {
                     pb.set_label(&format!("{}. {} {}", pt.index + 1, pt.name, if a.tab_parts_open { "▴" } else { "▾" }));
                 }
-            }
         }
         if let Some(ref ub) = a.tab_unroll_btn {
             if tcfg.unroll_repeats {
@@ -205,21 +203,18 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 ub.remove_css_class("tab-on");
             }
         }
-        if let Some(ref oe) = a.tab_offset_entry {
-            if RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(oe.upcast_ref()))).unwrap_or(true) {
+        if let Some(ref oe) = a.tab_offset_entry
+            && RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(oe.upcast_ref()))).unwrap_or(true) {
                 oe.set_text(&fmt_offset(tcfg.offset));
             }
-        }
-        if let Some(ref ue) = a.tab_url_entry {
-            if RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(ue.upcast_ref()))).unwrap_or(true) {
+        if let Some(ref ue) = a.tab_url_entry
+            && RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(ue.upcast_ref()))).unwrap_or(true) {
                 ue.set_text(&tcfg.songsterr_url);
             }
-        }
-        if let Some(ref use_e) = a.tab_url_setup_entry {
-            if RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(use_e.upcast_ref()))).unwrap_or(true) {
+        if let Some(ref use_e) = a.tab_url_setup_entry
+            && RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(use_e.upcast_ref()))).unwrap_or(true) {
                 use_e.set_text(&tcfg.songsterr_url);
             }
-        }
         let has_url = !tcfg.songsterr_url.trim().is_empty();
         if let Some(ref b) = a.tab_open_url_btn {
             b.set_sensitive(has_url);
@@ -250,8 +245,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         )
     };
 
-    if loaded && parts_open {
-        if let (Some(list), Some(sc)) = (parts_list_opt, score_opt) {
+    if loaded && parts_open
+        && let (Some(list), Some(sc)) = (parts_list_opt, score_opt) {
             clear_box(&list);
             for pt in &sc.parts {
                 let ib = Button::new();
@@ -262,11 +257,11 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 ib.set_focusable(false);
                 ib.set_focus_on_click(false);
                 let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                let nm = Label::builder().label(&format!("{}. {}", pt.index + 1, pt.name)).xalign(0.0).hexpand(true).build();
+                let nm = Label::builder().label(format!("{}. {}", pt.index + 1, pt.name)).xalign(0.0).hexpand(true).build();
                 row.append(&nm);
                 if pt.is_fretted && !pt.tuning_labels.is_empty() {
                     let labels = gp_parser::transpose_tuning_labels(pt, transpose);
-                    let meta = Label::builder().label(&gp_parser::format_tuning_short(&labels)).build();
+                    let meta = Label::builder().label(gp_parser::format_tuning_short(&labels)).build();
                     meta.add_css_class("tab-part-meta");
                     row.append(&meta);
                 }
@@ -284,7 +279,6 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 list.append(&ib);
             }
         }
-    }
 
     if loaded && settings_open {
         let abox_opt = app.borrow().tab_anchors_box.clone();
@@ -298,13 +292,13 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 for anc in &tcfg.sync_anchors {
                     let row = gtk4::Box::new(Orientation::Horizontal, 6);
                     let lbl = Label::builder()
-                        .label(&format!("Bar {}{}", anc.bar, if anc.pass > 1 { format!(" (pass {})", anc.pass) } else { String::new() }))
+                        .label(format!("Bar {}{}", anc.bar, if anc.pass > 1 { format!(" (pass {})", anc.pass) } else { String::new() }))
                         .xalign(0.0)
                         .hexpand(true)
                         .build();
                     lbl.add_css_class("tab-anchor-bar");
                     row.append(&lbl);
-                    let tl = Label::builder().label(&fmt_time_cs(anc.time)).build();
+                    let tl = Label::builder().label(fmt_time_cs(anc.time)).build();
                     tl.add_css_class("tcode");
                     row.append(&tl);
                     let del = Button::with_label("×");
@@ -357,8 +351,8 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
     dialog.set_filters(Some(&filters));
     let app_c = app.clone();
     dialog.open(Some(&win), gio::Cancellable::NONE, move |res| {
-        if let Ok(file) = res {
-            if let Some(path) = file.path() {
+        if let Ok(file) = res
+            && let Some(path) = file.path() {
                 let err_opt = {
                     let mut a = app_c.borrow_mut();
                     if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
@@ -386,7 +380,6 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
                 refresh_tabs_widgets(&app_c);
                 update_window_geometry(&app_c);
             }
-        }
     });
 }
 
@@ -429,11 +422,10 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if let Some(ref b) = a.tab_parts_box {
             b.set_visible(false);
         }
-        if let Some(fw) = RootExt::focus(&a.win) {
-            if is_descendant(Some(&fw), a.tabs_drawer.as_ref().map(|d| d.upcast_ref::<Widget>())) {
+        if let Some(fw) = RootExt::focus(&a.win)
+            && is_descendant(Some(&fw), a.tabs_drawer.as_ref().map(|d| d.upcast_ref::<Widget>())) {
                 RootExt::set_focus(&a.win, None::<&Widget>);
             }
-        }
     }
     {
         let a = app.borrow();

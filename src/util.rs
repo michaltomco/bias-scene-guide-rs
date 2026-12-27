@@ -160,9 +160,9 @@ fn count_matches(a: &[u8], b: &[u8]) -> usize {
     let (mut best_i, mut best_j, mut best_len) = (0usize, 0usize, 0usize);
     let mut prev = vec![0usize; b.len() + 1];
     let mut curr = vec![0usize; b.len() + 1];
-    for i in 0..a.len() {
-        for j in 0..b.len() {
-            if a[i] == b[j] {
+    for (i, &ai) in a.iter().enumerate() {
+        for (j, &bj) in b.iter().enumerate() {
+            if ai == bj {
                 let v = prev[j] + 1;
                 curr[j + 1] = v;
                 if v > best_len {

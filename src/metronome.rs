@@ -193,8 +193,8 @@ pub fn build_beat_grid_from_tabs(
     let mut steps = Vec::with_capacity(tab_slots.len() * 4);
     let mut last_end = 0.0f64;
 
-    if let Some(first) = tab_slots.first() {
-        if first.start_time > 0.05 {
+    if let Some(first) = tab_slots.first()
+        && first.start_time > 0.05 {
             let first_dur = (first.end_time - first.start_time).max(0.1);
             let (tn, td) = part
                 .and_then(|p| p.measures.get(first.measure_idx))
@@ -235,7 +235,6 @@ pub fn build_beat_grid_from_tabs(
                 }
             }
         }
-    }
 
     for slot in tab_slots {
         let dur = slot.end_time - slot.start_time;
@@ -350,11 +349,10 @@ pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatG
 /// using its `start_coord` / `end_coord` when present and matched, falling back to stored
 /// timestamps otherwise.
 pub fn resolve_saved_loop_bounds(l: &SavedLoop, grid: Option<&BeatGrid>) -> (f64, f64) {
-    if let (Some(g), Some(sc), Some(ec)) = (grid, l.start_coord.as_ref(), l.end_coord.as_ref()) {
-        if let Some((s, e)) = g.snap_coord_range(sc, ec) {
+    if let (Some(g), Some(sc), Some(ec)) = (grid, l.start_coord.as_ref(), l.end_coord.as_ref())
+        && let Some((s, e)) = g.snap_coord_range(sc, ec) {
             return (s.start_s, e.end_s);
         }
-    }
     (l.start_s, l.end_s)
 }
 
@@ -536,8 +534,8 @@ pub fn build_beat_schedule(
     fallback_bpm: f64,
     duration_s: f64,
 ) -> Vec<BeatEvent> {
-    if let Some(score) = tab_score {
-        if !tab_slots.is_empty() {
+    if let Some(score) = tab_score
+        && !tab_slots.is_empty() {
             let part = score.parts.get(part_idx).or_else(|| score.parts.first());
             let mut beats = Vec::with_capacity(tab_slots.len() * 4);
 
@@ -559,7 +557,7 @@ pub fn build_beat_schedule(
                         if t < -0.001 {
                             break;
                         }
-                        let accent = k % bpb == 0;
+                        let accent = k.is_multiple_of(bpb);
                         intro.push(BeatEvent {
                             time_s: t.max(0.0),
                             accent,
@@ -592,7 +590,6 @@ pub fn build_beat_schedule(
             beats.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
             return beats;
         }
-    }
 
     let bpm = fallback_bpm.clamp(40.0, 240.0);
     let beat_s = 60.0 / bpm;
@@ -877,9 +874,9 @@ pub fn track_beats_from_onset_envelope(env: &[f32], hop_s: f64) -> Vec<BeatEvent
     let tail_start = n.saturating_sub((t_period * 2.0).round() as usize);
     let mut cur = tail_start;
     let mut best_tail = f64::NEG_INFINITY;
-    for t in tail_start..n {
-        if cum[t] > best_tail {
-            best_tail = cum[t];
+    for (t, &c) in cum.iter().enumerate().take(n).skip(tail_start) {
+        if c > best_tail {
+            best_tail = c;
             cur = t;
         }
     }
@@ -1281,8 +1278,8 @@ impl PlayMetronome {
                         let mut keep_running = false;
                         {
                             let mut st = state_ref.lock().unwrap();
-                            if let Some(ref mut ci) = st.count_in {
-                                if ci.gen_id == ci_gen {
+                            if let Some(ref mut ci) = st.count_in
+                                && ci.gen_id == ci_gen {
                                     ci.silent_elapsed_s = win_end;
                                     if win_end >= ci.plan.total_dur_s {
                                         st.count_in = None;
@@ -1291,7 +1288,6 @@ impl PlayMetronome {
                                         keep_running = st.enabled;
                                     }
                                 }
-                            }
                         }
                         if finished {
                             player.resume();
@@ -1431,6 +1427,7 @@ impl PlayMetronome {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // mechanical internal PLL step helper
 fn advance_pll_window(
     target_pos: f64,
     chunk_s: f64,
@@ -1446,15 +1443,14 @@ fn advance_pll_window(
         voices.clear();
         *clock_rate = base_speed;
         let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
-        if let Some(b) = beats.get(lo_idx) {
-            if b.time_s <= target_pos + 0.008 {
+        if let Some(b) = beats.get(lo_idx)
+            && b.time_s <= target_pos + 0.008 {
                 voices.push(ClickVoice {
                     sound_idx: cur_sound_idx,
                     accent: b.accent,
                     pos: 0,
                 });
             }
-        }
         (target_pos, target_pos + chunk_s * base_speed)
     } else {
         let sp = stream_pos.unwrap();

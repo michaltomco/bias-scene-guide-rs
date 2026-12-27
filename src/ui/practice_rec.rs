@@ -400,17 +400,15 @@ fn resolve_active_practice_scope(a: &App) -> PracticeScope {
     } else {
         a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
     };
-    if a.loop_enabled {
-        if let Some((la, lb)) = a.loop_range {
-            if lb > la + 0.1 {
+    if a.loop_enabled
+        && let Some((la, lb)) = a.loop_range
+            && lb > la + 0.1 {
                 return PracticeScope::Loop {
                     start_s: la,
                     end_s: lb,
                     label: format!("Loop {}–{}", fmt_time(la), fmt_time(lb)),
                 };
             }
-        }
-    }
     let start_s = crate::practice_rec::resolve_full_song_start_s(a.cur_pos, dur);
     PracticeScope::FullSong {
         start_s,
@@ -770,11 +768,10 @@ pub(super) fn handle_practice_mix_change(a: &mut App, mix_mode: &str) {
     if !is_practice_reviewing(a) {
         return;
     }
-    if let Some(ref mut eng) = a.practice_engine {
-        if let Err(err) = eng.hot_swap_mix(mix_mode) {
+    if let Some(ref mut eng) = a.practice_engine
+        && let Err(err) = eng.hot_swap_mix(mix_mode) {
             eprintln!("practice mix hot-swap failed: {err}");
         }
-    }
     refresh_practice_ui(a);
 }
 
@@ -834,11 +831,10 @@ pub(super) fn step_practice_latency(app: &Rc<RefCell<App>>, delta: i32) {
     let next = prefs::clamp_practice_latency_ms(a.practice_latency_ms + delta);
     a.practice_latency_ms = next;
     let beats = current_practice_beat_times(&a);
-    if let Some(ref mut eng) = a.practice_engine {
-        if let Some(pass) = eng.session_mut().store_mut().selected_mut() {
+    if let Some(ref mut eng) = a.practice_engine
+        && let Some(pass) = eng.session_mut().store_mut().selected_mut() {
             let _ = pass.set_latency_offset_ms(next, &beats);
         }
-    }
     save_current_prefs(&a);
     refresh_practice_ui(&a);
 }
@@ -855,12 +851,11 @@ pub(super) fn apply_practice_auto_latency(app: &Rc<RefCell<App>>) {
                 .selected_mut()
                 .and_then(|pass| pass.auto_align_latency(&beats).ok().flatten())
         });
-    if let Some(ms) = detected {
-        if let Some(next) = prefs::auto_apply_practice_latency(a.practice_latency_ms, ms) {
+    if let Some(ms) = detected
+        && let Some(next) = prefs::auto_apply_practice_latency(a.practice_latency_ms, ms) {
             a.practice_latency_ms = next;
             save_current_prefs(&a);
         }
-    }
     refresh_practice_ui(&a);
 }
 
@@ -1427,8 +1422,8 @@ pub(super) fn refresh_practice_ui(a: &App) {
     }
 
     // Centered meta slot badge (count-in, error, or BIAS unavailable banner)
-    if let Some(ref lbl) = a.count_in_lbl {
-        if a.play_metro.count_in_status().is_none() {
+    if let Some(ref lbl) = a.count_in_lbl
+        && a.play_metro.count_in_status().is_none() {
             if let Some(ref ci) = a.practice_count_in_text {
                 lbl.set_text(ci);
                 lbl.set_visible(true);
@@ -1446,7 +1441,6 @@ pub(super) fn refresh_practice_ui(a: &App) {
                 lbl.set_visible(false);
             }
         }
-    }
 
     refresh_practice_toolbar_btn(a);
 

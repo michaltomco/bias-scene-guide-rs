@@ -139,7 +139,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         tl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
         row.append(&tl);
         if item.duration > 0.0 {
-            let dl = Label::builder().label(&fmt_time(item.duration)).build();
+            let dl = Label::builder().label(fmt_time(item.duration)).build();
             dl.add_css_class("song-row-dur");
             row.append(&dl);
         }
@@ -192,7 +192,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                 ir.append(&il);
                 let cap_pill = Label::builder()
-                    .label(&format!("{} · {}", inst_lbl, pset.scene_count()))
+                    .label(format!("{} · {}", inst_lbl, pset.scene_count()))
                     .build();
                 cap_pill.add_css_class("song-pill");
                 ir.append(&cap_pill);
@@ -266,12 +266,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         };
                         if let Some(pi) = pref {
                             let mut a = app_p.borrow_mut();
-                            if let Some(ref sc) = a.tab_score {
-                                if pi < sc.parts.len() {
+                            if let Some(ref sc) = a.tab_score
+                                && pi < sc.parts.len() {
                                     a.tab_part_idx = pi;
                                     recompute_tab_slots(&mut a);
                                 }
-                            }
                         }
                         if app_p.borrow().tabs_open {
                             refresh_tabs_widgets(&app_p);
@@ -737,8 +736,8 @@ pub(super) fn sync_app_after_preset_set_change(
         }
         if let Some(upd_id) = updated_id {
             let active_match = a.active_preset_set.as_ref().map(|s| s.id == upd_id).unwrap_or(false);
-            if active_match {
-                if let Some(new_set) = fresh_sets.iter().find(|s| s.id == upd_id).cloned() {
+            if active_match
+                && let Some(new_set) = fresh_sets.iter().find(|s| s.id == upd_id).cloned() {
                     a.preset_name = new_set.label.clone();
                     if !new_set.member_uuids.iter().any(|u| u == &a.preset_uuid) {
                         a.preset_uuid = new_set.member_uuids.first().cloned().unwrap_or_default();
@@ -758,7 +757,6 @@ pub(super) fn sync_app_after_preset_set_change(
                     refresh_edit_set_bar(&a);
                     a.auto_last_key = None;
                 }
-            }
         }
         next_inst
     };
@@ -906,7 +904,7 @@ pub(super) fn open_preset_set_dialog(
 
     let song_row = gtk4::Box::new(Orientation::Horizontal, 8);
     let song_lbl = Label::builder()
-        .label(&format!("Song: {song_title}"))
+        .label(format!("Song: {song_title}"))
         .xalign(0.0)
         .hexpand(true)
         .build();
@@ -1084,7 +1082,8 @@ pub(super) fn open_preset_set_dialog(
         show_all: false,
     }));
 
-    let rebuild_fn: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    type RebuildCbCell = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let rebuild_fn: RebuildCbCell = Rc::new(RefCell::new(None));
     let sync_save_btn = {
         let name_entry_c = name_entry.clone();
         let save_btn_c = save_btn.clone();
@@ -1162,7 +1161,7 @@ pub(super) fn open_preset_set_dialog(
                     let row = gtk4::Box::new(Orientation::Horizontal, 6);
                     row.add_css_class("pset-sel-row");
                     let range_lbl = Label::builder()
-                        .label(&preset_set_scene_range_label(idx))
+                        .label(preset_set_scene_range_label(idx))
                         .build();
                     range_lbl.add_css_class("pset-range-pill");
                     row.append(&range_lbl);
@@ -1380,7 +1379,7 @@ pub(super) fn open_preset_set_dialog(
             top.append(&origin_pill);
 
             let count_pill = Label::builder()
-                .label(&format!("{} Presets", c.member_uuids.len()))
+                .label(format!("{} Presets", c.member_uuids.len()))
                 .build();
             count_pill.add_css_class("song-pill");
             top.append(&count_pill);

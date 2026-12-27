@@ -385,14 +385,14 @@ pub fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
     }
     let mut env = vec![0.0f32; n_hops];
     let mut max_env = 0.0f32;
-    for h in 0..n_hops {
+    for (h, env_slot) in env.iter_mut().enumerate().take(n_hops) {
         let base = h * hop;
         let mut sq = 0.0f32;
         for &s in &mono[base..base + hop] {
             sq += s * s;
         }
         let r = (sq / hop as f32).sqrt();
-        env[h] = r;
+        *env_slot = r;
         if r > max_env {
             max_env = r;
         }
@@ -406,7 +406,7 @@ pub fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
 
     let mut att = vec![0.0f32; n_hops];
     let mut prev = mono[0];
-    for h in 0..n_hops {
+    for (h, att_slot) in att.iter_mut().enumerate().take(n_hops) {
         let base = h * hop;
         let mut sq = 0.0f32;
         for &s in &mono[base..base + hop] {
@@ -414,7 +414,7 @@ pub fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
             prev = s;
             sq += d * d;
         }
-        att[h] = (sq / hop as f32).sqrt();
+        *att_slot = (sq / hop as f32).sqrt();
     }
     let mut da = Vec::with_capacity(n_hops.saturating_sub(1));
     for h in 1..n_hops {

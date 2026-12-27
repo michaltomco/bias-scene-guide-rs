@@ -340,13 +340,12 @@ impl WetAudioHub {
                 s.stop();
             }
             let mut inner = inner_ref.lock().unwrap();
-            if let Some(ref f) = inner.worker_stop {
-                if Arc::ptr_eq(f, &stop_flag) {
+            if let Some(ref f) = inner.worker_stop
+                && Arc::ptr_eq(f, &stop_flag) {
                     inner.worker_running = false;
                     inner.worker_stop = None;
                     inner.active_stream_stop = None;
                 }
-            }
         });
     }
 }
@@ -562,7 +561,7 @@ impl AudioCapture for FakeAudioIo {
             }
             st.open_capture_count += 1;
             st.opened_sources.push(source);
-            let pending: Vec<CaptureEvent> = st.pending_events.drain(..).collect();
+            let pending: Vec<CaptureEvent> = std::mem::take(&mut st.pending_events);
             for ev in pending {
                 let _ = tx.send(ev);
             }

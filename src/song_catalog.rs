@@ -682,12 +682,11 @@ impl SongCatalog {
     ) -> Option<SongInfo> {
         let candidates = self.song_ids_for_preset(preset_name, preset_uuid, preset_bank);
         let inst = infer_instrument_from_bank(preset_bank);
-        if let Some(pref) = preferred_slug.filter(|s| !s.is_empty()) {
-            if candidates.iter().any(|c| c == pref) {
-                if let Some(info) = self.load_song_by_slug(pref, all_presets, inst) {
-                    return Some(info);
-                }
-            }
+        if let Some(pref) = preferred_slug.filter(|s| !s.is_empty())
+            && candidates.iter().any(|c| c == pref)
+            && let Some(info) = self.load_song_by_slug(pref, all_presets, inst)
+        {
+            return Some(info);
         }
         for slug in candidates {
             if let Some(info) = self.load_song_by_slug(&slug, all_presets, inst) {
@@ -876,12 +875,11 @@ impl SongCatalog {
             let before = records.len();
             records.retain(|r| !(r.id == set_id && r.origin == PresetSetOrigin::Manual));
             let dirty = records.len() != before;
-            if dirty {
-                if let Some(obj) = entry.as_object_mut() {
+            if dirty
+                && let Some(obj) = entry.as_object_mut() {
                     let prev_by_id = parse_prev_preset_sets_by_id(obj);
                     write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
                 }
-            }
             Ok(((), dirty))
         })
         .map_err(|e| e.to_string())
@@ -1020,11 +1018,10 @@ impl SongCatalog {
             let before = loops.len();
             loops.retain(|l| l.id != loop_id);
             let dirty = loops.len() != before;
-            if dirty {
-                if let Some(obj) = entry.as_object_mut() {
+            if dirty
+                && let Some(obj) = entry.as_object_mut() {
                     obj.insert("loops".to_string(), serialize_loops(&loops));
                 }
-            }
             Ok((loops, dirty))
         })
     }
@@ -1043,8 +1040,8 @@ impl SongCatalog {
         }
         self.with_raw(|raw| {
             let parts = raw.get("preset_tab_parts")?.as_object()?;
-            if !song_slug.is_empty() {
-                if let Some(idx) = parts
+            if !song_slug.is_empty()
+                && let Some(idx) = parts
                     .get(song_slug)
                     .and_then(|v| v.as_object())
                     .and_then(|m| m.get(preset_or_set_key))
@@ -1052,7 +1049,6 @@ impl SongCatalog {
                 {
                     return Some(idx as usize);
                 }
-            }
             parts
                 .get(preset_or_set_key)
                 .and_then(|v| v.as_u64())
@@ -1130,11 +1126,10 @@ impl SongCatalog {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut tc = parse_tabs_from_entry(entry);
             let dirty = f(&mut tc);
-            if dirty {
-                if let Some(obj) = entry.as_object_mut() {
+            if dirty
+                && let Some(obj) = entry.as_object_mut() {
                     write_tabs_into_song_obj(obj, &tc);
                 }
-            }
             Ok((tc, dirty))
         })
     }
@@ -1286,18 +1281,15 @@ impl SongCatalog {
                     if p == dest {
                         continue;
                     }
-                    if p.file_stem().and_then(|s| s.to_str()) == Some("tab") {
-                        if let Some(ex) = p.extension().and_then(|s| s.to_str()) {
-                            if SUPPORTED_TAB_EXTS.contains(&ex.to_ascii_lowercase().as_str()) {
-                                if let Err(re) = fs::remove_file(&p) {
+                    if p.file_stem().and_then(|s| s.to_str()) == Some("tab")
+                        && let Some(ex) = p.extension().and_then(|s| s.to_str())
+                            && SUPPORTED_TAB_EXTS.contains(&ex.to_ascii_lowercase().as_str())
+                                && let Err(re) = fs::remove_file(&p) {
                                     eprintln!(
                                         "failed to remove superseded tab file '{}': {re}",
                                         p.display()
                                     );
                                 }
-                            }
-                        }
-                    }
                 }
             }
             Err(re) => {
@@ -1316,28 +1308,24 @@ impl SongCatalog {
             let mut tc = parse_tabs_from_entry(entry);
             let old_rel = std::mem::take(&mut tc.file);
             let dirty = !old_rel.is_empty();
-            if dirty {
-                if let Some(obj) = entry.as_object_mut() {
+            if dirty
+                && let Some(obj) = entry.as_object_mut() {
                     write_tabs_into_song_obj(obj, &tc);
                 }
-            }
             Ok(((tc, old_rel), dirty))
         })?;
-        if !old_rel.is_empty() {
-            if let (Ok(root), Ok(target)) = (
+        if !old_rel.is_empty()
+            && let (Ok(root), Ok(target)) = (
                 fs::canonicalize(&self.songs_dir),
                 fs::canonicalize(self.songs_dir.join(&old_rel)),
-            ) {
-                if target.starts_with(&root) && target.is_file() {
-                    if let Err(re) = fs::remove_file(&target) {
+            )
+                && target.starts_with(&root) && target.is_file()
+                    && let Err(re) = fs::remove_file(&target) {
                         eprintln!(
                             "failed to remove tab file '{}': {re}",
                             target.display()
                         );
                     }
-                }
-            }
-        }
         Ok(updated)
     }
 }
@@ -1618,7 +1606,9 @@ fn resolve_song_preset_sets(entry: &Value, linked: &LinkedPresets) -> Vec<Preset
     // Auto-group remaining unclaimed presets matching "<base> (k/N)" within same bank and instrument
     let mut auto_sets: Vec<PresetSet> = Vec::new();
     for (inst, list) in [("bass", &linked.bass), ("guitar", &linked.guitar)] {
-        let mut groups: BTreeMap<(String, String, usize), Vec<(usize, String, &PresetInfo)>> =
+        type SeriesGroupKey = (String, String, usize);
+        type SeriesGroupEntry<'a> = (usize, String, &'a PresetInfo);
+        let mut groups: BTreeMap<SeriesGroupKey, Vec<SeriesGroupEntry<'_>>> =
             BTreeMap::new();
         for p in list {
             if claimed.contains(&p.uuid) {
@@ -2328,8 +2318,8 @@ fn song_ids_for_preset_in_value(
         }
     };
     let uuid = preset_uuid.trim();
-    if !uuid.is_empty() {
-        if let Some(val) = raw.get("preset_links").and_then(|v| v.get(uuid)) {
+    if !uuid.is_empty()
+        && let Some(val) = raw.get("preset_links").and_then(|v| v.get(uuid)) {
             for linked_slug in parse_preset_link_slugs(val) {
                 if songs
                     .iter()
@@ -2339,7 +2329,6 @@ fn song_ids_for_preset_in_value(
                 }
             }
         }
-    }
     if !out.is_empty() {
         return out;
     }
@@ -2396,11 +2385,10 @@ fn parse_preset_link_slugs(val: &Value) -> Vec<String> {
 }
 
 fn add_preset_link_in_value(raw: &mut Value, preset_uuid: &str, slug: &str) -> bool {
-    if !raw.get("preset_links").map(|v| v.is_object()).unwrap_or(false) {
-        if let Some(obj) = raw.as_object_mut() {
+    if !raw.get("preset_links").map(|v| v.is_object()).unwrap_or(false)
+        && let Some(obj) = raw.as_object_mut() {
             obj.insert("preset_links".to_string(), json!({}));
         }
-    }
     let Some(links) = raw.get_mut("preset_links").and_then(|v| v.as_object_mut()) else {
         return false;
     };
@@ -2417,11 +2405,10 @@ fn add_preset_link_in_value(raw: &mut Value, preset_uuid: &str, slug: &str) -> b
 }
 
 fn ensure_song_entry_in_value(raw: &mut Value, slug: &str) -> bool {
-    if !raw.get("songs").map(|v| v.is_array()).unwrap_or(false) {
-        if let Some(obj) = raw.as_object_mut() {
+    if !raw.get("songs").map(|v| v.is_array()).unwrap_or(false)
+        && let Some(obj) = raw.as_object_mut() {
             obj.insert("songs".to_string(), json!([]));
         }
-    }
     let Some(songs) = raw.get_mut("songs").and_then(|v| v.as_array_mut()) else {
         return false;
     };

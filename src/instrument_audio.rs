@@ -206,16 +206,14 @@ impl InstrumentAudioWorker {
                         }
                     }
                     if let Some(id) = known_id {
-                        if let Some(muted) = set_mute {
-                            if set_stream_mute(id, muted).is_err() {
+                        if let Some(muted) = set_mute
+                            && set_stream_mute(id, muted).is_err() {
                                 refresh = true;
                             }
-                        }
-                        if let Some(pct) = set_vol {
-                            if set_stream_volume(id, pct).is_err() {
+                        if let Some(pct) = set_vol
+                            && set_stream_volume(id, pct).is_err() {
                                 refresh = true;
                             }
-                        }
                     }
                 }
 
