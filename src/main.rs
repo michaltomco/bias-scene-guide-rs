@@ -8,6 +8,7 @@ mod metronome;
 mod midi;
 mod mpv;
 mod prefs;
+mod prototype_recall_buffer;
 mod rec_audio;
 mod rec_engine;
 mod rec_store;
@@ -36,6 +37,7 @@ pub struct RecordLaunchRequest {
 
 enum CliAction {
     RunGui { record: Option<RecordLaunchRequest> },
+    PrototypeRecall { initial_variant: Option<String> },
     SyncExport,
     SyncRestore,
     SyncMidi { write_live: bool, force: bool },
@@ -86,6 +88,17 @@ fn parse_args() -> CliAction {
                 return CliAction::RunGui {
                     record: Some(parse_record_target(target)),
                 };
+            }
+            "--prototype-recall" => {
+                let initial_variant = args.get(1).map(|s| s.to_string());
+                return CliAction::PrototypeRecall { initial_variant };
+            }
+            s if s.starts_with("--prototype-recall=") => {
+                let initial_variant = s
+                    .strip_prefix("--prototype-recall=")
+                    .filter(|v| !v.is_empty())
+                    .map(|v| v.to_string());
+                return CliAction::PrototypeRecall { initial_variant };
             }
             "separate" | "--separate" => {
                 return CliAction::Separate {
@@ -139,6 +152,9 @@ fn main() {
         }
         CliAction::Separate { args } => {
             std::process::exit(stems::cmd_separate(&args));
+        }
+        CliAction::PrototypeRecall { initial_variant } => {
+            prototype_recall_buffer::run(initial_variant.as_deref());
         }
         CliAction::RunGui { record } => {
             let lock_path = util::runtime_dir().join("bias-guide.lock");

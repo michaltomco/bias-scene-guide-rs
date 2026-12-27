@@ -270,7 +270,7 @@ fn reorder_preset_set_members(members: &mut Vec<String>, idx: usize, delta: isiz
     true
 }
 
-const APP_CSS: &str = r#"
+pub(crate) const APP_CSS: &str = r#"
 window { background: #191919; color: #efefef; border: 0; border-radius: 0; }
 label { font: 14px sans-serif; }
 button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; padding: 0; min-width: 24px; min-height: 24px; }
