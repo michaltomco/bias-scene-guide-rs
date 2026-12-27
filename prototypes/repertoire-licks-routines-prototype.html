@@ -1,0 +1,3407 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE (throwaway, ticket #68, parent map #45):
+  "Three structurally different UI/navigation variants for shared Repertoire, Lick Library,
+   and Practice Routine workflows inside Fretline's compact Play-mode shell (520px card width),
+   switchable via ?variant=A|B|C (default A)."
+
+  Variants:
+    A — Unified Songs Sheet (`Songs | Repertoire | Licks | Routines`) + Row 3 Routine Pill + Recall expandable tray
+    B — Purpose-Split Popovers (`Catalog | Repertoire` expandable lens + header `Practice ▾` popover + Top Routine Dock + Recall segmented switch)
+    C — Unified Command Overlay (`Ctrl+K` / `/`, `Suggested Next` landing, priority-grouped Repertoire + Bottom Setlist Footer Rail + Recall 1-click `+ Lick`)
+
+  All state lives in memory only. No external dependencies or persistence.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repertoire, Lick Library &amp; Practice Routines Prototype (#68) — Variants A / B / C</title>
+<style>
+  :root {
+    --bg-win: #191919;
+    --bg-panel: #222222;
+    --bg-deep: #161616;
+    --bg-tab: #121212;
+    --bg-pop: #1e1e1e;
+    --bg-btn: #2c2c2c;
+    --bg-btn-hov: #383838;
+    --bd-sub: #2b2b2b;
+    --bd-mid: #363636;
+    --bd-hi: #444444;
+    --fg: #efefef;
+    --fg-mut: #b0b0b0;
+    --fg-dim: #888888;
+    --fg-faint: #6a6a6a;
+    --amber: #ea9e24;
+    --amber-hi: #f6b84a;
+    --amber-bg: rgba(234, 158, 36, 0.14);
+    --red: #eb5752;
+    --red-soft: #f08a86;
+    --red-bg: rgba(235, 87, 82, 0.14);
+    --green: #d8a94c;
+    --green-soft: #f3d289;
+    --green-bg: rgba(234, 158, 36, 0.10);
+    --cyan: #ea9e24;
+    --cyan-soft: #f6b84a;
+    --cyan-bg: rgba(234, 158, 36, 0.14);
+    --violet: #b0a084;
+    --violet-bg: rgba(255, 255, 255, 0.06);
+    --coral: #e07557;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #0f0f0f;
+    color: var(--fg);
+    font: 13px/1.35 var(--sans);
+    min-height: 100vh;
+  }
+  body {
+    padding: 0 12px 92px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  button, input, select, textarea { font-family: inherit; }
+  button { cursor: pointer; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  /* ── Prototype Harness Bar (outside simulated app) ─────────────────────── */
+  .harness {
+    width: 100%;
+    max-width: 1280px;
+    background: #151922;
+    border: 1px solid #263042;
+    border-top: none;
+    border-radius: 0 0 10px 10px;
+    padding: 8px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px 14px;
+    font-size: 11px;
+    color: #b8c4d6;
+  }
+  .h-badge {
+    background: #273d60;
+    color: #e3eeff;
+    font: 700 10px var(--mono);
+    letter-spacing: 0.4px;
+    padding: 3px 7px;
+    border-radius: 4px;
+    text-transform: uppercase;
+  }
+  .h-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .h-lbl {
+    font: 700 10px var(--sans);
+    letter-spacing: 0.4px;
+    color: #798aa4;
+    text-transform: uppercase;
+    margin-right: 2px;
+  }
+  .h-btn {
+    background: #1e2531;
+    color: #dbe4f3;
+    border: 1px solid #334056;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font: 600 11px var(--sans);
+    height: 24px;
+    white-space: nowrap;
+  }
+  .h-btn:hover:not(:disabled) { background: #2a3447; }
+  .h-btn.on { background: #344f7a; border-color: #6389c7; color: #fff; }
+  .h-btn.warn-on { background: rgba(235, 87, 82, 0.2); border-color: var(--red); color: #ffc5c3; }
+  .h-btn.amber-on { background: rgba(234, 158, 36, 0.2); border-color: var(--amber); color: #ffd98a; }
+  .h-btn.cyan-on { background: rgba(234, 158, 36, 0.2); border-color: var(--amber); color: #ffd98a; }
+
+  /* ── Simulated Fretline Play-Mode Card ─────────────────────────────────── */
+  .app-shell {
+    width: 520px;
+    max-width: calc(100vw - 24px);
+    background: var(--bg-win);
+    border: 1px solid #2f2f2f;
+    border-radius: 10px;
+    box-shadow: 0 20px 54px rgba(0, 0, 0, 0.72);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    position: relative;
+    transition: width 150ms ease;
+    overflow: visible;
+  }
+
+  /* Header Bar */
+  .app-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+  }
+  .hdr-start { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .hdr-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .hdr-end { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }
+
+  .recall-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--bg-btn);
+    border: 1px solid var(--bd-mid);
+    color: var(--fg-mut);
+    border-radius: 999px;
+    padding: 0 8px;
+    height: 24px;
+    font: 600 11px var(--mono);
+    white-space: nowrap;
+  }
+  .recall-pill:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .recall-pill.open { border-color: var(--cyan); color: var(--cyan-soft); background: var(--cyan-bg); }
+  .recall-pill.idle { color: var(--amber-hi); border-color: rgba(234, 158, 36, 0.45); }
+  .recall-pill.nobias { color: var(--red-soft); border-color: rgba(235, 87, 82, 0.45); background: var(--red-bg); }
+  .recall-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--red);
+    box-shadow: 0 0 6px rgba(235, 87, 82, 0.7);
+  }
+  .recall-pill.idle .recall-dot { background: var(--amber); box-shadow: none; }
+  .recall-pill.nobias .recall-dot { display: none; }
+
+  .song-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--fg);
+    padding: 3px 8px;
+    font: 700 13px var(--sans);
+    max-width: 100%;
+    min-width: 0;
+  }
+  .song-btn:hover { background: var(--bg-panel); border-color: var(--bd-sub); }
+  .song-btn.open { background: var(--bg-panel); border-color: var(--amber); }
+  .song-btn .title-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .song-btn .chev { color: var(--fg-dim); font-size: 10px; flex-shrink: 0; }
+  .kbd-hint {
+    font: 600 9px var(--mono);
+    color: var(--fg-dim);
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-mid);
+    border-radius: 3px;
+    padding: 1px 4px;
+    flex-shrink: 0;
+  }
+
+  .lick-mode-badge {
+    font: 700 9px var(--mono);
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    color: #0b2221;
+    background: var(--cyan);
+    padding: 1px 5px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .back-song-pill {
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-hi);
+    color: var(--cyan-soft);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font: 600 10px var(--sans);
+    white-space: nowrap;
+    max-width: 130px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .back-song-pill:hover { border-color: var(--cyan); color: #fff; }
+
+  .hdr-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg-mut);
+    border-radius: 6px;
+    height: 24px;
+    min-width: 24px;
+    padding: 0 6px;
+    font: 600 11px var(--sans);
+    white-space: nowrap;
+  }
+  .hdr-icon-btn:hover { background: var(--bg-panel); color: var(--fg); }
+  .hdr-icon-btn.open { background: var(--bg-panel); border-color: var(--bd-hi); color: var(--fg); }
+  .hdr-icon-btn.active-routine {
+    background: var(--cyan-bg);
+    border-color: var(--cyan);
+    color: var(--cyan-soft);
+  }
+  .hdr-icon-btn.due {
+    background: var(--amber-bg);
+    border-color: var(--amber);
+    color: var(--amber-hi);
+  }
+
+  /* ── Variant B Top Routine / Playlist Dock ────────────────────────────── */
+  .top-routine-dock {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    background: #221c12;
+    border: 1px solid rgba(234, 158, 36, 0.42);
+    border-radius: 6px;
+    padding: 3px 6px;
+    min-height: 30px;
+    font-size: 11px;
+  }
+  .top-routine-dock.due {
+    background: #282012;
+    border-color: var(--amber);
+  }
+  .top-routine-dock.playlist {
+    background: #221c12;
+    border-color: rgba(234, 158, 36, 0.42);
+  }
+  .top-routine-dock.playlist .dock-prog {
+    color: var(--amber-hi);
+    background: rgba(234, 158, 36, 0.18);
+  }
+  .top-routine-dock.playlist .dock-btn.on {
+    background: rgba(234, 158, 36, 0.22);
+    border-color: var(--amber);
+    color: #ffe3a8;
+  }
+  .dock-prog-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+    color: inherit;
+    text-align: left;
+    overflow: hidden;
+  }
+  .dock-prog-btn:hover .dock-title { color: #f0dfff; }
+  .dock-prog {
+    font: 700 10px var(--mono);
+    color: var(--amber-hi);
+    background: rgba(234, 158, 36, 0.16);
+    border-radius: 4px;
+    padding: 1px 5px;
+    flex-shrink: 0;
+  }
+  .top-routine-dock.due .dock-prog { color: var(--amber-hi); background: rgba(234, 158, 36, 0.2); }
+  .dock-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .dock-title {
+    font-weight: 700;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dock-note {
+    color: var(--fg-dim);
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dock-timer {
+    font: 600 11px var(--mono);
+    color: var(--cyan-soft);
+    flex-shrink: 0;
+  }
+  .top-routine-dock.due .dock-timer { color: var(--amber-hi); font-weight: 700; }
+  .dock-btn {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--bd-hi);
+    color: var(--fg);
+    border-radius: 4px;
+    height: 20px;
+    min-width: 20px;
+    padding: 0 5px;
+    font: 600 10px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .dock-btn:hover { background: rgba(255, 255, 255, 0.14); }
+  .dock-btn.pulse {
+    background: var(--amber);
+    border-color: var(--amber-hi);
+    color: #141008;
+    font-weight: 700;
+  }
+
+  /* ── Player Panel (Rows 1–4) ───────────────────────────────────────────── */
+  .player-panel {
+    background: var(--bg-panel);
+    border: 1px solid var(--bd-sub);
+    border-radius: 8px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  /* Row 1: Mix Bar */
+  .mix-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+  .mix-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg-dim);
+    border-radius: 4px;
+    height: 22px;
+    padding: 0 6px;
+    font: 600 10px var(--mono);
+    white-space: nowrap;
+  }
+  .mix-btn:hover:not(:disabled) { background: var(--bg-btn); color: var(--fg); }
+  .mix-btn.on { background: var(--bg-btn); border-color: var(--amber); color: var(--amber-hi); }
+  .mix-sep { width: 1px; height: 12px; background: var(--bd-mid); margin: 0 3px; }
+  .lick-audio-note {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 22px;
+    font: 600 10px var(--mono);
+    color: var(--amber-hi);
+    background: rgba(234, 158, 36, 0.08);
+    border: 1px dashed rgba(234, 158, 36, 0.35);
+    border-radius: 4px;
+  }
+
+  /* Row 2: Playback Timeline */
+  .timeline-wrap { position: relative; height: 26px; width: 100%; }
+  .timeline-canvas {
+    width: 100%;
+    height: 26px;
+    display: block;
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-sub);
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  /* Row 3: Meta (time_cur | centered badge/pill | time_tot) */
+  .meta-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    min-height: 20px;
+  }
+  .tcode { font: 600 11px var(--mono); color: var(--fg-dim); white-space: nowrap; }
+  .meta-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .count-in-badge {
+    background: var(--amber);
+    color: #141008;
+    font: 800 10px var(--mono);
+    padding: 1px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+  }
+  .ramp-pill {
+    background: var(--cyan-bg);
+    border: 1px solid rgba(92, 189, 184, 0.5);
+    color: var(--cyan-soft);
+    font: 700 10px var(--mono);
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .r3-routine-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #241e13;
+    border: 1px solid rgba(234, 158, 36, 0.5);
+    color: var(--amber-hi);
+    font: 700 10px var(--mono);
+    padding: 1px 7px;
+    border-radius: 999px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .r3-routine-pill:hover { border-color: var(--amber); color: #fff; }
+  .r3-routine-pill.due {
+    background: #2f230f;
+    border-color: var(--amber);
+    color: var(--amber-hi);
+  }
+  .r3-routine-pill.open { background: var(--amber); color: #161006; border-color: var(--amber); }
+
+  /* Row 4: Controls (compact & zero-overflow at 520px) */
+  .controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+  .ctrl-grp { display: flex; align-items: center; gap: 2px; min-width: 0; }
+  .cbtn {
+    background: var(--bg-btn);
+    border: 1px solid var(--bd-sub);
+    color: var(--fg-mut);
+    border-radius: 5px;
+    height: 24px;
+    min-width: 22px;
+    padding: 0 5px;
+    font: 600 10px var(--sans);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+  }
+  .cbtn:hover { background: var(--bg-btn-hov); color: var(--fg); }
+  .cbtn.play { background: var(--amber); border-color: var(--amber-hi); color: #161006; min-width: 28px; font-weight: 800; }
+  .cbtn.rec { color: var(--red-soft); border-color: rgba(235, 87, 82, 0.35); }
+  .cbtn.scene-on { background: rgba(234, 158, 36, 0.22); border-color: var(--amber); color: #fff; }
+  .cbtn.sm { font-size: 9.5px; padding: 0 4px; min-width: 19px; }
+
+  /* ── Variant C Bottom Setlist Footer Rail ──────────────────────────────── */
+  .bottom-setlist-rail {
+    position: relative;
+    background: #1e1911;
+    border: 1px solid rgba(234, 158, 36, 0.42);
+    border-radius: 7px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .bottom-setlist-rail.due { border-color: var(--amber); background: #241d11; }
+  .rail-progress-track { height: 2px; width: 100%; background: rgba(255, 255, 255, 0.08); }
+  .rail-progress-fill { height: 100%; background: var(--cyan); transition: width 200ms linear; }
+  .bottom-setlist-rail.due .rail-progress-fill { background: var(--amber); }
+  .rail-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+  .rail-title-btn {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    color: var(--fg);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
+    padding: 1px 0;
+    overflow: hidden;
+  }
+  .rail-title-btn:hover { color: var(--cyan-soft); }
+  .rail-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rail-time { font: 600 10px var(--mono); color: var(--fg-dim); white-space: nowrap; }
+  .bottom-setlist-rail.due .rail-time { color: var(--amber-hi); font-weight: 700; }
+
+  /* ── Floating Popovers & Overlays (respecting DropdownAlign::Start/End) ── */
+  .popover {
+    position: absolute;
+    top: 44px;
+    background: var(--bg-pop);
+    border: 1px solid var(--bd-hi);
+    border-radius: 9px;
+    box-shadow: 0 22px 58px rgba(0, 0, 0, 0.85);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    max-height: 520px;
+  }
+  .popover.align-center {
+    left: 12px;
+    right: 12px;
+  }
+  .popover.align-start {
+    left: 12px;
+    width: min(560px, calc(100% - 24px));
+  }
+  .popover.align-end {
+    right: 12px;
+    width: min(440px, calc(100% - 24px));
+  }
+  .popover.anchor-r3 {
+    top: auto;
+    bottom: 64px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(390px, calc(100% - 24px));
+  }
+  .popover.anchor-rail {
+    top: auto;
+    bottom: 44px;
+    left: 12px;
+    right: 12px;
+  }
+  .popover.anchor-dock {
+    top: 80px;
+    left: 12px;
+    right: 12px;
+  }
+
+  .pop-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--bd-sub);
+    background: #1a1a1a;
+  }
+  .pop-title { font: 700 12px var(--sans); color: var(--fg); display: flex; align-items: center; gap: 6px; }
+  .pop-body {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow-y: auto;
+    max-height: 440px;
+  }
+  .pop-close {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg-dim);
+    border-radius: 4px;
+    width: 22px;
+    height: 22px;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .pop-close:hover { background: var(--bg-btn); color: var(--fg); }
+
+  /* Mode Segment Strip */
+  .seg-strip {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    padding: 2px;
+  }
+  .seg-tab {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: var(--fg-dim);
+    border-radius: 4px;
+    padding: 4px 8px;
+    font: 700 11px var(--sans);
+    white-space: nowrap;
+  }
+  .seg-tab:hover { color: var(--fg); background: rgba(255, 255, 255, 0.04); }
+  .seg-tab.on { background: var(--bg-btn); color: var(--fg); box-shadow: inset 0 0 0 1px var(--bd-hi); }
+
+  /* Search / Inputs */
+  .inp, .sel {
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-mid);
+    color: var(--fg);
+    border-radius: 5px;
+    padding: 4px 7px;
+    font-size: 11.5px;
+    outline: none;
+  }
+  .inp:focus, .sel:focus { border-color: var(--cyan); }
+  .inp-row { display: flex; align-items: center; gap: 5px; }
+  .inp-row .inp { flex: 1; min-width: 0; }
+
+  /* Summary Strip & Chips */
+  .summary-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font: 600 10.5px var(--mono);
+    color: var(--fg-mut);
+  }
+  .chip-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    padding-bottom: 1px;
+    scrollbar-width: thin;
+  }
+  .chip {
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-mid);
+    color: var(--fg-mut);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font: 600 10.5px var(--sans);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .chip:hover { color: var(--fg); border-color: var(--bd-hi); }
+  .chip.on { background: var(--amber-bg); border-color: var(--amber); color: var(--amber-hi); }
+  .chip.cyan.on { background: var(--cyan-bg); border-color: var(--cyan); color: var(--cyan-soft); }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font: 700 9.5px var(--mono);
+    border-radius: 4px;
+    padding: 1px 5px;
+    white-space: nowrap;
+    border: 1px solid transparent;
+  }
+  .b-new { color: var(--fg-dim); background: rgba(255,255,255,0.06); border-color: var(--bd-mid); }
+  .b-learning { color: var(--amber-hi); background: var(--amber-bg); border-color: rgba(234,158,36,0.45); }
+  .b-cleanslow { color: var(--amber-hi); background: var(--amber-bg); border-color: rgba(234,158,36,0.45); }
+  .b-mastered { color: #f3d289; background: rgba(234,158,36,0.10); border-color: rgba(234,158,36,0.35); }
+  .b-noloops { color: var(--fg-mut); background: rgba(255,255,255,0.04); border-color: var(--bd-mid); border-style: dashed; }
+  .b-due { color: var(--amber-hi); background: var(--amber-bg); border-color: rgba(234,158,36,0.45); }
+  .b-rusty { color: var(--red-soft); background: var(--red-bg); border-color: rgba(235,87,82,0.5); }
+  .b-fresh { color: var(--fg-dim); background: transparent; border-color: var(--bd-sub); }
+  .b-inst { color: var(--fg-mut); background: #262626; border-color: var(--bd-mid); }
+  .b-preset { color: var(--fg-mut); background: #262626; border-color: var(--bd-mid); }
+  .b-missing { color: var(--red-soft); background: var(--red-bg); border-color: var(--red); }
+
+  /* Rows & Cards */
+  .list-col { display: flex; flex-direction: column; gap: 4px; }
+  .row-card {
+    background: #242424;
+    border: 1px solid var(--bd-sub);
+    border-radius: 6px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .row-card:hover { border-color: var(--bd-hi); }
+  .row-card.active { border-color: var(--amber); background: #241e13; }
+  .card-click-hdr {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .row-card.missing { opacity: 0.62; border-style: dashed; border-color: rgba(235,87,82,0.5); }
+  .row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .row-title {
+    font: 700 12px var(--sans);
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .row-meta {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    font-size: 10.5px;
+    color: var(--fg-dim);
+  }
+  .row-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .sm-btn {
+    background: var(--bg-btn);
+    border: 1px solid var(--bd-mid);
+    color: var(--fg-mut);
+    border-radius: 4px;
+    padding: 2px 7px;
+    font: 600 10.5px var(--sans);
+    white-space: nowrap;
+  }
+  .sm-btn:hover:not(:disabled) { background: var(--bg-btn-hov); color: var(--fg); }
+  .sm-btn.primary { background: var(--amber); border-color: var(--amber-hi); color: #161006; font-weight: 700; }
+  .sm-btn.primary:hover { background: var(--amber-hi); color: #161006; }
+  .sm-btn.cyan { background: var(--amber-bg); border-color: rgba(234,158,36,0.52); color: var(--amber-hi); }
+  .sm-btn.danger { color: var(--fg-dim); border-color: var(--bd-mid); background: var(--bg-btn); }
+  .sm-btn.danger:hover { color: var(--red-soft); border-color: rgba(235,87,82,0.5); background: var(--red-bg); }
+  .sm-btn.fav-on { color: var(--amber-hi); border-color: var(--amber); background: var(--amber-bg); }
+  .sm-btn.icon-btn {
+    padding: 2px 6px;
+    min-width: 24px;
+    height: 21px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Expandable loop sub-rows (Variant B) */
+  .sub-loops {
+    border-top: 1px solid var(--bd-sub);
+    margin-top: 2px;
+    padding-top: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .pl-inline-picker {
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-mid);
+    border-radius: 6px;
+    padding: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pl-inline-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .pl-pick-row {
+    width: 100%;
+    background: #1d1d1d;
+    border: 1px solid var(--bd-sub);
+    border-radius: 4px;
+    padding: 4px 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--fg);
+    font-size: 11.5px;
+    text-align: left;
+  }
+  .pl-pick-row:hover { background: #262626; border-color: var(--cyan); }
+  .pl-pick-row .pl-pick-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pl-pick-row .pl-pick-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .sub-loop-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 3px 6px;
+    background: #1b1b1b;
+    border: 1px solid var(--bd-sub);
+    border-radius: 4px;
+    font-size: 11px;
+  }
+  .sub-loop-row:hover { border-color: var(--bd-hi); }
+
+  /* Segmented mastery bar (Variant C) */
+  .seg-mastery-bar { display: flex; gap: 2px; height: 5px; width: 64px; flex-shrink: 0; }
+  .seg-m { flex: 1; border-radius: 2px; background: #383838; }
+  .seg-m.learning { background: var(--amber); }
+  .seg-m.cleanslow { background: var(--cyan); }
+  .seg-m.mastered { background: var(--green); }
+
+  /* Group header (Variant C) */
+  .group-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font: 700 10px var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--fg-dim);
+    margin-top: 4px;
+    padding-bottom: 2px;
+    border-bottom: 1px solid var(--bd-sub);
+  }
+
+  /* Miniature waveform (Variant C Licks) */
+  .mini-wave { width: 72px; height: 18px; display: block; background: var(--bg-deep); border-radius: 3px; flex-shrink: 0; }
+
+  /* Recall Buffer Popover */
+  .recall-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+  }
+  .nobias-banner {
+    background: var(--red-bg);
+    border: 1px solid rgba(235, 87, 82, 0.55);
+    color: #ffc8c6;
+    border-radius: 6px;
+    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .recall-wave-wrap {
+    position: relative;
+    background: var(--bg-deep);
+    border: 1px solid var(--bd-mid);
+    border-radius: 6px;
+    padding: 4px;
+  }
+  .recall-wave-canvas { width: 100%; height: 68px; display: block; }
+  .recall-rail {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .lick-tray {
+    background: #221c12;
+    border: 1px solid rgba(234, 158, 36, 0.42);
+    border-radius: 6px;
+    padding: 7px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .toast {
+    background: #241e13;
+    border: 1px solid var(--amber);
+    color: #ffe3a8;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  /* Summary Modal inside App Shell */
+  .summary-card {
+    background: #221c12;
+    border: 1px solid var(--amber);
+    border-radius: 8px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  /* ── Live State Inspector ──────────────────────────────────────────────── */
+  .inspector {
+    width: 1040px;
+    max-width: calc(100vw - 24px);
+    background: #141414;
+    border: 1px solid #282828;
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .insp-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    background: #1a1a1a;
+    border-bottom: 1px solid #262626;
+    font: 700 10.5px var(--mono);
+    color: var(--fg-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    cursor: pointer;
+  }
+  .insp-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+    gap: 6px;
+    padding: 8px;
+  }
+  .insp-cell {
+    background: #1b1b1b;
+    border: 1px solid #262626;
+    border-radius: 5px;
+    padding: 5px 7px;
+  }
+  .insp-cell.changed { border-color: var(--amber); background: #221d14; }
+  .insp-k { font: 700 9.5px var(--mono); color: var(--fg-dim); text-transform: uppercase; }
+  .insp-v { font: 600 11px var(--mono); color: var(--fg); margin-top: 2px; word-break: break-word; }
+
+  /* ── Floating Bottom Variant Switcher ──────────────────────────────────── */
+  .proto-switcher {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 100;
+    background: #111622;
+    border: 1px solid #3c5480;
+    border-radius: 999px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.78);
+    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #e6eeff;
+  }
+  .ps-btn {
+    background: #1f2a40;
+    border: 1px solid #3c5480;
+    color: #e6eeff;
+    border-radius: 999px;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+  }
+  .ps-btn:hover { background: #2e4163; }
+  .ps-lbl { display: flex; align-items: center; gap: 6px; padding: 0 4px; font-weight: 700; white-space: nowrap; }
+  .ps-key {
+    background: var(--amber);
+    color: #161006;
+    font: 800 11px var(--mono);
+    border-radius: 999px;
+    padding: 1px 7px;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Prototype Harness Bar (outside simulated app card) -->
+  <div class="harness" id="harnessBar">
+    <span class="h-badge">PROTOTYPE #68</span>
+    <div class="h-group">
+      <span class="h-lbl">Width</span>
+      <button class="h-btn" data-width="520">520px</button>
+      <button class="h-btn" data-width="720">720px</button>
+      <button class="h-btn" data-width="1040">1040px</button>
+    </div>
+    <div class="h-group">
+      <span class="h-lbl">Open</span>
+      <button class="h-btn" id="hOpenPicker">Picker</button>
+      <button class="h-btn" id="hOpenRecall">Recall Buffer</button>
+      <button class="h-btn" id="hStartTimed">Start Timed Routine</button>
+      <button class="h-btn" id="hStartSetlist">Start Setlist</button>
+      <button class="h-btn" id="hStartPlaylist">Play Playlist</button>
+    </div>
+    <div class="h-group">
+      <span class="h-lbl">Recall</span>
+      <button class="h-btn" data-recall="rec">Rec 4:12</button>
+      <button class="h-btn" data-recall="idle">Idle</button>
+      <button class="h-btn" data-recall="nobias">No BIAS</button>
+    </div>
+    <div class="h-group">
+      <span class="h-lbl">Row 3</span>
+      <button class="h-btn" id="hToggleRamp">Speed Ramp</button>
+      <button class="h-btn" id="hToggleCountIn">Count-In</button>
+    </div>
+    <div class="h-group">
+      <span class="h-lbl">Routine / PL</span>
+      <button class="h-btn" id="hTriggerDue">0:00 Soft Cue</button>
+      <button class="h-btn" id="hFinishRoutine">Finish → Summary</button>
+      <button class="h-btn" id="hSongEndNext">Song End → Auto-Next</button>
+    </div>
+  </div>
+
+  <!-- Simulated Play-Mode App Card -->
+  <div class="app-shell" id="appShell"></div>
+
+  <!-- Live State Inspector -->
+  <div class="inspector">
+    <div class="insp-hdr" id="inspToggle">
+      <span>Live State Inspector</span>
+      <span id="inspToggleLbl">▾ hide</span>
+    </div>
+    <div class="insp-grid" id="inspGrid"></div>
+  </div>
+
+  <!-- Floating Bottom Variant Switcher -->
+  <div class="proto-switcher" aria-label="Prototype Variant Switcher">
+    <button class="ps-btn" id="psPrev" title="Previous variant (←)">←</button>
+    <div class="ps-lbl" id="psLbl"></div>
+    <button class="ps-btn" id="psNext" title="Next variant (→)">→</button>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  const VARIANTS = [
+    { key: "A", name: "Unified Songs Sheet + Row 3 Pill" },
+    { key: "B", name: "Purpose-Split + Playlists + Top Dock" },
+    { key: "C", name: "Command Overlay + Bottom Rail" },
+  ];
+
+  // Crisp 11×11 Load icon: upward triangle above a horizontal bar
+  const ICON_LOAD = `<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.8L10.6 7.5H1.4Z" fill="currentColor"/><rect x="1.4" y="9" width="9.2" height="1.6" rx="0.5" fill="currentColor"/></svg>`;
+
+  // ── Seed Data (in-memory only) ───────────────────────────────────────────
+  const initialSongs = () => [
+    {
+      slug: "schism",
+      title: "Schism",
+      instrument: "Bass",
+      tuning: "Drop D",
+      duration: 407,
+      preset: "Tool Wal Bass",
+      scenes: ["Intro", "Verse", "Bridge 7/8", "Outro"],
+      lastPlayedDaysAgo: 2,
+      loops: [
+        { id: "sch-intro", name: "Intro Harmonics", start: 0, end: 42, mastery: "Mastered", bestCleanPct: 100, practiceS: 1620, daysAgo: 2 },
+        { id: "sch-verse", name: "Main Riff", start: 42, end: 118, mastery: "Mastered", bestCleanPct: 100, practiceS: 2340, daysAgo: 3 },
+        { id: "sch-bridge", name: "Bridge 7/8", start: 192, end: 254, mastery: "Learning", bestCleanPct: 70, practiceS: 2880, daysAgo: 2 },
+        { id: "sch-outro", name: "Outro Chug", start: 330, end: 398, mastery: "Learning", bestCleanPct: 85, practiceS: 1200, daysAgo: 5 },
+      ],
+    },
+    {
+      slug: "master-of-puppets",
+      title: "Master of Puppets",
+      instrument: "Guitar",
+      tuning: "E Standard",
+      duration: 515,
+      preset: "Mesa Mark IIC+",
+      scenes: ["Riff", "Verse", "Interlude", "Solo"],
+      lastPlayedDaysAgo: 8,
+      loops: [
+        { id: "mop-riff", name: "Main Downpick", start: 22, end: 78, mastery: "Mastered", bestCleanPct: 100, practiceS: 2100, daysAgo: 8 },
+        { id: "mop-chorus", name: "Chorus Gallop", start: 110, end: 168, mastery: "Mastered", bestCleanPct: 100, practiceS: 1500, daysAgo: 10 },
+        { id: "mop-solo", name: "Interlude Solo", start: 260, end: 334, mastery: "Learning", bestCleanPct: 80, practiceS: 1980, daysAgo: 8 },
+      ],
+    },
+    {
+      slug: "hysteria",
+      title: "Hysteria",
+      instrument: "Bass",
+      tuning: "E Standard",
+      duration: 227,
+      preset: "Muse Fuzz Bass",
+      scenes: ["Verse", "Pre", "Chorus", "Solo"],
+      lastPlayedDaysAgo: 34,
+      loops: [
+        { id: "hys-verse", name: "Octave Riff", start: 8, end: 52, mastery: "Mastered", bestCleanPct: 100, practiceS: 1440, daysAgo: 34 },
+        { id: "hys-chorus", name: "Chorus Drive", start: 70, end: 110, mastery: "Mastered", bestCleanPct: 100, practiceS: 960, daysAgo: 36 },
+        { id: "hys-solo", name: "Fuzz Bridge", start: 145, end: 185, mastery: "Mastered", bestCleanPct: 100, practiceS: 840, daysAgo: 38 },
+      ],
+    },
+    {
+      slug: "everlong",
+      title: "Everlong",
+      instrument: "Guitar",
+      tuning: "Drop D",
+      duration: 250,
+      preset: "Foo Vox AC30",
+      scenes: ["Verse", "Pre", "Chorus", "Bridge"],
+      lastPlayedDaysAgo: 4,
+      loops: [
+        { id: "ev-verse", name: "Verse Chords", start: 0, end: 58, mastery: "Mastered", bestCleanPct: 100, practiceS: 900, daysAgo: 4 },
+        { id: "ev-chorus", name: "Chorus Octaves", start: 58, end: 118, mastery: "Mastered", bestCleanPct: 100, practiceS: 780, daysAgo: 5 },
+      ],
+    },
+    {
+      slug: "paranoid",
+      title: "Paranoid",
+      instrument: "Guitar",
+      tuning: "E Standard",
+      duration: 168,
+      preset: "Sabbath Laney",
+      scenes: ["Riff", "Verse", "Solo", "Outro"],
+      lastPlayedDaysAgo: 12,
+      loops: [],
+    },
+    {
+      slug: "yyz",
+      title: "YYZ",
+      instrument: "Bass",
+      tuning: "E Standard",
+      duration: 266,
+      preset: "Geddy Jazz Bass",
+      scenes: ["Intro", "Main", "Solo", "Coda"],
+      lastPlayedDaysAgo: null,
+      loops: [
+        { id: "yyz-intro", name: "5/4 Intro", start: 0, end: 36, mastery: "New", bestCleanPct: null, practiceS: 0, daysAgo: null },
+        { id: "yyz-main", name: "Verse Unison", start: 36, end: 90, mastery: "New", bestCleanPct: null, practiceS: 0, daysAgo: null },
+        { id: "yyz-solo", name: "Bass Break", start: 132, end: 160, mastery: "New", bestCleanPct: null, practiceS: 0, daysAgo: null },
+      ],
+    },
+    {
+      slug: "money",
+      title: "Money",
+      instrument: "Bass",
+      tuning: "E Standard",
+      duration: 382,
+      preset: "Waters P-Bass",
+      scenes: ["7/4", "Sax", "Guitar 4/4", "Outro"],
+      lastPlayedDaysAgo: 18,
+      loops: [
+        { id: "mon-main", name: "7/4 Walk", start: 12, end: 74, mastery: "Mastered", bestCleanPct: 100, practiceS: 1200, daysAgo: 18 },
+        { id: "mon-solo", name: "4/4 Switch", start: 182, end: 244, mastery: "Mastered", bestCleanPct: 100, practiceS: 960, daysAgo: 20 },
+      ],
+    },
+  ];
+
+  const initialLicks = () => [
+    {
+      id: "lick-wal-fill",
+      title: "Wal Hammer-On Turnaround",
+      durationS: 8.4,
+      instrument: "Bass",
+      tuning: "Drop D",
+      key: "Dm",
+      bpm: 108,
+      tags: ["odd-meter", "hammer-on"],
+      favorite: true,
+      preset: "Tool Wal Bass",
+      songSlug: "schism",
+      missingFile: false,
+      seed: 11,
+    },
+    {
+      id: "lick-texas-bend",
+      title: "Texas Minor Pentatonic Lick",
+      durationS: 6.2,
+      instrument: "Guitar",
+      tuning: "E Standard",
+      key: "Am",
+      bpm: 94,
+      tags: ["blues", "bend"],
+      favorite: true,
+      preset: "SRV Tube Screamer",
+      songSlug: null,
+      missingFile: false,
+      seed: 29,
+    },
+    {
+      id: "lick-slap-pop",
+      title: "Ghost-Note Slap Pocket",
+      durationS: 5.8,
+      instrument: "Bass",
+      tuning: "E Standard",
+      key: "Em",
+      bpm: 112,
+      tags: ["slap", "funk"],
+      favorite: false,
+      preset: "Modern Slap SVT",
+      songSlug: null,
+      missingFile: false,
+      seed: 47,
+    },
+    {
+      id: "lick-alt-pick",
+      title: "Gallop Pedal-Tone Burst",
+      durationS: 7.1,
+      instrument: "Guitar",
+      tuning: "E Standard",
+      key: "Em",
+      bpm: 184,
+      tags: ["metal", "picking"],
+      favorite: false,
+      preset: "Mesa Mark IIC+",
+      songSlug: "master-of-puppets",
+      missingFile: false,
+      seed: 63,
+    },
+    {
+      id: "lick-lost-take",
+      title: "Late-Night Fretless Slide",
+      durationS: 9.0,
+      instrument: "Bass",
+      tuning: "E Standard",
+      key: "G",
+      bpm: 78,
+      tags: ["fretless", "ambient"],
+      favorite: false,
+      preset: "Warm Fretless",
+      songSlug: null,
+      missingFile: true,
+      seed: 79,
+    },
+  ];
+
+  const initialRoutines = () => [
+    {
+      id: "rt-daily-15",
+      name: "Daily 15m Chops & Weak Spots",
+      pinned: true,
+      items: [
+        { id: "i1", kind: "lick", lickId: "lick-wal-fill", targetS: 120, note: "Warm up light left-hand touch" },
+        { id: "i2", kind: "loop", songSlug: "schism", loopId: "sch-bridge", targetS: 300, note: "Watch 7/8 accent & clean pull-offs", startRamp: true },
+        { id: "i3", kind: "loop", songSlug: "master-of-puppets", loopId: "mop-solo", targetS: 300, note: "Lock bends to click at 80%" },
+        { id: "i4", kind: "song", songSlug: "hysteria", targetS: 180, note: "Maintenance run — relaxed wrist" },
+      ],
+    },
+    {
+      id: "rt-setlist",
+      name: "Band Rehearsal Setlist",
+      pinned: true,
+      items: [
+        { id: "s1", kind: "song", songSlug: "paranoid", targetS: null, note: "Count 4 on hi-hat" },
+        { id: "s2", kind: "song", songSlug: "everlong", targetS: null, note: "Watch drop-D switch" },
+        { id: "s3", kind: "song", songSlug: "hysteria", targetS: null, note: "Fuzz on at bar 1" },
+        { id: "s4", kind: "song", songSlug: "money", targetS: null, note: "7/4 → 4/4 cue from drummer" },
+      ],
+    },
+    {
+      id: "rt-bass-drill",
+      name: "Bass Tightening Drill",
+      pinned: false,
+      items: [
+        { id: "b1", kind: "lick", lickId: "lick-slap-pop", targetS: 180, note: "Keep thumb parallel" },
+        { id: "b2", kind: "song", songSlug: "deleted-track", targetS: 120, note: "Old warm-up song (missing ref)" },
+        { id: "b3", kind: "loop", songSlug: "yyz", loopId: "yyz-intro", targetS: 240, note: "Count 5/4 aloud first" },
+      ],
+    },
+  ];
+
+  const initialPlaylists = () => [
+    {
+      id: "pl-rock-jam",
+      name: "Friday Jam — Rock & Metal",
+      songSlugs: ["paranoid", "everlong", "master-of-puppets"],
+    },
+    {
+      id: "pl-bass-grooves",
+      name: "Bass Groove Session",
+      songSlugs: ["schism", "hysteria", "money"],
+    },
+  ];
+
+  // ── Pure Domain Helpers (matching #67 roll-up & staleness rules) ─────────
+  const MASTERY_RANK = { New: 0, Learning: 1, Mastered: 2 };
+  const MASTERY_LABEL = { New: "Not Started", Learning: "In Progress", Mastered: "Learned", NoLoops: "No loops" };
+  const MASTERY_CSS = { New: "b-new", Learning: "b-learning", Mastered: "b-mastered", NoLoops: "b-noloops" };
+
+  function stalenessBucket(mastery, daysAgo) {
+    if (daysAgo === null || daysAgo === undefined) return "stale";
+    if (mastery === "Mastered") return daysAgo <= 14 ? "fresh" : daysAgo <= 29 ? "due" : "stale";
+    if (mastery === "NoLoops") return daysAgo <= 10 ? "fresh" : daysAgo <= 20 ? "due" : "stale";
+    return daysAgo <= 2 ? "fresh" : daysAgo <= 5 ? "due" : "stale";
+  }
+
+  function songRollup(song) {
+    if (!song.loops.length) {
+      const bucket = stalenessBucket("NoLoops", song.lastPlayedDaysAgo);
+      return {
+        mastery: "NoLoops",
+        masteredCount: 0,
+        totalLoops: 0,
+        minCleanPct: null,
+        totalPracticeS: 0,
+        daysAgo: song.lastPlayedDaysAgo,
+        bucket,
+        weakestLoop: null,
+      };
+    }
+    let minRank = 99;
+    let masteredCount = 0;
+    let minCleanPct = Infinity;
+    let anyCleanMissing = false;
+    let totalPracticeS = 0;
+    let latestDaysAgo = null;
+    let weakestLoop = song.loops[0];
+    let hasPractice = false;
+
+    for (const lp of song.loops) {
+      const r = MASTERY_RANK[lp.mastery] ?? 0;
+      if (r < minRank) minRank = r;
+      if (lp.mastery === "Mastered") masteredCount++;
+      if (lp.bestCleanPct === null) anyCleanMissing = true;
+      else if (lp.bestCleanPct < minCleanPct) minCleanPct = lp.bestCleanPct;
+      totalPracticeS += lp.practiceS || 0;
+      if ((lp.practiceS || 0) > 0) hasPractice = true;
+      if (lp.daysAgo !== null && (latestDaysAgo === null || lp.daysAgo < latestDaysAgo)) {
+        latestDaysAgo = lp.daysAgo;
+      }
+      const wr = MASTERY_RANK[weakestLoop.mastery] ?? 0;
+      const wp = weakestLoop.bestCleanPct ?? -1;
+      const lpPct = lp.bestCleanPct ?? -1;
+      if (r < wr || (r === wr && lpPct < wp)) weakestLoop = lp;
+    }
+
+    let mastery = "New";
+    if (minRank === 2) mastery = "Mastered";
+    else if (minRank >= 1 || hasPractice) mastery = "Learning";
+
+    return {
+      mastery,
+      masteredCount,
+      totalLoops: song.loops.length,
+      minCleanPct: anyCleanMissing || minCleanPct === Infinity ? null : minCleanPct,
+      totalPracticeS,
+      daysAgo: latestDaysAgo,
+      bucket: stalenessBucket(mastery, latestDaysAgo),
+      weakestLoop,
+    };
+  }
+
+  function suggestedPriority(song) {
+    const r = songRollup(song);
+    if (r.mastery === "Learning") return 0;
+    if (r.mastery === "New") return 1;
+    if (r.mastery === "NoLoops") return 2;
+    return 3;
+  }
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${String(rem).padStart(2, "0")}`;
+  }
+
+  function fmtHours(totalS) {
+    return `${(totalS / 3600).toFixed(1)}h`;
+  }
+
+  function esc(str) {
+    return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function readInitialVariant() {
+    const v = new URLSearchParams(window.location.search).get("variant");
+    return VARIANTS.some((x) => x.key === v) ? v : "B";
+  }
+
+  // ── App State ────────────────────────────────────────────────────────────
+  const state = {
+    variant: readInitialVariant(),
+    cardWidth: 520,
+    songs: initialSongs(),
+    licks: initialLicks(),
+    routines: initialRoutines(),
+    playlists: initialPlaylists(),
+
+    // Active playback context
+    songSlug: "schism",
+    activeLoopId: "sch-bridge",
+    activeLickId: null,
+    returnSongSlug: null,
+    activePreset: "Tool Wal Bass",
+    activeScene: 2,
+    playing: false,
+    playheadS: 214,
+    playTickId: null,
+    speedPct: 75,
+    speedRampArmed: false,
+    countInActive: false,
+
+    // Overlays / Popovers
+    pickerOpen: true,
+    pickerTabA: "repertoire",   // Variant A: songs | repertoire | licks | routines
+    pickerTabB: "repertoire",   // Variant B: catalog | parts (repertoire) | playlists
+    practiceTabB: "routines",   // Variant B: routines | licks
+    practicePopOpenB: false,
+    commandScopeC: "all",       // Variant C: all | songs | repertoire | licks | routines
+    commandQueryC: "",
+    expandedSongB: "schism",
+    editingPlaylistId: null,
+    newPlaylistName: "",
+    addPickerPlId: null,
+    addPickerQuery: "",
+    playlistPopOpen: false,
+    recallOpen: false,
+    routinePopOpen: false,      // Variant A Row 3 pill popover / Variant C Up Next drawer
+    summaryOpen: false,
+    summaryData: null,
+
+    // Filters
+    repFilter: "all",           // all | needs_work | learned | not_started
+    repSort: "suggested",       // suggested | weakest | title
+    lickSearch: "",
+    lickFavOnly: false,
+    lickInst: "all",            // all | Bass | Guitar
+    lickTag: "all",
+    previewingLickId: null,
+
+    // Recall Buffer state
+    recallMode: "rec",          // rec | idle | nobias
+    recallFormat: "FLAC",
+    recallFilename: "schism-wal-take",
+    recallDestTabB: "export",   // Variant B segmented switch: export | lick
+    recallTrayOpenA: false,     // Variant A inline Save-as-Lick tray
+    recallToast: null,          // { msg, lickId?, editOpen? }
+    recallDraftTitle: "Schism — Wal Bridge Phrase",
+    recallDraftInst: "Bass",
+    recallDraftKey: "Dm",
+    recallDraftBpm: "108",
+    recallDraftTags: "odd-meter, recall",
+    recallAttachPreset: true,
+    recallAttachSong: true,
+
+    // Active Practice Routine / Custom Playlist
+    activeRoutine: null,        // { id, name, items, idx, elapsedS, paused, due, completedIds, skippedIds, totalRealS }
+    activePlaylist: null,       // { id, name, songSlugs, idx, autoNext, loopAll }
+    routineTickId: null,
+    lastEvent: "Initialized Variant B prototype (#68) with Playlists tab at 520px",
+    inspectorOpen: true,
+    changedKeys: new Set(),
+  };
+
+  let prevSnap = {};
+
+  function getSong(slug) { return state.songs.find((s) => s.slug === slug) || null; }
+  function getLick(id) { return state.licks.find((l) => l.id === id) || null; }
+  function getRoutine(id) { return state.routines.find((r) => r.id === id) || null; }
+  function getPlaylist(id) { return state.playlists.find((p) => p.id === id) || null; }
+
+  function resolveRoutineItem(item) {
+    if (item.kind === "song") {
+      const s = getSong(item.songSlug);
+      if (!s) return { missing: true, title: `Deleted Song (${item.songSlug})`, subtitle: "Missing target", badge: "Missing", inst: "—" };
+      return { missing: false, title: s.title, subtitle: `Full Song · ${s.preset}`, badge: "Song", inst: s.instrument, preset: s.preset };
+    }
+    if (item.kind === "loop") {
+      const s = getSong(item.songSlug);
+      const lp = s ? s.loops.find((l) => l.id === item.loopId) : null;
+      if (!s || !lp) return { missing: true, title: `Missing Loop (${item.loopId})`, subtitle: "Missing target", badge: "Missing", inst: "—" };
+      return { missing: false, title: `${s.title} — ${lp.name}`, subtitle: `Loop · ${lp.mastery}${item.startRamp ? " · Ramp" : ""}`, badge: "Loop", inst: s.instrument, preset: s.preset, loop: lp, song: s };
+    }
+    const lk = getLick(item.lickId);
+    if (!lk || lk.missingFile) {
+      return { missing: true, title: lk ? lk.title : `Deleted Lick (${item.lickId})`, subtitle: lk ? "Audio file missing" : "Missing target", badge: "Missing", inst: lk ? lk.instrument : "—" };
+    }
+    return { missing: false, title: lk.title, subtitle: `Lick · ${lk.durationS.toFixed(1)}s · ${lk.preset}`, badge: "Lick", inst: lk.instrument, preset: lk.preset, lick: lk };
+  }
+
+  function repertoireStats() {
+    let learned = 0, needsWork = 0, notStarted = 0, totalS = 0;
+    for (const s of state.songs) {
+      const r = songRollup(s);
+      totalS += r.totalPracticeS;
+      if (r.mastery === "Mastered") learned++;
+      else if (r.mastery === "Learning") needsWork++;
+      else notStarted++;
+    }
+    return { learned, needsWork, notStarted, totalS };
+  }
+
+  function filteredSortedSongs() {
+    let arr = state.songs.map((s) => ({ song: s, r: songRollup(s) }));
+    if (state.repFilter === "needs_work") {
+      arr = arr.filter(({ r }) => r.mastery === "Learning");
+    } else if (state.repFilter === "learned") {
+      arr = arr.filter(({ r }) => r.mastery === "Mastered");
+    } else if (state.repFilter === "not_started") {
+      arr = arr.filter(({ r }) => r.mastery === "New" || r.mastery === "NoLoops");
+    }
+    arr.sort((a, b) => {
+      if (state.repSort === "suggested") {
+        const pa = suggestedPriority(a.song), pb = suggestedPriority(b.song);
+        if (pa !== pb) return pa - pb;
+        return (a.r.minCleanPct ?? -1) - (b.r.minCleanPct ?? -1) || a.song.title.localeCompare(b.song.title);
+      }
+      if (state.repSort === "weakest") {
+        const ra = a.r.mastery === "NoLoops" ? 4 : MASTERY_RANK[a.r.mastery];
+        const rb = b.r.mastery === "NoLoops" ? 4 : MASTERY_RANK[b.r.mastery];
+        if (ra !== rb) return ra - rb;
+        return (a.r.minCleanPct ?? -1) - (b.r.minCleanPct ?? -1);
+      }
+      return a.song.title.localeCompare(b.song.title);
+    });
+    return arr;
+  }
+
+  function filteredLicks() {
+    const q = state.lickSearch.trim().toLowerCase();
+    return state.licks.filter((lk) => {
+      if (state.lickFavOnly && !lk.favorite) return false;
+      if (state.lickInst !== "all" && lk.instrument !== state.lickInst) return false;
+      if (state.lickTag !== "all" && !lk.tags.includes(state.lickTag)) return false;
+      if (q) {
+        const hay = `${lk.title} ${lk.instrument} ${lk.key} ${lk.tags.join(" ")} ${lk.preset}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function allTags() {
+    const set = new Set();
+    for (const lk of state.licks) for (const t of lk.tags) set.add(t);
+    return ["all", ...Array.from(set)];
+  }
+
+  function snapshotState() {
+    const song = getSong(state.songSlug);
+    const lick = state.activeLickId ? getLick(state.activeLickId) : null;
+    const rs = repertoireStats();
+    const rt = state.activeRoutine;
+    const pl = state.activePlaylist;
+    const curItem = rt ? rt.items[rt.idx] : null;
+    const curRes = curItem ? resolveRoutineItem(curItem) : null;
+    return {
+      variant: `${state.variant} (${VARIANTS.find((v) => v.key === state.variant).name})`,
+      cardWidth: `${state.cardWidth}px`,
+      loadedMedia: lick ? `Lick: ${lick.title}` : `Song: ${song ? song.title : "—"}`,
+      activePreset: state.activePreset,
+      routine: rt ? `${rt.name} [${rt.idx + 1}/${rt.items.length}] ${curRes ? curRes.title : ""} (${rt.due ? "DUE" : rt.paused ? "PAUSED" : fmtTime(rt.elapsedS)})` : "None",
+      playlist: pl ? `${pl.name} [${pl.idx + 1}/${pl.songSlugs.length}] auto=${pl.autoNext} loop=${pl.loopAll}` : "None",
+      playlistCount: String(state.playlists.length),
+      recallBuffer: `${state.recallMode} · ${state.recallFormat}${state.recallOpen ? " (open)" : ""}`,
+      repertoireSummary: `${rs.learned} Learned · ${rs.needsWork} In Progress · ${rs.notStarted} Not Started · ${fmtHours(rs.totalS)}`,
+      lickCount: String(state.licks.length),
+      lastEvent: state.lastEvent,
+    };
+  }
+
+  function noteEvent(msg) {
+    state.lastEvent = msg;
+    const next = snapshotState();
+    state.changedKeys = new Set();
+    for (const k of Object.keys(next)) {
+      if (prevSnap[k] !== next[k]) state.changedKeys.add(k);
+    }
+    prevSnap = next;
+  }
+
+  // ── Actions ──────────────────────────────────────────────────────────────
+  function closePopovers(except = null) {
+    if (except !== "picker") state.pickerOpen = false;
+    if (except !== "practiceB") state.practicePopOpenB = false;
+    if (except !== "recall") state.recallOpen = false;
+    if (except !== "routine") state.routinePopOpen = false;
+    if (except !== "playlist") state.playlistPopOpen = false;
+    if (except !== "summary") state.summaryOpen = false;
+  }
+
+  function stopPlayTimer() {
+    if (state.playTickId !== null) {
+      clearInterval(state.playTickId);
+      state.playTickId = null;
+    }
+  }
+
+  function handleSongEnded() {
+    const pl = state.activePlaylist;
+    if (pl && pl.autoNext && pl.songSlugs.length > 0) {
+      if (pl.idx + 1 < pl.songSlugs.length) {
+        applyPlaylistIndex(pl, pl.idx + 1, true);
+      } else if (pl.loopAll) {
+        applyPlaylistIndex(pl, 0, true, `Looped playlist "${pl.name}" back to track 1`);
+      } else {
+        state.playing = false;
+        stopPlayTimer();
+        noteEvent(`Finished playlist "${pl.name}" (end of queue)`);
+        render();
+      }
+      return;
+    }
+    state.playing = false;
+    stopPlayTimer();
+    noteEvent("Song reached end — playback stopped");
+    render();
+  }
+
+  function startPlayTimer() {
+    stopPlayTimer();
+    state.playTickId = window.setInterval(() => {
+      if (!state.playing) return;
+      const lick = state.activeLickId ? getLick(state.activeLickId) : null;
+      const song = getSong(state.songSlug);
+      const dur = lick ? lick.durationS : (song ? song.duration : 0);
+      if (dur <= 0) return;
+      state.playheadS += 1;
+      if (state.playheadS >= dur) {
+        state.playheadS = dur;
+        handleSongEnded();
+        return;
+      }
+      render();
+    }, 1000);
+  }
+
+  function applyPlaylistIndex(pl, idx, autoAdvanced = false, customMsg = "") {
+    if (!pl.songSlugs.length) return;
+    pl.idx = Math.max(0, Math.min(pl.songSlugs.length - 1, idx));
+    const slug = pl.songSlugs[pl.idx];
+    const s = getSong(slug);
+    if (!s) {
+      noteEvent(`Playlist item ${pl.idx + 1}/${pl.songSlugs.length} missing (${slug})`);
+      render();
+      return;
+    }
+    state.songSlug = s.slug;
+    state.activeLickId = null;
+    state.returnSongSlug = null;
+    state.activeLoopId = null;
+    state.activePreset = s.preset;
+    state.playheadS = 0;
+    state.playing = true;
+    startPlayTimer();
+    noteEvent(customMsg || `${autoAdvanced ? "Auto-next → " : "Playlist → "}${pl.idx + 1}/${pl.songSlugs.length}: ${s.title} (${s.preset})`);
+    render();
+  }
+
+  function startPlaylist(plObj, startIdx = 0) {
+    if (!plObj || !plObj.songSlugs.length) {
+      noteEvent("Add at least one Song before playing a playlist");
+      render();
+      return;
+    }
+    stopRoutineTimer();
+    state.activeRoutine = null;
+    state.routinePopOpen = false;
+    closePopovers();
+    state.activePlaylist = {
+      id: plObj.id,
+      name: plObj.name,
+      songSlugs: [...plObj.songSlugs],
+      idx: startIdx,
+      autoNext: true,
+      loopAll: false,
+    };
+    applyPlaylistIndex(state.activePlaylist, startIdx);
+  }
+
+  function stopPlaylist() {
+    if (!state.activePlaylist) return;
+    const name = state.activePlaylist.name;
+    state.activePlaylist = null;
+    state.playlistPopOpen = false;
+    state.playing = false;
+    stopPlayTimer();
+    noteEvent(`Stopped playlist "${name}"`);
+    render();
+  }
+
+  function syncActivePlaylistFromModel(plId) {
+    if (!state.activePlaylist || state.activePlaylist.id !== plId) return;
+    const pl = getPlaylist(plId);
+    if (!pl || !pl.songSlugs.length) {
+      stopPlaylist();
+      return;
+    }
+    state.activePlaylist.songSlugs = [...pl.songSlugs];
+    state.activePlaylist.idx = Math.min(state.activePlaylist.idx, pl.songSlugs.length - 1);
+  }
+
+  function loadSong(slug, loopId = null, reason = "") {
+    const s = getSong(slug);
+    if (!s) return;
+    state.songSlug = s.slug;
+    state.activeLickId = null;
+    state.returnSongSlug = null;
+    state.activePreset = s.preset;
+    state.activeLoopId = loopId;
+    if (loopId) {
+      const lp = s.loops.find((l) => l.id === loopId);
+      state.playheadS = lp ? lp.start : 0;
+      noteEvent(reason || `Loaded Loop "${lp ? lp.name : loopId}" in ${s.title} (${s.preset})`);
+    } else {
+      state.playheadS = 0;
+      noteEvent(reason || `Loaded Song "${s.title}" (${s.preset})`);
+    }
+    render();
+  }
+
+  function practiceLick(lickId) {
+    const lk = getLick(lickId);
+    if (!lk || lk.missingFile) {
+      noteEvent("Cannot load Lick: audio file is missing");
+      render();
+      return;
+    }
+    if (!state.activeLickId) state.returnSongSlug = state.songSlug;
+    state.activeLickId = lk.id;
+    state.activeLoopId = null;
+    state.activePreset = lk.preset;
+    state.playheadS = 0;
+    state.previewingLickId = null;
+    closePopovers();
+    noteEvent(`Loaded Lick "${lk.title}" in MpvPlayer (preset → ${lk.preset})`);
+    render();
+  }
+
+  function backToSong() {
+    const slug = state.returnSongSlug || state.songSlug;
+    loadSong(slug, null, `Returned from Lick to Song "${getSong(slug)?.title || slug}"`);
+  }
+
+  function startRoutineTimer() {
+    stopRoutineTimer();
+    state.routineTickId = window.setInterval(() => {
+      const rt = state.activeRoutine;
+      if (!rt || rt.paused) return;
+      rt.elapsedS += 1;
+      rt.totalRealS += 1;
+      const item = rt.items[rt.idx];
+      if (item && item.targetS && rt.elapsedS >= item.targetS && !rt.due) {
+        rt.due = true;
+        noteEvent(`Timer hit 0:00 — soft cue active on "${resolveRoutineItem(item).title}" (audio keeps playing)`);
+      }
+      render();
+    }, 1000);
+  }
+
+  function stopRoutineTimer() {
+    if (state.routineTickId !== null) {
+      clearInterval(state.routineTickId);
+      state.routineTickId = null;
+    }
+  }
+
+  function applyRoutineItem(rt, idx) {
+    rt.idx = Math.max(0, Math.min(rt.items.length - 1, idx));
+    rt.elapsedS = 0;
+    rt.due = false;
+    const item = rt.items[rt.idx];
+    const res = resolveRoutineItem(item);
+    if (res.missing) {
+      noteEvent(`Routine item ${rt.idx + 1}/${rt.items.length} is missing (${res.title}) — Skip or Remove`);
+      render();
+      return;
+    }
+    if (item.kind === "song") {
+      state.songSlug = res.song ? res.song.slug : item.songSlug;
+      state.activeLickId = null;
+      state.activeLoopId = null;
+      state.activePreset = res.preset;
+      state.playheadS = 0;
+    } else if (item.kind === "loop") {
+      state.songSlug = res.song.slug;
+      state.activeLickId = null;
+      state.activeLoopId = res.loop.id;
+      state.activePreset = res.preset;
+      state.playheadS = res.loop.start;
+      state.speedRampArmed = Boolean(item.startRamp);
+    } else if (item.kind === "lick") {
+      if (!state.activeLickId) state.returnSongSlug = state.songSlug;
+      state.activeLickId = res.lick.id;
+      state.activeLoopId = null;
+      state.activePreset = res.preset;
+      state.playheadS = 0;
+    }
+    noteEvent(`Routine → ${rt.idx + 1}/${rt.items.length}: ${res.title}`);
+    render();
+  }
+
+  function startRoutine(rtObj) {
+    if (!rtObj || !rtObj.items.length) return;
+    state.activePlaylist = null;
+    state.playlistPopOpen = false;
+    stopPlayTimer();
+    state.playing = false;
+    closePopovers();
+    state.activeRoutine = {
+      id: rtObj.id,
+      name: rtObj.name,
+      items: rtObj.items.map((x) => ({ ...x })),
+      idx: 0,
+      elapsedS: 0,
+      paused: false,
+      due: false,
+      completedIds: new Set(),
+      skippedIds: new Set(),
+      totalRealS: 0,
+    };
+    startRoutineTimer();
+    applyRoutineItem(state.activeRoutine, 0);
+  }
+
+  function advanceRoutine(delta, skip = false) {
+    const rt = state.activeRoutine;
+    if (!rt) return;
+    const cur = rt.items[rt.idx];
+    if (cur && delta > 0) {
+      if (skip) rt.skippedIds.add(cur.id);
+      else rt.completedIds.add(cur.id);
+    }
+    if (rt.idx + delta >= rt.items.length) {
+      finishRoutine();
+      return;
+    }
+    applyRoutineItem(rt, rt.idx + delta);
+  }
+
+  function finishRoutine() {
+    const rt = state.activeRoutine;
+    if (!rt) return;
+    stopRoutineTimer();
+    const cur = rt.items[rt.idx];
+    if (cur && !rt.skippedIds.has(cur.id)) rt.completedIds.add(cur.id);
+    const practicedLoops = [];
+    for (const it of rt.items) {
+      if (it.kind === "loop" && rt.completedIds.has(it.id)) {
+        const s = getSong(it.songSlug);
+        const lp = s?.loops.find((l) => l.id === it.loopId);
+        if (s && lp) practicedLoops.push({ songSlug: s.slug, songTitle: s.title, loopId: lp.id, loopName: lp.name, mastery: lp.mastery, pct: lp.bestCleanPct ?? state.speedPct });
+      }
+    }
+    state.summaryData = {
+      name: rt.name,
+      totalRealS: rt.totalRealS || 124,
+      completed: rt.completedIds.size,
+      skipped: rt.skippedIds.size,
+      total: rt.items.length,
+      practicedLoops,
+    };
+    state.activeRoutine = null;
+    state.routinePopOpen = false;
+    state.summaryOpen = true;
+    noteEvent(`Finished routine "${rt.name}" → showing Session Summary`);
+    render();
+  }
+
+  function queueItemToRoutine(item) {
+    let target = state.activeRoutine;
+    if (target) {
+      target.items.push(item);
+      noteEvent(`Appended to active routine "${target.name}" (${target.items.length} items)`);
+      render();
+      return;
+    }
+    const r0 = state.routines[0];
+    r0.items.push(item);
+    noteEvent(`Added to "${r0.name}" (${r0.items.length} items)`);
+    render();
+  }
+
+  function queueFilteredRepertoire(label, songs) {
+    const items = songs.map((s, idx) => {
+      const r = songRollup(s);
+      if (r.weakestLoop) {
+        return { id: `ad-${Date.now()}-${idx}`, kind: "loop", songSlug: s.slug, loopId: r.weakestLoop.id, targetS: 240, note: `Weakest loop (${r.weakestLoop.mastery})` };
+      }
+      return { id: `ad-${Date.now()}-${idx}`, kind: "song", songSlug: s.slug, targetS: null, note: "Full song pass" };
+    });
+    if (!items.length) return;
+    startRoutine({ id: `adhoc-${Date.now()}`, name: label, items });
+  }
+
+  function saveRecallAsLick(opts = {}) {
+    const song = getSong(state.songSlug);
+    const title = (opts.title ?? state.recallDraftTitle).trim() || `${song ? song.title : "Recall"} — ${state.activePreset}`;
+    const id = `lick-${Date.now()}`;
+    const newLick = {
+      id,
+      title,
+      durationS: 7.4,
+      instrument: opts.instrument ?? state.recallDraftInst,
+      tuning: song ? song.tuning : "E Standard",
+      key: (opts.key ?? state.recallDraftKey).trim() || "—",
+      bpm: Number(opts.bpm ?? state.recallDraftBpm) || null,
+      tags: (opts.tags ?? state.recallDraftTags).split(",").map((t) => t.trim()).filter(Boolean),
+      favorite: false,
+      preset: state.recallAttachPreset ? state.activePreset : "Unlinked",
+      songSlug: state.recallAttachSong && song ? song.slug : null,
+      missingFile: false,
+      seed: Math.floor(Math.random() * 90) + 10,
+    };
+    state.licks.unshift(newLick);
+    state.recallTrayOpenA = false;
+    state.recallToast = { msg: `Saved "${title}" to Licks`, lickId: id, editOpen: false };
+    noteEvent(`Recall Buffer → Saved Lick "${title}" (${newLick.preset})`);
+    render();
+  }
+
+  function setVariant(key) {
+    if (!VARIANTS.some((v) => v.key === key)) return;
+    state.variant = key;
+    state.recallTrayOpenA = false;
+    state.recallToast = null;
+    state.routinePopOpen = false;
+    state.practicePopOpenB = false;
+    const url = new URL(window.location.href);
+    url.searchParams.set("variant", key);
+    window.history.replaceState({}, "", url.toString());
+    noteEvent(`Switched to Variant ${key}`);
+    render();
+  }
+
+  function cycleVariant(delta) {
+    const idx = VARIANTS.findIndex((v) => v.key === state.variant);
+    const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+    setVariant(next.key);
+  }
+
+  // ── Canvas Drawing ───────────────────────────────────────────────────────
+  function drawTimeline(canvas) {
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 480;
+    const h = canvas.clientHeight || 26;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const lick = state.activeLickId ? getLick(state.activeLickId) : null;
+    if (lick) {
+      // Single waveform bar for Lick mode
+      ctx.fillStyle = "#221c12";
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "rgba(234,158,36,0.45)";
+      for (let x = 4; x < w - 4; x += 3) {
+        const amp = Math.abs(Math.sin(x * 0.13 + lick.seed)) * (h * 0.36) + 2;
+        ctx.fillRect(x, h / 2 - amp, 2, amp * 2);
+      }
+      ctx.fillStyle = "#f6b84a";
+      ctx.fillRect(w * 0.25, 0, 2, h);
+      return;
+    }
+
+    const song = getSong(state.songSlug);
+    if (!song) return;
+    const pad = 6;
+    const usable = Math.max(1, w - pad * 2);
+    const tx = (s) => pad + (Math.max(0, Math.min(song.duration, s)) / song.duration) * usable;
+
+    // Scene spans
+    const segColors = ["#282828", "#2d2a24", "#242c2d", "#2c262d"];
+    const segW = usable / song.scenes.length;
+    song.scenes.forEach((sc, i) => {
+      ctx.fillStyle = segColors[i % segColors.length];
+      ctx.fillRect(pad + i * segW, 2, segW - 1, h - 4);
+      ctx.fillStyle = "rgba(255,255,255,0.22)";
+      ctx.font = "600 9px ui-monospace, monospace";
+      if (segW > 46) ctx.fillText(sc, pad + i * segW + 4, 11);
+    });
+
+    // Mastery-tinted loop brackets
+    const mColor = { New: "#666666", Learning: "#ea9e24", Mastered: "#a67a2a" };
+    for (const lp of song.loops) {
+      const x1 = tx(lp.start), x2 = tx(lp.end);
+      const isAct = state.activeLoopId === lp.id;
+      const col = mColor[lp.mastery] || "#888";
+      ctx.fillStyle = isAct ? col + "44" : col + "1c";
+      ctx.fillRect(x1, 3, Math.max(4, x2 - x1), h - 6);
+      ctx.fillStyle = col;
+      ctx.fillRect(x1, h - 4, Math.max(4, x2 - x1), 2);
+      if (isAct) {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x1 + 0.5, 2.5, Math.max(4, x2 - x1) - 1, h - 5);
+      }
+    }
+
+    // Playhead
+    const px = tx(state.playheadS);
+    ctx.fillStyle = "#f6b84a";
+    ctx.fillRect(px - 1, 0, 2, h);
+  }
+
+  function drawRecallWave(canvas) {
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 440;
+    const h = canvas.clientHeight || 68;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    // Selected trim span
+    const s1 = w * 0.58, s2 = w * 0.88;
+    ctx.fillStyle = "rgba(234, 158, 36, 0.14)";
+    ctx.fillRect(s1, 0, s2 - s1, h);
+
+    for (let x = 2; x < w - 2; x += 3) {
+      const env = x > w * 0.4 && x < w * 0.5 ? 0.12 : 0.45 + 0.45 * Math.abs(Math.sin(x * 0.09));
+      const amp = env * (0.28 + 0.6 * Math.abs(Math.sin(x * 0.31))) * (h * 0.42);
+      const inSel = x >= s1 && x <= s2;
+      ctx.fillStyle = inSel ? "#ea9e24" : "#524d44";
+      ctx.fillRect(x, h / 2 - amp, 2, amp * 2);
+    }
+    // Trim handles
+    ctx.fillStyle = "#f6b84a";
+    ctx.fillRect(s1, 0, 2, h);
+    ctx.fillRect(s2 - 2, 0, 2, h);
+    ctx.fillStyle = "#1c160d";
+    ctx.fillRect(s1 + 6, 4, 78, 15);
+    ctx.fillStyle = "#ffe3a8";
+    ctx.font = "700 9.5px ui-monospace, monospace";
+    ctx.fillText("7.4s selected", s1 + 10, 14);
+  }
+
+  function drawMiniWaves() {
+    document.querySelectorAll("canvas.mini-wave").forEach((c) => {
+      const seed = Number(c.dataset.seed || 7);
+      const dpr = window.devicePixelRatio || 1;
+      const w = 72, h = 18;
+      c.width = w * dpr;
+      c.height = h * dpr;
+      const ctx = c.getContext("2d");
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = "#ea9e24";
+      for (let x = 2; x < w - 2; x += 3) {
+        const amp = (0.25 + 0.7 * Math.abs(Math.sin(x * 0.25 + seed))) * 7;
+        ctx.fillRect(x, h / 2 - amp, 2, amp * 2);
+      }
+    });
+  }
+
+  // ── Shared Sub-Renderers ─────────────────────────────────────────────────
+  function renderLickList() {
+    const licks = filteredLicks();
+    const tags = allTags();
+    return `
+      <div class="inp-row">
+        <input class="inp" id="lickSearchInp" placeholder="Search title, key, tag, preset..." value="${esc(state.lickSearch)}">
+        <button class="chip ${state.lickFavOnly ? "on" : ""}" data-act="toggle-fav-filter">★ Fav</button>
+      </div>
+      <div class="chip-row">
+        ${["all", "Bass", "Guitar"].map((i) => `<button class="chip cyan ${state.lickInst === i ? "on" : ""}" data-lick-inst="${i}">${i === "all" ? "All" : i}</button>`).join("")}
+        ${tags.slice(1).map((t) => `<button class="chip ${state.lickTag === t ? "on" : ""}" data-lick-tag="${esc(t)}">#${esc(t)}</button>`).join("")}
+      </div>
+      <div class="list-col">
+        ${licks.length === 0 ? `<div class="row-card"><span class="row-meta">No matching Licks. Save one from Recall Buffer!</span></div>` : ""}
+        ${licks.map((lk) => `
+          <div class="row-card ${lk.missingFile ? "missing" : ""} ${state.activeLickId === lk.id ? "active" : ""}">
+            <div class="row-top">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+                ${state.variant === "C" ? `<canvas class="mini-wave" data-seed="${lk.seed}"></canvas>` : ""}
+                <span class="row-title">${esc(lk.title)}</span>
+              </div>
+              <div class="row-actions">
+                <button class="sm-btn ${lk.favorite ? "fav-on" : ""}" data-lick-fav="${lk.id}" title="Favorite">${lk.favorite ? "★" : "☆"}</button>
+                <button class="sm-btn" data-lick-preview="${lk.id}" ${lk.missingFile ? "disabled" : ""}>${state.previewingLickId === lk.id ? "■" : "▶"}</button>
+                <button class="sm-btn icon-btn cyan" data-lick-practice="${lk.id}" ${lk.missingFile ? "disabled" : ""} title="Load Lick into player">${ICON_LOAD}</button>
+                <button class="sm-btn icon-btn" data-lick-queue="${lk.id}" ${lk.missingFile ? "disabled" : ""} title="Add Lick to routine">+</button>
+              </div>
+            </div>
+            <div class="row-meta">
+              <span class="badge b-inst">${esc(lk.instrument)}</span>
+              ${lk.missingFile ? `<span class="badge b-missing">Missing file</span>` : `<span class="badge b-fresh">${lk.durationS.toFixed(1)}s</span>`}
+              ${lk.key ? `<span>${esc(lk.key)}</span>` : ""}
+              ${lk.bpm ? `<span>${lk.bpm} BPM</span>` : ""}
+              <span class="badge b-preset">${esc(lk.preset)}</span>
+              ${lk.tags.map((t) => `<span>#${esc(t)}</span>`).join("")}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }
+
+  function renderRoutineList() {
+    return `
+      <div class="list-col">
+        ${state.routines.map((rt) => {
+          const totalS = rt.items.reduce((acc, it) => acc + (it.targetS || 0), 0);
+          const timedCount = rt.items.filter((it) => it.targetS).length;
+          const missingCount = rt.items.filter((it) => resolveRoutineItem(it).missing).length;
+          return `
+            <div class="row-card">
+              <div class="row-top">
+                <span class="row-title">${esc(rt.name)}</span>
+                <div class="row-actions">
+                  <button class="sm-btn icon-btn primary" data-rt-start="${rt.id}" title="Start routine">▶</button>
+                </div>
+              </div>
+              <div class="row-meta">
+                <span class="badge ${timedCount > 0 ? "b-cleanslow" : "b-inst"}">${timedCount > 0 ? `Timed · ${Math.round(totalS / 60)}m` : "Setlist (no timers)"}</span>
+                <span>${rt.items.length} items</span>
+                ${missingCount > 0 ? `<span class="badge b-missing">${missingCount} missing</span>` : ""}
+              </div>
+              <div class="row-meta" style="font-size:10px">
+                ${rt.items.slice(0, 4).map((it, idx) => {
+                  const res = resolveRoutineItem(it);
+                  return `<span class="${res.missing ? "b-missing badge" : ""}">${idx + 1}. ${esc(res.title)}</span>`;
+                }).join(" · ")}
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  function renderSongsCatalogSimple() {
+    return `
+      <div class="list-col">
+        ${state.songs.map((s) => `
+          <div class="row-card ${state.songSlug === s.slug && !state.activeLickId ? "active" : ""}">
+            <div class="row-top">
+              <span class="row-title">${esc(s.title)}</span>
+              <div class="row-actions">
+                <span class="tcode">${fmtTime(s.duration)}</span>
+                <button class="sm-btn icon-btn primary" data-load-song="${s.slug}" title="Load Song">${ICON_LOAD}</button>
+              </div>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }
+
+  function renderPlaylistsTabB() {
+    const pq = state.addPickerQuery.trim().toLowerCase();
+    return `
+      <div class="inp-row">
+        <input class="inp" id="newPlNameInp" placeholder="New custom playlist name…" value="${esc(state.newPlaylistName)}">
+        <button class="sm-btn icon-btn primary" data-act="create-pl" title="Create playlist">+</button>
+      </div>
+      <div class="list-col">
+        ${state.playlists.length === 0 ? `<div class="row-card"><span class="row-meta">No playlists yet. Create one above to queue Songs back-to-back.</span></div>` : ""}
+        ${state.playlists.map((pl) => {
+          const totalDur = pl.songSlugs.reduce((acc, sl) => acc + (getSong(sl)?.duration || 0), 0);
+          const isEditing = state.editingPlaylistId === pl.id;
+          const isPickerOpen = isEditing && state.addPickerPlId === pl.id;
+          const isPlayingThis = state.activePlaylist?.id === pl.id;
+          const pickCandidates = state.songs.filter((s) => !pq || s.title.toLowerCase().includes(pq));
+          return `
+            <div class="row-card ${isPlayingThis ? "active" : ""}">
+              <div class="card-click-hdr" data-pl-edit="${pl.id}">
+                <div class="row-top">
+                  <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+                    <span class="row-title">${esc(pl.name)}</span>
+                    ${isPlayingThis ? `<span class="badge b-preset">Playing</span>` : ""}
+                    <span style="color:var(--fg-dim);font-size:10px">${isEditing ? "▴" : "▾"}</span>
+                  </div>
+                  <div class="row-actions">
+                    <button class="sm-btn icon-btn primary" data-pl-play="${pl.id}" ${pl.songSlugs.length === 0 ? "disabled" : ""} title="Play playlist">▶</button>
+                    <button class="sm-btn danger" data-pl-del="${pl.id}" title="Delete playlist">×</button>
+                  </div>
+                </div>
+                <div class="row-meta">
+                  <span>${pl.songSlugs.length} ${pl.songSlugs.length === 1 ? "song" : "songs"}</span>
+                  <span>·</span>
+                  <span class="tcode">${fmtTime(totalDur)}</span>
+                </div>
+              </div>
+              ${isEditing ? `
+                <div class="sub-loops">
+                  ${pl.songSlugs.length === 0 ? `<div class="sub-loop-row"><span class="row-meta">Empty playlist — pick Songs below to add them.</span></div>` : ""}
+                  ${pl.songSlugs.map((sl, i) => {
+                    const s = getSong(sl);
+                    const isCur = isPlayingThis && state.activePlaylist?.idx === i;
+                    return `
+                      <div class="sub-loop-row" style="${isCur ? "border-color:var(--amber);background:#261f13" : ""}">
+                        <div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1">
+                          <span class="tcode">${i + 1}.</span>
+                          <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s ? s.title : `Deleted (${sl})`)}</span>
+                          ${s ? `<span class="tcode">${fmtTime(s.duration)}</span>` : `<span class="badge b-missing">Missing</span>`}
+                        </div>
+                        <div class="row-actions">
+                          <button class="sm-btn cyan" data-pl-play-idx="${pl.id}|${i}" ${!s ? "disabled" : ""}>▶</button>
+                          <button class="sm-btn" data-pl-move="${pl.id}|${i}|-1" ${i === 0 ? "disabled" : ""} title="Move up">↑</button>
+                          <button class="sm-btn" data-pl-move="${pl.id}|${i}|1" ${i === pl.songSlugs.length - 1 ? "disabled" : ""} title="Move down">↓</button>
+                          <button class="sm-btn danger" data-pl-rm="${pl.id}|${i}" title="Remove">×</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                  <button class="sm-btn icon-btn cyan" style="align-self:flex-start;margin-top:2px" data-pl-toggle-picker="${pl.id}" title="Add songs to playlist">
+                    ${isPickerOpen ? "▴" : "+ ▾"}
+                  </button>
+                  ${isPickerOpen ? `
+                    <div class="pl-inline-picker">
+                      <input class="inp" id="plAddSearchInp" placeholder="Filter songs to add…" value="${esc(state.addPickerQuery)}">
+                      <div class="pl-inline-list">
+                        ${pickCandidates.length === 0 ? `<div class="row-meta" style="padding:4px">No matching songs</div>` : ""}
+                        ${pickCandidates.map((s) => {
+                          const count = pl.songSlugs.filter((x) => x === s.slug).length;
+                          return `
+                            <button class="pl-pick-row" data-pl-pick-song="${pl.id}|${s.slug}" title="Add ${esc(s.title)}">
+                              <span class="pl-pick-title">${esc(s.title)}</span>
+                              <span class="pl-pick-right">
+                                <span class="tcode">${fmtTime(s.duration)}</span>
+                                ${count > 0 ? `<span class="badge b-mastered">✓${count > 1 ? ` ${count}` : ""}</span>` : `<span class="badge b-cleanslow">+</span>`}
+                              </span>
+                            </button>
+                          `;
+                        }).join("")}
+                      </div>
+                    </div>
+                  ` : ""}
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  function renderRepertoireFilterBar(extraRightHtml = "") {
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+        <div class="chip-row">
+          ${[
+            ["all", "All"],
+            ["needs_work", "In Progress"],
+            ["learned", "Learned"],
+            ["not_started", "Not Started"],
+          ].map(([k, l]) => `<button class="chip ${state.repFilter === k ? "on" : ""}" data-rep-filter="${k}">${l}</button>`).join("")}
+        </div>
+        <div class="row-actions">
+          <select class="sel" id="repSortSel" aria-label="Sort Repertoire">
+            <option value="suggested" ${state.repSort === "suggested" ? "selected" : ""}>Sort: Suggested</option>
+            <option value="weakest" ${state.repSort === "weakest" ? "selected" : ""}>Sort: Weakest</option>
+            <option value="title" ${state.repSort === "title" ? "selected" : ""}>Sort: Title</option>
+          </select>
+          ${extraRightHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderBucketBadge(bucket, daysAgo) {
+    if (daysAgo === null || daysAgo === undefined) return `<span class="badge b-rusty">Never</span>`;
+    if (bucket === "stale") return `<span class="badge b-rusty">${daysAgo}d · Rusty</span>`;
+    if (bucket === "due") return `<span class="badge b-due">${daysAgo}d · Due</span>`;
+    return `<span class="badge b-fresh">${daysAgo}d ago</span>`;
+  }
+
+  function renderRepertoireRowA(song, r) {
+    return `
+      <div class="row-card ${state.songSlug === song.slug && !state.activeLickId ? "active" : ""}">
+        <div class="row-top">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+            <button class="sm-btn" style="padding:1px 6px;border-color:transparent;background:transparent;color:var(--fg);font-weight:700;overflow:hidden;text-overflow:ellipsis" data-load-song="${song.slug}">${esc(song.title)}</button>
+            <span class="badge ${MASTERY_CSS[r.mastery]}">${MASTERY_LABEL[r.mastery]}</span>
+          </div>
+          <div class="row-actions">
+            ${r.weakestLoop ? `<button class="sm-btn cyan" data-load-loop="${song.slug}|${r.weakestLoop.id}">${esc(r.weakestLoop.name)}${r.weakestLoop.bestCleanPct ? ` · ${r.weakestLoop.bestCleanPct}%` : ""} ▶</button>` : `<button class="sm-btn" data-load-song="${song.slug}">Play ▶</button>`}
+            <button class="sm-btn" data-queue-song="${song.slug}">+Q</button>
+          </div>
+        </div>
+        <div class="row-meta">
+          <span class="badge b-inst">${esc(song.instrument)}</span>
+          <span>${esc(song.tuning)}</span>
+          ${r.totalLoops > 0 ? `<span>${r.masteredCount}/${r.totalLoops} learned</span>` : `<span>Unsegmented</span>`}
+          ${r.minCleanPct !== null ? `<span>min ${r.minCleanPct}%</span>` : ""}
+          ${renderBucketBadge(r.bucket, r.daysAgo)}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRepertoireRowB(song, r) {
+    const exp = state.expandedSongB === song.slug;
+    return `
+      <div class="row-card">
+        <div class="row-top" style="cursor:pointer;user-select:none" data-expand-b="${song.slug}">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+            <span class="row-title">${esc(song.title)}</span>
+            ${r.mastery !== "Mastered" ? `<span class="badge ${MASTERY_CSS[r.mastery]}">${MASTERY_LABEL[r.mastery]}</span>` : ""}
+            ${r.totalLoops > 0 ? `<span class="tcode">${r.masteredCount}/${r.totalLoops}</span>` : ""}
+            <span style="color:var(--fg-dim);font-size:10px">${exp ? "▴" : "▾"}</span>
+          </div>
+          <div class="row-actions">
+            <button class="sm-btn icon-btn" data-queue-song="${song.slug}" title="Add to Practice Routine">+</button>
+          </div>
+        </div>
+        ${exp ? `
+          <div class="sub-loops">
+            ${song.loops.length === 0 ? `
+              <div class="sub-loop-row">
+                <span class="row-meta">No saved Loops yet — play full song or add a Loop</span>
+                <button class="sm-btn icon-btn primary" data-load-song="${song.slug}" title="Load Song">${ICON_LOAD}</button>
+              </div>
+            ` : song.loops.map((lp) => `
+              <div class="sub-loop-row">
+                <div style="display:flex;align-items:center;gap:5px;min-width:0">
+                  <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(lp.name)}</span>
+                  <span class="badge ${MASTERY_CSS[lp.mastery]}">${MASTERY_LABEL[lp.mastery]}</span>
+                  ${lp.bestCleanPct ? `<span class="tcode">${lp.bestCleanPct}%</span>` : ""}
+                </div>
+                <div class="row-actions">
+                  <button class="sm-btn cyan" data-load-loop="${song.slug}|${lp.id}" title="Jump to Loop">▶</button>
+                  <button class="sm-btn" data-queue-loop="${song.slug}|${lp.id}">+</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
+
+  function renderRepertoireRowC(song, r) {
+    return `
+      <div class="row-card">
+        <div class="row-top">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+            <span class="row-title">${esc(song.title)}</span>
+            ${r.totalLoops > 0 ? `
+              <div class="seg-mastery-bar" title="${r.masteredCount}/${r.totalLoops} Learned">
+                ${song.loops.map((lp) => `<div class="seg-m ${lp.mastery.toLowerCase()}"></div>`).join("")}
+              </div>
+            ` : `<span class="badge b-noloops">No loops</span>`}
+          </div>
+          <div class="row-actions">
+            ${renderBucketBadge(r.bucket, r.daysAgo)}
+            <button class="sm-btn cyan" ${r.weakestLoop ? `data-load-loop="${song.slug}|${r.weakestLoop.id}"` : `data-load-song="${song.slug}"`}>${r.weakestLoop ? "Drill" : "Play"}</button>
+          </div>
+        </div>
+        <div class="row-meta">
+          <span class="badge b-inst">${esc(song.instrument)}</span>
+          <span class="badge ${MASTERY_CSS[r.mastery]}">${MASTERY_LABEL[r.mastery]}</span>
+          ${r.weakestLoop ? `<span>Weakest: ${esc(r.weakestLoop.name)}</span>` : `<span>${esc(song.tuning)}</span>`}
+        </div>
+      </div>
+    `;
+  }
+
+  // ── Variant-Specific Popovers ────────────────────────────────────────────
+  function renderPickerPopover() {
+    if (!state.pickerOpen) return "";
+    if (state.variant === "A") {
+      const rows = filteredSortedSongs();
+      return `
+        <div class="popover align-center" role="dialog" aria-label="Unified Songs Overlay">
+          <div class="pop-hdr">
+            <div class="seg-strip" style="flex:1">
+              ${[["songs","Songs"],["repertoire","Repertoire"],["licks","Licks"],["routines","Routines"]].map(([k, l]) =>
+                `<button class="seg-tab ${state.pickerTabA === k ? "on" : ""}" data-tab-a="${k}">${l}</button>`
+              ).join("")}
+            </div>
+            <button class="pop-close" data-act="close-pops">×</button>
+          </div>
+          <div class="pop-body">
+            ${state.pickerTabA === "songs" ? renderSongsCatalogSimple() : ""}
+            ${state.pickerTabA === "repertoire" ? `
+              ${renderRepertoireFilterBar()}
+              <div class="list-col">${rows.map(({ song, r }) => renderRepertoireRowA(song, r)).join("")}</div>
+            ` : ""}
+            ${state.pickerTabA === "licks" ? renderLickList() : ""}
+            ${state.pickerTabA === "routines" ? renderRoutineList() : ""}
+          </div>
+        </div>
+      `;
+    }
+    if (state.variant === "B") {
+      const rows = filteredSortedSongs();
+      return `
+        <div class="popover align-center" role="dialog" aria-label="Songs, Repertoire, and Playlists Overlay">
+          <div class="pop-hdr">
+            <div class="seg-strip" style="flex:1">
+              <button class="seg-tab ${state.pickerTabB === "catalog" ? "on" : ""}" data-tab-b="catalog">Catalog</button>
+              <button class="seg-tab ${state.pickerTabB === "repertoire" ? "on" : ""}" data-tab-b="repertoire">Parts</button>
+              <button class="seg-tab ${state.pickerTabB === "playlists" ? "on" : ""}" data-tab-b="playlists">Playlists (${state.playlists.length})</button>
+            </div>
+            <button class="pop-close" data-act="close-pops">×</button>
+          </div>
+          <div class="pop-body">
+            ${state.pickerTabB === "catalog" ? renderSongsCatalogSimple() : ""}
+            ${state.pickerTabB === "repertoire" ? `
+              ${renderRepertoireFilterBar(`<button class="sm-btn primary" data-act="queue-filtered" title="Queue filtered items into Practice Routine">⚡ ${rows.length}</button>`)}
+              <div class="list-col">${rows.map(({ song, r }) => renderRepertoireRowB(song, r)).join("")}</div>
+            ` : ""}
+            ${state.pickerTabB === "playlists" ? renderPlaylistsTabB() : ""}
+          </div>
+        </div>
+      `;
+    }
+    // Variant C: Unified Command Overlay
+    const q = state.commandQueryC.trim().toLowerCase();
+    const dueRows = state.songs.map((s) => ({ song: s, r: songRollup(s) })).filter(({ r }) => r.bucket !== "fresh" || r.mastery === "Learning");
+    const grpNeeds = dueRows.filter(({ r }) => r.mastery === "Learning");
+    const grpRusty = dueRows.filter(({ r }) => r.mastery === "Mastered" && r.bucket !== "fresh");
+    const grpUnstart = state.songs.map((s) => ({ song: s, r: songRollup(s) })).filter(({ r }) => r.mastery === "New" || r.mastery === "NoLoops");
+    const grpFresh = state.songs.map((s) => ({ song: s, r: songRollup(s) })).filter(({ r }) => r.mastery === "Mastered" && r.bucket === "fresh");
+    const hitSongs = state.songs.filter((s) => !q || `${s.title} ${s.instrument} ${s.tuning} ${s.preset}`.toLowerCase().includes(q));
+    const hitLicks = state.licks.filter((lk) => !q || `${lk.title} ${lk.tags.join(" ")} ${lk.preset}`.toLowerCase().includes(q));
+    const hitRoutines = state.routines.filter((rt) => !q || rt.name.toLowerCase().includes(q));
+
+    return `
+      <div class="popover align-center" role="dialog" aria-label="Command Overlay">
+        <div class="pop-hdr" style="flex-direction:column;align-items:stretch;gap:6px">
+          <div class="inp-row">
+            <input class="inp" id="cmdSearchInp" placeholder="Jump to Song, Loop, Lick, or Routine… (Ctrl+K)" value="${esc(state.commandQueryC)}">
+            <button class="pop-close" data-act="close-pops">×</button>
+          </div>
+          <div class="chip-row">
+            ${[["all","All"],["songs","Songs"],["repertoire","Repertoire"],["licks","Licks"],["routines","Routines"]].map(([k, l]) =>
+              `<button class="chip cyan ${state.commandScopeC === k ? "on" : ""}" data-cmd-scope="${k}">${l}</button>`
+            ).join("")}
+          </div>
+        </div>
+        <div class="pop-body">
+          ${state.commandScopeC === "all" && !q ? `
+            <div class="group-hdr"><span>Suggested Next</span><button class="sm-btn primary" data-act="queue-due-c">Queue All Due</button></div>
+            <div class="list-col">
+              ${[...grpNeeds, ...grpRusty].slice(0, 2).map(({ song, r }) => renderRepertoireRowC(song, r)).join("")}
+            </div>
+            <div class="group-hdr"><span>Pinned Routines</span></div>
+            <div class="chip-row">
+              ${state.routines.filter((r) => r.pinned).map((r) => `<button class="chip on" data-rt-start="${r.id}">▶ ${esc(r.name)}</button>`).join("")}
+            </div>
+            <div class="group-hdr"><span>Starred Licks</span></div>
+            <div class="list-col">
+              ${state.licks.filter((l) => l.favorite).slice(0, 2).map((lk) => `
+                <div class="row-card">
+                  <div class="row-top">
+                    <div style="display:flex;align-items:center;gap:6px;min-width:0">
+                      <canvas class="mini-wave" data-seed="${lk.seed}"></canvas>
+                      <span class="row-title">${esc(lk.title)}</span>
+                    </div>
+                    <button class="sm-btn cyan" data-lick-practice="${lk.id}">Practice</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+          ${state.commandScopeC === "all" && q ? `
+            <div class="group-hdr"><span>Matches (${hitSongs.length + hitLicks.length + hitRoutines.length})</span></div>
+            <div class="list-col">
+              ${hitSongs.map((s) => renderRepertoireRowC(s, songRollup(s))).join("")}
+              ${hitLicks.map((lk) => `<div class="row-card"><div class="row-top"><span class="row-title">Lick: ${esc(lk.title)}</span><button class="sm-btn cyan" data-lick-practice="${lk.id}">Practice</button></div></div>`).join("")}
+              ${hitRoutines.map((rt) => `<div class="row-card"><div class="row-top"><span class="row-title">Routine: ${esc(rt.name)}</span><button class="sm-btn primary" data-rt-start="${rt.id}">Start</button></div></div>`).join("")}
+            </div>
+          ` : ""}
+          ${state.commandScopeC === "songs" ? renderSongsCatalogSimple() : ""}
+          ${state.commandScopeC === "repertoire" ? `
+            <div class="summary-strip">
+              <span>Priority-grouped readiness</span>
+              <button class="sm-btn primary" data-act="queue-due-c">Queue All Due</button>
+            </div>
+            <div class="group-hdr"><span>In Progress (${grpNeeds.length})</span></div>
+            <div class="list-col">${grpNeeds.map(({ song, r }) => renderRepertoireRowC(song, r)).join("")}</div>
+            <div class="group-hdr"><span>Learned — Due (${grpRusty.length})</span></div>
+            <div class="list-col">${grpRusty.map(({ song, r }) => renderRepertoireRowC(song, r)).join("")}</div>
+            <div class="group-hdr"><span>Unstarted (${grpUnstart.length})</span></div>
+            <div class="list-col">${grpUnstart.map(({ song, r }) => renderRepertoireRowC(song, r)).join("")}</div>
+            <div class="group-hdr"><span>Fresh (${grpFresh.length})</span></div>
+            <div class="list-col">${grpFresh.map(({ song, r }) => renderRepertoireRowC(song, r)).join("")}</div>
+          ` : ""}
+          ${state.commandScopeC === "licks" ? renderLickList() : ""}
+          ${state.commandScopeC === "routines" ? renderRoutineList() : ""}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPracticePopoverB() {
+    if (state.variant !== "B" || !state.practicePopOpenB) return "";
+    return `
+      <div class="popover align-end" role="dialog" aria-label="Practice Popover">
+        <div class="pop-hdr">
+          <div class="seg-strip" style="width:190px">
+            <button class="seg-tab ${state.practiceTabB === "routines" ? "on" : ""}" data-ptab-b="routines">Routines</button>
+            <button class="seg-tab ${state.practiceTabB === "licks" ? "on" : ""}" data-ptab-b="licks">Licks</button>
+          </div>
+          <button class="pop-close" data-act="close-pops">×</button>
+        </div>
+        <div class="pop-body">
+          ${state.practiceTabB === "routines" ? renderRoutineList() : renderLickList()}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRecallPopover() {
+    if (!state.recallOpen) return "";
+    const song = getSong(state.songSlug);
+    const toastHtml = state.recallToast ? `
+      <div class="toast">
+        <span>✓ ${esc(state.recallToast.msg)}</span>
+        <div class="row-actions">
+          ${state.variant === "C" ? `<button class="sm-btn cyan" data-act="toast-edit-lick">Edit details</button>` : ""}
+          <button class="sm-btn danger" data-act="toast-undo-lick">Undo</button>
+        </div>
+      </div>
+      ${state.recallToast.editOpen ? `
+        <div class="lick-tray">
+          <div class="inp-row">
+            <input class="inp" id="toastTitleInp" value="${esc(state.licks.find((l) => l.id === state.recallToast.lickId)?.title || "")}">
+            <button class="sm-btn primary" data-act="toast-save-edit">Done</button>
+          </div>
+        </div>
+      ` : ""}
+    ` : "";
+
+    let actionArea = "";
+    if (state.variant === "A") {
+      actionArea = `
+        <div class="recall-rail">
+          <button class="sm-btn">▶ Audition</button>
+          <button class="sm-btn cyan">⟳ Loop</button>
+          <input class="inp" style="flex:1;min-width:90px" value="${esc(state.recallFilename)}" id="recallFileInp">
+          <button class="sm-btn" data-act="toggle-recall-fmt">${state.recallFormat}</button>
+          <button class="sm-btn primary" data-act="export-recall">Export</button>
+          <button class="sm-btn cyan ${state.recallTrayOpenA ? "fav-on" : ""}" data-act="toggle-lick-tray-a">★ Save as Lick</button>
+        </div>
+        ${state.recallTrayOpenA ? `
+          <div class="lick-tray">
+            <div class="inp-row">
+              <input class="inp" id="draftTitleInp" placeholder="Lick title" value="${esc(state.recallDraftTitle)}">
+              <select class="sel" id="draftInstSel"><option ${state.recallDraftInst === "Bass" ? "selected" : ""}>Bass</option><option ${state.recallDraftInst === "Guitar" ? "selected" : ""}>Guitar</option></select>
+            </div>
+            <div class="inp-row">
+              <input class="inp" id="draftKeyInp" style="max-width:60px" placeholder="Key" value="${esc(state.recallDraftKey)}">
+              <input class="inp" id="draftBpmInp" style="max-width:64px" placeholder="BPM" value="${esc(state.recallDraftBpm)}">
+              <input class="inp" id="draftTagsInp" placeholder="tags, comma-separated" value="${esc(state.recallDraftTags)}">
+            </div>
+            <div class="row-top">
+              <div class="row-meta">
+                ${state.recallAttachPreset ? `<button class="chip cyan on" data-act="toggle-attach-preset">Preset: ${esc(state.activePreset)} ×</button>` : `<button class="chip" data-act="toggle-attach-preset">+ Attach Preset</button>`}
+                ${song ? (state.recallAttachSong ? `<button class="chip on" data-act="toggle-attach-song">Song: ${esc(song.title)} ×</button>` : `<button class="chip" data-act="toggle-attach-song">+ Attach Song</button>`) : ""}
+              </div>
+              <button class="sm-btn primary" data-act="confirm-save-lick">Save Lick</button>
+            </div>
+          </div>
+        ` : ""}
+      `;
+    } else if (state.variant === "B") {
+      actionArea = `
+        <div class="seg-strip">
+          <button class="seg-tab ${state.recallDestTabB === "export" ? "on" : ""}" data-recall-dest="export">Export File</button>
+          <button class="seg-tab ${state.recallDestTabB === "lick" ? "on" : ""}" data-recall-dest="lick">Save as Lick</button>
+        </div>
+        ${state.recallDestTabB === "export" ? `
+          <div class="recall-rail">
+            <button class="sm-btn icon-btn" title="Audition selection">▶</button>
+            <button class="sm-btn icon-btn cyan" title="Loop audition">⟳</button>
+            <input class="inp" style="flex:1;min-width:100px" value="${esc(state.recallFilename)}" id="recallFileInp">
+            <button class="sm-btn" data-act="toggle-recall-fmt">${state.recallFormat}</button>
+            <button class="sm-btn primary" data-act="export-recall">Export</button>
+          </div>
+        ` : `
+          <div class="recall-rail">
+            <input class="inp" id="draftTitleInp" style="flex:1;min-width:120px" value="${esc(state.recallDraftTitle)}" placeholder="Lick title">
+            <select class="sel" id="draftInstSel"><option ${state.recallDraftInst === "Bass" ? "selected" : ""}>Bass</option><option ${state.recallDraftInst === "Guitar" ? "selected" : ""}>Guitar</option></select>
+            <input class="inp" id="draftTagsInp" style="width:110px" value="${esc(state.recallDraftTags)}" placeholder="tags">
+            <button class="sm-btn primary" data-act="confirm-save-lick">Save to Licks</button>
+          </div>
+        `}
+      `;
+    } else {
+      actionArea = `
+        <div class="recall-rail">
+          <button class="sm-btn">▶ Audition</button>
+          <button class="sm-btn cyan">⟳ Loop</button>
+          <input class="inp" style="flex:1;min-width:90px" value="${esc(state.recallFilename)}" id="recallFileInp">
+          <button class="sm-btn" data-act="toggle-recall-fmt">${state.recallFormat}</button>
+          <button class="sm-btn primary" data-act="export-recall">Export</button>
+          <button class="sm-btn cyan" data-act="quick-save-lick">+ Lick</button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="popover align-start" role="dialog" aria-label="Recall Buffer Popover">
+        <div class="pop-hdr">
+          <span class="pop-title">Recall Buffer <span class="badge b-cleanslow">FROZEN 4:12</span> <span class="tcode">+6s live</span></span>
+          <div class="row-actions">
+            <button class="sm-btn">Pause</button>
+            <button class="sm-btn">Clear</button>
+            <button class="pop-close" data-act="close-pops">×</button>
+          </div>
+        </div>
+        <div class="pop-body">
+          ${state.recallMode === "nobias" ? `
+            <div class="nobias-banner">
+              <span>BIAS FX 2 not running — wet Recall Buffer paused (no dry DI fallback)</span>
+              <button class="sm-btn primary" data-act="launch-bias">Launch BIAS</button>
+            </div>
+          ` : ""}
+          <div class="recall-wave-wrap">
+            <canvas class="recall-wave-canvas" id="recallWaveCanvas"></canvas>
+          </div>
+          ${actionArea}
+          ${toastHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRoutineQueuePopover(anchorClass) {
+    const rt = state.activeRoutine;
+    if (!rt || !state.routinePopOpen) return "";
+    return `
+      <div class="popover ${anchorClass}" role="dialog" aria-label="Active Routine Queue">
+        <div class="pop-hdr">
+          <span class="pop-title">${esc(rt.name)}</span>
+          <div class="row-actions">
+            <button class="sm-btn danger" data-act="rt-finish">End</button>
+            <button class="pop-close" data-act="close-pops">×</button>
+          </div>
+        </div>
+        <div class="pop-body">
+          <div class="row-actions" style="justify-content:space-between">
+            <div class="row-actions">
+              <button class="sm-btn" data-act="rt-prev" ${rt.idx === 0 ? "disabled" : ""}>◀ Prev</button>
+              <button class="sm-btn" data-act="rt-pause">${rt.paused ? "▶ Resume" : "⏸ Pause"}</button>
+              <button class="sm-btn primary" data-act="rt-next">Next ▶</button>
+            </div>
+            <button class="sm-btn" data-act="rt-skip">Skip</button>
+          </div>
+          <div class="list-col">
+            ${rt.items.map((it, i) => {
+              const res = resolveRoutineItem(it);
+              const isCur = i === rt.idx;
+              return `
+                <div class="row-card ${isCur ? "active" : ""} ${res.missing ? "missing" : ""}">
+                  <div class="row-top">
+                    <span class="row-title">${i + 1}. ${esc(res.title)}</span>
+                    <div class="row-actions">
+                      ${it.targetS ? `<span class="tcode">${fmtTime(it.targetS)}</span>` : `<span class="badge b-inst">Open</span>`}
+                      ${res.missing ? `<button class="sm-btn danger" data-rt-remove="${i}">Remove</button>` : `<button class="sm-btn" data-rt-jump="${i}">Go</button>`}
+                    </div>
+                  </div>
+                  ${it.note ? `<div class="row-meta">${esc(it.note)}</div>` : ""}
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPlaylistQueuePopover() {
+    const pl = state.activePlaylist;
+    if (!pl || !state.playlistPopOpen) return "";
+    return `
+      <div class="popover anchor-dock" role="dialog" aria-label="Active Playlist Queue">
+        <div class="pop-hdr">
+          <span class="pop-title">♪ ${esc(pl.name)} <span class="tcode">${pl.idx + 1}/${pl.songSlugs.length}</span></span>
+          <div class="row-actions">
+            <button class="sm-btn danger" data-act="pl-stop">End Playlist</button>
+            <button class="pop-close" data-act="close-pops">×</button>
+          </div>
+        </div>
+        <div class="pop-body">
+          <div class="list-col">
+            ${pl.songSlugs.map((sl, i) => {
+              const s = getSong(sl);
+              const isCur = i === pl.idx;
+              return `
+                <div class="row-card ${isCur ? "active" : ""}">
+                  <div class="row-top">
+                    <span class="row-title">${i + 1}. ${esc(s ? s.title : `Deleted (${sl})`)}</span>
+                    <div class="row-actions">
+                      ${s ? `<span class="badge b-inst">${esc(s.instrument)}</span><span class="tcode">${fmtTime(s.duration)}</span>` : ""}
+                      <button class="sm-btn ${isCur ? "primary" : "cyan"}" data-pl-jump="${i}">${isCur ? "Playing" : "Play"}</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSummaryOverlay() {
+    if (!state.summaryOpen || !state.summaryData) return "";
+    const d = state.summaryData;
+    return `
+      <div class="popover align-center" role="dialog" aria-label="Routine Summary">
+        <div class="pop-hdr">
+          <span class="pop-title">Session Summary — ${esc(d.name)}</span>
+          <button class="pop-close" data-act="close-pops">×</button>
+        </div>
+        <div class="pop-body">
+          <div class="summary-card">
+            <div class="summary-strip" style="background:rgba(0,0,0,0.25)">
+              <span>Real time: <b style="color:var(--fg)">${fmtTime(d.totalRealS)}</b></span>
+              <span>Completed: <b style="color:var(--green-soft)">${d.completed}/${d.total}</b></span>
+              <span>Skipped: <b style="color:var(--amber-hi)">${d.skipped}</b></span>
+            </div>
+            ${d.practicedLoops.length ? `
+              <div class="group-hdr"><span>Quick Mastery Update</span></div>
+              <div class="list-col">
+                ${d.practicedLoops.map((pl) => `
+                  <div class="row-card">
+                    <div class="row-top">
+                      <span class="row-title">${esc(pl.songTitle)} — ${esc(pl.loopName)}</span>
+                      <span class="badge ${MASTERY_CSS[pl.mastery]}">${MASTERY_LABEL[pl.mastery]}</span>
+                    </div>
+                    <div class="row-actions">
+                      <button class="sm-btn cyan" data-bump-loop="${pl.songSlug}|${pl.loopId}|Learning">Mark Clean @ ${pl.pct}%</button>
+                      <button class="sm-btn primary" data-bump-loop="${pl.songSlug}|${pl.loopId}|Mastered">Mark Learned</button>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `<span class="row-meta">No Loops completed in this session.</span>`}
+            <div class="row-actions" style="justify-content:flex-end">
+              <button class="sm-btn primary" data-act="close-pops">Done</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ── Main Render ──────────────────────────────────────────────────────────
+  function render() {
+    // Sync harness buttons
+    document.querySelectorAll("[data-width]").forEach((b) => b.classList.toggle("on", Number(b.dataset.width) === state.cardWidth));
+    document.querySelectorAll("[data-recall]").forEach((b) => {
+      const m = b.dataset.recall;
+      b.classList.toggle("on", m === "rec" && state.recallMode === "rec");
+      b.classList.toggle("amber-on", m === "idle" && state.recallMode === "idle");
+      b.classList.toggle("warn-on", m === "nobias" && state.recallMode === "nobias");
+    });
+    document.getElementById("hToggleRamp").classList.toggle("cyan-on", state.speedRampArmed);
+    document.getElementById("hToggleCountIn").classList.toggle("amber-on", state.countInActive);
+    document.getElementById("hTriggerDue").disabled = !state.activeRoutine;
+    document.getElementById("hFinishRoutine").disabled = !state.activeRoutine;
+    document.getElementById("hSongEndNext").disabled = !state.activePlaylist;
+
+    // Shell width
+    const shell = document.getElementById("appShell");
+    shell.style.width = `${state.cardWidth}px`;
+
+    const song = getSong(state.songSlug);
+    const lick = state.activeLickId ? getLick(state.activeLickId) : null;
+    const retSong = state.returnSongSlug ? getSong(state.returnSongSlug) : null;
+    const rt = state.activeRoutine;
+    const pl = state.activePlaylist;
+    const curItem = rt ? rt.items[rt.idx] : null;
+    const curRes = curItem ? resolveRoutineItem(curItem) : null;
+
+    // Recall pill text & class
+    const recallCls = state.recallMode === "idle" ? "idle" : state.recallMode === "nobias" ? "nobias" : "";
+    const recallLbl = state.recallMode === "nobias" ? "⊘ No BIAS" : state.recallMode === "idle" ? "⏸ 4:12" : "4:12";
+
+    // Row 3 centered meta content
+    let r3Center = "";
+    if (state.countInActive) {
+      r3Center = `<span class="count-in-badge">Count-In: 3</span>`;
+    } else if (state.variant === "A" && rt && curRes) {
+      const timerTxt = curItem.targetS ? `${fmtTime(rt.elapsedS)}/${fmtTime(curItem.targetS)}` : "Setlist";
+      if (state.speedRampArmed) {
+        r3Center = `
+          <button class="r3-routine-pill ${rt.due ? "due" : ""} ${state.routinePopOpen ? "open" : ""}" data-act="toggle-rt-pop">${rt.idx + 1}/${rt.items.length} ${rt.due ? "Done▸" : timerTxt}</button>
+          <span class="ramp-pill">${state.speedPct}↗100%</span>
+        `;
+      } else {
+        r3Center = `<button class="r3-routine-pill ${rt.due ? "due" : ""} ${state.routinePopOpen ? "open" : ""}" data-act="toggle-rt-pop">${rt.idx + 1}/${rt.items.length} · ${esc(curRes.title)} · ${rt.due ? "✓ Done · Next ▸" : timerTxt}</button>`;
+      }
+    } else if (state.speedRampArmed) {
+      r3Center = `<span class="ramp-pill">${state.speedPct}% ↗ 100% · Pass 2/3</span>`;
+    }
+
+    // Variant B Top Routine / Playlist Dock
+    const topDockB = state.variant === "B" && rt && curRes ? `
+      <div class="top-routine-dock ${rt.due ? "due" : ""}">
+        <button class="dock-btn" data-act="rt-prev" ${rt.idx === 0 ? "disabled" : ""} title="Previous">|◀</button>
+        <span class="dock-prog">${rt.idx + 1}/${rt.items.length}</span>
+        <div class="dock-main">
+          <span class="dock-title">${esc(curRes.title)}</span>
+          ${state.cardWidth >= 720 && curItem.note ? `<span class="dock-note">"${esc(curItem.note)}"</span>` : ""}
+        </div>
+        <span class="dock-timer">${rt.due ? "0:00 Done" : curItem.targetS ? `${fmtTime(rt.elapsedS)}/${fmtTime(curItem.targetS)}` : "Open"}</span>
+        <button class="dock-btn" data-act="rt-pause" title="${rt.paused ? "Resume" : "Pause"}">${rt.paused ? "▶" : "⏸"}</button>
+        <button class="dock-btn ${rt.due ? "pulse" : ""}" data-act="rt-next" title="Next">▶|</button>
+        <button class="dock-btn" data-act="rt-finish" title="End routine">■</button>
+      </div>
+    ` : (state.variant === "B" && pl ? (() => {
+      const curPlSong = getSong(pl.songSlugs[pl.idx]);
+      const nextPlSong = pl.idx + 1 < pl.songSlugs.length ? getSong(pl.songSlugs[pl.idx + 1]) : (pl.loopAll ? getSong(pl.songSlugs[0]) : null);
+      return `
+        <div class="top-routine-dock playlist">
+          <button class="dock-btn" data-act="pl-prev" ${pl.idx === 0 && !pl.loopAll ? "disabled" : ""} title="Previous">|◀</button>
+          <button class="dock-prog-btn" data-act="toggle-pl-pop" title="Open playlist queue">
+            <span class="dock-prog">♪ ${pl.idx + 1}/${pl.songSlugs.length}</span>
+            <span class="dock-title">${esc(curPlSong ? curPlSong.title : "—")}</span>
+            ${state.cardWidth >= 720 && nextPlSong ? `<span class="dock-note">Next: ${esc(nextPlSong.title)}</span>` : ""}
+          </button>
+          <button class="dock-btn ${pl.autoNext ? "on" : ""}" data-act="pl-toggle-auto" title="Auto-play next song (${pl.autoNext ? "on" : "off"})">⇥</button>
+          <button class="dock-btn ${pl.loopAll ? "on" : ""}" data-act="pl-toggle-loop" title="Loop playlist">⟳</button>
+          <button class="dock-btn" data-act="pl-next" ${pl.idx >= pl.songSlugs.length - 1 && !pl.loopAll ? "disabled" : ""} title="Next">▶|</button>
+          <button class="dock-btn" data-act="pl-stop" title="Stop playlist">■</button>
+        </div>
+      `;
+    })() : "");
+
+    // Variant C Bottom Setlist Rail
+    const pct = rt && curItem?.targetS ? Math.min(100, Math.round((rt.elapsedS / curItem.targetS) * 100)) : 0;
+    const bottomRailC = state.variant === "C" && rt && curRes ? `
+      <div class="bottom-setlist-rail ${rt.due ? "due" : ""}">
+        <div class="rail-progress-track"><div class="rail-progress-fill" style="width:${curItem.targetS ? pct : 100}%"></div></div>
+        <div class="rail-inner">
+          <button class="dock-btn" data-act="rt-prev" ${rt.idx === 0 ? "disabled" : ""}>◀</button>
+          <button class="rail-title-btn" data-act="toggle-rt-pop">
+            <span class="dock-prog">${rt.idx + 1}/${rt.items.length}</span>
+            <span class="rail-name">${esc(curRes.title)}</span>
+            <span class="rail-time">${rt.due ? "✓ Done" : curItem.targetS ? `${fmtTime(rt.elapsedS)}/${fmtTime(curItem.targetS)}` : "Setlist"}</span>
+          </button>
+          <button class="dock-btn" data-act="rt-pause">${rt.paused ? "▶" : "⏸"}</button>
+          <button class="dock-btn ${rt.due ? "pulse" : ""}" data-act="rt-next">Next ▶</button>
+          <button class="dock-btn" data-act="rt-finish" title="End routine">■</button>
+        </div>
+      </div>
+    ` : "";
+
+    const duration = lick ? lick.durationS : (song ? song.duration : 0);
+
+    shell.innerHTML = `
+      <div class="app-header">
+        <div class="hdr-start">
+          <button class="recall-pill ${recallCls} ${state.recallOpen ? "open" : ""}" data-act="toggle-recall">
+            <span class="recall-dot"></span>${recallLbl}
+          </button>
+        </div>
+        <div class="hdr-center">
+          ${lick ? `<span class="lick-mode-badge">LICK</span>` : ""}
+          <button class="song-btn ${state.pickerOpen ? "open" : ""}" data-act="toggle-picker">
+            <span class="title-txt">${esc(lick ? lick.title : (song ? song.title : "—"))}</span>
+            <span class="chev">${state.pickerOpen ? "▴" : "▾"}</span>
+            ${state.variant === "C" && state.cardWidth >= 600 ? `<span class="kbd-hint">Ctrl+K</span>` : ""}
+          </button>
+          ${lick && retSong ? `<button class="back-song-pill" data-act="back-song">← ${esc(retSong.title)}</button>` : ""}
+        </div>
+        <div class="hdr-end">
+          ${state.variant === "B" ? `
+            <button class="hdr-icon-btn ${state.practicePopOpenB ? "open" : ""} ${rt ? (rt.due ? "due" : "active-routine") : ""}" data-act="toggle-practice-b">
+              ☰ ${rt ? `${rt.idx + 1}/${rt.items.length}` : "Practice"} ▾
+            </button>
+          ` : ""}
+          <button class="hdr-icon-btn" title="Settings">⚙</button>
+        </div>
+      </div>
+
+      ${topDockB}
+
+      <div class="player-panel">
+        ${lick ? `
+          <div class="lick-audio-note">
+            <span>Single-track Lick in MpvPlayer · Speed &amp; Transpose enabled</span>
+            <span class="badge b-preset">${esc(lick.preset)}</span>
+          </div>
+        ` : `
+          <div class="mix-bar">
+            <button class="mix-btn on">Full</button>
+            <div class="mix-sep"></div>
+            <button class="mix-btn">−B</button>
+            <button class="mix-btn">−G</button>
+            <button class="mix-btn">−V</button>
+            <button class="mix-btn">−D</button>
+            <div class="mix-sep"></div>
+            <button class="mix-btn">B</button>
+            <button class="mix-btn">G</button>
+            <button class="mix-btn">V</button>
+            <button class="mix-btn">D</button>
+          </div>
+        `}
+
+        <div class="timeline-wrap">
+          <canvas class="timeline-canvas" id="timelineCanvas"></canvas>
+        </div>
+
+        <div class="meta-row">
+          <span class="tcode">${fmtTime(state.playheadS)}</span>
+          <div class="meta-center">${r3Center}</div>
+          <span class="tcode">${fmtTime(duration)}</span>
+        </div>
+
+        <div class="controls-row">
+          <div class="ctrl-grp">
+            <button class="cbtn sm" title="Sound">🔊</button>
+            <button class="cbtn sm" title="Transpose">±</button>
+            <button class="cbtn sm" title="BIAS FX 2">FX</button>
+            <button class="cbtn sm scene-on">1</button>
+            <button class="cbtn sm">2</button>
+            <button class="cbtn sm">3</button>
+            <button class="cbtn sm">4</button>
+            <button class="cbtn sm" title="Metronome">♩</button>
+            <button class="cbtn sm" title="Tuner">A</button>
+          </div>
+          <div class="ctrl-grp">
+            <button class="cbtn sm">|◀</button>
+            <button class="cbtn play" data-act="toggle-play">${state.playing ? "⏸" : "▶"}</button>
+            <button class="cbtn sm rec" title="Practice Record">●</button>
+            <button class="cbtn sm">▶|</button>
+          </div>
+          <div class="ctrl-grp">
+            <button class="cbtn sm">Edit</button>
+            <button class="cbtn sm">Loop</button>
+            <button class="cbtn sm">Tabs</button>
+            <button class="cbtn sm">Rec</button>
+          </div>
+        </div>
+      </div>
+
+      ${bottomRailC}
+
+      ${renderPickerPopover()}
+      ${renderPracticePopoverB()}
+      ${renderRecallPopover()}
+      ${state.variant === "A" ? renderRoutineQueuePopover("anchor-r3") : ""}
+      ${state.variant === "B" ? renderPlaylistQueuePopover() : ""}
+      ${state.variant === "C" ? renderRoutineQueuePopover("anchor-rail") : ""}
+      ${renderSummaryOverlay()}
+    `;
+
+    // Draw canvases after DOM injection
+    drawTimeline(document.getElementById("timelineCanvas"));
+    drawRecallWave(document.getElementById("recallWaveCanvas"));
+    drawMiniWaves();
+
+    // Wire dynamic events inside appShell
+    wireShellEvents(shell);
+
+    // Render live state inspector
+    renderInspector();
+
+    // Render bottom switcher label
+    const v = VARIANTS.find((x) => x.key === state.variant) || VARIANTS[0];
+    document.getElementById("psLbl").innerHTML = `<span class="ps-key">${v.key}</span>${v.name}`;
+  }
+
+  function wireShellEvents(shell) {
+    shell.querySelectorAll("[data-act]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const act = el.dataset.act;
+        if (act === "toggle-picker") {
+          const next = !state.pickerOpen;
+          closePopovers("picker");
+          state.pickerOpen = next;
+          noteEvent(`Picker overlay ${next ? "opened" : "closed"}`);
+          render();
+        } else if (act === "toggle-practice-b") {
+          const next = !state.practicePopOpenB;
+          closePopovers("practiceB");
+          state.practicePopOpenB = next;
+          noteEvent(`Practice popover ${next ? "opened" : "closed"}`);
+          render();
+        } else if (act === "toggle-recall") {
+          const next = !state.recallOpen;
+          closePopovers("recall");
+          state.recallOpen = next;
+          state.recallToast = null;
+          noteEvent(`Recall Buffer popover ${next ? "opened (snapshot frozen)" : "closed"}`);
+          render();
+        } else if (act === "toggle-rt-pop") {
+          const next = !state.routinePopOpen;
+          closePopovers("routine");
+          state.routinePopOpen = next;
+          noteEvent(`Routine queue drawer ${next ? "opened" : "closed"}`);
+          render();
+        } else if (act === "close-pops") {
+          closePopovers();
+          noteEvent("Closed popovers");
+          render();
+        } else if (act === "toggle-play") {
+          state.playing = !state.playing;
+          if (state.playing) startPlayTimer();
+          else stopPlayTimer();
+          noteEvent(state.playing ? "Playback started" : "Playback paused");
+          render();
+        } else if (act === "create-pl") {
+          const nm = state.newPlaylistName.trim() || `Custom Playlist ${state.playlists.length + 1}`;
+          const pl = { id: `pl-${Date.now()}`, name: nm, songSlugs: [] };
+          state.playlists.unshift(pl);
+          state.newPlaylistName = "";
+          state.editingPlaylistId = pl.id;
+          noteEvent(`Created playlist "${nm}"`);
+          render();
+        } else if (act === "toggle-pl-pop") {
+          const next = !state.playlistPopOpen;
+          closePopovers("playlist");
+          state.playlistPopOpen = next;
+          noteEvent(`Playlist queue popover ${next ? "opened" : "closed"}`);
+          render();
+        } else if (act === "pl-prev") {
+          if (state.activePlaylist) {
+            const p = state.activePlaylist;
+            const target = p.idx > 0 ? p.idx - 1 : (p.loopAll ? p.songSlugs.length - 1 : 0);
+            applyPlaylistIndex(p, target);
+          }
+        } else if (act === "pl-next") {
+          if (state.activePlaylist) {
+            const p = state.activePlaylist;
+            if (p.idx + 1 < p.songSlugs.length) applyPlaylistIndex(p, p.idx + 1);
+            else if (p.loopAll) applyPlaylistIndex(p, 0);
+          }
+        } else if (act === "pl-toggle-auto") {
+          if (state.activePlaylist) {
+            state.activePlaylist.autoNext = !state.activePlaylist.autoNext;
+            noteEvent(`Playlist auto-next → ${state.activePlaylist.autoNext}`);
+            render();
+          }
+        } else if (act === "pl-toggle-loop") {
+          if (state.activePlaylist) {
+            state.activePlaylist.loopAll = !state.activePlaylist.loopAll;
+            noteEvent(`Playlist loop-all → ${state.activePlaylist.loopAll}`);
+            render();
+          }
+        } else if (act === "pl-stop") {
+          stopPlaylist();
+        } else if (act === "back-song") {
+          backToSong();
+        } else if (act === "rt-prev") {
+          advanceRoutine(-1);
+        } else if (act === "rt-next") {
+          advanceRoutine(1, false);
+        } else if (act === "rt-skip") {
+          advanceRoutine(1, true);
+        } else if (act === "rt-pause") {
+          if (state.activeRoutine) {
+            state.activeRoutine.paused = !state.activeRoutine.paused;
+            noteEvent(`Routine timer ${state.activeRoutine.paused ? "paused" : "resumed"}`);
+            render();
+          }
+        } else if (act === "rt-finish") {
+          finishRoutine();
+        } else if (act === "toggle-fav-filter") {
+          state.lickFavOnly = !state.lickFavOnly;
+          noteEvent(`Lick Favorites filter → ${state.lickFavOnly}`);
+          render();
+        } else if (act === "queue-filtered") {
+          const songs = filteredSortedSongs().map((x) => x.song);
+          queueFilteredRepertoire(`Filtered (${state.repFilter})`, songs);
+        } else if (act === "queue-due-c") {
+          const due = state.songs.filter((s) => {
+            const r = songRollup(s);
+            return r.mastery === "Learning" || r.bucket !== "fresh";
+          });
+          queueFilteredRepertoire("All Due Repertoire", due);
+        } else if (act === "toggle-recall-fmt") {
+          state.recallFormat = state.recallFormat === "FLAC" ? "WAV" : "FLAC";
+          noteEvent(`Recall export format → ${state.recallFormat}`);
+          render();
+        } else if (act === "export-recall") {
+          state.recallToast = { msg: `Exported ${state.recallFilename}.${state.recallFormat.toLowerCase()} to recalls/` };
+          noteEvent(`Exported raw ${state.recallFormat} slice`);
+          render();
+        } else if (act === "toggle-lick-tray-a") {
+          state.recallTrayOpenA = !state.recallTrayOpenA;
+          render();
+        } else if (act === "toggle-attach-preset") {
+          state.recallAttachPreset = !state.recallAttachPreset;
+          render();
+        } else if (act === "toggle-attach-song") {
+          state.recallAttachSong = !state.recallAttachSong;
+          render();
+        } else if (act === "confirm-save-lick") {
+          saveRecallAsLick();
+        } else if (act === "quick-save-lick") {
+          const s = getSong(state.songSlug);
+          saveRecallAsLick({ title: `${s ? s.title : "Recall"} — ${state.activePreset}` });
+        } else if (act === "toast-edit-lick") {
+          if (state.recallToast) state.recallToast.editOpen = !state.recallToast.editOpen;
+          render();
+        } else if (act === "toast-save-edit") {
+          const inp = document.getElementById("toastTitleInp");
+          const lk = state.licks.find((l) => l.id === state.recallToast?.lickId);
+          if (lk && inp && inp.value.trim()) lk.title = inp.value.trim();
+          if (state.recallToast) state.recallToast.editOpen = false;
+          noteEvent(`Renamed saved Lick → "${lk ? lk.title : ""}"`);
+          render();
+        } else if (act === "toast-undo-lick") {
+          if (state.recallToast?.lickId) {
+            state.licks = state.licks.filter((l) => l.id !== state.recallToast.lickId);
+            noteEvent("Undid Save as Lick");
+          }
+          state.recallToast = null;
+          render();
+        } else if (act === "launch-bias") {
+          state.recallMode = "rec";
+          noteEvent("Launched BIAS FX 2 → wet Recall Buffer resumed");
+          render();
+        }
+      });
+    });
+
+    shell.querySelectorAll("[data-tab-a]").forEach((b) => b.addEventListener("click", () => { state.pickerTabA = b.dataset.tabA; noteEvent(`Variant A tab → ${state.pickerTabA}`); render(); }));
+    shell.querySelectorAll("[data-tab-b]").forEach((b) => b.addEventListener("click", () => { state.pickerTabB = b.dataset.tabB; noteEvent(`Variant B lens → ${state.pickerTabB}`); render(); }));
+    shell.querySelectorAll("[data-ptab-b]").forEach((b) => b.addEventListener("click", () => { state.practiceTabB = b.dataset.ptabB; noteEvent(`Variant B Practice tab → ${state.practiceTabB}`); render(); }));
+    shell.querySelectorAll("[data-cmd-scope]").forEach((b) => b.addEventListener("click", () => { state.commandScopeC = b.dataset.cmdScope; noteEvent(`Variant C scope → ${state.commandScopeC}`); render(); }));
+    shell.querySelectorAll("[data-recall-dest]").forEach((b) => b.addEventListener("click", () => { state.recallDestTabB = b.dataset.recallDest; render(); }));
+    shell.querySelectorAll("[data-rep-filter]").forEach((b) => b.addEventListener("click", () => { state.repFilter = b.dataset.repFilter; noteEvent(`Repertoire filter → ${state.repFilter}`); render(); }));
+    shell.querySelectorAll("[data-lick-inst]").forEach((b) => b.addEventListener("click", () => { state.lickInst = b.dataset.lickInst; render(); }));
+    shell.querySelectorAll("[data-lick-tag]").forEach((b) => b.addEventListener("click", () => { state.lickTag = state.lickTag === b.dataset.lickTag ? "all" : b.dataset.lickTag; render(); }));
+    shell.querySelectorAll("[data-expand-b]").forEach((b) => b.addEventListener("click", () => { state.expandedSongB = state.expandedSongB === b.dataset.expandB ? null : b.dataset.expandB; render(); }));
+
+    shell.querySelectorAll("[data-pl-play]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); startPlaylist(getPlaylist(b.dataset.plPlay), 0); }));
+    shell.querySelectorAll("[data-pl-play-idx]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const [pid, idxStr] = b.dataset.plPlayIdx.split("|");
+      startPlaylist(getPlaylist(pid), Number(idxStr));
+    }));
+    shell.querySelectorAll("[data-pl-edit]").forEach((b) => b.addEventListener("click", () => {
+      const pid = b.dataset.plEdit;
+      state.editingPlaylistId = state.editingPlaylistId === pid ? null : pid;
+      render();
+    }));
+    shell.querySelectorAll("[data-pl-del]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const pid = b.dataset.plDel;
+      const pl = getPlaylist(pid);
+      state.playlists = state.playlists.filter((x) => x.id !== pid);
+      if (state.editingPlaylistId === pid) state.editingPlaylistId = state.playlists[0]?.id || null;
+      if (state.activePlaylist?.id === pid) stopPlaylist();
+      noteEvent(`Deleted playlist "${pl ? pl.name : pid}"`);
+      render();
+    }));
+    shell.querySelectorAll("[data-pl-toggle-picker]").forEach((b) => b.addEventListener("click", () => {
+      const pid = b.dataset.plTogglePicker;
+      state.addPickerPlId = state.addPickerPlId === pid ? null : pid;
+      render();
+    }));
+    shell.querySelectorAll("[data-pl-pick-song]").forEach((b) => b.addEventListener("click", () => {
+      const [pid, slug] = b.dataset.plPickSong.split("|");
+      const pl = getPlaylist(pid);
+      const s = slug ? getSong(slug) : null;
+      if (pl && s) {
+        pl.songSlugs.push(s.slug);
+        syncActivePlaylistFromModel(pid);
+        noteEvent(`Added "${s.title}" to playlist "${pl.name}"`);
+        render();
+      }
+    }));
+    shell.querySelectorAll("[data-pl-rm]").forEach((b) => b.addEventListener("click", () => {
+      const [pid, idxStr] = b.dataset.plRm.split("|");
+      const pl = getPlaylist(pid);
+      if (pl) {
+        const removed = pl.songSlugs.splice(Number(idxStr), 1)[0];
+        syncActivePlaylistFromModel(pid);
+        noteEvent(`Removed "${getSong(removed)?.title || removed}" from "${pl.name}"`);
+        render();
+      }
+    }));
+    shell.querySelectorAll("[data-pl-move]").forEach((b) => b.addEventListener("click", () => {
+      const [pid, idxStr, dStr] = b.dataset.plMove.split("|");
+      const pl = getPlaylist(pid);
+      const idx = Number(idxStr), target = idx + Number(dStr);
+      if (pl && target >= 0 && target < pl.songSlugs.length) {
+        const [item] = pl.songSlugs.splice(idx, 1);
+        pl.songSlugs.splice(target, 0, item);
+        syncActivePlaylistFromModel(pid);
+        noteEvent(`Reordered "${pl.name}"`);
+        render();
+      }
+    }));
+    shell.querySelectorAll("[data-pl-jump]").forEach((b) => b.addEventListener("click", () => {
+      if (state.activePlaylist) applyPlaylistIndex(state.activePlaylist, Number(b.dataset.plJump));
+    }));
+
+    shell.querySelectorAll("[data-load-song]").forEach((b) => b.addEventListener("click", () => { closePopovers(); loadSong(b.dataset.loadSong); }));
+    shell.querySelectorAll("[data-load-loop]").forEach((b) => b.addEventListener("click", () => {
+      const [slug, lid] = b.dataset.loadLoop.split("|");
+      closePopovers();
+      loadSong(slug, lid);
+    }));
+    shell.querySelectorAll("[data-queue-song]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const s = getSong(b.dataset.queueSong);
+      if (s) queueItemToRoutine({ id: `q-${Date.now()}`, kind: "song", songSlug: s.slug, targetS: null, note: "Queued from Repertoire" });
+    }));
+    shell.querySelectorAll("[data-queue-loop]").forEach((b) => b.addEventListener("click", () => {
+      const [slug, lid] = b.dataset.queueLoop.split("|");
+      queueItemToRoutine({ id: `q-${Date.now()}`, kind: "loop", songSlug: slug, loopId: lid, targetS: 240, note: "Queued from Repertoire" });
+    }));
+
+    shell.querySelectorAll("[data-lick-fav]").forEach((b) => b.addEventListener("click", () => {
+      const lk = getLick(b.dataset.lickFav);
+      if (lk) { lk.favorite = !lk.favorite; noteEvent(`${lk.favorite ? "Starred" : "Unstarred"} "${lk.title}"`); render(); }
+    }));
+    shell.querySelectorAll("[data-lick-preview]").forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.lickPreview;
+      state.previewingLickId = state.previewingLickId === id ? null : id;
+      noteEvent(state.previewingLickId ? `Previewing Lick via AudioPlayback (1×)` : "Stopped Lick preview");
+      render();
+    }));
+    shell.querySelectorAll("[data-lick-practice]").forEach((b) => b.addEventListener("click", () => practiceLick(b.dataset.lickPractice)));
+    shell.querySelectorAll("[data-lick-queue]").forEach((b) => b.addEventListener("click", () => {
+      queueItemToRoutine({ id: `q-${Date.now()}`, kind: "lick", lickId: b.dataset.lickQueue, targetS: 120, note: "Queued from Licks" });
+    }));
+    shell.querySelectorAll("[data-rt-start]").forEach((b) => b.addEventListener("click", () => startRoutine(getRoutine(b.dataset.rtStart))));
+    shell.querySelectorAll("[data-rt-jump]").forEach((b) => b.addEventListener("click", () => { if (state.activeRoutine) applyRoutineItem(state.activeRoutine, Number(b.dataset.rtJump)); }));
+    shell.querySelectorAll("[data-rt-remove]").forEach((b) => b.addEventListener("click", () => {
+      const rt = state.activeRoutine;
+      if (!rt) return;
+      const idx = Number(b.dataset.rtRemove);
+      rt.items.splice(idx, 1);
+      if (!rt.items.length) finishRoutine();
+      else { rt.idx = Math.min(rt.idx, rt.items.length - 1); noteEvent("Removed missing item from active routine"); render(); }
+    }));
+    shell.querySelectorAll("[data-bump-loop]").forEach((b) => b.addEventListener("click", () => {
+      const [slug, lid, target] = b.dataset.bumpLoop.split("|");
+      const s = getSong(slug);
+      const lp = s?.loops.find((l) => l.id === lid);
+      if (lp) {
+        lp.mastery = target;
+        lp.daysAgo = 0;
+        if (target === "Mastered") lp.bestCleanPct = 100;
+        else if (!lp.bestCleanPct) lp.bestCleanPct = state.speedPct;
+        const sumItem = state.summaryData?.practicedLoops.find((x) => x.loopId === lid);
+        if (sumItem) sumItem.mastery = target;
+        noteEvent(`Updated "${lp.name}" → ${target} (Repertoire refreshed)`);
+        render();
+      }
+    }));
+
+    const repSortSel = document.getElementById("repSortSel");
+    if (repSortSel) repSortSel.addEventListener("change", (e) => { state.repSort = e.target.value; noteEvent(`Repertoire sort → ${state.repSort}`); render(); });
+    const lickSearchInp = document.getElementById("lickSearchInp");
+    if (lickSearchInp) lickSearchInp.addEventListener("input", (e) => { state.lickSearch = e.target.value; render(); });
+    const cmdSearchInp = document.getElementById("cmdSearchInp");
+    if (cmdSearchInp) cmdSearchInp.addEventListener("input", (e) => { state.commandQueryC = e.target.value; render(); });
+    const recallFileInp = document.getElementById("recallFileInp");
+    if (recallFileInp) recallFileInp.addEventListener("input", (e) => { state.recallFilename = e.target.value; });
+    const draftTitleInp = document.getElementById("draftTitleInp");
+    if (draftTitleInp) draftTitleInp.addEventListener("input", (e) => { state.recallDraftTitle = e.target.value; });
+    const draftInstSel = document.getElementById("draftInstSel");
+    if (draftInstSel) draftInstSel.addEventListener("change", (e) => { state.recallDraftInst = e.target.value; });
+    const draftKeyInp = document.getElementById("draftKeyInp");
+    if (draftKeyInp) draftKeyInp.addEventListener("input", (e) => { state.recallDraftKey = e.target.value; });
+    const draftBpmInp = document.getElementById("draftBpmInp");
+    if (draftBpmInp) draftBpmInp.addEventListener("input", (e) => { state.recallDraftBpm = e.target.value; });
+    const draftTagsInp = document.getElementById("draftTagsInp");
+    if (draftTagsInp) draftTagsInp.addEventListener("input", (e) => { state.recallDraftTags = e.target.value; });
+    const newPlNameInp = document.getElementById("newPlNameInp");
+    if (newPlNameInp) newPlNameInp.addEventListener("input", (e) => { state.newPlaylistName = e.target.value; });
+    const plAddSearchInp = document.getElementById("plAddSearchInp");
+    if (plAddSearchInp) plAddSearchInp.addEventListener("input", (e) => {
+      state.addPickerQuery = e.target.value;
+      render();
+      const ref = document.getElementById("plAddSearchInp");
+      if (ref) { ref.focus(); ref.setSelectionRange(ref.value.length, ref.value.length); }
+    });
+  }
+
+  function renderInspector() {
+    const grid = document.getElementById("inspGrid");
+    const lbl = document.getElementById("inspToggleLbl");
+    grid.style.display = state.inspectorOpen ? "grid" : "none";
+    lbl.textContent = state.inspectorOpen ? "▾ hide" : "▸ show";
+    if (!state.inspectorOpen) return;
+    const snap = snapshotState();
+    grid.innerHTML = Object.entries(snap).map(([k, v]) => `
+      <div class="insp-cell ${state.changedKeys.has(k) ? "changed" : ""}">
+        <div class="insp-k">${esc(k)}</div>
+        <div class="insp-v">${esc(v)}</div>
+      </div>
+    `).join("");
+  }
+
+  // ── Wire Harness, Switcher & Global Hotkeys ──────────────────────────────
+  document.querySelectorAll("[data-width]").forEach((b) => b.addEventListener("click", () => {
+    state.cardWidth = Number(b.dataset.width);
+    noteEvent(`Card width → ${state.cardWidth}px`);
+    render();
+  }));
+  document.getElementById("hOpenPicker").addEventListener("click", () => { closePopovers("picker"); state.pickerOpen = true; noteEvent("Opened Picker overlay"); render(); });
+  document.getElementById("hOpenRecall").addEventListener("click", () => { closePopovers("recall"); state.recallOpen = true; noteEvent("Opened Recall Buffer popover"); render(); });
+  document.getElementById("hStartTimed").addEventListener("click", () => startRoutine(state.routines[0]));
+  document.getElementById("hStartSetlist").addEventListener("click", () => startRoutine(state.routines[1]));
+  document.getElementById("hStartPlaylist").addEventListener("click", () => startPlaylist(state.playlists[0], 0));
+  document.querySelectorAll("[data-recall]").forEach((b) => b.addEventListener("click", () => {
+    state.recallMode = b.dataset.recall;
+    noteEvent(`Recall Buffer mode → ${state.recallMode}`);
+    render();
+  }));
+  document.getElementById("hToggleRamp").addEventListener("click", () => {
+    state.speedRampArmed = !state.speedRampArmed;
+    noteEvent(`Speed Ramp ${state.speedRampArmed ? "armed" : "disarmed"}`);
+    render();
+  });
+  document.getElementById("hToggleCountIn").addEventListener("click", () => {
+    state.countInActive = !state.countInActive;
+    noteEvent(`Count-In ${state.countInActive ? "active" : "inactive"}`);
+    render();
+  });
+  document.getElementById("hTriggerDue").addEventListener("click", () => {
+    if (!state.activeRoutine) return;
+    const item = state.activeRoutine.items[state.activeRoutine.idx];
+    if (item && item.targetS) state.activeRoutine.elapsedS = item.targetS;
+    state.activeRoutine.due = true;
+    noteEvent("Triggered 0:00 soft-cue expiry (audio keeps playing)");
+    render();
+  });
+  document.getElementById("hFinishRoutine").addEventListener("click", () => finishRoutine());
+  document.getElementById("hSongEndNext").addEventListener("click", () => {
+    if (!state.activePlaylist) return;
+    const s = getSong(state.songSlug);
+    if (s) state.playheadS = s.duration;
+    handleSongEnded();
+  });
+  document.getElementById("inspToggle").addEventListener("click", () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
+  document.getElementById("psPrev").addEventListener("click", () => cycleVariant(-1));
+  document.getElementById("psNext").addEventListener("click", () => cycleVariant(1));
+
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName || "").toLowerCase();
+    const editing = tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable);
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.variant === "C") {
+      e.preventDefault();
+      closePopovers("picker");
+      state.pickerOpen = true;
+      render();
+      document.getElementById("cmdSearchInp")?.focus();
+      return;
+    }
+    if (e.key === "Escape") {
+      closePopovers();
+      noteEvent("Esc → closed popovers");
+      render();
+      return;
+    }
+    if (editing) return;
+    if (e.key === "ArrowLeft") { e.preventDefault(); cycleVariant(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); cycleVariant(1); }
+    else if (e.key === "/" && state.variant === "C") {
+      e.preventDefault();
+      closePopovers("picker");
+      state.pickerOpen = true;
+      render();
+      document.getElementById("cmdSearchInp")?.focus();
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    drawTimeline(document.getElementById("timelineCanvas"));
+    drawRecallWave(document.getElementById("recallWaveCanvas"));
+  });
+
+  prevSnap = snapshotState();
+  render();
+})();
+</script>
+</body>
+</html>
