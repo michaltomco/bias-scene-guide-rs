@@ -1149,6 +1149,7 @@ enum TabLoopPick {
     },
 }
 
+#[allow(dead_code)]
 struct SongsCache {
     mtime: Option<u64>,
     cfg: Value,
@@ -1635,6 +1636,7 @@ fn stop_nudge_repeat(app: &Rc<RefCell<App>>) {
     }
 }
 
+#[allow(dead_code)]
 fn load_songs_cfg(app: &mut App) -> Value {
     let p = songs_file_path();
     let mt = mtime_secs(&p);
@@ -2612,30 +2614,57 @@ fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, link_box, cfg, items, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_linked, active_song_opt) = {
-        let mut a = app.borrow_mut();
+    let (rows_box, link_box, items, prefixes_by_slug, explicit_links_by_slug, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_is_linked_to_cur, active_song_opt) = {
+        let a = app.borrow();
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
         };
-        let cfg = load_songs_cfg(&mut a);
         let all_p = all_presets_list();
         let items = a.catalog.list_playable_songs(&all_p);
+        let cur_slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
+        let mut prefixes_by_slug = std::collections::HashMap::new();
+        let mut explicit_links_by_slug: std::collections::HashMap<String, std::collections::HashSet<String>> =
+            std::collections::HashMap::new();
+        for item in &items {
+            prefixes_by_slug.insert(
+                item.slug.clone(),
+                a.catalog.song_match_prefixes(&item.slug),
+            );
+            let mut set = std::collections::HashSet::new();
+            for p in item.linked.bass.iter().chain(item.linked.guitar.iter()) {
+                if a.catalog
+                    .preset_linked_songs(&p.uuid)
+                    .iter()
+                    .any(|s| s == &item.slug)
+                {
+                    set.insert(p.uuid.clone());
+                }
+            }
+            explicit_links_by_slug.insert(item.slug.clone(), set);
+        }
+        let active_is_linked_to_cur = !a.preset_uuid.is_empty()
+            && !cur_slug.is_empty()
+            && a.catalog
+                .preset_linked_songs(&a.preset_uuid)
+                .iter()
+                .any(|s| s == &cur_slug);
         let pc_m = crate::midi::load_preset_pc_map();
         (
             rb,
             lb,
-            cfg,
             items,
+            prefixes_by_slug,
+            explicit_links_by_slug,
             pc_m,
             a.preset_uuid.clone(),
             a.active_preset_set.as_ref().map(|s| s.id.clone()),
-            a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default(),
+            cur_slug,
             a.songs_expand.clone(),
             a.preset_uuid.clone(),
             a.preset_name.clone(),
             a.preset_bank.clone(),
             a.active_preset_set.is_some(),
-            a.active_preset_linked_slug.clone(),
+            active_is_linked_to_cur,
             a.song.clone(),
         )
     };
@@ -2685,13 +2714,10 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         rows_box.append(&btn);
 
         if expanded {
-            let entry = cfg
-                .get("songs")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(item.slug.as_str())))
+            let prefixes = prefixes_by_slug
+                .get(&item.slug)
                 .cloned()
-                .unwrap_or_else(|| serde_json::json!({ "slug": item.slug, "title": item.title }));
-            let prefixes = song_store::song_match_prefixes(&entry);
+                .unwrap_or_default();
             let setups = song_store::partition_song_setups(&item.linked, &item.preset_sets);
             let sub = gtk4::Box::new(Orientation::Vertical, 3);
             sub.add_css_class("song-presets-sub");
@@ -2947,7 +2973,56 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     refresh_player_widgets(&app_p.borrow());
                     maybe_auto_switch(&app_p, true);
                 });
-                sub.append(&ib);
+                let is_explicit_link = explicit_links_by_slug
+                    .get(&item.slug)
+                    .map(|s| s.contains(&pinfo.uuid))
+                    .unwrap_or(false);
+                if is_explicit_link {
+                    let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
+                    row_wrap.add_css_class("pset-row-box");
+                    ib.set_hexpand(true);
+                    row_wrap.append(&ib);
+                    let unlink_btn = Button::with_label("×");
+                    unlink_btn.add_css_class("edit-del");
+                    unlink_btn.set_tooltip_text(Some("Unlink Preset from this Song"));
+                    unlink_btn.set_focusable(false);
+                    unlink_btn.set_focus_on_click(false);
+                    let app_u = app.clone();
+                    let sl_u = item.slug.clone();
+                    let uuid_u = pinfo.uuid.clone();
+                    unlink_btn.connect_clicked(move |_| {
+                        let res = {
+                            let mut a = app_u.borrow_mut();
+                            a.catalog.unlink_preset_from_song(&uuid_u, &sl_u)
+                        };
+                        match res {
+                            Ok(removed) => {
+                                if removed {
+                                    let mut a = app_u.borrow_mut();
+                                    if a.preset_uuid == uuid_u
+                                        && a.active_preset_set.is_none()
+                                        && a.active_preset_linked_slug == sl_u
+                                    {
+                                        a.active_preset_linked_slug.clear();
+                                    }
+                                    a.auto_last_key = None;
+                                    drop(a);
+                                    rebuild_songs_rows(&app_u);
+                                    refresh_player_widgets(&app_u.borrow());
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "failed to unlink preset '{uuid_u}' from '{sl_u}': {e}"
+                                );
+                            }
+                        }
+                    });
+                    row_wrap.append(&unlink_btn);
+                    sub.append(&row_wrap);
+                } else {
+                    sub.append(&ib);
+                }
             }
 
             let new_set_btn = Button::new();
@@ -3061,7 +3136,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
 
     clear_box(&link_box);
     if let Some(ref s) = active_song_opt {
-        if !active_set_some && !active_puuid.is_empty() && active_linked != s.slug {
+        if !active_set_some && !active_puuid.is_empty() && !active_is_linked_to_cur {
             link_box.set_visible(true);
             let il = if song_store::infer_instrument_from_bank(&active_bname) == "guitar" {
                 "Guitar"
@@ -3075,19 +3150,26 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             let app_l = app.clone();
             let pu = active_puuid.clone();
             let sl = s.slug.clone();
-            let st = s.title.clone();
             lb.connect_clicked(move |_| {
-                let _ = song_store::link_preset_to_song(&songs_file_path(), &pu, &sl, &st);
-                {
+                let res = {
                     let mut a = app_l.borrow_mut();
-                    invalidate_songs_cache(&mut a);
-                    if a.preset_uuid == pu {
-                        a.active_preset_linked_slug = sl.clone();
+                    a.catalog.link_preset_to_song(&pu, &sl)
+                };
+                match res {
+                    Ok(()) => {
+                        let mut a = app_l.borrow_mut();
+                        if a.preset_uuid == pu {
+                            a.active_preset_linked_slug = sl.clone();
+                        }
+                        a.auto_last_key = None;
+                        drop(a);
+                        rebuild_songs_rows(&app_l);
+                        refresh_player_widgets(&app_l.borrow());
                     }
-                    a.auto_last_key = None;
+                    Err(e) => {
+                        eprintln!("failed to link preset '{pu}' to '{sl}': {e}");
+                    }
                 }
-                rebuild_songs_rows(&app_l);
-                refresh_player_widgets(&app_l.borrow());
             });
             link_box.append(&lb);
         } else {
@@ -3120,25 +3202,15 @@ fn sync_app_after_preset_set_change(
 ) {
     let switch_inst: Option<String> = {
         let mut a = app.borrow_mut();
-        invalidate_songs_cache(&mut a);
-        let cfg = load_songs_cfg(&mut a);
         let all_p = all_presets_list();
         let fresh_sets = if a.song.as_ref().map(|s| s.slug == slug).unwrap_or(false) {
-            if let Some(entry) = cfg
-                .get("songs")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
-            {
-                let linked = song_store::song_linked_presets(&cfg, entry, &all_p);
-                let psets = song_store::resolve_song_preset_sets(entry, &linked);
-                if let Some(ref mut s) = a.song {
-                    s.linked = linked;
-                    s.preset_sets = psets.clone();
-                }
-                psets
-            } else {
-                Vec::new()
+            let linked = a.catalog.linked_presets(slug, &all_p);
+            let psets = a.catalog.song_preset_sets(slug, &all_p);
+            if let Some(ref mut s) = a.song {
+                s.linked = linked;
+                s.preset_sets = psets.clone();
             }
+            psets
         } else {
             Vec::new()
         };
@@ -3223,9 +3295,21 @@ fn open_preset_set_dialog(
         show_all: bool,
     }
 
-    let (parent, cfg, all_presets, pc_map, default_inst) = {
-        let mut a = app.borrow_mut();
-        let cfg = load_songs_cfg(&mut a);
+    let (parent, editor_ctx, linked, all_presets, shared_other_uuids, pc_map, default_inst) = {
+        let a = app.borrow();
+        let all_presets = all_presets_list();
+        let editor_ctx = a.catalog.preset_set_editor_context(slug);
+        let linked = a.catalog.linked_presets(slug, &all_presets);
+        let shared_other_uuids: std::collections::HashSet<String> = all_presets
+            .iter()
+            .filter(|p| {
+                a.catalog
+                    .preset_linked_songs(&p.uuid)
+                    .iter()
+                    .any(|s| s != slug)
+            })
+            .map(|p| p.uuid.clone())
+            .collect();
         let default_inst = if a.timeline_inst == "guitar" {
             "guitar".to_string()
         } else {
@@ -3233,22 +3317,17 @@ fn open_preset_set_dialog(
         };
         (
             a.win.clone(),
-            cfg,
-            all_presets_list(),
+            editor_ctx,
+            linked,
+            all_presets,
+            shared_other_uuids,
             crate::midi::load_preset_pc_map(),
             default_inst,
         )
     };
 
-    let song_entry = cfg
-        .get("songs")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug)))
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({ "slug": slug, "title": song_title }));
-    let linked = song_store::song_linked_presets(&cfg, &song_entry, &all_presets);
-    let prefixes = song_store::song_match_prefixes(&song_entry);
-    let existing_records = song_store::parse_song_preset_sets(&song_entry);
+    let prefixes = editor_ctx.match_prefixes;
+    let existing_records = editor_ctx.existing_records;
     let editing_id = edit_set.as_ref().map(|s| s.id.clone());
     let claimed_by_other_manual: std::collections::HashSet<String> = existing_records
         .iter()
@@ -3264,7 +3343,6 @@ fn open_preset_set_dialog(
         .chain(linked.guitar.iter())
         .map(|p| p.uuid.clone())
         .collect();
-    let owned_by_other_song = song_store::preset_uuids_linked_to_other_songs(&cfg, slug);
     let preset_by_uuid: std::collections::HashMap<String, song_store::PresetInfo> = all_presets
         .iter()
         .cloned()
@@ -3457,7 +3535,7 @@ fn open_preset_set_dialog(
         let err_lbl_c = err_lbl.clone();
         let linked_c = linked.clone();
         let linked_uuids_c = linked_uuids.clone();
-        let owned_other_c = owned_by_other_song.clone();
+        let shared_other_c = shared_other_uuids.clone();
         let all_presets_c = all_presets.clone();
         let preset_by_uuid_c = preset_by_uuid.clone();
         let claimed_c = claimed_by_other_manual.clone();
@@ -3611,7 +3689,6 @@ fn open_preset_set_dialog(
                     if song_store::infer_instrument_from_bank(&p.bank) == inst
                         && !selected_set.contains(p.uuid.as_str())
                         && !claimed_c.contains(&p.uuid)
-                        && !owned_other_c.contains(&p.uuid)
                         && shown_uuids.insert(p.uuid.as_str())
                     {
                         let is_linked = linked_uuids_c.contains(&p.uuid);
@@ -3644,7 +3721,12 @@ fn open_preset_set_dialog(
                     row.append(&nl);
 
                     if !is_linked {
-                        let pill = Label::builder().label("Unlinked").build();
+                        let pill_txt = if shared_other_c.contains(&p.uuid) {
+                            "Shared"
+                        } else {
+                            "Unlinked"
+                        };
+                        let pill = Label::builder().label(pill_txt).build();
                         pill.add_css_class("song-pill");
                         row.append(&pill);
                     }
@@ -3731,12 +3813,17 @@ fn open_preset_set_dialog(
         let err_del = err_lbl.clone();
         let dwin_del = dwin.clone();
         del_btn.connect_clicked(move |_| {
-            match song_store::delete_manual_preset_set(&songs_file_path(), &slug_del, &id_del) {
-                Ok(_) => {
+            let res = {
+                let mut a = app_del.borrow_mut();
+                a.catalog.delete_manual_preset_set(&slug_del, &id_del)
+            };
+            match res {
+                Ok(()) => {
                     sync_app_after_preset_set_change(&app_del, &slug_del, Some(&id_del), None);
                     dwin_del.close();
                 }
                 Err(e) => {
+                    eprintln!("preset set delete failed: {e}");
                     err_del.set_label(&format!("Delete failed: {e}"));
                     err_del.set_visible(true);
                 }
@@ -3747,9 +3834,8 @@ fn open_preset_set_dialog(
     {
         let app_sv = app.clone();
         let slug_sv = slug.to_string();
-        let title_sv = song_title.to_string();
         let edit_id_sv = editing_id.clone();
-        let linked_uuids_sv = linked_uuids.clone();
+        let all_presets_sv = all_presets.clone();
         let name_entry_sv = name_entry.clone();
         let state_sv = state.clone();
         let err_sv = err_lbl.clone();
@@ -3760,49 +3846,40 @@ fn open_preset_set_dialog(
                 let st = state_sv.borrow();
                 (st.instrument.clone(), st.members.clone())
             };
-            let songs_file = songs_file_path();
-            if let Err(e) = song_store::check_presets_unowned_by_other_songs(&songs_file, &slug_sv, &members) {
-                eprintln!("preset set save blocked: {e}");
-                err_sv.set_label(&e.to_string());
-                err_sv.set_visible(true);
-                return;
-            }
-            let res = if let Some(ref id) = edit_id_sv {
-                song_store::update_manual_preset_set(&songs_file, &slug_sv, id, &label, &inst, &members)
-            } else {
-                song_store::create_manual_preset_set(&songs_file, &slug_sv, &label, &inst, &members)
+            let res = {
+                let mut a = app_sv.borrow_mut();
+                if let Some(ref id) = edit_id_sv {
+                    a.catalog.update_manual_preset_set(
+                        &slug_sv,
+                        id,
+                        &label,
+                        &inst,
+                        &members,
+                        &all_presets_sv,
+                    )
+                } else {
+                    a.catalog.create_manual_preset_set(
+                        &slug_sv,
+                        &label,
+                        &inst,
+                        &members,
+                        &all_presets_sv,
+                    )
+                }
             };
             match res {
                 Ok(saved) => {
-                    let mut link_errs = Vec::new();
-                    for uuid in &saved.members {
-                        if !linked_uuids_sv.contains(uuid) {
-                            if let Err(e) = song_store::link_preset_to_song_if_unowned(
-                                &songs_file,
-                                uuid,
-                                &slug_sv,
-                                &title_sv,
-                            ) {
-                                eprintln!("failed to link preset '{uuid}' to '{slug_sv}': {e}");
-                                link_errs.push(e.to_string());
-                            }
-                        }
-                    }
                     sync_app_after_preset_set_change(
                         &app_sv,
                         &slug_sv,
                         None,
                         Some(&saved.id),
                     );
-                    if link_errs.is_empty() {
-                        dwin_sv.close();
-                    } else {
-                        err_sv.set_label(&format!("Saved set, but failed to link preset(s): {}", link_errs.join("; ")));
-                        err_sv.set_visible(true);
-                    }
+                    dwin_sv.close();
                 }
                 Err(e) => {
-                    err_sv.set_label(&e.to_string());
+                    eprintln!("preset set save failed: {e}");
+                    err_sv.set_label(&e);
                     err_sv.set_visible(true);
                 }
             }
@@ -13334,7 +13411,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     // Immediately load last played song (or first playable song) and show window.
     let init_song_opt = {
         let mut a = app.borrow_mut();
-        let cfg = load_songs_cfg(&mut a);
         let all_p = all_presets_list();
         let list = a.catalog.list_playable_songs(&all_p);
         let target_slug = if !a.last_song.is_empty() && list.iter().any(|s| s.slug == a.last_song) {
@@ -13381,9 +13457,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             }
             if !restored_set && !a.last_preset_uuid.is_empty() {
                 if let Some(p) = all_p.iter().find(|p| p.uuid == a.last_preset_uuid) {
-                    let linked_slug = song_store::find_song_for_preset(&cfg, &songs_dir_path(), &p.name, &p.uuid, &p.bank, &all_p)
-                        .map(|s| s.slug);
-                    if linked_slug.as_deref() == Some(slug.as_str()) {
+                    let linked_slugs = a.catalog.song_ids_for_preset(&p.name, &p.uuid, &p.bank);
+                    if linked_slugs.iter().any(|s| s == &slug) {
                         a.preset_uuid = p.uuid.clone();
                         a.preset_name = p.name.clone();
                         a.preset_bank = p.bank.clone();

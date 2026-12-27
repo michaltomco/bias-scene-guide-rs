@@ -37,6 +37,7 @@ pub fn save_song_preset_sets_to_file(
     Ok(records.to_vec())
 }
 
+#[allow(dead_code)]
 pub fn create_manual_preset_set(
     songs_file: &Path,
     slug: &str,
@@ -61,6 +62,7 @@ pub fn create_manual_preset_set(
     Ok(rec)
 }
 
+#[allow(dead_code)]
 pub fn update_manual_preset_set(
     songs_file: &Path,
     slug: &str,
@@ -90,6 +92,7 @@ pub fn update_manual_preset_set(
     Ok(updated)
 }
 
+#[allow(dead_code)]
 pub fn delete_manual_preset_set(
     songs_file: &Path,
     slug: &str,
@@ -390,6 +393,7 @@ pub fn load_song_by_slug(
     })
 }
 
+#[allow(dead_code)]
 pub fn find_song_for_preset(
     cfg: &Value,
     songs_dir: &Path,
@@ -400,12 +404,16 @@ pub fn find_song_for_preset(
 ) -> Option<SongInfo> {
     let songs = cfg.get("songs").and_then(|v| v.as_array())?;
     let mut matched: Option<&Value> = None;
-    if let Some(slug) = cfg
-        .get("preset_links")
-        .and_then(|v| v.get(preset_uuid))
-        .and_then(|v| v.as_str())
-    {
-        matched = songs.iter().find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug));
+    if let Some(val) = cfg.get("preset_links").and_then(|v| v.get(preset_uuid)) {
+        for slug in parse_preset_link_slugs(val) {
+            if let Some(found) = songs
+                .iter()
+                .find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug.as_str()))
+            {
+                matched = Some(found);
+                break;
+            }
+        }
     }
     if matched.is_none() && ai_bank_instrument(bank_name).is_some() {
         for s in songs {
@@ -464,6 +472,7 @@ pub fn find_song_for_preset(
     })
 }
 
+#[allow(dead_code)]
 pub fn preset_uuids_linked_to_other_songs(cfg: &Value, slug: &str) -> HashSet<String> {
     cfg.get("preset_links")
         .and_then(|v| v.as_object())
@@ -471,8 +480,7 @@ pub fn preset_uuids_linked_to_other_songs(cfg: &Value, slug: &str) -> HashSet<St
             links
                 .iter()
                 .filter_map(|(uuid, target)| {
-                    let s = target.as_str().unwrap_or("");
-                    if !s.is_empty() && s != slug {
+                    if parse_preset_link_slugs(target).iter().any(|s| s != slug) {
                         Some(uuid.clone())
                     } else {
                         None
@@ -483,6 +491,7 @@ pub fn preset_uuids_linked_to_other_songs(cfg: &Value, slug: &str) -> HashSet<St
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 pub fn check_presets_unowned_by_other_songs(
     songs_file: &Path,
     slug: &str,
@@ -513,6 +522,7 @@ pub fn check_presets_unowned_by_other_songs(
     Ok(())
 }
 
+#[allow(dead_code)]
 fn link_preset_to_song_inner(
     songs_file: &Path,
     preset_uuid: &str,
@@ -573,6 +583,7 @@ fn link_preset_to_song_inner(
     atomic_write_json(&target, &raw)
 }
 
+#[allow(dead_code)]
 pub fn link_preset_to_song(
     songs_file: &Path,
     preset_uuid: &str,
@@ -582,6 +593,7 @@ pub fn link_preset_to_song(
     link_preset_to_song_inner(songs_file, preset_uuid, slug, title, false)
 }
 
+#[allow(dead_code)]
 pub fn link_preset_to_song_if_unowned(
     songs_file: &Path,
     preset_uuid: &str,
