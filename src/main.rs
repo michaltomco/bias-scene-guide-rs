@@ -11,7 +11,6 @@ mod rec_audio;
 mod rec_engine;
 mod rec_store;
 mod song_catalog;
-mod song_store;
 mod stems;
 mod sync_data;
 mod tab_view;
