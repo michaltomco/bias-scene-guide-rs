@@ -78,7 +78,7 @@ A synthesized multi-beat cue ending at a **Loop** start or **Recording Start**, 
 _Avoid_: Stick click, pre-roll, lead-in, metronome counter
 
 **Transpose**:
-A session-only relative semitone offset (`-12` to `+12`) applied to Play-mode **Song** playback across all **Audio Mixes**, shifting fretted **Part** tuning labels on the **Tab Timeline** while leaving fret numbers, **Tuner**, and **Takes** unshifted.
+A session-only relative semitone offset (`-12` to `+12`) applied to Play-mode **Song** playback across all **Audio Mixes**, shifting fretted **Part** tuning labels on the **Tab Timeline** while leaving fret numbers (unless overridden by **Re-Tuning**), **Tuner**, and **Takes** unshifted.
 _Avoid_: Pitch shift, key change, detune
 
 **Speed Ramp**:
@@ -86,7 +86,7 @@ An automatic tempo progression attached to a **Loop** that steps playback speed 
 _Avoid_: Riff Repeater, auto-speed, speed trainer
 
 **Re-Tuning**:
-A physical string tuning override on a fretted **Part** that recalculates string and fret positions to preserve each note's sounding pitch while leaving playback audio unshifted, distinct from **Transpose**.
+A physical string tuning override (4–7 strings) on a fretted **Part** that recalculates string and fret positions to match each note's current sounding pitch (including any active session **Transpose**) while leaving playback audio unshifted, distinct from **Transpose**.
 _Avoid_: Tab transpose, part re-tuning, re-fingering, fret shift
 
 ### Recording
