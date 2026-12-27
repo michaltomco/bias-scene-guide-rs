@@ -1,0 +1,149 @@
+use super::*;
+
+pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
+    let Some(ref song) = a.song else {
+        return;
+    };
+    let dur = (if a.cur_dur > 0.0 { a.cur_dur } else { song.duration }).max(1.0);
+    let pos = a.cur_pos.clamp(0.0, dur);
+    let track_w = (width - 2.0 * TIMELINE_PAD).max(1.0);
+    let play_x = TIMELINE_PAD + (pos / dur) * track_w;
+
+    let mut spans = Vec::new();
+    for (i, m) in a.markers.iter().enumerate() {
+        let s0 = if i == 0 { 0.0 } else { m.time.max(0.0) };
+        let s1 = a.markers.get(i + 1).map(|nm| nm.time).unwrap_or(dur);
+        if s1 > s0 {
+            spans.push((s0, s1.min(dur), m.scene));
+        }
+    }
+    if spans.is_empty() {
+        spans.push((0.0, dur, 1));
+    }
+
+    let _ = cr.save();
+    icons::rounded_rect(cr, TIMELINE_PAD, BAR_Y, track_w, BAR_H, BAR_H / 2.0);
+    cr.clip();
+    for &(s0, s1, sc) in &spans {
+        let x0 = TIMELINE_PAD + (s0 / dur) * track_w;
+        let x1 = TIMELINE_PAD + (s1 / dur) * track_w;
+        let (r, g, b) = scene_color(sc);
+        cr.set_source_rgba(r, g, b, if sc != 0 { 0.34 } else { 0.72 });
+        cr.rectangle(x0, BAR_Y, (x1 - x0).max(1.0), BAR_H);
+        let _ = cr.fill();
+    }
+    let _ = cr.save();
+    cr.rectangle(TIMELINE_PAD, BAR_Y, (play_x - TIMELINE_PAD).max(0.0), BAR_H);
+    cr.clip();
+    for &(s0, s1, sc) in &spans {
+        let x0 = TIMELINE_PAD + (s0 / dur) * track_w;
+        let x1 = TIMELINE_PAD + (s1 / dur) * track_w;
+        let (r, g, b) = scene_color(sc);
+        cr.set_source_rgba(r, g, b, 0.96);
+        cr.rectangle(x0, BAR_Y, (x1 - x0).max(1.0), BAR_H);
+        let _ = cr.fill();
+    }
+    let _ = cr.restore();
+    let _ = cr.restore();
+
+    for (idx, m) in a.markers.iter().enumerate() {
+        if idx > 0 {
+            let tx = TIMELINE_PAD + (m.time.clamp(0.0, dur) / dur) * track_w;
+            cr.set_source_rgba(0.08, 0.09, 0.12, 0.88);
+            cr.set_line_width(1.6);
+            cr.move_to(tx, BAR_Y);
+            cr.line_to(tx, BAR_Y + BAR_H);
+            let _ = cr.stroke();
+        }
+    }
+    let tab_grid = if a.loop_enabled
+        && a.saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+    {
+        current_tab_beat_grid(a)
+    } else {
+        None
+    };
+    let brackets = resolve_timeline_loop_brackets(
+        a.loop_enabled,
+        &a.saved_loops,
+        a.selected_loop_id.as_deref(),
+        tab_grid.as_ref(),
+    );
+    for (la, lb) in brackets.inactive {
+        let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
+        let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
+        if lx1 > lx0 {
+            icons::rounded_rect(cr, lx0, BAR_Y, (lx1 - lx0).max(2.0), BAR_H, BAR_H / 2.0);
+            cr.set_source_rgba(0.68, 0.68, 0.68, 0.12);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.68, 0.68, 0.68, 0.58);
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+        }
+    }
+    if let Some((la, lb)) = brackets.active {
+        let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
+        let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
+        if lx1 > lx0 {
+            icons::rounded_rect(cr, lx0, BAR_Y - 1.0, (lx1 - lx0).max(3.0), BAR_H + 2.0, (BAR_H + 2.0) / 2.0);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+            cr.set_line_width(1.8);
+            let _ = cr.stroke();
+        }
+    }
+    if a.rec_open {
+        if let Some(slot) = a.active_rec_loop() {
+            if let (Some(ss), Some(se)) = (slot.song_start_s, slot.end_s()) {
+                let rx0 = TIMELINE_PAD + (ss.clamp(0.0, dur) / dur) * track_w;
+                let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
+                if rx1 > rx0 {
+                    let is_live = a.rec_engine.is_running();
+                    let col = if is_live { (0.92, 0.34, 0.32) } else { scene_color(slot.target_scene) };
+                    icons::rounded_rect(cr, rx0, BAR_Y - 1.5, (rx1 - rx0).max(3.0), BAR_H + 3.0, (BAR_H + 3.0) / 2.0);
+                    cr.set_source_rgba(col.0, col.1, col.2, 0.22);
+                    let _ = cr.fill_preserve();
+                    cr.set_source_rgba(col.0, col.1, col.2, 0.95);
+                    cr.set_line_width(1.6);
+                    let _ = cr.stroke();
+                }
+            }
+        }
+    }
+    if let Some(hx) = a.hover_x {
+        if hx >= TIMELINE_PAD && hx <= width - TIMELINE_PAD {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
+            cr.set_line_width(1.0);
+            cr.move_to(hx, BAR_Y - 3.0);
+            cr.line_to(hx, BAR_Y + BAR_H + 3.0);
+            let _ = cr.stroke();
+        }
+    }
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
+    cr.set_line_width(2.0);
+    cr.move_to(play_x, BAR_Y - 3.0);
+    cr.line_to(play_x, BAR_Y + BAR_H + 3.0);
+    let _ = cr.stroke();
+    cr.arc(play_x, BAR_Y + BAR_H / 2.0, 4.5, 0.0, 2.0 * PI);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0.09, 0.10, 0.12, 0.9);
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
+}
+
+pub(super) fn x_to_time(a: &App, area: &DrawingArea, x: f64) -> f64 {
+    let w = (area.width() as f64).max(1.0);
+    let dur = (if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        a.song.as_ref().map(|s| s.duration).unwrap_or(1.0)
+    })
+    .max(1.0);
+    let tw = (w - 2.0 * TIMELINE_PAD).max(1.0);
+    ((x - TIMELINE_PAD) / tw).clamp(0.0, 1.0) * dur
+}
+
