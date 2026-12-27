@@ -8,8 +8,10 @@ TARGET_ROOT="${1:-$DEFAULT_ROOT}"
 # GTK4, raw libc, or direct OS command spawning.
 PURE_DOMAIN_MODULES=(
   "src/audio_settings.rs"
+  "src/playback_coordinator.rs"
   "src/practice_groove.rs"
   "src/prefs.rs"
+  "src/setup_session.rs"
   "src/toolbar_dropdowns.rs"
 )
 
