@@ -44,7 +44,9 @@ pub fn ok() -> i32 {
     42
 }
 EOF
+  : >"$dir/src/playback_coordinator.rs"
   : >"$dir/src/prefs.rs"
+  : >"$dir/src/setup_session.rs"
   : >"$dir/src/toolbar_dropdowns.rs"
 }
 

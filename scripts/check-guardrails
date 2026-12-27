@@ -7,8 +7,10 @@ TARGET_ROOT="${1:-$DEFAULT_ROOT}"
 # Explicit, extensible list of pure-domain modules forbidden from depending on
 # GTK4, raw libc, or direct OS command spawning.
 PURE_DOMAIN_MODULES=(
+  "src/playback_coordinator.rs"
   "src/practice_groove.rs"
   "src/prefs.rs"
+  "src/setup_session.rs"
   "src/toolbar_dropdowns.rs"
 )
 
