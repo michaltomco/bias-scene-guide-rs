@@ -1,5 +1,6 @@
 use serde_json::Value;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub fn home_dir() -> PathBuf {
@@ -110,6 +111,19 @@ pub fn parse_offset(text: &str) -> Option<f64> {
         return None;
     }
     Some((val.clamp(-600.0, 600.0) * 100.0).round() / 100.0)
+}
+
+pub fn read_json_optional(path: &Path, label: &str) -> Result<Option<Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!("Failed to read {label} {}: {e}", path.display()));
+        }
+    };
+    serde_json::from_str::<Value>(&text)
+        .map(Some)
+        .map_err(|e| format!("Failed to parse {label} {}: {e}", path.display()))
 }
 
 pub fn atomic_write_json(path: &Path, val: &Value) -> std::io::Result<()> {
