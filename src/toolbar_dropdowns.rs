@@ -1,9 +1,6 @@
 //! Headless coordinator, declarative descriptor table, and placement geometry
 //! for the seven floating toolbar dropdowns.
 
-// Temporary until Slice 2 (#38) switches `src/ui.rs` onto this module.
-#![allow(dead_code)]
-
 pub const HOVER_CLOSE_DELAY_MS: u64 = 160;
 pub const DROPDOWN_GAP_Y: f64 = 4.0;
 pub const DROPDOWN_EDGE_PAD: i32 = 12;
@@ -12,7 +9,6 @@ pub const DROPDOWN_BOTTOM_PAD: i32 = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropdownAlign {
     Start,
-    Center,
     End,
 }
 
@@ -49,10 +45,6 @@ pub fn compute_floating_dropdown_pos(
         DropdownAlign::End => {
             let raw_end = overlay_w as f64 - (anchor_x + anchor_w);
             (0, (raw_end.round() as i32).clamp(min_pad, max_margin))
-        }
-        DropdownAlign::Center => {
-            let raw_x = anchor_x + (anchor_w - dropdown_w as f64) * 0.5;
-            ((raw_x.round() as i32).clamp(min_pad, max_margin), 0)
         }
     };
     let margin_top = ((anchor_y + anchor_h + DROPDOWN_GAP_Y).round() as i32).max(4);
@@ -111,10 +103,6 @@ impl ToolbarDropdown {
             ToolbarDropdown::Edit => 5,
             ToolbarDropdown::Looper => 6,
         }
-    }
-
-    pub const fn align(self) -> DropdownAlign {
-        self.spec().align
     }
 
     pub const fn spec(self) -> &'static ToolbarDropdownSpec {
@@ -549,7 +537,6 @@ mod tests {
 
         for (dd, expected) in cases {
             assert_eq!(dd.spec(), &expected, "spec mismatch for {dd:?}");
-            assert_eq!(dd.align(), expected.align, "align helper mismatch for {dd:?}");
         }
     }
 
@@ -572,7 +559,7 @@ mod tests {
             62,
             84,
             460,
-            ToolbarDropdown::Edit.align(),
+            ToolbarDropdown::Edit.spec().align,
         );
         assert_eq!(
             pos,
@@ -615,7 +602,7 @@ mod tests {
             0,
             84,
             320,
-            ToolbarDropdown::Sound.align(),
+            ToolbarDropdown::Sound.spec().align,
         );
         assert_eq!(clamped_l.margin_start, 12);
         assert_eq!(clamped_l.margin_end, 0);
@@ -639,8 +626,8 @@ mod tests {
         assert_eq!(end_near_left.margin_start, 0);
         assert_eq!(end_near_left.margin_end, 538); // 860 - 310 - 12
 
-        // Center-aligned button and min_h clamping.
-        let centered = compute_floating_dropdown_pos(
+        // min_h clamping on a short overlay.
+        let short_h = compute_floating_dropdown_pos(
             400.0,
             50.0,
             30.0,
@@ -651,12 +638,12 @@ mod tests {
             40,
             84,
             320,
-            DropdownAlign::Center,
+            DropdownAlign::Start,
         );
         assert_eq!(
-            centered,
+            short_h,
             DropdownPos {
-                margin_start: 315, // 400 + 15 - 100
+                margin_start: 400,
                 margin_end: 0,
                 margin_top: 82, // 50 + 28 + 4
                 max_height: 84, // clamped up to min_h
