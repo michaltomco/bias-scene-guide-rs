@@ -1681,14 +1681,8 @@ fn refresh_bias_btn(a: &App) {
     if let Some(ref pb) = a.bias_power_btn {
         if running {
             pb.add_css_class("bias-win-on");
-            pb.set_tooltip_text(Some("Stop BIAS FX 2"));
         } else {
             pb.remove_css_class("bias-win-on");
-            pb.set_tooltip_text(Some(if a.bias_launching {
-                "Starting BIAS FX 2…"
-            } else {
-                "Launch BIAS FX 2"
-            }));
         }
     }
     if let Some(ref pi) = a.bias_power_icon {
@@ -1699,15 +1693,9 @@ fn refresh_bias_btn(a: &App) {
         match a.bias_state {
             BiasWinState::Visible => {
                 wb.add_css_class("bias-win-on");
-                wb.set_tooltip_text(Some("Hide BIAS FX 2 window"));
             }
-            BiasWinState::Hidden => {
+            BiasWinState::Hidden | BiasWinState::Stopped => {
                 wb.remove_css_class("bias-win-on");
-                wb.set_tooltip_text(Some("Show BIAS FX 2 window"));
-            }
-            BiasWinState::Stopped => {
-                wb.remove_css_class("bias-win-on");
-                wb.set_tooltip_text(Some("BIAS FX 2 is not running"));
             }
         }
     }
@@ -1949,12 +1937,27 @@ fn cancel_width_save_timer(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn flush_prefs_save(app: &Rc<RefCell<App>>) {
-    let had = app.borrow_mut().width_save_timer.take();
-    if let Some(tid) = had {
-        tid.remove();
-        save_current_prefs(&app.borrow());
+fn flush_pending_save<T, F, G>(pending: &mut Option<T>, cancel: F, save: G) -> bool
+where
+    F: FnOnce(T),
+    G: FnOnce(),
+{
+    if let Some(tid) = pending.take() {
+        cancel(tid);
+        save();
+        true
+    } else {
+        false
     }
+}
+
+fn flush_prefs_save(app: &Rc<RefCell<App>>) {
+    let mut had = app.borrow_mut().width_save_timer.take();
+    flush_pending_save(
+        &mut had,
+        |tid| tid.remove(),
+        || save_current_prefs(&app.borrow()),
+    );
 }
 
 fn save_current_prefs(a: &App) {
@@ -3120,7 +3123,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             none_btn.add_css_class("song-sub-item");
             none_btn.set_focusable(false);
             none_btn.set_focus_on_click(false);
-            let nl = Label::builder().label("No effect").xalign(0.0).hexpand(true).build();
+            let nl = Label::builder().label("No preset").xalign(0.0).hexpand(true).build();
             nl.add_css_class("song-row-dur");
             none_btn.set_child(Some(&nl));
             let app_n = app.clone();
@@ -5124,7 +5127,6 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     sb.add_css_class("edit-sc");
                     sb.set_focusable(false);
                     sb.set_focus_on_click(false);
-                    sb.set_tooltip_text(Some(&format!("Scene {}", sc_num)));
                     let dot = DrawingArea::new();
                     dot.set_content_width(20);
                     dot.set_content_height(20);
@@ -6839,10 +6841,7 @@ fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         {
             let mut a = app.borrow_mut();
             let snap = a.player.snapshot();
-            let live_pos = match (snap.playing, snap.pos_mono) {
-                (true, Some(m)) => snap.pos + m.elapsed().as_secs_f64().clamp(0.0, 0.25),
-                _ => snap.pos,
-            };
+            let live_pos = snap.extrapolated_pos();
             snap_tab_clock(&mut a, Some(live_pos));
             refresh_tab_canvas_pos(&a, snap.playing);
         }
@@ -7204,6 +7203,28 @@ fn restore_bias_mute_after_tuner(a: &mut App) {
     }
 }
 
+fn can_open_tuner(rec_running: bool) -> bool {
+    !rec_running
+}
+
+fn apply_tuner_open_async_result(
+    tuner_open: bool,
+    avail: bool,
+    live_muted: bool,
+    tuner_muted_bias: &mut bool,
+) -> bool {
+    if !tuner_open {
+        return false;
+    }
+    let (remember_unmute, send_mute) = plan_tuner_open_mute(avail, live_muted);
+    if send_mute {
+        *tuner_muted_bias = remember_unmute;
+        true
+    } else {
+        false
+    }
+}
+
 fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
     match st {
         InstrumentAudioState::Unavailable => {
@@ -7213,8 +7234,12 @@ fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
             a.inst_available = true;
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
-            if a.tuner_open && !volume.muted {
-                a.tuner_muted_bias = true;
+            if apply_tuner_open_async_result(
+                a.tuner_open,
+                a.inst_available,
+                volume.muted,
+                &mut a.tuner_muted_bias,
+            ) {
                 a.inst_vol_muted = true;
                 a.inst_audio.request_set_mute(true);
             }
@@ -7956,26 +7981,6 @@ fn refresh_tuner_btn(a: &App) {
     }
 }
 
-fn apply_tuner_open_bias_mute(a: &mut App, st: InstrumentAudioState) {
-    match st {
-        InstrumentAudioState::Unavailable => {
-            a.inst_available = false;
-        }
-        InstrumentAudioState::Available { volume, .. } => {
-            a.inst_available = true;
-            a.inst_vol_pct = volume.percent;
-            a.inst_vol_muted = volume.muted;
-        }
-    }
-    let (remember_unmute, send_mute) = plan_tuner_open_mute(a.inst_available, a.inst_vol_muted);
-    a.tuner_muted_bias = remember_unmute;
-    if send_mute {
-        a.inst_vol_muted = true;
-        a.inst_audio.request_set_mute(true);
-    }
-    refresh_instrument_vol_widgets(a);
-}
-
 fn clear_tuner_readout(a: &mut App) {
     a.tuner_pitch = None;
     a.tuner_active = false;
@@ -7989,6 +7994,9 @@ fn clear_tuner_readout(a: &mut App) {
 fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
     let was_open = app.borrow().tuner_open;
     if open {
+        if !can_open_tuner(app.borrow().rec_engine.is_running()) {
+            return;
+        }
         close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Tuner));
         if app.borrow().songs_open {
             set_songs_open(app, false);
@@ -8001,23 +8009,16 @@ fn set_tuner_open(app: &Rc<RefCell<App>>, open: bool) {
         let a = app.borrow();
         RootExt::set_focus(&a.win, None::<&Widget>);
     }
-    let live_bias_state = if open && !was_open {
-        Some(crate::instrument_audio::query_bias_audio())
-    } else {
-        None
-    };
     let start_args = {
         let mut a = app.borrow_mut();
         cancel_hover_timer(&mut a.tuner_hover_timer);
-        if let Some(st) = live_bias_state {
-            apply_tuner_open_bias_mute(&mut a, st);
-        }
         if open {
             a.tuner_hover.open = true;
             a.tuner_hover.pinned = true;
             a.tuner_open = true;
             if !was_open {
                 clear_tuner_readout(&mut a);
+                a.inst_audio.request_refresh();
             }
             show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, true);
             refresh_tuner_btn(&a);
@@ -8050,37 +8051,38 @@ fn toggle_tuner_pin(app: &Rc<RefCell<App>>) {
     let want_open = {
         let mut a = app.borrow_mut();
         cancel_hover_timer(&mut a.tuner_hover_timer);
+        if !a.tuner_hover.pinned && !can_open_tuner(a.rec_engine.is_running()) {
+            return;
+        }
         a.tuner_hover.on_click_toggle_pin()
     };
     set_tuner_open(app, want_open);
 }
 
 fn show_tuner_hover(app: &Rc<RefCell<App>>) {
-    let (blocked, was_open) = {
+    let (blocked, was_open, rec_busy) = {
         let a = app.borrow();
         (
             other_pinned_dropdown_open(&a, ToolbarDropdown::Tuner),
             a.tuner_open,
+            !can_open_tuner(a.rec_engine.is_running()),
         )
     };
+    if rec_busy {
+        app.borrow_mut().tuner_hover.on_hover_enter_btn(true);
+        return;
+    }
     if !blocked {
         close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Tuner);
     }
-    let live_bias_state = if !blocked && !was_open {
-        Some(crate::instrument_audio::query_bias_audio())
-    } else {
-        None
-    };
     let start_args = {
         let mut a = app.borrow_mut();
         cancel_hover_timer(&mut a.tuner_hover_timer);
         let should_open = a.tuner_hover.on_hover_enter_btn(blocked);
         a.tuner_open = should_open;
         if should_open && !was_open {
-            if let Some(st) = live_bias_state {
-                apply_tuner_open_bias_mute(&mut a, st);
-            }
             clear_tuner_readout(&mut a);
+            a.inst_audio.request_refresh();
             show_toolbar_dropdown(app, &a, ToolbarDropdown::Tuner, true);
             refresh_tuner_btn(&a);
             Some((
@@ -8739,7 +8741,6 @@ fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
     if can_add {
         let add_b = Button::with_label("+");
         add_b.add_css_class("rec-slot-pill");
-        add_b.set_tooltip_text(Some("Add Recording Loop"));
         add_b.set_focusable(false);
         add_b.set_focus_on_click(false);
         add_b.set_sensitive(!is_live);
@@ -10139,7 +10140,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_btn.set_valign(Align::Center);
     transpose_btn.set_focusable(false);
     transpose_btn.set_focus_on_click(false);
-    transpose_btn.set_tooltip_text(Some("Transpose (scroll ±1, right-click reset, Alt+Up/Down/0)"));
     let transpose_icon = DrawingArea::new();
     transpose_icon.set_content_width(18);
     transpose_icon.set_content_height(16);
@@ -10235,7 +10235,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_minus_btn.add_css_class("loop-nudge");
     transpose_minus_btn.set_focusable(false);
     transpose_minus_btn.set_focus_on_click(false);
-    transpose_minus_btn.set_tooltip_text(Some("Transpose down (−1 semitone)"));
     let app_trm = app.clone();
     transpose_minus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trm, -1);
@@ -10247,7 +10246,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_entry.set_max_width_chars(4);
     EditableExt::set_alignment(&transpose_entry, 0.5);
     transpose_entry.set_text(&format_transpose_semitones(app.borrow().player.transpose()));
-    transpose_entry.set_tooltip_text(Some("Transpose semitones (−12 to +12)"));
     let app_ta = app.clone();
     transpose_entry.connect_activate(move |e| {
         let txt = e.text().to_string();
@@ -10285,7 +10283,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_plus_btn.add_css_class("loop-nudge");
     transpose_plus_btn.set_focusable(false);
     transpose_plus_btn.set_focus_on_click(false);
-    transpose_plus_btn.set_tooltip_text(Some("Transpose up (+1 semitone)"));
     let app_trp = app.clone();
     transpose_plus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trp, 1);
@@ -10608,7 +10605,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     for &sound in rec_audio::MetronomeSound::ALL {
         let btn = Button::new();
         btn.add_css_class("metro-preset-btn");
-        btn.set_tooltip_text(Some(sound.label()));
         if sound == init_metro_sound {
             btn.add_css_class("metro-preset-on");
         }
@@ -10661,7 +10657,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_btn.set_valign(Align::Center);
     tuner_btn.set_focusable(false);
     tuner_btn.set_focus_on_click(false);
-    tuner_btn.set_tooltip_text(Some("Tuner (U)"));
     let tuner_icon = DrawingArea::new();
     tuner_icon.set_content_width(18);
     tuner_icon.set_content_height(16);
@@ -10723,7 +10718,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_ref_minus.add_css_class("tuner-ref-btn");
     tuner_ref_minus.set_focusable(false);
     tuner_ref_minus.set_focus_on_click(false);
-    tuner_ref_minus.set_tooltip_text(Some("Lower reference pitch (−1 Hz)"));
     let app_trm = app.clone();
     tuner_ref_minus.connect_clicked(move |_| {
         let hz = app_trm.borrow().tuner_a4_hz - 1.0;
@@ -10735,7 +10729,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         .label(&format!("A4 {}", init_a4 as i32))
         .build();
     tuner_ref_lbl.add_css_class("tuner-ref-lbl");
-    tuner_ref_lbl.set_tooltip_text(Some("Scroll ±1 Hz, double-click to reset to 440 Hz"));
     let ref_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_trs = app.clone();
     ref_scroll.connect_scroll(move |_c, _dx, dy| {
@@ -10758,7 +10751,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_ref_plus.add_css_class("tuner-ref-btn");
     tuner_ref_plus.set_focusable(false);
     tuner_ref_plus.set_focus_on_click(false);
-    tuner_ref_plus.set_tooltip_text(Some("Raise reference pitch (+1 Hz)"));
     let app_trp = app.clone();
     tuner_ref_plus.connect_clicked(move |_| {
         let hz = app_trp.borrow().tuner_a4_hz + 1.0;
@@ -10901,7 +10893,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     auto_btn.add_css_class("auto-btn");
     auto_btn.set_focusable(false);
     auto_btn.set_focus_on_click(false);
-    auto_btn.set_tooltip_text(Some("Auto-switch scenes (M)"));
     auto_btn.set_sensitive(!app.borrow().markers.is_empty());
     let auto_icon = DrawingArea::new();
     auto_icon.set_content_width(18);
@@ -11520,7 +11511,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     sp_minus.add_css_class("loop-nudge");
     sp_minus.set_focusable(false);
     sp_minus.set_focus_on_click(false);
-    sp_minus.set_tooltip_text(Some("Slow down loop (−5%)"));
     let app_spm = app.clone();
     sp_minus.connect_clicked(move |_| {
         let next = app_spm.borrow().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
@@ -11557,7 +11547,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     sp_plus.add_css_class("loop-nudge");
     sp_plus.set_focusable(false);
     sp_plus.set_focus_on_click(false);
-    sp_plus.set_tooltip_text(Some("Speed up loop (+5%)"));
     let app_spp = app.clone();
     sp_plus.connect_clicked(move |_| {
         let next = app_spp.borrow().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
@@ -11567,7 +11556,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     loop_speed_reset_btn.add_css_class("loop-speed-val");
     loop_speed_reset_btn.set_focusable(false);
     loop_speed_reset_btn.set_focus_on_click(false);
-    loop_speed_reset_btn.set_tooltip_text(Some("Reset loop speed to 100%"));
     let app_spr = app.clone();
     loop_speed_reset_btn.connect_clicked(move |_| {
         set_loop_speed(&app_spr, crate::mpv::DEFAULT_SPEED);
@@ -12032,7 +12020,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let rec_reset_btn = Button::with_label("start 0.00s ↺");
     rec_reset_btn.add_css_class("tab-small-btn");
-    rec_reset_btn.set_tooltip_text(Some("Reset Recording Start & BPM to defaults"));
     rec_reset_btn.set_focusable(false);
     rec_reset_btn.set_focus_on_click(false);
     let app_rrst = app.clone();
@@ -12358,7 +12345,7 @@ fn render_song_info(
     }
 
     stop_nudge_repeat(app);
-    cancel_width_save_timer(app);
+    flush_prefs_save(app);
     let init_card_w = {
         let mut a = app.borrow_mut();
         set_edit_error(&a, None);
@@ -14321,6 +14308,41 @@ mod tests {
     }
 
     #[test]
+    fn test_tuner_recording_guard_blocks_activation() {
+        assert!(!can_open_tuner(true));
+        assert!(can_open_tuner(false));
+    }
+
+    #[test]
+    fn test_tuner_async_mute_respects_open_state_and_preserves_prior_mute() {
+        // Refresh arrives after tuner already closed -> never mutes or sets remember flag.
+        let mut remember = false;
+        assert!(!apply_tuner_open_async_result(false, true, false, &mut remember));
+        assert!(!remember);
+
+        // Open, BIAS available and unmuted -> mutes and remembers to unmute on close.
+        let mut remember = false;
+        assert!(apply_tuner_open_async_result(true, true, false, &mut remember));
+        assert!(remember);
+
+        // Follow-up refresh arrives while tuner is open and stream is now muted -> keeps remember=true.
+        assert!(!apply_tuner_open_async_result(true, true, true, &mut remember));
+        assert!(remember);
+        assert!(plan_tuner_close_unmute(&mut remember));
+        assert!(!remember);
+
+        // Open, BIAS was already muted externally -> neither mutes nor sets remember=true.
+        let mut remember = false;
+        assert!(!apply_tuner_open_async_result(true, true, true, &mut remember));
+        assert!(!remember);
+
+        // Open, BIAS unavailable -> neither mutes nor sets remember=true.
+        let mut remember = false;
+        assert!(!apply_tuner_open_async_result(true, false, false, &mut remember));
+        assert!(!remember);
+    }
+
+    #[test]
     fn test_effective_playback_speed_scoped_to_loop() {
         assert_eq!(effective_playback_speed(false, 0.75), 1.0);
         assert_eq!(effective_playback_speed(false, 1.35), 1.0);
@@ -14694,5 +14716,48 @@ mod tests {
         assert_eq!(pos.margin_end, 84);
         assert!(pos.max_height >= EDIT_DROPDOWN_MIN_H);
         assert!(pos.max_height <= EDIT_DROPDOWN_MAX_H);
+    }
+
+    #[test]
+    fn test_tabs_initial_playhead_extrapolates_with_loop_speed() {
+        let base_mono = std::time::Instant::now() - std::time::Duration::from_millis(120);
+        let mk = |playing: bool, speed: f64| crate::mpv::MpvSnapshot {
+            playing,
+            pos: 5.0,
+            duration: 120.0,
+            mode: "full".to_string(),
+            speed,
+            pos_mono: Some(base_mono),
+        };
+        assert!((mk(false, 0.75).extrapolated_pos() - 5.0).abs() < 1e-9);
+        let d_half = mk(true, 0.5).extrapolated_pos() - 5.0;
+        let d_one = mk(true, 1.0).extrapolated_pos() - 5.0;
+        let d_fast = mk(true, 1.5).extrapolated_pos() - 5.0;
+        assert!(d_half < d_one && d_one < d_fast);
+        assert!((d_half / d_one - 0.5).abs() < 0.05);
+        assert!((d_fast / d_one - 1.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn test_flush_pending_save_cancels_and_runs_once() {
+        let mut pending = Some(42u32);
+        let mut canceled = None;
+        let mut saved = 0usize;
+        assert!(flush_pending_save(
+            &mut pending,
+            |tid| canceled = Some(tid),
+            || saved += 1,
+        ));
+        assert!(pending.is_none());
+        assert_eq!(canceled, Some(42));
+        assert_eq!(saved, 1);
+
+        // Calling again with no pending timer is a no-op.
+        assert!(!flush_pending_save(
+            &mut pending,
+            |_| panic!("should not cancel when no timer is pending"),
+            || saved += 1,
+        ));
+        assert_eq!(saved, 1);
     }
 }

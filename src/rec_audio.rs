@@ -478,6 +478,7 @@ impl MetronomeSound {
         }
     }
 
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Woodblock => "Woodblock",
