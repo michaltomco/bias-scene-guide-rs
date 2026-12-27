@@ -241,18 +241,6 @@ fn will_auto_switch_for_markers(auto_switch: bool, markers: &[Marker]) -> bool {
     auto_switch && !markers.is_empty()
 }
 
-#[allow(dead_code)] // Legacy shim; remove in #34.
-fn song_for_rec_seeding(
-    song: &song_catalog::SongInfo,
-    active_set: Option<&song_catalog::PresetSet>,
-    inst: &str,
-) -> song_catalog::SongInfo {
-    let mut seeded_song = song.clone();
-    let effective = resolve_active_timeline_markers(song, active_set, inst);
-    seeded_song.timelines.set(inst, effective);
-    seeded_song
-}
-
 fn build_rec_seed_input(
     song: &song_catalog::SongInfo,
     active_set: Option<&song_catalog::PresetSet>,
@@ -14233,58 +14221,6 @@ mod tests {
         // auto-switch disabled always returns false
         assert!(!will_auto_switch_for_markers(false, &non_empty));
         assert!(!will_auto_switch_for_markers(false, &[]));
-    }
-
-    #[test]
-    fn test_song_for_rec_seeding_uses_active_preset_set_timeline_override() {
-        let mut timelines = song_catalog::Timelines::default();
-        timelines.set(
-            "bass",
-            vec![
-                Marker { time: 0.0, scene: 1, label: "Default 1".to_string() },
-                Marker { time: 20.0, scene: 2, label: "Default 2".to_string() },
-            ],
-        );
-        let song = song_catalog::SongInfo {
-            slug: "pneuma-rec-override".to_string(),
-            title: "Pneuma".to_string(),
-            duration: 240.0,
-            tracks: std::collections::BTreeMap::new(),
-            timelines,
-            default_inst: "bass".to_string(),
-            linked: song_catalog::LinkedPresets::default(),
-            preset_sets: Vec::new(),
-            loops: Vec::new(),
-            tabs: crate::song_catalog::TabsCfg::default(),
-        };
-        let active_set = song_catalog::PresetSet {
-            id: "auto:u1,u2".to_string(),
-            label: "Pneuma Live Set".to_string(),
-            instrument: "bass".to_string(),
-            member_uuids: vec!["u1".to_string(), "u2".to_string()],
-            timeline_override: Some(vec![
-                Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
-                Marker { time: 30.0, scene: 5, label: "Verse P2".to_string() },
-                Marker { time: 60.0, scene: 8, label: "Outro P2".to_string() },
-            ]),
-            origin: song_catalog::PresetSetOrigin::AutoGrouped,
-        };
-        let tmp = std::env::temp_dir().join(format!(
-            "bias_scene_guide_rec_seed_override_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let seeded_song = song_for_rec_seeding(&song, Some(&active_set), "bass");
-        let (_, slots) =
-            rec_store::load_or_seed_slots_for_max(Some(&tmp), &seeded_song, "bass", &[], None, Some(8));
-        assert_eq!(
-            slots.iter().map(|s| s.num).collect::<Vec<_>>(),
-            vec![1, 5, 8],
-            "Record-mode lazy seeding must use the active Preset Set's custom timeline override"
-        );
-        assert_eq!(slots[1].name, "Verse P2");
-        assert_eq!(slots[2].name, "Outro P2");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
