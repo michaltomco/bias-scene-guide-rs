@@ -82,8 +82,12 @@ A session-only relative semitone offset (`-12` to `+12`) applied to Play-mode **
 _Avoid_: Pitch shift, key change, detune
 
 **Speed Ramp**:
-An automatic tempo progression attached to a **Loop** that steps playback speed from a starting percentage toward a target percentage after a configured number of passes.
+An automatic tempo progression attached to a **Loop** that steps playback speed from a starting percentage toward a target percentage (including optional overshoot above 100%) after a configured number of passes, with optional step-transition **Count-In**.
 _Avoid_: Riff Repeater, auto-speed, speed trainer
+
+**Mastery State**:
+A self-assessed practice status attached to a **Loop** (`New`, `Learning`, `Clean Slow`, or `Mastered`) tracking progress alongside best clean speed and practice time.
+_Avoid_: Skill level, progress status, rank
 
 **Re-Tuning**:
 A physical string tuning override (4–7 strings) on a fretted **Part** that recalculates string and fret positions to match each note's current sounding pitch (including any active session **Transpose**) while leaving playback audio unshifted, distinct from **Transpose**.
