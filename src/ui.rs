@@ -76,6 +76,7 @@ const TRANSPOSE_DROPDOWN_W: i32 = 128;
 const EDIT_DROPDOWN_W: i32 = 310;
 const EDIT_DROPDOWN_BASE_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_ROW_H: i32 = 30;
+const EDIT_DROPDOWN_SET_BAR_H: i32 = 34;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
 const EDIT_DROPDOWN_MAX_H: i32 = 460;
 const LOOPER_DROPDOWN_W: i32 = 328;
@@ -115,9 +116,54 @@ fn scene_color(scene: i32) -> (f64, f64, f64) {
     }
 }
 
-fn edit_dropdown_extra_h(member_count: usize) -> i32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditScenePickerMode {
+    InlineDots,
+    GridBadge,
+}
+
+fn edit_scene_picker_mode(scene_capacity: i32) -> EditScenePickerMode {
+    if scene_capacity > 4 {
+        EditScenePickerMode::GridBadge
+    } else {
+        EditScenePickerMode::InlineDots
+    }
+}
+
+fn edit_grid_coords(scene_num: i32) -> Option<(i32, i32)> {
+    if !(1..=song_store::MAX_SCENES).contains(&scene_num) {
+        return None;
+    }
+    let idx = scene_num - 1;
+    Some((idx % 4, idx / 4))
+}
+
+fn edit_set_actions_visibility(has_matching_set: bool, diverged: bool) -> (bool, bool) {
+    if !has_matching_set {
+        (false, false)
+    } else {
+        (true, diverged)
+    }
+}
+
+fn resolve_active_timeline_markers(
+    song: &SongInfo,
+    active_set: Option<&song_store::PresetSet>,
+    inst: &str,
+) -> Vec<Marker> {
+    if let Some(set) = active_set {
+        if set.instrument == inst {
+            return set.effective_timeline(&song.timelines).to_vec();
+        }
+    }
+    song.timelines.get(inst).to_vec()
+}
+
+fn edit_dropdown_extra_h(member_count: usize, show_set_bar: bool) -> i32 {
     let rows = member_count.clamp(1, song_store::MAX_PRESET_SET_MEMBERS) as i32;
-    EDIT_DROPDOWN_BASE_EXTRA_H + (rows - 1) * EDIT_DROPDOWN_ROW_H
+    EDIT_DROPDOWN_BASE_EXTRA_H
+        + (rows - 1) * EDIT_DROPDOWN_ROW_H
+        + if show_set_bar { EDIT_DROPDOWN_SET_BAR_H } else { 0 }
 }
 
 fn hotkey_to_scene(key: Key, max_scenes: i32) -> Option<i32> {
@@ -289,6 +335,18 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-scene-group { background: transparent; border: 0; padding: 0 2px; }
 .edit-sc { background: transparent; border-radius: 99px; min-width: 20px; min-height: 20px; padding: 0; }
 .edit-sc:hover { background: rgba(255, 255, 255, 0.08); }
+.edit-sc-badge { background: #222222; border: 1px solid #363636; border-radius: 99px; min-width: 34px; min-height: 24px; padding: 0 4px; }
+.edit-sc-badge:hover { background: #2d2d2d; border-color: #555555; }
+.edit-sc-badge.edit-sc-badge-open { background: #2d2d2d; border-color: #ea9e24; }
+.edit-sc-grid { background: #161616; border: 1px solid #2e2e2e; border-radius: 6px; padding: 4px; margin-left: 25px; margin-bottom: 2px; }
+.edit-sc-grid-btn { background: transparent; border-radius: 99px; min-width: 26px; min-height: 26px; padding: 0; }
+.edit-sc-grid-btn:hover { background: rgba(255, 255, 255, 0.10); }
+.edit-set-bar { padding: 0 2px; }
+.edit-set-action { background: #262626; color: #cfcfcf; border: 1px solid #363636; border-radius: 6px; font: 600 10px sans-serif; min-height: 24px; padding: 0 8px; }
+.edit-set-action:hover { background: #333333; color: #ffffff; }
+.edit-set-action:disabled { opacity: 0.4; }
+.edit-set-promote { background: rgba(234, 158, 36, 0.16); color: #f6b84a; border: 1px solid rgba(234, 158, 36, 0.45); border-radius: 6px; font: 600 10px sans-serif; min-height: 24px; padding: 0 8px; }
+.edit-set-promote:hover { background: rgba(234, 158, 36, 0.28); color: #ffd07a; }
 .edit-time { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 600 12px monospace; min-height: 24px; min-width: 58px; padding: 0 4px; caret-color: #ea9e24; outline: none; box-shadow: none; }
 .edit-time:focus-within { border-color: #ea9e24; outline: none; box-shadow: none; }
 .edit-time > text { outline: none; }
@@ -933,7 +991,8 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
             position_floating_dropdown(a, d, btn, align, None);
         }
         ToolbarDropdown::Edit => {
-            let extra_h = edit_dropdown_extra_h(a.active_member_count());
+            let show_set_bar = a.active_preset_set_for_timeline().is_some();
+            let extra_h = edit_dropdown_extra_h(a.active_member_count(), show_set_bar);
             position_floating_dropdown(
                 a,
                 d,
@@ -1247,6 +1306,10 @@ pub struct App {
     edit_scroll: Option<ScrolledWindow>,
     edit_rows_box: Option<gtk4::Box>,
     edit_sgs: Option<(SizeGroup, SizeGroup, SizeGroup)>,
+    edit_picker_row: Option<usize>,
+    edit_set_bar: Option<gtk4::Box>,
+    edit_reset_btn: Option<Button>,
+    edit_promote_btn: Option<Button>,
     loop_btn: Option<Button>,
     loop_icon: Option<DrawingArea>,
     loop_drawer: Option<gtk4::Box>,
@@ -1646,6 +1709,19 @@ impl App {
             .as_ref()
             .map(|s| s.scene_count())
             .unwrap_or(4)
+    }
+
+    fn active_preset_set_for_timeline(&self) -> Option<&song_store::PresetSet> {
+        self.active_preset_set
+            .as_ref()
+            .filter(|s| s.instrument == self.timeline_inst)
+    }
+
+    fn active_timeline_markers(&self) -> Vec<Marker> {
+        let Some(ref s) = self.song else {
+            return Vec::new();
+        };
+        resolve_active_timeline_markers(s, self.active_preset_set.as_ref(), &self.timeline_inst)
     }
 
     fn resolve_active_scene_target(&self, global_scene: i32) -> Option<SwitchTarget> {
@@ -2672,6 +2748,25 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     };
                     if same {
                         set_timeline_inst(&app_p, &ik);
+                        let (edit_open, loop_open) = {
+                            let mut a = app_p.borrow_mut();
+                            let markers = a.active_timeline_markers();
+                            a.markers = markers.clone();
+                            a.edit_picker_row = None;
+                            a.auto_last_key = None;
+                            if let Some(ref ab) = a.auto_btn {
+                                ab.set_sensitive(!markers.is_empty());
+                            }
+                            refresh_edit_set_bar(&a);
+                            (a.edit_open, a.loop_open)
+                        };
+                        if edit_open {
+                            rebuild_edit_rows(&app_p);
+                            schedule_reposition_toolbar_dropdowns(&app_p);
+                        }
+                        if loop_open {
+                            rebuild_loop_rows(&app_p);
+                        }
                         let pref = {
                             let mut a = app_p.borrow_mut();
                             let c = load_songs_cfg(&mut a);
@@ -2796,6 +2891,25 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     };
                     if same {
                         set_timeline_inst(&app_p, ik);
+                        let (edit_open, loop_open) = {
+                            let mut a = app_p.borrow_mut();
+                            let markers = a.active_timeline_markers();
+                            a.markers = markers.clone();
+                            a.edit_picker_row = None;
+                            a.auto_last_key = None;
+                            if let Some(ref ab) = a.auto_btn {
+                                ab.set_sensitive(!markers.is_empty());
+                            }
+                            refresh_edit_set_bar(&a);
+                            (a.edit_open, a.loop_open)
+                        };
+                        if edit_open {
+                            rebuild_edit_rows(&app_p);
+                            schedule_reposition_toolbar_dropdowns(&app_p);
+                        }
+                        if loop_open {
+                            rebuild_loop_rows(&app_p);
+                        }
                     } else {
                         let info_opt = {
                             let mut a = app_p.borrow_mut();
@@ -2876,7 +2990,26 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         render_song_info(&app_n, info, false, false, false);
                     }
                 } else {
-                    refresh_player_widgets(&app_n.borrow());
+                    let (edit_open, loop_open) = {
+                        let mut a = app_n.borrow_mut();
+                        let markers = a.active_timeline_markers();
+                        a.markers = markers.clone();
+                        a.edit_picker_row = None;
+                        a.auto_last_key = None;
+                        if let Some(ref ab) = a.auto_btn {
+                            ab.set_sensitive(!markers.is_empty());
+                        }
+                        refresh_edit_set_bar(&a);
+                        refresh_player_widgets(&a);
+                        (a.edit_open, a.loop_open)
+                    };
+                    if edit_open {
+                        rebuild_edit_rows(&app_n);
+                        schedule_reposition_toolbar_dropdowns(&app_n);
+                    }
+                    if loop_open {
+                        rebuild_loop_rows(&app_n);
+                    }
                 }
                 rebuild_scene_semaphore(&app_n);
             });
@@ -3008,6 +3141,13 @@ fn sync_app_after_preset_set_change(
                 a.active_preset_linked_slug.clear();
                 a.auto_last_key = None;
                 a.active_scene = None;
+                a.edit_picker_row = None;
+                let markers = a.active_timeline_markers();
+                a.markers = markers.clone();
+                if let Some(ref ab) = a.auto_btn {
+                    ab.set_sensitive(!markers.is_empty());
+                }
+                refresh_edit_set_bar(&a);
             }
             if pref_match {
                 a.last_preset_set_id.clear();
@@ -3030,6 +3170,13 @@ fn sync_app_after_preset_set_change(
                         next_inst = Some(new_set.instrument.clone());
                     }
                     a.active_preset_set = Some(new_set);
+                    a.edit_picker_row = None;
+                    let markers = a.active_timeline_markers();
+                    a.markers = markers.clone();
+                    if let Some(ref ab) = a.auto_btn {
+                        ab.set_sensitive(!markers.is_empty());
+                    }
+                    refresh_edit_set_bar(&a);
                     a.auto_last_key = None;
                 }
             }
@@ -3038,6 +3185,10 @@ fn sync_app_after_preset_set_change(
     };
     if let Some(ik) = switch_inst {
         set_timeline_inst(app, &ik);
+    }
+    if app.borrow().edit_open {
+        rebuild_edit_rows(app);
+        schedule_reposition_toolbar_dropdowns(app);
     }
     rebuild_scene_semaphore(app);
     refresh_player_widgets(&app.borrow());
@@ -4230,18 +4381,21 @@ fn set_timeline_inst(app: &Rc<RefCell<App>>, inst: &str) {
             return;
         }
         a.timeline_inst = inst.to_string();
-        if let Some(ref s) = a.song {
-            let markers = s.timelines.get(inst).to_vec();
+        a.edit_picker_row = None;
+        if a.song.is_some() {
+            let markers = a.active_timeline_markers();
             a.markers = markers.clone();
             a.auto_last_key = None;
             if let Some(ref ab) = a.auto_btn {
                 ab.set_sensitive(!markers.is_empty());
             }
         }
+        refresh_edit_set_bar(&a);
         (a.edit_open, a.loop_open)
     };
     if edit_open {
         rebuild_edit_rows(app);
+        schedule_reposition_toolbar_dropdowns(app);
     }
     if loop_open {
         rebuild_loop_rows(app);
@@ -4291,9 +4445,11 @@ fn set_edit_open(app: &Rc<RefCell<App>>, open: bool) {
         a.edit_hover.open = true;
         a.edit_hover.pinned = true;
         a.edit_open = true;
+        refresh_edit_set_bar(&a);
     } else {
         a.edit_hover.force_close();
         a.edit_open = false;
+        a.edit_picker_row = None;
     }
     show_toolbar_dropdown(app, &a, ToolbarDropdown::Edit, open);
     refresh_edit_btn(&a);
@@ -4368,6 +4524,7 @@ fn schedule_edit_hover_close(app: &Rc<RefCell<App>>) {
                 stop_nudge_repeat(&app_t);
                 let mut a = app_t.borrow_mut();
                 a.edit_open = false;
+                a.edit_picker_row = None;
                 show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Edit, false);
                 refresh_edit_btn(&a);
             }
@@ -4376,36 +4533,159 @@ fn schedule_edit_hover_close(app: &Rc<RefCell<App>>) {
     a.edit_hover_timer = Some(tid);
 }
 
+fn refresh_edit_set_bar(a: &App) {
+    let (has_set, has_override, diverged) = match (a.song.as_ref(), a.active_preset_set_for_timeline()) {
+        (Some(song), Some(set)) => (
+            true,
+            set.timeline_override.is_some(),
+            song_store::preset_set_has_divergence(set, &song.timelines),
+        ),
+        _ => (false, false, false),
+    };
+    let (show_reset, show_promote) = edit_set_actions_visibility(has_set, diverged);
+    if let Some(ref bar) = a.edit_set_bar {
+        bar.set_visible(show_reset);
+    }
+    if let Some(ref btn) = a.edit_reset_btn {
+        btn.set_visible(show_reset);
+        btn.set_sensitive(has_override || diverged);
+    }
+    if let Some(ref btn) = a.edit_promote_btn {
+        btn.set_visible(show_promote);
+    }
+}
+
+fn sync_active_set_override_in_app(a: &mut App, set_id: &str, new_override: Option<Vec<Marker>>) {
+    if let Some(ref mut active) = a.active_preset_set {
+        if active.id == set_id {
+            active.timeline_override = new_override.clone();
+        }
+    }
+    if let Some(ref mut song) = a.song {
+        if let Some(entry) = song.preset_sets.iter_mut().find(|s| s.id == set_id) {
+            entry.timeline_override = new_override;
+        }
+    }
+}
+
+fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
+    let saved_opt = {
+        let mut a = app.borrow_mut();
+        let (Some(slug), Some(set)) = (
+            a.song.as_ref().map(|s| s.slug.clone()),
+            a.active_preset_set_for_timeline().cloned(),
+        ) else {
+            return;
+        };
+        let Ok(default_markers) =
+            song_store::reset_preset_set_timeline_to_file(&songs_file_path(), &slug, &set)
+        else {
+            return;
+        };
+        invalidate_songs_cache(&mut a);
+        sync_active_set_override_in_app(&mut a, &set.id, None);
+        a.markers = default_markers.clone();
+        a.edit_picker_row = None;
+        a.auto_last_key = None;
+        if let Some(ref ab) = a.auto_btn {
+            ab.set_sensitive(!default_markers.is_empty());
+        }
+        refresh_edit_set_bar(&a);
+        Some(default_markers)
+    };
+    if saved_opt.is_some() {
+        rebuild_edit_rows(app);
+        schedule_reposition_toolbar_dropdowns(app);
+        refresh_player_widgets(&app.borrow());
+        maybe_auto_switch(app, true);
+    }
+}
+
+fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
+    let saved_opt = {
+        let mut a = app.borrow_mut();
+        let (Some(slug), Some(set)) = (
+            a.song.as_ref().map(|s| s.slug.clone()),
+            a.active_preset_set_for_timeline().cloned(),
+        ) else {
+            return;
+        };
+        let cur_markers = a.markers.clone();
+        let Ok(promoted) = song_store::promote_preset_set_timeline_to_song_default(
+            &songs_file_path(),
+            &slug,
+            &set,
+            &cur_markers,
+        ) else {
+            return;
+        };
+        invalidate_songs_cache(&mut a);
+        if let Some(ref mut song) = a.song {
+            song.timelines.set(&set.instrument, promoted.clone());
+        }
+        sync_active_set_override_in_app(&mut a, &set.id, None);
+        a.markers = promoted.clone();
+        a.auto_last_key = None;
+        if let Some(ref ab) = a.auto_btn {
+            ab.set_sensitive(!promoted.is_empty());
+        }
+        refresh_edit_set_bar(&a);
+        Some(promoted)
+    };
+    if saved_opt.is_some() {
+        rebuild_edit_rows(app);
+        schedule_reposition_toolbar_dropdowns(app);
+        refresh_player_widgets(&app.borrow());
+        maybe_auto_switch(app, true);
+    }
+}
+
 fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool) {
-    {
+    let (changed, edit_open) = {
         let mut a = app.borrow_mut();
         let Some(ref s) = a.song else {
             return;
         };
         let slug = s.slug.clone();
         let ti = a.timeline_inst.clone();
-        if let Ok(saved) = song_store::save_song_timeline_to_file(&songs_file_path(), &slug, &new_markers, &ti) {
-            invalidate_songs_cache(&mut a);
-            if let Some(ref mut sm) = a.song {
-                sm.timelines.set(&ti, saved.clone());
-            }
-            a.markers = saved.clone();
-            a.auto_last_key = None;
-            if let Some(ref ab) = a.auto_btn {
-                ab.set_sensitive(!saved.is_empty());
-            }
+        let active_set = a.active_preset_set_for_timeline().cloned();
+        let saved_res = if let Some(ref set) = active_set {
+            song_store::save_preset_set_timeline_to_file(&songs_file_path(), &slug, set, &new_markers)
+        } else {
+            song_store::save_song_timeline_to_file(&songs_file_path(), &slug, &new_markers, &ti)
+        };
+        let Ok(saved) = saved_res else {
+            return;
+        };
+        invalidate_songs_cache(&mut a);
+        if let Some(ref set) = active_set {
+            sync_active_set_override_in_app(&mut a, &set.id, Some(saved.clone()));
+        } else if let Some(ref mut sm) = a.song {
+            sm.timelines.set(&ti, saved.clone());
         }
+        a.markers = saved.clone();
+        a.auto_last_key = None;
+        if let Some(ref ab) = a.auto_btn {
+            ab.set_sensitive(!saved.is_empty());
+        }
+        refresh_edit_set_bar(&a);
+        (true, a.edit_open)
+    };
+    if changed {
+        if rebuild {
+            rebuild_edit_rows(app);
+        }
+        if edit_open {
+            schedule_reposition_toolbar_dropdowns(app);
+        }
+        refresh_player_widgets(&app.borrow());
+        maybe_auto_switch(app, true);
     }
-    if rebuild {
-        rebuild_edit_rows(app);
-    }
-    refresh_player_widgets(&app.borrow());
-    maybe_auto_switch(app, true);
 }
 
 fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, sgs, markers, dur) = {
-        let a = app.borrow();
+    let (rows_box, sgs, markers, dur, cap, picker_row) = {
+        let mut a = app.borrow_mut();
         let (Some(rb), Some(sgs)) = (a.edit_rows_box.clone(), a.edit_sgs.clone()) else {
             return;
         };
@@ -4414,7 +4694,13 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
-        (rb, sgs, a.markers.clone(), d)
+        let cap = a.active_scene_capacity();
+        if a.edit_picker_row.map(|r| r >= a.markers.len()).unwrap_or(false)
+            || edit_scene_picker_mode(cap) != EditScenePickerMode::GridBadge
+        {
+            a.edit_picker_row = None;
+        }
+        (rb, sgs, a.markers.clone(), d, cap, a.edit_picker_row)
     };
     clear_box(&rows_box);
     if markers.is_empty() {
@@ -4423,6 +4709,7 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         rows_box.append(&empty);
         return;
     }
+    let picker_mode = edit_scene_picker_mode(cap);
     for (idx, m) in markers.iter().enumerate() {
         let row = gtk4::Box::new(Orientation::Horizontal, 5);
         let ord = Label::builder().label(&format!("{}.", idx + 1)).xalign(1.0).build();
@@ -4435,38 +4722,93 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         sc_grp.add_css_class("edit-scene-group");
         sc_grp.set_valign(Align::Center);
         sgs.1.add_widget(&sc_grp);
-        for sc_num in 1..=4 {
-            let selected = m.scene == sc_num;
-            let sb = Button::new();
-            sb.add_css_class("edit-sc");
-            sb.set_focusable(false);
-            sb.set_focus_on_click(false);
-            sb.set_tooltip_text(Some(&format!("Scene {}", sc_num)));
-            let dot = DrawingArea::new();
-            dot.set_content_width(20);
-            dot.set_content_height(20);
-            dot.set_halign(Align::Center);
-            dot.set_valign(Align::Center);
-            dot.set_draw_func(move |_da, cr, w, h| {
-                icons::draw_scene_semaphore_dot(
-                    cr,
-                    w as f64,
-                    h as f64,
-                    scene_color(sc_num),
-                    selected,
-                    true,
-                );
-            });
-            sb.set_child(Some(&dot));
-            let app_c = app.clone();
-            sb.connect_clicked(move |_| {
-                let mut ms = app_c.borrow().markers.clone();
-                if idx < ms.len() {
-                    ms[idx].scene = sc_num;
-                    apply_markers(&app_c, ms, true);
+        match picker_mode {
+            EditScenePickerMode::InlineDots => {
+                for sc_num in 1..=4 {
+                    let selected = m.scene == sc_num;
+                    let sb = Button::new();
+                    sb.add_css_class("edit-sc");
+                    sb.set_focusable(false);
+                    sb.set_focus_on_click(false);
+                    sb.set_tooltip_text(Some(&format!("Scene {}", sc_num)));
+                    let dot = DrawingArea::new();
+                    dot.set_content_width(20);
+                    dot.set_content_height(20);
+                    dot.set_halign(Align::Center);
+                    dot.set_valign(Align::Center);
+                    dot.set_draw_func(move |_da, cr, w, h| {
+                        icons::draw_scene_semaphore_dot(
+                            cr,
+                            w as f64,
+                            h as f64,
+                            scene_color(sc_num),
+                            selected,
+                            true,
+                        );
+                    });
+                    sb.set_child(Some(&dot));
+                    let app_c = app.clone();
+                    sb.connect_clicked(move |_| {
+                        let mut ms = app_c.borrow().markers.clone();
+                        if idx < ms.len() {
+                            ms[idx].scene = sc_num;
+                            apply_markers(&app_c, ms, true);
+                        }
+                    });
+                    sc_grp.append(&sb);
                 }
-            });
-            sc_grp.append(&sb);
+            }
+            EditScenePickerMode::GridBadge => {
+                sc_grp.set_halign(Align::Center);
+                let is_open = picker_row == Some(idx);
+                let sc_cur = m.scene;
+                let badge = Button::new();
+                badge.add_css_class("edit-sc-badge");
+                if is_open {
+                    badge.add_css_class("edit-sc-badge-open");
+                }
+                badge.set_focusable(false);
+                badge.set_focus_on_click(false);
+                badge.set_tooltip_text(Some(&format!("Scene {} — click to choose (1–{})", sc_cur, cap)));
+                let inner = gtk4::Box::new(Orientation::Horizontal, 2);
+                inner.set_halign(Align::Center);
+                inner.set_valign(Align::Center);
+                let dot = DrawingArea::new();
+                dot.set_content_width(20);
+                dot.set_content_height(20);
+                dot.set_halign(Align::Center);
+                dot.set_valign(Align::Center);
+                dot.set_draw_func(move |_da, cr, w, h| {
+                    icons::draw_numbered_scene_dot(
+                        cr,
+                        w as f64,
+                        h as f64,
+                        scene_color(sc_cur),
+                        sc_cur,
+                        true,
+                        true,
+                    );
+                });
+                let chev = Label::new(Some(if is_open { "▴" } else { "▾" }));
+                chev.add_css_class("edit-ord");
+                inner.append(&dot);
+                inner.append(&chev);
+                badge.set_child(Some(&inner));
+                let app_b = app.clone();
+                badge.connect_clicked(move |_| {
+                    {
+                        let mut a = app_b.borrow_mut();
+                        a.edit_picker_row = if a.edit_picker_row == Some(idx) {
+                            None
+                        } else {
+                            Some(idx)
+                        };
+                    }
+                    rebuild_edit_rows(&app_b);
+                    schedule_reposition_toolbar_dropdowns(&app_b);
+                });
+                sc_grp.append(&badge);
+            }
         }
         row.append(&sc_grp);
 
@@ -4563,11 +4905,59 @@ fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             let mut ms = app_d.borrow().markers.clone();
             if idx < ms.len() {
                 ms.remove(idx);
+                app_d.borrow_mut().edit_picker_row = None;
                 apply_markers(&app_d, ms, true);
             }
         });
         row.append(&del);
         rows_box.append(&row);
+
+        if picker_mode == EditScenePickerMode::GridBadge && picker_row == Some(idx) {
+            let grid = gtk4::Grid::new();
+            grid.add_css_class("edit-sc-grid");
+            grid.set_row_spacing(3);
+            grid.set_column_spacing(3);
+            grid.set_halign(Align::Start);
+            for sc_num in 1..=cap {
+                let Some((col, gr_row)) = edit_grid_coords(sc_num) else {
+                    continue;
+                };
+                let selected = m.scene == sc_num;
+                let gb = Button::new();
+                gb.add_css_class("edit-sc-grid-btn");
+                gb.set_focusable(false);
+                gb.set_focus_on_click(false);
+                gb.set_tooltip_text(Some(&format!("Scene {}", sc_num)));
+                let gdot = DrawingArea::new();
+                gdot.set_content_width(22);
+                gdot.set_content_height(22);
+                gdot.set_halign(Align::Center);
+                gdot.set_valign(Align::Center);
+                gdot.set_draw_func(move |_da, cr, w, h| {
+                    icons::draw_numbered_scene_dot(
+                        cr,
+                        w as f64,
+                        h as f64,
+                        scene_color(sc_num),
+                        sc_num,
+                        selected,
+                        true,
+                    );
+                });
+                gb.set_child(Some(&gdot));
+                let app_g = app.clone();
+                gb.connect_clicked(move |_| {
+                    let mut ms = app_g.borrow().markers.clone();
+                    if idx < ms.len() {
+                        ms[idx].scene = sc_num;
+                        app_g.borrow_mut().edit_picker_row = None;
+                        apply_markers(&app_g, ms, true);
+                    }
+                });
+                grid.attach(&gb, col, gr_row, 1, 1);
+            }
+            rows_box.append(&grid);
+        }
     }
 }
 
@@ -10050,6 +10440,32 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let scene_semaphore_box = gtk4::Box::new(Orientation::Vertical, 3);
     scene_semaphore_box.set_halign(Align::Center);
     edit_drawer.append(&scene_semaphore_box);
+    let edit_set_bar = gtk4::Box::new(Orientation::Horizontal, 6);
+    edit_set_bar.add_css_class("edit-set-bar");
+    edit_set_bar.set_halign(Align::Center);
+    edit_set_bar.set_visible(false);
+    let edit_reset_btn = Button::with_label("Reset to Song default");
+    edit_reset_btn.add_css_class("edit-set-action");
+    edit_reset_btn.set_focusable(false);
+    edit_reset_btn.set_focus_on_click(false);
+    edit_reset_btn.set_tooltip_text(Some("Discard this Preset Set's timeline override and restore the Song default"));
+    let app_rst = app.clone();
+    edit_reset_btn.connect_clicked(move |_| {
+        reset_active_set_timeline(&app_rst);
+    });
+    let edit_promote_btn = Button::with_label("Save as Song default");
+    edit_promote_btn.add_css_class("edit-set-promote");
+    edit_promote_btn.set_focusable(false);
+    edit_promote_btn.set_focus_on_click(false);
+    edit_promote_btn.set_visible(false);
+    edit_promote_btn.set_tooltip_text(Some("Promote this Preset Set's timeline to become the Song's official default"));
+    let app_prm = app.clone();
+    edit_promote_btn.connect_clicked(move |_| {
+        promote_active_set_timeline(&app_prm);
+    });
+    edit_set_bar.append(&edit_reset_btn);
+    edit_set_bar.append(&edit_promote_btn);
+    edit_drawer.append(&edit_set_bar);
     let sg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_del = SizeGroup::new(SizeGroupMode::Horizontal);
@@ -11239,6 +11655,9 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.edit_scroll = Some(edit_scroll);
         a.edit_rows_box = Some(edit_rows_box);
         a.edit_sgs = Some((sg_ord, sg_sc, sg_del));
+        a.edit_set_bar = Some(edit_set_bar);
+        a.edit_reset_btn = Some(edit_reset_btn);
+        a.edit_promote_btn = Some(edit_promote_btn);
         a.loop_btn = Some(loop_btn);
         a.loop_icon = Some(loop_icon);
         a.loop_drawer = Some(loop_drawer);
@@ -11353,7 +11772,7 @@ fn render_song_info(
                 a.timeline_inst = song.default_inst.clone();
             }
             let ti = a.timeline_inst.clone();
-            let new_markers = song.timelines.get(&ti).to_vec();
+            let new_markers = resolve_active_timeline_markers(&song, a.active_preset_set.as_ref(), &ti);
             let markers_changed = a.markers != new_markers;
             a.markers = new_markers;
             let loops_changed = a.saved_loops != song.loops;
@@ -11368,6 +11787,7 @@ fn render_song_info(
                 }
             }
             a.song = Some(song);
+            refresh_edit_set_bar(&a);
             if markers_changed {
                 a.auto_last_key = None;
                 if let Some(ref ab) = a.auto_btn {
@@ -11427,8 +11847,10 @@ fn render_song_info(
         a.player.clear_ab_loop(false);
         a.timeline_inst = song.default_inst.clone();
         a.mix_inst = song_store::pick_default_mix_instrument(&song.default_inst, &song.tracks);
-        a.markers = song.timelines.get(&a.timeline_inst).to_vec();
+        a.markers = resolve_active_timeline_markers(&song, a.active_preset_set.as_ref(), &a.timeline_inst);
+        a.edit_picker_row = None;
         a.song = Some(song.clone());
+        refresh_edit_set_bar(&a);
         a.songs_open = false;
         a.songs_expand = None;
         a.app_settings_open = false;
@@ -12098,6 +12520,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         edit_scroll: None,
         edit_rows_box: None,
         edit_sgs: None,
+        edit_picker_row: None,
+        edit_set_bar: None,
+        edit_reset_btn: None,
+        edit_promote_btn: None,
         loop_btn: None,
         loop_icon: None,
         loop_drawer: None,
@@ -13206,17 +13632,17 @@ mod tests {
     #[test]
     fn test_edit_dropdown_extra_h_and_right_align_with_multi_row_semaphore() {
         assert_eq!(ToolbarDropdown::Edit.align(), DropdownAlign::End);
-        assert_eq!(edit_dropdown_extra_h(1), 100);
-        assert_eq!(edit_dropdown_extra_h(2), 130);
-        assert_eq!(edit_dropdown_extra_h(3), 160);
-        assert_eq!(edit_dropdown_extra_h(4), 190);
+        assert_eq!(edit_dropdown_extra_h(1, false), 100);
+        assert_eq!(edit_dropdown_extra_h(2, false), 130);
+        assert_eq!(edit_dropdown_extra_h(3, false), 160);
+        assert_eq!(edit_dropdown_extra_h(4, false), 190);
         // Clamped defensively
-        assert_eq!(edit_dropdown_extra_h(0), 100);
-        assert_eq!(edit_dropdown_extra_h(8), 190);
+        assert_eq!(edit_dropdown_extra_h(0, false), 100);
+        assert_eq!(edit_dropdown_extra_h(8, false), 190);
 
         let pos = compute_floating_dropdown_pos(
             750.0, 96.0, 26.0, 30.0, EDIT_DROPDOWN_W, 860, 600,
-            edit_dropdown_extra_h(4) - 38, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H,
+            edit_dropdown_extra_h(4, false) - 38, EDIT_DROPDOWN_MIN_H, EDIT_DROPDOWN_MAX_H,
             ToolbarDropdown::Edit.align(),
         );
         assert_eq!(pos.margin_start, 0);
@@ -13320,5 +13746,82 @@ mod tests {
         assert_eq!(grp_empty.group_css_class.as_deref(), Some("rec-slot-grp-2"));
         assert!(grp_empty.tooltip.contains("Scene 2"));
         assert!(grp_empty.tooltip.contains("skipped"));
+    }
+
+    #[test]
+    fn test_edit_per_set_picker_mode_grid_coords_actions_and_right_align() {
+        // <= 4 scenes keeps fast 4 inline dots; > 4 switches to numbered badge + 4-column grid
+        assert_eq!(edit_scene_picker_mode(4), EditScenePickerMode::InlineDots);
+        assert_eq!(edit_scene_picker_mode(8), EditScenePickerMode::GridBadge);
+        assert_eq!(edit_scene_picker_mode(12), EditScenePickerMode::GridBadge);
+        assert_eq!(edit_scene_picker_mode(16), EditScenePickerMode::GridBadge);
+
+        // 4-column grid coordinates for 1..=16
+        assert_eq!(edit_grid_coords(0), None);
+        assert_eq!(edit_grid_coords(1), Some((0, 0)));
+        assert_eq!(edit_grid_coords(4), Some((3, 0)));
+        assert_eq!(edit_grid_coords(5), Some((0, 1)));
+        assert_eq!(edit_grid_coords(12), Some((3, 2)));
+        assert_eq!(edit_grid_coords(13), Some((0, 3)));
+        assert_eq!(edit_grid_coords(16), Some((3, 3)));
+        assert_eq!(edit_grid_coords(17), None);
+
+        // Action bar visibility: Reset shown whenever matching Preset Set active; Promote only when diverged
+        assert_eq!(edit_set_actions_visibility(false, false), (false, false));
+        assert_eq!(edit_set_actions_visibility(false, true), (false, false));
+        assert_eq!(edit_set_actions_visibility(true, false), (true, false));
+        assert_eq!(edit_set_actions_visibility(true, true), (true, true));
+
+        // Active timeline resolves Preset Set override only on matching instrument
+        let default_bass = vec![Marker { time: 0.0, scene: 1, label: "BassDef".to_string() }];
+        let default_gtr = vec![Marker { time: 0.0, scene: 2, label: "GtrDef".to_string() }];
+        let override_bass = vec![Marker { time: 0.0, scene: 6, label: "BassOvr".to_string() }];
+        let song = SongInfo {
+            slug: "pneuma".to_string(),
+            title: "Pneuma".to_string(),
+            duration: 600.0,
+            tracks: std::collections::BTreeMap::new(),
+            timelines: song_store::Timelines {
+                bass: default_bass.clone(),
+                guitar: default_gtr.clone(),
+            },
+            default_inst: "bass".to_string(),
+            linked: song_store::LinkedPresets::default(),
+            preset_sets: Vec::new(),
+            loops: Vec::new(),
+        };
+        let pset = song_store::PresetSet {
+            id: "set-1".to_string(),
+            label: "Rig".to_string(),
+            instrument: "bass".to_string(),
+            member_uuids: vec!["u1".to_string(), "u2".to_string()],
+            timeline_override: Some(override_bass.clone()),
+            origin: song_store::PresetSetOrigin::Manual,
+        };
+        assert_eq!(resolve_active_timeline_markers(&song, Some(&pset), "bass"), override_bass);
+        assert_eq!(resolve_active_timeline_markers(&song, Some(&pset), "guitar"), default_gtr);
+        assert_eq!(resolve_active_timeline_markers(&song, None, "bass"), default_bass);
+
+        // Edit dropdown stays right-aligned (DropdownAlign::End) at expanded multi-Preset heights with set bar
+        let extra_with_bar = edit_dropdown_extra_h(4, true);
+        assert!(extra_with_bar > edit_dropdown_extra_h(4, false));
+        let pos = compute_floating_dropdown_pos(
+            750.0,
+            96.0,
+            26.0,
+            30.0,
+            EDIT_DROPDOWN_W,
+            860,
+            600,
+            extra_with_bar,
+            EDIT_DROPDOWN_MIN_H,
+            EDIT_DROPDOWN_MAX_H,
+            ToolbarDropdown::Edit.align(),
+        );
+        assert_eq!(ToolbarDropdown::Edit.align(), DropdownAlign::End);
+        assert_eq!(pos.margin_start, 0);
+        assert_eq!(pos.margin_end, 84);
+        assert!(pos.max_height >= EDIT_DROPDOWN_MIN_H);
+        assert!(pos.max_height <= EDIT_DROPDOWN_MAX_H);
     }
 }
