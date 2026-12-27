@@ -105,11 +105,7 @@ impl LiveMixParams {
     }
 
     pub fn effective_click_gain(&self) -> f32 {
-        if self.muted.load(Ordering::Relaxed) {
-            0.0
-        } else {
-            f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed))
-        }
+        f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed))
     }
 }
 
@@ -796,7 +792,14 @@ mod tests {
         live.set_click_volume_pct(100.0);
         assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
         live.muted.store(true, Ordering::Relaxed);
+        assert_eq!(live.effective_volume(), 0.0);
+        assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
+        live.set_click_volume_pct(0.0);
         assert_eq!(live.effective_click_gain(), 0.0);
+        live.set_click_volume_pct(100.0);
+        live.muted.store(false, Ordering::Relaxed);
+        assert!((live.effective_volume() - 0.5).abs() < 1e-5);
+        assert!((live.effective_click_gain() - 6.0).abs() < 1e-5);
 
         // Shared metronome sound preset across clones
         let live_clone = live.clone();
