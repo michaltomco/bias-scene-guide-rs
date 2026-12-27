@@ -2085,7 +2085,14 @@ fn preset_connected_for_auto(a: &App) -> bool {
         return false;
     }
     let slug = &a.song.as_ref().unwrap().slug;
-    if &a.active_preset_linked_slug != slug {
+    let linked = &a.active_preset_linked_slug == slug
+        || (a.active_preset_set.is_none()
+            && !a.preset_uuid.is_empty()
+            && a.catalog
+                .preset_linked_songs(&a.preset_uuid)
+                .iter()
+                .any(|s| s == slug));
+    if !linked {
         return false;
     }
     let inst = a
@@ -2588,7 +2595,7 @@ fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, link_box, items, prefixes_by_slug, explicit_links_by_slug, expanded_has_copyable, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_is_linked_to_cur, active_song_opt) = {
+    let (rows_box, link_box, items, prefixes_by_slug, explicit_links_by_slug, auto_rematch_by_slug, expanded_has_copyable, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_is_linked_to_cur, active_song_opt) = {
         let a = app.borrow();
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
@@ -2597,34 +2604,47 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         let items = a.catalog.list_playable_songs(&all_p);
         let cur_slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
         let mut prefixes_by_slug = std::collections::HashMap::new();
+        let mut linked_songs_cache: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
         let mut explicit_links_by_slug: std::collections::HashMap<String, std::collections::HashSet<String>> =
             std::collections::HashMap::new();
+        let mut auto_rematch_by_slug: std::collections::HashMap<String, std::collections::HashSet<String>> =
+            std::collections::HashMap::new();
         for item in &items {
-            prefixes_by_slug.insert(
-                item.slug.clone(),
-                a.catalog.song_match_prefixes(&item.slug),
-            );
-            let mut set = std::collections::HashSet::new();
+            let prefixes = a.catalog.song_match_prefixes(&item.slug);
+            let mut unlinkable = std::collections::HashSet::new();
+            let mut auto_rematch = std::collections::HashSet::new();
             for p in item.linked.bass.iter().chain(item.linked.guitar.iter()) {
-                if a.catalog
-                    .preset_linked_songs(&p.uuid)
-                    .iter()
-                    .any(|s| s == &item.slug)
-                {
-                    set.insert(p.uuid.clone());
+                let linked_slugs = linked_songs_cache
+                    .entry(p.uuid.clone())
+                    .or_insert_with(|| a.catalog.preset_linked_songs(&p.uuid));
+                if linked_slugs.iter().any(|s| s == &item.slug) {
+                    let will_re_auto_match = linked_slugs.len() == 1
+                        && linked_slugs[0] == item.slug
+                        && song_catalog::ai_bank_instrument(&p.bank).is_some()
+                        && song_catalog::extract_preset_model_suffix(&p.name, &item.title, &prefixes)
+                            .is_some();
+                    if will_re_auto_match {
+                        auto_rematch.insert(p.uuid.clone());
+                    } else {
+                        unlinkable.insert(p.uuid.clone());
+                    }
                 }
             }
-            explicit_links_by_slug.insert(item.slug.clone(), set);
+            prefixes_by_slug.insert(item.slug.clone(), prefixes);
+            explicit_links_by_slug.insert(item.slug.clone(), unlinkable);
+            auto_rematch_by_slug.insert(item.slug.clone(), auto_rematch);
         }
         let expanded_has_copyable = a
             .songs_expand
             .as_deref()
-            .map(|sl| !a.catalog.copyable_preset_sets(sl, &all_p).is_empty())
+            .map(|sl| a.catalog.has_copyable_preset_sets(sl, &all_p))
             .unwrap_or(false);
         let active_is_linked_to_cur = !a.preset_uuid.is_empty()
             && !cur_slug.is_empty()
-            && a.catalog
-                .preset_linked_songs(&a.preset_uuid)
+            && linked_songs_cache
+                .entry(a.preset_uuid.clone())
+                .or_insert_with(|| a.catalog.preset_linked_songs(&a.preset_uuid))
                 .iter()
                 .any(|s| s == &cur_slug);
         let pc_m = crate::midi::load_preset_pc_map();
@@ -2634,6 +2654,7 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             items,
             prefixes_by_slug,
             explicit_links_by_slug,
+            auto_rematch_by_slug,
             expanded_has_copyable,
             pc_m,
             a.preset_uuid.clone(),
@@ -2957,6 +2978,15 @@ fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     .get(&item.slug)
                     .map(|s| s.contains(&pinfo.uuid))
                     .unwrap_or(false);
+                let is_auto_rematch = auto_rematch_by_slug
+                    .get(&item.slug)
+                    .map(|s| s.contains(&pinfo.uuid))
+                    .unwrap_or(false);
+                if is_auto_rematch {
+                    ib.set_tooltip_text(Some(
+                        "Auto-matched to this Song by title/prefix (cannot unlink)",
+                    ));
+                }
                 if is_explicit_link {
                     let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
                     row_wrap.add_css_class("pset-row-box");
@@ -3431,12 +3461,13 @@ fn open_preset_set_dialog(
         btn.add_css_class("seg-btn");
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
+        btn.set_sensitive(!copyable_sets.is_empty());
         btn.set_tooltip_text(Some(if copyable_sets.is_empty() {
             "No Preset Sets on other Songs to copy."
         } else {
             "Pre-fill from another Song's Preset Set"
         }));
-        if open_copy_picker {
+        if open_copy_picker && !copyable_sets.is_empty() {
             btn.add_css_class("seg-on");
         }
         let cp_toggle = copy_panel.clone();
@@ -3458,7 +3489,7 @@ fn open_preset_set_dialog(
 
     let copy_list_box = gtk4::Box::new(Orientation::Vertical, 4);
     if editing_id.is_none() {
-        copy_panel.set_visible(open_copy_picker);
+        copy_panel.set_visible(open_copy_picker && !copyable_sets.is_empty());
         let copy_hdr = Label::builder()
             .label("COPY FROM ANOTHER SONG")
             .xalign(0.0)
@@ -4068,6 +4099,15 @@ fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
         let ti = a.timeline_inst.clone();
         a.manual_slug = Some(slug.to_string());
         a.last_song = slug.to_string();
+        if a.active_preset_set.is_none()
+            && !a.preset_uuid.is_empty()
+            && a.catalog
+                .preset_linked_songs(&a.preset_uuid)
+                .iter()
+                .any(|s| s == slug)
+        {
+            a.active_preset_linked_slug = slug.to_string();
+        }
         save_current_prefs(&a);
         a.catalog.load_song_by_slug(slug, &all_presets_list(), &ti)
     };
@@ -5813,34 +5853,26 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
     }
 }
 
-fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) {
+fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) -> bool {
     let trimmed = new_label.trim();
     let changed = {
         let mut a = app.borrow_mut();
-        if trimmed.is_empty() {
-            if a.editing_loop_id.as_deref() == Some(loop_id) {
-                a.editing_loop_id = None;
-                a.editing_loop_entry = None;
-            }
+        let mut clear_edit = false;
+        let ok = if trimmed.is_empty() {
+            clear_edit = true;
             true
         } else if let (Some(slug), Some(mut item)) = (
             a.song.as_ref().map(|s| s.slug.clone()),
             a.saved_loops.iter().find(|l| l.id == loop_id).cloned(),
         ) {
             if item.label == trimmed {
-                if a.editing_loop_id.as_deref() == Some(loop_id) {
-                    a.editing_loop_id = None;
-                    a.editing_loop_entry = None;
-                }
+                clear_edit = true;
                 true
             } else {
                 item.label = trimmed.to_string();
                 match a.catalog.update_song_loop(&slug, item) {
                     Ok(saved) => {
-                        if a.editing_loop_id.as_deref() == Some(loop_id) {
-                            a.editing_loop_id = None;
-                            a.editing_loop_entry = None;
-                        }
+                        clear_edit = true;
                         if let Some(ref mut sm) = a.song {
                             sm.loops = saved.clone();
                         }
@@ -5854,16 +5886,19 @@ fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) {
                 }
             }
         } else {
-            if a.editing_loop_id.as_deref() == Some(loop_id) {
-                a.editing_loop_id = None;
-                a.editing_loop_entry = None;
-            }
+            clear_edit = true;
             true
+        };
+        if clear_edit && a.editing_loop_id.as_deref() == Some(loop_id) {
+            a.editing_loop_id = None;
+            a.editing_loop_entry = None;
         }
+        ok
     };
     if changed {
         rebuild_loop_rows(app);
     }
+    changed
 }
 
 fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
@@ -6202,8 +6237,9 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 let id_a = item.id.clone();
                 let app_a = app.clone();
                 ent.connect_activate(move |e| {
-                    rename_saved_loop(&app_a, &id_a, &e.text());
-                    RootExt::set_focus(&app_a.borrow().win, None::<&Widget>);
+                    if rename_saved_loop(&app_a, &id_a, &e.text()) {
+                        RootExt::set_focus(&app_a.borrow().win, None::<&Widget>);
+                    }
                 });
                 let fctrl = EventControllerFocus::new();
                 let id_f = item.id.clone();
@@ -6385,7 +6421,11 @@ fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
         }
         Err(e) => {
             eprintln!("failed to save Tabs Part for '{}': {e}", slug);
-            set_tab_status(a, &format!("Failed to save Part: {e}"));
+            let msg = format!("Failed to save Part: {e}");
+            set_tab_status(a, &msg);
+            if a.rec_open {
+                set_rec_status(a, msg);
+            }
             false
         }
     }

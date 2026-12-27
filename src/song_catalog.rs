@@ -307,7 +307,6 @@ pub struct SongCatalog {
     cache: Mutex<CatalogCache>,
 }
 
-#[allow(dead_code)]
 impl SongCatalog {
     pub fn new(songs_file: PathBuf, songs_dir: PathBuf) -> Self {
         Self {
@@ -319,14 +318,6 @@ impl SongCatalog {
                 raw: empty_catalog_value(),
             }),
         }
-    }
-
-    pub fn songs_file(&self) -> &Path {
-        &self.songs_file
-    }
-
-    pub fn songs_dir(&self) -> &Path {
-        &self.songs_dir
     }
 
     fn resolved_target(&self) -> PathBuf {
@@ -356,7 +347,7 @@ impl SongCatalog {
                                 cache.raw = empty_catalog_value();
                                 cache.loaded = true;
                             }
-                            cache.fingerprint = Some(cur_fp.clone());
+                            cache.fingerprint = None;
                         }
                     },
                     Err(e) => {
@@ -504,6 +495,7 @@ impl SongCatalog {
         })
     }
 
+    #[cfg(test)]
     pub fn song_loops(&self, slug: &str) -> Vec<SavedLoop> {
         self.with_raw(|raw| {
             find_song_entry(raw, slug)
@@ -513,6 +505,7 @@ impl SongCatalog {
         })
     }
 
+    #[cfg(test)]
     pub fn song_timelines(&self, slug: &str) -> Option<Timelines> {
         self.with_raw(|raw| find_song_entry(raw, slug).ok().map(parse_song_timelines))
     }
@@ -524,6 +517,34 @@ impl SongCatalog {
             };
             let linked = song_linked_presets(raw, entry, all_presets);
             resolve_song_preset_sets(entry, &linked)
+        })
+    }
+
+    pub fn has_copyable_preset_sets(
+        &self,
+        target_slug: &str,
+        all_presets: &[PresetInfo],
+    ) -> bool {
+        self.with_raw(|raw| {
+            let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) else {
+                return false;
+            };
+            let mut seen = HashSet::new();
+            for entry in songs {
+                let slug = entry
+                    .get("slug")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if slug.is_empty() || slug == target_slug || !seen.insert(slug.to_string()) {
+                    continue;
+                }
+                let linked = song_linked_presets(raw, entry, all_presets);
+                if !resolve_song_preset_sets(entry, &linked).is_empty() {
+                    return true;
+                }
+            }
+            false
         })
     }
 
@@ -656,6 +677,7 @@ impl SongCatalog {
         self.with_raw(|raw| song_ids_for_preset_in_value(raw, preset_name, preset_uuid, preset_bank))
     }
 
+    #[cfg(test)]
     pub fn find_song_for_preset(
         &self,
         preset_name: &str,
@@ -681,8 +703,9 @@ impl SongCatalog {
         None
     }
 
-    fn mutate_existing<R>(
+    fn mutate<R>(
         &mut self,
+        create_if_missing: bool,
         f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
     ) -> io::Result<R> {
         let target = self.resolved_target();
@@ -690,46 +713,12 @@ impl SongCatalog {
         let cache = self.cache.get_mut().unwrap_or_else(|e| e.into_inner());
         let needs_reload = !cache.loaded || cache.fingerprint != fp;
         let base = if needs_reload {
-            let text = fs::read_to_string(&target)?;
-            let parsed: Value = serde_json::from_str(&text)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            parsed
-        } else {
-            cache.raw.clone()
-        };
-        let mut staged = base.clone();
-        let (result, dirty) = f(&mut staged)?;
-        if !dirty {
-            if needs_reload {
-                cache.raw = base;
-                cache.fingerprint = fp;
-                cache.loaded = true;
-            }
-            return Ok(result);
-        }
-        atomic_write_json(&target, &staged)?;
-        let new_fp = FileFingerprint::of_path(&target);
-        cache.raw = staged;
-        cache.fingerprint = new_fp;
-        cache.loaded = true;
-        Ok(result)
-    }
-
-    fn mutate_or_init<R>(
-        &mut self,
-        f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
-    ) -> io::Result<R> {
-        let target = self.resolved_target();
-        let fp = FileFingerprint::of_path(&target);
-        let cache = self.cache.get_mut().unwrap_or_else(|e| e.into_inner());
-        let needs_reload = !cache.loaded || cache.fingerprint != fp;
-        let base = if needs_reload {
-            if target.exists() {
+            if create_if_missing && !target.exists() {
+                empty_catalog_value()
+            } else {
                 let text = fs::read_to_string(&target)?;
                 serde_json::from_str::<Value>(&text)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
-            } else {
-                empty_catalog_value()
             }
         } else {
             cache.raw.clone()
@@ -758,7 +747,7 @@ impl SongCatalog {
         if uuid.is_empty() || slug.is_empty() {
             return Ok(());
         }
-        self.mutate_or_init(|raw| {
+        self.mutate(true, |raw| {
             let link_dirty = add_preset_link_in_value(raw, uuid, slug);
             let song_dirty = ensure_song_entry_in_value(raw, slug);
             Ok(((), link_dirty || song_dirty))
@@ -774,7 +763,7 @@ impl SongCatalog {
         if !self.resolved_target().exists() {
             return Ok(false);
         }
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let Some(links) = raw.get_mut("preset_links").and_then(|v| v.as_object_mut()) else {
                 return Ok((false, false));
             };
@@ -809,7 +798,16 @@ impl SongCatalog {
                 .map_err(|e| e.to_string())?;
         validate_preset_set_member_instruments(&clean_inst, &clean_members, all_presets)
             .map_err(|e| e.to_string())?;
-        self.mutate_existing(|raw| {
+        let has_playable_folder = !slug.is_empty()
+            && !slug.contains('/')
+            && !slug.contains('\\')
+            && slug != "."
+            && slug != ".."
+            && !discover_song_tracks(&self.songs_dir, &json!({ "slug": slug })).is_empty();
+        self.mutate(has_playable_folder, |raw| {
+            if has_playable_folder {
+                ensure_song_entry_in_value(raw, slug);
+            }
             let entry = find_song_entry_mut(raw, slug)?;
             let mut records = parse_song_preset_sets(entry);
             check_manual_preset_set_conflicts(&records, None, &clean_members)?;
@@ -848,7 +846,7 @@ impl SongCatalog {
                 .map_err(|e| e.to_string())?;
         validate_preset_set_member_instruments(&clean_inst, &clean_members, all_presets)
             .map_err(|e| e.to_string())?;
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut records = parse_song_preset_sets(entry);
             let idx = records
@@ -878,7 +876,7 @@ impl SongCatalog {
     }
 
     pub fn delete_manual_preset_set(&mut self, slug: &str, set_id: &str) -> Result<(), String> {
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut records = parse_song_preset_sets(entry);
             let before = records.len();
@@ -902,7 +900,7 @@ impl SongCatalog {
         markers: &[Marker],
     ) -> io::Result<Vec<Marker>> {
         let sorted = sort_markers(markers);
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             if let Some(obj) = entry.as_object_mut() {
                 write_timeline_into_song_obj(obj, instrument, &sorted);
@@ -918,7 +916,7 @@ impl SongCatalog {
         markers: &[Marker],
     ) -> io::Result<Vec<Marker>> {
         let sorted = sort_markers(markers);
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut records = parse_song_preset_sets(entry);
             if let Some(idx) = find_preset_set_record_idx(&records, set) {
@@ -951,7 +949,7 @@ impl SongCatalog {
         slug: &str,
         set: &PresetSet,
     ) -> io::Result<Vec<Marker>> {
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let modified = clear_preset_set_timeline_override(entry, set);
             let default_markers = parse_song_timelines(entry).get(&set.instrument).to_vec();
@@ -966,7 +964,7 @@ impl SongCatalog {
         markers: &[Marker],
     ) -> io::Result<Vec<Marker>> {
         let sorted = sort_markers(markers);
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             if let Some(obj) = entry.as_object_mut() {
                 write_timeline_into_song_obj(obj, &set.instrument, &sorted);
@@ -981,7 +979,7 @@ impl SongCatalog {
         slug: &str,
         mut loop_item: SavedLoop,
     ) -> io::Result<Vec<SavedLoop>> {
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut loops = parse_song_loops(entry);
             if loop_item.id.trim().is_empty() || loops.iter().any(|l| l.id == loop_item.id) {
@@ -1000,7 +998,7 @@ impl SongCatalog {
         slug: &str,
         updated: SavedLoop,
     ) -> io::Result<Vec<SavedLoop>> {
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut loops = parse_song_loops(entry);
             let Some(slot) = loops.iter_mut().find(|l| l.id == updated.id) else {
@@ -1022,7 +1020,7 @@ impl SongCatalog {
         slug: &str,
         loop_id: &str,
     ) -> io::Result<Vec<SavedLoop>> {
-        self.mutate_existing(|raw| {
+        self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut loops = parse_song_loops(entry);
             let before = loops.len();
@@ -1082,7 +1080,7 @@ impl SongCatalog {
                     "Preset or Preset Set key cannot be empty.",
                 ));
             }
-            self.mutate_existing(|raw| {
+            self.mutate(false, |raw| {
                 let _ = find_song_entry(raw, slug)?;
                 if !raw
                     .get("preset_tab_parts")
@@ -1114,7 +1112,7 @@ impl SongCatalog {
                 Ok(((), dirty))
             })
         } else {
-            self.mutate_existing(|raw| {
+            self.mutate(false, |raw| {
                 let entry = find_song_entry_mut(raw, slug)?;
                 let mut tc = parse_tabs_from_entry(entry);
                 let dirty = tc.default_part != Some(part_idx);
@@ -1129,15 +1127,31 @@ impl SongCatalog {
         }
     }
 
+    fn mutate_tabs(
+        &mut self,
+        slug: &str,
+        f: impl FnOnce(&mut TabsCfg) -> bool,
+    ) -> io::Result<TabsCfg> {
+        self.mutate(false, |raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
+            let dirty = f(&mut tc);
+            if dirty {
+                if let Some(obj) = entry.as_object_mut() {
+                    write_tabs_into_song_obj(obj, &tc);
+                }
+            }
+            Ok((tc, dirty))
+        })
+    }
+
     pub fn upsert_sync_anchor(&mut self, slug: &str, anchor: SyncAnchor) -> io::Result<TabsCfg> {
         let normalized = SyncAnchor {
             bar: anchor.bar,
             pass: anchor.pass.max(1),
             time: (anchor.time * 100.0).round() / 100.0,
         };
-        self.mutate_existing(|raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
-            let mut tc = parse_tabs_from_entry(entry);
+        self.mutate_tabs(slug, |tc| {
             if let Some(existing) = tc
                 .sync_anchors
                 .iter_mut()
@@ -1148,75 +1162,52 @@ impl SongCatalog {
                 tc.sync_anchors.push(normalized);
             }
             tc.sync_anchors.sort_by_key(|a| (a.bar, a.pass));
-            if let Some(obj) = entry.as_object_mut() {
-                write_tabs_into_song_obj(obj, &tc);
-            }
-            Ok((tc, true))
+            true
         })
     }
 
     pub fn remove_sync_anchor(&mut self, slug: &str, bar: i32, pass: i32) -> io::Result<TabsCfg> {
         let target_pass = pass.max(1);
-        self.mutate_existing(|raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
-            let mut tc = parse_tabs_from_entry(entry);
+        self.mutate_tabs(slug, |tc| {
             let before = tc.sync_anchors.len();
             tc.sync_anchors
                 .retain(|a| !(a.bar == bar && a.pass == target_pass));
-            let dirty = tc.sync_anchors.len() != before;
-            if dirty {
-                if let Some(obj) = entry.as_object_mut() {
-                    write_tabs_into_song_obj(obj, &tc);
-                }
-            }
-            Ok((tc, dirty))
+            tc.sync_anchors.len() != before
         })
     }
 
     pub fn update_tabs_offset(&mut self, slug: &str, offset: f64) -> io::Result<TabsCfg> {
         let off = (offset * 100.0).round() / 100.0;
-        self.mutate_existing(|raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
-            let mut tc = parse_tabs_from_entry(entry);
-            let dirty = (tc.offset - off).abs() >= 1e-4;
-            if dirty {
+        self.mutate_tabs(slug, |tc| {
+            if (tc.offset - off).abs() < 1e-4 {
+                false
+            } else {
                 tc.offset = off;
-                if let Some(obj) = entry.as_object_mut() {
-                    write_tabs_into_song_obj(obj, &tc);
-                }
+                true
             }
-            Ok((tc, dirty))
         })
     }
 
     pub fn update_tabs_songsterr_url(&mut self, slug: &str, url: &str) -> io::Result<TabsCfg> {
         let trimmed = url.trim().to_string();
-        self.mutate_existing(|raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
-            let mut tc = parse_tabs_from_entry(entry);
-            let dirty = tc.songsterr_url != trimmed;
-            if dirty {
+        self.mutate_tabs(slug, |tc| {
+            if tc.songsterr_url == trimmed {
+                false
+            } else {
                 tc.songsterr_url = trimmed;
-                if let Some(obj) = entry.as_object_mut() {
-                    write_tabs_into_song_obj(obj, &tc);
-                }
+                true
             }
-            Ok((tc, dirty))
         })
     }
 
     pub fn update_tabs_unroll_repeats(&mut self, slug: &str, unroll: bool) -> io::Result<TabsCfg> {
-        self.mutate_existing(|raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
-            let mut tc = parse_tabs_from_entry(entry);
-            let dirty = tc.unroll_repeats != unroll;
-            if dirty {
+        self.mutate_tabs(slug, |tc| {
+            if tc.unroll_repeats == unroll {
+                false
+            } else {
                 tc.unroll_repeats = unroll;
-                if let Some(obj) = entry.as_object_mut() {
-                    write_tabs_into_song_obj(obj, &tc);
-                }
+                true
             }
-            Ok((tc, dirty))
         })
     }
 
@@ -1255,7 +1246,7 @@ impl SongCatalog {
         fs::copy(src_path, &dest).map_err(|e| e.to_string())?;
 
         let rel = format!("{}/tab.{}", slug, ext);
-        let save_res = self.mutate_existing(|raw| {
+        let save_res = self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut tc = parse_tabs_from_entry(entry);
             let dirty = tc.file != rel;
@@ -1271,39 +1262,58 @@ impl SongCatalog {
             Ok(tc) => tc,
             Err(e) => {
                 // Roll back the destination file so disk matches the unchanged catalog
-                match prev_bytes {
-                    Some(bytes) => {
-                        let _ = fs::write(&dest, bytes);
-                    }
-                    None => {
-                        let _ = fs::remove_file(&dest);
-                    }
+                let rollback_err = match prev_bytes {
+                    Some(bytes) => fs::write(&dest, bytes).err(),
+                    None => fs::remove_file(&dest).err(),
+                };
+                if let Some(rb_err) = rollback_err {
+                    eprintln!(
+                        "failed to roll back tab file '{}' after catalog save error: {rb_err}",
+                        dest.display()
+                    );
+                    return Err(format!(
+                        "{e} (rollback failed for '{}': {rb_err})",
+                        dest.display()
+                    ));
                 }
                 return Err(e.to_string());
             }
         };
 
         // Remove any superseded tab.<other_ext> files only after catalog commit succeeds
-        if let Ok(rd) = fs::read_dir(&dest_dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p == dest {
-                    continue;
-                }
-                if p.file_stem().and_then(|s| s.to_str()) == Some("tab") {
-                    if let Some(ex) = p.extension().and_then(|s| s.to_str()) {
-                        if SUPPORTED_TAB_EXTS.contains(&ex.to_ascii_lowercase().as_str()) {
-                            let _ = fs::remove_file(p);
+        match fs::read_dir(&dest_dir) {
+            Ok(rd) => {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p == dest {
+                        continue;
+                    }
+                    if p.file_stem().and_then(|s| s.to_str()) == Some("tab") {
+                        if let Some(ex) = p.extension().and_then(|s| s.to_str()) {
+                            if SUPPORTED_TAB_EXTS.contains(&ex.to_ascii_lowercase().as_str()) {
+                                if let Err(re) = fs::remove_file(&p) {
+                                    eprintln!(
+                                        "failed to remove superseded tab file '{}': {re}",
+                                        p.display()
+                                    );
+                                }
+                            }
                         }
                     }
                 }
+            }
+            Err(re) => {
+                eprintln!(
+                    "failed to read '{}' for superseded tab cleanup: {re}",
+                    dest_dir.display()
+                );
             }
         }
         Ok(updated)
     }
 
     pub fn remove_song_tab_file(&mut self, slug: &str) -> io::Result<TabsCfg> {
-        let (updated, old_rel) = self.mutate_existing(|raw| {
+        let (updated, old_rel) = self.mutate(false, |raw| {
             let entry = find_song_entry_mut(raw, slug)?;
             let mut tc = parse_tabs_from_entry(entry);
             let old_rel = std::mem::take(&mut tc.file);
@@ -1321,7 +1331,12 @@ impl SongCatalog {
                 fs::canonicalize(self.songs_dir.join(&old_rel)),
             ) {
                 if target.starts_with(&root) && target.is_file() {
-                    let _ = fs::remove_file(target);
+                    if let Err(re) = fs::remove_file(&target) {
+                        eprintln!(
+                            "failed to remove tab file '{}': {re}",
+                            target.display()
+                        );
+                    }
                 }
             }
         }
@@ -1428,13 +1443,31 @@ fn clean_tabs_value(tcfg: &TabsCfg) -> Option<Value> {
 }
 
 fn write_tabs_into_song_obj(obj: &mut Map<String, Value>, tcfg: &TabsCfg) {
-    match clean_tabs_value(tcfg) {
-        Some(v) => {
-            obj.insert("tabs".to_string(), v);
+    const KNOWN_KEYS: &[&str] = &[
+        "file",
+        "songsterr_url",
+        "default_part",
+        "offset",
+        "unroll_repeats",
+        "sync_anchors",
+    ];
+    let mut map = obj
+        .get("tabs")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    for k in KNOWN_KEYS {
+        map.remove(*k);
+    }
+    if let Some(Value::Object(known)) = clean_tabs_value(tcfg) {
+        for (k, v) in known {
+            map.insert(k, v);
         }
-        None => {
-            obj.remove("tabs");
-        }
+    }
+    if map.is_empty() {
+        obj.remove("tabs");
+    } else {
+        obj.insert("tabs".to_string(), Value::Object(map));
     }
 }
 
@@ -2227,7 +2260,6 @@ pub fn extract_preset_model_suffix(
         }
     }
     bases.sort_by_key(|b| std::cmp::Reverse(b.len()));
-    let pname_lower = pname.to_ascii_lowercase();
     for base in bases {
         let b_norm: Vec<&str> = base.split_whitespace().collect();
         if b_norm.is_empty() {
@@ -2255,7 +2287,6 @@ pub fn extract_preset_model_suffix(
             }
         }
         if !ok {
-            let _ = &pname_lower;
             continue;
         }
         let after = rest.trim_start();
@@ -3018,9 +3049,10 @@ mod tests {
             .expect("write succeeds after blocker removed");
         assert_eq!(catalog.song_timelines("schism").unwrap().bass, ok_tl);
 
-        // External corruption blocks mutations without overwriting disk or dropping cache
+        // External corruption blocks mutations even after a read observes the corrupt file
         let corrupt = b"{ not valid json";
         fs::write(&songs_file, corrupt).unwrap();
+        assert_eq!(catalog.song_timelines("schism").unwrap().bass, ok_tl);
         let corrupt_err = catalog
             .save_song_timeline(
                 "schism",
@@ -3186,6 +3218,28 @@ mod tests {
             .find(|s| s["slug"] == "empty-song")
             .unwrap();
         assert!(empty_entry.get("tabs").is_none(), "empty tabs object should be pruned");
+
+        // Unknown keys inside tabs are preserved across mutations and prevent pruning
+        let mut raw_ext: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw_ext["songs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["slug"] == "empty-song")
+            .unwrap()["tabs"] = json!({ "offset": 1.0, "external_tab_meta": "keep-me" });
+        atomic_write_json(&songs_file, &raw_ext).unwrap();
+        catalog.update_tabs_offset("empty-song", 0.0).unwrap();
+        let disk_ext: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let empty_ext = disk_ext["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["slug"] == "empty-song")
+            .unwrap();
+        assert_eq!(empty_ext["tabs"]["external_tab_meta"], "keep-me");
+        assert!(empty_ext["tabs"].get("offset").is_none());
 
         // Unknown slug returns NotFound
         assert_eq!(
@@ -4466,6 +4520,10 @@ mod tests {
             .expect("edit copy");
         // Write failure on copy leaves cache and disk unchanged
         let bytes_before_fail = fs::read(&songs_file).unwrap();
+        let schism_sets_before_fail = catalog.song_preset_sets("schism", &presets);
+        let pneuma_sets_before_fail = catalog.song_preset_sets("pneuma", &presets);
+        let m1_links_before_fail = catalog.preset_linked_songs("p-m1");
+        let m2_links_before_fail = catalog.preset_linked_songs("p-m2");
         let tmp_blocker = songs_file.with_extension("tmp.json");
         fs::create_dir_all(&tmp_blocker).unwrap();
         assert!(catalog
@@ -4478,6 +4536,16 @@ mod tests {
             )
             .is_err());
         assert_eq!(fs::read(&songs_file).unwrap(), bytes_before_fail);
+        assert_eq!(
+            catalog.song_preset_sets("schism", &presets),
+            schism_sets_before_fail
+        );
+        assert_eq!(
+            catalog.song_preset_sets("pneuma", &presets),
+            pneuma_sets_before_fail
+        );
+        assert_eq!(catalog.preset_linked_songs("p-m1"), m1_links_before_fail);
+        assert_eq!(catalog.preset_linked_songs("p-m2"), m2_links_before_fail);
         fs::remove_dir_all(&tmp_blocker).unwrap();
 
         // Deleting both copies on schism leaves pneuma's sets, timeline override, metadata, and shared links intact
@@ -4528,6 +4596,58 @@ mod tests {
             disk["songs"][1]["preset_sets"][0]["extra_source_meta"],
             "untouched"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_create_manual_preset_set_on_folder_only_song() {
+        let dir = mk_temp_dir("folder_only_preset_set");
+        let songs_file = dir.join("songs.json");
+        let songs_dir = dir.join("songs");
+        let folder = songs_dir.join("new-folder-song");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("full.flac"), b"fake").unwrap();
+
+        let presets = vec![
+            PresetInfo {
+                name: "Clean Bass".to_string(),
+                uuid: "f-b1".to_string(),
+                bank: "My Bass".to_string(),
+            },
+            PresetInfo {
+                name: "Drive Bass".to_string(),
+                uuid: "f-b2".to_string(),
+                bank: "My Bass".to_string(),
+            },
+        ];
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+        let playable = catalog.list_playable_songs(&presets);
+        assert_eq!(playable.len(), 1);
+        assert_eq!(playable[0].slug, "new-folder-song");
+
+        let created = catalog
+            .create_manual_preset_set(
+                "new-folder-song",
+                "Folder Set",
+                "bass",
+                &["f-b1".to_string(), "f-b2".to_string()],
+                &presets,
+            )
+            .expect("create Preset Set on folder-only Song should succeed");
+        assert_eq!(created.label, "Folder Set");
+        assert_eq!(created.members, vec!["f-b1", "f-b2"]);
+
+        let sets = catalog.song_preset_sets("new-folder-song", &presets);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].id, created.id);
+        assert_eq!(catalog.preset_linked_songs("f-b1"), vec!["new-folder-song"]);
+        assert_eq!(catalog.preset_linked_songs("f-b2"), vec!["new-folder-song"]);
+
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk["songs"][0]["slug"], "new-folder-song");
+        assert_eq!(disk["songs"][0]["preset_sets"][0]["label"], "Folder Set");
 
         let _ = fs::remove_dir_all(&dir);
     }
