@@ -2,9 +2,8 @@
 //!
 //! Zero `gtk4`, `libc`, or `std::process::Command` dependencies.
 
-#![allow(dead_code)] // Wired into practice_rec engine (#72) and UI (#73).
-
 use crate::metronome::BeatGrid;
+pub use crate::prefs::clamp_practice_latency_ms;
 
 pub const GROOVE_SAMPLE_RATE: u32 = 48_000;
 pub const GROOVE_HOP_FRAMES: usize = 96; // 2 ms @ 48 kHz
@@ -14,8 +13,6 @@ pub const GROOVE_HOP_MS: f64 =
 pub const POCKET_BEAT_MS: f64 = 8.0;
 pub const POCKET_VERDICT_AVG_MS: f64 = 6.0;
 pub const POCKET_VERDICT_PCT: f64 = 65.0;
-pub const MIN_LATENCY_MS: i32 = -100;
-pub const MAX_LATENCY_MS: i32 = 100;
 pub const MAX_MATCH_WINDOW_MS: f64 = 120.0;
 pub const MATCH_WINDOW_PERIOD_FRAC: f64 = 0.35;
 pub const DEFAULT_BEAT_PERIOD_MS: f64 = 500.0; // 120 BPM fallback when < 2 beats
@@ -182,6 +179,7 @@ pub fn detect_onsets_ms_mono(mono_48k: &[f32]) -> Vec<f64> {
 }
 
 /// Detect attack onsets in milliseconds on a 48 kHz interleaved stereo signal.
+#[allow(dead_code)]
 pub fn detect_onsets_ms_stereo(stereo_interleaved_48k: &[f32]) -> Vec<f64> {
     let mono = mono_sum_stereo_interleaved(stereo_interleaved_48k);
     detect_onsets_ms_mono(&mono)
@@ -234,7 +232,7 @@ pub fn compute_auto_latency_ms(raw_deltas_ms: &[f64]) -> Option<i32> {
     } else {
         0.5 * (vals[n / 2 - 1] + vals[n / 2])
     };
-    Some((median.round() as i32).clamp(MIN_LATENCY_MS, MAX_LATENCY_MS))
+    Some(clamp_practice_latency_ms(median.round() as i32))
 }
 
 fn nearest_onset_within(onsets_ms: &[f64], target_ms: f64, window_ms: f64) -> Option<f64> {
@@ -311,6 +309,7 @@ pub fn analyze_groove_stereo(
 }
 
 /// Convenience wrapper matching a `BeatGrid`'s step start timestamps.
+#[allow(dead_code)]
 pub fn analyze_groove_with_grid(
     stereo_interleaved_48k: &[f32],
     grid: &BeatGrid,
@@ -338,7 +337,7 @@ fn analyze_groove_from_onsets(
     speed: f64,
     latency_offset_ms: i32,
 ) -> GrooveAnalysis {
-    let clamped_latency = latency_offset_ms.clamp(MIN_LATENCY_MS, MAX_LATENCY_MS);
+    let clamped_latency = clamp_practice_latency_ms(latency_offset_ms);
     let safe_speed = if speed.is_finite() && speed > 0.0 {
         speed
     } else {
@@ -458,6 +457,7 @@ pub fn compute_beat_viewport(total_beats: usize, playhead_beat: f64) -> GrooveVi
 }
 
 /// Compute the 32-beat detail viewport for a playhead timestamp in milliseconds.
+#[allow(dead_code)]
 pub fn compute_beat_viewport_at_time(beat_times_ms: &[f64], playhead_ms: f64) -> GrooveViewport {
     let idx = beat_times_ms.partition_point(|&t| t <= playhead_ms);
     let playhead_beat = idx.saturating_sub(1) as f64;

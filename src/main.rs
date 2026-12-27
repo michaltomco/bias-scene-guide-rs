@@ -165,6 +165,7 @@ fn main() {
                 return;
             }
 
+            let _ = practice_rec::sweep_stale_temp_files(&practice_rec::practice_temp_dir());
             let player = mpv::MpvPlayer::new();
             let main_loop = ui::run(player.clone(), record);
             main_loop.run();
