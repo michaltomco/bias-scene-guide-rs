@@ -81,6 +81,14 @@ _Avoid_: Stick click, pre-roll, lead-in, metronome counter
 A session-only relative semitone offset (`-12` to `+12`) applied to Play-mode **Song** playback across all **Audio Mixes**, shifting fretted **Part** tuning labels on the **Tab Timeline** while leaving fret numbers, **Tuner**, and **Takes** unshifted.
 _Avoid_: Pitch shift, key change, detune
 
+**Speed Ramp**:
+An automatic tempo progression attached to a **Loop** that steps playback speed from a starting percentage toward a target percentage after a configured number of passes.
+_Avoid_: Riff Repeater, auto-speed, speed trainer
+
+**Re-Tuning**:
+A physical string tuning override on a fretted **Part** that recalculates string and fret positions to preserve each note's sounding pitch while leaving playback audio unshifted, distinct from **Transpose**.
+_Avoid_: Tab transpose, part re-tuning, re-fingering, fret shift
+
 ### Recording
 
 **Recording Session**:
@@ -102,3 +110,13 @@ _Avoid_: Clip, recording, pass
 **Main Take**:
 The single **Take** chosen for a **Recording Loop** to represent that loop's section of its assigned **Scene** during offline re-amping and tone-matching.
 _Avoid_: Selected take, active take, FX take
+
+### Practice Capture
+
+**Recall Buffer**:
+A rolling in-memory audio buffer that continuously captures recent wet (post-BIAS FX 2) playing with silence auto-pause for retrospective trimming and export.
+_Avoid_: Rewind buffer, flashback buffer, always-on recorder
+
+**Practice Recording**:
+A wet (post-BIAS FX 2) stereo capture recorded in Play mode over a **Song** or **Loop** for synchronous in-mix self-review against **Audio Mixes**, distinct from a dry DI **Take** in a **Recording Session**.
+_Avoid_: Play-mode take, wet take, self-review take
