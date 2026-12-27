@@ -39,7 +39,7 @@ pub fn transpose_af_spec(semitones: i32) -> Option<String> {
         None
     } else {
         Some(format!(
-            "rubberband=pitch-scale={:.8}:engine=finer:formant=preserved",
+            "@transpose:rubberband=engine=finer:formant=preserved:pitch-scale={:.8}",
             transpose_pitch_scale(s)
         ))
     }
@@ -47,8 +47,8 @@ pub fn transpose_af_spec(semitones: i32) -> Option<String> {
 
 fn transpose_ipc_cmd(semitones: i32) -> Value {
     match transpose_af_spec(semitones) {
-        Some(spec) => json!(["af", "set", spec]),
-        None => json!(["af", "clr", ""]),
+        Some(spec) => json!(["af", "add", spec]),
+        None => json!(["af", "remove", "@transpose"]),
     }
 }
 
@@ -63,6 +63,7 @@ struct MpvState {
     muted: bool,
     speed: f64,
     transpose: i32,
+    transpose_seq: u64,
     playing: bool,
     pos: f64,
     pos_mono: Instant,
@@ -104,6 +105,7 @@ impl MpvSnapshot {
 pub struct MpvPlayer {
     sock_path: PathBuf,
     state: Arc<Mutex<MpvState>>,
+    transpose_ipc_lock: Arc<Mutex<()>>,
     wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -121,6 +123,7 @@ impl MpvPlayer {
             muted: false,
             speed: DEFAULT_SPEED,
             transpose: DEFAULT_TRANSPOSE,
+            transpose_seq: 0,
             playing: false,
             pos: 0.0,
             pos_mono: Instant::now(),
@@ -140,6 +143,7 @@ impl MpvPlayer {
         let p = Self {
             sock_path,
             state,
+            transpose_ipc_lock: Arc::new(Mutex::new(())),
             wake,
         };
         let p_poll = p.clone();
@@ -301,19 +305,27 @@ impl MpvPlayer {
 
     pub fn set_transpose(&self, semitones: i32) {
         let val = clamp_transpose(semitones);
-        let alive = {
+        let (alive, seq) = {
             let mut st = self.state.lock().unwrap();
             if clamp_transpose(st.transpose) == val {
                 return;
             }
             st.transpose = val;
-            Self::alive_locked(&mut st)
+            st.transpose_seq += 1;
+            (Self::alive_locked(&mut st), st.transpose_seq)
         };
         if alive {
-            let cmd = transpose_ipc_cmd(val);
             let this = self.clone();
             std::thread::spawn(move || {
-                this.ipc(&cmd, 300);
+                let _ipc_guard = this.transpose_ipc_lock.lock().unwrap();
+                let current = {
+                    let st = this.state.lock().unwrap();
+                    if st.transpose_seq != seq {
+                        return;
+                    }
+                    clamp_transpose(st.transpose)
+                };
+                this.ipc(&transpose_ipc_cmd(current), 300);
             });
         }
     }
@@ -367,6 +379,7 @@ impl MpvPlayer {
             st.loop_file = false;
             st.speed = DEFAULT_SPEED;
             st.transpose = DEFAULT_TRANSPOSE;
+            st.transpose_seq += 1;
             if !st.tracks.contains_key(&st.mode) {
                 st.mode = if st.tracks.contains_key("full") {
                     "full".to_string()
@@ -395,7 +408,17 @@ impl MpvPlayer {
             this.ipc(&json!(["set_property", "mute", target_mute]), 300);
             this.ipc(&json!(["set_property", "audio-pitch-correction", true]), 300);
             this.ipc(&json!(["set_property", "speed", DEFAULT_SPEED]), 300);
-            this.ipc(&transpose_ipc_cmd(DEFAULT_TRANSPOSE), 300);
+            {
+                let _ipc_guard = this.transpose_ipc_lock.lock().unwrap();
+                let current_transpose = {
+                    let st = this.state.lock().unwrap();
+                    if st.load_gen != load_gen {
+                        return;
+                    }
+                    clamp_transpose(st.transpose)
+                };
+                this.ipc(&transpose_ipc_cmd(current_transpose), 300);
+            }
             let Some(full_path) = tracks.get("full").or_else(|| tracks.values().next()) else {
                 return;
             };
@@ -944,19 +967,18 @@ mod tests {
     #[test]
     fn test_transpose_af_spec_bypass_and_rubberband_params() {
         assert_eq!(transpose_af_spec(0), None);
-        let down1 = transpose_af_spec(-1).expect("non-zero should attach rubberband");
-        assert!(down1.starts_with("rubberband="), "got: {down1}");
-        assert!(down1.contains("engine=finer"), "got: {down1}");
-        assert!(down1.contains("formant=preserved"), "got: {down1}");
-        assert!(down1.contains("pitch-scale=0.94387431"), "got: {down1}");
-
-        let up12 = transpose_af_spec(12).expect("octave up should attach rubberband");
-        assert!(up12.contains("pitch-scale=2.00000000"), "got: {up12}");
-        assert!(up12.contains("engine=finer"), "got: {up12}");
-        assert!(up12.contains("formant=preserved"), "got: {up12}");
-
-        let clamped = transpose_af_spec(-24).expect("clamped non-zero should attach rubberband");
-        assert!(clamped.contains("pitch-scale=0.50000000"), "got: {clamped}");
+        assert_eq!(
+            transpose_af_spec(-1),
+            Some("@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=0.94387431".to_string())
+        );
+        assert_eq!(
+            transpose_af_spec(12),
+            Some("@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=2.00000000".to_string())
+        );
+        assert_eq!(
+            transpose_af_spec(-24),
+            Some("@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=0.50000000".to_string())
+        );
     }
 
     #[test]
@@ -982,5 +1004,210 @@ mod tests {
         assert_eq!(p.transpose(), DEFAULT_TRANSPOSE);
         assert_eq!(p.speed(), DEFAULT_SPEED);
         p.stop_and_close();
+    }
+
+    fn test_temp_sock(name: &str) -> (PathBuf, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "bias-guide-mpv-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("mpv.sock");
+        (dir, sock)
+    }
+
+    fn make_mock_player(sock_path: PathBuf) -> MpvPlayer {
+        let mut p = MpvPlayer::new();
+        p.sock_path = sock_path;
+        let child = Command::new("sleep")
+            .arg("10")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dummy child");
+        p.state.lock().unwrap().proc = Some(child);
+        p
+    }
+
+    #[test]
+    fn test_set_transpose_ipc_serialized_latest_wins() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc;
+
+        let (dir, sock) = test_temp_sock("serialize");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let p = make_mock_player(sock.clone());
+
+        let (first_seen_tx, first_seen_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+        let (zero_seen_tx, zero_seen_rx) = mpsc::channel();
+        let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec_srv = received.clone();
+
+        let srv = std::thread::spawn(move || {
+            let mut idx = 0usize;
+            for stream in listener.incoming() {
+                let mut s = match stream {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                let mut line = String::new();
+                if BufReader::new(s.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap_or(0)
+                    == 0
+                {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let cmd = val.get("command").cloned().unwrap_or(Value::Null);
+                let is_quit = cmd == json!(["quit"]);
+                if !is_quit {
+                    rec_srv.lock().unwrap().push(cmd.clone());
+                }
+                if idx == 0 {
+                    let _ = first_seen_tx.send(());
+                    let _ = release_first_rx.recv_timeout(Duration::from_secs(2));
+                }
+                idx += 1;
+                let _ = s.write_all(b"{\"error\":\"success\",\"data\":null}\n");
+                if cmd == json!(["af", "remove", "@transpose"]) {
+                    let _ = zero_seen_tx.send(());
+                }
+                if is_quit {
+                    break;
+                }
+            }
+        });
+
+        // First update blocks inside the mock server.
+        p.set_transpose(1);
+        first_seen_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first transpose IPC should arrive");
+
+        // Rapid burst while the first IPC call is still in flight.
+        p.set_transpose(2);
+        p.set_transpose(3);
+        p.set_transpose(4);
+        p.set_transpose(0);
+        // Allow burst threads to spawn and wait behind the serialized IPC lock.
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Release first IPC call; only the latest value (0) should follow.
+        release_first_tx.send(()).unwrap();
+        zero_seen_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("final reset IPC should arrive");
+        // Give any superseded threads a chance to erroneously send stale values.
+        std::thread::sleep(Duration::from_millis(50));
+
+        p.stop_and_close();
+        let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let cmds = received.lock().unwrap().clone();
+        assert_eq!(
+            cmds,
+            vec![
+                json!(["af", "add", transpose_af_spec(1).unwrap()]),
+                json!(["af", "remove", "@transpose"]),
+            ],
+            "expected only initial +1 and final reset, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn test_load_song_does_not_clobber_newer_transpose() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc;
+
+        let (dir, sock) = test_temp_sock("load-clobber");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let p = make_mock_player(sock.clone());
+
+        let (speed_seen_tx, speed_seen_rx) = mpsc::channel();
+        let (release_speed_tx, release_speed_rx) = mpsc::channel();
+        let (loadfile_seen_tx, loadfile_seen_rx) = mpsc::channel();
+        let af_cmds: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let af_srv = af_cmds.clone();
+
+        let srv = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut s = match stream {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                let mut line = String::new();
+                if BufReader::new(s.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap_or(0)
+                    == 0
+                {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let cmd = val.get("command").cloned().unwrap_or(Value::Null);
+                let is_quit = cmd == json!(["quit"]);
+                if cmd.get(0).and_then(|v| v.as_str()) == Some("af") {
+                    af_srv.lock().unwrap().push(cmd.clone());
+                }
+                if cmd == json!(["set_property", "speed", DEFAULT_SPEED]) {
+                    let _ = speed_seen_tx.send(());
+                    let _ = release_speed_rx.recv_timeout(Duration::from_secs(2));
+                }
+                let resp = if cmd == json!(["get_property", "duration"]) {
+                    "{\"error\":\"success\",\"data\":10.0}\n"
+                } else {
+                    "{\"error\":\"success\",\"data\":null}\n"
+                };
+                let _ = s.write_all(resp.as_bytes());
+                if cmd.get(0).and_then(|v| v.as_str()) == Some("loadfile") {
+                    let _ = loadfile_seen_tx.send(());
+                }
+                if is_quit {
+                    break;
+                }
+            }
+        });
+
+        let mut tracks = BTreeMap::new();
+        tracks.insert("full".to_string(), "/tmp/fake.wav".to_string());
+        p.load_song("song-a", tracks, 10.0);
+
+        // Pause load_song right before it sends its transpose IPC command.
+        speed_seen_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("load_song should send speed property");
+
+        // User transposes to +3 while load_song is in flight.
+        p.set_transpose(3);
+        release_speed_tx.send(()).unwrap();
+
+        loadfile_seen_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("load_song should proceed to loadfile");
+        std::thread::sleep(Duration::from_millis(50));
+
+        assert_eq!(p.transpose(), 3);
+        p.stop_and_close();
+        let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let recorded = af_cmds.lock().unwrap().clone();
+        assert!(!recorded.is_empty(), "expected at least one af command");
+        assert!(
+            recorded.iter().all(|c| *c == json!(["af", "add", transpose_af_spec(3).unwrap()])),
+            "load_song clobbered newer transpose with stale af command: {recorded:?}"
+        );
     }
 }
