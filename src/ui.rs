@@ -694,7 +694,11 @@ fn close_other_unpinned_hover_dropdowns(app: &Rc<RefCell<App>>, except: ToolbarD
         ToolbarDropdown::ALL
             .iter()
             .copied()
-            .filter(|&dd| dd != except && toolbar_dropdown_is_unpinned_open(&a, dd))
+            .filter(|&dd| {
+                dd != except
+                    && toolbar_dropdown_is_unpinned_open(&a, dd)
+                    && !(dd == ToolbarDropdown::Transpose && transpose_focus_inside(&a))
+            })
             .collect()
     };
     for dd in to_close {
@@ -5303,6 +5307,26 @@ fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     }
 }
 
+fn transpose_focus_inside(a: &App) -> bool {
+    is_descendant(
+        RootExt::focus(&a.win).as_ref(),
+        a.transpose_drawer.as_ref().map(|w| w.upcast_ref()),
+    )
+}
+
+fn adjust_transpose(app: &Rc<RefCell<App>>, delta: i32) {
+    let next = app.borrow().player.transpose() + delta;
+    set_transpose(app, next);
+}
+
+fn commit_transpose_entry(app: &Rc<RefCell<App>>, raw: &str) {
+    if let Some(val) = parse_transpose_input(raw) {
+        set_transpose(app, val);
+    } else {
+        refresh_transpose_widgets(&app.borrow());
+    }
+}
+
 fn set_transpose_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
         close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Transpose));
@@ -5362,11 +5386,7 @@ fn schedule_transpose_hover_close(app: &Rc<RefCell<App>>) {
         move || {
             let mut a = app_t.borrow_mut();
             a.transpose_hover_timer = None;
-            let focus_inside = is_descendant(
-                RootExt::focus(&a.win).as_ref(),
-                a.transpose_drawer.as_ref().map(|w| w.upcast_ref()),
-            );
-            if !focus_inside && a.transpose_hover.on_hover_timer_fire() {
+            if !transpose_focus_inside(&a) && a.transpose_hover.on_hover_timer_fire() {
                 a.transpose_open = false;
                 show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Transpose, false);
                 refresh_transpose_btn_style(&a);
@@ -7871,8 +7891,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             0
         };
         if step != 0 {
-            let next = app_trs.borrow().player.transpose() + step;
-            set_transpose(&app_trs, next);
+            adjust_transpose(&app_trs, step);
         }
         glib::Propagation::Stop
     });
@@ -7908,8 +7927,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             0
         };
         if step != 0 {
-            let next = app_trds.borrow().player.transpose() + step;
-            set_transpose(&app_trds, next);
+            adjust_transpose(&app_trds, step);
         }
         glib::Propagation::Stop
     });
@@ -7925,8 +7943,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_minus_btn.set_tooltip_text(Some("Transpose down (−1 semitone)"));
     let app_trm = app.clone();
     transpose_minus_btn.connect_clicked(move |_| {
-        let next = app_trm.borrow().player.transpose() - 1;
-        set_transpose(&app_trm, next);
+        adjust_transpose(&app_trm, -1);
     });
     let transpose_entry = Entry::new();
     transpose_entry.add_css_class("transpose-val");
@@ -7939,11 +7956,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_ta = app.clone();
     transpose_entry.connect_activate(move |e| {
         let txt = e.text().to_string();
-        if let Some(val) = parse_transpose_input(&txt) {
-            set_transpose(&app_ta, val);
-        } else {
-            refresh_transpose_widgets(&app_ta.borrow());
-        }
+        commit_transpose_entry(&app_ta, &txt);
         let win = app_ta.borrow().win.clone();
         RootExt::set_focus(&win, None::<&Widget>);
     });
@@ -7953,11 +7966,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tr_focus.connect_leave(move |_| {
         let txt = ent_tf.text().to_string();
         let commit = |app_c: &Rc<RefCell<App>>, raw: &str| {
-            if let Some(val) = parse_transpose_input(raw) {
-                set_transpose(app_c, val);
-            } else {
-                refresh_transpose_widgets(&app_c.borrow());
-            }
+            commit_transpose_entry(app_c, raw);
             let should_schedule_close = {
                 let a = app_c.borrow();
                 a.transpose_open
@@ -7984,8 +7993,7 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_plus_btn.set_tooltip_text(Some("Transpose up (+1 semitone)"));
     let app_trp = app.clone();
     transpose_plus_btn.connect_clicked(move |_| {
-        let next = app_trp.borrow().player.transpose() + 1;
-        set_transpose(&app_trp, next);
+        adjust_transpose(&app_trp, 1);
     });
     transpose_row.append(&transpose_minus_btn);
     transpose_row.append(&transpose_entry);
@@ -10933,13 +10941,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 Key::l | Key::Right | Key::KP_Right => { cycle_mode(&app_k, 1); return glib::Propagation::Stop; }
                 Key::m => { toggle_auto(&app_k); return glib::Propagation::Stop; }
                 Key::Up | Key::KP_Up | Key::k => {
-                    let next = app_k.borrow().player.transpose() + 1;
-                    set_transpose(&app_k, next);
+                    adjust_transpose(&app_k, 1);
                     return glib::Propagation::Stop;
                 }
                 Key::Down | Key::KP_Down | Key::j => {
-                    let next = app_k.borrow().player.transpose() - 1;
-                    set_transpose(&app_k, next);
+                    adjust_transpose(&app_k, -1);
                     return glib::Propagation::Stop;
                 }
                 Key::_0 | Key::KP_0 => {
