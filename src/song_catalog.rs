@@ -1,5 +1,5 @@
 use crate::tab_store::{self, TabsCfg};
-use crate::util::atomic_write_json;
+use crate::util::{atomic_write_json, norm};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -215,6 +215,12 @@ pub struct SongInfo {
     pub preset_sets: Vec<PresetSet>,
     pub loops: Vec<SavedLoop>,
     pub tabs: TabsCfg,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PresetSetEditorContext {
+    pub existing_records: Vec<PresetSetRecord>,
+    pub match_prefixes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -498,6 +504,86 @@ impl SongCatalog {
         })
     }
 
+    pub fn preset_linked_songs(&self, preset_uuid: &str) -> Vec<String> {
+        let uuid = preset_uuid.trim();
+        if uuid.is_empty() {
+            return Vec::new();
+        }
+        self.with_raw(|raw| {
+            raw.get("preset_links")
+                .and_then(|v| v.as_object())
+                .and_then(|m| m.get(uuid))
+                .map(parse_preset_link_slugs)
+                .unwrap_or_default()
+        })
+    }
+
+    pub fn song_match_prefixes(&self, slug: &str) -> Vec<String> {
+        self.with_raw(|raw| {
+            find_song_entry(raw, slug)
+                .ok()
+                .map(song_match_prefixes)
+                .unwrap_or_default()
+        })
+    }
+
+    pub fn linked_presets(&self, slug: &str, all_presets: &[PresetInfo]) -> LinkedPresets {
+        if slug.is_empty() {
+            return LinkedPresets::default();
+        }
+        self.with_raw(|raw| {
+            let synth = json!({ "slug": slug, "title": title_case_slug(slug) });
+            let entry = find_song_entry(raw, slug).ok().unwrap_or(&synth);
+            song_linked_presets(raw, entry, all_presets)
+        })
+    }
+
+    pub fn preset_set_editor_context(&self, slug: &str) -> PresetSetEditorContext {
+        self.with_raw(|raw| {
+            let Ok(entry) = find_song_entry(raw, slug) else {
+                return PresetSetEditorContext::default();
+            };
+            PresetSetEditorContext {
+                existing_records: parse_song_preset_sets(entry),
+                match_prefixes: song_match_prefixes(entry),
+            }
+        })
+    }
+
+    pub fn song_ids_for_preset(
+        &self,
+        preset_name: &str,
+        preset_uuid: &str,
+        preset_bank: &str,
+    ) -> Vec<String> {
+        self.with_raw(|raw| song_ids_for_preset_in_value(raw, preset_name, preset_uuid, preset_bank))
+    }
+
+    pub fn find_song_for_preset(
+        &self,
+        preset_name: &str,
+        preset_uuid: &str,
+        preset_bank: &str,
+        all_presets: &[PresetInfo],
+        preferred_slug: Option<&str>,
+    ) -> Option<SongInfo> {
+        let candidates = self.song_ids_for_preset(preset_name, preset_uuid, preset_bank);
+        let inst = infer_instrument_from_bank(preset_bank);
+        if let Some(pref) = preferred_slug.filter(|s| !s.is_empty()) {
+            if candidates.iter().any(|c| c == pref) {
+                if let Some(info) = self.load_song_by_slug(pref, all_presets, inst) {
+                    return Some(info);
+                }
+            }
+        }
+        for slug in candidates {
+            if let Some(info) = self.load_song_by_slug(&slug, all_presets, inst) {
+                return Some(info);
+            }
+        }
+        None
+    }
+
     fn mutate_existing<R>(
         &mut self,
         f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
@@ -530,6 +616,186 @@ impl SongCatalog {
         cache.fingerprint = new_fp;
         cache.loaded = true;
         Ok(result)
+    }
+
+    fn mutate_or_init<R>(
+        &mut self,
+        f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
+    ) -> io::Result<R> {
+        let target = self.resolved_target();
+        let fp = FileFingerprint::of_path(&target);
+        let cache = self.cache.get_mut().unwrap_or_else(|e| e.into_inner());
+        let needs_reload = !cache.loaded || cache.fingerprint != fp;
+        let base = if needs_reload {
+            if target.exists() {
+                let text = fs::read_to_string(&target)?;
+                serde_json::from_str::<Value>(&text)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+            } else {
+                empty_catalog_value()
+            }
+        } else {
+            cache.raw.clone()
+        };
+        let mut staged = base.clone();
+        let (result, dirty) = f(&mut staged)?;
+        if !dirty {
+            if needs_reload {
+                cache.raw = base;
+                cache.fingerprint = fp;
+                cache.loaded = true;
+            }
+            return Ok(result);
+        }
+        atomic_write_json(&target, &staged)?;
+        let new_fp = FileFingerprint::of_path(&target);
+        cache.raw = staged;
+        cache.fingerprint = new_fp;
+        cache.loaded = true;
+        Ok(result)
+    }
+
+    pub fn link_preset_to_song(&mut self, preset_uuid: &str, slug: &str) -> io::Result<()> {
+        let uuid = preset_uuid.trim();
+        let slug = slug.trim();
+        if uuid.is_empty() || slug.is_empty() {
+            return Ok(());
+        }
+        self.mutate_or_init(|raw| {
+            let link_dirty = add_preset_link_in_value(raw, uuid, slug);
+            let song_dirty = ensure_song_entry_in_value(raw, slug);
+            Ok(((), link_dirty || song_dirty))
+        })
+    }
+
+    pub fn unlink_preset_from_song(&mut self, preset_uuid: &str, slug: &str) -> io::Result<bool> {
+        let uuid = preset_uuid.trim();
+        let slug = slug.trim();
+        if uuid.is_empty() || slug.is_empty() {
+            return Ok(false);
+        }
+        if !self.resolved_target().exists() {
+            return Ok(false);
+        }
+        self.mutate_existing(|raw| {
+            let Some(links) = raw.get_mut("preset_links").and_then(|v| v.as_object_mut()) else {
+                return Ok((false, false));
+            };
+            let Some(val) = links.get(uuid) else {
+                return Ok((false, false));
+            };
+            let mut slugs = parse_preset_link_slugs(val);
+            let before = slugs.len();
+            slugs.retain(|s| s != slug);
+            if slugs.len() == before {
+                return Ok((false, false));
+            }
+            if slugs.is_empty() {
+                links.remove(uuid);
+            } else {
+                links.insert(uuid.to_string(), json!(slugs));
+            }
+            Ok((true, true))
+        })
+    }
+
+    pub fn create_manual_preset_set(
+        &mut self,
+        slug: &str,
+        label: &str,
+        instrument: &str,
+        member_uuids: &[String],
+        all_presets: &[PresetInfo],
+    ) -> Result<PresetSetRecord, String> {
+        let (clean_label, clean_inst, clean_members) =
+            validate_manual_preset_set(label, instrument, member_uuids)
+                .map_err(|e| e.to_string())?;
+        validate_preset_set_member_instruments(&clean_inst, &clean_members, all_presets)
+            .map_err(|e| e.to_string())?;
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut records = parse_song_preset_sets(entry);
+            check_manual_preset_set_conflicts(&records, None, &clean_members)?;
+            let rec = PresetSetRecord {
+                id: generate_preset_set_id(&records),
+                label: clean_label,
+                instrument: clean_inst,
+                members: clean_members.clone(),
+                origin: PresetSetOrigin::Manual,
+                timeline: None,
+            };
+            records.push(rec.clone());
+            if let Some(obj) = entry.as_object_mut() {
+                let prev_by_id = parse_prev_preset_sets_by_id(obj);
+                write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
+            }
+            for uuid in &clean_members {
+                add_preset_link_in_value(raw, uuid, slug);
+            }
+            Ok((rec, true))
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn update_manual_preset_set(
+        &mut self,
+        slug: &str,
+        set_id: &str,
+        label: &str,
+        instrument: &str,
+        member_uuids: &[String],
+        all_presets: &[PresetInfo],
+    ) -> Result<PresetSetRecord, String> {
+        let (clean_label, clean_inst, clean_members) =
+            validate_manual_preset_set(label, instrument, member_uuids)
+                .map_err(|e| e.to_string())?;
+        validate_preset_set_member_instruments(&clean_inst, &clean_members, all_presets)
+            .map_err(|e| e.to_string())?;
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut records = parse_song_preset_sets(entry);
+            let idx = records
+                .iter()
+                .position(|r| r.id == set_id && r.origin == PresetSetOrigin::Manual)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("Manual Preset Set '{set_id}' not found on song '{slug}'."),
+                    )
+                })?;
+            check_manual_preset_set_conflicts(&records, Some(set_id), &clean_members)?;
+            records[idx].label = clean_label;
+            records[idx].instrument = clean_inst;
+            records[idx].members = clean_members.clone();
+            let updated = records[idx].clone();
+            if let Some(obj) = entry.as_object_mut() {
+                let prev_by_id = parse_prev_preset_sets_by_id(obj);
+                write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
+            }
+            for uuid in &clean_members {
+                add_preset_link_in_value(raw, uuid, slug);
+            }
+            Ok((updated, true))
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_manual_preset_set(&mut self, slug: &str, set_id: &str) -> Result<(), String> {
+        self.mutate_existing(|raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut records = parse_song_preset_sets(entry);
+            let before = records.len();
+            records.retain(|r| !(r.id == set_id && r.origin == PresetSetOrigin::Manual));
+            let dirty = records.len() != before;
+            if dirty {
+                if let Some(obj) = entry.as_object_mut() {
+                    let prev_by_id = parse_prev_preset_sets_by_id(obj);
+                    write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
+                }
+            }
+            Ok(((), dirty))
+        })
+        .map_err(|e| e.to_string())
     }
 
     pub fn save_song_timeline(
@@ -967,6 +1233,29 @@ pub fn validate_manual_preset_set(
         ));
     }
     Ok((clean_label, clean_inst, clean_members))
+}
+
+fn validate_preset_set_member_instruments(
+    instrument: &str,
+    members: &[String],
+    all_presets: &[PresetInfo],
+) -> io::Result<()> {
+    for u in members {
+        if let Some(p) = all_presets.iter().find(|p| &p.uuid == u) {
+            let p_inst = ai_bank_instrument(&p.bank)
+                .unwrap_or_else(|| infer_instrument_from_bank(&p.bank));
+            if p_inst != instrument {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Preset '{}' belongs to {p_inst}, not {instrument}.",
+                        p.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_manual_preset_set_conflicts(
@@ -1504,6 +1793,138 @@ pub fn song_match_prefixes(entry: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn song_ids_for_preset_in_value(
+    raw: &Value,
+    preset_name: &str,
+    preset_uuid: &str,
+    preset_bank: &str,
+) -> Vec<String> {
+    let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let push = |out: &mut Vec<String>, seen: &mut HashSet<String>, slug: &str| {
+        if !slug.is_empty() && seen.insert(slug.to_string()) {
+            out.push(slug.to_string());
+        }
+    };
+    let uuid = preset_uuid.trim();
+    if !uuid.is_empty() {
+        if let Some(val) = raw.get("preset_links").and_then(|v| v.get(uuid)) {
+            for linked_slug in parse_preset_link_slugs(val) {
+                if songs
+                    .iter()
+                    .any(|s| s.get("slug").and_then(|x| x.as_str()) == Some(linked_slug.as_str()))
+                {
+                    push(&mut out, &mut seen, &linked_slug);
+                }
+            }
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    if ai_bank_instrument(preset_bank).is_some() {
+        for s in songs {
+            let slug = s.get("slug").and_then(|v| v.as_str()).unwrap_or("");
+            let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let prefixes = song_match_prefixes(s);
+            if extract_preset_model_suffix(preset_name, title, &prefixes).is_some() {
+                push(&mut out, &mut seen, slug);
+            }
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    let n_name = norm(preset_name);
+    if !n_name.is_empty() {
+        for s in songs {
+            let slug = s.get("slug").and_then(|v| v.as_str()).unwrap_or("");
+            let prefixes = song_match_prefixes(s);
+            if prefixes.iter().any(|m| {
+                let nm = norm(m);
+                !nm.is_empty() && n_name.starts_with(&nm)
+            }) {
+                push(&mut out, &mut seen, slug);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_preset_link_slugs(val: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |raw: &str| {
+        let clean = raw.trim();
+        if !clean.is_empty() && seen.insert(clean.to_string()) {
+            out.push(clean.to_string());
+        }
+    };
+    match val {
+        Value::String(s) => push(s),
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    push(s);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn add_preset_link_in_value(raw: &mut Value, preset_uuid: &str, slug: &str) -> bool {
+    if !raw.get("preset_links").map(|v| v.is_object()).unwrap_or(false) {
+        if let Some(obj) = raw.as_object_mut() {
+            obj.insert("preset_links".to_string(), json!({}));
+        }
+    }
+    let Some(links) = raw.get_mut("preset_links").and_then(|v| v.as_object_mut()) else {
+        return false;
+    };
+    let mut slugs = links
+        .get(preset_uuid)
+        .map(parse_preset_link_slugs)
+        .unwrap_or_default();
+    if slugs.iter().any(|s| s == slug) {
+        return false;
+    }
+    slugs.push(slug.to_string());
+    links.insert(preset_uuid.to_string(), json!(slugs));
+    true
+}
+
+fn ensure_song_entry_in_value(raw: &mut Value, slug: &str) -> bool {
+    if !raw.get("songs").map(|v| v.is_array()).unwrap_or(false) {
+        if let Some(obj) = raw.as_object_mut() {
+            obj.insert("songs".to_string(), json!([]));
+        }
+    }
+    let Some(songs) = raw.get_mut("songs").and_then(|v| v.as_array_mut()) else {
+        return false;
+    };
+    if songs
+        .iter()
+        .any(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug))
+    {
+        return false;
+    }
+    let display_title = title_case_slug(slug);
+    songs.push(json!({
+        "slug": slug,
+        "title": display_title,
+        "match": [display_title.to_ascii_lowercase()],
+        "duration": 0.0,
+        "tracks": { "full": format!("{slug}/full.flac") },
+        "timelines": { "bass": [], "guitar": [] },
+    }));
+    true
+}
+
 pub fn song_linked_presets(
     cfg: &Value,
     song_entry: &Value,
@@ -1524,11 +1945,12 @@ pub fn song_linked_presets(
         if p.uuid.is_empty() {
             continue;
         }
-        let explicit = preset_links
+        let linked_slugs = preset_links
             .and_then(|m| m.get(&p.uuid))
-            .and_then(|v| v.as_str())
-            == Some(slug);
-        let in_links = preset_links.map(|m| m.contains_key(&p.uuid)).unwrap_or(false);
+            .map(parse_preset_link_slugs)
+            .unwrap_or_default();
+        let explicit = linked_slugs.iter().any(|s| s == slug);
+        let in_links = !linked_slugs.is_empty();
         let ai_inst = ai_bank_instrument(&p.bank);
         let auto_ai = !explicit
             && !in_links
@@ -2332,5 +2754,409 @@ mod tests {
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].id, "valid-bass");
         assert_eq!(sets[0].instrument, "bass");
+    }
+
+    #[test]
+    fn test_catalog_reads_legacy_string_and_array_preset_links() {
+        let dir = mk_temp_dir("mn_reads");
+        let songs_dir = dir.join("songs");
+        for slug in ["schism", "pneuma"] {
+            let sd = songs_dir.join(slug);
+            fs::create_dir_all(&sd).unwrap();
+            fs::write(sd.join("full.flac"), b"dummy").unwrap();
+        }
+        let songs_file = dir.join("songs.json");
+        let raw = json!({
+            "preset_links": {
+                "legacy-uuid": "schism",
+                "shared-uuid": ["  schism ", "pneuma", "schism", "", "  "],
+                "empty-uuid": ["", "   "]
+            },
+            "songs": [
+                {
+                    "slug": "schism",
+                    "title": "Tool - Schism",
+                    "tracks": { "full": "schism/full.flac" }
+                },
+                {
+                    "slug": "pneuma",
+                    "title": "Tool - Pneuma",
+                    "tracks": { "full": "pneuma/full.flac" }
+                }
+            ]
+        });
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let catalog = SongCatalog::new(songs_file, songs_dir);
+        assert_eq!(catalog.preset_linked_songs("legacy-uuid"), vec!["schism"]);
+        assert_eq!(
+            catalog.preset_linked_songs("shared-uuid"),
+            vec!["schism", "pneuma"]
+        );
+        assert!(catalog.preset_linked_songs("empty-uuid").is_empty());
+        assert!(catalog.preset_linked_songs("missing-uuid").is_empty());
+
+        let presets = vec![
+            mk_preset("Tool - Schism - Main", "legacy-uuid", "AI Bass"),
+            mk_preset("Tool - Shared - Bass", "shared-uuid", "AI Bass"),
+        ];
+        let playable = catalog.list_playable_songs(&presets);
+        let schism = playable.iter().find(|s| s.slug == "schism").unwrap();
+        let pneuma = playable.iter().find(|s| s.slug == "pneuma").unwrap();
+        assert_eq!(schism.linked.bass.len(), 2);
+        assert_eq!(pneuma.linked.bass.len(), 1);
+        assert_eq!(pneuma.linked.bass[0].uuid, "shared-uuid");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_additive_link_and_per_song_unlink() {
+        let dir = mk_temp_dir("mn_link_unlink");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let pneuma_dir = songs_dir.join("pneuma");
+        fs::create_dir_all(&pneuma_dir).unwrap();
+        fs::write(pneuma_dir.join("full.flac"), b"dummy").unwrap();
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["songs"].as_array_mut().unwrap().push(json!({
+            "slug": "pneuma",
+            "title": "Tool - Pneuma",
+            "tracks": { "full": "pneuma/full.flac" }
+        }));
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        // Linking a legacy single-string preset to a second song is additive and preserves first song
+        catalog.link_preset_to_song("preset-uuid-1", "pneuma").unwrap();
+        assert_eq!(
+            catalog.preset_linked_songs("preset-uuid-1"),
+            vec!["schism", "pneuma"]
+        );
+        let disk1: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(
+            disk1["preset_links"]["preset-uuid-1"],
+            json!(["schism", "pneuma"])
+        );
+
+        // Re-linking to an already-linked song is idempotent (no duplicate)
+        catalog.link_preset_to_song("preset-uuid-1", "schism").unwrap();
+        assert_eq!(
+            catalog.preset_linked_songs("preset-uuid-1"),
+            vec!["schism", "pneuma"]
+        );
+
+        // Linking a brand-new preset writes clean array format
+        catalog.link_preset_to_song("new-uuid", "schism").unwrap();
+        let disk2: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk2["preset_links"]["new-uuid"], json!(["schism"]));
+
+        // Linking to an unlisted song slug on disk creates its songs[] entry losslessly
+        catalog.link_preset_to_song("new-uuid", "lateralus").unwrap();
+        let disk3: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk3["preset_links"]["new-uuid"], json!(["schism", "lateralus"]));
+        assert!(disk3["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["slug"] == "lateralus"));
+
+        // Unlinking from one song removes only that song and leaves the other intact
+        assert!(catalog.unlink_preset_from_song("preset-uuid-1", "schism").unwrap());
+        assert_eq!(catalog.preset_linked_songs("preset-uuid-1"), vec!["pneuma"]);
+        let disk4: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk4["preset_links"]["preset-uuid-1"], json!(["pneuma"]));
+
+        // Unlinking a song that is not linked returns Ok(false)
+        assert!(!catalog.unlink_preset_from_song("preset-uuid-1", "schism").unwrap());
+        assert!(!catalog.unlink_preset_from_song("missing-uuid", "schism").unwrap());
+
+        // Unlinking the last song removes the UUID key completely
+        assert!(catalog.unlink_preset_from_song("preset-uuid-1", "pneuma").unwrap());
+        assert!(catalog.preset_linked_songs("preset-uuid-1").is_empty());
+        let disk5: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert!(disk5["preset_links"].get("preset-uuid-1").is_none());
+        assert_eq!(disk5["top_level_meta"]["tool"], "sync-script");
+        assert_eq!(disk5["songs"][0]["custom_song_field"], "preserve-me");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_song_ids_for_preset_and_typed_context() {
+        let dir = mk_temp_dir("song_ids_and_context");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let pneuma_dir = songs_dir.join("pneuma");
+        fs::create_dir_all(&pneuma_dir).unwrap();
+        fs::write(pneuma_dir.join("full.flac"), b"dummy").unwrap();
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["preset_links"]["shared-uuid"] = json!(["schism", "pneuma"]);
+        raw["songs"].as_array_mut().unwrap().push(json!({
+            "slug": "pneuma",
+            "title": "Tool - Pneuma",
+            "match": ["pneuma", "tool pneuma"],
+            "tracks": { "full": "pneuma/full.flac" },
+            "preset_sets": [{
+                "id": "set-1",
+                "label": "Pneuma Rig",
+                "instrument": "bass",
+                "members": ["shared-uuid", "other-uuid"],
+                "origin": "manual"
+            }]
+        }));
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let catalog = SongCatalog::new(songs_file, songs_dir);
+        let presets = vec![
+            mk_preset("Tool - Shared - Bass", "shared-uuid", "AI Bass"),
+            mk_preset("Tool - Pneuma - Auto", "auto-pneuma", "AI Bass"),
+            mk_preset("Unlinked Preset", "other-uuid", "AI Bass"),
+        ];
+
+        // Multi-Song explicit link returns ALL linked Songs in order
+        assert_eq!(
+            catalog.song_ids_for_preset("Tool - Shared - Bass", "shared-uuid", "AI Bass"),
+            vec!["schism", "pneuma"]
+        );
+
+        // find_song_for_preset honors preferred_slug when it is one of the linked Songs
+        let preferred = catalog
+            .find_song_for_preset(
+                "Tool - Shared - Bass",
+                "shared-uuid",
+                "AI Bass",
+                &presets,
+                Some("pneuma"),
+            )
+            .unwrap();
+        assert_eq!(preferred.slug, "pneuma");
+
+        // Falls back to first playable linked Song when preferred_slug is not linked
+        let fallback = catalog
+            .find_song_for_preset(
+                "Tool - Shared - Bass",
+                "shared-uuid",
+                "AI Bass",
+                &presets,
+                Some("other-song"),
+            )
+            .unwrap();
+        assert_eq!(fallback.slug, "schism");
+
+        // Unlinked AI bank preset falls back to AI suffix match
+        assert_eq!(
+            catalog.song_ids_for_preset("Tool - Pneuma - Auto", "auto-pneuma", "AI Bass"),
+            vec!["pneuma"]
+        );
+
+        // Unlinked non-AI preset falls back to match prefix
+        assert_eq!(
+            catalog.song_ids_for_preset("Schism Custom Tone", "custom-u", "Custom Bass"),
+            vec!["schism"]
+        );
+
+        // Typed editor context & match prefixes
+        assert_eq!(catalog.song_match_prefixes("schism"), vec!["schism"]);
+        assert_eq!(
+            catalog.song_match_prefixes("pneuma"),
+            vec!["pneuma", "tool pneuma"]
+        );
+        let ctx = catalog.preset_set_editor_context("pneuma");
+        assert_eq!(ctx.match_prefixes, vec!["pneuma", "tool pneuma"]);
+        assert_eq!(ctx.existing_records.len(), 1);
+        assert_eq!(ctx.existing_records[0].id, "set-1");
+
+        let linked_pneuma = catalog.linked_presets("pneuma", &presets);
+        assert_eq!(linked_pneuma.bass.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_atomic_preset_set_crud_and_cross_song_reuse() {
+        let dir = mk_temp_dir("atomic_preset_set_crud");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let pneuma_dir = songs_dir.join("pneuma");
+        fs::create_dir_all(&pneuma_dir).unwrap();
+        fs::write(pneuma_dir.join("full.flac"), b"dummy").unwrap();
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["preset_links"]["p-a"] = json!("schism");
+        raw["preset_links"]["p-b"] = json!(["schism"]);
+        raw["songs"][0]["preset_sets"] = json!([
+            {
+                "id": "set-1",
+                "label": "Schism Rig",
+                "instrument": "bass",
+                "members": ["p-a", "p-b"],
+                "origin": "manual"
+            }
+        ]);
+        raw["songs"].as_array_mut().unwrap().push(json!({
+            "slug": "pneuma",
+            "title": "Tool - Pneuma",
+            "tracks": { "full": "pneuma/full.flac" },
+            "custom_pneuma": "keep"
+        }));
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let presets = vec![
+            mk_preset("Bass A", "p-a", "AI Bass"),
+            mk_preset("Bass B", "p-b", "AI Bass"),
+            mk_preset("Bass C", "p-c", "AI Bass"),
+            mk_preset("Guitar G", "g-1", "AI Guitar"),
+        ];
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        // Creating a Preset Set on pneuma reusing p-a (owned by schism) and brand-new p-c succeeds
+        // and additively links BOTH members in the same atomic write.
+        let created = catalog
+            .create_manual_preset_set(
+                "pneuma",
+                "  Pneuma Shared Rig  ",
+                "BASS",
+                &["p-a".to_string(), "p-c".to_string()],
+                &presets,
+            )
+            .expect("cross-song preset set create succeeds");
+        assert_eq!(created.id, "set-1");
+        assert_eq!(created.label, "Pneuma Shared Rig");
+        assert_eq!(created.instrument, "bass");
+        assert_eq!(created.members, vec!["p-a", "p-c"]);
+
+        // schism link is preserved; p-a is now linked to both songs; p-c is linked to pneuma
+        assert_eq!(catalog.preset_linked_songs("p-a"), vec!["schism", "pneuma"]);
+        assert_eq!(catalog.preset_linked_songs("p-c"), vec!["pneuma"]);
+        let disk_after_create: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(
+            disk_after_create["preset_links"]["p-a"],
+            json!(["schism", "pneuma"])
+        );
+        assert_eq!(disk_after_create["preset_links"]["p-c"], json!(["pneuma"]));
+
+        // Inject timeline override & unknown metadata on pneuma's set-1, plus an auto record
+        let mut raw_u: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw_u["songs"][1]["preset_sets"][0]["timeline"] = json!([
+            { "time": 0.0, "scene": 1, "label": "Intro" },
+            { "time": 20.0, "scene": 5, "label": "Verse" }
+        ]);
+        raw_u["songs"][1]["preset_sets"][0]["extra_meta"] = json!("preserve-set");
+        raw_u["songs"][1]["preset_sets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "auto:x1,x2",
+                "label": "Auto Rig",
+                "instrument": "bass",
+                "members": ["x1", "x2"],
+                "origin": "auto"
+            }));
+        atomic_write_json(&songs_file, &raw_u).unwrap();
+
+        // Rejects mismatched instrument against all_presets
+        let mismatch = catalog.create_manual_preset_set(
+            "pneuma",
+            "Bad Mix",
+            "bass",
+            &["p-b".to_string(), "g-1".to_string()],
+            &presets,
+        );
+        assert!(mismatch.is_err());
+
+        // Rejects intra-Song manual conflict
+        let conflict = catalog.create_manual_preset_set(
+            "pneuma",
+            "Conflict",
+            "bass",
+            &["p-a".to_string(), "p-b".to_string()],
+            &presets,
+        );
+        assert!(conflict.is_err());
+
+        // Rejects updating an auto-grouped record
+        let auto_err = catalog.update_manual_preset_set(
+            "pneuma",
+            "auto:x1,x2",
+            "Nope",
+            "bass",
+            &["p-b".to_string(), "p-c".to_string()],
+            &presets,
+        );
+        assert!(auto_err.is_err());
+
+        // Valid update swaps in p-b (also linked to schism) and preserves timeline & extra_meta
+        let updated = catalog
+            .update_manual_preset_set(
+                "pneuma",
+                "set-1",
+                "Updated Pneuma Rig",
+                "bass",
+                &["p-b".to_string(), "p-a".to_string(), "p-c".to_string()],
+                &presets,
+            )
+            .expect("update succeeds");
+        assert_eq!(updated.label, "Updated Pneuma Rig");
+        assert_eq!(updated.members, vec!["p-b", "p-a", "p-c"]);
+        assert_eq!(updated.timeline.as_ref().map(|v| v.len()), Some(2));
+        assert_eq!(catalog.preset_linked_songs("p-b"), vec!["schism", "pneuma"]);
+        let disk_after_upd: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(
+            disk_after_upd["songs"][1]["preset_sets"][0]["extra_meta"],
+            "preserve-set"
+        );
+        assert_eq!(
+            disk_after_upd["songs"][1]["custom_pneuma"],
+            "keep"
+        );
+
+        // Delete removes ONLY pneuma's manual set, leaving schism's set and shared links intact
+        catalog
+            .delete_manual_preset_set("pneuma", "set-1")
+            .expect("delete succeeds");
+        let pneuma_sets = catalog.preset_set_editor_context("pneuma").existing_records;
+        assert_eq!(pneuma_sets.len(), 1);
+        assert_eq!(pneuma_sets[0].id, "auto:x1,x2");
+        let schism_sets = catalog.preset_set_editor_context("schism").existing_records;
+        assert_eq!(schism_sets.len(), 1);
+        assert_eq!(schism_sets[0].id, "set-1");
+        assert_eq!(catalog.preset_linked_songs("p-a"), vec!["schism", "pneuma"]);
+        assert_eq!(catalog.preset_linked_songs("p-b"), vec!["schism", "pneuma"]);
+        assert_eq!(catalog.preset_linked_songs("p-c"), vec!["pneuma"]);
+
+        // Write-failure rollback leaves both cache and disk untouched for links and Preset Sets
+        let bytes_before = fs::read(&songs_file).unwrap();
+        let tmp_blocker = songs_file.with_extension("tmp.json");
+        fs::create_dir_all(&tmp_blocker).unwrap();
+
+        assert!(catalog.link_preset_to_song("fail-uuid", "pneuma").is_err());
+        assert!(catalog.unlink_preset_from_song("p-a", "pneuma").is_err());
+        assert!(catalog
+            .create_manual_preset_set(
+                "pneuma",
+                "Fail Set",
+                "bass",
+                &["p-a".to_string(), "p-b".to_string()],
+                &presets,
+            )
+            .is_err());
+        assert!(catalog.delete_manual_preset_set("schism", "set-1").is_err());
+
+        assert!(catalog.preset_linked_songs("fail-uuid").is_empty());
+        assert_eq!(catalog.preset_linked_songs("p-a"), vec!["schism", "pneuma"]);
+        assert_eq!(
+            catalog.preset_set_editor_context("pneuma").existing_records.len(),
+            1
+        );
+        assert_eq!(
+            catalog.preset_set_editor_context("schism").existing_records.len(),
+            1
+        );
+        assert_eq!(fs::read(&songs_file).unwrap(), bytes_before);
+
+        fs::remove_dir_all(&tmp_blocker).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }
