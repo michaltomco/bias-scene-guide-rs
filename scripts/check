@@ -1,5 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
+
+if [[ -z "${RUSTC_WRAPPER+x}" ]] && command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER=sccache
+fi
+
+if [[ "${1:-}" == "--print-rustc-wrapper" ]]; then
+  if [[ -n "${RUSTC_WRAPPER+x}" ]]; then
+    printf '%s\n' "$RUSTC_WRAPPER"
+  else
+    printf '<unset>\n'
+  fi
+  exit 0
+fi
+
+./scripts/check-guardrails
+./scripts/test-guardrails
 RUSTFLAGS="-D warnings" cargo check --all-targets
 cargo test
