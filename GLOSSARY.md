@@ -11,6 +11,14 @@ A piece of music shared across one or more **Presets** or **Preset Sets**, ownin
 The persisted collection of **Songs**, their **Preset** links, **Preset Sets**, **Scene Change Timestamps**, **Loops**, and **Tabs** metadata.
 _Avoid_: Song store, song config, songs cache
 
+**BIAS Library**:
+BIAS FX 2's local read-only installation data (`GlobalPresets/`, MIDI mappings, and app settings) from which the app reads **Banks**, **Presets**, MIDI bindings, and active **Scene** state.
+_Avoid_: GlobalPresets store, preset cache, BIAS config
+
+**Bank**:
+A named group of **Presets** inside the **BIAS Library** (factory or custom, including the `AI Bass` and `AI Guitar` auto-matching banks).
+_Avoid_: Preset folder, bank folder
+
 **Preset**:
 A saved BIAS FX 2 rig configuration of four **Scenes** that can be linked to one or more **Songs** (standalone or inside a **Preset Set**), with a per-**Song** preferred **Part** when viewing **Tabs**.
 _Avoid_: Effect, patch
