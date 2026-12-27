@@ -5,7 +5,8 @@
 //! `std::process::Command` usage; `ffmpeg` is isolated behind `FfmpegBackingSource`.
 
 use crate::audio_io::{
-    AudioPlayback, BiasPortStatus, PlaybackStream, WetAudioHub, WetEvent, WetSubscription,
+    AudioPlayback, BiasPortStatus, PlaybackProfile, PlaybackStream, WetAudioHub, WetEvent,
+    WetSubscription,
 };
 use crate::practice_groove::{analyze_groove_stereo, GrooveAnalysis};
 use crate::prefs::clamp_practice_latency_ms;
@@ -1964,7 +1965,10 @@ impl PracticeRecEngine {
                 return Err(e);
             }
         };
-        let stream = match self.playback.open_playback(crate::audio_io::CHUNK_FRAMES) {
+        let stream = match self
+            .playback
+            .open_playback(crate::audio_io::CHUNK_FRAMES, PlaybackProfile::Standard)
+        {
             Ok(s) => s,
             Err(e) => {
                 self.subscription = None;
@@ -1992,7 +1996,9 @@ impl PracticeRecEngine {
 
     pub fn start_review(&mut self, mix_mode: &str) -> Result<Vec<PracticeEvent>, String> {
         self.stop_playback_and_backing();
-        let stream = self.playback.open_playback(crate::audio_io::CHUNK_FRAMES)?;
+        let stream = self
+            .playback
+            .open_playback(crate::audio_io::CHUNK_FRAMES, PlaybackProfile::Standard)?;
         let events = self
             .session
             .start_review(mix_mode, self.backing_factory.as_ref())?;

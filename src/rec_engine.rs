@@ -10,35 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub fn find_di_input_port(override_port: &str) -> Result<String, String> {
-    let ov = override_port.trim();
-    if !ov.is_empty() {
-        return Ok(ov.to_string());
-    }
-    let out = Command::new("pw-link")
-        .arg("-o")
-        .output()
-        .map_err(|e| format!("failed to run pw-link: {}", e))?;
-    if !out.status.success() {
-        return Err("pw-link -o failed; is PipeWire running?".to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let ports: Vec<&str> = text.lines().map(|l| l.trim()).collect();
-    if let Some(p) = ports
-        .iter()
-        .find(|p| p.contains("Scarlett") && p.contains("Mic1__source:capture_MONO"))
-    {
-        return Ok((*p).to_string());
-    }
-    if let Some(p) = ports
-        .iter()
-        .find(|p| p.contains("Scarlett") && p.contains("capture_MONO"))
-    {
-        return Ok((*p).to_string());
-    }
-    Err(
-        "Focusrite Scarlett Mic1 capture_MONO port not found.\nCheck that your Focusrite interface is plugged in (or set a custom DI Input Port in Settings)."
-            .to_string(),
-    )
+    use crate::audio_io::{PipeWireAudioIo, PipeWireGraph};
+    PipeWireAudioIo::new().find_di_input_port(override_port)
 }
 
 pub fn pct_to_click_gain(pct: f32) -> f32 {
