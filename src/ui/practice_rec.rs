@@ -301,9 +301,10 @@ pub(super) fn create_practice_engine_with_hub(
     hub: WetAudioHub,
     io: Arc<PipeWireAudioIo>,
     tracks: BTreeMap<String, PathBuf>,
+    audio_settings: Arc<AudioMixSettings>,
 ) -> PracticeRecEngine {
     let factory = Arc::new(FileBackingSourceFactory::new(tracks));
-    PracticeRecEngine::new(hub, io, factory)
+    PracticeRecEngine::new(hub, io, factory, audio_settings)
 }
 
 fn current_song_tracks_map(a: &App) -> BTreeMap<String, PathBuf> {
@@ -328,15 +329,12 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
         let _ = eng.stop_capture();
     }
     let tracks = current_song_tracks_map(a);
-    let mut eng = create_practice_engine_with_hub(
+    let eng = create_practice_engine_with_hub(
         a.practice_wet_hub.clone(),
         a.practice_audio_io.clone(),
         tracks,
+        a.audio_settings.clone(),
     );
-    eng.session_mut()
-        .mixer_mut()
-        .master_volume = (a.player.volume() / 100.0).clamp(0.0, 1.0) as f32;
-    eng.session_mut().mixer_mut().master_muted = a.player.muted();
     a.practice_engine = Some(eng);
     a.practice_engine_slug = slug.to_string();
 }

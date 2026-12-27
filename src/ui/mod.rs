@@ -29,6 +29,7 @@ use tuner_view::*;
 
 pub use run::run;
 
+use crate::audio_settings::AudioMixSettings;
 use crate::bias_library::{self, BiasLibrary, PresetInfo};
 use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
 use crate::hypr::{self, BiasWinState};
@@ -647,6 +648,7 @@ pub struct App {
     metronome_volume: i32,
     metronome_sound: rec_audio::MetronomeSound,
     play_metro: PlayMetronome,
+    audio_settings: Arc<AudioMixSettings>,
     rec_open: bool,
     rec_engine: LoopRecorderEngine,
     rec_preview: PreviewPlayer,

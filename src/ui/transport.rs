@@ -406,7 +406,7 @@ pub(super) fn refresh_sound_btn_style(a: &App) {
 pub(super) fn toggle_mute(app: &Rc<RefCell<App>>) {
     let a = app.borrow();
     let muted = a.player.toggle_mute();
-    a.rec_live.muted.store(muted, Ordering::Relaxed);
+    a.audio_settings.set_master_muted(muted);
     refresh_playback_vol_widgets(&a);
 }
 
@@ -642,7 +642,7 @@ pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::M
     let vol = {
         let mut a = app.borrow_mut();
         a.metronome_sound = sound;
-        a.rec_live.set_metronome_sound(sound);
+        a.audio_settings.set_metronome_sound(sound);
         if let Some(ref layout) = a.rec_layout {
             let updated = Arc::new(rec_audio::rebuild_slot_overlays(layout, sound));
             a.rec_layout = Some(updated);

@@ -1,0 +1,164 @@
+//! Shared lock-free master volume, master mute, and metronome click settings.
+//!
+//! Pure-domain module with zero `gtk4`, `libc`, or `std::process::Command`
+//! dependencies.
+
+use crate::rec_audio::MetronomeSound;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+
+/// Convert a metronome volume percentage (`0.0..=100.0`) into linear click gain.
+pub fn pct_to_click_gain(pct: f32) -> f32 {
+    if !pct.is_finite() {
+        return 0.0;
+    }
+    (pct.clamp(0.0, 100.0) / 100.0) * 6.0
+}
+
+/// Canonical live mix settings shared via `Arc<AudioMixSettings>` across
+/// `PlayMetronome`, `LoopRecorderEngine`, `PreviewPlayer`, and
+/// `PracticeRecEngine`.
+pub struct AudioMixSettings {
+    master_volume_bits: AtomicU32,
+    master_muted: AtomicBool,
+    click_gain_bits: AtomicU32,
+    metronome_sound_id: AtomicU8,
+}
+
+impl AudioMixSettings {
+    pub fn new(volume_0_1: f32, click_pct: f32, muted: bool) -> Self {
+        let vol = if volume_0_1.is_finite() {
+            volume_0_1.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Self {
+            master_volume_bits: AtomicU32::new(vol.to_bits()),
+            master_muted: AtomicBool::new(muted),
+            click_gain_bits: AtomicU32::new(pct_to_click_gain(click_pct).to_bits()),
+            metronome_sound_id: AtomicU8::new(MetronomeSound::Woodblock.as_u8()),
+        }
+    }
+
+    pub fn master_volume(&self) -> f32 {
+        f32::from_bits(self.master_volume_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn set_master_volume(&self, v: f32) {
+        let clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.master_volume_bits
+            .store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn is_master_muted(&self) -> bool {
+        self.master_muted.load(Ordering::Relaxed)
+    }
+
+    pub fn set_master_muted(&self, muted: bool) {
+        self.master_muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn effective_volume(&self) -> f32 {
+        if self.is_master_muted() {
+            0.0
+        } else {
+            self.master_volume()
+        }
+    }
+
+    pub fn set_click_volume_pct(&self, pct: f32) {
+        self.click_gain_bits
+            .store(pct_to_click_gain(pct).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn effective_click_gain(&self) -> f32 {
+        f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn metronome_sound(&self) -> MetronomeSound {
+        MetronomeSound::from_u8(self.metronome_sound_id.load(Ordering::Relaxed))
+    }
+
+    pub fn set_metronome_sound(&self, sound: MetronomeSound) {
+        self.metronome_sound_id
+            .store(sound.as_u8(), Ordering::Relaxed);
+    }
+}
+
+impl Default for AudioMixSettings {
+    fn default() -> Self {
+        Self::new(1.0, 60.0, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn test_click_volume_scaling_and_mute() {
+        assert!((pct_to_click_gain(0.0) - 0.0).abs() < 1e-6);
+        assert!((pct_to_click_gain(50.0) - 3.0).abs() < 1e-6);
+        assert!((pct_to_click_gain(100.0) - 6.0).abs() < 1e-6);
+        assert_eq!(pct_to_click_gain(f32::NAN), 0.0);
+        assert_eq!(pct_to_click_gain(-10.0), 0.0);
+        assert!((pct_to_click_gain(150.0) - 6.0).abs() < 1e-6);
+
+        let settings = Arc::new(AudioMixSettings::new(0.5, 60.0, false));
+        assert!((settings.effective_click_gain() - 3.6).abs() < 1e-5);
+        settings.set_click_volume_pct(100.0);
+        assert!((settings.effective_click_gain() - 6.0).abs() < 1e-5);
+
+        settings.set_master_muted(true);
+        assert_eq!(settings.effective_volume(), 0.0);
+        assert!((settings.effective_click_gain() - 6.0).abs() < 1e-5);
+
+        settings.set_click_volume_pct(0.0);
+        assert_eq!(settings.effective_click_gain(), 0.0);
+
+        settings.set_click_volume_pct(100.0);
+        settings.set_master_muted(false);
+        assert!((settings.effective_volume() - 0.5).abs() < 1e-5);
+        assert!((settings.effective_click_gain() - 6.0).abs() < 1e-5);
+
+        settings.set_master_volume(f32::NAN);
+        assert_eq!(settings.master_volume(), 0.0);
+        settings.set_master_volume(1.8);
+        assert_eq!(settings.master_volume(), 1.0);
+    }
+
+    #[test]
+    fn test_settings_updates_observed_across_threads() {
+        let settings = Arc::new(AudioMixSettings::new(0.25, 40.0, false));
+        let reader_ref = settings.clone();
+
+        let writer = thread::spawn(move || {
+            settings.set_master_volume(0.8);
+            settings.set_master_muted(true);
+            settings.set_click_volume_pct(75.0);
+            settings.set_metronome_sound(MetronomeSound::Cowbell);
+        });
+        writer.join().unwrap();
+
+        let reader = thread::spawn(move || {
+            (
+                reader_ref.master_volume(),
+                reader_ref.is_master_muted(),
+                reader_ref.effective_volume(),
+                reader_ref.effective_click_gain(),
+                reader_ref.metronome_sound(),
+            )
+        });
+        let (vol, muted, eff_vol, click_gain, sound) = reader.join().unwrap();
+        assert!((vol - 0.8).abs() < 1e-6);
+        assert!(muted);
+        assert_eq!(eff_vol, 0.0);
+        assert!((click_gain - 4.5).abs() < 1e-5);
+        assert_eq!(sound, MetronomeSound::Cowbell);
+    }
+}

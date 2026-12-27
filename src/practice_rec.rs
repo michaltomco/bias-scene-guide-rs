@@ -7,6 +7,7 @@
 use crate::audio_io::{
     AudioPlayback, BiasPortStatus, PlaybackStream, WetAudioHub, WetEvent, WetSubscription,
 };
+use crate::audio_settings::AudioMixSettings;
 use crate::practice_groove::{analyze_groove_stereo, GrooveAnalysis};
 use crate::prefs::clamp_practice_latency_ms;
 use crate::rec_audio::WaveformPeaks;
@@ -1771,6 +1772,7 @@ pub struct PracticeRecEngine {
     wet_hub: WetAudioHub,
     playback: Arc<dyn AudioPlayback>,
     backing_factory: Arc<dyn BackingSourceFactory>,
+    audio_settings: Arc<AudioMixSettings>,
     subscription: Option<WetSubscription>,
     playback_stream: Option<Box<dyn PlaybackStream>>,
     capture_backing: Option<ActiveCaptureBacking>,
@@ -1788,16 +1790,34 @@ impl PracticeRecEngine {
         wet_hub: WetAudioHub,
         playback: Arc<dyn AudioPlayback>,
         backing_factory: Arc<dyn BackingSourceFactory>,
+        audio_settings: Arc<AudioMixSettings>,
     ) -> Self {
+        let mut session = PracticeSession::new();
+        session.mixer_mut().master_volume = audio_settings.master_volume();
+        session.mixer_mut().master_muted = audio_settings.is_master_muted();
         Self {
             wet_hub,
             playback,
             backing_factory,
+            audio_settings,
             subscription: None,
             playback_stream: None,
             capture_backing: None,
-            session: PracticeSession::new(),
+            session,
         }
+    }
+
+    #[cfg(test)]
+    pub fn audio_settings(&self) -> &Arc<AudioMixSettings> {
+        &self.audio_settings
+    }
+
+    fn sync_master_from_settings(&mut self) {
+        let vol = self.audio_settings.master_volume();
+        let muted = self.audio_settings.is_master_muted();
+        let m = self.session.mixer_mut();
+        m.master_volume = vol;
+        m.master_muted = muted;
     }
 
     fn stop_playback_and_backing(&mut self) {
@@ -2006,6 +2026,7 @@ impl PracticeRecEngine {
     }
 
     pub fn step_review(&mut self, chunk_frames: usize) -> Result<Vec<PracticeEvent>, String> {
+        self.sync_master_from_settings();
         let Some(stream) = self.playback_stream.as_mut() else {
             return Ok(Vec::new());
         };
@@ -2535,7 +2556,8 @@ mod tests {
         factory.insert_mix("no_bass", burst_stereo(frames, 0.4));
         factory.insert_mix("full", burst_stereo(frames, 0.8));
 
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone());
+        let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
+        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
         let mut cfg = loop_config("demo", 10.0, 12.0);
         cfg.locked = LockedPlaybackSettings::clamped(0.75, -2);
         engine.start_capture(cfg).unwrap();
@@ -2589,7 +2611,8 @@ mod tests {
         let frames = SAMPLE_RATE as usize * 2;
         factory.insert_mix("no_bass", burst_stereo(frames, 0.35));
 
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone());
+        let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
+        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
         let mut cfg = loop_config("ci-test", 4.0, 6.0);
         cfg.count_in_frames = 64;
         cfg.count_in_beat_frames = 32;
@@ -2639,7 +2662,8 @@ mod tests {
         let factory = Arc::new(FakeBackingSourceFactory::new());
         factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize * 2, 0.5));
 
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory);
+        let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
+        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
         engine.start_capture(loop_config("drop-test", 0.0, 2.0)).unwrap();
         assert!(engine.playback_stream.is_some());
         assert!(engine.capture_backing.is_some());
@@ -2713,5 +2737,62 @@ mod tests {
         assert!(pass.groove.avg_ms.abs() < 5.0);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn practice_review_observes_live_audio_mix_settings_updates() {
+        let fake_io = Arc::new(FakeAudioIo::ready_bias());
+        let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
+        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let frames = SAMPLE_RATE as usize * 2;
+        factory.insert_mix("no_bass", burst_stereo(frames, 0.8));
+
+        let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
+        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
+        assert!(Arc::ptr_eq(engine.audio_settings(), &settings));
+
+        // Seed a captured pass.
+        let cfg = loop_config("vol-test", 0.0, 2.0);
+        engine.start_capture(cfg).unwrap();
+        fake_io.push_frames(burst_stereo(frames, 0.2));
+        for _ in 0..50 {
+            let _ = engine.drain_wet_events();
+            if !engine.session().store().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.session().store().len(), 1);
+        engine.stop_capture();
+
+        engine.session_mut().mixer_mut().set_solo_mode(SoloMode::Mix);
+        engine.start_review("no_bass").unwrap();
+
+        // Full volume: 0.8 * 1.0 = 0.8
+        let off0 = fake_io.playback_frames().len();
+        engine.step_review(16).unwrap();
+        let p0 = fake_io.playback_frames();
+        assert!(p0[off0..].iter().all(|&s| (s - 0.8).abs() < 1e-5));
+
+        // Halve master volume via shared AudioMixSettings: 0.8 * 0.5 = 0.4
+        settings.set_master_volume(0.5);
+        let off1 = fake_io.playback_frames().len();
+        engine.step_review(16).unwrap();
+        let p1 = fake_io.playback_frames();
+        assert!(p1[off1..].iter().all(|&s| (s - 0.4).abs() < 1e-5));
+
+        // Mute via shared AudioMixSettings: 0.0
+        settings.set_master_muted(true);
+        let off2 = fake_io.playback_frames().len();
+        engine.step_review(16).unwrap();
+        let p2 = fake_io.playback_frames();
+        assert!(p2[off2..].iter().all(|&s| s == 0.0));
+
+        // Unmute via shared AudioMixSettings: restores 0.4
+        settings.set_master_muted(false);
+        let off3 = fake_io.playback_frames().len();
+        engine.step_review(16).unwrap();
+        let p3 = fake_io.playback_frames();
+        assert!(p3[off3..].iter().all(|&s| (s - 0.4).abs() < 1e-5));
     }
 }

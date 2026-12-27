@@ -21,9 +21,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     let init_bias_state = hypr::query_bias_state();
     win.set_default_size(init_card_w, init_card_h);
 
-    let init_live = LiveMixParams::new(Arc::new(Vec::new()), 0.5, prefs.metronome_volume as f32, false);
-    init_live.set_metronome_sound(prefs.metronome_sound);
-    let init_metro = PlayMetronome::new(player.clone(), init_live.clone());
+    let audio_settings = Arc::new(AudioMixSettings::new(
+        0.5,
+        prefs.metronome_volume as f32,
+        false,
+    ));
+    audio_settings.set_metronome_sound(prefs.metronome_sound);
+    let init_live = LiveMixParams::new(Arc::new(Vec::new()), audio_settings.clone());
+    let init_metro = PlayMetronome::new(player.clone(), audio_settings.clone());
 
     let practice_audio_io = Arc::new(crate::audio_io::PipeWireAudioIo::new());
     let practice_wet_hub =
@@ -250,6 +255,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         play_metro: init_metro,
+        audio_settings,
         rec_open: false,
         rec_engine: LoopRecorderEngine::new(),
         rec_preview: PreviewPlayer::new(),

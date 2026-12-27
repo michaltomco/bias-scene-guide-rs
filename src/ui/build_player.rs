@@ -272,11 +272,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let v = sc.value();
         let a = app_vv.borrow();
         a.player.set_volume(v);
-        a.rec_live.set_volume((v / 100.0) as f32);
+        a.audio_settings.set_master_volume((v / 100.0) as f32);
         vp_c.set_text(&format!("{}%", v.round() as i32));
         if a.player.muted() && v > 0.5 {
             a.player.set_mute(false);
-            a.rec_live.muted.store(false, Ordering::Relaxed);
+            a.audio_settings.set_master_muted(false);
         }
         refresh_playback_vol_widgets(&a);
     });
@@ -675,7 +675,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         {
             let mut a = app_mv.borrow_mut();
             a.metronome_volume = v as i32;
-            a.rec_live.set_click_volume_pct(v as f32);
+            a.audio_settings.set_click_volume_pct(v as f32);
             refresh_metro_dropdown_widgets(&a);
         }
         schedule_prefs_save(&app_mv, false);
