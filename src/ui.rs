@@ -1079,6 +1079,33 @@ fn schedule_reposition_toolbar_dropdowns(app: &Rc<RefCell<App>>) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabsLoadAction {
+    Skip,
+    RecomputeSlots,
+    ParseFile,
+}
+
+fn plan_song_tabs_load(
+    force_reload: bool,
+    has_file: bool,
+    has_score: bool,
+    cached_key: Option<&(String, PathBuf, Option<u64>)>,
+    next_key: &(String, PathBuf, Option<u64>),
+) -> TabsLoadAction {
+    if !has_file {
+        return TabsLoadAction::Skip;
+    }
+    if !force_reload && cached_key == Some(next_key) {
+        return if has_score {
+            TabsLoadAction::RecomputeSlots
+        } else {
+            TabsLoadAction::Skip
+        };
+    }
+    TabsLoadAction::ParseFile
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct TimelineLoopBrackets {
     inactive: Vec<(f64, f64)>,
@@ -5542,6 +5569,7 @@ fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
     let is_preroll = {
         let mut a = app.borrow_mut();
         a.last_loop_check_pos = None;
+        ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
         let plan = metronome::plan_loop_count_in(&grid, loop_start_s, a.loop_silent_count_in);
         let mode = plan.mode;
@@ -5627,6 +5655,7 @@ fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
         a.last_loop_check_pos = None;
         a.player.clear_ab_loop(false);
     } else if let Some(l) = selected_saved_loop(a).cloned() {
+        ensure_song_tabs_loaded(a);
         let tab_grid = current_tab_beat_grid(a);
         let (la, lb) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
         a.loop_range = Some((la, lb));
@@ -5695,6 +5724,7 @@ fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
             a.selected_loop_id = Some(loop_id.to_string());
             a.loop_enabled = true;
             if a.cur_playing && a.loop_count_in {
+                ensure_song_tabs_loaded(&mut a);
                 let tab_grid = current_tab_beat_grid(&a);
                 let (la, _) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
                 sync_active_loop_to_player(&mut a, false);
@@ -5725,6 +5755,7 @@ fn add_loop_from_range(
         let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
             return;
         };
+        ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
         let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
             return;
@@ -5782,7 +5813,8 @@ fn add_loop_from_range(
 
 fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
     let span = {
-        let a = app.borrow();
+        let mut a = app.borrow_mut();
+        ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
         if grid.is_empty() {
             return;
@@ -5798,6 +5830,31 @@ fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
     add_loop_from_range(app, span.0, span.1, false, None);
 }
 
+fn compute_nudged_loop(
+    cur: &SavedLoop,
+    grid: &metronome::BeatGrid,
+    is_start: bool,
+    delta_beats: isize,
+) -> Option<SavedLoop> {
+    let (cur_start, cur_end) = metronome::resolve_saved_loop_bounds(cur, Some(grid));
+    let (s_step, e_step) = if is_start {
+        grid.step_range_start(cur_start, cur_end, delta_beats)?
+    } else {
+        grid.step_range_end(cur_start, cur_end, delta_beats)?
+    };
+    if (s_step.start_s - cur_start).abs() < 1e-4 && (e_step.end_s - cur_end).abs() < 1e-4 {
+        return None;
+    }
+    Some(SavedLoop {
+        id: cur.id.clone(),
+        label: cur.label.clone(),
+        start_s: s_step.start_s,
+        end_s: e_step.end_s,
+        start_coord: s_step.to_coord(),
+        end_coord: e_step.to_coord(),
+    })
+}
+
 fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isize) {
     let updated = {
         let mut a = app.borrow_mut();
@@ -5807,26 +5864,10 @@ fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isiz
         let Some(cur) = selected_saved_loop(&a).cloned() else {
             return;
         };
+        ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
-        let (cur_start, cur_end) = metronome::resolve_saved_loop_bounds(&cur, Some(&grid));
-        let stepped = if is_start {
-            grid.step_range_start(cur_start, cur_end, delta_beats)
-        } else {
-            grid.step_range_end(cur_start, cur_end, delta_beats)
-        };
-        let Some((s_step, e_step)) = stepped else {
+        let Some(next) = compute_nudged_loop(&cur, &grid, is_start, delta_beats) else {
             return;
-        };
-        if (s_step.start_s - cur_start).abs() < 1e-4 && (e_step.end_s - cur_end).abs() < 1e-4 {
-            return;
-        }
-        let next = SavedLoop {
-            id: cur.id.clone(),
-            label: cur.label.clone(),
-            start_s: s_step.start_s,
-            end_s: e_step.end_s,
-            start_coord: s_step.to_coord(),
-            end_coord: e_step.to_coord(),
         };
         match a.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
@@ -6061,7 +6102,8 @@ fn set_loop_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         close_tab_popups(app);
         {
-            let a = app.borrow();
+            let mut a = app.borrow_mut();
+            ensure_song_tabs_loaded(&mut a);
             update_loop_controls(&a);
         }
         rebuild_loop_rows(app);
@@ -6132,6 +6174,7 @@ fn show_loop_hover(app: &Rc<RefCell<App>>) {
         let should_open = a.loop_hover.on_hover_enter_btn(blocked);
         a.loop_open = should_open;
         if should_open && !was_open {
+            ensure_song_tabs_loaded(&mut a);
             update_loop_controls(&a);
             show_toolbar_dropdown(app, &a, ToolbarDropdown::Looper, true);
         }
@@ -6178,10 +6221,16 @@ fn schedule_loop_hover_close(app: &Rc<RefCell<App>>) {
 
 fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
     let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur, tab_grid) = {
-        let a = app.borrow();
+        let mut a = app.borrow_mut();
         let Some(rb) = a.loop_rows_box.clone() else {
             return;
         };
+        if a.saved_loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+        {
+            ensure_song_tabs_loaded(&mut a);
+        }
         let d = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
@@ -6356,6 +6405,10 @@ fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
 }
 
 fn recompute_tab_slots(a: &mut App) {
+    recompute_tab_slots_inner(a, true);
+}
+
+fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
     let Some(ref song) = a.song.clone() else {
         a.tab_slots.clear();
         a.tab_view_sig = None;
@@ -6387,7 +6440,7 @@ fn recompute_tab_slots(a: &mut App) {
         tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
         tc.set_state(a.cur_pos);
     }
-    if a.selected_loop_id.is_some() {
+    if sync_loop_player && a.selected_loop_id.is_some() {
         sync_active_loop_to_player(a, false);
     } else {
         sync_tab_loops(a);
@@ -6432,11 +6485,20 @@ fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
 }
 
 fn load_song_tabs_state(a: &mut App, force_reload: bool) {
+    load_song_tabs_state_inner(a, force_reload, true);
+}
+
+fn ensure_song_tabs_loaded(a: &mut App) {
+    load_song_tabs_state_inner(a, false, false);
+}
+
+fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
     let Some(ref song) = a.song.clone() else {
         a.tab_score = None;
         a.tab_score_key = None;
         a.tab_base_slots.clear();
         a.tab_slots.clear();
+        a.tab_view_sig = None;
         return;
     };
     let tcfg = a.catalog.song_tabs_cfg(&song.slug);
@@ -6445,20 +6507,32 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
         a.tab_score_key = None;
         a.tab_base_slots.clear();
         a.tab_slots.clear();
+        a.tab_view_sig = None;
         set_tab_status(a, "");
         return;
     }
     let tab_path = songs_dir_path().join(&tcfg.file);
     let key = (song.slug.clone(), tab_path.clone(), mtime_secs(&tab_path));
-    if !force_reload && a.tab_score_key.as_ref() == Some(&key) && a.tab_score.is_some() {
-        recompute_tab_slots(a);
-        return;
+    match plan_song_tabs_load(
+        force_reload,
+        !tcfg.file.is_empty(),
+        a.tab_score.is_some(),
+        a.tab_score_key.as_ref(),
+        &key,
+    ) {
+        TabsLoadAction::Skip => return,
+        TabsLoadAction::RecomputeSlots => {
+            recompute_tab_slots_inner(a, sync_loop_player);
+            return;
+        }
+        TabsLoadAction::ParseFile => {}
     }
     if !tab_path.is_file() {
         a.tab_score = None;
         a.tab_score_key = Some(key);
         a.tab_base_slots.clear();
         a.tab_slots.clear();
+        a.tab_view_sig = None;
         set_tab_status(a, &format!("Missing local Tabs: {}", tcfg.file));
         return;
     }
@@ -6477,13 +6551,14 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
             a.tab_base_slots = slots;
             a.tab_view_sig = None;
             set_tab_status(a, "");
-            recompute_tab_slots(a);
+            recompute_tab_slots_inner(a, sync_loop_player);
         }
         Err(e) => {
             a.tab_score = None;
             a.tab_score_key = Some(key);
             a.tab_base_slots.clear();
             a.tab_slots.clear();
+            a.tab_view_sig = None;
             set_tab_status(a, &format!("Failed to read Tabs: {}", e));
         }
     }
@@ -12214,6 +12289,12 @@ fn render_song_info(
                     ab.set_sensitive(!a.markers.is_empty());
                 }
             }
+            if a.saved_loops
+                .iter()
+                .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+            {
+                ensure_song_tabs_loaded(&mut a);
+            }
             if loops_changed {
                 sync_active_loop_to_player(&mut a, false);
             } else {
@@ -12312,6 +12393,8 @@ fn render_song_info(
         a.tab_loop_pick = TabLoopPick::Idle;
         a.tab_score = None;
         a.tab_score_key = None;
+        a.tab_base_slots.clear();
+        a.tab_slots.clear();
         a.tab_view_sig = None;
         a.rec_open = false;
         a.rec_anim_active = false;
@@ -12729,6 +12812,7 @@ fn render_song_info(
         refresh_songs_add_btn(&a);
         a.layout = Some(lkey);
         a.size = (init_card_w, init_card_h);
+        load_song_tabs_state(&mut a, false);
         refresh_bias_btn(&a);
         a.win.set_child(Some(&card_overlay));
     }
@@ -13789,6 +13873,186 @@ mod tests {
         let on_whole = resolve_timeline_loop_brackets(true, &loops, None, None);
         assert!(on_whole.active.is_none());
         assert_eq!(on_whole.inactive, vec![(0.0, 8.0), (16.0, 24.0)]);
+
+        // With a shifted Tabs BeatGrid, coord-bearing Loops follow the current grid while
+        // timestamp-only Loops keep their saved timestamps.
+        let shifted_grid = mk_test_tabs_grid(
+            &[
+                (1, 4, 4, 1.5, 3.5),
+                (2, 4, 4, 3.5, 5.5),
+                (3, 4, 4, 5.5, 7.5),
+                (4, 4, 4, 7.5, 9.5),
+            ],
+            25.0,
+        );
+        let on_shifted = resolve_timeline_loop_brackets(true, &loops, Some("l1"), Some(&shifted_grid));
+        assert_eq!(on_shifted.active, Some((1.5, 9.5)));
+        assert_eq!(on_shifted.inactive, vec![(16.0, 24.0)]);
+    }
+
+    #[test]
+    fn test_plan_song_tabs_load_cache_and_retry_behavior() {
+        let key_v1 = ("schism".to_string(), PathBuf::from("/tmp/schism.gp5"), Some(100));
+        let key_v2 = ("schism".to_string(), PathBuf::from("/tmp/schism.gp5"), Some(200));
+        let other_song = ("lateralus".to_string(), PathBuf::from("/tmp/lat.gp5"), Some(100));
+
+        // No configured Tabs file -> skip even on force reload
+        assert_eq!(
+            plan_song_tabs_load(false, false, false, None, &key_v1),
+            TabsLoadAction::Skip
+        );
+        assert_eq!(
+            plan_song_tabs_load(true, false, true, Some(&key_v1), &key_v1),
+            TabsLoadAction::Skip
+        );
+
+        // First access before opening Tabs -> parse file
+        assert_eq!(
+            plan_song_tabs_load(false, true, false, None, &key_v1),
+            TabsLoadAction::ParseFile
+        );
+
+        // Cached valid score for same (slug, path, mtime) -> recompute slots only
+        assert_eq!(
+            plan_song_tabs_load(false, true, true, Some(&key_v1), &key_v1),
+            TabsLoadAction::RecomputeSlots
+        );
+
+        // Cached failed/missing attempt for same (slug, path, mtime) -> skip retrying
+        assert_eq!(
+            plan_song_tabs_load(false, true, false, Some(&key_v1), &key_v1),
+            TabsLoadAction::Skip
+        );
+
+        // Force reload retries even when failed attempt was cached
+        assert_eq!(
+            plan_song_tabs_load(true, true, false, Some(&key_v1), &key_v1),
+            TabsLoadAction::ParseFile
+        );
+
+        // Changed mtime or Song slug -> parse again
+        assert_eq!(
+            plan_song_tabs_load(false, true, true, Some(&key_v1), &key_v2),
+            TabsLoadAction::ParseFile
+        );
+        assert_eq!(
+            plan_song_tabs_load(false, true, false, Some(&key_v1), &key_v2),
+            TabsLoadAction::ParseFile
+        );
+        assert_eq!(
+            plan_song_tabs_load(false, true, true, Some(&key_v1), &other_song),
+            TabsLoadAction::ParseFile
+        );
+    }
+
+    fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metronome::BeatGrid {
+        let mut measures = Vec::new();
+        let mut slots = Vec::new();
+        for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
+            measures.push(crate::gp_parser::TabMeasure {
+                index: idx,
+                bar_number,
+                time_num: num,
+                time_den: den,
+                tempo_bpm: 120.0,
+                tempo_changes: vec![],
+                repeat_start: false,
+                repeat_end: 0,
+                alt_endings: vec![],
+                section: String::new(),
+                beats: vec![],
+            });
+            slots.push(PlaybackSlot {
+                slot_idx: idx,
+                measure_idx: idx,
+                bar_number,
+                pass_num: 1,
+                beat_quarters: num as f64 * (4.0 / den as f64),
+                nominal_duration: e - s,
+                start_time: s,
+                end_time: e,
+            });
+        }
+        let score = TabScore {
+            title: "Mixed".to_string(),
+            artist: "Test".to_string(),
+            bar_count: measures.len(),
+            source_path: String::new(),
+            parts: vec![crate::gp_parser::TabPart {
+                index: 0,
+                name: "Bass".to_string(),
+                is_percussion: false,
+                is_fretted: true,
+                string_count: 4,
+                tuning_midi: vec![43, 38, 33, 28],
+                tuning_labels: vec!["G".into(), "D".into(), "A".into(), "E".into()],
+                measures,
+            }],
+        };
+        metronome::build_beat_grid_from_tabs(&score, &slots, 0, dur)
+    }
+
+    #[test]
+    fn test_compute_nudged_loop_preserves_coords_on_tabs_grid() {
+        // Mixed-meter grid shifted by +1.0s offset (e.g. after a Sync Anchor or offset update)
+        let grid = mk_test_tabs_grid(
+            &[
+                (1, 4, 4, 1.0, 3.0),   // 4 beats @ 0.5s
+                (2, 5, 8, 3.0, 4.25),  // 5 beats @ 0.25s
+            ],
+            5.0,
+        );
+        // Saved loop has stale unshifted start_s/end_s, but valid bar/beat coords for Bar 1 beat 1 – Bar 2 beat 2
+        let cur = SavedLoop {
+            id: "l1".to_string(),
+            label: "Bar 1.1 – 2.2".to_string(),
+            start_s: 0.0,
+            end_s: 2.5,
+            start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
+            end_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 2 }),
+        };
+
+        // Nudging end +1 beat steps from Bar 2 beat 2 -> Bar 2 beat 3 on the shifted 5/8 bar
+        let nudged_end = compute_nudged_loop(&cur, &grid, false, 1).expect("nudged end");
+        assert!((nudged_end.start_s - 1.0).abs() < 1e-6);
+        assert!((nudged_end.end_s - 3.75).abs() < 1e-6);
+        assert_eq!(
+            nudged_end.start_coord,
+            Some(LoopCoord { bar: 1, pass: 1, beat: 1 })
+        );
+        assert_eq!(
+            nudged_end.end_coord,
+            Some(LoopCoord { bar: 2, pass: 1, beat: 3 })
+        );
+
+        // Nudging start +1 beat steps from Bar 1 beat 1 -> Bar 1 beat 2 preserving coords
+        let nudged_start = compute_nudged_loop(&nudged_end, &grid, true, 1).expect("nudged start");
+        assert!((nudged_start.start_s - 1.5).abs() < 1e-6);
+        assert!((nudged_start.end_s - 3.75).abs() < 1e-6);
+        assert_eq!(
+            nudged_start.start_coord,
+            Some(LoopCoord { bar: 1, pass: 1, beat: 2 })
+        );
+        assert_eq!(
+            nudged_start.end_coord,
+            Some(LoopCoord { bar: 2, pass: 1, beat: 3 })
+        );
+
+        // Fallback drum-onset/default grid continues to work without coords
+        let fallback_beats = metronome::build_beat_schedule(None, &[], 0, 120.0, 4.0);
+        let fallback_grid = metronome::build_beat_grid_from_beats(&fallback_beats, 4.0);
+        let fb_loop = SavedLoop {
+            id: "fb1".to_string(),
+            label: "0:00 – 0:02".to_string(),
+            start_s: 0.0,
+            end_s: 2.0,
+            start_coord: None,
+            end_coord: None,
+        };
+        let fb_nudged = compute_nudged_loop(&fb_loop, &fallback_grid, false, 1).expect("fb nudge");
+        assert!((fb_nudged.end_s - 2.5).abs() < 1e-6);
+        assert_eq!(fb_nudged.start_coord, None);
+        assert_eq!(fb_nudged.end_coord, None);
     }
 
     #[test]
