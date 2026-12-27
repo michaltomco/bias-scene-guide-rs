@@ -43,87 +43,50 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, link_box, items, prefixes_by_slug, explicit_links_by_slug, auto_rematch_by_slug, expanded_has_copyable, pc_map, cur_uuid, cur_set_id, cur_slug, cur_expand, active_puuid, active_pname, active_bname, active_set_some, active_is_linked_to_cur, active_song_opt) = {
+    let (rows_box, link_box, proj, cur_uuid, cur_set_id, cur_slug, cur_expand) = {
         let a = app.borrow();
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
         };
         let all_p = BiasLibrary::global().list_presets();
-        let items = a.catalog.list_playable_songs(&all_p);
-        let cur_slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
-        let mut prefixes_by_slug = std::collections::HashMap::new();
-        let mut linked_songs_cache: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        let mut explicit_links_by_slug: std::collections::HashMap<String, std::collections::HashSet<String>> =
-            std::collections::HashMap::new();
-        let mut auto_rematch_by_slug: std::collections::HashMap<String, std::collections::HashSet<String>> =
-            std::collections::HashMap::new();
-        for item in &items {
-            let prefixes = a.catalog.song_match_prefixes(&item.slug);
-            let mut unlinkable = std::collections::HashSet::new();
-            let mut auto_rematch = std::collections::HashSet::new();
-            for p in item.linked.bass.iter().chain(item.linked.guitar.iter()) {
-                let linked_slugs = linked_songs_cache
-                    .entry(p.uuid.clone())
-                    .or_insert_with(|| a.catalog.preset_linked_songs(&p.uuid));
-                if linked_slugs.iter().any(|s| s == &item.slug) {
-                    let will_re_auto_match = linked_slugs.len() == 1
-                        && linked_slugs[0] == item.slug
-                        && bias_library::ai_bank_instrument(&p.bank).is_some()
-                        && song_catalog::extract_preset_model_suffix(&p.name, &item.title, &prefixes)
-                            .is_some();
-                    if will_re_auto_match {
-                        auto_rematch.insert(p.uuid.clone());
-                    } else {
-                        unlinkable.insert(p.uuid.clone());
-                    }
-                }
-            }
-            prefixes_by_slug.insert(item.slug.clone(), prefixes);
-            explicit_links_by_slug.insert(item.slug.clone(), unlinkable);
-            auto_rematch_by_slug.insert(item.slug.clone(), auto_rematch);
-        }
-        let expanded_has_copyable = a
-            .songs_expand
-            .as_deref()
-            .map(|sl| a.catalog.has_copyable_preset_sets(sl, &all_p))
-            .unwrap_or(false);
-        let active_is_linked_to_cur = !a.preset_uuid.is_empty()
-            && !cur_slug.is_empty()
-            && linked_songs_cache
-                .entry(a.preset_uuid.clone())
-                .or_insert_with(|| a.catalog.preset_linked_songs(&a.preset_uuid))
-                .iter()
-                .any(|s| s == &cur_slug);
         let pc_m = BiasLibrary::global().load_preset_pc_map();
+        let cur_slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
+        let proj = a.catalog.song_picker_projection(
+            &all_p,
+            &pc_m,
+            song_catalog::SongPickerActive {
+                song_slug: if cur_slug.is_empty() {
+                    None
+                } else {
+                    Some(cur_slug.as_str())
+                },
+                preset_uuid: &a.preset_uuid,
+                preset_name: &a.preset_name,
+                preset_bank: &a.preset_bank,
+                preset_set_active: a.active_preset_set.is_some(),
+            },
+        );
         (
             rb,
             lb,
-            items,
-            prefixes_by_slug,
-            explicit_links_by_slug,
-            auto_rematch_by_slug,
-            expanded_has_copyable,
-            pc_m,
+            proj,
             a.preset_uuid.clone(),
             a.active_preset_set.as_ref().map(|s| s.id.clone()),
             cur_slug,
             a.songs_expand.clone(),
-            a.preset_uuid.clone(),
-            a.preset_name.clone(),
-            a.preset_bank.clone(),
-            a.active_preset_set.is_some(),
-            active_is_linked_to_cur,
-            a.song.clone(),
         )
     };
     clear_box(&rows_box);
-    if items.is_empty() {
-        let empty = Label::builder().label("No playable songs found").xalign(0.5).hexpand(true).build();
+    if proj.songs.is_empty() {
+        let empty = Label::builder()
+            .label("No playable songs found")
+            .xalign(0.5)
+            .hexpand(true)
+            .build();
         empty.add_css_class("edit-empty");
         rows_box.append(&empty);
     }
-    for item in items {
+    for item in proj.songs {
         let expanded = cur_expand.as_deref() == Some(item.slug.as_str());
         let btn = Button::new();
         btn.add_css_class("song-row");
@@ -134,7 +97,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         }
         let row = gtk4::Box::new(Orientation::Horizontal, 6);
         row.set_hexpand(true);
-        let tl = Label::builder().label(&item.title).xalign(0.0).hexpand(true).build();
+        let tl = Label::builder()
+            .label(&item.title)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
         tl.add_css_class("song-row-title");
         tl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
         row.append(&tl);
@@ -163,22 +130,13 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         rows_box.append(&btn);
 
         if expanded {
-            let prefixes = prefixes_by_slug
-                .get(&item.slug)
-                .cloned()
-                .unwrap_or_default();
-            let setups = song_catalog::partition_song_setups(&item.linked, &item.preset_sets);
             let sub = gtk4::Box::new(Orientation::Vertical, 3);
             sub.add_css_class("song-presets-sub");
-            let mut missing_pc = false;
+            let err_lbl = Label::builder().xalign(0.0).wrap(true).visible(false).build();
+            err_lbl.add_css_class("pset-err-lbl");
 
-            for pset in &setups.sets {
-                let inst_lbl = if pset.instrument == "guitar" { "Guitar" } else { "Bass" };
-                let short = song_catalog::preset_short_label(&pset.label, &item.title, &prefixes);
-                let has_all_pc = !pset.has_missing_pc(&pc_map);
-                if !has_all_pc {
-                    missing_pc = true;
-                }
+            for set_row in &item.preset_sets {
+                let pset = &set_row.set;
                 let ib = Button::new();
                 ib.add_css_class("song-sub-item");
                 ib.set_focusable(false);
@@ -187,16 +145,20 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     ib.add_css_class("song-row-on");
                 }
                 let ir = gtk4::Box::new(Orientation::Horizontal, 6);
-                let il = Label::builder().label(&short).xalign(0.0).hexpand(true).build();
+                let il = Label::builder()
+                    .label(&set_row.short_label)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .build();
                 il.add_css_class("song-row-title");
                 il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                 ir.append(&il);
                 let cap_pill = Label::builder()
-                    .label(format!("{} · {}", inst_lbl, pset.scene_count()))
+                    .label(format!("{} · {}", set_row.instrument_label, set_row.scene_count))
                     .build();
                 cap_pill.add_css_class("song-pill");
                 ir.append(&cap_pill);
-                if !has_all_pc {
+                if set_row.has_missing_pc {
                     let warn_pill = Label::builder().label("Sync MIDI").build();
                     warn_pill.add_css_class("song-pill");
                     warn_pill.add_css_class("song-pill-warn");
@@ -206,13 +168,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 let app_p = app.clone();
                 let sl_p = item.slug.clone();
                 let set_clone = pset.clone();
-                let member0_bank = item
-                    .linked
-                    .get(&pset.instrument)
-                    .iter()
-                    .find(|p| pset.member_uuids.first().map(|u| u.as_str()) == Some(p.uuid.as_str()))
-                    .map(|p| p.bank.clone())
-                    .unwrap_or_else(|| if pset.instrument == "guitar" { "AI Guitar".to_string() } else { "AI Bass".to_string() });
+                let member0_bank = set_row.member0_bank.clone();
                 ib.connect_clicked(move |_| {
                     set_songs_open(&app_p, false);
                     let member0_uuid = set_clone.member_uuids.first().cloned().unwrap_or_default();
@@ -328,21 +284,9 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 }
             }
 
-            let mut effects = Vec::new();
-            for p in &setups.standalone_bass {
-                effects.push(("bass", p.clone()));
-            }
-            for p in &setups.standalone_guitar {
-                effects.push(("guitar", p.clone()));
-            }
-
-            for (ik, pinfo) in effects {
-                let inst_lbl = if ik == "guitar" { "Guitar" } else { "Bass" };
-                let short = song_catalog::preset_short_label(&pinfo.name, &item.title, &prefixes);
-                let has_pc = pc_map.contains_key(&pinfo.uuid);
-                if !has_pc {
-                    missing_pc = true;
-                }
+            for prow in &item.standalone_presets {
+                let pinfo = &prow.preset;
+                let ik = prow.instrument.clone();
                 let ib = Button::new();
                 ib.add_css_class("song-sub-item");
                 ib.set_focusable(false);
@@ -351,13 +295,23 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     ib.add_css_class("song-row-on");
                 }
                 let ir = gtk4::Box::new(Orientation::Horizontal, 6);
-                let il = Label::builder().label(&short).xalign(0.0).hexpand(true).build();
+                let il = Label::builder()
+                    .label(&prow.short_label)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .build();
                 il.add_css_class("song-row-title");
                 il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                 ir.append(&il);
-                let pill = Label::builder().label(if has_pc { inst_lbl } else { "Sync MIDI" }).build();
+                let pill = Label::builder()
+                    .label(if prow.has_pc {
+                        prow.instrument_label.as_str()
+                    } else {
+                        "Sync MIDI"
+                    })
+                    .build();
                 pill.add_css_class("song-pill");
-                if !has_pc {
+                if !prow.has_pc {
                     pill.add_css_class("song-pill-warn");
                 }
                 ir.append(&pill);
@@ -384,7 +338,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         a.song.as_ref().map(|s| s.slug == sl_p).unwrap_or(false)
                     };
                     if same {
-                        set_timeline_inst(&app_p, ik);
+                        set_timeline_inst(&app_p, &ik);
                         let (edit_open, loop_open) = {
                             let mut a = app_p.borrow_mut();
                             let markers = a.active_timeline_markers();
@@ -410,7 +364,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     } else {
                         let info_opt = {
                             let a = app_p.borrow();
-                            a.catalog.load_song_by_slug(&sl_p, &BiasLibrary::global().list_presets(), ik)
+                            a.catalog.load_song_by_slug(&sl_p, &BiasLibrary::global().list_presets(), &ik)
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
@@ -428,64 +382,71 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     refresh_player_widgets(&app_p.borrow());
                     maybe_auto_switch(&app_p, true);
                 });
-                let is_explicit_link = explicit_links_by_slug
-                    .get(&item.slug)
-                    .map(|s| s.contains(&pinfo.uuid))
-                    .unwrap_or(false);
-                let is_auto_rematch = auto_rematch_by_slug
-                    .get(&item.slug)
-                    .map(|s| s.contains(&pinfo.uuid))
-                    .unwrap_or(false);
-                if is_auto_rematch {
-                    ib.set_tooltip_text(Some(
-                        "Auto-matched to this Song by title/prefix (cannot unlink)",
-                    ));
-                }
-                if is_explicit_link {
-                    let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
-                    row_wrap.add_css_class("pset-row-box");
-                    ib.set_hexpand(true);
-                    row_wrap.append(&ib);
-                    let unlink_btn = Button::with_label("×");
-                    unlink_btn.add_css_class("edit-del");
-                    unlink_btn.set_tooltip_text(Some("Unlink Preset from this Song"));
-                    unlink_btn.set_focusable(false);
-                    unlink_btn.set_focus_on_click(false);
-                    let app_u = app.clone();
-                    let sl_u = item.slug.clone();
-                    let uuid_u = pinfo.uuid.clone();
-                    unlink_btn.connect_clicked(move |_| {
-                        let res = {
-                            let mut a = app_u.borrow_mut();
-                            a.catalog.unlink_preset_from_song(&uuid_u, &sl_u)
+                match prow.link_kind {
+                    song_catalog::PresetLinkKind::AutoRematch => {
+                        ib.set_tooltip_text(Some(
+                            "Auto-matched to this Song by title/prefix (cannot unlink)",
+                        ));
+                        sub.append(&ib);
+                    }
+                    song_catalog::PresetLinkKind::AutoMatched => {
+                        sub.append(&ib);
+                    }
+                    song_catalog::PresetLinkKind::ExplicitUnlinkable => {
+                        let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
+                        row_wrap.add_css_class("pset-row-box");
+                        ib.set_hexpand(true);
+                        row_wrap.append(&ib);
+                        let unlink_btn = Button::with_label("×");
+                        unlink_btn.add_css_class("edit-del");
+                        let tip = if prow.shared_song_slugs.is_empty() {
+                            "Unlink Preset from this Song".to_string()
+                        } else {
+                            format!(
+                                "Unlink Preset from this Song (also linked to {})",
+                                prow.shared_song_slugs.join(", ")
+                            )
                         };
-                        match res {
-                            Ok(removed) => {
-                                if removed {
-                                    let mut a = app_u.borrow_mut();
-                                    if a.preset_uuid == uuid_u
-                                        && a.active_preset_set.is_none()
-                                        && a.active_preset_linked_slug == sl_u
-                                    {
-                                        a.active_preset_linked_slug.clear();
+                        unlink_btn.set_tooltip_text(Some(&tip));
+                        unlink_btn.set_focusable(false);
+                        unlink_btn.set_focus_on_click(false);
+                        let app_u = app.clone();
+                        let sl_u = item.slug.clone();
+                        let uuid_u = pinfo.uuid.clone();
+                        let err_c = err_lbl.clone();
+                        unlink_btn.connect_clicked(move |_| {
+                            let res = {
+                                let mut a = app_u.borrow_mut();
+                                a.catalog.unlink_preset_from_song(&uuid_u, &sl_u)
+                            };
+                            match res {
+                                Ok(removed) => {
+                                    if removed {
+                                        let mut a = app_u.borrow_mut();
+                                        if a.preset_uuid == uuid_u
+                                            && a.active_preset_set.is_none()
+                                            && a.active_preset_linked_slug == sl_u
+                                        {
+                                            a.active_preset_linked_slug.clear();
+                                        }
+                                        a.auto_last_key = None;
+                                        drop(a);
+                                        rebuild_songs_rows(&app_u);
+                                        refresh_player_widgets(&app_u.borrow());
                                     }
-                                    a.auto_last_key = None;
-                                    drop(a);
-                                    rebuild_songs_rows(&app_u);
-                                    refresh_player_widgets(&app_u.borrow());
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "failed to unlink preset '{uuid_u}' from '{sl_u}': {e}"
+                                    );
+                                    err_c.set_label(&format!("Failed to unlink Preset: {e}"));
+                                    err_c.set_visible(true);
                                 }
                             }
-                            Err(e) => {
-                                eprintln!(
-                                    "failed to unlink preset '{uuid_u}' from '{sl_u}': {e}"
-                                );
-                            }
-                        }
-                    });
-                    row_wrap.append(&unlink_btn);
-                    sub.append(&row_wrap);
-                } else {
-                    sub.append(&ib);
+                        });
+                        row_wrap.append(&unlink_btn);
+                        sub.append(&row_wrap);
+                    }
                 }
             }
 
@@ -495,7 +456,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             new_set_btn.set_hexpand(true);
             new_set_btn.set_focusable(false);
             new_set_btn.set_focus_on_click(false);
-            let nsl = Label::builder().label("+ New Preset Set…").xalign(0.0).hexpand(true).build();
+            let nsl = Label::builder()
+                .label("+ New Preset Set…")
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
             nsl.add_css_class("song-sub-new");
             new_set_btn.set_child(Some(&nsl));
             let app_ns = app.clone();
@@ -511,8 +476,8 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             copy_set_btn.add_css_class("song-sub-item");
             copy_set_btn.set_focusable(false);
             copy_set_btn.set_focus_on_click(false);
-            copy_set_btn.set_sensitive(expanded_has_copyable);
-            copy_set_btn.set_tooltip_text(Some(if expanded_has_copyable {
+            copy_set_btn.set_sensitive(item.has_copyable_sets);
+            copy_set_btn.set_tooltip_text(Some(if item.has_copyable_sets {
                 "Copy a Preset Set from another Song"
             } else {
                 "No Preset Sets on other Songs to copy."
@@ -534,7 +499,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             none_btn.add_css_class("song-sub-item");
             none_btn.set_focusable(false);
             none_btn.set_focus_on_click(false);
-            let nl = Label::builder().label("No preset").xalign(0.0).hexpand(true).build();
+            let nl = Label::builder()
+                .label("No preset")
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
             nl.add_css_class("song-row-dur");
             none_btn.set_child(Some(&nl));
             let app_n = app.clone();
@@ -600,7 +569,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             resep_btn.add_css_class("song-sub-item");
             resep_btn.set_focusable(false);
             resep_btn.set_focus_on_click(false);
-            let rl = Label::builder().label("Re-separate Audio Mixes…").xalign(0.0).hexpand(true).build();
+            let rl = Label::builder()
+                .label("Re-separate Audio Mixes…")
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
             rl.add_css_class("song-row-dur");
             resep_btn.set_child(Some(&rl));
             let app_rs = app.clone();
@@ -612,7 +585,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             });
             sub.append(&resep_btn);
 
-            if missing_pc {
+            if item.has_missing_pc {
                 let hint = Label::builder()
                     .label("Close BIAS FX 2, run `./sync-data sync-midi --live`, and relaunch to switch presets via MIDI.")
                     .xalign(0.0)
@@ -622,51 +595,52 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 hint.set_margin_top(2);
                 sub.append(&hint);
             }
+            sub.append(&err_lbl);
             rows_box.append(&sub);
         }
     }
 
     clear_box(&link_box);
-    if let Some(ref s) = active_song_opt {
-        if !active_set_some && !active_puuid.is_empty() && !active_is_linked_to_cur {
-            link_box.set_visible(true);
-            let il = if song_catalog::infer_instrument_from_bank(&active_bname) == "guitar" {
-                "Guitar"
-            } else {
-                "Bass"
+    if let Some(ca) = proj.connect_active {
+        link_box.set_visible(true);
+        let lb = Button::with_label(&format!(
+            "Connect \"{}\" ({}) to this song",
+            ca.preset_name, ca.instrument_label
+        ));
+        lb.add_css_class("song-link-btn");
+        lb.set_focusable(false);
+        lb.set_focus_on_click(false);
+        let link_err_lbl = Label::builder().xalign(0.0).wrap(true).visible(false).build();
+        link_err_lbl.add_css_class("pset-err-lbl");
+        let app_l = app.clone();
+        let pu = ca.preset_uuid;
+        let sl = ca.song_slug;
+        let err_c = link_err_lbl.clone();
+        lb.connect_clicked(move |_| {
+            let res = {
+                let mut a = app_l.borrow_mut();
+                a.catalog.link_preset_to_song(&pu, &sl)
             };
-            let lb = Button::with_label(&format!("Connect \"{}\" ({}) to this song", active_pname, il));
-            lb.add_css_class("song-link-btn");
-            lb.set_focusable(false);
-            lb.set_focus_on_click(false);
-            let app_l = app.clone();
-            let pu = active_puuid.clone();
-            let sl = s.slug.clone();
-            lb.connect_clicked(move |_| {
-                let res = {
+            match res {
+                Ok(()) => {
                     let mut a = app_l.borrow_mut();
-                    a.catalog.link_preset_to_song(&pu, &sl)
-                };
-                match res {
-                    Ok(()) => {
-                        let mut a = app_l.borrow_mut();
-                        if a.preset_uuid == pu {
-                            a.active_preset_linked_slug = sl.clone();
-                        }
-                        a.auto_last_key = None;
-                        drop(a);
-                        rebuild_songs_rows(&app_l);
-                        refresh_player_widgets(&app_l.borrow());
+                    if a.preset_uuid == pu {
+                        a.active_preset_linked_slug = sl.clone();
                     }
-                    Err(e) => {
-                        eprintln!("failed to link preset '{pu}' to '{sl}': {e}");
-                    }
+                    a.auto_last_key = None;
+                    drop(a);
+                    rebuild_songs_rows(&app_l);
+                    refresh_player_widgets(&app_l.borrow());
                 }
-            });
-            link_box.append(&lb);
-        } else {
-            link_box.set_visible(false);
-        }
+                Err(e) => {
+                    eprintln!("failed to link preset '{pu}' to '{sl}': {e}");
+                    err_c.set_label(&format!("Failed to connect Preset: {e}"));
+                    err_c.set_visible(true);
+                }
+            }
+        });
+        link_box.append(&lb);
+        link_box.append(&link_err_lbl);
     } else {
         link_box.set_visible(false);
     }

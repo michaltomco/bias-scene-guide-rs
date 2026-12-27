@@ -1,7 +1,9 @@
 // Shared audio I/O seam consumed by TunerEngine now and by Practice Recording / Recall Buffer next.
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,6 +14,30 @@ use std::time::Duration;
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHUNK_FRAMES: usize = 768; // 16 ms at 48 kHz
+pub const LOW_LATENCY_PIPE_SZ_BYTES: libc::c_int = 4096; // 10.67 ms max stereo f32 pipe buffer
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PlaybackProfile {
+    #[default]
+    Standard,
+    LowLatency,
+}
+
+impl PlaybackProfile {
+    pub fn latency_arg(self) -> &'static str {
+        match self {
+            PlaybackProfile::Standard => "--latency=16ms",
+            PlaybackProfile::LowLatency => "--latency=10ms",
+        }
+    }
+
+    pub fn pipe_size_bytes(self) -> Option<libc::c_int> {
+        match self {
+            PlaybackProfile::Standard => None,
+            PlaybackProfile::LowLatency => Some(LOW_LATENCY_PIPE_SZ_BYTES),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureSource {
@@ -63,19 +89,109 @@ pub trait PlaybackStream: Send {
 }
 
 pub trait AudioPlayback: Send + Sync {
-    fn open_playback(&self, chunk_frames: usize) -> Result<Box<dyn PlaybackStream>, String>;
+    fn open_playback(
+        &self,
+        chunk_frames: usize,
+        profile: PlaybackProfile,
+    ) -> Result<Box<dyn PlaybackStream>, String>;
 }
 
 pub fn is_reamp_port(port: &str) -> bool {
     port.starts_with("reamp_play_") || port.starts_with("reamp_rec_")
 }
 
-fn is_bias_out1(port: &str) -> bool {
+pub fn is_bias_in(port: &str) -> bool {
+    port.contains("BIAS FX 2") && port.ends_with(":in_1")
+}
+
+pub fn is_bias_out1(port: &str) -> bool {
     port.contains("BIAS FX 2") && port.ends_with(":out_1")
 }
 
-fn is_bias_out2(port: &str) -> bool {
+pub fn is_bias_out2(port: &str) -> bool {
     port.contains("BIAS FX 2") && port.ends_with(":out_2")
+}
+
+pub fn resolve_di_input_port(out_ports: &[&str], override_port: &str) -> Result<String, String> {
+    let ov = override_port.trim();
+    if !ov.is_empty()
+        && let Some(&p) = out_ports.iter().find(|&&p| p == ov)
+    {
+        return Ok(p.to_string());
+    }
+    if let Some(&p) = out_ports
+        .iter()
+        .find(|&&p| p.contains("Scarlett") && p.contains("Mic1__source:capture_MONO"))
+    {
+        return Ok(p.to_string());
+    }
+    if let Some(&p) = out_ports
+        .iter()
+        .find(|&&p| p.contains("Scarlett") && p.contains("capture_MONO"))
+    {
+        return Ok(p.to_string());
+    }
+    Err(
+        "Focusrite Scarlett Mic1 capture_MONO port not found.\nCheck that your Focusrite interface is plugged in (or set a custom DI Input Port in Settings)."
+            .to_string(),
+    )
+}
+
+pub fn parse_pw_links(stdout: &str) -> HashSet<(String, String)> {
+    let mut links = HashSet::new();
+    let mut cur: Option<&str> = None;
+
+    for line in stdout.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            cur = Some(line.trim());
+        } else if let Some(port) = cur {
+            let trimmed = line.trim();
+            if let Some(dst) = trimmed.strip_prefix("|->") {
+                let dst = dst.trim();
+                if !dst.is_empty() {
+                    links.insert((port.to_string(), dst.to_string()));
+                }
+            } else if let Some(src) = trimmed.strip_prefix("|<-") {
+                let src = src.trim();
+                if !src.is_empty() {
+                    links.insert((src.to_string(), port.to_string()));
+                }
+            }
+        }
+    }
+
+    links
+}
+
+pub trait PipeWireGraph: Send + Sync {
+    fn list_output_ports(&self) -> Result<Vec<String>, String>;
+    fn list_input_ports(&self) -> Result<Vec<String>, String>;
+    fn list_links(&self) -> Result<HashSet<(String, String)>, String>;
+    fn connect_link(&self, src: &str, dst: &str) -> Result<(), String>;
+    fn disconnect_link(&self, src: &str, dst: &str) -> Result<(), String>;
+
+    fn find_di_input_port(&self, override_port: &str) -> Result<String, String> {
+        let out_ports = self.list_output_ports()?;
+        let refs: Vec<&str> = out_ports.iter().map(String::as_str).collect();
+        resolve_di_input_port(&refs, override_port)
+    }
+
+    fn detect_bias_wet_ports(&self) -> BiasPortStatus {
+        let Ok(out_ports) = self.list_output_ports() else {
+            return BiasPortStatus::Unavailable;
+        };
+        let refs: Vec<&str> = out_ports.iter().map(String::as_str).collect();
+        discover_bias_ports(&refs)
+    }
+
+    fn has_reamp_ports(&self) -> bool {
+        let outs = self.list_output_ports().unwrap_or_default();
+        let ins = self.list_input_ports().unwrap_or_default();
+        outs.iter().chain(ins.iter()).any(|p| is_reamp_port(p))
+    }
 }
 
 pub fn discover_bias_ports(out_ports: &[&str]) -> BiasPortStatus {
@@ -412,6 +528,10 @@ struct FakeState {
     playback_frames: Vec<f32>,
     active_stream_stops: u64,
     open_playback_count: usize,
+    opened_playback_profiles: Vec<PlaybackProfile>,
+    output_ports: Vec<String>,
+    input_ports: Vec<String>,
+    links: HashSet<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -422,6 +542,10 @@ pub struct FakeAudioIo {
 
 impl FakeAudioIo {
     pub fn new(initial_bias_status: BiasPortStatus) -> Self {
+        let output_ports = match &initial_bias_status {
+            BiasPortStatus::Ready { out_1, out_2 } => vec![out_1.clone(), out_2.clone()],
+            BiasPortStatus::Unavailable => Vec::new(),
+        };
         Self {
             state: Arc::new(Mutex::new(FakeState {
                 bias_status: initial_bias_status,
@@ -432,6 +556,10 @@ impl FakeAudioIo {
                 playback_frames: Vec::new(),
                 active_stream_stops: 0,
                 open_playback_count: 0,
+                opened_playback_profiles: Vec::new(),
+                output_ports,
+                input_ports: Vec::new(),
+                links: HashSet::new(),
             })),
             seq: Arc::new(AtomicU64::new(1)),
         }
@@ -457,16 +585,37 @@ impl FakeAudioIo {
         let reason = reason.into();
         let mut st = self.state.lock().unwrap();
         st.bias_status = BiasPortStatus::Unavailable;
+        st.output_ports
+            .retain(|p| !is_bias_out1(p) && !is_bias_out2(p));
         let ev = CaptureEvent::PortLost(reason);
         st.active_capture_txs.retain(|tx| tx.send(ev.clone()).is_ok());
     }
 
     pub fn simulate_reconnect(&self, out_1: impl Into<String>, out_2: impl Into<String>) {
+        let out_1 = out_1.into();
+        let out_2 = out_2.into();
         let mut st = self.state.lock().unwrap();
-        st.bias_status = BiasPortStatus::Ready {
-            out_1: out_1.into(),
-            out_2: out_2.into(),
-        };
+        st.output_ports
+            .retain(|p| !is_bias_out1(p) && !is_bias_out2(p));
+        st.output_ports.push(out_1.clone());
+        st.output_ports.push(out_2.clone());
+        st.bias_status = BiasPortStatus::Ready { out_1, out_2 };
+    }
+
+    pub fn set_output_ports(&self, ports: Vec<String>) {
+        self.state.lock().unwrap().output_ports = ports;
+    }
+
+    pub fn set_input_ports(&self, ports: Vec<String>) {
+        self.state.lock().unwrap().input_ports = ports;
+    }
+
+    pub fn set_links(&self, links: HashSet<(String, String)>) {
+        self.state.lock().unwrap().links = links;
+    }
+
+    pub fn links(&self) -> HashSet<(String, String)> {
+        self.state.lock().unwrap().links.clone()
     }
 
     pub fn open_capture_count(&self) -> usize {
@@ -475,6 +624,10 @@ impl FakeAudioIo {
 
     pub fn open_playback_count(&self) -> usize {
         self.state.lock().unwrap().open_playback_count
+    }
+
+    pub fn opened_playback_profiles(&self) -> Vec<PlaybackProfile> {
+        self.state.lock().unwrap().opened_playback_profiles.clone()
     }
 
     pub fn stop_count(&self) -> u64 {
@@ -606,12 +759,50 @@ impl PlaybackStream for FakePlaybackStream {
 }
 
 impl AudioPlayback for FakeAudioIo {
-    fn open_playback(&self, _chunk_frames: usize) -> Result<Box<dyn PlaybackStream>, String> {
-        self.state.lock().unwrap().open_playback_count += 1;
+    fn open_playback(
+        &self,
+        _chunk_frames: usize,
+        profile: PlaybackProfile,
+    ) -> Result<Box<dyn PlaybackStream>, String> {
+        let mut st = self.state.lock().unwrap();
+        st.open_playback_count += 1;
+        st.opened_playback_profiles.push(profile);
         Ok(Box::new(FakePlaybackStream {
             state: self.state.clone(),
             stopped: false,
         }))
+    }
+}
+
+impl PipeWireGraph for FakeAudioIo {
+    fn list_output_ports(&self) -> Result<Vec<String>, String> {
+        Ok(self.state.lock().unwrap().output_ports.clone())
+    }
+
+    fn list_input_ports(&self) -> Result<Vec<String>, String> {
+        Ok(self.state.lock().unwrap().input_ports.clone())
+    }
+
+    fn list_links(&self) -> Result<HashSet<(String, String)>, String> {
+        Ok(self.state.lock().unwrap().links.clone())
+    }
+
+    fn connect_link(&self, src: &str, dst: &str) -> Result<(), String> {
+        self.state
+            .lock()
+            .unwrap()
+            .links
+            .insert((src.to_string(), dst.to_string()));
+        Ok(())
+    }
+
+    fn disconnect_link(&self, src: &str, dst: &str) -> Result<(), String> {
+        self.state
+            .lock()
+            .unwrap()
+            .links
+            .remove(&(src.to_string(), dst.to_string()));
+        Ok(())
     }
 }
 
@@ -766,7 +957,7 @@ impl AudioCapture for PipeWireAudioIo {
         let channels = source.channels() as usize;
         let link_targets: Vec<String> = match &source {
             CaptureSource::DryDiMono { override_port } => {
-                vec![crate::rec_engine::find_di_input_port(override_port)?]
+                vec![self.find_di_input_port(override_port)?]
             }
             CaptureSource::WetBiasStereo => match self.probe_bias_ports() {
                 BiasPortStatus::Ready { out_1, out_2 } => vec![out_1, out_2],
@@ -879,15 +1070,76 @@ impl AudioCapture for PipeWireAudioIo {
     }
 
     fn probe_bias_ports(&self) -> BiasPortStatus {
-        let Some(text) = run_pw_link_out("-o") else {
-            return BiasPortStatus::Unavailable;
-        };
-        let ports: Vec<&str> = text
+        self.detect_bias_wet_ports()
+    }
+}
+
+impl PipeWireGraph for PipeWireAudioIo {
+    fn list_output_ports(&self) -> Result<Vec<String>, String> {
+        let out = Command::new("pw-link")
+            .arg("-o")
+            .output()
+            .map_err(|e| format!("failed to run pw-link: {}", e))?;
+        if !out.status.success() {
+            return Err("pw-link -o failed; is PipeWire running?".to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .collect();
-        discover_bias_ports(&ports)
+            .map(String::from)
+            .collect())
+    }
+
+    fn list_input_ports(&self) -> Result<Vec<String>, String> {
+        let out = Command::new("pw-link")
+            .arg("-i")
+            .output()
+            .map_err(|e| format!("failed to run pw-link: {}", e))?;
+        if !out.status.success() {
+            return Err("pw-link -i failed; is PipeWire running?".to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect())
+    }
+
+    fn list_links(&self) -> Result<HashSet<(String, String)>, String> {
+        let out = Command::new("pw-link")
+            .arg("-l")
+            .output()
+            .map_err(|e| format!("failed to run pw-link: {}", e))?;
+        if !out.status.success() {
+            return Err("pw-link -l failed; is PipeWire running?".to_string());
+        }
+        Ok(parse_pw_links(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    fn connect_link(&self, src: &str, dst: &str) -> Result<(), String> {
+        let status = Command::new("pw-link")
+            .args([src, dst])
+            .status()
+            .map_err(|e| format!("failed to run pw-link: {}", e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("pw-link {} {} failed", src, dst))
+        }
+    }
+
+    fn disconnect_link(&self, src: &str, dst: &str) -> Result<(), String> {
+        let status = Command::new("pw-link")
+            .args(["-d", src, dst])
+            .status()
+            .map_err(|e| format!("failed to run pw-link: {}", e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("pw-link -d {} {} failed", src, dst))
+        }
     }
 }
 
@@ -933,7 +1185,11 @@ impl Drop for PipeWirePlaybackStream {
 }
 
 impl AudioPlayback for PipeWireAudioIo {
-    fn open_playback(&self, chunk_frames: usize) -> Result<Box<dyn PlaybackStream>, String> {
+    fn open_playback(
+        &self,
+        chunk_frames: usize,
+        profile: PlaybackProfile,
+    ) -> Result<Box<dyn PlaybackStream>, String> {
         let seq = PW_NODE_SEQ.fetch_add(1, Ordering::Relaxed);
         let node_name = format!("fretline_play_{}_{}", std::process::id(), seq);
 
@@ -944,7 +1200,7 @@ impl AudioPlayback for PipeWireAudioIo {
             "--format=f32",
             &format!("--rate={}", SAMPLE_RATE),
             "--channels=2",
-            "--latency=16ms",
+            profile.latency_arg(),
             "-P",
             &format!("node.name={} node.autoconnect=true", node_name),
             "-",
@@ -966,6 +1222,11 @@ impl AudioPlayback for PipeWireAudioIo {
             .stdin
             .take()
             .ok_or_else(|| "pw-cat stdin unavailable".to_string())?;
+        if let Some(pipe_sz) = profile.pipe_size_bytes() {
+            unsafe {
+                libc::fcntl(stdin.as_raw_fd(), libc::F_SETPIPE_SZ, pipe_sz);
+            }
+        }
 
         Ok(Box::new(PipeWirePlaybackStream {
             stdin: Some(stdin),
@@ -1127,12 +1388,147 @@ mod tests {
     #[test]
     fn fake_audio_io_captures_playback_frames() {
         let fake = FakeAudioIo::ready_bias();
-        let mut pb = fake.open_playback(CHUNK_FRAMES).expect("open playback");
+        let mut pb = fake
+            .open_playback(CHUNK_FRAMES, PlaybackProfile::Standard)
+            .expect("open playback");
         pb.write_frames(&[0.1, -0.1, 0.2, -0.2])
             .expect("write frames");
         pb.stop();
         assert_eq!(fake.open_playback_count(), 1);
+        assert_eq!(fake.opened_playback_profiles(), vec![PlaybackProfile::Standard]);
         assert_eq!(fake.playback_frames(), vec![0.1, -0.1, 0.2, -0.2]);
         assert!(pb.write_frames(&[0.3, 0.3]).is_err());
+    }
+
+    #[test]
+    fn playback_profile_latency_and_pipe_sizing() {
+        assert_eq!(PlaybackProfile::Standard.latency_arg(), "--latency=16ms");
+        assert_eq!(PlaybackProfile::Standard.pipe_size_bytes(), None);
+        assert_eq!(PlaybackProfile::LowLatency.latency_arg(), "--latency=10ms");
+        assert_eq!(
+            PlaybackProfile::LowLatency.pipe_size_bytes(),
+            Some(4096)
+        );
+
+        let fake = FakeAudioIo::ready_bias();
+        let _s1 = fake
+            .open_playback(CHUNK_FRAMES, PlaybackProfile::Standard)
+            .expect("open standard");
+        let _s2 = fake
+            .open_playback(240, PlaybackProfile::LowLatency)
+            .expect("open low latency");
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::Standard, PlaybackProfile::LowLatency]
+        );
+    }
+
+    const TEST_MIC1: &str =
+        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic1__source:capture_MONO";
+    const TEST_MIC2: &str =
+        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic2__source:capture_MONO";
+    const TEST_BIAS_IN: &str = "BIAS FX 2_x64:in_1";
+    const TEST_BIAS_OUT1: &str = "BIAS FX 2_x64:out_1";
+    const TEST_BIAS_OUT2: &str = "BIAS FX 2_x64:out_2";
+
+    #[test]
+    fn graph_honors_valid_di_override_and_falls_back_to_scarlett() {
+        let fake = FakeAudioIo::new(BiasPortStatus::Unavailable);
+        let custom = "custom_interface:capture_MONO";
+        fake.set_output_ports(vec![
+            TEST_MIC2.to_string(),
+            TEST_MIC1.to_string(),
+            custom.to_string(),
+        ]);
+
+        // Valid override is honored.
+        assert_eq!(
+            fake.find_di_input_port(custom).expect("valid override"),
+            custom
+        );
+
+        // Missing override falls back to Scarlett Mic1 capture_MONO.
+        assert_eq!(
+            fake.find_di_input_port("missing_port:capture_MONO")
+                .expect("missing override fallback"),
+            TEST_MIC1
+        );
+
+        // Empty override picks Scarlett Mic1 capture_MONO.
+        assert_eq!(
+            fake.find_di_input_port("").expect("empty override"),
+            TEST_MIC1
+        );
+
+        // When Mic1 is absent, falls back to any Scarlett capture_MONO.
+        fake.set_output_ports(vec![TEST_MIC2.to_string()]);
+        assert_eq!(
+            fake.find_di_input_port("").expect("scarlett fallback"),
+            TEST_MIC2
+        );
+
+        // When no Scarlett or matching override exists, returns an error.
+        fake.set_output_ports(vec!["other:out_1".to_string()]);
+        assert!(fake.find_di_input_port("missing:cap").is_err());
+    }
+
+    #[test]
+    fn graph_detects_bias_wet_stereo_ports_and_reamp_ports() {
+        let fake = FakeAudioIo::new(BiasPortStatus::Unavailable);
+        fake.set_output_ports(vec![
+            TEST_MIC1.to_string(),
+            TEST_BIAS_OUT1.to_string(),
+            TEST_BIAS_OUT2.to_string(),
+        ]);
+        fake.set_input_ports(vec![TEST_BIAS_IN.to_string()]);
+
+        assert!(!fake.has_reamp_ports());
+        assert_eq!(
+            fake.detect_bias_wet_ports(),
+            BiasPortStatus::Ready {
+                out_1: TEST_BIAS_OUT1.to_string(),
+                out_2: TEST_BIAS_OUT2.to_string(),
+            }
+        );
+
+        // Reamp output port suppresses BIAS wet port detection.
+        fake.set_output_ports(vec![
+            TEST_BIAS_OUT1.to_string(),
+            TEST_BIAS_OUT2.to_string(),
+            "reamp_play_99:output_MONO".to_string(),
+        ]);
+        assert!(fake.has_reamp_ports());
+        assert_eq!(fake.detect_bias_wet_ports(), BiasPortStatus::Unavailable);
+
+        // Reamp input port is also detected.
+        fake.set_output_ports(vec![TEST_BIAS_OUT1.to_string(), TEST_BIAS_OUT2.to_string()]);
+        fake.set_input_ports(vec![
+            TEST_BIAS_IN.to_string(),
+            "reamp_rec_99:input_FL".to_string(),
+        ]);
+        assert!(fake.has_reamp_ports());
+    }
+
+    #[test]
+    fn fake_audio_io_graph_connect_disconnect_and_list() {
+        let fake = FakeAudioIo::ready_bias();
+        fake.set_output_ports(vec![
+            TEST_MIC1.to_string(),
+            TEST_BIAS_OUT1.to_string(),
+            TEST_BIAS_OUT2.to_string(),
+        ]);
+        fake.set_input_ports(vec![TEST_BIAS_IN.to_string()]);
+
+        assert_eq!(fake.list_output_ports().unwrap().len(), 3);
+        assert_eq!(fake.list_input_ports().unwrap(), vec![TEST_BIAS_IN.to_string()]);
+        assert!(fake.list_links().unwrap().is_empty());
+
+        fake.connect_link(TEST_MIC1, TEST_BIAS_IN).unwrap();
+        let links = fake.list_links().unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(links.contains(&(TEST_MIC1.to_string(), TEST_BIAS_IN.to_string())));
+
+        fake.disconnect_link(TEST_MIC1, TEST_BIAS_IN).unwrap();
+        assert!(fake.list_links().unwrap().is_empty());
     }
 }
