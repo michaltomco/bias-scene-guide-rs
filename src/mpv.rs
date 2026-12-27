@@ -65,6 +65,7 @@ struct MpvState {
     transpose: i32,
     transpose_seq: u64,
     playing: bool,
+    pause_seq: u64,
     pos: f64,
     pos_mono: Instant,
     has_pos_mono: bool,
@@ -125,6 +126,7 @@ impl MpvPlayer {
             transpose: DEFAULT_TRANSPOSE,
             transpose_seq: 0,
             playing: false,
+            pause_seq: 0,
             pos: 0.0,
             pos_mono: Instant::now(),
             has_pos_mono: false,
@@ -368,6 +370,7 @@ impl MpvPlayer {
             st.tracks = tracks.clone();
             st.ready = false;
             st.playing = false;
+            st.pause_seq += 1;
             st.pos = 0.0;
             st.pos_mono = Instant::now();
             st.has_pos_mono = true;
@@ -528,6 +531,7 @@ impl MpvPlayer {
                 st.seek_seq += 1;
             }
             st.playing = want;
+            st.pause_seq += 1;
             (want, seek_to)
         };
         if seek_to.is_none() {
@@ -552,6 +556,7 @@ impl MpvPlayer {
                 return;
             }
             st.playing = false;
+            st.pause_seq += 1;
             true
         };
         if was_playing {
@@ -570,6 +575,7 @@ impl MpvPlayer {
                 return;
             }
             st.playing = true;
+            st.pause_seq += 1;
             st.pos_mono = Instant::now();
             st.has_pos_mono = true;
             Self::alive_locked(&mut st)
@@ -598,6 +604,7 @@ impl MpvPlayer {
             st.seek_guard_until = Some(Instant::now() + Duration::from_millis(450));
             st.seek_seq += 1;
             st.playing = !paused;
+            st.pause_seq += 1;
             let seq = st.seek_seq;
             if st.ready {
                 st.seek_inflight += 1;
@@ -669,6 +676,7 @@ impl MpvPlayer {
             }
             if autoplay {
                 st.playing = true;
+                st.pause_seq += 1;
             }
             st.seek_seq += 1;
             let seq = st.seek_seq;
@@ -810,9 +818,13 @@ impl MpvPlayer {
     }
 
     fn poll_once(&self) {
-        let (alive, seq_before) = {
+        let (alive, seq_before, pause_seq_before) = {
             let mut st = self.state.lock().unwrap();
-            (st.ready && Self::alive_locked(&mut st), st.seek_seq)
+            (
+                st.ready && Self::alive_locked(&mut st),
+                st.seek_seq,
+                st.pause_seq,
+            )
         };
         if !alive {
             return;
@@ -846,24 +858,26 @@ impl MpvPlayer {
                     }
                 }
             }
-            if let Some(ref r) = pause_r {
-                if r.get("error").and_then(|v| v.as_str()) == Some("success") {
-                    if let Some(paused) = r.get("data").and_then(|v| v.as_bool()) {
-                        st.playing = !paused;
+            if st.pause_seq == pause_seq_before {
+                if let Some(ref r) = pause_r {
+                    if r.get("error").and_then(|v| v.as_str()) == Some("success") {
+                        if let Some(paused) = r.get("data").and_then(|v| v.as_bool()) {
+                            st.playing = !paused;
+                        }
                     }
                 }
-            }
-            if let Some(ref r) = eof_r {
-                if r.get("error").and_then(|v| v.as_str()) == Some("success")
-                    && r.get("data").and_then(|v| v.as_bool()) == Some(true)
-                {
-                    if let (Some(a), true) = (st.loop_a, st.playing) {
-                        st.pos = a;
-                        st.pos_mono = Instant::now();
-                        st.has_pos_mono = true;
-                        wrap_loop_a = Some(a);
-                    } else {
-                        st.playing = false;
+                if let Some(ref r) = eof_r {
+                    if r.get("error").and_then(|v| v.as_str()) == Some("success")
+                        && r.get("data").and_then(|v| v.as_bool()) == Some(true)
+                    {
+                        if let (Some(a), true) = (st.loop_a, st.playing) {
+                            st.pos = a;
+                            st.pos_mono = Instant::now();
+                            st.has_pos_mono = true;
+                            wrap_loop_a = Some(a);
+                        } else {
+                            st.playing = false;
+                        }
                     }
                 }
             }
@@ -884,6 +898,7 @@ impl MpvPlayer {
             st.load_gen += 1;
             st.ready = false;
             st.playing = false;
+            st.pause_seq += 1;
             st.proc.take()
         };
         self.signal_poll();
@@ -1209,5 +1224,120 @@ mod tests {
             recorded.iter().all(|c| *c == json!(["af", "add", transpose_af_spec(3).unwrap()])),
             "load_song clobbered newer transpose with stale af command: {recorded:?}"
         );
+    }
+
+    #[test]
+    fn test_poll_once_ignores_stale_pause_after_state_transitions() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        // Helper runs a single stale-poll scenario where the mock server holds
+        // `get_property pause`, the caller performs `transition`, then the server
+        // replies with `stale_pause`.
+        let run_case = |name: &str,
+                        initial_playing: bool,
+                        stale_pause: bool,
+                        expected_playing: bool,
+                        transition: &dyn Fn(&MpvPlayer)| {
+            let (dir, sock) = test_temp_sock(name);
+            let listener = UnixListener::bind(&sock).unwrap();
+            let p = make_mock_player(sock.clone());
+            {
+                let mut st = p.state.lock().unwrap();
+                st.ready = true;
+                st.playing = initial_playing;
+                st.pos = 10.0;
+                st.duration = 60.0;
+            }
+
+            let (pause_seen_tx, pause_seen_rx) = mpsc::channel();
+            let (release_pause_tx, release_pause_rx) = mpsc::channel();
+            let blocked_once = Arc::new(AtomicBool::new(false));
+            let blocked_srv = blocked_once.clone();
+
+            let srv = std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut s = match stream {
+                        Ok(s) => s,
+                        Err(_) => break,
+                    };
+                    let mut line = String::new();
+                    if BufReader::new(s.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap_or(0)
+                        == 0
+                    {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    let cmd = val.get("command").cloned().unwrap_or(Value::Null);
+                    let is_quit = cmd == json!(["quit"]);
+                    let resp = if cmd == json!(["get_property", "pause"]) {
+                        if !blocked_srv.swap(true, Ordering::SeqCst) {
+                            let _ = pause_seen_tx.send(());
+                            let _ = release_pause_rx.recv_timeout(Duration::from_secs(2));
+                            format!("{{\"error\":\"success\",\"data\":{stale_pause}}}\n")
+                        } else {
+                            // Subsequent polls return the caller's latest expected state.
+                            format!(
+                                "{{\"error\":\"success\",\"data\":{}}}\n",
+                                !expected_playing
+                            )
+                        }
+                    } else if cmd == json!(["get_property", "time-pos"]) {
+                        "{\"error\":\"success\",\"data\":10.0}\n".to_string()
+                    } else if cmd == json!(["get_property", "eof-reached"]) {
+                        "{\"error\":\"success\",\"data\":false}\n".to_string()
+                    } else {
+                        "{\"error\":\"success\",\"data\":null}\n".to_string()
+                    };
+                    let _ = s.write_all(resp.as_bytes());
+                    if is_quit {
+                        break;
+                    }
+                }
+            });
+
+            let p_poll = p.clone();
+            let poll_th = std::thread::spawn(move || p_poll.poll_once());
+
+            pause_seen_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("poll_once should query pause property");
+
+            transition(&p);
+            assert_eq!(
+                p.snapshot().playing,
+                expected_playing,
+                "{name}: transition should update playing state immediately"
+            );
+
+            release_pause_tx.send(()).unwrap();
+            poll_th.join().unwrap();
+
+            let actual = p.snapshot().playing;
+            p.stop_and_close();
+            let _ = srv.join();
+            let _ = std::fs::remove_dir_all(&dir);
+
+            assert_eq!(
+                actual, expected_playing,
+                "{name}: stale pause={stale_pause} poll clobbered playing state"
+            );
+        };
+
+        run_case("resume-vs-stale-pause", false, true, true, &|p| p.resume());
+        run_case("pause-vs-stale-unpause", true, false, false, &|p| p.pause());
+        run_case("toggle-play-vs-stale-pause", false, true, true, &|p| {
+            p.toggle_play()
+        });
+        run_case("load-song-vs-stale-unpause", true, false, false, &|p| {
+            let mut tracks = BTreeMap::new();
+            tracks.insert("full".to_string(), "/tmp/fake.wav".to_string());
+            p.load_song("song-b", tracks, 30.0);
+        });
     }
 }

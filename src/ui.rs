@@ -1137,6 +1137,18 @@ fn resolve_timeline_loop_brackets(
     TimelineLoopBrackets { inactive, active }
 }
 
+fn armed_loop_check_pos(
+    loop_enabled: bool,
+    loop_count_in: bool,
+    loop_range: Option<(f64, f64)>,
+) -> Option<f64> {
+    if loop_enabled && loop_count_in {
+        loop_range.map(|(la, _)| la)
+    } else {
+        None
+    }
+}
+
 fn should_wrap_loop_count_in(
     prev_pos: Option<f64>,
     audio_now: f64,
@@ -1152,7 +1164,8 @@ fn should_wrap_loop_count_in(
     if playing {
         prev < lb && audio_now >= lb - 0.04
     } else {
-        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= lb - 0.5
+        let stop_floor = (lb - 0.5).max(la + 0.04);
+        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= stop_floor
     }
 }
 
@@ -5568,7 +5581,9 @@ fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
 fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
     let is_preroll = {
         let mut a = app.borrow_mut();
-        a.last_loop_check_pos = None;
+        // Seed check_pos at loop start so short loops that reach lb on the
+        // first poll tick after Count-In still wrap instead of latching past lb.
+        a.last_loop_check_pos = Some(loop_start_s);
         ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
         let plan = metronome::plan_loop_count_in(&grid, loop_start_s, a.loop_silent_count_in);
@@ -5706,6 +5721,7 @@ fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
         a.last_loop_check_pos = None;
         a.loop_enabled = enabled;
         sync_active_loop_to_player(&mut a, false);
+        a.last_loop_check_pos = armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
     }
     rebuild_loop_rows(app);
 }
@@ -7666,7 +7682,8 @@ fn ensure_timer(app: &Rc<RefCell<App>>) {
                 return ControlFlow::Continue;
             }
             if let Some(ci_mode) = a.play_metro.active_count_in_mode() {
-                a.last_loop_check_pos = None;
+                a.last_loop_check_pos =
+                    armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
                 a.cur_playing = true;
                 if ci_mode == metronome::LoopCountInMode::PreRoll {
                     let snap = a.player.snapshot();
@@ -14135,6 +14152,107 @@ mod tests {
             la,
             lb
         ));
+
+        // Short 1-beat loop (e.g. 200 BPM at 1.5x speed = 0.2s) seeded at la after Count-In:
+        let s_la = 10.0;
+        let s_lb = 10.2;
+        // Reached or crossed lb on first tick after Count-In -> wraps
+        assert!(should_wrap_loop_count_in(
+            Some(s_la),
+            s_lb - 0.03,
+            s_lb - 0.03,
+            true,
+            true,
+            s_la,
+            s_lb
+        ));
+        assert!(should_wrap_loop_count_in(
+            Some(s_la),
+            s_lb + 0.15,
+            s_lb + 0.15,
+            true,
+            true,
+            s_la,
+            s_lb
+        ));
+        // Still well inside short loop -> does not wrap yet
+        assert!(!should_wrap_loop_count_in(
+            Some(s_la),
+            s_la + 0.08,
+            s_la + 0.08,
+            true,
+            true,
+            s_la,
+            s_lb
+        ));
+        // Brief pause right at la before resume takes effect must NOT spuriously wrap
+        assert!(!should_wrap_loop_count_in(
+            Some(s_la),
+            s_la,
+            s_la,
+            false,
+            true,
+            s_la,
+            s_lb
+        ));
+        // Stopped at EOF of short loop -> wraps
+        assert!(should_wrap_loop_count_in(
+            Some(s_la),
+            s_lb,
+            s_lb,
+            false,
+            true,
+            s_la,
+            s_lb
+        ));
+
+        // Enabling Looper power while already playing past lb with seeded check_pos -> wraps
+        assert!(should_wrap_loop_count_in(
+            Some(la),
+            lb + 15.0,
+            lb + 15.0,
+            true,
+            true,
+            la,
+            lb
+        ));
+        // Enabling Looper power while paused past lb -> must NOT wrap/auto-start
+        assert!(!should_wrap_loop_count_in(
+            Some(la),
+            lb + 15.0,
+            lb + 15.0,
+            false,
+            false,
+            la,
+            lb
+        ));
+        // Enabling Looper power while playing before or inside loop -> must NOT wrap early
+        assert!(!should_wrap_loop_count_in(
+            Some(la),
+            la - 5.0,
+            la - 5.0,
+            true,
+            true,
+            la,
+            lb
+        ));
+        assert!(!should_wrap_loop_count_in(
+            Some(la),
+            la + 5.0,
+            la + 5.0,
+            true,
+            true,
+            la,
+            lb
+        ));
+    }
+
+    #[test]
+    fn test_armed_loop_check_pos() {
+        assert_eq!(armed_loop_check_pos(true, true, Some((10.0, 10.2))), Some(10.0));
+        assert_eq!(armed_loop_check_pos(false, true, Some((10.0, 20.0))), None);
+        assert_eq!(armed_loop_check_pos(true, false, Some((10.0, 20.0))), None);
+        assert_eq!(armed_loop_check_pos(true, true, None), None);
     }
 
     #[test]
