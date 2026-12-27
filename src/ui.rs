@@ -1400,6 +1400,7 @@ pub struct App {
     rec_tabs_visible: bool,
     rec_mix_backing_preview: bool,
     rec_status_text: String,
+    rec_failed_saves: usize,
     rec_play_pos_s: Option<f64>,
     rec_play_pos_mono: Option<Instant>,
     rec_play_total_s: f64,
@@ -9492,6 +9493,7 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
         RecEngineEvent::RecordingStarted { slot_key: _, total_s, entry_s: _ } => {
             {
                 let mut a = app.borrow_mut();
+                a.rec_failed_saves = 0;
                 a.rec_play_pos_s = Some(0.0);
                 a.rec_play_pos_mono = Some(Instant::now());
                 a.rec_play_total_s = total_s;
@@ -9518,11 +9520,18 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
             a.rec_play_mode = WaveformPlayMode::Recording;
             a.rec_di_peak_dbfs = peak_dbfs;
             update_rec_meter(&a, peak_dbfs);
-            let msg = if pos_s < entry_s {
+            let mut msg = if pos_s < entry_s {
                 format!("Loop {} · Count-In {:.1}s · DI {:.1} dBFS", loop_num, (entry_s - pos_s).max(0.0), peak_dbfs)
             } else {
                 format!("Loop {} · REC {:.1}/{:.1}s · DI {:.1} dBFS", loop_num, pos_s - entry_s, (total_s - entry_s).max(0.0), peak_dbfs)
             };
+            if a.rec_failed_saves > 0 {
+                msg.push_str(&format!(
+                    " · {} {} failed",
+                    a.rec_failed_saves,
+                    if a.rec_failed_saves == 1 { "save" } else { "saves" }
+                ));
+            }
             set_rec_status(&mut a, msg);
         }
         RecEngineEvent::TakeSaved { slot_key: _, take, count_in_session } => {
@@ -9533,9 +9542,18 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
             rebuild_rec_slot_pills(app);
             rebuild_rec_takes(app);
         }
-        RecEngineEvent::RecordingStopped { slot_key: _, completed, error } => {
+        RecEngineEvent::TakeSaveFailed { slot_key: _, error, failed_in_session } => {
+            let mut a = app.borrow_mut();
+            a.rec_failed_saves = failed_in_session;
+            set_rec_status(
+                &mut a,
+                format!("Take save failed (#{} this session): {}", failed_in_session, error),
+            );
+        }
+        RecEngineEvent::RecordingStopped { slot_key: _, saved, failed, error } => {
             {
                 let mut a = app.borrow_mut();
+                a.rec_failed_saves = 0;
                 a.rec_play_pos_s = None;
                 a.rec_play_mode = WaveformPlayMode::Idle;
                 a.rec_anim_active = false;
@@ -9543,11 +9561,14 @@ fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                 if let Some(ref wf) = a.rec_waveform {
                     wf.set_playhead(None, WaveformPlayMode::Idle);
                 }
-                if let Some(err) = error {
-                    set_rec_status(&mut a, format!("Error: {}", err));
-                } else {
-                    set_rec_status(&mut a, format!("Stopped ({} completed take{} saved).", completed, if completed == 1 { "" } else { "s" }));
-                }
+                set_rec_status(
+                    &mut a,
+                    crate::rec_engine::format_recording_stopped_status(
+                        saved,
+                        failed,
+                        error.as_deref(),
+                    ),
+                );
                 sync_play_metronome(&a);
                 refresh_rec_controls(&a);
             }
@@ -13104,6 +13125,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         rec_tabs_visible: true,
         rec_mix_backing_preview: true,
         rec_status_text: "Ready".to_string(),
+        rec_failed_saves: 0,
         rec_play_pos_s: None,
         rec_play_pos_mono: None,
         rec_play_total_s: 1.0,
