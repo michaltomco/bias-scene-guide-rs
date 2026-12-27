@@ -15,7 +15,7 @@ Single-context (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/do
 ## Development
 
 - **Checks**: Run `./scripts/check` before pushing (fresh clones: `git config core.hooksPath .githooks`).
-- **`src/ui.rs` map**: Read `docs/ui-map.md` first for symbol-anchored sections.
+- **`src/ui/` layout**: Split into cohesive submodules (`mod.rs`, `css.rs`, `dropdowns.rs`, `timeline.rs`, `songs_dialog.rs`, `stem_dialog.rs`, `edit_drawer.rs`, `looper.rs`, `tabs_drawer.rs`, `transport.rs`, `tuner_view.rs`, `recording.rs`, `build_player.rs`, `run.rs`).
 
 ## UI rules
 

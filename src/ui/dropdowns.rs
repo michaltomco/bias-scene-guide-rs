@@ -1,0 +1,660 @@
+use super::*;
+
+pub(super) fn gtk_halign_for_dropdown(align: DropdownAlign) -> Align {
+    match align {
+        DropdownAlign::End => Align::End,
+        DropdownAlign::Start => Align::Start,
+    }
+}
+
+pub(super) fn configure_floating_dropdown(
+    overlay: &Overlay,
+    drawer: &gtk4::Box,
+    width: i32,
+    align: DropdownAlign,
+) {
+    drawer.add_css_class("toolbar-dropdown");
+    drawer.set_halign(gtk_halign_for_dropdown(align));
+    drawer.set_valign(Align::Start);
+    if width > 0 {
+        drawer.set_size_request(width, -1);
+    }
+    drawer.set_visible(false);
+    overlay.add_overlay(drawer);
+    overlay.set_measure_overlay(drawer, false);
+}
+
+pub(super) fn position_floating_dropdown(
+    a: &App,
+    drawer: &gtk4::Box,
+    anchor: &Button,
+    align: DropdownAlign,
+    scroll: Option<(&ScrolledWindow, i32, i32, i32)>,
+) {
+    let Some(ref ov) = a.card_overlay else {
+        return;
+    };
+    let ov_w = if ov.width() > 0 { ov.width() } else { a.size.0.max(320) };
+    let ov_h = if ov.height() > 0 { ov.height() } else { a.size.1.max(260) };
+    let nat_w = drawer.measure(Orientation::Horizontal, -1).1;
+    let (req_w, _) = drawer.size_request();
+    let dropdown_w = if drawer.width() > 0 {
+        drawer.width()
+    } else if nat_w > 0 {
+        nat_w
+    } else {
+        req_w.max(0)
+    };
+    let (ax, ay, aw, ah) = if let Some(bounds) = anchor.compute_bounds(ov) {
+        (
+            bounds.x() as f64,
+            bounds.y() as f64,
+            bounds.width() as f64,
+            bounds.height() as f64,
+        )
+    } else {
+        let aw = anchor.width().max(26) as f64;
+        let ah = anchor.height().max(30) as f64;
+        let ax = match align {
+            DropdownAlign::Start => DROPDOWN_EDGE_PAD as f64,
+            DropdownAlign::End => (ov_w as f64 - DROPDOWN_EDGE_PAD as f64 - aw).max(0.0),
+        };
+        (ax, 40.0, aw, ah)
+    };
+    let (extra_h, min_h, max_h) = scroll.map(|(_, e, mn, mx)| (e, mn, mx)).unwrap_or((0, 0, ov_h));
+    let pos = compute_floating_dropdown_pos(
+        ax, ay, aw, ah, dropdown_w, ov_w, ov_h, extra_h, min_h, max_h, align,
+    );
+    let halign = gtk_halign_for_dropdown(align);
+    if drawer.halign() != halign {
+        drawer.set_halign(halign);
+    }
+    if drawer.margin_start() != pos.margin_start {
+        drawer.set_margin_start(pos.margin_start);
+    }
+    if drawer.margin_end() != pos.margin_end {
+        drawer.set_margin_end(pos.margin_end);
+    }
+    if drawer.margin_top() != pos.margin_top {
+        drawer.set_margin_top(pos.margin_top);
+    }
+    if let Some((sw, _, _, _)) = scroll {
+        sw.set_max_content_height(pos.max_height);
+    }
+}
+
+pub(super) fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>, Option<gtk4::Box>) {
+    match which {
+        ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
+        ToolbarDropdown::Tuner => (a.tuner_btn.clone(), a.tuner_drawer.clone()),
+        ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
+        ToolbarDropdown::Transpose => (a.transpose_btn.clone(), a.transpose_drawer.clone()),
+        ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
+        ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
+        ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
+    }
+}
+
+pub(super) fn find_focused_or_editing_dropdown(
+    editing_loop: bool,
+    is_drawer_focused: impl Fn(ToolbarDropdown) -> bool,
+) -> Option<ToolbarDropdown> {
+    ToolbarDropdown::ALL
+        .iter()
+        .copied()
+        .filter(|d| d.spec().focus_protected)
+        .find(|&d| (d == ToolbarDropdown::Looper && editing_loop) || is_drawer_focused(d))
+}
+
+pub(super) fn dropdown_context(a: &App) -> DropdownContext {
+    let focused = RootExt::focus(&a.win);
+    let focused_ref = focused.as_ref();
+    let focused_or_editing_dropdown =
+        find_focused_or_editing_dropdown(a.editing_loop_id.is_some(), |d| {
+            let (_, drawer) = toolbar_dropdown_widgets(a, d);
+            is_descendant(focused_ref, drawer.as_ref().map(|w| w.upcast_ref()))
+        });
+    DropdownContext {
+        external_modal_open: a.songs_open || a.app_settings_open,
+        rec_open: a.rec_open,
+        rec_running: a.rec_engine.is_running(),
+        focused_or_editing_dropdown,
+    }
+}
+
+pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: ToolbarDropdown) {
+    match which {
+        ToolbarDropdown::Sound => refresh_sound_btn_style(a),
+        ToolbarDropdown::Transpose => refresh_transpose_btn_style(a),
+        ToolbarDropdown::BiasSound => refresh_bias_btn(a),
+        ToolbarDropdown::Metronome => refresh_metro_dropdown_widgets(a),
+        ToolbarDropdown::Tuner => refresh_tuner_btn(a),
+        ToolbarDropdown::Edit => refresh_edit_btn(a),
+        ToolbarDropdown::Looper => refresh_loop_btn(a),
+    }
+}
+
+pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    match which {
+        ToolbarDropdown::Edit => {
+            stop_nudge_repeat(app);
+            let mut a = app.borrow_mut();
+            a.edit_picker_row = None;
+            set_edit_error(&a, None);
+        }
+        ToolbarDropdown::Looper => {
+            stop_nudge_repeat(app);
+            let pending_rename = {
+                let mut a = app.borrow_mut();
+                a.editing_loop_entry.take().and_then(|ent| {
+                    a.editing_loop_id
+                        .take()
+                        .map(|id| (id, ent.text().to_string()))
+                })
+            };
+            if let Some((id, txt)) = pending_rename {
+                rename_saved_loop(app, &id, &txt);
+            } else {
+                let mut a = app.borrow_mut();
+                a.editing_loop_id = None;
+                a.editing_loop_entry = None;
+            }
+        }
+        ToolbarDropdown::Tuner => {
+            let mut a = app.borrow_mut();
+            clear_tuner_readout(&mut a);
+            a.tuner_engine.stop();
+            restore_bias_mute_after_tuner(&mut a);
+        }
+        ToolbarDropdown::Sound
+        | ToolbarDropdown::Transpose
+        | ToolbarDropdown::BiasSound
+        | ToolbarDropdown::Metronome => {}
+    }
+}
+
+pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    match which {
+        ToolbarDropdown::Edit => {
+            rebuild_edit_rows(app);
+            refresh_edit_set_bar(&app.borrow());
+        }
+        ToolbarDropdown::Looper => {
+            {
+                let mut a = app.borrow_mut();
+                ensure_song_tabs_loaded(&mut a);
+                update_loop_controls(&a);
+            }
+            rebuild_loop_rows(app);
+        }
+        ToolbarDropdown::BiasSound => {
+            app.borrow().inst_audio.request_refresh();
+        }
+        ToolbarDropdown::Metronome => {
+            refresh_metro_dropdown_widgets(&app.borrow());
+        }
+        ToolbarDropdown::Tuner => {
+            let start_args = {
+                let mut a = app.borrow_mut();
+                clear_tuner_readout(&mut a);
+                a.inst_audio.request_refresh();
+                (
+                    a.tuner_engine.clone(),
+                    a.rec_input_port.clone(),
+                    a.tuner_emit.clone(),
+                )
+            };
+            if let (engine, port, Some(emit)) = start_args {
+                engine.start(port, move |u| emit(u));
+            }
+        }
+        ToolbarDropdown::Sound | ToolbarDropdown::Transpose => {}
+    }
+}
+
+pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) {
+    // 1. Cancel timers.
+    if !plan.timers_to_cancel.is_empty() {
+        let mut a = app.borrow_mut();
+        for dd in &plan.timers_to_cancel {
+            cancel_hover_timer(&mut a.dropdown_hover_timers[dd.index()]);
+        }
+    }
+
+    // 2. Run on_close teardown hooks and hide closed drawers (outside App borrow).
+    for dd in plan.to_close {
+        run_dropdown_on_close(app, dd);
+        let drawer = {
+            let a = app.borrow();
+            toolbar_dropdown_widgets(&a, dd).1
+        };
+        if let Some(d) = drawer {
+            d.set_visible(false);
+        }
+    }
+
+    // 3. Close external drawers / popups (outside App borrow).
+    if plan.close_songs && app.borrow().songs_open {
+        set_songs_open(app, false);
+    }
+    if plan.close_app_settings && app.borrow().app_settings_open {
+        set_app_settings_open(app, false);
+    }
+    if plan.close_tab_popups {
+        close_tab_popups(app);
+    }
+    if plan.close_recording && app.borrow().rec_open {
+        set_rec_open(app, false);
+    }
+
+    // 4. Refresh content BEFORE positioning and showing newly opened dropdown.
+    if let Some(dd) = plan.to_open {
+        run_dropdown_on_open(app, dd);
+        show_toolbar_dropdown(app, dd, true);
+    }
+
+    // 5. Refresh affected toolbar button styles.
+    if !plan.refresh_buttons.is_empty() {
+        let a = app.borrow();
+        for dd in &plan.refresh_buttons {
+            refresh_toolbar_dropdown_button(&a, *dd);
+        }
+    }
+
+    // 6. Start hover-close timers.
+    for dd in plan.timers_to_start {
+        let app_t = app.clone();
+        let tid = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+            move || {
+                let fire_plan = {
+                    let mut a = app_t.borrow_mut();
+                    a.dropdown_hover_timers[dd.index()] = None;
+                    let ctx = dropdown_context(&a);
+                    a.dropdowns.on_hover_timer_fire(dd, ctx)
+                };
+                execute_dropdown_plan(&app_t, fire_plan);
+            },
+        );
+        let prev = {
+            let mut a = app.borrow_mut();
+            a.dropdown_hover_timers[dd.index()].replace(tid)
+        };
+        if let Some(old_tid) = prev {
+            old_tid.remove();
+        }
+    }
+
+    // 7. Clear focus if it remains inside a closed dropdown (NEVER hold App borrow across set_focus).
+    for dd in plan.clear_focus_if_inside {
+        let win_to_clear = {
+            let a = app.borrow();
+            let drawer = toolbar_dropdown_widgets(&a, dd).1;
+            if is_descendant(
+                RootExt::focus(&a.win).as_ref(),
+                drawer.as_ref().map(|w| w.upcast_ref()),
+            ) {
+                Some(a.win.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(win) = win_to_clear {
+            RootExt::set_focus(&win, None::<&Widget>);
+        }
+    }
+}
+
+pub(super) fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.set_open(which, open, ctx)
+    };
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn click_toggle_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.on_click_toggle_pin(which, ctx)
+    };
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn hover_enter_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.on_hover_enter_btn(which, ctx)
+    };
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn hover_leave_btn_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.on_hover_leave_btn(which, ctx)
+    };
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn hover_enter_drawer_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    let plan = app.borrow_mut().dropdowns.on_hover_enter_drawer(which);
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn hover_leave_drawer_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.on_hover_leave_drawer(which, ctx)
+    };
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn notify_dropdown_focus_leave(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.on_focus_leave(which, ctx)
+    };
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn wire_toolbar_dropdown_motion(
+    app: &Rc<RefCell<App>>,
+    which: ToolbarDropdown,
+    btn: &Button,
+    drawer: &gtk4::Box,
+) {
+    let btn_motion = EventControllerMotion::new();
+    let app_be = app.clone();
+    btn_motion.connect_enter(move |_c, _x, _y| hover_enter_toolbar_dropdown(&app_be, which));
+    let app_bl = app.clone();
+    btn_motion.connect_leave(move |_c| hover_leave_btn_toolbar_dropdown(&app_bl, which));
+    btn.add_controller(btn_motion);
+
+    let drawer_motion = EventControllerMotion::new();
+    let app_de = app.clone();
+    drawer_motion.connect_enter(move |_c, _x, _y| {
+        hover_enter_drawer_toolbar_dropdown(&app_de, which)
+    });
+    let app_dl = app.clone();
+    drawer_motion.connect_leave(move |_c| hover_leave_drawer_toolbar_dropdown(&app_dl, which));
+    drawer.add_controller(drawer_motion);
+}
+
+pub(super) fn should_commit_edit_marker_focus_leave(
+    edit_open: bool,
+    active_song_slug: Option<&str>,
+    orig_song_slug: &str,
+    current_marker: Option<&Marker>,
+    orig_time: f64,
+    orig_scene: i32,
+) -> bool {
+    edit_open
+        && active_song_slug == Some(orig_song_slug)
+        && current_marker
+            .is_some_and(|m| (m.time - orig_time).abs() < 1e-6 && m.scene == orig_scene)
+}
+
+pub(super) fn should_commit_transpose_focus_leave(
+    transpose_open: bool,
+    active_song_slug: Option<&str>,
+    orig_song_slug: &str,
+) -> bool {
+    transpose_open && active_song_slug == Some(orig_song_slug)
+}
+
+pub(super) fn connect_dropdown_entry_focus_leave<F>(
+    entry: &Entry,
+    app: &Rc<RefCell<App>>,
+    which: ToolbarDropdown,
+    commit: F,
+) where
+    F: Fn(&Rc<RefCell<App>>, &str) + 'static,
+{
+    let fctrl = EventControllerFocus::new();
+    let app_f = app.clone();
+    let ent_f = entry.clone();
+    let commit = Rc::new(commit);
+    fctrl.connect_leave(move |_| {
+        let txt = ent_f.text().to_string();
+        let app_c = app_f.clone();
+        let commit_c = commit.clone();
+        if app_f.try_borrow().is_ok() {
+            commit_c(&app_f, &txt);
+            glib::idle_add_local_once(move || {
+                notify_dropdown_focus_leave(&app_c, which);
+            });
+        } else {
+            glib::idle_add_local_once(move || {
+                commit_c(&app_c, &txt);
+                notify_dropdown_focus_leave(&app_c, which);
+            });
+        }
+    });
+    entry.add_controller(fctrl);
+}
+
+pub(super) fn close_other_toolbar_dropdowns(app: &Rc<RefCell<App>>, keep: Option<ToolbarDropdown>) {
+    let plan = app.borrow_mut().dropdowns.close_all_except(keep);
+    execute_dropdown_plan(app, plan);
+}
+
+pub(super) fn active_toolbar_dropdown_to_close_on_click(
+    a: &App,
+    picked: Option<&Widget>,
+) -> Option<ToolbarDropdown> {
+    a.dropdowns.dropdown_to_close_on_outside_click(|dd| {
+        let (btn, drawer) = toolbar_dropdown_widgets(a, dd);
+        is_descendant(picked, btn.as_ref().map(|w| w.upcast_ref()))
+            || is_descendant(picked, drawer.as_ref().map(|w| w.upcast_ref()))
+    })
+}
+
+pub(super) fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
+    let (btn_opt, drawer_opt) = toolbar_dropdown_widgets(a, which);
+    let (Some(d), Some(btn)) = (drawer_opt.as_ref(), btn_opt.as_ref()) else {
+        return;
+    };
+    let spec = which.spec();
+    let scroll = match (which, spec.scroll_bounds) {
+        (ToolbarDropdown::Edit, Some((min_h, max_h))) => {
+            let show_set_bar = a.active_preset_set_for_timeline().is_some();
+            let extra_h = edit_dropdown_extra_h(a.active_member_count(), show_set_bar);
+            a.edit_scroll.as_ref().map(|s| (s, extra_h, min_h, max_h))
+        }
+        (ToolbarDropdown::Looper, Some((min_h, max_h))) => {
+            let scene_h = if a.markers.is_empty() { -42 } else { 0 };
+            a.loop_scroll
+                .as_ref()
+                .map(|s| (s, LOOPER_DROPDOWN_EXTRA_H + scene_h, min_h, max_h))
+        }
+        _ => None,
+    };
+    position_floating_dropdown(a, d, btn, spec.align, scroll);
+}
+
+pub(super) fn show_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
+    let drawer = {
+        let a = app.borrow();
+        let (_, drawer_opt) = toolbar_dropdown_widgets(&a, which);
+        if let Some(d) = drawer_opt {
+            if open {
+                position_toolbar_dropdown(&a, which);
+            }
+            Some(d)
+        } else {
+            None
+        }
+    };
+    let Some(d) = drawer else {
+        return;
+    };
+    d.set_visible(open);
+    if open {
+        let app_rp = app.clone();
+        glib::idle_add_local_once(move || {
+            let a = app_rp.borrow();
+            if a.dropdowns.is_open(which) {
+                position_toolbar_dropdown(&a, which);
+            }
+        });
+    }
+}
+
+pub(super) fn reposition_open_toolbar_dropdowns(a: &App) {
+    for &dd in ToolbarDropdown::ALL {
+        if a.dropdowns.is_open(dd) {
+            position_toolbar_dropdown(a, dd);
+        }
+    }
+}
+
+pub(super) fn schedule_reposition_toolbar_dropdowns(app: &Rc<RefCell<App>>) {
+    let app_rp = app.clone();
+    glib::idle_add_local_once(move || {
+        reposition_open_toolbar_dropdowns(&app_rp.borrow());
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn test_focus_leave_commit_guards() {
+        let marker = Marker {
+            time: 12.5,
+            scene: 2,
+            label: String::new(),
+        };
+
+        // Edit: matching open dropdown, song slug, time, and scene commits
+        assert!(should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        // Edit: floating-point rounding within tolerance still commits
+        assert!(should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&Marker {
+                time: 12.5 + 1e-7,
+                scene: 2,
+                label: String::new(),
+            }),
+            12.5,
+            2,
+        ));
+        // Edit: closed dropdown skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            false,
+            Some("schism"),
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        // Edit: stale song slug or no active song skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("lateralus"),
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            None,
+            "schism",
+            Some(&marker),
+            12.5,
+            2,
+        ));
+        // Edit: deleted row skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            None,
+            12.5,
+            2,
+        ));
+        // Edit: reordered or changed row (time or scene) skips commit
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&Marker {
+                time: 14.0,
+                scene: 2,
+                label: String::new(),
+            }),
+            12.5,
+            2,
+        ));
+        assert!(!should_commit_edit_marker_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+            Some(&Marker {
+                time: 12.5,
+                scene: 3,
+                label: String::new(),
+            }),
+            12.5,
+            2,
+        ));
+
+        // Transpose: matching open dropdown and song slug commits
+        assert!(should_commit_transpose_focus_leave(
+            true,
+            Some("schism"),
+            "schism",
+        ));
+        // Transpose: closed dropdown or stale/missing song skips commit
+        assert!(!should_commit_transpose_focus_leave(
+            false,
+            Some("schism"),
+            "schism",
+        ));
+        assert!(!should_commit_transpose_focus_leave(
+            true,
+            Some("lateralus"),
+            "schism",
+        ));
+        assert!(!should_commit_transpose_focus_leave(
+            true,
+            None,
+            "schism",
+        ));
+    }
+
+    #[test]
+    fn test_find_focused_or_editing_dropdown_uses_spec_focus_protected() {
+        for &d in ToolbarDropdown::ALL {
+            let got = find_focused_or_editing_dropdown(false, |cand| cand == d);
+            let expected = if d.spec().focus_protected {
+                Some(d)
+            } else {
+                None
+            };
+            assert_eq!(got, expected, "unexpected result for dropdown {d:?}");
+        }
+        assert_eq!(
+            find_focused_or_editing_dropdown(true, |_| false),
+            Some(ToolbarDropdown::Looper)
+        );
+    }
+
+}
