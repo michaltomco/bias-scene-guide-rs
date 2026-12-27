@@ -20,6 +20,15 @@ pub fn clamp_practice_latency_ms(ms: i32) -> i32 {
     ms.clamp(MIN_PRACTICE_LATENCY_MS, MAX_PRACTICE_LATENCY_MS)
 }
 
+/// Returns `Some(clamped_detected)` when `current == 0`, otherwise `None`.
+pub fn auto_apply_practice_latency(current: i32, detected: i32) -> Option<i32> {
+    if current == 0 {
+        Some(clamp_practice_latency_ms(detected))
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserPrefs {
     pub auto_switch: bool,
@@ -40,7 +49,7 @@ pub struct UserPrefs {
 impl UserPrefs {
     /// Manual latency stepper: updates the persisted default (clamped to `-100..=+100 ms`)
     /// and returns the clamped value to apply to the active pass.
-    #[allow(dead_code)] // Wired into Practice Recording UI (#73).
+    #[allow(dead_code)]
     pub fn apply_manual_practice_latency(&mut self, ms: i32) -> i32 {
         let clamped = clamp_practice_latency_ms(ms);
         self.practice_latency_ms = clamped;
@@ -49,10 +58,9 @@ impl UserPrefs {
 
     /// `Auto` latency calibration: updates the persisted default only when it is still `0`.
     /// Returns `true` if `practice_latency_ms` was updated.
-    #[allow(dead_code)] // Wired into Practice Recording UI (#73).
     pub fn apply_auto_practice_latency(&mut self, detected_ms: i32) -> bool {
-        if self.practice_latency_ms == 0 {
-            self.practice_latency_ms = clamp_practice_latency_ms(detected_ms);
+        if let Some(next) = auto_apply_practice_latency(self.practice_latency_ms, detected_ms) {
+            self.practice_latency_ms = next;
             true
         } else {
             false
@@ -443,6 +451,12 @@ mod tests {
         assert_eq!(load_prefs(&state_file).practice_latency_ms, 100);
         fs::write(&state_file, r#"{"practice_latency_ms":-180}"#).unwrap();
         assert_eq!(load_prefs(&state_file).practice_latency_ms, -100);
+
+        // Standalone auto_apply_practice_latency policy helper
+        assert_eq!(auto_apply_practice_latency(0, 32), Some(32));
+        assert_eq!(auto_apply_practice_latency(0, 150), Some(100));
+        assert_eq!(auto_apply_practice_latency(0, -150), Some(-100));
+        assert_eq!(auto_apply_practice_latency(12, 32), None);
 
         // Auto calibration updates default ONLY when practice_latency_ms == 0
         let mut p = UserPrefs::default();
