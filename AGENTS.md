@@ -14,8 +14,8 @@ Single-context (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/do
 
 ## Development
 
-- **Checks**: Run `./scripts/check` (`RUSTFLAGS="-D warnings" cargo check --all-targets` + `cargo test`) before committing.
-- **UI map**: When reading or editing `src/ui.rs`, consult `docs/ui-map.md` first for section anchors instead of scanning the file linearly.
+- **Checks**: Run `./scripts/check` before pushing (fresh clones: `git config core.hooksPath .githooks`).
+- **`src/ui.rs` map**: Read `docs/ui-map.md` first for symbol-anchored sections.
 
 ## UI rules
 
