@@ -1,0 +1,1781 @@
+#![allow(dead_code)] // Phase 1 headless module; wired into UI in #100/#102
+
+//! Headless Play-mode transport, Loop/Count-In, and multi-engine arbitration
+//! coordinator. Returns an ordered `PlaybackPlan` that a single GTK executor
+//! applies atomically (mirrors `src/toolbar_dropdowns.rs`).
+
+use crate::metronome::LoopCountInMode;
+use crate::mpv::{
+    clamp_speed, clamp_transpose, DEFAULT_SPEED, DEFAULT_TRANSPOSE, MAX_SPEED, MAX_TRANSPOSE,
+    MIN_SPEED, MIN_TRANSPOSE,
+};
+use crate::song_catalog::ALL_TRACK_MODES;
+
+const DEFAULT_VOLUME: f64 = 100.0;
+const MIN_VOLUME: f64 = 0.0;
+const MAX_VOLUME: f64 = 100.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioOwner {
+    #[default]
+    Idle,
+    Mpv,
+    LoopCountIn {
+        mode: LoopCountInMode,
+    },
+    PracticeCapture,
+    PracticeReview {
+        paused: bool,
+    },
+    RecordingPreview,
+    RecordingCapture,
+}
+
+impl AudioOwner {
+    pub fn is_practice_capturing(self) -> bool {
+        matches!(self, Self::PracticeCapture)
+    }
+
+    pub fn is_practice_reviewing(self) -> bool {
+        matches!(self, Self::PracticeReview { .. })
+    }
+
+    pub fn is_count_in_active(self) -> bool {
+        matches!(self, Self::LoopCountIn { .. })
+    }
+
+    pub fn is_recording_active(self) -> bool {
+        matches!(self, Self::RecordingPreview | Self::RecordingCapture)
+    }
+
+    pub fn suppresses_play_metronome(self) -> bool {
+        matches!(
+            self,
+            Self::PracticeCapture
+                | Self::PracticeReview { .. }
+                | Self::RecordingPreview
+                | Self::RecordingCapture
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedChangeSource {
+    Slider,
+    StepButton,
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectReason {
+    SpeedLockedDuringCapture,
+    BiasUnavailable,
+    NoSelectedPracticePass,
+    RecordingBusy,
+    NoSongLoaded,
+    NoRecordingLayout,
+    NoRecordingLoop,
+    MixUnavailable,
+    LoopNotFound,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoopSpec {
+    pub id: String,
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SongSnapshot {
+    pub slug: String,
+    pub duration_s: f64,
+    pub available_mixes: Vec<String>,
+    pub scene_marker_times: Vec<f64>,
+    pub loops: Vec<LoopSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlaybackIntent {
+    // Transport
+    TogglePlay { practice_popover_open: bool },
+    ToggleFullSongPlay,
+    SeekTo { target_s: f64 },
+    SeekBy { delta_s: f64 },
+    JumpSceneMarker { delta: i32 },
+
+    // Shared mix / volume / mute / transpose / metronome
+    SetAudioMix { mix_mode: String },
+    CycleAudioMix { delta: i32 },
+    SetVolume { volume: f64 },
+    ToggleMute,
+    SetTranspose { semitones: i32 },
+    ToggleMetronome,
+
+    // Loop & Count-In
+    SetLoopSpeed { speed: f64, source: SpeedChangeSource },
+    SetLoopEnabled { enabled: bool },
+    SelectLoop { loop_id: String },
+    DeselectLoop,
+    AddLoop { loop_spec: LoopSpec, seek: bool },
+    NudgeSelectedLoop {
+        is_start: bool,
+        new_start_s: f64,
+        new_end_s: f64,
+    },
+    ToggleCountIn,
+    ToggleSilentCountIn,
+    CountInFinished { pos_s: f64, playing: bool },
+
+    // Practice Recording
+    StartPracticeCapture { bias_ready: bool },
+    StopPracticeCapture,
+    StartPracticeReview { has_selected_pass: bool },
+    TogglePracticeReviewPause,
+    StopPracticeReview { resume_mpv: bool },
+
+    // Recording Session drawer & engines
+    OpenRecordingDrawer,
+    CloseRecordingDrawer,
+    StartRecordingPreview { has_layout: bool },
+    StopRecordingPreview,
+    StartRecordingCapture { has_layout: bool, has_loop: bool },
+    StopRecordingCapture,
+
+    // Lifecycle & poll tick
+    SwitchSong { song: SongSnapshot },
+    PollTick {
+        pos_s: f64,
+        extrapolated_pos_s: f64,
+        duration_s: f64,
+        mpv_playing: bool,
+    },
+    Shutdown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlaybackEffect {
+    // mpv transport & parameters
+    MpvPlay,
+    MpvPause,
+    MpvSeek { pos_s: f64 },
+    MpvSetAbLoop { start_s: f64, end_s: f64, seek: bool },
+    MpvClearAbLoop { resume_if_paused: bool },
+    MpvSetMix { mix_mode: String },
+    MpvSetVolume { volume: f64 },
+    MpvSetMute { muted: bool },
+    MpvSetSpeed { speed: f64 },
+    MpvSetTranspose { semitones: i32 },
+
+    // Loop Count-In & PlayMetronome
+    StartLoopCountIn { loop_start_s: f64, silent: bool },
+    CancelLoopCountIn,
+    SyncPlayMetronome { mpv_playing: bool, suppressed: bool },
+
+    // Practice Recording engine
+    StartPracticeCapture {
+        mix_mode: String,
+        locked_speed: f64,
+        transpose: i32,
+        silent_count_in: bool,
+    },
+    StopPracticeCapture,
+    StartPracticeReview { mix_mode: String },
+    PausePracticeReview,
+    ResumePracticeReview,
+    StopPracticeReview,
+    SetPracticeMix { mix_mode: String },
+    SetPracticeVolume { volume: f64 },
+    SetPracticeMute { muted: bool },
+    ClearPracticePasses,
+
+    // Recording Session drawer & live settings
+    SetRecLiveMix { mix_mode: String },
+    SetRecLiveVolume { volume: f64 },
+    SetRecLiveMute { muted: bool },
+    SetRecLiveMetronome { enabled: bool },
+    StartRecordingPreview,
+    StopRecordingPreview,
+    StartRecordingCapture,
+    StopRecordingCapture,
+    CloseRecordingDrawer,
+
+    // UI / follow-up signals
+    RefreshTransportUi,
+    RefreshLoopUi,
+    RefreshPracticeUi,
+    RefreshRecordingUi,
+    MaybeAutoSwitchScene { force: bool },
+    EnsureTabAnim,
+    StopTabAnim,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaybackPlan {
+    pub effects: Vec<PlaybackEffect>,
+    pub speed_locked: bool,
+    pub rejected_reason: Option<RejectReason>,
+}
+
+impl PlaybackPlan {
+    fn emit(&mut self, effect: PlaybackEffect) {
+        self.effects.push(effect);
+    }
+
+    fn reject(reason: RejectReason) -> Self {
+        Self {
+            effects: Vec::new(),
+            speed_locked: reason == RejectReason::SpeedLockedDuringCapture,
+            rejected_reason: Some(reason),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaybackState {
+    pub owner: AudioOwner,
+    pub song_slug: Option<String>,
+    pub duration_s: f64,
+    pub available_mixes: Vec<String>,
+    pub scene_marker_times: Vec<f64>,
+    pub position_s: f64,
+    pub playing: bool,
+    pub mix_mode: String,
+    pub volume: f64,
+    pub muted: bool,
+    pub transpose: i32,
+    pub metronome_enabled: bool,
+    pub loop_enabled: bool,
+    pub selected_loop_id: Option<String>,
+    pub loop_range: Option<(f64, f64)>,
+    pub loop_speed: f64,
+    pub loop_count_in: bool,
+    pub loop_silent_count_in: bool,
+    pub locked_speed: Option<f64>,
+    pub last_loop_check_pos: Option<f64>,
+    pub rec_drawer_open: bool,
+    pub loops: Vec<LoopSpec>,
+}
+
+impl Default for PlaybackState {
+    fn default() -> Self {
+        Self {
+            owner: AudioOwner::Idle,
+            song_slug: None,
+            duration_s: 0.0,
+            available_mixes: Vec::new(),
+            scene_marker_times: Vec::new(),
+            position_s: 0.0,
+            playing: false,
+            mix_mode: "full".to_string(),
+            volume: DEFAULT_VOLUME,
+            muted: false,
+            transpose: DEFAULT_TRANSPOSE,
+            metronome_enabled: false,
+            loop_enabled: false,
+            selected_loop_id: None,
+            loop_range: None,
+            loop_speed: DEFAULT_SPEED,
+            loop_count_in: false,
+            loop_silent_count_in: false,
+            locked_speed: None,
+            last_loop_check_pos: None,
+            rec_drawer_open: false,
+            loops: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaybackCoordinator {
+    state: PlaybackState,
+}
+
+fn clamp_volume(volume: f64) -> f64 {
+    if volume.is_finite() {
+        volume.clamp(MIN_VOLUME, MAX_VOLUME)
+    } else {
+        DEFAULT_VOLUME
+    }
+}
+
+fn snap_loop_speed(speed: f64) -> f64 {
+    if speed.is_finite() {
+        clamp_speed((speed * 20.0).round() / 20.0)
+    } else {
+        DEFAULT_SPEED
+    }
+}
+
+fn effective_speed(loop_enabled: bool, loop_speed: f64) -> f64 {
+    if loop_enabled {
+        clamp_speed(loop_speed)
+    } else {
+        DEFAULT_SPEED
+    }
+}
+
+fn armed_loop_check_pos(
+    loop_enabled: bool,
+    loop_count_in: bool,
+    loop_range: Option<(f64, f64)>,
+) -> Option<f64> {
+    if loop_enabled && loop_count_in {
+        loop_range.map(|(la, _)| la)
+    } else {
+        None
+    }
+}
+
+fn should_wrap_loop_count_in(
+    prev_pos: Option<f64>,
+    audio_now: f64,
+    snap_pos: f64,
+    playing: bool,
+    was_playing: bool,
+    la: f64,
+    lb: f64,
+) -> bool {
+    let Some(prev) = prev_pos else {
+        return false;
+    };
+    if playing {
+        prev < lb && audio_now >= lb - 0.04
+    } else {
+        let stop_floor = (lb - 0.5).max(la + 0.04);
+        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= stop_floor
+    }
+}
+
+fn ordered_available_mixes(available: &[String]) -> Vec<&str> {
+    ALL_TRACK_MODES
+        .iter()
+        .copied()
+        .filter(|m| available.iter().any(|a| a == *m))
+        .collect()
+}
+
+impl PlaybackCoordinator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn state(&self) -> &PlaybackState {
+        &self.state
+    }
+
+    pub fn speed_bounds() -> (f64, f64) {
+        (MIN_SPEED, MAX_SPEED)
+    }
+
+    pub fn transpose_bounds() -> (i32, i32) {
+        (MIN_TRANSPOSE, MAX_TRANSPOSE)
+    }
+
+    pub fn handle(&mut self, intent: PlaybackIntent) -> PlaybackPlan {
+        let mut plan = PlaybackPlan::default();
+        match intent {
+            PlaybackIntent::SwitchSong { song } => {
+                self.handle_switch_song(song, &mut plan);
+            }
+            PlaybackIntent::SetAudioMix { mix_mode } => {
+                return self.apply_audio_mix(&mix_mode);
+            }
+            PlaybackIntent::CycleAudioMix { delta } => {
+                return self.handle_cycle_audio_mix(delta);
+            }
+            PlaybackIntent::SetVolume { volume } => {
+                self.handle_set_volume(volume, &mut plan);
+            }
+            PlaybackIntent::ToggleMute => {
+                self.handle_toggle_mute(&mut plan);
+            }
+            PlaybackIntent::SetTranspose { semitones } => {
+                let clamped = clamp_transpose(semitones);
+                self.state.transpose = clamped;
+                plan.emit(PlaybackEffect::MpvSetTranspose { semitones: clamped });
+                plan.emit(PlaybackEffect::RefreshTransportUi);
+            }
+            PlaybackIntent::ToggleMetronome => {
+                self.state.metronome_enabled = !self.state.metronome_enabled;
+                plan.emit(PlaybackEffect::SetRecLiveMetronome {
+                    enabled: self.state.metronome_enabled,
+                });
+                plan.emit(PlaybackEffect::SyncPlayMetronome {
+                    mpv_playing: self.state.playing && self.state.owner == AudioOwner::Mpv,
+                    suppressed: self.state.owner.suppresses_play_metronome(),
+                });
+                plan.emit(PlaybackEffect::RefreshTransportUi);
+            }
+            PlaybackIntent::TogglePlay {
+                practice_popover_open,
+            } => {
+                self.handle_toggle_play(practice_popover_open, &mut plan);
+            }
+            PlaybackIntent::ToggleFullSongPlay => {
+                self.handle_toggle_full_song_play(&mut plan);
+            }
+            PlaybackIntent::SeekTo { target_s } => {
+                self.handle_seek_to(target_s, &mut plan);
+            }
+            PlaybackIntent::SeekBy { delta_s } => {
+                let target_s = self.state.position_s + delta_s;
+                self.handle_seek_to(target_s, &mut plan);
+            }
+            PlaybackIntent::JumpSceneMarker { delta } => {
+                self.handle_jump_scene_marker(delta, &mut plan);
+            }
+            PlaybackIntent::SetLoopSpeed { speed, source } => {
+                return self.handle_set_loop_speed(speed, source);
+            }
+            PlaybackIntent::SetLoopEnabled { enabled } => {
+                self.handle_set_loop_enabled(enabled, &mut plan);
+            }
+            PlaybackIntent::SelectLoop { loop_id } => {
+                return self.handle_select_loop(&loop_id);
+            }
+            PlaybackIntent::DeselectLoop => {
+                self.handle_deselect_loop(&mut plan);
+            }
+            PlaybackIntent::AddLoop { loop_spec, seek } => {
+                self.handle_add_loop(loop_spec, seek, &mut plan);
+            }
+            PlaybackIntent::NudgeSelectedLoop {
+                is_start,
+                new_start_s,
+                new_end_s,
+            } => {
+                self.handle_nudge_selected_loop(is_start, new_start_s, new_end_s, &mut plan);
+            }
+            PlaybackIntent::ToggleCountIn => {
+                self.handle_toggle_count_in(&mut plan);
+            }
+            PlaybackIntent::ToggleSilentCountIn => {
+                self.state.loop_silent_count_in = !self.state.loop_silent_count_in;
+                plan.emit(PlaybackEffect::RefreshLoopUi);
+            }
+            PlaybackIntent::CountInFinished { pos_s, playing } => {
+                self.handle_count_in_finished(pos_s, playing, &mut plan);
+            }
+            PlaybackIntent::StartPracticeCapture { bias_ready } => {
+                return self.handle_start_practice_capture(bias_ready);
+            }
+            PlaybackIntent::StopPracticeCapture => {
+                self.handle_stop_practice_capture(&mut plan);
+            }
+            PlaybackIntent::StartPracticeReview { has_selected_pass } => {
+                return self.handle_start_practice_review(has_selected_pass);
+            }
+            PlaybackIntent::TogglePracticeReviewPause => {
+                self.handle_toggle_practice_review_pause(&mut plan);
+            }
+            PlaybackIntent::StopPracticeReview { resume_mpv } => {
+                self.handle_stop_practice_review(resume_mpv, &mut plan);
+            }
+            PlaybackIntent::OpenRecordingDrawer => {
+                self.handle_open_recording_drawer(&mut plan);
+            }
+            PlaybackIntent::CloseRecordingDrawer => {
+                self.handle_close_recording_drawer(&mut plan);
+            }
+            PlaybackIntent::StartRecordingPreview { has_layout } => {
+                return self.handle_start_recording_preview(has_layout);
+            }
+            PlaybackIntent::StopRecordingPreview => {
+                self.handle_stop_recording_preview(&mut plan);
+            }
+            PlaybackIntent::StartRecordingCapture {
+                has_layout,
+                has_loop,
+            } => {
+                return self.handle_start_recording_capture(has_layout, has_loop);
+            }
+            PlaybackIntent::StopRecordingCapture => {
+                self.handle_stop_recording_capture(&mut plan);
+            }
+            PlaybackIntent::PollTick {
+                pos_s,
+                extrapolated_pos_s,
+                duration_s,
+                mpv_playing,
+            } => {
+                self.handle_poll_tick(pos_s, extrapolated_pos_s, duration_s, mpv_playing, &mut plan);
+            }
+            PlaybackIntent::Shutdown => {
+                self.handle_shutdown(&mut plan);
+            }
+        }
+        plan
+    }
+
+    fn cancel_count_in(&mut self, plan: &mut PlaybackPlan) -> Option<LoopCountInMode> {
+        let AudioOwner::LoopCountIn { mode } = self.state.owner else {
+            return None;
+        };
+        self.state.owner = AudioOwner::Idle;
+        self.state.last_loop_check_pos = None;
+        plan.emit(PlaybackEffect::CancelLoopCountIn);
+        if mode == LoopCountInMode::Silent {
+            self.state.playing = false;
+            plan.emit(PlaybackEffect::StopTabAnim);
+        }
+        Some(mode)
+    }
+
+    fn preempt_for_exclusive_engine(&mut self, plan: &mut PlaybackPlan) {
+        self.cancel_count_in(plan);
+        self.state.last_loop_check_pos = None;
+        self.state.playing = false;
+        plan.emit(PlaybackEffect::StopTabAnim);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: true,
+        });
+        plan.emit(PlaybackEffect::MpvPause);
+    }
+
+    fn apply_audio_mix(&mut self, mix_mode: &str) -> PlaybackPlan {
+        if self.state.song_slug.is_none() {
+            return PlaybackPlan::reject(RejectReason::NoSongLoaded);
+        }
+        if !self.state.available_mixes.is_empty()
+            && !self.state.available_mixes.iter().any(|m| m == mix_mode)
+        {
+            return PlaybackPlan::reject(RejectReason::MixUnavailable);
+        }
+        let mut plan = PlaybackPlan::default();
+        self.state.mix_mode = mix_mode.to_string();
+        plan.emit(PlaybackEffect::MpvSetMix {
+            mix_mode: mix_mode.to_string(),
+        });
+        if self.state.owner.is_practice_reviewing() {
+            plan.emit(PlaybackEffect::SetPracticeMix {
+                mix_mode: mix_mode.to_string(),
+            });
+            plan.emit(PlaybackEffect::RefreshPracticeUi);
+        }
+        if self.state.rec_drawer_open {
+            plan.emit(PlaybackEffect::SetRecLiveMix {
+                mix_mode: mix_mode.to_string(),
+            });
+        }
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan
+    }
+
+    fn handle_cycle_audio_mix(&mut self, delta: i32) -> PlaybackPlan {
+        if self.state.song_slug.is_none() {
+            return PlaybackPlan::reject(RejectReason::NoSongLoaded);
+        }
+        let avail = ordered_available_mixes(&self.state.available_mixes);
+        if avail.len() <= 1 {
+            return PlaybackPlan::default();
+        }
+        let idx = avail
+            .iter()
+            .position(|m| *m == self.state.mix_mode.as_str())
+            .unwrap_or(0) as i32;
+        let next = avail[(idx + delta).rem_euclid(avail.len() as i32) as usize].to_string();
+        self.apply_audio_mix(&next)
+    }
+
+    fn handle_set_volume(&mut self, volume: f64, plan: &mut PlaybackPlan) {
+        let clamped = clamp_volume(volume);
+        self.state.volume = clamped;
+        plan.emit(PlaybackEffect::MpvSetVolume { volume: clamped });
+        plan.emit(PlaybackEffect::SetRecLiveVolume { volume: clamped });
+        if self.state.owner.is_practice_capturing() || self.state.owner.is_practice_reviewing() {
+            plan.emit(PlaybackEffect::SetPracticeVolume { volume: clamped });
+        }
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_toggle_mute(&mut self, plan: &mut PlaybackPlan) {
+        self.state.muted = !self.state.muted;
+        let muted = self.state.muted;
+        plan.emit(PlaybackEffect::MpvSetMute { muted });
+        plan.emit(PlaybackEffect::SetRecLiveMute { muted });
+        if self.state.owner.is_practice_capturing() || self.state.owner.is_practice_reviewing() {
+            plan.emit(PlaybackEffect::SetPracticeMute { muted });
+        }
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_toggle_play(&mut self, practice_popover_open: bool, plan: &mut PlaybackPlan) {
+        match self.state.owner {
+            AudioOwner::RecordingCapture => {
+                self.handle_stop_recording_capture(plan);
+            }
+            AudioOwner::PracticeCapture => {
+                self.handle_stop_practice_capture(plan);
+            }
+            AudioOwner::PracticeReview { .. } => {
+                if practice_popover_open {
+                    self.handle_toggle_practice_review_pause(plan);
+                } else {
+                    self.handle_stop_practice_review(true, plan);
+                }
+            }
+            _ if self.state.rec_drawer_open => {
+                if self.state.owner == AudioOwner::RecordingPreview {
+                    self.handle_stop_recording_preview(plan);
+                } else {
+                    let preview_plan = self.handle_start_recording_preview(true);
+                    plan.effects.extend(preview_plan.effects);
+                    plan.rejected_reason = preview_plan.rejected_reason;
+                }
+            }
+            _ => {
+                self.handle_toggle_full_song_play(plan);
+            }
+        }
+    }
+
+    fn handle_toggle_full_song_play(&mut self, plan: &mut PlaybackPlan) {
+        if self.state.owner == AudioOwner::RecordingCapture {
+            self.handle_stop_recording_capture(plan);
+            return;
+        }
+        if self.state.owner == AudioOwner::RecordingPreview {
+            self.handle_stop_recording_preview(plan);
+        }
+        if self.state.owner.is_count_in_active() {
+            self.cancel_count_in(plan);
+            self.state.playing = false;
+            plan.emit(PlaybackEffect::MpvPause);
+            plan.emit(PlaybackEffect::RefreshTransportUi);
+            plan.emit(PlaybackEffect::SyncPlayMetronome {
+                mpv_playing: false,
+                suppressed: false,
+            });
+            return;
+        }
+        if !self.state.playing
+            && self.state.loop_enabled
+            && self.state.loop_count_in
+            && let Some((la, _)) = self.state.loop_range
+        {
+            self.start_loop_count_in(la, plan);
+            return;
+        }
+        self.state.last_loop_check_pos = None;
+        if self.state.playing {
+            self.state.playing = false;
+            self.state.owner = AudioOwner::Idle;
+            plan.emit(PlaybackEffect::MpvPause);
+            plan.emit(PlaybackEffect::StopTabAnim);
+            plan.emit(PlaybackEffect::RefreshTransportUi);
+            plan.emit(PlaybackEffect::SyncPlayMetronome {
+                mpv_playing: false,
+                suppressed: false,
+            });
+        } else {
+            self.state.playing = true;
+            self.state.owner = AudioOwner::Mpv;
+            plan.emit(PlaybackEffect::MpvPlay);
+            plan.emit(PlaybackEffect::RefreshTransportUi);
+            plan.emit(PlaybackEffect::SyncPlayMetronome {
+                mpv_playing: true,
+                suppressed: false,
+            });
+            plan.emit(PlaybackEffect::EnsureTabAnim);
+            plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: true });
+        }
+    }
+
+    fn handle_seek_to(&mut self, target_s: f64, plan: &mut PlaybackPlan) {
+        self.cancel_count_in(plan);
+        self.state.last_loop_check_pos = None;
+        let max_s = if self.state.duration_s > 0.0 {
+            (self.state.duration_s - 0.1).max(0.0)
+        } else {
+            36000.0
+        };
+        let clamped = if target_s.is_finite() {
+            target_s.clamp(0.0, max_s)
+        } else {
+            self.state.position_s
+        };
+        self.state.position_s = clamped;
+        plan.emit(PlaybackEffect::MpvSeek { pos_s: clamped });
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: true });
+    }
+
+    fn handle_jump_scene_marker(&mut self, delta: i32, plan: &mut PlaybackPlan) {
+        let pos = self.state.position_s;
+        let grace = if self.state.playing { 2.0 } else { 0.5 };
+        let target_opt = if self.state.scene_marker_times.is_empty() {
+            self.state
+                .loop_range
+                .map(|(la, lb)| if delta > 0 { lb } else { la })
+        } else if delta > 0 {
+            self.state
+                .scene_marker_times
+                .iter()
+                .copied()
+                .find(|&t| t > pos + 0.25)
+        } else {
+            let mut prev = None;
+            for &t in &self.state.scene_marker_times {
+                if t < pos - grace {
+                    prev = Some(t);
+                } else {
+                    break;
+                }
+            }
+            Some(prev.unwrap_or(self.state.scene_marker_times[0]))
+        };
+        if let Some(t) = target_opt {
+            self.handle_seek_to(t, plan);
+        }
+    }
+
+    fn handle_set_loop_speed(&mut self, speed: f64, source: SpeedChangeSource) -> PlaybackPlan {
+        let snapped = match source {
+            SpeedChangeSource::Reset => DEFAULT_SPEED,
+            SpeedChangeSource::Slider | SpeedChangeSource::StepButton => snap_loop_speed(speed),
+        };
+        if self.state.owner.is_practice_capturing() {
+            return PlaybackPlan::reject(RejectReason::SpeedLockedDuringCapture);
+        }
+        let mut plan = PlaybackPlan::default();
+        self.state.loop_speed = snapped;
+        let eff = effective_speed(self.state.loop_enabled, self.state.loop_speed);
+        plan.emit(PlaybackEffect::MpvSetSpeed { speed: eff });
+        plan.emit(PlaybackEffect::RefreshLoopUi);
+        plan
+    }
+
+    fn sync_active_loop(&mut self, seek_to_start: bool, plan: &mut PlaybackPlan) {
+        if !self.state.loop_enabled {
+            self.state.loop_range = None;
+            self.state.last_loop_check_pos = None;
+            plan.emit(PlaybackEffect::MpvClearAbLoop {
+                resume_if_paused: false,
+            });
+        } else if let Some(selected) = self
+            .state
+            .selected_loop_id
+            .as_deref()
+            .and_then(|id| self.state.loops.iter().find(|l| l.id == id))
+            .cloned()
+        {
+            self.state.loop_range = Some((selected.start_s, selected.end_s));
+            if seek_to_start {
+                self.state.last_loop_check_pos = None;
+                self.state.position_s = selected.start_s;
+            }
+            if self.state.loop_count_in {
+                plan.emit(PlaybackEffect::MpvClearAbLoop {
+                    resume_if_paused: false,
+                });
+                if seek_to_start {
+                    plan.emit(PlaybackEffect::MpvSeek {
+                        pos_s: selected.start_s,
+                    });
+                }
+            } else {
+                plan.emit(PlaybackEffect::MpvSetAbLoop {
+                    start_s: selected.start_s,
+                    end_s: selected.end_s,
+                    seek: seek_to_start,
+                });
+            }
+        } else {
+            self.state.loop_range = None;
+            self.state.last_loop_check_pos = None;
+            plan.emit(PlaybackEffect::MpvClearAbLoop {
+                resume_if_paused: true,
+            });
+        }
+        plan.emit(PlaybackEffect::MpvSetSpeed {
+            speed: effective_speed(self.state.loop_enabled, self.state.loop_speed),
+        });
+        plan.emit(PlaybackEffect::RefreshLoopUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn start_loop_count_in(&mut self, loop_start_s: f64, plan: &mut PlaybackPlan) {
+        let mode = if self.state.loop_silent_count_in {
+            LoopCountInMode::Silent
+        } else {
+            LoopCountInMode::PreRoll
+        };
+        self.state.last_loop_check_pos = Some(loop_start_s);
+        self.state.owner = AudioOwner::LoopCountIn { mode };
+        self.state.playing = true;
+        plan.emit(PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: false,
+        });
+        plan.emit(PlaybackEffect::StartLoopCountIn {
+            loop_start_s,
+            silent: self.state.loop_silent_count_in,
+        });
+        if mode == LoopCountInMode::Silent {
+            self.state.position_s = loop_start_s;
+            plan.emit(PlaybackEffect::StopTabAnim);
+        } else {
+            plan.emit(PlaybackEffect::EnsureTabAnim);
+        }
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: true });
+    }
+
+    fn handle_set_loop_enabled(&mut self, enabled: bool, plan: &mut PlaybackPlan) {
+        if !enabled {
+            self.cancel_count_in(plan);
+        }
+        self.state.last_loop_check_pos = None;
+        self.state.loop_enabled = enabled;
+        self.sync_active_loop(false, plan);
+        self.state.last_loop_check_pos = armed_loop_check_pos(
+            self.state.loop_enabled,
+            self.state.loop_count_in,
+            self.state.loop_range,
+        );
+    }
+
+    fn handle_select_loop(&mut self, loop_id: &str) -> PlaybackPlan {
+        let mut plan = PlaybackPlan::default();
+        self.state.last_loop_check_pos = None;
+        if self.state.loop_enabled && self.state.selected_loop_id.as_deref() == Some(loop_id) {
+            self.cancel_count_in(&mut plan);
+            self.state.selected_loop_id = None;
+            self.sync_active_loop(false, &mut plan);
+            return plan;
+        }
+        let Some(found) = self.state.loops.iter().find(|l| l.id == loop_id).cloned() else {
+            return PlaybackPlan::reject(RejectReason::LoopNotFound);
+        };
+        self.cancel_count_in(&mut plan);
+        self.state.selected_loop_id = Some(found.id);
+        self.state.loop_enabled = true;
+        if self.state.playing && self.state.loop_count_in {
+            self.sync_active_loop(false, &mut plan);
+            self.start_loop_count_in(found.start_s, &mut plan);
+        } else {
+            self.sync_active_loop(true, &mut plan);
+        }
+        plan
+    }
+
+    fn handle_deselect_loop(&mut self, plan: &mut PlaybackPlan) {
+        self.cancel_count_in(plan);
+        self.state.last_loop_check_pos = None;
+        self.state.selected_loop_id = None;
+        self.sync_active_loop(false, plan);
+    }
+
+    fn handle_add_loop(&mut self, loop_spec: LoopSpec, seek: bool, plan: &mut PlaybackPlan) {
+        let start_s = loop_spec.start_s;
+        let id = loop_spec.id.clone();
+        self.state.loops.push(loop_spec);
+        self.state.selected_loop_id = Some(id);
+        self.state.loop_enabled = true;
+        self.state.last_loop_check_pos = None;
+        if seek {
+            self.cancel_count_in(plan);
+        }
+        if seek && self.state.playing && self.state.loop_count_in {
+            self.sync_active_loop(false, plan);
+            self.start_loop_count_in(start_s, plan);
+        } else {
+            self.sync_active_loop(seek, plan);
+        }
+    }
+
+    fn handle_nudge_selected_loop(
+        &mut self,
+        is_start: bool,
+        new_start_s: f64,
+        new_end_s: f64,
+        plan: &mut PlaybackPlan,
+    ) {
+        let Some(id) = self.state.selected_loop_id.clone() else {
+            return;
+        };
+        let Some(item) = self.state.loops.iter_mut().find(|l| l.id == id) else {
+            return;
+        };
+        item.start_s = new_start_s;
+        item.end_s = new_end_s;
+        self.state.last_loop_check_pos = None;
+        let seek_now = is_start && self.state.loop_enabled;
+        if seek_now {
+            self.cancel_count_in(plan);
+        }
+        self.sync_active_loop(seek_now, plan);
+    }
+
+    fn handle_toggle_count_in(&mut self, plan: &mut PlaybackPlan) {
+        self.state.last_loop_check_pos = None;
+        self.state.loop_count_in = !self.state.loop_count_in;
+        if !self.state.loop_count_in
+            && let Some(LoopCountInMode::Silent) = self.cancel_count_in(plan)
+        {
+            self.state.owner = AudioOwner::Mpv;
+            self.state.playing = true;
+            plan.emit(PlaybackEffect::MpvPlay);
+            plan.emit(PlaybackEffect::EnsureTabAnim);
+        }
+        self.sync_active_loop(false, plan);
+        self.state.last_loop_check_pos = armed_loop_check_pos(
+            self.state.loop_enabled,
+            self.state.loop_count_in,
+            self.state.loop_range,
+        );
+    }
+
+    fn handle_count_in_finished(&mut self, pos_s: f64, playing: bool, plan: &mut PlaybackPlan) {
+        if !self.state.owner.is_count_in_active() {
+            return;
+        }
+        self.state.position_s = pos_s;
+        self.state.playing = playing;
+        self.state.owner = if playing {
+            AudioOwner::Mpv
+        } else {
+            AudioOwner::Idle
+        };
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        if playing {
+            plan.emit(PlaybackEffect::EnsureTabAnim);
+        } else {
+            plan.emit(PlaybackEffect::StopTabAnim);
+        }
+    }
+
+    fn handle_start_practice_capture(&mut self, bias_ready: bool) -> PlaybackPlan {
+        if self.state.song_slug.is_none() {
+            return PlaybackPlan::reject(RejectReason::NoSongLoaded);
+        }
+        if !bias_ready {
+            return PlaybackPlan::reject(RejectReason::BiasUnavailable);
+        }
+        if self.state.owner.is_recording_active() {
+            return PlaybackPlan::reject(RejectReason::RecordingBusy);
+        }
+        let mut plan = PlaybackPlan::default();
+        self.preempt_for_exclusive_engine(&mut plan);
+        let speed = effective_speed(self.state.loop_enabled, self.state.loop_speed);
+        self.state.locked_speed = Some(speed);
+        self.state.owner = AudioOwner::PracticeCapture;
+        plan.emit(PlaybackEffect::StartPracticeCapture {
+            mix_mode: self.state.mix_mode.clone(),
+            locked_speed: speed,
+            transpose: self.state.transpose,
+            silent_count_in: self.state.loop_silent_count_in,
+        });
+        plan.emit(PlaybackEffect::RefreshPracticeUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan
+    }
+
+    fn handle_stop_practice_capture(&mut self, plan: &mut PlaybackPlan) {
+        if !self.state.owner.is_practice_capturing() {
+            return;
+        }
+        self.state.owner = AudioOwner::Idle;
+        self.state.locked_speed = None;
+        plan.emit(PlaybackEffect::StopPracticeCapture);
+        plan.emit(PlaybackEffect::RefreshPracticeUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_start_practice_review(&mut self, has_selected_pass: bool) -> PlaybackPlan {
+        if self.state.owner.is_practice_capturing() {
+            return PlaybackPlan::reject(RejectReason::SpeedLockedDuringCapture);
+        }
+        if self.state.owner.is_recording_active() {
+            return PlaybackPlan::reject(RejectReason::RecordingBusy);
+        }
+        if !has_selected_pass {
+            return PlaybackPlan::reject(RejectReason::NoSelectedPracticePass);
+        }
+        let mut plan = PlaybackPlan::default();
+        self.preempt_for_exclusive_engine(&mut plan);
+        self.state.owner = AudioOwner::PracticeReview { paused: false };
+        plan.emit(PlaybackEffect::StartPracticeReview {
+            mix_mode: self.state.mix_mode.clone(),
+        });
+        plan.emit(PlaybackEffect::RefreshPracticeUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan
+    }
+
+    fn handle_toggle_practice_review_pause(&mut self, plan: &mut PlaybackPlan) {
+        let AudioOwner::PracticeReview { paused } = self.state.owner else {
+            return;
+        };
+        let next_paused = !paused;
+        self.state.owner = AudioOwner::PracticeReview {
+            paused: next_paused,
+        };
+        if next_paused {
+            plan.emit(PlaybackEffect::PausePracticeReview);
+        } else {
+            plan.emit(PlaybackEffect::ResumePracticeReview);
+        }
+        plan.emit(PlaybackEffect::RefreshPracticeUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_stop_practice_review(&mut self, resume_mpv: bool, plan: &mut PlaybackPlan) {
+        if !self.state.owner.is_practice_reviewing() {
+            return;
+        }
+        self.state.owner = AudioOwner::Idle;
+        plan.emit(PlaybackEffect::StopPracticeReview);
+        plan.emit(PlaybackEffect::RefreshPracticeUi);
+        if resume_mpv {
+            self.handle_toggle_full_song_play(plan);
+        }
+    }
+
+    fn teardown_practice_if_active(&mut self, plan: &mut PlaybackPlan) {
+        if self.state.owner.is_practice_capturing() {
+            self.state.owner = AudioOwner::Idle;
+            self.state.locked_speed = None;
+            plan.emit(PlaybackEffect::StopPracticeCapture);
+            plan.emit(PlaybackEffect::RefreshPracticeUi);
+        } else if self.state.owner.is_practice_reviewing() {
+            self.state.owner = AudioOwner::Idle;
+            plan.emit(PlaybackEffect::StopPracticeReview);
+            plan.emit(PlaybackEffect::RefreshPracticeUi);
+        }
+    }
+
+    fn handle_open_recording_drawer(&mut self, plan: &mut PlaybackPlan) {
+        self.teardown_practice_if_active(plan);
+        self.cancel_count_in(plan);
+        self.state.last_loop_check_pos = None;
+        if self.state.playing {
+            self.state.playing = false;
+            if self.state.owner == AudioOwner::Mpv {
+                self.state.owner = AudioOwner::Idle;
+            }
+            plan.emit(PlaybackEffect::StopTabAnim);
+            plan.emit(PlaybackEffect::MpvPause);
+        }
+        self.state.rec_drawer_open = true;
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        });
+        plan.emit(PlaybackEffect::RefreshRecordingUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_close_recording_drawer(&mut self, plan: &mut PlaybackPlan) {
+        if self.state.owner == AudioOwner::RecordingCapture {
+            self.state.owner = AudioOwner::Idle;
+            plan.emit(PlaybackEffect::StopRecordingCapture);
+        } else if self.state.owner == AudioOwner::RecordingPreview {
+            self.state.owner = AudioOwner::Idle;
+            plan.emit(PlaybackEffect::StopRecordingPreview);
+        }
+        self.state.rec_drawer_open = false;
+        plan.emit(PlaybackEffect::CloseRecordingDrawer);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: self.state.playing && self.state.owner == AudioOwner::Mpv,
+            suppressed: self.state.owner.suppresses_play_metronome(),
+        });
+        plan.emit(PlaybackEffect::RefreshRecordingUi);
+    }
+
+    fn handle_start_recording_preview(&mut self, has_layout: bool) -> PlaybackPlan {
+        if self.state.owner == AudioOwner::RecordingCapture {
+            return PlaybackPlan::reject(RejectReason::RecordingBusy);
+        }
+        if !has_layout {
+            return PlaybackPlan::reject(RejectReason::NoRecordingLayout);
+        }
+        let mut plan = PlaybackPlan::default();
+        self.teardown_practice_if_active(&mut plan);
+        self.preempt_for_exclusive_engine(&mut plan);
+        self.state.owner = AudioOwner::RecordingPreview;
+        plan.emit(PlaybackEffect::StartRecordingPreview);
+        plan.emit(PlaybackEffect::RefreshRecordingUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan
+    }
+
+    fn handle_stop_recording_preview(&mut self, plan: &mut PlaybackPlan) {
+        if self.state.owner != AudioOwner::RecordingPreview {
+            return;
+        }
+        self.state.owner = AudioOwner::Idle;
+        plan.emit(PlaybackEffect::StopRecordingPreview);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        });
+        plan.emit(PlaybackEffect::RefreshRecordingUi);
+    }
+
+    fn handle_start_recording_capture(
+        &mut self,
+        has_layout: bool,
+        has_loop: bool,
+    ) -> PlaybackPlan {
+        if !has_layout {
+            return PlaybackPlan::reject(RejectReason::NoRecordingLayout);
+        }
+        if !has_loop {
+            return PlaybackPlan::reject(RejectReason::NoRecordingLoop);
+        }
+        let mut plan = PlaybackPlan::default();
+        self.teardown_practice_if_active(&mut plan);
+        if self.state.owner == AudioOwner::RecordingPreview {
+            plan.emit(PlaybackEffect::StopRecordingPreview);
+        }
+        self.preempt_for_exclusive_engine(&mut plan);
+        self.state.owner = AudioOwner::RecordingCapture;
+        plan.emit(PlaybackEffect::StartRecordingCapture);
+        plan.emit(PlaybackEffect::RefreshRecordingUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan
+    }
+
+    fn handle_stop_recording_capture(&mut self, plan: &mut PlaybackPlan) {
+        if self.state.owner != AudioOwner::RecordingCapture {
+            return;
+        }
+        self.state.owner = AudioOwner::Idle;
+        plan.emit(PlaybackEffect::StopRecordingCapture);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        });
+        plan.emit(PlaybackEffect::RefreshRecordingUi);
+    }
+
+    fn handle_switch_song(&mut self, song: SongSnapshot, plan: &mut PlaybackPlan) {
+        let slug_changed = self.state.song_slug.as_deref() != Some(song.slug.as_str());
+        self.cancel_count_in(plan);
+        self.teardown_practice_if_active(plan);
+        if self.state.owner == AudioOwner::RecordingCapture {
+            plan.emit(PlaybackEffect::StopRecordingCapture);
+        } else if self.state.owner == AudioOwner::RecordingPreview {
+            plan.emit(PlaybackEffect::StopRecordingPreview);
+        }
+        if slug_changed {
+            plan.emit(PlaybackEffect::ClearPracticePasses);
+        }
+        plan.emit(PlaybackEffect::MpvPause);
+        plan.emit(PlaybackEffect::StopTabAnim);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        });
+
+        self.state.owner = AudioOwner::Idle;
+        self.state.song_slug = Some(song.slug);
+        self.state.duration_s = song.duration_s;
+        self.state.available_mixes = song.available_mixes;
+        self.state.scene_marker_times = song.scene_marker_times;
+        self.state.loops = song.loops;
+        self.state.position_s = 0.0;
+        self.state.playing = false;
+        self.state.selected_loop_id = None;
+        self.state.loop_range = None;
+        self.state.loop_enabled = false;
+        self.state.locked_speed = None;
+        self.state.last_loop_check_pos = None;
+        if !self.state.available_mixes.is_empty()
+            && !self
+                .state
+                .available_mixes
+                .iter()
+                .any(|m| m == &self.state.mix_mode)
+        {
+            self.state.mix_mode = self.state.available_mixes[0].clone();
+        }
+        plan.emit(PlaybackEffect::RefreshLoopUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_poll_tick(
+        &mut self,
+        pos_s: f64,
+        extrapolated_pos_s: f64,
+        duration_s: f64,
+        mpv_playing: bool,
+        plan: &mut PlaybackPlan,
+    ) {
+        if self.state.song_slug.is_none() {
+            return;
+        }
+        if duration_s > 0.0 {
+            self.state.duration_s = duration_s;
+        }
+        if let AudioOwner::LoopCountIn { mode } = self.state.owner {
+            self.state.last_loop_check_pos = armed_loop_check_pos(
+                self.state.loop_enabled,
+                self.state.loop_count_in,
+                self.state.loop_range,
+            );
+            self.state.playing = true;
+            if mode == LoopCountInMode::PreRoll {
+                self.state.position_s = pos_s;
+            } else if let Some((la, _)) = self.state.loop_range {
+                self.state.position_s = la;
+            }
+            plan.emit(PlaybackEffect::RefreshTransportUi);
+            return;
+        }
+        if self.state.owner.suppresses_play_metronome() {
+            self.state.last_loop_check_pos = None;
+            return;
+        }
+        let was_playing = self.state.playing;
+        self.state.playing = mpv_playing;
+        self.state.position_s = pos_s;
+        self.state.owner = if mpv_playing {
+            AudioOwner::Mpv
+        } else {
+            AudioOwner::Idle
+        };
+
+        let wrap_to = if self.state.loop_enabled
+            && self.state.loop_count_in
+            && !self.state.rec_drawer_open
+        {
+            if let Some((la, lb)) = self.state.loop_range {
+                if should_wrap_loop_count_in(
+                    self.state.last_loop_check_pos,
+                    extrapolated_pos_s,
+                    pos_s,
+                    mpv_playing,
+                    was_playing,
+                    la,
+                    lb,
+                ) {
+                    self.state.last_loop_check_pos = None;
+                    Some(la)
+                } else {
+                    self.state.last_loop_check_pos = if mpv_playing {
+                        Some(extrapolated_pos_s)
+                    } else {
+                        None
+                    };
+                    None
+                }
+            } else {
+                self.state.last_loop_check_pos = None;
+                None
+            }
+        } else {
+            self.state.last_loop_check_pos = None;
+            None
+        };
+
+        if let Some(la) = wrap_to {
+            self.start_loop_count_in(la, plan);
+            return;
+        }
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing,
+            suppressed: false,
+        });
+        plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: false });
+        if mpv_playing {
+            plan.emit(PlaybackEffect::EnsureTabAnim);
+        } else {
+            plan.emit(PlaybackEffect::StopTabAnim);
+        }
+    }
+
+    fn handle_shutdown(&mut self, plan: &mut PlaybackPlan) {
+        self.cancel_count_in(plan);
+        self.teardown_practice_if_active(plan);
+        if self.state.owner == AudioOwner::RecordingCapture {
+            plan.emit(PlaybackEffect::StopRecordingCapture);
+        } else if self.state.owner == AudioOwner::RecordingPreview {
+            plan.emit(PlaybackEffect::StopRecordingPreview);
+        }
+        self.state.owner = AudioOwner::Idle;
+        self.state.playing = false;
+        self.state.locked_speed = None;
+        self.state.last_loop_check_pos = None;
+        self.state.rec_drawer_open = false;
+        plan.emit(PlaybackEffect::MpvPause);
+        plan.emit(PlaybackEffect::StopTabAnim);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_song(slug: &str) -> SongSnapshot {
+        SongSnapshot {
+            slug: slug.to_string(),
+            duration_s: 180.0,
+            available_mixes: vec![
+                "full".to_string(),
+                "no_bass".to_string(),
+                "no_guitar".to_string(),
+                "bass".to_string(),
+            ],
+            scene_marker_times: vec![10.0, 40.0, 90.0],
+            loops: vec![
+                LoopSpec {
+                    id: "l1".to_string(),
+                    start_s: 20.0,
+                    end_s: 30.0,
+                },
+                LoopSpec {
+                    id: "l2".to_string(),
+                    start_s: 50.0,
+                    end_s: 60.0,
+                },
+            ],
+        }
+    }
+
+    fn loaded_coord() -> PlaybackCoordinator {
+        let mut c = PlaybackCoordinator::new();
+        let _ = c.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("pneuma"),
+        });
+        c
+    }
+
+    fn pos_of(effects: &[PlaybackEffect], pred: impl Fn(&PlaybackEffect) -> bool) -> Option<usize> {
+        effects.iter().position(pred)
+    }
+
+    #[test]
+    fn audio_mix_button_and_cycle_emit_identical_updates_for_practice_review_and_recording_preview()
+    {
+        // Practice Recording review parity: SetAudioMix vs CycleAudioMix
+        let mut by_btn = loaded_coord();
+        let _ = by_btn.handle(PlaybackIntent::StartPracticeReview {
+            has_selected_pass: true,
+        });
+        assert_eq!(
+            by_btn.state().owner,
+            AudioOwner::PracticeReview { paused: false }
+        );
+        let p_btn = by_btn.handle(PlaybackIntent::SetAudioMix {
+            mix_mode: "no_bass".to_string(),
+        });
+
+        let mut by_cycle = loaded_coord();
+        let _ = by_cycle.handle(PlaybackIntent::StartPracticeReview {
+            has_selected_pass: true,
+        });
+        let p_cycle = by_cycle.handle(PlaybackIntent::CycleAudioMix { delta: 1 });
+
+        assert_eq!(p_btn, p_cycle);
+        assert!(p_btn.effects.contains(&PlaybackEffect::MpvSetMix {
+            mix_mode: "no_bass".to_string()
+        }));
+        assert!(p_btn.effects.contains(&PlaybackEffect::SetPracticeMix {
+            mix_mode: "no_bass".to_string()
+        }));
+
+        // Recording Session preview parity: SetAudioMix vs CycleAudioMix
+        let mut rec_btn = loaded_coord();
+        let _ = rec_btn.handle(PlaybackIntent::OpenRecordingDrawer);
+        let _ = rec_btn.handle(PlaybackIntent::StartRecordingPreview { has_layout: true });
+        let rp_btn = rec_btn.handle(PlaybackIntent::SetAudioMix {
+            mix_mode: "no_bass".to_string(),
+        });
+
+        let mut rec_cycle = loaded_coord();
+        let _ = rec_cycle.handle(PlaybackIntent::OpenRecordingDrawer);
+        let _ = rec_cycle.handle(PlaybackIntent::StartRecordingPreview { has_layout: true });
+        let rp_cycle = rec_cycle.handle(PlaybackIntent::CycleAudioMix { delta: 1 });
+
+        assert_eq!(rp_btn, rp_cycle);
+        assert!(rp_btn.effects.contains(&PlaybackEffect::MpvSetMix {
+            mix_mode: "no_bass".to_string()
+        }));
+        assert!(rp_btn.effects.contains(&PlaybackEffect::SetRecLiveMix {
+            mix_mode: "no_bass".to_string()
+        }));
+    }
+
+    #[test]
+    fn loop_speed_slider_step_and_reset_are_equally_locked_during_wet_capture() {
+        let mut c = loaded_coord();
+        let _ = c.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l1".to_string(),
+        });
+        let _ = c.handle(PlaybackIntent::SetLoopSpeed {
+            speed: 0.75,
+            source: SpeedChangeSource::Slider,
+        });
+        assert_eq!(c.state().loop_speed, 0.75);
+
+        let cap = c.handle(PlaybackIntent::StartPracticeCapture { bias_ready: true });
+        assert_eq!(c.state().owner, AudioOwner::PracticeCapture);
+        assert_eq!(c.state().locked_speed, Some(0.75));
+        assert!(cap.effects.contains(&PlaybackEffect::StartPracticeCapture {
+            mix_mode: "full".to_string(),
+            locked_speed: 0.75,
+            transpose: 0,
+            silent_count_in: false,
+        }));
+
+        for (speed, source) in [
+            (1.25, SpeedChangeSource::Slider),
+            (0.80, SpeedChangeSource::StepButton),
+            (1.00, SpeedChangeSource::Reset),
+        ] {
+            let p = c.handle(PlaybackIntent::SetLoopSpeed { speed, source });
+            assert_eq!(
+                p.rejected_reason,
+                Some(RejectReason::SpeedLockedDuringCapture)
+            );
+            assert!(p.speed_locked);
+            assert!(p.effects.is_empty());
+            assert_eq!(c.state().loop_speed, 0.75);
+        }
+
+        // After stopping capture, speed changes apply again.
+        let _ = c.handle(PlaybackIntent::StopPracticeCapture);
+        assert_eq!(c.state().owner, AudioOwner::Idle);
+        let p = c.handle(PlaybackIntent::SetLoopSpeed {
+            speed: 0.90,
+            source: SpeedChangeSource::Slider,
+        });
+        assert_eq!(p.rejected_reason, None);
+        assert_eq!(c.state().loop_speed, 0.90);
+        assert!(p
+            .effects
+            .contains(&PlaybackEffect::MpvSetSpeed { speed: 0.90 }));
+    }
+
+    #[test]
+    fn volume_and_mute_fan_out_to_all_active_engines() {
+        let mut c = loaded_coord();
+        let _ = c.handle(PlaybackIntent::StartPracticeReview {
+            has_selected_pass: true,
+        });
+
+        let pv = c.handle(PlaybackIntent::SetVolume { volume: 64.0 });
+        assert_eq!(c.state().volume, 64.0);
+        assert!(pv
+            .effects
+            .contains(&PlaybackEffect::MpvSetVolume { volume: 64.0 }));
+        assert!(pv
+            .effects
+            .contains(&PlaybackEffect::SetRecLiveVolume { volume: 64.0 }));
+        assert!(pv
+            .effects
+            .contains(&PlaybackEffect::SetPracticeVolume { volume: 64.0 }));
+
+        let pm = c.handle(PlaybackIntent::ToggleMute);
+        assert!(c.state().muted);
+        assert!(pm
+            .effects
+            .contains(&PlaybackEffect::MpvSetMute { muted: true }));
+        assert!(pm
+            .effects
+            .contains(&PlaybackEffect::SetRecLiveMute { muted: true }));
+        assert!(pm
+            .effects
+            .contains(&PlaybackEffect::SetPracticeMute { muted: true }));
+
+        // Out-of-range volume clamps to 0..=100.
+        let _ = c.handle(PlaybackIntent::SetVolume { volume: 150.0 });
+        assert_eq!(c.state().volume, 100.0);
+        let _ = c.handle(PlaybackIntent::SetVolume { volume: -20.0 });
+        assert_eq!(c.state().volume, 0.0);
+    }
+
+    #[test]
+    fn starting_practice_or_recording_cancels_count_in_clears_wrap_suppresses_metronome_and_pauses_mpv(
+    ) {
+        let cases: [(&str, PlaybackIntent, AudioOwner); 4] = [
+            (
+                "practice_capture",
+                PlaybackIntent::StartPracticeCapture { bias_ready: true },
+                AudioOwner::PracticeCapture,
+            ),
+            (
+                "practice_review",
+                PlaybackIntent::StartPracticeReview {
+                    has_selected_pass: true,
+                },
+                AudioOwner::PracticeReview { paused: false },
+            ),
+            (
+                "recording_preview",
+                PlaybackIntent::StartRecordingPreview { has_layout: true },
+                AudioOwner::RecordingPreview,
+            ),
+            (
+                "recording_capture",
+                PlaybackIntent::StartRecordingCapture {
+                    has_layout: true,
+                    has_loop: true,
+                },
+                AudioOwner::RecordingCapture,
+            ),
+        ];
+
+        for (label, intent, expected_owner) in cases {
+            let mut c = loaded_coord();
+            let _ = c.handle(PlaybackIntent::SelectLoop {
+                loop_id: "l1".to_string(),
+            });
+            let _ = c.handle(PlaybackIntent::ToggleCountIn);
+            let _ = c.handle(PlaybackIntent::ToggleFullSongPlay);
+            assert!(
+                c.state().owner.is_count_in_active(),
+                "{label}: expected active Count-In before hand-off"
+            );
+
+            let p = c.handle(intent);
+            assert_eq!(c.state().owner, expected_owner, "{label}: wrong owner");
+            assert_eq!(
+                c.state().last_loop_check_pos,
+                None,
+                "{label}: wrap state must be cleared"
+            );
+            assert!(!c.state().playing, "{label}: mpv playing must be false");
+
+            let cancel_i = pos_of(&p.effects, |e| *e == PlaybackEffect::CancelLoopCountIn)
+                .unwrap_or_else(|| panic!("{label}: missing CancelLoopCountIn"));
+            let metro_i = pos_of(&p.effects, |e| {
+                *e == PlaybackEffect::SyncPlayMetronome {
+                    mpv_playing: false,
+                    suppressed: true,
+                }
+            })
+            .unwrap_or_else(|| panic!("{label}: missing suppressed SyncPlayMetronome"));
+            let pause_i = pos_of(&p.effects, |e| *e == PlaybackEffect::MpvPause)
+                .unwrap_or_else(|| panic!("{label}: missing MpvPause"));
+            let start_i = pos_of(&p.effects, |e| {
+                matches!(
+                    e,
+                    PlaybackEffect::StartPracticeCapture { .. }
+                        | PlaybackEffect::StartPracticeReview { .. }
+                        | PlaybackEffect::StartRecordingPreview
+                        | PlaybackEffect::StartRecordingCapture
+                )
+            })
+            .unwrap_or_else(|| panic!("{label}: missing engine start effect"));
+
+            assert!(cancel_i < start_i, "{label}: cancel must precede start");
+            assert!(metro_i < start_i, "{label}: suppress metro must precede start");
+            assert!(pause_i < start_i, "{label}: pause mpv must precede start");
+        }
+    }
+
+    #[test]
+    fn opening_recording_drawer_tears_down_practice_in_order() {
+        for (start_intent, stop_effect) in [
+            (
+                PlaybackIntent::StartPracticeCapture { bias_ready: true },
+                PlaybackEffect::StopPracticeCapture,
+            ),
+            (
+                PlaybackIntent::StartPracticeReview {
+                    has_selected_pass: true,
+                },
+                PlaybackEffect::StopPracticeReview,
+            ),
+        ] {
+            let mut c = loaded_coord();
+            let _ = c.handle(start_intent);
+            let p = c.handle(PlaybackIntent::OpenRecordingDrawer);
+            assert!(c.state().rec_drawer_open);
+            assert_eq!(c.state().owner, AudioOwner::Idle);
+            let stop_i = pos_of(&p.effects, |e| *e == stop_effect)
+                .expect("expected practice stop on drawer open");
+            let rec_ui_i = pos_of(&p.effects, |e| *e == PlaybackEffect::RefreshRecordingUi)
+                .expect("expected recording UI refresh");
+            assert!(stop_i < rec_ui_i);
+        }
+    }
+
+    #[test]
+    fn switch_song_and_shutdown_emit_full_teardown_and_reset_transient_state() {
+        let mut c = loaded_coord();
+        let _ = c.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l1".to_string(),
+        });
+        let _ = c.handle(PlaybackIntent::StartPracticeCapture { bias_ready: true });
+
+        let sw = c.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("schism"),
+        });
+        assert!(sw.effects.contains(&PlaybackEffect::StopPracticeCapture));
+        assert!(sw.effects.contains(&PlaybackEffect::ClearPracticePasses));
+        assert!(sw.effects.contains(&PlaybackEffect::MpvPause));
+        assert_eq!(c.state().song_slug.as_deref(), Some("schism"));
+        assert_eq!(c.state().owner, AudioOwner::Idle);
+        assert_eq!(c.state().selected_loop_id, None);
+        assert_eq!(c.state().locked_speed, None);
+        assert_eq!(c.state().last_loop_check_pos, None);
+        assert!(!c.state().loop_enabled);
+
+        let _ = c.handle(PlaybackIntent::OpenRecordingDrawer);
+        let _ = c.handle(PlaybackIntent::StartRecordingCapture {
+            has_layout: true,
+            has_loop: true,
+        });
+        let sd = c.handle(PlaybackIntent::Shutdown);
+        assert!(sd.effects.contains(&PlaybackEffect::StopRecordingCapture));
+        assert!(sd.effects.contains(&PlaybackEffect::MpvPause));
+        assert_eq!(c.state().owner, AudioOwner::Idle);
+        assert!(!c.state().rec_drawer_open);
+        assert!(!c.state().playing);
+    }
+
+    #[test]
+    fn loop_wrap_ticks_with_count_in_and_silent_count_in_never_double_trigger_after_seek() {
+        for silent in [false, true] {
+            let mut c = loaded_coord();
+            let _ = c.handle(PlaybackIntent::SelectLoop {
+                loop_id: "l1".to_string(), // 20.0..=30.0
+            });
+            let _ = c.handle(PlaybackIntent::ToggleCountIn);
+            if silent {
+                let _ = c.handle(PlaybackIntent::ToggleSilentCountIn);
+            }
+            let _ = c.handle(PlaybackIntent::ToggleFullSongPlay);
+            assert_eq!(
+                c.state().owner,
+                AudioOwner::LoopCountIn {
+                    mode: if silent {
+                        LoopCountInMode::Silent
+                    } else {
+                        LoopCountInMode::PreRoll
+                    }
+                }
+            );
+
+            // Count-In completes into Mpv playback at loop start.
+            let _ = c.handle(PlaybackIntent::CountInFinished {
+                pos_s: 20.0,
+                playing: true,
+            });
+            assert_eq!(c.state().owner, AudioOwner::Mpv);
+
+            // Normal tick inside loop arms last_loop_check_pos without wrapping.
+            let t1 = c.handle(PlaybackIntent::PollTick {
+                pos_s: 25.0,
+                extrapolated_pos_s: 25.0,
+                duration_s: 180.0,
+                mpv_playing: true,
+            });
+            assert!(
+                !t1.effects
+                    .iter()
+                    .any(|e| matches!(e, PlaybackEffect::StartLoopCountIn { .. }))
+            );
+
+            // Tick crossing loop end triggers Count-In exactly once.
+            let t2 = c.handle(PlaybackIntent::PollTick {
+                pos_s: 29.97,
+                extrapolated_pos_s: 29.99,
+                duration_s: 180.0,
+                mpv_playing: true,
+            });
+            assert!(t2.effects.contains(&PlaybackEffect::StartLoopCountIn {
+                loop_start_s: 20.0,
+                silent,
+            }));
+
+            // Subsequent poll ticks while Count-In is active do NOT double-trigger.
+            let t3 = c.handle(PlaybackIntent::PollTick {
+                pos_s: 30.02,
+                extrapolated_pos_s: 30.05,
+                duration_s: 180.0,
+                mpv_playing: true,
+            });
+            assert!(
+                !t3.effects
+                    .iter()
+                    .any(|e| matches!(e, PlaybackEffect::StartLoopCountIn { .. }))
+            );
+
+            // Seeking past loop end cancels Count-In and clears wrap state so next
+            // poll tick does not spuriously wrap.
+            let sk = c.handle(PlaybackIntent::SeekTo { target_s: 35.0 });
+            assert!(sk.effects.contains(&PlaybackEffect::CancelLoopCountIn));
+            assert_eq!(c.state().last_loop_check_pos, None);
+
+            let t4 = c.handle(PlaybackIntent::PollTick {
+                pos_s: 35.1,
+                extrapolated_pos_s: 35.1,
+                duration_s: 180.0,
+                mpv_playing: true,
+            });
+            assert!(
+                !t4.effects
+                    .iter()
+                    .any(|e| matches!(e, PlaybackEffect::StartLoopCountIn { .. }))
+            );
+        }
+    }
+
+    #[test]
+    fn toggle_play_seek_jump_marker_and_loop_management_follow_existing_semantics() {
+        let mut c = loaded_coord();
+
+        // JumpSceneMarker forward/backward across [10.0, 40.0, 90.0].
+        let j1 = c.handle(PlaybackIntent::JumpSceneMarker { delta: 1 });
+        assert!(j1.effects.contains(&PlaybackEffect::MpvSeek { pos_s: 10.0 }));
+        let j2 = c.handle(PlaybackIntent::JumpSceneMarker { delta: 1 });
+        assert!(j2.effects.contains(&PlaybackEffect::MpvSeek { pos_s: 40.0 }));
+        let j_back = c.handle(PlaybackIntent::JumpSceneMarker { delta: -1 });
+        assert!(j_back
+            .effects
+            .contains(&PlaybackEffect::MpvSeek { pos_s: 10.0 }));
+
+        // TogglePlay during PracticeReview with popover open pauses review;
+        // with popover closed stops review and resumes mpv.
+        let _ = c.handle(PlaybackIntent::StartPracticeReview {
+            has_selected_pass: true,
+        });
+        let pause_p = c.handle(PlaybackIntent::TogglePlay {
+            practice_popover_open: true,
+        });
+        assert_eq!(
+            c.state().owner,
+            AudioOwner::PracticeReview { paused: true }
+        );
+        assert!(pause_p.effects.contains(&PlaybackEffect::PausePracticeReview));
+
+        let resume_mpv = c.handle(PlaybackIntent::TogglePlay {
+            practice_popover_open: false,
+        });
+        assert_eq!(c.state().owner, AudioOwner::Mpv);
+        assert!(resume_mpv
+            .effects
+            .contains(&PlaybackEffect::StopPracticeReview));
+        assert!(resume_mpv.effects.contains(&PlaybackEffect::MpvPlay));
+
+        // AddLoop & NudgeSelectedLoop update active loop range.
+        let _ = c.handle(PlaybackIntent::AddLoop {
+            loop_spec: LoopSpec {
+                id: "l3".to_string(),
+                start_s: 100.0,
+                end_s: 112.0,
+            },
+            seek: true,
+        });
+        assert_eq!(c.state().selected_loop_id.as_deref(), Some("l3"));
+        assert_eq!(c.state().loop_range, Some((100.0, 112.0)));
+        let _ = c.handle(PlaybackIntent::NudgeSelectedLoop {
+            is_start: true,
+            new_start_s: 102.0,
+            new_end_s: 112.0,
+        });
+        assert_eq!(c.state().loop_range, Some((102.0, 112.0)));
+        assert_eq!(c.state().position_s, 102.0);
+    }
+}

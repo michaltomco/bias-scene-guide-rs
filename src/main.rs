@@ -8,6 +8,7 @@ mod instrument_audio;
 mod metronome;
 mod midi;
 mod mpv;
+mod playback_coordinator;
 mod practice_groove;
 mod practice_rec;
 mod prefs;
