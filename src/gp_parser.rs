@@ -1,4 +1,3 @@
-use crate::tab_store::SyncAnchor;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::collections::HashMap;
@@ -6,6 +5,13 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::Path;
 use zip::ZipArchive;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncAnchor {
+    pub bar: i32,
+    pub pass: i32,
+    pub time: f64,
+}
 
 const PITCH_CLASS: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",

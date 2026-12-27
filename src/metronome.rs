@@ -1686,8 +1686,8 @@ mod tests {
             let score = gp_parser::parse_tab_file(mm_tab).expect("tab mm");
             let base = gp_parser::build_playback_slots(&score);
             let anchors = vec![
-                crate::tab_store::SyncAnchor { bar: 1, pass: 1, time: 12.63 },
-                crate::tab_store::SyncAnchor { bar: 53, pass: 1, time: 179.03 },
+                crate::gp_parser::SyncAnchor { bar: 1, pass: 1, time: 12.63 },
+                crate::gp_parser::SyncAnchor { bar: 53, pass: 1, time: 179.03 },
             ];
             let timed = gp_parser::compute_slot_timings(&base, &anchors, 0.0);
             let raw_beats = build_beat_schedule(Some(&score), &timed, 3, 150.0, 210.0);

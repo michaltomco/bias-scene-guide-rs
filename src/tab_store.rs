@@ -1,17 +1,10 @@
-use crate::gp_parser;
+use crate::gp_parser::{self, SyncAnchor};
 use crate::util::atomic_write_json;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 
 pub const SUPPORTED_TAB_EXTS: &[&str] = &["gp", "gpx", "gp5", "gp4", "gp3"];
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SyncAnchor {
-    pub bar: i32,
-    pub pass: i32,
-    pub time: f64,
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct TabsCfg {
