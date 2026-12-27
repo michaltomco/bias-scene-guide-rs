@@ -12,6 +12,11 @@ Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, 
 
 Single-context (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/domain.md`.
 
+## Development
+
+- **Checks**: Run `./scripts/check` (`RUSTFLAGS="-D warnings" cargo check --all-targets` + `cargo test`) before committing.
+- **UI map**: When reading or editing `src/ui.rs`, consult `docs/ui-map.md` first for section anchors instead of scanning the file linearly.
+
 ## UI rules
 
 ### Floating toolbar dropdown alignment
