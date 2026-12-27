@@ -62,7 +62,11 @@ struct MpvSpawnConfig {
 
 trait MpvTransport: Send {
     fn is_alive(&mut self) -> bool;
-    fn ensure_started(&mut self, cfg: &MpvSpawnConfig) -> bool;
+    fn ensure_started(
+        &mut self,
+        cfg: &MpvSpawnConfig,
+        wait_interruptible: &dyn Fn(Duration) -> bool,
+    ) -> bool;
     fn send(&mut self, command: &Value, timeout_ms: u64) -> Option<Value>;
     fn shutdown(&mut self);
 }
@@ -174,7 +178,11 @@ impl MpvTransport for UnixSocketMpvTransport {
         }
     }
 
-    fn ensure_started(&mut self, cfg: &MpvSpawnConfig) -> bool {
+    fn ensure_started(
+        &mut self,
+        cfg: &MpvSpawnConfig,
+        wait_interruptible: &dyn Fn(Duration) -> bool,
+    ) -> bool {
         if self.is_alive() && self.sock_path.exists() {
             return true;
         }
@@ -231,7 +239,9 @@ impl MpvTransport for UnixSocketMpvTransport {
                 self.startup_timeout_logged = false;
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if wait_interruptible(Duration::from_millis(50)) {
+                return false;
+            }
         }
         if !self.startup_timeout_logged {
             eprintln!(
@@ -374,6 +384,22 @@ struct MpvState {
     shutdown: bool,
 }
 
+impl MpvState {
+    fn record_seek(&mut self, sec: f64) -> f64 {
+        let target = if self.duration > 0.0 {
+            sec.clamp(0.0, (self.duration - 0.1).max(0.0))
+        } else {
+            sec.max(0.0)
+        };
+        self.pos = target;
+        self.pos_mono = Instant::now();
+        self.has_pos_mono = true;
+        self.seek_target = Some(target);
+        self.seek_guard_until = Some(Instant::now() + Duration::from_millis(POST_SEEK_GUARD_MS));
+        target
+    }
+}
+
 fn has_runnable_dirty(st: &MpvState) -> bool {
     (st.alive && (st.dirty_volume || st.dirty_mute || st.dirty_speed || st.dirty_transpose))
         || (st.ready && st.dirty_mode)
@@ -385,8 +411,24 @@ fn has_runnable_actions(st: &MpvState) -> bool {
 
 fn push_action(actions: &mut VecDeque<TransportAction>, next: TransportAction) {
     match (&next, actions.back_mut()) {
-        (TransportAction::SetAbLoop { .. }, Some(back @ TransportAction::SetAbLoop { .. })) => {
-            *back = next;
+        (
+            TransportAction::SetAbLoop {
+                a,
+                b,
+                autoplay,
+                seek,
+            },
+            Some(TransportAction::SetAbLoop {
+                a: prev_a,
+                b: prev_b,
+                autoplay: prev_autoplay,
+                seek: prev_seek,
+            }),
+        ) => {
+            *prev_a = *a;
+            *prev_b = *b;
+            *prev_autoplay = *prev_autoplay || *autoplay;
+            *prev_seek = *prev_seek || *seek;
         }
         (
             TransportAction::ClearAbLoop { .. },
@@ -762,16 +804,7 @@ impl MpvPlayer {
 
     fn seek_and_set_paused(&self, sec: f64, paused: bool) {
         let mut st = self.inner.shared.state.lock().unwrap();
-        let target = if st.duration > 0.0 {
-            sec.clamp(0.0, (st.duration - 0.1).max(0.0))
-        } else {
-            sec.max(0.0)
-        };
-        st.pos = target;
-        st.pos_mono = Instant::now();
-        st.has_pos_mono = true;
-        st.seek_target = Some(target);
-        st.seek_guard_until = Some(Instant::now() + Duration::from_millis(POST_SEEK_GUARD_MS));
+        let target = st.record_seek(sec);
         st.playing = !paused;
         if st.ready || st.loading {
             push_action(
@@ -831,7 +864,7 @@ impl MpvPlayer {
         st.loop_a = None;
         st.loop_b = None;
         st.loop_file = keep_file_loop;
-        if st.ready || st.loading || st.alive {
+        if st.ready || st.loading {
             push_action(
                 &mut st.actions,
                 TransportAction::ClearAbLoop { keep_file_loop },
@@ -842,16 +875,7 @@ impl MpvPlayer {
 
     pub fn seek(&self, sec: f64) {
         let mut st = self.inner.shared.state.lock().unwrap();
-        let target = if st.duration > 0.0 {
-            sec.clamp(0.0, (st.duration - 0.1).max(0.0))
-        } else {
-            sec.max(0.0)
-        };
-        st.pos = target;
-        st.pos_mono = Instant::now();
-        st.has_pos_mono = true;
-        st.seek_target = Some(target);
-        st.seek_guard_until = Some(Instant::now() + Duration::from_millis(POST_SEEK_GUARD_MS));
+        let target = st.record_seek(sec);
         if st.ready || st.loading {
             push_action(&mut st.actions, TransportAction::Seek { target });
             self.inner.shared.cvar.notify_all();
@@ -918,6 +942,15 @@ fn handle_unexpected_exit(shared: &SharedMpv) {
     shared.cvar.notify_all();
 }
 
+fn next_poll_deadline(playing: bool) -> Instant {
+    let interval = if playing {
+        POLL_INTERVAL_PLAYING_MS
+    } else {
+        POLL_INTERVAL_PAUSED_MS
+    };
+    Instant::now() + Duration::from_millis(interval)
+}
+
 fn worker_loop(shared: Arc<SharedMpv>, transport: &mut dyn MpvTransport) {
     let mut next_poll_at = Instant::now();
 
@@ -977,15 +1010,8 @@ fn worker_loop(shared: Arc<SharedMpv>, transport: &mut dyn MpvTransport) {
             }
             WorkerTask::Load(load) => {
                 worker_load_song(&shared, transport, load);
-                let interval = {
-                    let st = shared.state.lock().unwrap();
-                    if st.playing {
-                        POLL_INTERVAL_PLAYING_MS
-                    } else {
-                        POLL_INTERVAL_PAUSED_MS
-                    }
-                };
-                next_poll_at = Instant::now() + Duration::from_millis(interval);
+                let playing = shared.state.lock().unwrap().playing;
+                next_poll_at = next_poll_deadline(playing);
             }
             WorkerTask::DirtyProps => {
                 worker_flush_dirty_props(&shared, transport);
@@ -997,12 +1023,7 @@ fn worker_loop(shared: Arc<SharedMpv>, transport: &mut dyn MpvTransport) {
                 worker_poll_once(&shared, transport);
                 let mut st = shared.state.lock().unwrap();
                 st.poll_seq = st.poll_seq.wrapping_add(1);
-                let interval = if st.playing {
-                    POLL_INTERVAL_PLAYING_MS
-                } else {
-                    POLL_INTERVAL_PAUSED_MS
-                };
-                next_poll_at = Instant::now() + Duration::from_millis(interval);
+                next_poll_at = next_poll_deadline(st.playing);
             }
         }
 
@@ -1015,6 +1036,18 @@ fn worker_loop(shared: Arc<SharedMpv>, transport: &mut dyn MpvTransport) {
 fn is_load_preempted(shared: &SharedMpv, load_gen: u64) -> bool {
     let st = shared.state.lock().unwrap();
     st.shutdown || st.load_gen != load_gen
+}
+
+fn take_prop_for_load<T>(
+    shared: &SharedMpv,
+    load_gen: u64,
+    read_and_clear: impl FnOnce(&mut MpvState) -> T,
+) -> Option<T> {
+    let mut st = shared.state.lock().unwrap();
+    if st.shutdown || st.load_gen != load_gen {
+        return None;
+    }
+    Some(read_and_clear(&mut st))
 }
 
 fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: PendingLoad) {
@@ -1059,7 +1092,16 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
         }
     };
 
-    if !transport.ensure_started(&cfg) {
+    let wait_interruptible = |dur: Duration| -> bool {
+        let st = shared.state.lock().unwrap();
+        if st.shutdown || st.load_gen != load.load_gen {
+            return true;
+        }
+        let (st, _) = shared.cvar.wait_timeout(st, dur).unwrap();
+        st.shutdown || st.load_gen != load.load_gen
+    };
+
+    if !transport.ensure_started(&cfg, &wait_interruptible) {
         let mut st = shared.state.lock().unwrap();
         if st.load_gen == load.load_gen {
             st.alive = false;
@@ -1086,44 +1128,36 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
 
     // Read each continuous property from latest desired state right before sending
     // and clear its dirty flag at read time so concurrent updates are never clobbered.
-    let vol = {
-        let mut st = shared.state.lock().unwrap();
-        if st.shutdown || st.load_gen != load.load_gen {
-            return;
-        }
+    let Some(vol) = take_prop_for_load(shared, load.load_gen, |st| {
         st.dirty_volume = false;
         st.volume
+    }) else {
+        return;
     };
     transport.send(&json!(["set_property", "volume", vol]), 300);
 
-    let muted = {
-        let mut st = shared.state.lock().unwrap();
-        if st.shutdown || st.load_gen != load.load_gen {
-            return;
-        }
+    let Some(muted) = take_prop_for_load(shared, load.load_gen, |st| {
         st.dirty_mute = false;
         st.muted
+    }) else {
+        return;
     };
     transport.send(&json!(["set_property", "mute", muted]), 300);
 
-    let speed = {
-        let mut st = shared.state.lock().unwrap();
-        if st.shutdown || st.load_gen != load.load_gen {
-            return;
-        }
+    let Some(speed) = take_prop_for_load(shared, load.load_gen, |st| {
         st.dirty_speed = false;
         clamp_speed(st.speed)
+    }) else {
+        return;
     };
     transport.send(&json!(["set_property", "audio-pitch-correction", true]), 300);
     transport.send(&json!(["set_property", "speed", speed]), 300);
 
-    let transpose = {
-        let mut st = shared.state.lock().unwrap();
-        if st.shutdown || st.load_gen != load.load_gen {
-            return;
-        }
+    let Some(transpose) = take_prop_for_load(shared, load.load_gen, |st| {
         st.dirty_transpose = false;
         clamp_transpose(st.transpose)
+    }) else {
+        return;
     };
     transport.send(&transpose_ipc_cmd(transpose), 300);
 
@@ -1200,6 +1234,11 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
     };
     transport.send(&json!(["set_property", "aid", aid]), 300);
     transport.send(&json!(["set_property", "pause", true]), 300);
+
+    if !transport.is_alive() {
+        handle_unexpected_exit(shared);
+        return;
+    }
 
     let mut st = shared.state.lock().unwrap();
     if st.shutdown || st.load_gen != load.load_gen {
@@ -1526,6 +1565,8 @@ mod tests {
         time_pos: f64,
         pause: bool,
         eof_reached: bool,
+        on_ensure_started:
+            Option<Box<dyn FnMut(&dyn Fn(Duration) -> bool, &mut FakeMpvState) -> Option<bool> + Send>>,
         on_send: Option<Box<dyn FnMut(&Value, &mut FakeMpvState) -> Option<Option<Value>> + Send>>,
     }
 
@@ -1542,6 +1583,7 @@ mod tests {
                 time_pos: 0.0,
                 pause: true,
                 eof_reached: false,
+                on_ensure_started: None,
                 on_send: None,
             }
         }
@@ -1556,9 +1598,29 @@ mod tests {
             self.state.lock().unwrap().alive
         }
 
-        fn ensure_started(&mut self, _cfg: &MpvSpawnConfig) -> bool {
+        fn ensure_started(
+            &mut self,
+            _cfg: &MpvSpawnConfig,
+            wait_interruptible: &dyn Fn(Duration) -> bool,
+        ) -> bool {
+            let hook = {
+                let mut st = self.state.lock().unwrap();
+                st.ensure_started_calls += 1;
+                st.on_ensure_started.take()
+            };
+            if let Some(mut f) = hook {
+                let mut st_local = FakeMpvState::new();
+                st_local.alive = self.state.lock().unwrap().alive;
+                st_local.ensure_started_ok = self.state.lock().unwrap().ensure_started_ok;
+                let res = f(wait_interruptible, &mut st_local);
+                let mut st = self.state.lock().unwrap();
+                st.on_ensure_started = Some(f);
+                st.alive = st_local.alive;
+                if let Some(ok) = res {
+                    return ok;
+                }
+            }
             let mut st = self.state.lock().unwrap();
-            st.ensure_started_calls += 1;
             if st.ensure_started_ok {
                 st.alive = true;
                 true
@@ -1643,10 +1705,25 @@ mod tests {
         assert!(p.inner.shared.state.lock().unwrap().ready);
     }
 
+    fn install_one_shot_gate(
+        fake: &Arc<Mutex<FakeMpvState>>,
+        predicate: impl Fn(&Value) -> bool + Send + 'static,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let gated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
+            if predicate(cmd) && !gated.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            }
+            None
+        }));
+        (entered_rx, release_tx)
+    }
+
     #[test]
     fn test_worker_coalesces_property_bursts_latest_wins() {
-        use std::sync::mpsc;
-
         let (p, fake) = make_fake_player();
 
         // While !alive and !ready, property updates must update optimistic state
@@ -1667,20 +1744,9 @@ mod tests {
         fake.lock().unwrap().commands.clear();
 
         // Gate the worker on the first volume command while firing bursts on all 5 properties.
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let gated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let gated_hook = gated.clone();
-        fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
-            if cmd[0] == json!("set_property")
-                && cmd[1] == json!("volume")
-                && !gated_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                let _ = entered_tx.send(());
-                let _ = release_rx.recv_timeout(Duration::from_secs(2));
-            }
-            None
-        }));
+        let (entered_rx, release_tx) = install_one_shot_gate(&fake, |cmd| {
+            cmd[0] == json!("set_property") && cmd[1] == json!("volume")
+        });
 
         p.set_volume(30.0);
         entered_rx
@@ -1741,22 +1807,9 @@ mod tests {
 
     #[test]
     fn test_worker_load_song_does_not_clobber_concurrent_property_updates() {
-        use std::sync::mpsc;
-
         let (p, fake) = make_fake_player();
-        let (pause_tx, pause_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let gated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let gated_hook = gated.clone();
-        fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
-            if cmd == &json!(["set_property", "loop-file", "no"])
-                && !gated_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                let _ = pause_tx.send(());
-                let _ = release_rx.recv_timeout(Duration::from_secs(2));
-            }
-            None
-        }));
+        let (pause_rx, release_tx) =
+            install_one_shot_gate(&fake, |cmd| cmd == &json!(["set_property", "loop-file", "no"]));
 
         p.load_song("song-a", sample_tracks(), 60.0);
         pause_rx
@@ -1768,6 +1821,7 @@ mod tests {
         p.set_mute(true);
         p.set_speed(1.2);
         p.set_transpose(3);
+        p.set_mode("bass");
         release_tx.send(()).unwrap();
         p.flush();
 
@@ -1775,6 +1829,7 @@ mod tests {
         assert!(p.muted());
         assert!((p.speed() - 1.2).abs() < 1e-6);
         assert_eq!(p.transpose(), 3);
+        assert_eq!(p.snapshot().mode, "bass");
 
         let cmds = fake.lock().unwrap().commands.clone();
         assert!(cmds.contains(&json!(["set_property", "volume", 77.0])));
@@ -1782,6 +1837,7 @@ mod tests {
         assert!(cmds.contains(&json!(["set_property", "speed", 1.2])));
         assert!(cmds.contains(&json!(["af", "add", transpose_af_spec(3).unwrap()])));
         assert!(!cmds.contains(&json!(["af", "remove", "@transpose"])));
+        assert!(cmds.contains(&json!(["set_property", "aid", 3])));
         p.stop_and_close();
     }
 
@@ -1885,20 +1941,9 @@ mod tests {
         fake.lock().unwrap().commands.clear();
 
         // Pause worker briefly by holding the first command while enqueueing causal sequence.
-        use std::sync::mpsc;
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let gated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let gated_hook = gated.clone();
-        fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
-            if cmd == &json!(["set_property", "volume", 65.0])
-                && !gated_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                let _ = entered_tx.send(());
-                let _ = release_rx.recv_timeout(Duration::from_secs(2));
-            }
-            None
-        }));
+        let (entered_rx, release_tx) = install_one_shot_gate(&fake, |cmd| {
+            cmd == &json!(["set_property", "volume", 65.0])
+        });
 
         p.set_volume(65.0);
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1934,8 +1979,6 @@ mod tests {
 
     #[test]
     fn test_worker_pre_ready_reconciliation_and_toggle_noop_gating() {
-        use std::sync::mpsc;
-
         let (p, fake) = make_fake_player();
 
         // When no load is in flight and !ready, toggle_play/pause/resume are safe no-ops.
@@ -1947,19 +1990,8 @@ mod tests {
         assert!(fake.lock().unwrap().commands.is_empty());
 
         // Block during an active load so loop/seek/play_from arrive before ready=true.
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let gated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let gated_hook = gated.clone();
-        fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
-            if cmd[0] == json!("loadfile")
-                && !gated_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                let _ = entered_tx.send(());
-                let _ = release_rx.recv_timeout(Duration::from_secs(2));
-            }
-            None
-        }));
+        let (entered_rx, release_tx) =
+            install_one_shot_gate(&fake, |cmd| cmd[0] == json!("loadfile"));
 
         p.load_song("song-preready", sample_tracks(), 120.0);
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1997,6 +2029,65 @@ mod tests {
         );
         assert!(p.snapshot().playing);
 
+        // Pre-ready play_from / pause_at must also queue and reconcile on readiness.
+        let (p_pf, fake_pf) = make_fake_player();
+        let (pf_entered_rx, pf_release_tx) =
+            install_one_shot_gate(&fake_pf, |cmd| cmd[0] == json!("loadfile"));
+        p_pf.load_song("song-pf", sample_tracks(), 120.0);
+        pf_entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        p_pf.play_from(15.0);
+        p_pf.pause_at(25.0);
+        pf_release_tx.send(()).unwrap();
+        p_pf.flush();
+        let pf_cmds = fake_pf.lock().unwrap().commands.clone();
+        let pf_aid = pf_cmds
+            .iter()
+            .position(|c| c == &json!(["set_property", "aid", 1]))
+            .expect("load must select aid");
+        let pf_tail = &pf_cmds[pf_aid..];
+        assert!(
+            pf_tail.contains(&json!(["seek", 25.0, "absolute", "exact"])),
+            "pre-ready pause_at must reconcile after load: {pf_tail:?}"
+        );
+        assert!(
+            !p_pf.snapshot().playing,
+            "final pause_at should leave player paused"
+        );
+        p_pf.stop_and_close();
+
+        // Superseding load_song discards queued pre-ready actions from the earlier load.
+        let (p_sup, fake_sup) = make_fake_player();
+        let (sup_entered_rx, sup_release_tx) = install_one_shot_gate(&fake_sup, |cmd| {
+            cmd == &json!(["loadfile", "/tmp/song-old.wav", "replace"])
+        });
+        let mut tracks_old = BTreeMap::new();
+        tracks_old.insert("full".to_string(), "/tmp/song-old.wav".to_string());
+        p_sup.load_song("song-old", tracks_old, 120.0);
+        sup_entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        p_sup.set_ab_loop(5.0, 15.0, true, true);
+        p_sup.play_from(9.0);
+        let mut tracks_new = BTreeMap::new();
+        tracks_new.insert("full".to_string(), "/tmp/song-new.wav".to_string());
+        p_sup.load_song("song-new", tracks_new, 90.0);
+        sup_release_tx.send(()).unwrap();
+        p_sup.flush();
+        let sup_cmds = fake_sup.lock().unwrap().commands.clone();
+        let new_load_idx = sup_cmds
+            .iter()
+            .position(|c| c == &json!(["loadfile", "/tmp/song-new.wav", "replace"]))
+            .expect("new load must run");
+        let sup_tail = &sup_cmds[new_load_idx..];
+        assert!(
+            !sup_tail.contains(&json!(["set_property", "ab-loop-a", 5.0])),
+            "superseded load must not replay old ab-loop: {sup_tail:?}"
+        );
+        assert!(
+            !sup_tail.contains(&json!(["seek", 9.0, "absolute", "exact"])),
+            "superseded load must not replay old play_from seek: {sup_tail:?}"
+        );
+        assert!(!p_sup.snapshot().playing);
+        p_sup.stop_and_close();
+
         // Startup failure discards queued pre-ready actions.
         let (p_fail, fake_fail) = make_fake_player();
         fake_fail.lock().unwrap().ensure_started_ok = false;
@@ -2012,8 +2103,6 @@ mod tests {
 
     #[test]
     fn test_worker_poll_discards_stale_replies_across_transitions() {
-        use std::sync::mpsc;
-
         let run_case = |name: &str,
                         initial_playing: bool,
                         stale_pause: bool,
@@ -2034,19 +2123,8 @@ mod tests {
                 fst.eof_reached = false;
             }
 
-            let (pause_tx, pause_rx) = mpsc::channel();
-            let (release_tx, release_rx) = mpsc::channel();
-            let blocked_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let blocked_hook = blocked_once.clone();
-            fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
-                if cmd == &json!(["get_property", "pause"])
-                    && !blocked_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
-                {
-                    let _ = pause_tx.send(());
-                    let _ = release_rx.recv_timeout(Duration::from_secs(2));
-                }
-                None
-            }));
+            let (pause_rx, release_tx) =
+                install_one_shot_gate(&fake, |cmd| cmd == &json!(["get_property", "pause"]));
 
             let p_poll = p.clone();
             let poll_th = std::thread::spawn(move || p_poll.trigger_poll());
@@ -2409,5 +2487,134 @@ mod tests {
         let _ = done_tx.send(());
         srv.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_push_action_set_ab_loop_coalescing_preserves_seek_and_autoplay() {
+        let mut actions = VecDeque::new();
+        push_action(
+            &mut actions,
+            TransportAction::SetAbLoop {
+                a: 1.0,
+                b: 5.0,
+                autoplay: true,
+                seek: true,
+            },
+        );
+        push_action(
+            &mut actions,
+            TransportAction::SetAbLoop {
+                a: 2.0,
+                b: 6.0,
+                autoplay: false,
+                seek: false,
+            },
+        );
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            actions[0],
+            TransportAction::SetAbLoop {
+                a: 2.0,
+                b: 6.0,
+                autoplay: true,
+                seek: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_clear_ab_loop_ignored_when_only_alive_not_ready_or_loading() {
+        let (p, fake) = make_fake_player();
+        {
+            let mut st = p.inner.shared.state.lock().unwrap();
+            st.alive = true;
+            st.ready = false;
+            st.loading = false;
+        }
+        p.clear_ab_loop(false);
+        assert!(
+            p.inner.shared.state.lock().unwrap().actions.is_empty(),
+            "clear_ab_loop must not queue actions when only alive (not ready or loading)"
+        );
+        p.flush();
+        assert!(fake.lock().unwrap().commands.is_empty());
+        p.stop_and_close();
+    }
+
+    #[test]
+    fn test_worker_load_song_preempts_inflight_startup_wait() {
+        use std::sync::mpsc;
+
+        let (p, fake) = make_fake_player();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let preempted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let preempted_hook = preempted.clone();
+        let first_attempt = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let first_hook = first_attempt.clone();
+        fake.lock().unwrap().on_ensure_started = Some(Box::new(move |wait_interruptible, st| {
+            if !first_hook.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let _ = entered_tx.send(());
+                for _ in 0..40 {
+                    if wait_interruptible(Duration::from_millis(50)) {
+                        preempted_hook.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return Some(false);
+                    }
+                }
+                st.alive = false;
+                return Some(false);
+            }
+            st.alive = true;
+            Some(true)
+        }));
+
+        let t0 = Instant::now();
+        let mut tracks_a = BTreeMap::new();
+        tracks_a.insert("full".to_string(), "/tmp/song-a.wav".to_string());
+        p.load_song("song-a", tracks_a, 100.0);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("song-a should enter startup wait");
+
+        let mut tracks_b = BTreeMap::new();
+        tracks_b.insert("full".to_string(), "/tmp/song-b.wav".to_string());
+        p.load_song("song-b", tracks_b, 80.0);
+        p.flush();
+
+        let elapsed = t0.elapsed();
+        assert!(
+            preempted.load(std::sync::atomic::Ordering::SeqCst),
+            "startup wait callback must report preemption when superseded"
+        );
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "expected immediate preemption of song-a startup wait, took {elapsed:?}"
+        );
+        let cmds = fake.lock().unwrap().commands.clone();
+        let loads: Vec<&Value> = cmds.iter().filter(|c| c[0] == json!("loadfile")).collect();
+        assert_eq!(loads, vec![&json!(["loadfile", "/tmp/song-b.wav", "replace"])]);
+        assert!(p.inner.shared.state.lock().unwrap().ready);
+        p.stop_and_close();
+    }
+
+    #[test]
+    fn test_worker_load_song_does_not_mark_ready_if_transport_dies_mid_load() {
+        let (p, fake) = make_fake_player();
+        fake.lock().unwrap().on_send = Some(Box::new(|cmd, st| {
+            if cmd == &json!(["set_property", "aid", 1]) {
+                st.alive = false;
+            }
+            None
+        }));
+        p.load_song("song-mid-death", sample_tracks(), 60.0);
+        p.flush();
+        let (ready, alive, loading, actions_empty) = {
+            let st = p.inner.shared.state.lock().unwrap();
+            (st.ready, st.alive, st.loading, st.actions.is_empty())
+        };
+        assert!(!ready, "mid-load exit must not mark player ready");
+        assert!(!alive, "mid-load exit must mark player not alive");
+        assert!(!loading, "mid-load exit must clear loading");
+        assert!(actions_empty, "mid-load exit must clear actions");
+        p.stop_and_close();
     }
 }
