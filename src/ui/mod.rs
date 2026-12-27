@@ -725,11 +725,15 @@ pub struct App {
 
     // Practice Recording state & widgets (Play-mode wet capture & self-review)
     practice_latency_ms: i32,
+    practice_audio_io: Arc<crate::audio_io::PipeWireAudioIo>,
+    practice_wet_hub: crate::audio_io::WetAudioHub,
     practice_engine: Option<crate::practice_rec::PracticeRecEngine>,
     practice_engine_slug: String,
     practice_poll_timer: Option<SourceId>,
     practice_banner_override: Option<String>,
-    syncing_practice_ui: bool,
+    practice_count_in_text: Option<String>,
+    practice_error_msg: Option<String>,
+    syncing_practice_ui: Rc<Cell<bool>>,
     practice_rec_btn: Option<Button>,
     practice_btn: Option<Button>,
     practice_drawer: Option<gtk4::Box>,
