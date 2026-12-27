@@ -72,6 +72,7 @@ const DROPDOWN_GAP_Y: f64 = 4.0;
 const DROPDOWN_EDGE_PAD: i32 = 12;
 const DROPDOWN_BOTTOM_PAD: i32 = 16;
 const SOUND_DROPDOWN_W: i32 = 220;
+const TRANSPOSE_DROPDOWN_W: i32 = 128;
 const EDIT_DROPDOWN_W: i32 = 310;
 const EDIT_DROPDOWN_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_MIN_H: i32 = 84;
@@ -346,6 +347,14 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .stem-cancel-btn:hover { background: rgba(235, 87, 82, 0.30); color: #ffffff; }
 .vol-btn.sound-on { background: #ea9e24; color: #141414; }
 .vol-btn.sound-on:hover { background: #f0ab3a; color: #141414; }
+.transpose-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; }
+.transpose-btn:hover { background: #383838; color: #efefef; }
+.transpose-btn.transpose-on { background: #ea9e24; color: #141414; }
+.transpose-btn.transpose-on:hover { background: #f0ab3a; color: #141414; }
+.transpose-drawer { padding: 6px 8px; }
+.transpose-row { background: #222222; border-radius: 7px; padding: 4px 6px; }
+.transpose-val { background: #1a1a1a; border: 1px solid #363636; border-radius: 5px; font: 700 12px monospace; color: #efefef; min-width: 44px; min-height: 24px; padding: 0 6px; }
+.transpose-val.transpose-active { background: rgba(234, 158, 36, 0.14); border-color: rgba(234, 158, 36, 0.65); color: #f6b84a; }
 .bias-win-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
 .bias-win-btn:hover { background: #383838; color: #ffffff; }
 .bias-win-btn:disabled { opacity: 0.38; }
@@ -384,6 +393,7 @@ enum ToolbarDropdown {
     Metronome,
     Tuner,
     Sound,
+    Transpose,
     BiasSound,
     Edit,
     Looper,
@@ -394,6 +404,7 @@ impl ToolbarDropdown {
         ToolbarDropdown::Metronome,
         ToolbarDropdown::Tuner,
         ToolbarDropdown::Sound,
+        ToolbarDropdown::Transpose,
         ToolbarDropdown::BiasSound,
         ToolbarDropdown::Edit,
         ToolbarDropdown::Looper,
@@ -405,6 +416,7 @@ impl ToolbarDropdown {
     const fn align(self) -> DropdownAlign {
         match self {
             ToolbarDropdown::Sound
+            | ToolbarDropdown::Transpose
             | ToolbarDropdown::BiasSound
             | ToolbarDropdown::Metronome
             | ToolbarDropdown::Tuner => DropdownAlign::Start,
@@ -605,6 +617,7 @@ fn toolbar_dropdown_is_open(a: &App, which: ToolbarDropdown) -> bool {
         ToolbarDropdown::Metronome => a.metro_open,
         ToolbarDropdown::Tuner => a.tuner_open,
         ToolbarDropdown::Sound => a.sound_open,
+        ToolbarDropdown::Transpose => a.transpose_open,
         ToolbarDropdown::BiasSound => a.bias_sound_open,
         ToolbarDropdown::Edit => a.edit_open,
         ToolbarDropdown::Looper => a.loop_open,
@@ -616,6 +629,7 @@ fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>,
         ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
         ToolbarDropdown::Tuner => (a.tuner_btn.clone(), a.tuner_drawer.clone()),
         ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
+        ToolbarDropdown::Transpose => (a.transpose_btn.clone(), a.transpose_drawer.clone()),
         ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
         ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
@@ -627,6 +641,7 @@ fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, ope
         ToolbarDropdown::Metronome => set_metronome_open(app, open),
         ToolbarDropdown::Tuner => set_tuner_open(app, open),
         ToolbarDropdown::Sound => set_sound_open(app, open),
+        ToolbarDropdown::Transpose => set_transpose_open(app, open),
         ToolbarDropdown::BiasSound => set_bias_sound_open(app, open),
         ToolbarDropdown::Edit => set_edit_open(app, open),
         ToolbarDropdown::Looper => set_loop_open(app, open),
@@ -647,6 +662,7 @@ fn other_pinned_dropdown_open(a: &App, except: ToolbarDropdown) -> bool {
             ToolbarDropdown::Edit => a.edit_open && a.edit_hover.pinned,
             ToolbarDropdown::Looper => a.loop_open && a.loop_hover.pinned,
             ToolbarDropdown::Sound => a.sound_open && a.sound_hover.pinned,
+            ToolbarDropdown::Transpose => a.transpose_open && a.transpose_hover.pinned,
             ToolbarDropdown::BiasSound => a.bias_sound_open && a.bias_hover.pinned,
         };
         if pinned_open {
@@ -663,6 +679,7 @@ fn toolbar_dropdown_is_unpinned_open(a: &App, which: ToolbarDropdown) -> bool {
         ToolbarDropdown::Edit => a.edit_open && !a.edit_hover.pinned,
         ToolbarDropdown::Looper => a.loop_open && !a.loop_hover.pinned,
         ToolbarDropdown::Sound => a.sound_open && !a.sound_hover.pinned,
+        ToolbarDropdown::Transpose => a.transpose_open && !a.transpose_hover.pinned,
         ToolbarDropdown::BiasSound => a.bias_sound_open && !a.bias_hover.pinned,
     }
 }
@@ -727,6 +744,7 @@ fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
         ToolbarDropdown::Metronome
         | ToolbarDropdown::Tuner
         | ToolbarDropdown::Sound
+        | ToolbarDropdown::Transpose
         | ToolbarDropdown::BiasSound => {
             position_floating_dropdown(a, d, btn, align, None);
         }
@@ -922,6 +940,9 @@ pub struct App {
     sound_open: bool,
     sound_hover: HoverDropdownState,
     sound_hover_timer: Option<SourceId>,
+    transpose_open: bool,
+    transpose_hover: HoverDropdownState,
+    transpose_hover_timer: Option<SourceId>,
     bias_sound_open: bool,
     bias_hover: HoverDropdownState,
     bias_hover_timer: Option<SourceId>,
@@ -1014,6 +1035,12 @@ pub struct App {
     vol_box: Option<gtk4::Box>,
     sound_drawer: Option<gtk4::Box>,
     sound_play_mute_icon: Option<DrawingArea>,
+    transpose_btn: Option<Button>,
+    transpose_icon: Option<DrawingArea>,
+    transpose_drawer: Option<gtk4::Box>,
+    transpose_val_lbl: Option<Label>,
+    transpose_minus_btn: Option<Button>,
+    transpose_plus_btn: Option<Button>,
     inst_audio: InstrumentAudioWorker,
     inst_available: bool,
     inst_vol_pct: f64,
@@ -5206,6 +5233,123 @@ fn cancel_hover_timer(slot: &mut Option<SourceId>) {
     }
 }
 
+fn format_transpose_semitones(semitones: i32) -> String {
+    let s = crate::mpv::clamp_transpose(semitones);
+    if s > 0 {
+        format!("+{s}")
+    } else {
+        s.to_string()
+    }
+}
+
+fn refresh_transpose_btn_style(a: &App) {
+    if let Some(ref b) = a.transpose_btn {
+        if a.transpose_hover.pinned {
+            b.add_css_class("transpose-on");
+        } else {
+            b.remove_css_class("transpose-on");
+        }
+    }
+    if let Some(ref ic) = a.transpose_icon {
+        ic.queue_draw();
+    }
+}
+
+fn refresh_transpose_widgets(a: &App) {
+    let s = a.player.transpose();
+    if let Some(ref lbl) = a.transpose_val_lbl {
+        lbl.set_text(&format_transpose_semitones(s));
+        if s != crate::mpv::DEFAULT_TRANSPOSE {
+            lbl.add_css_class("transpose-active");
+        } else {
+            lbl.remove_css_class("transpose-active");
+        }
+    }
+    if let Some(ref btn) = a.transpose_minus_btn {
+        btn.set_sensitive(s > crate::mpv::MIN_TRANSPOSE);
+    }
+    if let Some(ref btn) = a.transpose_plus_btn {
+        btn.set_sensitive(s < crate::mpv::MAX_TRANSPOSE);
+    }
+    refresh_transpose_btn_style(a);
+}
+
+fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
+    let clamped = crate::mpv::clamp_transpose(semitones);
+    let a = app.borrow();
+    a.player.set_transpose(clamped);
+    refresh_transpose_widgets(&a);
+}
+
+fn set_transpose_open(app: &Rc<RefCell<App>>, open: bool) {
+    if open {
+        close_other_toolbar_dropdowns(app, Some(ToolbarDropdown::Transpose));
+        if app.borrow().songs_open {
+            set_songs_open(app, false);
+        }
+        if app.borrow().app_settings_open {
+            set_app_settings_open(app, false);
+        }
+        close_tab_popups(app);
+    }
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.transpose_hover_timer);
+    if open {
+        a.transpose_hover.open = true;
+        a.transpose_hover.pinned = true;
+        a.transpose_open = true;
+    } else {
+        a.transpose_hover.force_close();
+        a.transpose_open = false;
+    }
+    show_toolbar_dropdown(app, &a, ToolbarDropdown::Transpose, open);
+    refresh_transpose_btn_style(&a);
+}
+
+fn toggle_transpose_pin(app: &Rc<RefCell<App>>) {
+    let want_open = {
+        let mut a = app.borrow_mut();
+        cancel_hover_timer(&mut a.transpose_hover_timer);
+        a.transpose_hover.on_click_toggle_pin()
+    };
+    set_transpose_open(app, want_open);
+}
+
+fn show_transpose_hover(app: &Rc<RefCell<App>>) {
+    let blocked = other_pinned_dropdown_open(&app.borrow(), ToolbarDropdown::Transpose);
+    if !blocked {
+        close_other_unpinned_hover_dropdowns(app, ToolbarDropdown::Transpose);
+    }
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.transpose_hover_timer);
+    let was_open = a.transpose_open;
+    let should_open = a.transpose_hover.on_hover_enter_btn(blocked);
+    a.transpose_open = should_open;
+    if should_open && !was_open {
+        show_toolbar_dropdown(app, &a, ToolbarDropdown::Transpose, true);
+    }
+    refresh_transpose_btn_style(&a);
+}
+
+fn schedule_transpose_hover_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    cancel_hover_timer(&mut a.transpose_hover_timer);
+    let app_t = app.clone();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(HOVER_CLOSE_DELAY_MS),
+        move || {
+            let mut a = app_t.borrow_mut();
+            a.transpose_hover_timer = None;
+            if a.transpose_hover.on_hover_timer_fire() {
+                a.transpose_open = false;
+                show_toolbar_dropdown(&app_t, &a, ToolbarDropdown::Transpose, false);
+                refresh_transpose_btn_style(&a);
+            }
+        },
+    );
+    a.transpose_hover_timer = Some(tid);
+}
+
 fn refresh_sound_btn_style(a: &App) {
     if let Some(ref b) = a.vol_btn {
         if a.sound_hover.pinned {
@@ -7524,7 +7668,6 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let vol_btn = Button::new();
     vol_btn.add_css_class("vol-btn");
     vol_btn.set_valign(Align::Center);
-    vol_btn.set_margin_end(3);
     vol_btn.set_focusable(false);
     vol_btn.set_focus_on_click(false);
     let vol_icon = DrawingArea::new();
@@ -7647,6 +7790,96 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     vol_box.append(&vol_scale);
     vol_box.append(&vol_pct);
     sound_drawer.append(&vol_box);
+
+    // Transpose button (immediately after Playback Sound): hover previews, click pins open/closed.
+    let transpose_btn = Button::new();
+    transpose_btn.add_css_class("transpose-btn");
+    transpose_btn.set_valign(Align::Center);
+    transpose_btn.set_focusable(false);
+    transpose_btn.set_focus_on_click(false);
+    transpose_btn.set_tooltip_text(Some("Transpose"));
+    let transpose_icon = DrawingArea::new();
+    transpose_icon.set_content_width(18);
+    transpose_icon.set_content_height(16);
+    transpose_icon.set_halign(Align::Center);
+    transpose_icon.set_valign(Align::Center);
+    let app_tri = app.clone();
+    transpose_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_transpose_icon(
+            cr,
+            w as f64,
+            h as f64,
+            app_tri.borrow().transpose_hover.pinned,
+        );
+    });
+    transpose_btn.set_child(Some(&transpose_icon));
+    let app_trc = app.clone();
+    transpose_btn.connect_clicked(move |_| toggle_transpose_pin(&app_trc));
+    let tr_hover = EventControllerMotion::new();
+    let app_trhe = app.clone();
+    tr_hover.connect_enter(move |_c, _x, _y| show_transpose_hover(&app_trhe));
+    let app_trhl = app.clone();
+    tr_hover.connect_leave(move |_c| {
+        if app_trhl.borrow_mut().transpose_hover.on_hover_leave_btn() {
+            schedule_transpose_hover_close(&app_trhl);
+        }
+    });
+    transpose_btn.add_controller(tr_hover);
+    left_ctrls.append(&transpose_btn);
+
+    // Floating Transpose dropdown (attached to card_overlay in render_song_info)
+    let transpose_drawer = gtk4::Box::new(Orientation::Vertical, 0);
+    transpose_drawer.add_css_class("transpose-drawer");
+    transpose_drawer.set_visible(false);
+    let trd_hover = EventControllerMotion::new();
+    let app_trdhe = app.clone();
+    trd_hover.connect_enter(move |_c, _x, _y| {
+        let mut a = app_trdhe.borrow_mut();
+        cancel_hover_timer(&mut a.transpose_hover_timer);
+        a.transpose_hover.on_hover_enter_drawer();
+    });
+    let app_trdhl = app.clone();
+    trd_hover.connect_leave(move |_c| {
+        if app_trdhl.borrow_mut().transpose_hover.on_hover_leave_drawer() {
+            schedule_transpose_hover_close(&app_trdhl);
+        }
+    });
+    transpose_drawer.add_controller(trd_hover);
+
+    let transpose_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    transpose_row.add_css_class("transpose-row");
+    transpose_row.set_valign(Align::Center);
+    let transpose_minus_btn = Button::with_label("−");
+    transpose_minus_btn.add_css_class("loop-nudge");
+    transpose_minus_btn.set_focusable(false);
+    transpose_minus_btn.set_focus_on_click(false);
+    transpose_minus_btn.set_tooltip_text(Some("Transpose down (−1 semitone)"));
+    let app_trm = app.clone();
+    transpose_minus_btn.connect_clicked(move |_| {
+        let next = app_trm.borrow().player.transpose() - 1;
+        set_transpose(&app_trm, next);
+    });
+    let transpose_val_lbl = Label::builder()
+        .label(&format_transpose_semitones(app.borrow().player.transpose()))
+        .xalign(0.5)
+        .width_chars(3)
+        .hexpand(true)
+        .build();
+    transpose_val_lbl.add_css_class("transpose-val");
+    let transpose_plus_btn = Button::with_label("+");
+    transpose_plus_btn.add_css_class("loop-nudge");
+    transpose_plus_btn.set_focusable(false);
+    transpose_plus_btn.set_focus_on_click(false);
+    transpose_plus_btn.set_tooltip_text(Some("Transpose up (+1 semitone)"));
+    let app_trp = app.clone();
+    transpose_plus_btn.connect_clicked(move |_| {
+        let next = app_trp.borrow().player.transpose() + 1;
+        set_transpose(&app_trp, next);
+    });
+    transpose_row.append(&transpose_minus_btn);
+    transpose_row.append(&transpose_val_lbl);
+    transpose_row.append(&transpose_plus_btn);
+    transpose_drawer.append(&transpose_row);
 
     // BIAS FX 2 button: hover previews Instrument volume, scroll adjusts ±5% and shows slider,
     // left-click pins dropdown open/closed, right-click toggles BIAS FX 2 window.
@@ -9423,6 +9656,13 @@ fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.vol_box = Some(vol_box);
         a.sound_drawer = Some(sound_drawer);
         a.sound_play_mute_icon = Some(sound_play_mute_icon);
+        a.transpose_btn = Some(transpose_btn);
+        a.transpose_icon = Some(transpose_icon);
+        a.transpose_drawer = Some(transpose_drawer);
+        a.transpose_val_lbl = Some(transpose_val_lbl);
+        a.transpose_minus_btn = Some(transpose_minus_btn);
+        a.transpose_plus_btn = Some(transpose_plus_btn);
+        refresh_transpose_widgets(&a);
         a.inst_vol_box = Some(inst_vol_box);
         a.inst_vol_btn = Some(inst_vol_btn);
         a.inst_vol_icon = Some(inst_vol_icon);
@@ -9641,6 +9881,10 @@ fn render_song_info(
         a.sound_open = false;
         cancel_hover_timer(&mut a.sound_hover_timer);
         a.sound_hover.force_close();
+        a.transpose_open = false;
+        cancel_hover_timer(&mut a.transpose_hover_timer);
+        a.transpose_hover.force_close();
+        a.player.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         a.bias_sound_open = false;
         cancel_hover_timer(&mut a.bias_hover_timer);
         a.bias_hover.force_close();
@@ -10029,6 +10273,14 @@ fn render_song_info(
             ToolbarDropdown::Sound.align(),
         );
     }
+    if let Some(transpose_drawer) = app.borrow().transpose_drawer.clone() {
+        configure_floating_dropdown(
+            &card_overlay,
+            &transpose_drawer,
+            TRANSPOSE_DROPDOWN_W,
+            ToolbarDropdown::Transpose.align(),
+        );
+    }
     if let Some(bias_drawer) = app.borrow().bias_drawer.clone() {
         configure_floating_dropdown(
             &card_overlay,
@@ -10169,6 +10421,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         sound_open: false,
         sound_hover: HoverDropdownState::default(),
         sound_hover_timer: None,
+        transpose_open: false,
+        transpose_hover: HoverDropdownState::default(),
+        transpose_hover_timer: None,
         bias_sound_open: false,
         bias_hover: HoverDropdownState::default(),
         bias_hover_timer: None,
@@ -10258,6 +10513,12 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         vol_box: None,
         sound_drawer: None,
         sound_play_mute_icon: None,
+        transpose_btn: None,
+        transpose_icon: None,
+        transpose_drawer: None,
+        transpose_val_lbl: None,
+        transpose_minus_btn: None,
+        transpose_plus_btn: None,
         inst_audio: init_inst_audio,
         inst_available: false,
         inst_vol_pct: 100.0,
@@ -10953,6 +11214,7 @@ mod tests {
     fn test_floating_dropdown_pos_right_aligned_and_clamped() {
         // Alignment rule: left toolbar dropdowns expand right (Start), right ones expand left (End).
         assert_eq!(ToolbarDropdown::Sound.align(), DropdownAlign::Start);
+        assert_eq!(ToolbarDropdown::Transpose.align(), DropdownAlign::Start);
         assert_eq!(ToolbarDropdown::BiasSound.align(), DropdownAlign::Start);
         assert_eq!(ToolbarDropdown::Metronome.align(), DropdownAlign::Start);
         assert_eq!(ToolbarDropdown::Tuner.align(), DropdownAlign::Start);
@@ -11210,5 +11472,16 @@ mod tests {
         assert_eq!(effective_playback_speed(true, 1.35), 1.35);
         assert_eq!(effective_playback_speed(true, 0.2), crate::mpv::MIN_SPEED);
         assert_eq!(effective_playback_speed(true, 2.5), crate::mpv::MAX_SPEED);
+    }
+
+    #[test]
+    fn test_format_transpose_semitones_signed_and_clamped() {
+        assert_eq!(format_transpose_semitones(0), "0");
+        assert_eq!(format_transpose_semitones(3), "+3");
+        assert_eq!(format_transpose_semitones(-2), "-2");
+        assert_eq!(format_transpose_semitones(12), "+12");
+        assert_eq!(format_transpose_semitones(-12), "-12");
+        assert_eq!(format_transpose_semitones(20), "+12");
+        assert_eq!(format_transpose_semitones(-20), "-12");
     }
 }

@@ -60,6 +60,10 @@ _Avoid_: Cursor, scrubber, placement shower, tracker
 A synthesized multi-beat lead-in ending at a **Loop** start or **Recording Start**, played only to monitoring output and never captured in a **Take**; supports song-audio pre-roll or **Silent Count-In** (pausing song audio during the lead-in).
 _Avoid_: Stick click, pre-roll, lead-in, metronome counter
 
+**Transpose**:
+A session-only relative semitone offset (`-12` to `+12`) applied to Play-mode **Song** playback across all **Audio Mixes**, shifting fretted **Part** tuning labels on the **Tab Timeline** while leaving fret numbers, **Tuner**, and **Takes** unshifted.
+_Avoid_: Pitch shift, key change, detune
+
 ### Recording
 
 **Recording Loop**:
