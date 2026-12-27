@@ -139,13 +139,11 @@ pub fn parse_midi_program_changes(raw_midi: &Value) -> HashMap<String, u8> {
             continue;
         };
         for act in arr {
-            if act.get("behavior").and_then(|v| v.as_str()) == Some("preset.goto") {
-                if let Some(pid) = act.get("preset_id").and_then(|v| v.as_str()) {
-                    if !pid.is_empty() {
+            if act.get("behavior").and_then(|v| v.as_str()) == Some("preset.goto")
+                && let Some(pid) = act.get("preset_id").and_then(|v| v.as_str())
+                    && !pid.is_empty() {
                         out.insert(pid.to_string(), pc as u8);
                     }
-                }
-            }
         }
     }
     out
@@ -182,15 +180,12 @@ fn parse_scene_cc_map(raw_midi: &Value) -> HashMap<i32, u8> {
             continue;
         };
         for act in arr {
-            if let Some(s) = act.as_str() {
-                if let Some(num_s) = s.strip_prefix("switch.scene") {
-                    if let Ok(sc) = num_s.parse::<i32>() {
-                        if (1..=4).contains(&sc) {
+            if let Some(s) = act.as_str()
+                && let Some(num_s) = s.strip_prefix("switch.scene")
+                    && let Ok(sc) = num_s.parse::<i32>()
+                        && (1..=4).contains(&sc) {
                             cc_map.insert(sc, cc as u8);
                         }
-                    }
-                }
-            }
         }
     }
     cc_map
@@ -246,24 +241,26 @@ pub fn extract_latest_edited_scene_slot(text: &str) -> Option<i32> {
                 .chars()
                 .take_while(|c| c.is_ascii_digit())
                 .collect();
-            if let Ok(slot) = digits.parse::<i32>() {
-                if (0..=3).contains(&slot) {
+            if let Ok(slot) = digits.parse::<i32>()
+                && (0..=3).contains(&slot) {
                     return Some(slot + 1);
                 }
-            }
         }
         search = after;
     }
     None
 }
 
+type CcMapCache = Option<(Option<FileFingerprint>, HashMap<i32, u8>)>;
+type PcMapCache = Option<(Option<FileFingerprint>, HashMap<String, u8>)>;
+
 pub struct BiasLibrary {
     global_presets_dir: PathBuf,
     midi_path: PathBuf,
     settings_path: PathBuf,
     cache: Mutex<Option<CachedLibrary>>,
-    cc_cache: Mutex<Option<(Option<FileFingerprint>, HashMap<i32, u8>)>>,
-    pc_cache: Mutex<Option<(Option<FileFingerprint>, HashMap<String, u8>)>>,
+    cc_cache: Mutex<CcMapCache>,
+    pc_cache: Mutex<PcMapCache>,
 }
 
 impl BiasLibrary {
@@ -536,13 +533,11 @@ impl BiasLibrary {
             }
         };
 
-        if let Ok(guard) = cache.lock() {
-            if let Some((ref cached_fp, ref val)) = *guard {
-                if *cached_fp == fp {
+        if let Ok(guard) = cache.lock()
+            && let Some((ref cached_fp, ref val)) = *guard
+                && *cached_fp == fp {
                     return val.clone();
                 }
-            }
-        }
 
         let Some(file_fp) = fp else {
             let val = default_val();

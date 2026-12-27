@@ -435,11 +435,10 @@ pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
         refresh_player_widgets(&a);
         (Some(nxt.to_string()), a.rec_open)
     };
-    if rec_open {
-        if let Some(nxt) = nxt_opt {
+    if rec_open
+        && let Some(nxt) = nxt_opt {
             request_rec_mix_decode(app, &nxt, false);
         }
-    }
 }
 
 pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {

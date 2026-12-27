@@ -169,7 +169,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     count_in_lbl.add_css_class("count-in-badge");
     count_in_lbl.set_valign(Align::Center);
     count_in_lbl.set_visible(false);
-    let time_tot = Label::builder().label(&fmt_time(song.duration)).xalign(1.0).build();
+    let time_tot = Label::builder().label(fmt_time(song.duration)).xalign(1.0).build();
     time_tot.add_css_class("tcode");
     meta.set_start_widget(Some(&time_cur));
     meta.set_center_widget(Some(&count_in_lbl));
@@ -262,7 +262,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     vol_scale.set_value(player.volume());
     vol_scale.set_focusable(false);
     let vol_pct = Label::builder()
-        .label(&format!("{}%", player.volume().round() as i32))
+        .label(format!("{}%", player.volume().round() as i32))
         .xalign(1.0)
         .build();
     vol_pct.add_css_class("vol-pct");
@@ -662,7 +662,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_scale.set_focusable(false);
     metro_scale.set_value(init_metro_vol as f64);
     let metro_pct = Label::builder()
-        .label(&format!("{}%", init_metro_vol))
+        .label(format!("{}%", init_metro_vol))
         .xalign(1.0)
         .width_chars(4)
         .build();
@@ -797,7 +797,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let init_a4 = app.borrow().tuner_a4_hz;
     let tuner_ref_lbl = Label::builder()
-        .label(&format!("A4 {}", init_a4 as i32))
+        .label(format!("A4 {}", init_a4 as i32))
         .build();
     tuner_ref_lbl.add_css_class("tuner-ref-lbl");
     let ref_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
@@ -836,7 +836,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     mid_ctrls.set_halign(Align::Center);
 
-    let make_btn = |cls: &str, draw_fn: Box<dyn Fn(&Context, f64, f64)>, on_click: Box<dyn Fn()>| -> (Button, DrawingArea) {
+    type DrawBtnFn = Box<dyn Fn(&Context, f64, f64)>;
+    let make_btn = |cls: &str, draw_fn: DrawBtnFn, on_click: Box<dyn Fn()>| -> (Button, DrawingArea) {
         let b = Button::new();
         b.add_css_class(cls);
         b.set_focusable(false);
@@ -1757,12 +1758,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             dz_drop.remove_css_class("rec-drop-hover");
             dz_drop.remove_css_class("rec-drop-active");
             dz_drop.set_visible(false);
-            if let Ok(src_idx_i32) = value.get::<i32>() {
-                if src_idx_i32 >= 0 {
+            if let Ok(src_idx_i32) = value.get::<i32>()
+                && src_idx_i32 >= 0 {
                     ungroup_rec_slot(&app_dz, src_idx_i32 as usize);
                     return true;
                 }
-            }
             false
         });
         rec_slot_drop_zone.add_controller(dz_dt);

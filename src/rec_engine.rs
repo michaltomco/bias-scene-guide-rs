@@ -434,6 +434,7 @@ impl PreviewPlayer {
         });
     }
 
+    #[allow(clippy::too_many_arguments)] // live take playback entry point with explicit parameters
     pub fn play_take_live(
         &self,
         item_id: String,

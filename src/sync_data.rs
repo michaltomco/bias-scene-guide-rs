@@ -38,11 +38,10 @@ pub fn resolve_repo_dir_from(
     let env_dir = ["FRETLINE_REPO_DIR", "BIAS_GUIDE_REPO_DIR"]
         .into_iter()
         .find_map(|key| get_env(key).filter(|v| !v.is_empty()).map(PathBuf::from));
-    if let Some(dir) = env_dir {
-        if dir.is_dir() {
+    if let Some(dir) = env_dir
+        && dir.is_dir() {
             return Ok(dir);
         }
-    }
     if let Some(exe_path) = exe {
         let mut cur = exe_path.parent();
         for _ in 0..4 {
@@ -56,11 +55,10 @@ pub fn resolve_repo_dir_from(
             }
         }
     }
-    if let Some(dir) = cwd {
-        if dir.join("Cargo.toml").is_file() {
+    if let Some(dir) = cwd
+        && dir.join("Cargo.toml").is_file() {
             return Ok(dir.to_path_buf());
         }
-    }
     Err(
         "Could not locate repository directory. Set FRETLINE_REPO_DIR or run from the repository root."
             .to_string(),
@@ -143,13 +141,11 @@ fn copy_if_different(src: &Path, dst: &Path) -> Result<bool, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(format!("Failed to stat {}: {e}", src.display())),
     }
-    if dst.exists() {
-        if let (Ok(rs), Ok(rd)) = (fs::canonicalize(src), fs::canonicalize(dst)) {
-            if rs == rd {
+    if dst.exists()
+        && let (Ok(rs), Ok(rd)) = (fs::canonicalize(src), fs::canonicalize(dst))
+            && rs == rd {
                 return Ok(false);
             }
-        }
-    }
     if let Some(parent) = dst.parent() {
         create_dir_all(parent)?;
     }
@@ -190,11 +186,10 @@ pub fn build_midi_program_changes(raw_midi: &Value, bank_presets: &[(String, Str
     let mut used_pcs: HashSet<i64> = HashSet::new();
     if let Some(pc_map) = obj.get("program_change").and_then(|v| v.as_object()) {
         for k in pc_map.keys() {
-            if let Ok(n) = k.parse::<i64>() {
-                if (0..=127).contains(&n) {
+            if let Ok(n) = k.parse::<i64>()
+                && (0..=127).contains(&n) {
                     used_pcs.insert(n);
                 }
-            }
         }
     }
 

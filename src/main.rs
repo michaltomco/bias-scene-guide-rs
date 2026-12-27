@@ -8,6 +8,7 @@ mod instrument_audio;
 mod metronome;
 mod midi;
 mod mpv;
+mod playback_coordinator;
 mod practice_groove;
 mod practice_rec;
 mod prefs;
@@ -154,11 +155,10 @@ fn main() {
                 .expect("open lockfile");
             let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
-                if let Some(req) = record {
-                    if forward_record_request(&req) {
+                if let Some(req) = record
+                    && forward_record_request(&req) {
                         return;
                     }
-                }
                 eprintln!(
                     "fretline is already running (lock held: {})",
                     lock_path.display()

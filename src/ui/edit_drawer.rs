@@ -73,16 +73,14 @@ pub(super) fn refresh_edit_set_bar(a: &App) {
 }
 
 pub(super) fn sync_active_set_override_in_app(a: &mut App, set_id: &str, new_override: Option<Vec<Marker>>) {
-    if let Some(ref mut active) = a.active_preset_set {
-        if active.id == set_id {
+    if let Some(ref mut active) = a.active_preset_set
+        && active.id == set_id {
             active.timeline_override = new_override.clone();
         }
-    }
-    if let Some(ref mut song) = a.song {
-        if let Some(entry) = song.preset_sets.iter_mut().find(|s| s.id == set_id) {
+    if let Some(ref mut song) = a.song
+        && let Some(entry) = song.preset_sets.iter_mut().find(|s| s.id == set_id) {
             entry.timeline_override = new_override;
         }
-    }
 }
 
 pub(super) fn set_edit_error(a: &App, msg: Option<&str>) {
@@ -272,7 +270,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     let picker_mode = edit_scene_picker_mode(cap);
     for (idx, m) in markers.iter().enumerate() {
         let row = gtk4::Box::new(Orientation::Horizontal, 5);
-        let ord = Label::builder().label(&format!("{}.", idx + 1)).xalign(1.0).build();
+        let ord = Label::builder().label(format!("{}.", idx + 1)).xalign(1.0).build();
         ord.add_css_class("edit-ord");
         ord.set_size_request(20, -1);
         sgs.0.add_widget(&ord);

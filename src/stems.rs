@@ -331,11 +331,10 @@ impl StemRunner {
             if let Some(t) = t_err {
                 let _ = t.join();
             }
-            if let Ok(mut g) = inner.lock() {
-                if g.as_ref().map(|j| j.pid) == Some(pid) {
+            if let Ok(mut g) = inner.lock()
+                && g.as_ref().map(|j| j.pid) == Some(pid) {
                     *g = None;
                 }
-            }
             let was_cancelled = cancelled.load(Ordering::Acquire);
             let (ok, message) = if was_cancelled {
                 (false, "Separation cancelled.".to_string())

@@ -563,9 +563,7 @@ pub fn draw_bias_icon(
 
 pub fn draw_record_icon(cr: &Context, w: f64, h: f64, active: bool, recording: bool) {
     let (cx, cy) = (w / 2.0, h / 2.0);
-    let col = if recording {
-        (0.08, 0.08, 0.08, 1.0)
-    } else if active {
+    let col = if recording || active {
         (0.08, 0.08, 0.08, 1.0)
     } else {
         (0.69, 0.69, 0.69, 1.0)

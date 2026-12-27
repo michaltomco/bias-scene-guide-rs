@@ -221,18 +221,16 @@ impl TunerEngine {
             // Guaranteed cleanup
             {
                 let mut inner = inner_ref.lock().unwrap();
-                if let Some(ref f) = inner.stop_flag {
-                    if Arc::ptr_eq(f, &stop_flag) {
+                if let Some(ref f) = inner.stop_flag
+                    && Arc::ptr_eq(f, &stop_flag) {
                         inner.stop_flag = None;
                         inner.stream_stop = None;
                     }
-                }
             }
-            if let Err(err) = res {
-                if !stop_flag.load(Ordering::Acquire) {
+            if let Err(err) = res
+                && !stop_flag.load(Ordering::Acquire) {
                     emit(TunerUpdate::Error(err));
                 }
-            }
         });
     }
 }
@@ -325,7 +323,7 @@ pub fn detect_pitch_yin(buf: &[f32], sr: f64) -> Option<(f64, f64)> {
     let mut t = TAU_MIN;
     while t <= TAU_MAX {
         if cmndf[t] < YIN_THRESHOLD {
-            while t + 1 <= TAU_MAX && cmndf[t + 1] < cmndf[t] {
+            while t < TAU_MAX && cmndf[t + 1] < cmndf[t] {
                 t += 1;
             }
             tau_opt = Some(t);
@@ -339,9 +337,9 @@ pub fn detect_pitch_yin(buf: &[f32], sr: f64) -> Option<(f64, f64)> {
         None => {
             let mut best_t = TAU_MIN;
             let mut best_v = cmndf[TAU_MIN];
-            for k in (TAU_MIN + 1)..=TAU_MAX {
-                if cmndf[k] < best_v {
-                    best_v = cmndf[k];
+            for (k, &val) in cmndf.iter().enumerate().take(TAU_MAX + 1).skip(TAU_MIN + 1) {
+                if val < best_v {
+                    best_v = val;
                     best_t = k;
                 }
             }
@@ -361,14 +359,14 @@ pub fn detect_pitch_yin(buf: &[f32], sr: f64) -> Option<(f64, f64)> {
         if lo <= hi {
             let mut best2 = lo;
             let mut best2_v = cmndf[lo];
-            for k in (lo + 1)..=hi {
-                if cmndf[k] < best2_v {
-                    best2_v = cmndf[k];
+            for (k, &val) in cmndf.iter().enumerate().take(hi + 1).skip(lo + 1) {
+                if val < best2_v {
+                    best2_v = val;
                     best2 = k;
                 }
             }
             if best2_v < 0.045 && best2_v < cmndf[tau] * 0.45 {
-                while best2 + 1 <= TAU_MAX && cmndf[best2 + 1] < cmndf[best2] {
+                while best2 < TAU_MAX && cmndf[best2 + 1] < cmndf[best2] {
                     best2 += 1;
                 }
                 tau = best2;
@@ -489,8 +487,8 @@ impl PitchTracker {
             self.gate_open = true;
         }
 
-        if self.gate_open {
-            if let Some((freq, _conf)) = yin_est {
+        if self.gate_open
+            && let Some((freq, _conf)) = yin_est {
                 let raw_midi = 69.0 + 12.0 * (freq / a4_hz.clamp(MIN_A4_HZ, MAX_A4_HZ)).log2();
                 let need_snap = match self.smoothed_midi {
                     None => true,
@@ -560,7 +558,6 @@ impl PitchTracker {
                     level: self.level,
                 };
             }
-        }
 
         self.frames_since_lock = self.frames_since_lock.saturating_add(1);
         self.emit_inactive(a4_hz)

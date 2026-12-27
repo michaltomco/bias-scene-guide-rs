@@ -318,17 +318,15 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             dialog.set_filters(Some(&filters));
             let dw_f = dw_c.clone();
             dialog.open(Some(&dw_c.win), gio::Cancellable::NONE, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
+                if let Ok(file) = res
+                    && let Some(path) = file.path() {
                         dw_f.src_entry.set_text(&path.to_string_lossy());
-                        if dw_f.title_entry.text().trim().is_empty() {
-                            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if dw_f.title_entry.text().trim().is_empty()
+                            && let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                                 let clean = stem.replace('_', " ").trim().to_string();
                                 dw_f.title_entry.set_text(&clean);
                             }
-                        }
                     }
-                }
             });
         });
     }

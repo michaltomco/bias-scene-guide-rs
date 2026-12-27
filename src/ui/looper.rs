@@ -69,15 +69,13 @@ pub(super) fn update_loop_controls(a: &App) {
             lb.add_css_class("dim");
         }
     }
-    for b_opt in [
+    for b in [
         &a.loop_start_minus_btn,
         &a.loop_start_plus_btn,
         &a.loop_end_minus_btn,
         &a.loop_end_plus_btn,
-    ] {
-        if let Some(b) = b_opt {
-            b.set_sensitive(has_sel);
-        }
+    ].into_iter().flatten() {
+        b.set_sensitive(has_sel);
     }
     if let Some(ref pb) = a.loop_power_btn {
         if a.loop_enabled {
@@ -872,7 +870,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 let (res_s, res_e) =
                     metronome::resolve_saved_loop_bounds(item, tab_grid.as_ref());
                 let time_lbl = Label::builder()
-                    .label(&format!("{}–{}", fmt_time(res_s), fmt_time(res_e)))
+                    .label(format!("{}–{}", fmt_time(res_s), fmt_time(res_e)))
                     .xalign(1.0)
                     .build();
                 time_lbl.add_css_class("loop-time-meta");
@@ -926,10 +924,10 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 chip.set_focusable(false);
                 chip.set_focus_on_click(false);
                 let cbox = gtk4::Box::new(Orientation::Horizontal, 4);
-                let dot = Label::builder().label(&m.scene.to_string()).xalign(0.5).build();
+                let dot = Label::builder().label(m.scene.to_string()).xalign(0.5).build();
                 dot.add_css_class("loop-scene-dot");
                 dot.add_css_class(&format!("sc-on-{}", m.scene));
-                let t_lbl = Label::builder().label(&fmt_time(st_t)).build();
+                let t_lbl = Label::builder().label(fmt_time(st_t)).build();
                 cbox.append(&dot);
                 cbox.append(&t_lbl);
                 chip.set_child(Some(&cbox));

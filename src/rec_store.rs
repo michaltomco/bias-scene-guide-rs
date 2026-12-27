@@ -45,14 +45,13 @@ fn parse_wav_num_and_name(stem: &str, fallback_idx: i32) -> (i32, String) {
     }
     if digits > 0 && digits < bytes.len() {
         let sep = bytes[digits];
-        if sep == b'_' || sep == b'-' || sep == b' ' {
-            if let Ok(num) = stem[..digits].parse::<i32>() {
+        if (sep == b'_' || sep == b'-' || sep == b' ')
+            && let Ok(num) = stem[..digits].parse::<i32>() {
                 let rest = stem[digits + 1..].trim_start_matches(['_', '-', ' ']);
                 if !rest.is_empty() {
                     return (num, title_case_words(rest));
                 }
             }
-        }
     }
     (fallback_idx, title_case_words(stem))
 }
@@ -448,14 +447,13 @@ impl RecordingSession {
                 }
             }
         }
-        if let Some(scenes) = manifest_data.get("scenes") {
-            if !scenes.is_object() {
+        if let Some(scenes) = manifest_data.get("scenes")
+            && !scenes.is_object() {
                 return Err(format!(
                     "invalid {}: expected JSON object for scenes",
                     manifest_path.display()
                 ));
             }
-        }
 
         let wav_by_key = discover_legacy_wavs(&song_dir);
         let metro_obj = metro_data.as_object().unwrap();
@@ -982,7 +980,7 @@ impl RecordingSession {
         let prev_loops = inner.loops.clone();
         inner.loops.push(new_loop);
         inner.loops.sort_by_key(|l| l.num);
-        Self::commit_loops_locked(&mut inner, prev_loops, &[key.clone()])?;
+        Self::commit_loops_locked(&mut inner, prev_loops, std::slice::from_ref(&key))?;
         Ok(inner
             .loops
             .iter()
@@ -1083,11 +1081,10 @@ impl RecordingSession {
     }
 
     fn remove_file_logged(path: &Path) {
-        if let Err(e) = fs::remove_file(path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
+        if let Err(e) = fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("Failed to remove {}: {}", path.display(), e);
             }
-        }
     }
 
     fn stage_file_copy_to(src: &Path, tmp: &Path) -> Result<PathBuf, String> {
@@ -1245,7 +1242,7 @@ impl RecordingSession {
         let skipped = eo
             .get("skipped")
             .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| takes.is_empty());
+            .unwrap_or(takes.is_empty());
         LoopTakesSummary {
             num,
             target_scene,
@@ -1335,12 +1332,11 @@ impl RecordingSession {
                 Self::remove_file_logged(tw);
             }
             rename_err = Some(format!("rename {}: {}", main_f32.display(), e));
-        } else if let Some(tw) = tmp_wav {
-            if let Err(e) = fs::rename(tw, main_wav) {
+        } else if let Some(tw) = tmp_wav
+            && let Err(e) = fs::rename(tw, main_wav) {
                 Self::remove_file_logged(tw);
                 rename_err = Some(format!("rename {}: {}", main_wav.display(), e));
             }
-        }
         if let Some(e) = rename_err {
             inner.manifest_data = prev_manifest;
             if let Err(rb_err) = Self::save_manifest_locked(inner) {
@@ -1379,12 +1375,11 @@ impl RecordingSession {
                 .and_then(|v| v.as_array())
             {
                 for t in arr {
-                    if let Some(id) = t.get("id").and_then(|v| v.as_str()) {
-                        if let Some(n) = id.strip_prefix("take_").and_then(|s| s.parse::<i32>().ok())
+                    if let Some(id) = t.get("id").and_then(|v| v.as_str())
+                        && let Some(n) = id.strip_prefix("take_").and_then(|s| s.parse::<i32>().ok())
                         {
                             max_n = max_n.max(n);
                         }
-                    }
                 }
             }
             if let Some(in_flight) = inner.in_flight_takes.get(loop_key) {
@@ -1707,11 +1702,10 @@ pub fn resolve_fallback_bpm(
     slug: &str,
     song_dir: &Path,
 ) -> Option<f64> {
-    if let Some(sess) = session {
-        if sess.slug() == slug {
+    if let Some(sess) = session
+        && sess.slug() == slug {
             return sess.fallback_bpm();
         }
-    }
     let metro_path = song_dir.join("metronome.json");
     let val = match read_json_object_optional(&metro_path) {
         Ok(Some(v)) => v,
@@ -1728,11 +1722,10 @@ pub fn resolve_fallback_bpm(
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     for (_, _, v) in entries {
-        if let Some(bpm) = v.get("bpm").and_then(|x| x.as_f64()) {
-            if is_valid_fallback_bpm(bpm) {
+        if let Some(bpm) = v.get("bpm").and_then(|x| x.as_f64())
+            && is_valid_fallback_bpm(bpm) {
                 return Some(bpm);
             }
-        }
     }
     None
 }
@@ -2349,7 +2342,7 @@ mod tests {
             fs::remove_file(&manifest_path).unwrap();
             fs::create_dir(&manifest_path).unwrap();
 
-            let err = sess.set_bpm("scene_01", 142.0).err().expect("mirror failure must return Err");
+            let err = sess.set_bpm("scene_01", 142.0).expect_err("mirror failure must return Err");
             assert!(err.contains("manifest.json"), "unexpected err: {err}");
 
             // Primary metronome.json and in-memory loop state stay committed (with siblings bootstrapped)

@@ -178,6 +178,7 @@ fn measure_text(layout: &Layout, text: &str, font: &FontDescription) -> (i32, i3
     layout.pixel_size()
 }
 
+#[allow(clippy::too_many_arguments)] // mechanical cairo text drawing helper
 fn draw_text(
     cr: &Context,
     layout: &Layout,
@@ -470,6 +471,7 @@ fn draw_loop_repeat_signs(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // mechanical cairo fret-note drawing helper
 fn draw_fret_note(
     bg_cr: &Context,
     fg_cr: &Context,
@@ -558,11 +560,10 @@ fn draw_row_static(
         let col = if transpose != 0 { COL_ORANGE } else { COL_TUNING };
         for s_idx in 0..line_count {
             let sy = first.staff_y + s_idx as f64 * spacing;
-            if let Some(t_lbl) = labels.get(s_idx) {
-                if !t_lbl.is_empty() {
+            if let Some(t_lbl) = labels.get(s_idx)
+                && !t_lbl.is_empty() {
                     draw_text(cr, layout, t_lbl, &fonts.tuning, PAD_X + TUNING_GUTTER - 6.0, sy, col, 2, None, 0.0);
                 }
-            }
         }
     } else {
         for (s_idx, lbl) in ["HI", "MD", "LO"].iter().enumerate() {
@@ -802,8 +803,8 @@ fn draw_row_static(
                 let (tw_n, _) = draw_fret_note(cr, fg_cr, fg_layout, &txt, &fonts.fret, nx, ny, col, note_bg, 1.5);
                 let half_n = tw_n as f64 / 2.0;
                 if is_fretted {
-                    if !n.hopo.is_empty() {
-                        if let Some(&px) = prev_note_pos.get(&s_idx) {
+                    if !n.hopo.is_empty()
+                        && let Some(&px) = prev_note_pos.get(&s_idx) {
                             let mid_x = (px + nx) / 2.0;
                             fg_cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.8);
                             fg_cr.set_line_width(1.1);
@@ -811,7 +812,6 @@ fn draw_row_static(
                             fg_cr.curve_to(mid_x, ny - 11.5, mid_x, ny - 11.5, nx - 4.5, ny - 6.0);
                             let _ = fg_cr.stroke();
                         }
-                    }
                     if n.slide && nx + half_n + 2.5 < inner_r {
                         fg_cr.set_source_rgba(COL_TECH.0, COL_TECH.1, COL_TECH.2, COL_TECH.3);
                         fg_cr.set_line_width(1.1);
@@ -1059,10 +1059,9 @@ impl TabCanvasInner {
         let cell = self.hit_test(x, y)?;
         let (slot_st, slot_en, pass_num) = if self.unroll && cell.slot_idx.is_some() {
             (cell.slot_start, cell.slot_end, cell.pass_num)
-        } else if let Some(sl) = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos) {
-            (sl.start_time, sl.end_time, sl.pass_num)
         } else {
-            return None;
+            let sl = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)?;
+            (sl.start_time, sl.end_time, sl.pass_num)
         };
         let (beat_idx, bpb) = self.hit_test_beat_idx(&cell, x)?;
         let (start_t, end_t) = cell_beat_time_span(slot_st, slot_en, beat_idx, bpb);
@@ -1228,11 +1227,10 @@ fn apply_crisp_font_options(cr: &Context) {
                 if Some(cell.visual_idx) == hover_vis {
                     hover_col = ci as i32;
                 }
-                if let Some((la, lb)) = active_loop_range {
-                    if ci < 32 && cell_loop_span(unroll, la, lb, slots_by_measure, cell).is_some() {
+                if let Some((la, lb)) = active_loop_range
+                    && ci < 32 && cell_loop_span(unroll, la, lb, slots_by_measure, cell).is_some() {
                         active_loop_mask |= 1u32 << ci;
                     }
-                }
             }
             let hover_beat = if pick_mode && hover_col >= 0 {
                 hover_beat_opt.map(|b| b as i32).unwrap_or(-1)

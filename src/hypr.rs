@@ -24,11 +24,10 @@ fn hypr_json(cmd: &str) -> Option<Value> {
             let _ = s.set_write_timeout(Some(Duration::from_millis(1500)));
             if s.write_all(format!("j/{}", cmd).as_bytes()).is_ok() {
                 let mut buf = Vec::new();
-                if s.read_to_end(&mut buf).is_ok() {
-                    if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+                if s.read_to_end(&mut buf).is_ok()
+                    && let Ok(v) = serde_json::from_slice::<Value>(&buf) {
                         return Some(v);
                     }
-                }
             }
         }
     }

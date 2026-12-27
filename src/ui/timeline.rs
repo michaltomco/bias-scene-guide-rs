@@ -95,9 +95,9 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
             let _ = cr.stroke();
         }
     }
-    if a.rec_open {
-        if let Some(slot) = a.active_rec_loop() {
-            if let (Some(ss), Some(se)) = (slot.song_start_s, slot.end_s()) {
+    if a.rec_open
+        && let Some(slot) = a.active_rec_loop()
+            && let (Some(ss), Some(se)) = (slot.song_start_s, slot.end_s()) {
                 let rx0 = TIMELINE_PAD + (ss.clamp(0.0, dur) / dur) * track_w;
                 let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
                 if rx1 > rx0 {
@@ -111,17 +111,14 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
                     let _ = cr.stroke();
                 }
             }
-        }
-    }
-    if let Some(hx) = a.hover_x {
-        if hx >= TIMELINE_PAD && hx <= width - TIMELINE_PAD {
+    if let Some(hx) = a.hover_x
+        && hx >= TIMELINE_PAD && hx <= width - TIMELINE_PAD {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
             cr.set_line_width(1.0);
             cr.move_to(hx, BAR_Y - 3.0);
             cr.line_to(hx, BAR_Y + BAR_H + 3.0);
             let _ = cr.stroke();
         }
-    }
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
     cr.set_line_width(2.0);
     cr.move_to(play_x, BAR_Y - 3.0);
