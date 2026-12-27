@@ -318,6 +318,35 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tuner_drawer: None,
         tuner_canvas: None,
         tuner_ref_lbl: None,
+        practice_latency_ms: prefs.practice_latency_ms,
+        practice_engine: None,
+        practice_engine_slug: String::new(),
+        practice_poll_timer: None,
+        practice_banner_override: None,
+        syncing_practice_ui: false,
+        practice_rec_btn: None,
+        practice_btn: None,
+        practice_drawer: None,
+        practice_scope_chip: None,
+        practice_summary_lbl: None,
+        practice_bias_banner: None,
+        practice_pass_pills_box: None,
+        practice_new_pass_btn: None,
+        practice_clear_btn: None,
+        practice_empty_lbl: None,
+        practice_plots_box: None,
+        practice_waveform_da: None,
+        practice_lollipop_da: None,
+        practice_overview_da: None,
+        practice_review_btn: None,
+        practice_solo_mix_btn: None,
+        practice_solo_both_btn: None,
+        practice_solo_rec_btn: None,
+        practice_mute_rec_btn: None,
+        practice_ab_mix_lbl: None,
+        practice_ab_scale: None,
+        practice_lat_val_lbl: None,
+        practice_auto_lat_btn: None,
     }));
 
     // Click-away dismissal for floating overlays & Entry focus
@@ -499,6 +528,12 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             }
         }
         let rec_open_now = app_k.borrow().rec_open;
+        if practice_hotkey_action(k, shift, alt, false, rec_open_now, is_editable_focus)
+            == PracticeHotkeyAction::TogglePracticeCapture
+        {
+            toggle_practice_capture(&app_k);
+            return glib::Propagation::Stop;
+        }
         if rec_open_now {
             if k == Key::r {
                 toggle_rec_record(&app_k);
@@ -583,6 +618,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             let mut a = app_cl.borrow_mut();
             a.rec_engine.stop();
             a.rec_preview.stop();
+            if let Some(ref mut eng) = a.practice_engine {
+                let _ = eng.stop_capture();
+                let _ = eng.stop_review();
+            }
+            if let Some(tid) = a.practice_poll_timer.take() {
+                tid.remove();
+            }
             a.play_metro.stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias) {
@@ -783,6 +825,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     a.inst_audio.request_refresh();
                     refresh_bias_btn(&a);
                     refresh_scene_btns(&a);
+                    refresh_practice_ui(&a);
                 }
                 BiasWatchMsg::Launching => {
                     if a.bias_state == BiasWinState::Stopped {

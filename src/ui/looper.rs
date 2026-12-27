@@ -120,7 +120,16 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
 pub(super) fn set_loop_speed(app: &Rc<RefCell<App>>, speed: f64) {
     let snapped = crate::mpv::clamp_speed((speed * 20.0).round() / 20.0);
     let mut a = app.borrow_mut();
-    a.loop_speed = snapped;
+    let guarded = guard_practice_speed_change(
+        app_practice_speed_lock_active(&a),
+        app_practice_locked_speed(&a),
+        snapped,
+    );
+    if (guarded - a.loop_speed).abs() < 1e-6 && app_practice_speed_lock_active(&a) {
+        refresh_loop_speed_widgets(&a);
+        return;
+    }
+    a.loop_speed = guarded;
     let eff = effective_playback_speed(a.loop_enabled, a.loop_speed);
     a.player.set_speed(eff);
     refresh_loop_speed_widgets(&a);

@@ -92,6 +92,7 @@ pub(super) fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Opti
         ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
         ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
+        ToolbarDropdown::Practice => (a.practice_btn.clone(), a.practice_drawer.clone()),
     }
 }
 
@@ -131,6 +132,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: ToolbarDropdown) {
         ToolbarDropdown::Tuner => refresh_tuner_btn(a),
         ToolbarDropdown::Edit => refresh_edit_btn(a),
         ToolbarDropdown::Looper => refresh_loop_btn(a),
+        ToolbarDropdown::Practice => refresh_practice_toolbar_btn(a),
     }
 }
 
@@ -169,7 +171,8 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
         ToolbarDropdown::Sound
         | ToolbarDropdown::Transpose
         | ToolbarDropdown::BiasSound
-        | ToolbarDropdown::Metronome => {}
+        | ToolbarDropdown::Metronome
+        | ToolbarDropdown::Practice => {}
     }
 }
 
@@ -207,6 +210,10 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
             if let (engine, port, Some(emit)) = start_args {
                 engine.start(port, move |u| emit(u));
             }
+        }
+        ToolbarDropdown::Practice => {
+            rebuild_practice_pass_pills(app);
+            refresh_practice_ui(&app.borrow());
         }
         ToolbarDropdown::Sound | ToolbarDropdown::Transpose => {}
     }

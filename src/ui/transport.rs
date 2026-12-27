@@ -60,7 +60,7 @@ pub(super) fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
-    {
+    let handoff = {
         let a = app.borrow();
         if a.rec_engine.is_running() {
             drop(a);
@@ -72,8 +72,18 @@ pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
             toggle_rec_backing(app);
             return;
         }
+        play_space_handoff(
+            is_practice_capturing(&a),
+            is_practice_reviewing(&a),
+            a.dropdowns.is_open(ToolbarDropdown::Practice),
+        )
+    };
+    match handoff {
+        PlaySpaceAction::StopCapture => toggle_practice_capture(app),
+        PlaySpaceAction::ToggleReviewPause => toggle_practice_review(app),
+        PlaySpaceAction::StopReviewAndResumeMpv => stop_practice_review_and_resume_mpv(app),
+        PlaySpaceAction::NormalTogglePlay => toggle_full_song_play(app),
     }
-    toggle_full_song_play(app);
 }
 
 pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
@@ -421,6 +431,7 @@ pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
         }
         a.player.set_mode(nxt);
         a.cur_mode = nxt.to_string();
+        handle_practice_mix_change(&mut a, nxt);
         refresh_player_widgets(&a);
         (Some(nxt.to_string()), a.rec_open)
     };
