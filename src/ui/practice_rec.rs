@@ -607,6 +607,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             count_in_frames,
             count_in_beat_frames,
             silent_count_in,
+            metronome_enabled: a.metronome_enabled,
         };
         cancel_loop_count_in(&mut a);
         a.last_loop_check_pos = None;
