@@ -7,12 +7,16 @@ Play-along guide and dry DI loop recorder that pairs BIAS FX 2 **Presets** and *
 **Song**:
 A piece of music shared across one or more **Presets** or **Preset Sets**, owning its **Audio Mixes**, default per-**Instrument** **Scene Change Timestamps**, and optional **Tabs**.
 
+**Song Catalog**:
+The persisted collection of **Songs**, their **Preset** links, **Preset Sets**, **Scene Change Timestamps**, **Loops**, and **Tabs** metadata.
+_Avoid_: Song store, song config, songs cache
+
 **Preset**:
-A saved BIAS FX 2 rig configuration of four **Scenes** linked to a **Song** (alone or inside a **Preset Set**) and remembering its preferred **Part** when viewing **Tabs**.
+A saved BIAS FX 2 rig configuration of four **Scenes** that can be linked to one or more **Songs** (standalone or inside a **Preset Set**), with a per-**Song** preferred **Part** when viewing **Tabs**.
 _Avoid_: Effect, patch
 
 **Preset Set**:
-An ordered group of two to four **Presets** acting as one seamless multi-**Scene** setup (up to 16 **Scenes**) for a **Song**, with its own customizable copy of the **Song**'s **Scene Change Timestamps** and a shared preferred **Part**.
+An ordered group of two to four **Presets** owned by a **Song** and acting as one seamless multi-**Scene** setup (up to 16 **Scenes**), with its own customizable copy of the **Song**'s **Scene Change Timestamps** and preferred **Part**; can be copied from another **Song** as an independent setup.
 _Avoid_: Effect set, preset group, rig, setup
 
 **Scene**:
