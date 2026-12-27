@@ -6459,7 +6459,7 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
         a.tab_score_key = Some(key);
         a.tab_base_slots.clear();
         a.tab_slots.clear();
-        set_tab_status(a, &format!("Missing local tab file: {}", tcfg.file));
+        set_tab_status(a, &format!("Missing local Tabs: {}", tcfg.file));
         return;
     }
     match gp_parser::parse_tab_file(&tab_path) {
@@ -6484,7 +6484,7 @@ fn load_song_tabs_state(a: &mut App, force_reload: bool) {
             a.tab_score_key = Some(key);
             a.tab_base_slots.clear();
             a.tab_slots.clear();
-            set_tab_status(a, &format!("Failed to read tab: {}", e));
+            set_tab_status(a, &format!("Failed to read Tabs: {}", e));
         }
     }
 }
@@ -6683,7 +6683,7 @@ fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
 
 fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
     let win = app.borrow().win.clone();
-    let dialog = FileDialog::builder().title("Choose Guitar Pro Tab File").build();
+    let dialog = FileDialog::builder().title("Choose Guitar Pro Tabs").build();
     let filter = FileFilter::new();
     filter.set_name(Some("Guitar Pro (*.gp, *.gpx, *.gp5, *.gp4, *.gp3)"));
     for ext in SUPPORTED_TAB_EXTS {
@@ -6711,7 +6711,7 @@ fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
                             }
                             Err(e) => {
                                 eprintln!("failed to import tab file for '{}': {e}", slug);
-                                Some(format!("Could not import tab: {e}"))
+                                Some(format!("Could not import Tabs: {e}"))
                             }
                         }
                     } else {

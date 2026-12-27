@@ -798,7 +798,7 @@ pub fn refine_tab_beats_with_drums(mut beats: Vec<BeatEvent>, env: &[f32], hop_s
     beats
 }
 
-/// Ellis (2007) dynamic programming beat tracker for songs without Tabs.
+/// Ellis (2007) dynamic programming beat detector for Songs without Tabs.
 pub fn track_beats_from_onset_envelope(env: &[f32], hop_s: f64) -> Vec<BeatEvent> {
     let n = env.len();
     if n < 200 || hop_s <= 0.0 {
@@ -1656,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn test_dp_beat_tracker_synthetic() {
+    fn test_dp_beat_detection_synthetic() {
         let hop_s = 0.010;
         let total = 2000usize; // 20s
         let mut env = vec![0.0f32; total];
@@ -1885,7 +1885,7 @@ mod tests {
     }
 
     #[test]
-    fn test_plan_loop_count_in_preroll_silent_and_zero_fallback() {
+    fn test_plan_loop_count_in_audio_silent_and_zero_fallback() {
         let (score, slots) = mk_mixed_meter_score(&[
             (1, 4, 4, 0.0, 2.0),   // 4 beats @ 0.5s (bar dur 2.0s)
             (2, 4, 4, 2.0, 4.0),   // 4 beats @ 0.5s (bar dur 2.0s)

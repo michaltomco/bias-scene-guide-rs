@@ -542,7 +542,7 @@ fn scale_to_peak(samples: &mut [f32], target_peak: f32) {
 }
 
 #[cfg(test)]
-pub fn make_stick_click(accent: bool, gain: f32) -> Vec<f32> {
+pub fn make_woodblock_click(accent: bool, gain: f32) -> Vec<f32> {
     make_click(MetronomeSound::Woodblock, accent, gain)
 }
 
@@ -873,16 +873,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_make_stick_click_and_prefix_padding() {
-        let hi = make_stick_click(true, 1.0);
-        let lo = make_stick_click(false, 1.0);
+    fn test_make_woodblock_click_and_prefix_padding() {
+        let hi = make_woodblock_click(true, 1.0);
+        let lo = make_woodblock_click(false, 1.0);
         assert_eq!(hi.len(), (0.042 * SR as f32) as usize);
         assert_eq!(lo.len(), hi.len());
         let hi_pk = hi.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
         let lo_pk = lo.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
         assert!(hi_pk > lo_pk);
 
-        // At 120 BPM (0.5s/beat), 4 beats need 2.04s lead-in; entry_s=0.5s requires ~1.54s prefix
+        // At 120 BPM (0.5s/beat), 4 beats need 2.04s Count-In; Recording Start at 0.5s requires ~1.54s prefix
         let raw_frames = SR as usize * 10;
         let layout = prepare_slot_timing(raw_frames, 0.5, 120.0, 4, MetronomeSound::Woodblock);
         assert!(layout.prefix_s > 1.5 && layout.prefix_s < 1.6);

@@ -114,15 +114,33 @@ fn main() {
     let action = parse_args();
     match action {
         CliAction::SyncExport => {
-            let repo = sync_data::resolve_repo_dir();
+            let repo = match sync_data::resolve_repo_dir() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            };
             std::process::exit(sync_data::cmd_export(&repo));
         }
         CliAction::SyncRestore => {
-            let repo = sync_data::resolve_repo_dir();
+            let repo = match sync_data::resolve_repo_dir() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            };
             std::process::exit(sync_data::cmd_restore(&repo));
         }
         CliAction::SyncMidi { write_live, force } => {
-            let repo = sync_data::resolve_repo_dir();
+            let repo = match sync_data::resolve_repo_dir() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            };
             std::process::exit(sync_data::cmd_sync_midi(&repo, write_live, force));
         }
         CliAction::Separate { args } => {

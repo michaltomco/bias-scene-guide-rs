@@ -2,7 +2,7 @@ use crate::sync_data::resolve_repo_dir;
 use crate::util::home_dir;
 use std::io::{BufReader, Read};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -104,18 +104,21 @@ pub fn parse_progress_line(line: &str) -> Option<(f64, String)> {
     Some((val.clamp(0.0, 1.0), label))
 }
 
-pub fn resolve_separator_script() -> Result<PathBuf, String> {
-    let candidates = [
-        resolve_repo_dir().join("stems/separate_song.py"),
-        PathBuf::from("/home/mito/Projects/bias-scene-guide-rs/stems/separate_song.py"),
-        PathBuf::from("/home/mito/Projects/bias-stems/separate_song.py"),
-    ];
-    for p in candidates {
-        if p.is_file() {
-            return Ok(p);
-        }
+fn resolve_separator_script_in(repo_dir: &Path) -> Result<PathBuf, String> {
+    let script = repo_dir.join("stems/separate_song.py");
+    if script.is_file() {
+        Ok(script)
+    } else {
+        Err(format!(
+            "Could not locate stems/separate_song.py under {}.",
+            repo_dir.display()
+        ))
     }
-    Err("Could not locate stems/separate_song.py.".to_string())
+}
+
+pub fn resolve_separator_script() -> Result<PathBuf, String> {
+    let repo_dir = resolve_repo_dir()?;
+    resolve_separator_script_in(&repo_dir)
 }
 
 pub fn resolve_python_bin() -> PathBuf {
@@ -425,5 +428,22 @@ mod tests {
     fn test_resolve_separator_script_exists() {
         let p = resolve_separator_script().expect("separator script should be found");
         assert!(p.is_file());
+    }
+
+    #[test]
+    fn test_resolve_separator_script_in_repo_dir_and_missing_error() {
+        let tmp = std::env::temp_dir().join(format!("bias_stems_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("stems")).unwrap();
+
+        let err = resolve_separator_script_in(&tmp)
+            .expect_err("should fail when stems/separate_song.py is absent");
+        assert!(err.contains("separate_song.py"), "unexpected error: {err}");
+
+        let script = tmp.join("stems/separate_song.py");
+        std::fs::write(&script, "# test\n").unwrap();
+        assert_eq!(resolve_separator_script_in(&tmp), Ok(script));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

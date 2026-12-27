@@ -6,7 +6,9 @@ Fast, native Rust + GTK4 + Cairo play-along guide and dry DI loop recorder for B
 
 - **Play-along player**: Instant switching across up to 9 pre-rendered 48 kHz FLAC **Audio Mixes** (`Full`, `No <Instrument>`, and `Isolated <Instrument>` for `Bass`, `Guitar`, `Vocals`, and `Drums`) via `mpv`.
 - **Integrated Audio Mix Separator (`stems/` + in-app dialog)**: Rust-orchestrated Phase 2 3-stage SOTA GPU pipeline (`stems/separate_song.py` + `stems/msst_runner.py`) supporting YouTube URLs (optional `yt-dlp`), local audio files, and re-separation from an existing `full.flac`, with live stage progress and automatic `songs.json` reload.
-- **Scene Change Timestamps & MIDI AUTO switching**: Interactive Cairo timeline with colored scene spans, numbered switch badges, inline editor, floating **Looper** dropdown, and automatic MIDI CC/PC switching to BIAS FX 2.
+- **Scene Change Timestamps & MIDI AUTO switching**: Interactive **Playback Timeline** with colored **Scene** spans, floating **Looper** dropdown, and automatic MIDI CC/PC switching to BIAS FX 2.
+- **Transpose, Loop speed & Tuner**: Pitch-preserving **Transpose** (`-12` to `+12` semitones, shifting fretted **Part** tuning labels on the **Tab Timeline**), **Loop** speed (`0.5×`–`1.5×`) while a **Loop** is active, and a built-in chromatic **Tuner** with reference-pitch control and automatic BIAS FX 2 mute/restore.
+- **Metronome, Loop Count-In & BIAS FX 2 Instrument volume**: 5 metronome sound presets with global volume control, **Loop** **Count-In** / **Silent Count-In**, and live BIAS FX 2 **Instrument** volume and mute control.
 - **Live Guitar Pro Tabs**: Pure-Rust `.gp`/`.gpx`/`.gp5`/`.gp4`/`.gp3` parser and zero-allocation per-row cached Cairo `TabCanvas` with piecewise **Sync Anchors** and smooth frame-clock **Playhead**.
 - **Integrated Dry DI Loop Recorder (`Record` drawer)**: Per-**Scene** **Recording Loops** (`S1`–`S4`) sliced directly from the **Song**'s 48 kHz FLAC **Audio Mixes** (with legacy `NN_*.wav` fallback), cached Cairo waveform with draggable **Recording Start**, procedural woodblock **Count-In** and metronome clicks, live **Audio Mix** switching, compact slot-sliced **Tabs** strip, PipeWire (`pw-cat` + `pw-link`) dry DI capture from Focusrite Scarlett Mic1 (or custom port in Settings), and **Take** auditioning/promotion with `reamp.py`-compatible output under `~/Documents/BIAS-FX2/playalong/<slug>/`.
 - **Integrated BIAS FX 2 control**: Hyprland Unix-socket launch/hide/show toggle (`special:bias-bg`).
@@ -14,7 +16,8 @@ Fast, native Rust + GTK4 + Cairo play-along guide and dry DI loop recorder for B
 ## Requirements
 
 - Linux / Wayland (GTK 4.10+, Cairo, PangoCairo)
-- `mpv` (with PipeWire audio output)
+- `mpv` (with PipeWire audio output and `librubberband` filter support for **Transpose** and **Loop** speed)
+- `wpctl` (WirePlumber CLI, for live BIAS FX 2 **Instrument** volume and mute control)
 - `aseqsend` (optional, for MIDI scene/preset switching)
 - `pw-cat` / `pw-link` (PipeWire, for recording/auditioning)
 - Optional for **Audio Mix** separation: NVIDIA CUDA GPU, Python venv at `~/.local/share/bias-stems/.venv` (PyTorch CUDA, `audio-separator`, `omegaconf`, `loralib`, `soundfile`, `scipy`), ZFTurbo MSST checkout at `~/.local/share/bias-stems/msst`, `ffmpeg`, and `yt-dlp` (only for `--url`)
@@ -52,7 +55,7 @@ Metadata (`songs.json`, `midi.json`, and custom BIAS FX 2 preset JSONs) is store
 ./sync-data sync-midi [--live] [--force]
 ```
 
-Audio mixes (`.flac`, `.wav`, `.f32`) and imported Guitar Pro tab files live locally under `~/Documents/BIAS-FX2/` and are gitignored.
+Audio mixes (`.flac`, `.wav`, `.f32`) and imported Guitar Pro **Tabs** live locally under `~/Documents/BIAS-FX2/` and are gitignored.
 
 ## License
 

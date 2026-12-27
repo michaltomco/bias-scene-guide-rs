@@ -1,5 +1,7 @@
 # Local Guitar Pro tabs with Songsterr links and Sync Anchors
 
+> _Note: The pure-Python parser note below is superseded by the pure-Rust parser in `src/gp_parser.rs`; local Guitar Pro file storage and **Sync Anchors** remain unchanged._
+
 Songsterr returns `403` to automated requests under its licensed-content access policy, and this repository is public. We therefore persist only per-**Song** Songsterr reference URLs, per-**Preset** **Part** preferences, global offsets, and piecewise **Sync Anchors** in public `data/songs.json`, while user-imported Guitar Pro files (`.gp`/`.gpx`/`.gp5`/`.gp4`/`.gp3`) live locally alongside audio stems under `~/Documents/BIAS-FX2/songs/<slug>/` and are gitignored.
 
 ## Considered Options
