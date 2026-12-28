@@ -152,8 +152,7 @@ fn draw_jump_loop_icon(cr: &gtk4::cairo::Context, w: f64, h: f64) {
     let _ = cr.fill();
 }
 
-/// Build the segmented `Catalog | Parts` tab strip at the top of `songs_drawer`.
-/// `#110` can append the `Playlists (N)` button to the returned container.
+/// Build the segmented `Catalog | Parts | Playlists (N)` tab strip at the top of `songs_drawer`.
 pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Button, Button, Button) {
     let strip = gtk4::Box::new(Orientation::Horizontal, 4);
     strip.add_css_class("rep-tab-strip");
@@ -415,7 +414,7 @@ pub(super) fn reposition_songs_drawer(a: &App) {
             }
         }
         SongsDialogTab::Playlists => {
-            if let Some(ref scroll) = a.songs_scroll {
+            if let Some(ref scroll) = a.playlists_tab.playlists_scroll {
                 position_card_popup(a, drawer, scroll, btn, 76);
             }
         }
@@ -767,7 +766,9 @@ fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64)
     if plan.reload_song {
         // Restores the Song's default/last-used Preset or Preset Set and derives
         // `will_auto_switch` post-switch per CODING_STANDARDS.md rule 3.
-        load_song_by_slug_into_app(app, slug);
+        // Skip a second out-of-band notification because `jump_to_loop` already
+        // notified with the specific `(slug, Some(loop_id))` target above.
+        load_song_by_slug_inner(app, slug, false);
     }
     if plan.enable_looper {
         set_looper_enabled(app, true);
@@ -1177,7 +1178,7 @@ mod tests {
         let mut mgr = PracticeSessionManager::default();
         let pl = Playlist {
             id: "pl-1".to_string(),
-            name: "Setlist".to_string(),
+            name: "Evening Routine".to_string(),
             song_slugs: vec!["song-a".to_string(), "song-b".to_string()],
         };
         let _ = mgr.start_playlist(&pl, 0, &StubResolver);
@@ -1228,6 +1229,22 @@ mod tests {
         // 4. Jumping to a different song also auto-pauses.
         let _ = mgr.start_routine(&routine, true, false, &StubResolver);
         let (changed, _) = apply_out_of_band_navigation(&mut mgr, "song-b", Some("l1"));
+        assert!(changed);
+        match mgr.active() {
+            ActiveSession::Routine(r) => {
+                assert!(
+                    r.auto_pause_reasons()
+                        .contains(&AutoPauseReason::OutOfBandSong)
+                );
+            }
+            other => panic!("expected active Routine, got {other:?}"),
+        }
+
+        // 5. A bare song-level notification (`None` loop_id) on the same song WOULD
+        // spuriously auto-pause a Loop item — which is why `jump_to_loop` reloads via
+        // `load_song_by_slug_inner(app, slug, false)` instead of `load_song_by_slug_into_app`.
+        let _ = mgr.start_routine(&routine, true, false, &StubResolver);
+        let (changed, _) = apply_out_of_band_navigation(&mut mgr, "song-a", None);
         assert!(changed);
         match mgr.active() {
             ActiveSession::Routine(r) => {

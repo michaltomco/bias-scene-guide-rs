@@ -33,11 +33,59 @@ pub(super) enum DockMode {
 }
 
 pub(super) const DURATION_PRESETS: &[(Option<u32>, &str)] = &[
-    (None, "Open"),
+    (None, "Off"),
+    (Some(60), "1m"),
     (Some(120), "2m"),
+    (Some(180), "3m"),
     (Some(300), "5m"),
     (Some(600), "10m"),
 ];
+
+/// Parse a compact custom duration input (`""`/`"off"`/`"open"`/`"0"` → `Some(None)`,
+/// `"MM:SS"` or bare minutes `"M"` or `"SSs"` → `Some(Some(secs))`, invalid → `None`).
+pub(super) fn parse_duration_mmss(input: &str) -> Option<Option<u32>> {
+    let trimmed = input.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || matches!(trimmed.as_str(), "off" | "open" | "0" | "0:00") {
+        return Some(None);
+    }
+    if let Some((m_str, s_str)) = trimmed.split_once(':') {
+        let mins: u32 = m_str.trim().parse().ok()?;
+        let secs: u32 = s_str.trim().parse().ok()?;
+        if secs >= 60 {
+            return None;
+        }
+        let total = mins.checked_mul(60)?.checked_add(secs)?;
+        return if total == 0 {
+            Some(None)
+        } else {
+            Some(Some(total))
+        };
+    }
+    if let Some(s_str) = trimmed.strip_suffix('s') {
+        let secs: u32 = s_str.trim().parse().ok()?;
+        return if secs == 0 {
+            Some(None)
+        } else {
+            Some(Some(secs))
+        };
+    }
+    if let Some(m_str) = trimmed.strip_suffix('m') {
+        let mins: u32 = m_str.trim().parse().ok()?;
+        let total = mins.checked_mul(60)?;
+        return if total == 0 {
+            Some(None)
+        } else {
+            Some(Some(total))
+        };
+    }
+    let mins: u32 = trimmed.parse().ok()?;
+    let total = mins.checked_mul(60)?;
+    if total == 0 {
+        Some(None)
+    } else {
+        Some(Some(total))
+    }
+}
 
 pub(super) fn dock_show_secondary_text(card_width: i32) -> bool {
     card_width >= DOCK_SECONDARY_MIN_WIDTH
@@ -51,8 +99,7 @@ pub(super) fn format_routine_header_label(active: Option<(usize, usize)>) -> Str
 }
 
 pub(super) fn format_routine_timer(elapsed_s: f64, target_s: Option<u32>, due: bool) -> String {
-    let e = elapsed_s.max(0.0).floor() as u64;
-    let e_str = format!("{}:{:02}", e / 60, e % 60);
+    let e_str = format_secs_mmss(elapsed_s.max(0.0).floor() as u64);
     match target_s {
         Some(t) if due => format!("{e_str}/{} Done", format_secs_mmss(t as u64)),
         Some(t) => format!("{e_str}/{}", format_secs_mmss(t as u64)),
@@ -72,7 +119,7 @@ pub(super) fn format_routine_meta(items: &[RoutineItem]) -> String {
         let mins = (total_s as f64 / 60.0).ceil() as u64;
         format!("Timed · {mins}m · {count} {word}")
     } else {
-        format!("Setlist (no timers) · {count} {word}")
+        format!("Untimed · {count} {word}")
     }
 }
 
@@ -105,10 +152,10 @@ pub(super) fn playlist_next_title(
 }
 
 pub(super) fn format_summary_stats(summary: &RoutineSummary) -> String {
-    let mins = summary.total_real_s.max(0.0).floor() as u64;
+    let total_secs = summary.total_real_s.max(0.0).floor() as u64;
     format!(
         "Real time {}  ·  Completed: {}/{}  ·  Skipped: {}",
-        format_secs_mmss(mins),
+        format_secs_mmss(total_secs),
         summary.completed,
         summary.total,
         summary.skipped
@@ -140,7 +187,7 @@ pub(super) struct RoutinesUiState {
     pub(super) pane: Option<gtk4::Box>,
     pub(super) error_lbl: Option<Label>,
     pub(super) rows_box: Option<gtk4::Box>,
-    pub(super) chime_chk: Option<CheckButton>,
+    pub(super) chime_btn: Option<gtk4::ToggleButton>,
     pub(super) new_name_entry: Option<Entry>,
     // Top Dock widgets (30px shared bar)
     pub(super) dock_box: Option<gtk4::Box>,
@@ -150,12 +197,14 @@ pub(super) struct RoutinesUiState {
     pub(super) dock_title_lbl: Option<Label>,
     pub(super) dock_secondary_lbl: Option<Label>,
     pub(super) dock_timer_lbl: Option<Label>,
+    pub(super) dock_missing_rm_btn: Option<Button>,
+    pub(super) dock_save_btn: Option<Button>,
     pub(super) dock_pause_btn: Option<Button>,
     pub(super) dock_auto_next_btn: Option<Button>,
     pub(super) dock_loop_all_btn: Option<Button>,
     pub(super) dock_next_btn: Option<Button>,
     pub(super) dock_stop_btn: Option<Button>,
-    // Playlist queue popover
+    // Playlist tracks popover
     pub(super) queue_popover: Option<gtk4::Box>,
     pub(super) queue_title_lbl: Option<Label>,
     pub(super) queue_rows_box: Option<gtk4::Box>,
@@ -164,6 +213,7 @@ pub(super) struct RoutinesUiState {
     pub(super) summary_title_lbl: Option<Label>,
     pub(super) summary_stats_lbl: Option<Label>,
     pub(super) summary_loops_box: Option<gtk4::Box>,
+    pub(super) summary_error_lbl: Option<Label>,
     pub(super) summary_save_btn: Option<Button>,
 }
 
@@ -216,7 +266,7 @@ impl RoutinesUiState {
             pane: None,
             error_lbl: None,
             rows_box: None,
-            chime_chk: None,
+            chime_btn: None,
             new_name_entry: None,
             dock_box: None,
             dock_prev_btn: None,
@@ -225,6 +275,8 @@ impl RoutinesUiState {
             dock_title_lbl: None,
             dock_secondary_lbl: None,
             dock_timer_lbl: None,
+            dock_missing_rm_btn: None,
+            dock_save_btn: None,
             dock_pause_btn: None,
             dock_auto_next_btn: None,
             dock_loop_all_btn: None,
@@ -237,6 +289,7 @@ impl RoutinesUiState {
             summary_title_lbl: None,
             summary_stats_lbl: None,
             summary_loops_box: None,
+            summary_error_lbl: None,
             summary_save_btn: None,
         }
     }
@@ -315,14 +368,37 @@ fn resolve_lick_target(
     })
 }
 
-fn target_display_title(a: &App, target: &RoutineItemTarget, fallback: Option<&str>) -> String {
+fn resolve_routine_target(
+    a: &App,
+    target: &RoutineItemTarget,
+    fallback: Option<&str>,
+) -> ResolvedTarget {
     let all_presets = BiasLibrary::global().list_presets();
     let lick_fn = |id: &str| resolve_lick_target(&a.licks.catalog, id);
     let resolver = SongCatalogResolver::new(&a.catalog, &all_presets).with_lick_resolver(&lick_fn);
-    match resolver.resolve(target, fallback) {
+    resolver.resolve(target, fallback)
+}
+
+fn target_display_title(a: &App, target: &RoutineItemTarget, fallback: Option<&str>) -> String {
+    match resolve_routine_target(a, target, fallback) {
         ResolvedTarget::Found { title, .. } => title,
         ResolvedTarget::Missing { fallback_title } => fallback_title,
     }
+}
+
+fn count_missing_items(a: &App, items: &[RoutineItem]) -> usize {
+    let all_presets = BiasLibrary::global().list_presets();
+    let lick_fn = |id: &str| resolve_lick_target(&a.licks.catalog, id);
+    let resolver = SongCatalogResolver::new(&a.catalog, &all_presets).with_lick_resolver(&lick_fn);
+    items
+        .iter()
+        .filter(|i| {
+            matches!(
+                resolver.resolve(&i.target, i.fallback_title.as_deref()),
+                ResolvedTarget::Missing { .. }
+            )
+        })
+        .count()
 }
 
 fn routine_item_from_seed(a: &App, seed: RepertoireQueueSeed) -> RoutineItem {
@@ -360,7 +436,7 @@ fn routine_item_from_seed(a: &App, seed: RepertoireQueueSeed) -> RoutineItem {
 // ---------------------------------------------------------------------------
 
 pub(super) fn quick_queue_repertoire_seed(app: &Rc<RefCell<App>>, seed: RepertoireQueueSeed) {
-    let saved_id = {
+    {
         let mut a = app.borrow_mut();
         let item = routine_item_from_seed(&a, seed);
         let last_id = a.routines.last_routine_id.clone();
@@ -374,11 +450,9 @@ pub(super) fn quick_queue_repertoire_seed(app: &Rc<RefCell<App>>, seed: Repertoi
             QuickQueueOutcome::AppendedToActiveSession { routine_id }
             | QuickQueueOutcome::AppendedToStoredRoutine { routine_id } => routine_id,
         };
-        a.routines.last_routine_id = target_id.clone();
+        a.routines.last_routine_id = target_id;
         persist_routines(&mut a.routines);
-        target_id
-    };
-    let _ = saved_id;
+    }
     schedule_prefs_save(app, false);
     refresh_top_dock(&app.borrow());
     refresh_practice_hub_btn(&app.borrow());
@@ -392,7 +466,7 @@ pub(super) fn start_quick_queue_from_repertoire(
     if seeds.is_empty() {
         return;
     }
-    let (routine, effects) = {
+    let effects = {
         let mut a = app.borrow_mut();
         let items: Vec<RoutineItem> = seeds
             .into_iter()
@@ -405,23 +479,18 @@ pub(super) fn start_quick_queue_from_repertoire(
         a.routines.adhoc_to_save = Some(routine.clone());
         a.routines.last_tick_instant = Some(Instant::now());
         a.routines.playlist_queue_open = false;
-        let effects = {
-            let App {
-                catalog,
-                licks,
-                routines,
-                ..
-            } = &mut *a;
-            let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-            let resolver =
-                SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-            routines
-                .session_mgr
-                .start_routine(&routine, true, chime, &resolver)
-        };
-        (routine, effects)
+        let App {
+            catalog,
+            licks,
+            routines,
+            ..
+        } = &mut *a;
+        let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
+        let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
+        routines
+            .session_mgr
+            .start_routine(&routine, true, chime, &resolver)
     };
-    let _ = routine;
     apply_routine_effects(app, effects);
     {
         let a = app.borrow();
@@ -723,8 +792,18 @@ fn load_song_with_optional_override(
 ) {
     let plan = {
         let mut a = app.borrow_mut();
-        if a.licks.in_lick_mode() {
+        let was_in_lick_mode = a.licks.in_lick_mode();
+        if was_in_lick_mode {
             clear_lick_mode_state(&mut a);
+        }
+        // When no override is specified and this Song is already active (and not
+        // exiting Lick Mode), keep the current Preset/Preset Set to avoid a
+        // redundant MIDI PC.
+        if preset_override.is_none()
+            && !was_in_lick_mode
+            && a.setup_session.song().map(|s| s.slug.as_str()) == Some(slug)
+        {
+            return;
         }
         let all_presets = BiasLibrary::global().list_presets();
         let override_preset = match preset_override {
@@ -735,6 +814,26 @@ fn load_song_with_optional_override(
         };
         let override_set_id = match preset_override {
             Some(PresetOverride::PresetSet(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let keep_standalone = if preset_override.is_none() {
+            match a.setup_session.active_setup() {
+                ActiveSetup::StandalonePreset { uuid, .. }
+                    if !uuid.is_empty()
+                        && a.catalog
+                            .preset_linked_songs(uuid)
+                            .iter()
+                            .any(|s| s == slug) =>
+                {
+                    all_presets.iter().find(|p| p.uuid == *uuid).cloned()
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let last_preset_set_id = match a.setup_session.active_setup() {
+            ActiveSetup::PresetSet { set, .. } => Some(set.id.clone()),
             _ => None,
         };
         a.run_setup_transition(|session, catalog| {
@@ -759,8 +858,50 @@ fn load_song_with_optional_override(
                 } else {
                     session.select_no_preset(catalog, &all_presets, slug)
                 }
+            } else if let Some(preset) = keep_standalone {
+                session.select_standalone_preset(catalog, &all_presets, slug, preset, |uuid| {
+                    BiasLibrary::global().resolve_bias_scene(uuid)
+                })
             } else {
-                session.select_no_preset(catalog, &all_presets, slug)
+                // Restore the Song's default or last-used Preset Set / linked Preset.
+                let song_info =
+                    catalog.load_song_by_slug(slug, &all_presets, session.timeline_inst());
+                if let Some(song) = song_info {
+                    let preferred_set = last_preset_set_id
+                        .as_deref()
+                        .and_then(|id| song.preset_sets.iter().find(|ps| ps.id == id))
+                        .or_else(|| song.preset_sets.first())
+                        .cloned();
+                    if let Some(ps) = preferred_set {
+                        let bank = ps
+                            .member_uuids
+                            .first()
+                            .and_then(|u| all_presets.iter().find(|p| p.uuid == *u))
+                            .map(|p| p.bank.clone())
+                            .unwrap_or_default();
+                        session.select_preset_set(catalog, &all_presets, slug, ps, bank, |uuid| {
+                            BiasLibrary::global().resolve_bias_scene(uuid)
+                        })
+                    } else if let Some(linked_preset) = song
+                        .linked
+                        .get(session.timeline_inst())
+                        .first()
+                        .or_else(|| song.linked.get(&song.default_inst).first())
+                        .cloned()
+                    {
+                        session.select_standalone_preset(
+                            catalog,
+                            &all_presets,
+                            slug,
+                            linked_preset,
+                            |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
+                        )
+                    } else {
+                        session.select_no_preset(catalog, &all_presets, slug)
+                    }
+                } else {
+                    session.select_no_preset(catalog, &all_presets, slug)
+                }
             }
         })
     };
@@ -975,17 +1116,40 @@ pub(super) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool) {
     }
 }
 
+fn try_save_adhoc_summary(state: &mut RoutinesUiState) -> Result<(), String> {
+    let Some(adhoc) = state.adhoc_to_save.clone() else {
+        return Ok(());
+    };
+    let saved = state.routine_store.save_adhoc_routine(&adhoc);
+    if persist_routines(state) {
+        state.adhoc_to_save = None;
+        state.last_routine_id = saved.id;
+        Ok(())
+    } else {
+        state.routine_store.delete(&saved.id);
+        let msg = state
+            .error_msg
+            .clone()
+            .unwrap_or_else(|| "Failed to save routine".to_string());
+        Err(msg)
+    }
+}
+
 pub(super) fn dismiss_session_summary(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
     a.routines.summary = None;
     a.routines.adhoc_to_save = None;
+    if let Some(ref lbl) = a.routines.summary_error_lbl {
+        lbl.set_text("");
+        lbl.set_visible(false);
+    }
     if let Some(ref ov) = a.routines.summary_overlay {
         ov.set_visible(false);
     }
 }
 
 fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
-    let (ov, title_lbl, stats_lbl, loops_box, save_btn) = {
+    let (ov, title_lbl, stats_lbl, loops_box, err_lbl, save_btn) = {
         let mut a = app.borrow_mut();
         a.routines.summary = Some(summary.clone());
         (
@@ -993,6 +1157,7 @@ fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
             a.routines.summary_title_lbl.clone(),
             a.routines.summary_stats_lbl.clone(),
             a.routines.summary_loops_box.clone(),
+            a.routines.summary_error_lbl.clone(),
             a.routines.summary_save_btn.clone(),
         )
     };
@@ -1001,6 +1166,10 @@ fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
     }
     if let Some(lbl) = stats_lbl {
         lbl.set_label(&format_summary_stats(&summary));
+    }
+    if let Some(lbl) = err_lbl {
+        lbl.set_text("");
+        lbl.set_visible(false);
     }
     if let Some(btn) = save_btn {
         let can_save = app.borrow().routines.adhoc_to_save.is_some() && summary.is_adhoc;
@@ -1075,20 +1244,129 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     center_btn.set_child(Some(&center_inner));
     let app_cb = app.clone();
     center_btn.connect_clicked(move |_| {
-        let (is_pl, open) = {
+        let (mode, open) = {
             let a = app_cb.borrow();
-            (
-                a.routines.dock_mode() == DockMode::Playlist,
-                a.routines.playlist_queue_open,
-            )
+            (a.routines.dock_mode(), a.routines.playlist_queue_open)
         };
-        if is_pl {
-            set_playlist_queue_open(&app_cb, !open);
+        match mode {
+            DockMode::Playlist => {
+                set_playlist_queue_open(&app_cb, !open);
+            }
+            DockMode::Routine => {
+                let effects = {
+                    let mut a = app_cb.borrow_mut();
+                    let all_presets = BiasLibrary::global().list_presets();
+                    let App {
+                        catalog,
+                        licks,
+                        routines,
+                        ..
+                    } = &mut *a;
+                    let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
+                    let resolver = SongCatalogResolver::new(catalog, &all_presets)
+                        .with_lick_resolver(&lick_fn);
+                    if let ActiveSession::Routine(r) = routines.session_mgr.active_mut()
+                        && r.auto_pause_reasons()
+                            .contains(&AutoPauseReason::OutOfBandSong)
+                    {
+                        r.snap_back_to_current(&resolver)
+                    } else {
+                        Vec::new()
+                    }
+                };
+                if !effects.is_empty() {
+                    apply_routine_effects(&app_cb, effects);
+                    let a = app_cb.borrow();
+                    refresh_top_dock(&a);
+                    refresh_practice_hub_btn(&a);
+                }
+            }
+            DockMode::Hidden => {}
         }
     });
 
     let timer_lbl = Label::new(Some(""));
     timer_lbl.add_css_class("dock-timer-lbl");
+
+    let missing_rm_btn = Button::with_label("Remove");
+    missing_rm_btn.add_css_class("lick-chip");
+    missing_rm_btn.set_focusable(false);
+    missing_rm_btn.set_focus_on_click(false);
+    missing_rm_btn.set_visible(false);
+    missing_rm_btn.set_tooltip_text(Some("Remove missing item from Routine"));
+    let app_mrm = app.clone();
+    missing_rm_btn.connect_clicked(move |_| {
+        let effects = {
+            let mut a = app_mrm.borrow_mut();
+            let all_presets = BiasLibrary::global().list_presets();
+            let App {
+                catalog,
+                licks,
+                routines,
+                ..
+            } = &mut *a;
+            let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
+            let resolver =
+                SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
+            let effs = if let ActiveSession::Routine(r) = routines.session_mgr.active_mut() {
+                r.remove_current_missing(&mut routines.routine_store, &resolver)
+            } else {
+                Vec::new()
+            };
+            persist_routines(routines);
+            effs
+        };
+        if !effects.is_empty() {
+            apply_routine_effects(&app_mrm, effects);
+        }
+        let a = app_mrm.borrow();
+        refresh_top_dock(&a);
+        refresh_practice_hub_btn(&a);
+        drop(a);
+        rebuild_routines_pane(&app_mrm);
+    });
+
+    let save_btn = Button::with_label("Save");
+    save_btn.add_css_class("lick-chip");
+    save_btn.set_focusable(false);
+    save_btn.set_focus_on_click(false);
+    save_btn.set_visible(false);
+    save_btn.set_tooltip_text(Some("Save ad-hoc queue as a Practice Routine"));
+    let app_ds = app.clone();
+    save_btn.connect_clicked(move |_| {
+        let saved_ok = {
+            let mut a = app_ds.borrow_mut();
+            let adhoc = match a.routines.session_mgr.active() {
+                ActiveSession::Routine(r) if r.is_adhoc() => Some(PracticeRoutine {
+                    id: r.routine_id().to_string(),
+                    name: r.routine_name().to_string(),
+                    items: r.items().to_vec(),
+                }),
+                _ => None,
+            };
+            if let Some(routine) = adhoc {
+                let saved = a.routines.routine_store.save_adhoc_routine(&routine);
+                if persist_routines(&mut a.routines) {
+                    if let ActiveSession::Routine(r) = a.routines.session_mgr.active_mut() {
+                        let _ = r.save_adhoc_to_store(&mut RoutineStore::default());
+                    }
+                    a.routines.adhoc_to_save = None;
+                    a.routines.last_routine_id = saved.id;
+                    true
+                } else {
+                    a.routines.routine_store.delete(&saved.id);
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if saved_ok {
+            schedule_prefs_save(&app_ds, false);
+        }
+        refresh_top_dock(&app_ds.borrow());
+        rebuild_routines_pane(&app_ds);
+    });
 
     let pause_btn = Button::with_label("⏸");
     pause_btn.add_css_class("dock-icon-btn");
@@ -1149,6 +1427,8 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     dock.append(&prev_btn);
     dock.append(&center_btn);
     dock.append(&timer_lbl);
+    dock.append(&missing_rm_btn);
+    dock.append(&save_btn);
     dock.append(&pause_btn);
     dock.append(&auto_next_btn);
     dock.append(&loop_all_btn);
@@ -1164,6 +1444,8 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.routines.dock_title_lbl = Some(title_lbl);
         a.routines.dock_secondary_lbl = Some(secondary_lbl);
         a.routines.dock_timer_lbl = Some(timer_lbl);
+        a.routines.dock_missing_rm_btn = Some(missing_rm_btn);
+        a.routines.dock_save_btn = Some(save_btn);
         a.routines.dock_pause_btn = Some(pause_btn);
         a.routines.dock_auto_next_btn = Some(auto_next_btn);
         a.routines.dock_loop_all_btn = Some(loop_all_btn);
@@ -1209,14 +1491,24 @@ pub(super) fn refresh_top_dock(a: &App) {
             }
             if let Some(ref lbl) = a.routines.dock_timer_lbl {
                 lbl.set_visible(true);
-                lbl.set_label(&format_routine_timer(
-                    r.elapsed_s(),
-                    cur.and_then(|i| i.target_duration_s),
-                    r.current_due(),
-                ));
+                if r.current_missing() {
+                    lbl.set_label("Missing");
+                } else {
+                    lbl.set_label(&format_routine_timer(
+                        r.elapsed_s(),
+                        cur.and_then(|i| i.target_duration_s),
+                        r.current_due(),
+                    ));
+                }
+            }
+            if let Some(ref btn) = a.routines.dock_missing_rm_btn {
+                btn.set_visible(r.current_missing());
+            }
+            if let Some(ref btn) = a.routines.dock_save_btn {
+                btn.set_visible(r.is_adhoc());
             }
             if let Some(ref btn) = a.routines.dock_pause_btn {
-                btn.set_visible(true);
+                btn.set_visible(!r.current_missing());
                 btn.set_label(if r.is_timer_paused() { "▶" } else { "⏸" });
             }
             if let Some(ref btn) = a.routines.dock_auto_next_btn {
@@ -1233,7 +1525,14 @@ pub(super) fn refresh_top_dock(a: &App) {
                 }
             }
             if let Some(ref btn) = a.routines.dock_center_btn {
-                btn.set_tooltip_text(None);
+                let away = r
+                    .auto_pause_reasons()
+                    .contains(&AutoPauseReason::OutOfBandSong);
+                btn.set_tooltip_text(if away {
+                    Some("Click to snap back to active item")
+                } else {
+                    None
+                });
             }
         }
         ActiveSession::Playlist(p) if !p.is_stopped() => {
@@ -1272,6 +1571,12 @@ pub(super) fn refresh_top_dock(a: &App) {
             if let Some(ref lbl) = a.routines.dock_timer_lbl {
                 lbl.set_visible(false);
             }
+            if let Some(ref btn) = a.routines.dock_missing_rm_btn {
+                btn.set_visible(false);
+            }
+            if let Some(ref btn) = a.routines.dock_save_btn {
+                btn.set_visible(false);
+            }
             if let Some(ref btn) = a.routines.dock_pause_btn {
                 btn.set_visible(false);
             }
@@ -1295,7 +1600,7 @@ pub(super) fn refresh_top_dock(a: &App) {
                 btn.remove_css_class("pulse");
             }
             if let Some(ref btn) = a.routines.dock_center_btn {
-                btn.set_tooltip_text(Some("Click to open Playlist queue"));
+                btn.set_tooltip_text(Some("Click to open Playlist tracks"));
             }
         }
         _ => {
@@ -1317,7 +1622,7 @@ pub(super) fn build_playlist_queue_popover(app: &Rc<RefCell<App>>) -> gtk4::Box 
 
     let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
     let title_lbl = Label::builder()
-        .label("Playlist Queue")
+        .label("Playlist Tracks")
         .xalign(0.0)
         .hexpand(true)
         .build();
@@ -1458,6 +1763,10 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
     let loops_box = gtk4::Box::new(Orientation::Vertical, 4);
     loops_box.add_css_class("pl-inline-picker");
 
+    let error_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
+    error_lbl.add_css_class("pset-err-lbl");
+    error_lbl.set_visible(false);
+
     let footer = gtk4::Box::new(Orientation::Horizontal, 6);
     footer.set_halign(Align::End);
     let save_btn = Button::with_label("Save Routine");
@@ -1467,16 +1776,34 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
     save_btn.set_visible(false);
     let app_sv = app.clone();
     save_btn.connect_clicked(move |_| {
-        {
+        let res = {
             let mut a = app_sv.borrow_mut();
-            if let Some(adhoc) = a.routines.adhoc_to_save.take() {
-                a.routines.routine_store.save_adhoc_routine(&adhoc);
-                persist_routines(&mut a.routines);
+            try_save_adhoc_summary(&mut a.routines)
+        };
+        match res {
+            Ok(()) => {
+                schedule_prefs_save(&app_sv, false);
+                let a = app_sv.borrow();
+                if let Some(ref lbl) = a.routines.summary_error_lbl {
+                    lbl.set_text("");
+                    lbl.set_visible(false);
+                }
+                if let Some(ref btn) = a.routines.summary_save_btn {
+                    btn.set_visible(false);
+                }
+                drop(a);
+                rebuild_routines_pane(&app_sv);
             }
-        }
-        rebuild_routines_pane(&app_sv);
-        if let Some(ref btn) = app_sv.borrow().routines.summary_save_btn {
-            btn.set_visible(false);
+            Err(msg) => {
+                let a = app_sv.borrow();
+                if let Some(ref lbl) = a.routines.summary_error_lbl {
+                    lbl.set_text(&msg);
+                    lbl.set_visible(true);
+                }
+                if let Some(ref btn) = a.routines.summary_save_btn {
+                    btn.set_visible(true);
+                }
+            }
         }
     });
 
@@ -1493,6 +1820,7 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
     ov.append(&title_lbl);
     ov.append(&stats_lbl);
     ov.append(&loops_box);
+    ov.append(&error_lbl);
     ov.append(&footer);
 
     {
@@ -1501,6 +1829,7 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
         a.routines.summary_title_lbl = Some(title_lbl);
         a.routines.summary_stats_lbl = Some(stats_lbl);
         a.routines.summary_loops_box = Some(loops_box);
+        a.routines.summary_error_lbl = Some(error_lbl);
         a.routines.summary_save_btn = Some(save_btn);
     }
     ov
@@ -1535,17 +1864,15 @@ pub(super) fn build_routines_pane(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let app_ad = app.clone();
     add_btn.connect_clicked(move |_| create_routine_from_draft(&app_ad));
 
-    top_row.append(&name_entry);
-    top_row.append(&add_btn);
-    pane.append(&top_row);
-
-    let chime_chk = CheckButton::with_label("Cue chime when item timer finishes");
-    chime_chk.add_css_class("rt-chime-chk");
-    chime_chk.set_active(app.borrow().routines.routine_cue_chime);
-    chime_chk.set_focusable(false);
+    let chime_btn = gtk4::ToggleButton::with_label("🔔");
+    chime_btn.add_css_class("lick-icon-btn");
+    chime_btn.set_active(app.borrow().routines.routine_cue_chime);
+    chime_btn.set_focusable(false);
+    chime_btn.set_focus_on_click(false);
+    chime_btn.set_tooltip_text(Some("Cue chime when item timer finishes"));
     let app_ch = app.clone();
-    chime_chk.connect_toggled(move |chk| {
-        let on = chk.is_active();
+    chime_btn.connect_toggled(move |btn| {
+        let on = btn.is_active();
         {
             let mut a = app_ch.borrow_mut();
             a.routines.routine_cue_chime = on;
@@ -1555,7 +1882,11 @@ pub(super) fn build_routines_pane(app: &Rc<RefCell<App>>) -> gtk4::Box {
         }
         schedule_prefs_save(&app_ch, false);
     });
-    pane.append(&chime_chk);
+
+    top_row.append(&name_entry);
+    top_row.append(&add_btn);
+    top_row.append(&chime_btn);
+    pane.append(&top_row);
 
     let error_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
     error_lbl.add_css_class("pset-err-lbl");
@@ -1575,7 +1906,7 @@ pub(super) fn build_routines_pane(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.routines.pane = Some(pane.clone());
         a.routines.error_lbl = Some(error_lbl);
         a.routines.rows_box = Some(rows_box);
-        a.routines.chime_chk = Some(chime_chk);
+        a.routines.chime_btn = Some(chime_btn);
         a.routines.new_name_entry = Some(name_entry);
     }
     pane
@@ -1666,6 +1997,12 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
         name_lbl.add_css_class("song-row-title");
         top_h.append(&chev);
         top_h.append(&name_lbl);
+        let missing_count = count_missing_items(&app.borrow(), &rt.items);
+        if missing_count > 0 {
+            let mb = Label::new(Some(&format!("{missing_count} missing")));
+            mb.add_css_class("lick-badge-missing");
+            top_h.append(&mb);
+        }
         let meta_lbl = Label::builder()
             .label(format_routine_meta(&rt.items))
             .xalign(0.0)
@@ -1698,6 +2035,29 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
         let rid_st = rt.id.clone();
         start_btn.connect_clicked(move |_| start_routine_by_id(&app_st, &rid_st));
 
+        let dup_btn = Button::with_label("⎘");
+        dup_btn.add_css_class("lick-icon-btn");
+        dup_btn.set_focusable(false);
+        dup_btn.set_focus_on_click(false);
+        dup_btn.set_tooltip_text(Some("Duplicate Practice Routine"));
+        let app_dp = app.clone();
+        let rid_dp = rt.id.clone();
+        dup_btn.connect_clicked(move |_| {
+            {
+                let mut a = app_dp.borrow_mut();
+                if let Some(copy_id) = a
+                    .routines
+                    .routine_store
+                    .duplicate(&rid_dp)
+                    .map(|r| r.id.clone())
+                {
+                    a.routines.expanded_routine_id = Some(copy_id);
+                    persist_routines(&mut a.routines);
+                }
+            }
+            rebuild_routines_pane(&app_dp);
+        });
+
         let del_btn = Button::with_label("×");
         del_btn.add_css_class("edit-del");
         del_btn.set_focusable(false);
@@ -1722,30 +2082,60 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
 
         hdr.append(&toggle);
         hdr.append(&start_btn);
+        hdr.append(&dup_btn);
         hdr.append(&del_btn);
         card.append(&hdr);
 
         if is_expanded {
             let body = gtk4::Box::new(Orientation::Vertical, 3);
             body.add_css_class("pl-body");
+
+            // Inline rename input
+            let rename_row = gtk4::Box::new(Orientation::Horizontal, 4);
+            let rename_entry = Entry::new();
+            rename_entry.add_css_class("lick-search");
+            rename_entry.set_hexpand(true);
+            rename_entry.set_text(&rt.name);
+            rename_entry.set_placeholder_text(Some("Routine name…"));
+            rename_entry.set_tooltip_text(Some("Press Enter to rename Practice Routine"));
+            let app_rn = app.clone();
+            let rid_rn = rt.id.clone();
+            rename_entry.connect_activate(move |ent| {
+                let next_name = ent.text().trim().to_string();
+                if next_name.is_empty() {
+                    return;
+                }
+                let changed = {
+                    let mut a = app_rn.borrow_mut();
+                    let ok = a.routines.routine_store.rename(&rid_rn, &next_name);
+                    if ok {
+                        persist_routines(&mut a.routines);
+                    }
+                    ok
+                };
+                if changed {
+                    rebuild_routines_pane(&app_rn);
+                }
+            });
+            rename_row.append(&rename_entry);
+            body.append(&rename_row);
+
             let count = rt.items.len();
             for (idx, item) in rt.items.iter().enumerate() {
-                let (title, is_missing) = {
-                    let a = app.borrow();
-                    let all_presets = BiasLibrary::global().list_presets();
-                    let lick_fn = |id: &str| resolve_lick_target(&a.licks.catalog, id);
-                    let resolver = SongCatalogResolver::new(&a.catalog, &all_presets)
-                        .with_lick_resolver(&lick_fn);
-                    match resolver.resolve(&item.target, item.fallback_title.as_deref()) {
-                        ResolvedTarget::Found { title, .. } => (title, false),
-                        ResolvedTarget::Missing { fallback_title } => (fallback_title, true),
-                    }
+                let (title, is_missing) = match resolve_routine_target(
+                    &app.borrow(),
+                    &item.target,
+                    item.fallback_title.as_deref(),
+                ) {
+                    ResolvedTarget::Found { title, .. } => (title, false),
+                    ResolvedTarget::Missing { fallback_title } => (fallback_title, true),
                 };
-                let irow = gtk4::Box::new(Orientation::Horizontal, 4);
-                irow.add_css_class("pl-song-row");
+                let irow_wrap = gtk4::Box::new(Orientation::Vertical, 2);
+                irow_wrap.add_css_class("pl-song-row");
                 if is_missing {
-                    irow.add_css_class("pl-song-missing");
+                    irow_wrap.add_css_class("pl-song-missing");
                 }
+                let irow = gtk4::Box::new(Orientation::Horizontal, 4);
                 let tlbl = Label::builder()
                     .label(format!("{}. {title}", idx + 1))
                     .xalign(0.0)
@@ -1756,12 +2146,25 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                 irow.append(&tlbl);
 
                 if is_missing {
-                    let mb = Label::new(Some("Missing"));
+                    let mb = Label::new(Some(&format!("Missing: {title}")));
                     mb.add_css_class("lick-badge-missing");
                     irow.append(&mb);
+
+                    let rm_missing = Button::with_label("Remove");
+                    rm_missing.add_css_class("lick-chip");
+                    rm_missing.set_focusable(false);
+                    rm_missing.set_focus_on_click(false);
+                    let app_rmm = app.clone();
+                    let rid_rmm = rt.id.clone();
+                    rm_missing.connect_clicked(move |_| {
+                        mutate_routine_and_sync(&app_rmm, &rid_rmm, |store| {
+                            store.remove_item(&rid_rmm, idx);
+                        });
+                    });
+                    irow.append(&rm_missing);
                 }
 
-                // Duration quick-preset button (cycles Open -> 2m -> 5m -> 10m -> Open)
+                // Duration quick-preset button (cycles Off -> 1m -> 2m -> 3m -> 5m -> 10m -> Off)
                 let dur_lbl = DURATION_PRESETS
                     .iter()
                     .find(|(d, _)| *d == item.target_duration_s)
@@ -1771,7 +2174,7 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                 dur_btn.add_css_class("lick-chip");
                 dur_btn.set_focusable(false);
                 dur_btn.set_focus_on_click(false);
-                dur_btn.set_tooltip_text(Some("Cycle item timer (Open / 2m / 5m / 10m)"));
+                dur_btn.set_tooltip_text(Some("Cycle item timer (Off / 1m / 2m / 3m / 5m / 10m)"));
                 let app_d = app.clone();
                 let rid_d = rt.id.clone();
                 let iid_d = item.id.clone();
@@ -1796,6 +2199,38 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                     });
                 });
                 irow.append(&dur_btn);
+
+                // Compact custom MM:SS duration entry
+                let dur_entry = Entry::new();
+                dur_entry.add_css_class("lick-search");
+                dur_entry.set_width_chars(5);
+                dur_entry.set_max_length(6);
+                dur_entry.set_placeholder_text(Some("MM:SS"));
+                dur_entry
+                    .set_tooltip_text(Some("Custom timer MM:SS (Enter to apply, blank = Off)"));
+                if let Some(secs) = item.target_duration_s {
+                    dur_entry.set_text(&format_secs_mmss(secs as u64));
+                }
+                let app_de = app.clone();
+                let rid_de = rt.id.clone();
+                let iid_de = item.id.clone();
+                dur_entry.connect_activate(move |ent| {
+                    if let Some(parsed) = parse_duration_mmss(&ent.text()) {
+                        mutate_routine_and_sync(&app_de, &rid_de, |store| {
+                            store.update_item(
+                                &rid_de,
+                                &iid_de,
+                                RoutineItemPatch {
+                                    target_duration_s: Some(parsed),
+                                    note: None,
+                                    preset_override: None,
+                                    start_ramp: None,
+                                },
+                            );
+                        });
+                    }
+                });
+                irow.append(&dur_entry);
 
                 let up = Button::with_label("↑");
                 up.add_css_class("lick-icon-btn");
@@ -1838,7 +2273,139 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                 irow.append(&up);
                 irow.append(&dn);
                 irow.append(&rm);
-                body.append(&irow);
+                irow_wrap.append(&irow);
+
+                // Second compact control row: note input + Preset/Set override + Loop Start Ramp
+                let meta_row = gtk4::Box::new(Orientation::Horizontal, 4);
+                let note_entry = Entry::new();
+                note_entry.add_css_class("lick-search");
+                note_entry.set_hexpand(true);
+                note_entry.set_placeholder_text(Some("Note…"));
+                note_entry.set_text(&item.note);
+                note_entry.set_tooltip_text(Some("One-line practice note (Enter to save)"));
+                let app_nt = app.clone();
+                let rid_nt = rt.id.clone();
+                let iid_nt = item.id.clone();
+                note_entry.connect_activate(move |ent| {
+                    let next_note = ent.text().trim().to_string();
+                    mutate_routine_and_sync(&app_nt, &rid_nt, |store| {
+                        store.update_item(
+                            &rid_nt,
+                            &iid_nt,
+                            RoutineItemPatch {
+                                target_duration_s: None,
+                                note: Some(next_note),
+                                preset_override: None,
+                                start_ramp: None,
+                            },
+                        );
+                    });
+                });
+                meta_row.append(&note_entry);
+
+                // Optional Preset / Preset Set override selector (for Song / Loop items)
+                let song_slug_opt = match &item.target {
+                    RoutineItemTarget::Song { song_slug }
+                    | RoutineItemTarget::Loop { song_slug, .. } => Some(song_slug.clone()),
+                    RoutineItemTarget::Lick { .. } => None,
+                };
+                if let Some(ref slug) = song_slug_opt {
+                    let (options, cur_label) = {
+                        let a = app.borrow();
+                        let all_presets = BiasLibrary::global().list_presets();
+                        let inst = a.setup_session.timeline_inst().to_string();
+                        let mut opts: Vec<(Option<PresetOverride>, String)> =
+                            vec![(None, "Tone: Default".to_string())];
+                        if let Some(song) = a.catalog.load_song_by_slug(slug, &all_presets, &inst) {
+                            for ps in song.preset_sets {
+                                opts.push((
+                                    Some(PresetOverride::PresetSet(ps.id)),
+                                    format!("Set: {}", ps.label),
+                                ));
+                            }
+                            for p in song.linked.get(&inst) {
+                                opts.push((
+                                    Some(PresetOverride::Preset(p.uuid.clone())),
+                                    p.name.clone(),
+                                ));
+                            }
+                        }
+                        let cur_lbl = opts
+                            .iter()
+                            .find(|(o, _)| o.as_ref() == item.preset_override.as_ref())
+                            .map(|(_, l)| l.clone())
+                            .unwrap_or_else(|| "Tone: Custom".to_string());
+                        (opts, cur_lbl)
+                    };
+                    let ov_btn = Button::with_label(&cur_label);
+                    ov_btn.add_css_class("lick-chip");
+                    ov_btn.set_focusable(false);
+                    ov_btn.set_focus_on_click(false);
+                    ov_btn.set_tooltip_text(Some("Cycle Preset / Preset Set override"));
+                    let app_ov = app.clone();
+                    let rid_ov = rt.id.clone();
+                    let iid_ov = item.id.clone();
+                    let cur_ov = item.preset_override.clone();
+                    ov_btn.connect_clicked(move |_| {
+                        if options.len() <= 1 {
+                            return;
+                        }
+                        let pos = options
+                            .iter()
+                            .position(|(o, _)| o.as_ref() == cur_ov.as_ref())
+                            .unwrap_or(0);
+                        let next_ov = options[(pos + 1) % options.len()].0.clone();
+                        mutate_routine_and_sync(&app_ov, &rid_ov, |store| {
+                            store.update_item(
+                                &rid_ov,
+                                &iid_ov,
+                                RoutineItemPatch {
+                                    target_duration_s: None,
+                                    note: None,
+                                    preset_override: Some(next_ov),
+                                    start_ramp: None,
+                                },
+                            );
+                        });
+                    });
+                    meta_row.append(&ov_btn);
+                }
+
+                // Start Ramp toggle on Loop item rows
+                if let RoutineItemTarget::Loop { start_ramp, .. } = &item.target {
+                    let ramp_btn =
+                        Button::with_label(if *start_ramp { "Ramp ✓" } else { "Ramp" });
+                    ramp_btn.add_css_class(if *start_ramp {
+                        "lick-chip-on"
+                    } else {
+                        "lick-chip"
+                    });
+                    ramp_btn.set_focusable(false);
+                    ramp_btn.set_focus_on_click(false);
+                    ramp_btn.set_tooltip_text(Some("Start speed ramp when this Loop loads"));
+                    let app_rp = app.clone();
+                    let rid_rp = rt.id.clone();
+                    let iid_rp = item.id.clone();
+                    let next_ramp = !*start_ramp;
+                    ramp_btn.connect_clicked(move |_| {
+                        mutate_routine_and_sync(&app_rp, &rid_rp, |store| {
+                            store.update_item(
+                                &rid_rp,
+                                &iid_rp,
+                                RoutineItemPatch {
+                                    target_duration_s: None,
+                                    note: None,
+                                    preset_override: None,
+                                    start_ramp: Some(next_ramp),
+                                },
+                            );
+                        });
+                    });
+                    meta_row.append(&ramp_btn);
+                }
+
+                irow_wrap.append(&meta_row);
+                body.append(&irow_wrap);
             }
 
             // Inline item adder toggle: Songs | Loops | Licks
@@ -2036,35 +2603,48 @@ fn append_adder_row(
     container.append(&btn);
 }
 
+fn mutate_routine_and_sync_state(
+    routines: &mut RoutinesUiState,
+    routine_id: &str,
+    resolver: &dyn RoutineTargetResolver,
+    mutate: impl FnOnce(&mut RoutineStore),
+) -> Vec<RoutineEffect> {
+    mutate(&mut routines.routine_store);
+    routines.last_routine_id = routine_id.to_string();
+    persist_routines(routines);
+    let Some(rt) = routines.routine_store.get(routine_id).cloned() else {
+        return Vec::new();
+    };
+    if let ActiveSession::Routine(session) = routines.session_mgr.active_mut()
+        && session.routine_id() == routine_id
+    {
+        session.sync_from_routine(&rt, resolver)
+    } else {
+        Vec::new()
+    }
+}
+
 fn mutate_routine_and_sync(
     app: &Rc<RefCell<App>>,
     routine_id: &str,
     mutate: impl FnOnce(&mut RoutineStore),
 ) {
-    {
+    let effects = {
         let mut a = app.borrow_mut();
-        mutate(&mut a.routines.routine_store);
-        persist_routines(&mut a.routines);
-        let (updated, all_presets) = (
-            a.routines.routine_store.get(routine_id).cloned(),
-            BiasLibrary::global().list_presets(),
-        );
-        if let Some(rt) = updated {
-            let App {
-                catalog,
-                licks,
-                routines,
-                ..
-            } = &mut *a;
-            let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-            let resolver =
-                SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-            if let ActiveSession::Routine(session) = routines.session_mgr.active_mut()
-                && session.routine_id() == routine_id
-            {
-                let _ = session.sync_from_routine(&rt, &resolver);
-            }
-        }
+        let all_presets = BiasLibrary::global().list_presets();
+        let App {
+            catalog,
+            licks,
+            routines,
+            ..
+        } = &mut *a;
+        let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
+        let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
+        mutate_routine_and_sync_state(routines, routine_id, &resolver, mutate)
+    };
+    schedule_prefs_save(app, false);
+    if !effects.is_empty() {
+        apply_routine_effects(app, effects);
     }
     refresh_top_dock(&app.borrow());
     refresh_practice_hub_btn(&app.borrow());
@@ -2100,14 +2680,107 @@ mod tests {
     }
 
     #[test]
-    fn routine_meta_distinguishes_timed_and_setlist() {
+    fn routine_meta_distinguishes_timed_and_untimed() {
         let open_item = RoutineItem::new(RoutineItemTarget::song("s1"));
         assert_eq!(
             format_routine_meta(std::slice::from_ref(&open_item)),
-            "Setlist (no timers) · 1 item"
+            "Untimed · 1 item"
         );
         let timed = open_item.with_duration(Some(180));
         assert_eq!(format_routine_meta(&[timed]), "Timed · 3m · 1 item");
+    }
+
+    #[test]
+    fn duration_presets_and_custom_mmss_parser() {
+        assert_eq!(
+            DURATION_PRESETS,
+            &[
+                (None, "Off"),
+                (Some(60), "1m"),
+                (Some(120), "2m"),
+                (Some(180), "3m"),
+                (Some(300), "5m"),
+                (Some(600), "10m"),
+            ]
+        );
+        assert_eq!(parse_duration_mmss(""), Some(None));
+        assert_eq!(parse_duration_mmss("off"), Some(None));
+        assert_eq!(parse_duration_mmss("0:00"), Some(None));
+        assert_eq!(parse_duration_mmss("2:30"), Some(Some(150)));
+        assert_eq!(parse_duration_mmss("0:45"), Some(Some(45)));
+        assert_eq!(parse_duration_mmss("3"), Some(Some(180)));
+        assert_eq!(parse_duration_mmss("90s"), Some(Some(90)));
+        assert_eq!(parse_duration_mmss("4m"), Some(Some(240)));
+        assert_eq!(parse_duration_mmss("1:60"), None);
+        assert_eq!(parse_duration_mmss("abc"), None);
+    }
+
+    #[test]
+    fn summary_save_failure_preserves_adhoc_to_save() {
+        let dir =
+            std::env::temp_dir().join(format!("fretline_rt_save_fail_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        // Point routines_path at an existing directory so writing fails reliably.
+        let mut state = RoutinesUiState::new(String::new(), false);
+        state.routines_path = dir.clone();
+        state.playlists_path = dir.join("playlists.json");
+        let adhoc = build_adhoc_routine(
+            "Repertoire Queue",
+            vec![RoutineItem::new(RoutineItemTarget::song("s1"))],
+        );
+        state.adhoc_to_save = Some(adhoc);
+        let res = try_save_adhoc_summary(&mut state);
+        assert!(res.is_err());
+        assert!(state.adhoc_to_save.is_some());
+        assert!(state.error_msg.is_some());
+        assert!(state.routine_store.all().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mutate_routine_and_sync_updates_last_routine_id_and_returns_effects() {
+        struct FoundResolver;
+        impl RoutineTargetResolver for FoundResolver {
+            fn resolve(
+                &self,
+                _target: &RoutineItemTarget,
+                fallback: Option<&str>,
+            ) -> ResolvedTarget {
+                ResolvedTarget::Found {
+                    title: fallback.unwrap_or("ok").to_string(),
+                    subtitle: String::new(),
+                    duration_s: None,
+                    default_preset_hint: None,
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("fretline_rt_sync_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut state = RoutinesUiState::new("other".to_string(), false);
+        state.routines_path = dir.join("routines.json");
+        state.playlists_path = dir.join("playlists.json");
+        let rid = state.routine_store.create("Warmup").id.clone();
+        state
+            .routine_store
+            .add_item(&rid, RoutineItem::new(RoutineItemTarget::song("song-a")));
+        let rt = state.routine_store.get(&rid).unwrap().clone();
+        let _ = state
+            .session_mgr
+            .start_routine(&rt, false, false, &FoundResolver);
+
+        // Removing the only item emits a Stopped effect and updates last_routine_id.
+        let effects = mutate_routine_and_sync_state(&mut state, &rid, &FoundResolver, |store| {
+            store.remove_item(&rid, 0);
+        });
+        assert_eq!(state.last_routine_id, rid);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, RoutineEffect::Stopped(_))),
+            "expected Stopped effect, got {effects:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

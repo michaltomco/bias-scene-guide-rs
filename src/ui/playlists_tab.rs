@@ -17,6 +17,7 @@ pub(super) struct PlaylistsTabState {
     pub(super) rows_box: Option<gtk4::Box>,
     pub(super) error_lbl: Option<Label>,
     pub(super) new_name_entry: Option<Entry>,
+    pub(super) playlists_scroll: Option<ScrolledWindow>,
 }
 
 impl PlaylistsTabState {
@@ -30,6 +31,7 @@ impl PlaylistsTabState {
             rows_box: None,
             error_lbl: None,
             new_name_entry: None,
+            playlists_scroll: None,
         }
     }
 }
@@ -135,6 +137,7 @@ pub(super) fn build_playlists_tab(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.playlists_tab.rows_box = Some(rows_box);
         a.playlists_tab.error_lbl = Some(error_lbl);
         a.playlists_tab.new_name_entry = Some(name_entry);
+        a.playlists_tab.playlists_scroll = Some(scroll);
     }
     root
 }

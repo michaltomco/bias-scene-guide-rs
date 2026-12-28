@@ -1271,7 +1271,13 @@ pub(super) fn open_preset_set_dialog(
 }
 
 pub(super) fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
-    notify_out_of_band_navigation(app, slug, None);
+    load_song_by_slug_inner(app, slug, true);
+}
+
+pub(super) fn load_song_by_slug_inner(app: &Rc<RefCell<App>>, slug: &str, notify_oob: bool) {
+    if notify_oob {
+        notify_out_of_band_navigation(app, slug, None);
+    }
     let plan = {
         let mut a = app.borrow_mut();
         if a.licks.in_lick_mode() {
