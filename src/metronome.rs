@@ -1,3 +1,4 @@
+use crate::audio_io::{AudioPlayback, PipeWireAudioIo, PlaybackProfile};
 use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
@@ -5,18 +6,14 @@ use crate::rec_audio::{MetronomeSound, SR, make_click};
 use crate::song_catalog::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 const METRO_CHUNK_FRAMES: usize = 240; // 5 ms at 48 kHz
-const LOOKAHEAD_S: f64 = 0.015; // matches pw-cat --latency=10ms + tiny pipe
+const LOOKAHEAD_S: f64 = 0.015; // matches audio_io LowLatency (--latency=10ms + tiny pipe)
 const ENV_HOP: usize = 480; // 10 ms onset envelope hop at 48 kHz
-const PIPE_SZ_BYTES: libc::c_int = 4096; // 10.67 ms max stereo f32 pipe buffer
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeatEvent {
@@ -973,6 +970,7 @@ struct MetroState {
 pub struct PlayMetronome {
     player: MpvPlayer,
     audio_settings: Arc<AudioMixSettings>,
+    audio_io: Arc<dyn AudioPlayback>,
     state: Arc<Mutex<MetroState>>,
 }
 
@@ -983,35 +981,20 @@ struct ClickVoice {
     pos: isize,
 }
 
-fn spawn_pw_cat_playback(node_name: &str) -> std::io::Result<Child> {
-    Command::new("pw-cat")
-        .args([
-            "--playback",
-            "--raw",
-            "--format=f32",
-            &format!("--rate={}", SR),
-            "--channels=2",
-            "--latency=10ms",
-            "-P",
-            &format!("node.name={}", node_name),
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-}
-
-fn terminate_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 impl PlayMetronome {
     pub fn new(player: MpvPlayer, audio_settings: Arc<AudioMixSettings>) -> Self {
+        Self::with_audio_io(player, audio_settings, Arc::new(PipeWireAudioIo::new()))
+    }
+
+    pub fn with_audio_io(
+        player: MpvPlayer,
+        audio_settings: Arc<AudioMixSettings>,
+        audio_io: Arc<dyn AudioPlayback>,
+    ) -> Self {
         Self {
             player,
             audio_settings,
+            audio_io,
             state: Arc::new(Mutex::new(MetroState {
                 enabled: false,
                 beats: Arc::new(Vec::new()),
@@ -1195,43 +1178,37 @@ impl PlayMetronome {
 
         let player = self.player.clone();
         let audio_settings = self.audio_settings.clone();
+        let audio_io = self.audio_io.clone();
         let state_ref = self.state.clone();
 
         thread::spawn(move || {
-            let node = format!("fretline_metro_{}", std::process::id());
-            let mut proc = match spawn_pw_cat_playback(&node) {
-                Ok(c) => c,
-                Err(_) => {
-                    // Ensure Silent Count-In doesn't strand mpv paused if pw-cat fails to spawn
-                    let resume_fallback = {
-                        let mut st = state_ref.lock().unwrap();
-                        if st
-                            .count_in
-                            .as_ref()
-                            .map(|c| c.plan.mode == LoopCountInMode::Silent)
-                            .unwrap_or(false)
-                        {
-                            st.count_in = None;
-                            st.count_in_gen = st.count_in_gen.wrapping_add(1);
-                            true
-                        } else {
-                            false
+            let mut stream =
+                match audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        // Ensure Silent Count-In doesn't strand mpv paused if playback fails to open
+                        let resume_fallback = {
+                            let mut st = state_ref.lock().unwrap();
+                            if st
+                                .count_in
+                                .as_ref()
+                                .map(|c| c.plan.mode == LoopCountInMode::Silent)
+                                .unwrap_or(false)
+                            {
+                                st.count_in = None;
+                                st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if resume_fallback {
+                            player.resume();
                         }
-                    };
-                    if resume_fallback {
-                        player.resume();
+                        clear_metro_running(&state_ref, &stop_flag);
+                        return;
                     }
-                    clear_metro_running(&state_ref, &stop_flag);
-                    return;
-                }
-            };
-
-            let mut stdin = proc.stdin.take();
-            if let Some(ref s) = stdin {
-                unsafe {
-                    libc::fcntl(s.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_SZ_BYTES);
-                }
-            }
+                };
 
             let click_bank: Vec<(Vec<f32>, Vec<f32>)> = MetronomeSound::ALL
                 .iter()
@@ -1241,7 +1218,7 @@ impl PlayMetronome {
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
             let mut seen_ci_gen: Option<u64> = None;
-            let mut byte_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 8);
+            let mut sample_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 2);
             let chunk_s = METRO_CHUNK_FRAMES as f64 / SR as f64;
 
             while !stop_flag.load(Ordering::Acquire) {
@@ -1284,13 +1261,9 @@ impl PlayMetronome {
                             &click_bank,
                             &mut voices,
                             audio_settings.effective_click_gain(),
-                            &mut byte_buf,
+                            &mut sample_buf,
                         );
-                        if let Some(ref mut s) = stdin {
-                            if s.write_all(&byte_buf).is_err() {
-                                break;
-                            }
-                        } else {
+                        if stream.write_frames(&sample_buf).is_err() {
                             break;
                         }
 
@@ -1379,13 +1352,9 @@ impl PlayMetronome {
                         &click_bank,
                         &mut voices,
                         audio_settings.effective_click_gain(),
-                        &mut byte_buf,
+                        &mut sample_buf,
                     );
-                    if let Some(ref mut s) = stdin {
-                        if s.write_all(&byte_buf).is_err() {
-                            break;
-                        }
-                    } else {
+                    if stream.write_frames(&sample_buf).is_err() {
                         break;
                     }
                     continue;
@@ -1428,20 +1397,15 @@ impl PlayMetronome {
                     &click_bank,
                     &mut voices,
                     audio_settings.effective_click_gain(),
-                    &mut byte_buf,
+                    &mut sample_buf,
                 );
 
-                if let Some(ref mut s) = stdin {
-                    if s.write_all(&byte_buf).is_err() {
-                        break;
-                    }
-                } else {
+                if stream.write_frames(&sample_buf).is_err() {
                     break;
                 }
             }
 
-            drop(stdin);
-            terminate_child(&mut proc);
+            stream.stop();
             clear_metro_running(&state_ref, &stop_flag);
         });
     }
@@ -1516,9 +1480,9 @@ fn render_metro_chunk(
     click_bank: &[(Vec<f32>, Vec<f32>)],
     voices: &mut Vec<ClickVoice>,
     click_gain: f32,
-    byte_buf: &mut Vec<u8>,
+    sample_buf: &mut Vec<f32>,
 ) {
-    byte_buf.clear();
+    sample_buf.clear();
     for _frame in 0..METRO_CHUNK_FRAMES {
         let mut sum = 0.0f32;
         for v in voices.iter_mut() {
@@ -1532,9 +1496,8 @@ fn render_metro_chunk(
             v.pos += 1;
         }
         let sample = sum.clamp(-0.98, 0.98);
-        let bytes = sample.to_le_bytes();
-        byte_buf.extend_from_slice(&bytes);
-        byte_buf.extend_from_slice(&bytes);
+        sample_buf.push(sample);
+        sample_buf.push(sample);
     }
     voices.retain(|v| {
         let (hi_click, lo_click) = &click_bank[v.sound_idx];
@@ -1554,34 +1517,43 @@ fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
     }
 }
 
-/// Play a single non-blocking accented preview click via `pw-cat` at `volume_pct` (0–100%).
+/// Play a single non-blocking accented preview click via the default PipeWire low-latency
+/// playback adapter at `volume_pct` (0–100%).
 /// Uses its own PipeWire stream so ongoing `mpv` playback is never interrupted.
 pub fn play_click_preview(sound: MetronomeSound, volume_pct: f32) {
+    play_click_preview_with(sound, volume_pct, Arc::new(PipeWireAudioIo::new()));
+}
+
+/// Play a single non-blocking accented preview click via the injected `AudioPlayback` adapter
+/// using `PlaybackProfile::LowLatency`.
+pub fn play_click_preview_with(
+    sound: MetronomeSound,
+    volume_pct: f32,
+    audio_io: Arc<dyn AudioPlayback>,
+) {
     let click_gain = pct_to_click_gain(volume_pct);
     if click_gain <= 0.0 {
         return;
     }
     thread::spawn(move || {
-        let node = format!("fretline_metro_preview_{}", std::process::id());
-        let Ok(mut proc) = spawn_pw_cat_playback(&node) else {
+        let Ok(mut stream) =
+            audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency)
+        else {
             return;
         };
 
         let click = make_click(sound, true, 0.68);
         let tail_frames = (0.025 * SR as f32) as usize;
-        let mut buf = Vec::with_capacity((click.len() + tail_frames) * 8);
+        let mut buf = Vec::with_capacity((click.len() + tail_frames) * 2);
         for &s in &click {
-            let v = (s * click_gain).clamp(-0.98, 0.98).to_le_bytes();
-            buf.extend_from_slice(&v);
-            buf.extend_from_slice(&v);
+            let v = (s * click_gain).clamp(-0.98, 0.98);
+            buf.push(v);
+            buf.push(v);
         }
-        buf.resize(buf.len() + tail_frames * 8, 0);
+        buf.resize(buf.len() + tail_frames * 2, 0.0);
 
-        if let Some(mut stdin) = proc.stdin.take() {
-            let _ = stdin.write_all(&buf);
-            let _ = stdin.flush();
-        }
-        let _ = proc.wait();
+        let _ = stream.write_frames(&buf);
+        stream.stop();
     });
 }
 
@@ -1665,15 +1637,16 @@ mod tests {
 
     #[test]
     fn test_pipe_sz_shrink() {
+        let pipe_sz = crate::audio_io::LOW_LATENCY_PIPE_SZ_BYTES;
         let mut fds: [libc::c_int; 2] = [0; 2];
         let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
         assert_eq!(rc, 0);
-        let new_sz = unsafe { libc::fcntl(fds[1], libc::F_SETPIPE_SZ, PIPE_SZ_BYTES) };
+        let new_sz = unsafe { libc::fcntl(fds[1], libc::F_SETPIPE_SZ, pipe_sz) };
         unsafe {
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
-        assert!(new_sz >= PIPE_SZ_BYTES, "F_SETPIPE_SZ returned {}", new_sz);
+        assert!(new_sz >= pipe_sz, "F_SETPIPE_SZ returned {}", new_sz);
     }
 
     #[test]
@@ -2210,5 +2183,236 @@ mod tests {
             assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);
             assert!((rate - speed).abs() < 1e-4);
         }
+    }
+
+    fn wait_until(timeout: std::time::Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if cond() {
+                return true;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cond()
+    }
+
+    fn peak_abs_range(stereo: &[f32], start_frame: usize, end_frame: usize) -> f32 {
+        let lo = (start_frame * 2).min(stereo.len());
+        let hi = (end_frame * 2).min(stereo.len());
+        stereo[lo..hi]
+            .iter()
+            .fold(0.0f32, |acc, &s| acc.max(s.abs()))
+    }
+
+    #[test]
+    fn play_metronome_continuous_aligns_clicks_with_low_latency_and_stops_cleanly() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let player = MpvPlayer::new();
+        let settings = Arc::new(AudioMixSettings::new(1.0, 50.0, false));
+        let metro = PlayMetronome::with_audio_io(player.clone(), settings, fake.clone());
+
+        // Place beat 1 right at the initial lookahead position (0.015s) and beat 2 at 0.50s.
+        let beats = vec![
+            BeatEvent {
+                time_s: LOOKAHEAD_S,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 0.50,
+                accent: false,
+            },
+        ];
+        metro.update_song_schedule("test_cont".to_string(), beats, false, None);
+        metro.set_enabled(true);
+        player.play_from(0.0);
+        metro.sync_playback(true, false);
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                !fake.playback_frames().is_empty()
+            }),
+            "expected continuous metronome to emit playback frames"
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+
+        let initial_frames = fake.playback_frames();
+        assert!(
+            initial_frames.len() >= METRO_CHUNK_FRAMES * 2,
+            "expected at least one full stereo chunk, got {}",
+            initial_frames.len()
+        );
+        let peak_first_chunk = peak_abs_range(&initial_frames, 0, METRO_CHUNK_FRAMES);
+        assert!(
+            peak_first_chunk > 0.05,
+            "expected aligned click energy in first chunk, got peak={peak_first_chunk}"
+        );
+
+        // Stop cleanly and confirm no further frames are emitted after teardown.
+        metro.stop();
+        thread::sleep(std::time::Duration::from_millis(25));
+        let len_after_stop = fake.playback_frames().len();
+        thread::sleep(std::time::Duration::from_millis(25));
+        assert_eq!(
+            fake.playback_frames().len(),
+            len_after_stop,
+            "playback frames continued growing after stop()"
+        );
+
+        // Re-syncing after stop opens a fresh LowLatency playback stream.
+        metro.sync_playback(true, false);
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.open_playback_count() == 2
+            }),
+            "expected sync_playback after stop() to reopen stream"
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency, PlaybackProfile::LowLatency]
+        );
+        metro.stop();
+        player.stop_and_close();
+    }
+
+    #[test]
+    fn play_metronome_silent_count_in_emits_clicks_and_finishes_cleanly() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let player = MpvPlayer::new();
+        let settings = Arc::new(AudioMixSettings::new(1.0, 50.0, false));
+        let metro = PlayMetronome::with_audio_io(player.clone(), settings, fake.clone());
+
+        // Continuous metronome is OFF; Silent Count-In must still emit clicks.
+        metro.set_enabled(false);
+        let plan = LoopCountInPlan {
+            mode: LoopCountInMode::Silent,
+            auto_fallback_silent: false,
+            loop_start_s: 4.0,
+            pre_roll_start_s: 4.0,
+            beat_count: 2,
+            beat_dur_s: 0.025,
+            total_dur_s: 0.050,
+            beats: vec![
+                BeatEvent {
+                    time_s: 0.0,
+                    accent: true,
+                },
+                BeatEvent {
+                    time_s: 0.025,
+                    accent: false,
+                },
+            ],
+        };
+        metro.start_loop_count_in(plan);
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                !metro.is_count_in_active()
+            }),
+            "expected silent count-in to complete"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+        let stereo = fake.playback_frames();
+        let total_frames = stereo.len() / 2;
+        assert!(
+            (2400..=2640).contains(&total_frames),
+            "expected ~2400 frames (50 ms at 48 kHz), got {total_frames}"
+        );
+        assert!(
+            peak_abs_range(&stereo, 0, METRO_CHUNK_FRAMES) > 0.05,
+            "expected beat 1 accent click near frame 0"
+        );
+        let beat2_frame = (0.025 * SR as f64) as usize; // 1200
+        assert!(
+            peak_abs_range(&stereo, beat2_frame, beat2_frame + METRO_CHUNK_FRAMES) > 0.05,
+            "expected beat 2 click near frame {beat2_frame}"
+        );
+        player.stop_and_close();
+    }
+
+    #[test]
+    fn play_metronome_preroll_count_in_emits_clicks_with_continuous_off() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let player = MpvPlayer::new();
+        let settings = Arc::new(AudioMixSettings::new(1.0, 50.0, false));
+        let metro = PlayMetronome::with_audio_io(player.clone(), settings, fake.clone());
+
+        metro.set_enabled(false);
+        let plan = LoopCountInPlan {
+            mode: LoopCountInMode::PreRoll,
+            auto_fallback_silent: false,
+            loop_start_s: 1.06,
+            pre_roll_start_s: 1.0,
+            beat_count: 2,
+            beat_dur_s: 0.03,
+            total_dur_s: 0.06,
+            beats: vec![
+                BeatEvent {
+                    time_s: 1.0 + LOOKAHEAD_S,
+                    accent: true,
+                },
+                BeatEvent {
+                    time_s: 1.045,
+                    accent: false,
+                },
+            ],
+        };
+        metro.start_loop_count_in(plan);
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                !metro.is_count_in_active()
+            }),
+            "expected pre-roll count-in to complete"
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+        let stereo = fake.playback_frames();
+        assert!(
+            peak_abs_range(&stereo, 0, stereo.len() / 2) > 0.05,
+            "expected pre-roll count-in to emit audible click energy"
+        );
+        // After PreRoll completes with continuous metronome OFF, worker stops cleanly.
+        thread::sleep(std::time::Duration::from_millis(20));
+        let len_after_finish = fake.playback_frames().len();
+        thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(fake.playback_frames().len(), len_after_finish);
+        player.stop_and_close();
+    }
+
+    #[test]
+    fn play_click_preview_with_uses_low_latency_and_respects_zero_volume() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+
+        play_click_preview_with(MetronomeSound::Woodblock, 0.0, fake.clone());
+        thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(fake.open_playback_count(), 0);
+        assert!(fake.playback_frames().is_empty());
+
+        play_click_preview_with(MetronomeSound::Woodblock, 60.0, fake.clone());
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                !fake.playback_frames().is_empty()
+            }),
+            "expected click preview to emit stereo PCM frames"
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+        let stereo = fake.playback_frames();
+        let total_frames = stereo.len() / 2;
+        assert!(peak_abs_range(&stereo, 0, total_frames) > 0.05);
+        assert_eq!(stereo[stereo.len() - 1], 0.0);
+        assert_eq!(stereo[stereo.len() - 2], 0.0);
     }
 }
