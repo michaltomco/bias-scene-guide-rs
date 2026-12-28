@@ -86,7 +86,7 @@ An automatic tempo progression attached to a **Loop** that steps playback speed 
 _Avoid_: Riff Repeater, auto-speed, speed trainer
 
 **Mastery State**:
-A self-assessed practice status attached to a **Loop** (`New`, `Learning`, `Clean Slow`, or `Mastered`) tracking progress alongside best clean speed and practice time.
+A self-assessed practice status attached to a **Loop** (`Not Started`, `In Progress`, or `Learned`) tracking progress alongside best clean speed and practice time.
 _Avoid_: Skill level, progress status, rank
 
 **Re-Tuning**:
@@ -140,5 +140,5 @@ An ordered list of **Songs** for continuous back-to-back playback with automatic
 _Avoid_: Queue, song list, setlist, mixtape
 
 **Repertoire**:
-The catalog-wide readiness view across **Songs** and their **Loops**, surfacing rolled-up **Mastery State**, best clean speed, and practice recency across the **Song Catalog**.
+The catalog-wide readiness view across **Songs** and their **Loops**, surfaced in the **`Parts`** catalog tab (distinct from a **Tabs** **Part**) with rolled-up **Mastery State**, best clean speed, and practice recency across the **Song Catalog**.
 _Avoid_: Progress dashboard, song tracker, readiness board
