@@ -222,14 +222,14 @@ pub(super) fn mutate_rec_slot_group(
             tl.queue_draw();
         }
         if a.rec_slot_idx == dragged_idx
-            && a.auto_switch
-            && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty())
+            && a.setup_session.auto_switch()
+            && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
         {
             if let Some(lp) = session.loop_at(dragged_idx) {
                 let target_sc = lp.target_scene;
-                a.active_scene = Some(target_sc);
+                let plan = a.setup_session.select_scene_manual(target_sc);
                 refresh_scene_btns(&a);
-                Some((target_sc, a.resolve_active_scene_target(target_sc)))
+                Some((target_sc, plan.midi_switch))
             } else {
                 None
             }
@@ -265,7 +265,7 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             .unwrap_or_default();
         let can_add = a.rec_session.is_some()
             && loops.len() < (song_catalog::MAX_SCENES as usize)
-            && a.song.is_some();
+            && a.setup_session.song().is_some();
         (
             a.rec_slot_pills_box.clone(),
             a.rec_slot_drop_zone.clone(),
@@ -430,7 +430,11 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
         let prev_loops = session.loops();
         let prev_len = prev_loops.len();
         let start = a.cur_pos.max(0.0);
-        let dur = a.song.as_ref().map(|s| s.duration).unwrap_or(start + 20.0);
+        let dur = a
+            .setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(start + 20.0);
         match session.add_loop(start, dur, &a.tab_slots) {
             Ok(added) => {
                 let idx = session
@@ -679,7 +683,13 @@ pub(super) fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str, kee
         let decode_gen = a.rec_decode_gen;
         let cache_key = (slot.key.clone(), mix_mode.to_string());
         let cached = a.rec_raw_backing_cache.get(&cache_key).cloned();
-        (decode_gen, slot, a.song.clone(), cached, a.rec_emit.clone())
+        (
+            decode_gen,
+            slot,
+            a.setup_session.song().cloned(),
+            cached,
+            a.rec_emit.clone(),
+        )
     };
 
     if let Some((raw, _peaks)) = cached_opt {
@@ -746,27 +756,28 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
         if explicit_dir.is_some() {
             a.rec_explicit_dir = explicit_dir.clone();
         }
-        let Some(song) = a.song.clone() else {
+        if a.setup_session.song().is_none() {
             return;
-        };
+        }
         if a.tab_score.is_none() {
             load_song_tabs_state(&mut a, false);
         }
-        let ti = a.timeline_inst.clone();
         let max_sc = rec_seed_max_scenes(
-            a.active_preset_set.is_some(),
-            &a.preset_uuid,
+            a.setup_session.active_setup().is_preset_set(),
+            a.setup_session
+                .active_setup()
+                .primary_preset_uuid()
+                .unwrap_or(""),
             a.active_scene_capacity(),
         );
-        let seed = build_rec_seed_input(
-            &song,
-            a.active_preset_set.as_ref(),
-            &ti,
+        let Some(seed) = a.setup_session.build_recording_seed_input(
             &a.tab_slots,
             a.loop_range,
             max_sc,
             a.rec_explicit_dir.clone(),
-        );
+        ) else {
+            return;
+        };
         a.rec_slot_idx = 0;
         a.rec_layout = None;
         a.rec_raw_backing_cache.clear();
@@ -833,14 +844,15 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         let sc_num = lp.target_scene;
-        let send_sc =
-            if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
-                a.active_scene = Some(sc_num);
-                refresh_scene_btns(&a);
-                Some((sc_num, a.resolve_active_scene_target(sc_num)))
-            } else {
-                None
-            };
+        let send_sc = if a.setup_session.auto_switch()
+            && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
+        {
+            let plan = a.setup_session.select_scene_manual(sc_num);
+            refresh_scene_btns(&a);
+            Some((sc_num, plan.midi_switch))
+        } else {
+            None
+        };
         if let Some(ref tl) = a.timeline {
             tl.queue_draw();
         }
@@ -865,7 +877,7 @@ pub(super) fn apply_rec_slot_window(app: &Rc<RefCell<App>>, new_start: f64, new_
         if a.rec_engine.is_running() {
             return;
         }
-        let max_dur = a.song.as_ref().map(|s| s.duration).unwrap_or(0.0);
+        let max_dur = a.setup_session.song().map(|s| s.duration).unwrap_or(0.0);
         let idx = a.rec_slot_idx;
         let Some(session) = a.rec_session.clone() else {
             return;
@@ -1522,11 +1534,13 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             if let Some(ref tl) = a.timeline {
                 tl.queue_draw();
             }
-            if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
+            if a.setup_session.auto_switch()
+                && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
+            {
                 if let Some(sc) = a.active_rec_loop().map(|l| l.target_scene) {
-                    a.active_scene = Some(sc);
+                    let plan = a.setup_session.select_scene_manual(sc);
                     refresh_scene_btns(&a);
-                    Some((sc, a.resolve_active_scene_target(sc)))
+                    Some((sc, plan.midi_switch))
                 } else {
                     None
                 }
@@ -1570,9 +1584,13 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
     let switch_info = {
         let a = app.borrow();
         if let Some(ref slug) = req.slug {
-            let same = a.song.as_ref().map(|s| s.slug == *slug).unwrap_or(false);
+            let same = a
+                .setup_session
+                .song()
+                .map(|s| s.slug == *slug)
+                .unwrap_or(false);
             if !same {
-                let ti = a.timeline_inst.clone();
+                let ti = a.setup_session.timeline_inst().to_string();
                 a.catalog
                     .load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
             } else {
@@ -1588,8 +1606,8 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
     // Default Audio Mix to no_<instrument> when launched via --record
     let preferred_mode = {
         let mut a = app.borrow_mut();
-        if let Some(ref s) = a.song {
-            let no_inst = format!("no_{}", a.timeline_inst);
+        if let Some(s) = a.setup_session.song() {
+            let no_inst = format!("no_{}", a.setup_session.timeline_inst());
             if s.tracks.contains_key(&no_inst) {
                 a.cur_mode = no_inst.clone();
                 a.player.set_mode(&no_inst);

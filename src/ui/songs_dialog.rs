@@ -40,7 +40,7 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         drawer.set_visible(open);
     }
     if let Some(ref btn) = a.songs_btn {
-        if let Some(ref s) = a.song {
+        if let Some(s) = a.setup_session.song() {
             btn.set_label(&format!("{} {}", s.title, if open { "▴" } else { "▾" }));
         }
         if open {
@@ -59,7 +59,27 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         };
         let all_p = BiasLibrary::global().list_presets();
         let pc_m = BiasLibrary::global().load_preset_pc_map();
-        let cur_slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
+        let cur_slug = a
+            .setup_session
+            .song()
+            .map(|s| s.slug.clone())
+            .unwrap_or_default();
+        let (preset_uuid, preset_name, preset_bank, preset_set_active, active_set_id) =
+            match a.setup_session.active_setup() {
+                ActiveSetup::NoPreset => (String::new(), String::new(), String::new(), false, None),
+                ActiveSetup::StandalonePreset {
+                    uuid, name, bank, ..
+                } => (uuid.clone(), name.clone(), bank.clone(), false, None),
+                ActiveSetup::PresetSet {
+                    set, member0_bank, ..
+                } => (
+                    set.member_uuids.first().cloned().unwrap_or_default(),
+                    set.label.clone(),
+                    member0_bank.clone(),
+                    true,
+                    Some(set.id.clone()),
+                ),
+            };
         let proj = a.catalog.song_picker_projection(
             &all_p,
             &pc_m,
@@ -69,18 +89,18 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 } else {
                     Some(cur_slug.as_str())
                 },
-                preset_uuid: &a.preset_uuid,
-                preset_name: &a.preset_name,
-                preset_bank: &a.preset_bank,
-                preset_set_active: a.active_preset_set.is_some(),
+                preset_uuid: &preset_uuid,
+                preset_name: &preset_name,
+                preset_bank: &preset_bank,
+                preset_set_active,
             },
         );
         (
             rb,
             lb,
             proj,
-            a.preset_uuid.clone(),
-            a.active_preset_set.as_ref().map(|s| s.id.clone()),
+            preset_uuid,
+            active_set_id,
             cur_slug,
             a.songs_expand.clone(),
         )
@@ -192,7 +212,6 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     let plan = {
                         let mut a = app_p.borrow_mut();
                         let all_p = BiasLibrary::global().list_presets();
-                        a.manual_slug = Some(sl_p.clone());
                         a.run_setup_transition(|session, catalog| {
                             session.select_preset_set(
                                 catalog,
@@ -270,7 +289,6 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     let plan = {
                         let mut a = app_p.borrow_mut();
                         let all_p = BiasLibrary::global().list_presets();
-                        a.manual_slug = Some(sl_p.clone());
                         a.run_setup_transition(|session, catalog| {
                             session.select_standalone_preset(
                                 catalog,
@@ -413,7 +431,6 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 let plan = {
                     let mut a = app_n.borrow_mut();
                     let all_p = BiasLibrary::global().list_presets();
-                    a.manual_slug = Some(sl_n.clone());
                     a.run_setup_transition(|session, catalog| {
                         session.select_no_preset(catalog, &all_p, &sl_n)
                     })
@@ -529,23 +546,16 @@ pub(super) fn sync_app_after_preset_set_change(
     updated_id: Option<&str>,
 ) {
     let _ = (slug, updated_id);
-    let (plan, clear_deleted_pref) = {
+    let plan = {
         let mut a = app.borrow_mut();
         let all_p = BiasLibrary::global().list_presets();
         let plan = a.run_setup_transition(|session, catalog| {
             session.reconcile_after_catalog_change(catalog, &all_p)
         });
-        let clear_deleted_pref = deleted_id
-            .map(|del_id| del_id == a.last_preset_set_id && plan.prefs_patch.is_none())
-            .unwrap_or(false);
-        (plan, clear_deleted_pref)
+        let _ = deleted_id;
+        plan
     };
     execute_setup_plan(app, plan);
-    if clear_deleted_pref {
-        let mut a = app.borrow_mut();
-        a.last_preset_set_id.clear();
-        save_current_prefs(&a);
-    }
     if app.borrow().songs_open {
         rebuild_songs_rows(app);
     }
@@ -562,7 +572,7 @@ pub(super) fn open_preset_set_dialog(
         let a = app.borrow();
         let all_presets = BiasLibrary::global().list_presets();
         let pc_map = BiasLibrary::global().load_preset_pc_map();
-        let default_inst = if a.timeline_inst == "guitar" {
+        let default_inst = if a.setup_session.timeline_inst() == "guitar" {
             "guitar"
         } else {
             "bass"
@@ -1265,25 +1275,32 @@ pub(super) fn open_preset_set_dialog(
 }
 
 pub(super) fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
-    let info_opt = {
+    let plan = {
         let mut a = app.borrow_mut();
-        let ti = a.timeline_inst.clone();
-        a.manual_slug = Some(slug.to_string());
-        a.last_song = slug.to_string();
-        if a.active_preset_set.is_none()
-            && !a.preset_uuid.is_empty()
-            && a.catalog
-                .preset_linked_songs(&a.preset_uuid)
-                .iter()
-                .any(|s| s == slug)
-        {
-            a.active_preset_linked_slug = slug.to_string();
-        }
-        save_current_prefs(&a);
-        a.catalog
-            .load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
+        let all_presets = BiasLibrary::global().list_presets();
+        let keep_standalone = match a.setup_session.active_setup() {
+            ActiveSetup::StandalonePreset { uuid, .. }
+                if !uuid.is_empty()
+                    && a.catalog
+                        .preset_linked_songs(uuid)
+                        .iter()
+                        .any(|s| s == slug) =>
+            {
+                all_presets.iter().find(|p| p.uuid == *uuid).cloned()
+            }
+            _ => None,
+        };
+        a.run_setup_transition(|session, catalog| {
+            if let Some(preset) = keep_standalone {
+                session.select_standalone_preset(catalog, &all_presets, slug, preset, |uuid| {
+                    BiasLibrary::global().resolve_bias_scene(uuid)
+                })
+            } else {
+                session.select_no_preset(catalog, &all_presets, slug)
+            }
+        })
     };
-    if let Some(info) = info_opt {
-        render_song_info(app, info, false, false, true);
+    if plan.song_loaded.is_some() {
+        execute_setup_plan(app, plan);
     }
 }

@@ -397,7 +397,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                 let a = app_c.borrow();
                 should_commit_transpose_focus_leave(
                     a.dropdowns.is_open(ToolbarDropdown::Transpose),
-                    a.song.as_ref().map(|s| s.slug.as_str()),
+                    a.setup_session.song().map(|s| s.slug.as_str()),
                     &transpose_song_slug,
                 )
             };
@@ -909,7 +909,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                 let a = app_ei.borrow();
                 let c = if a.bias_state != BiasWinState::Stopped {
                     let cap = a.active_scene_capacity();
-                    a.active_scene
+                    a.setup_session
+                        .active_scene()
                         .filter(|&sc| (1..=cap).contains(&sc))
                         .map(scene_color)
                 } else {
@@ -987,7 +988,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     auto_btn.add_css_class("auto-btn");
     auto_btn.set_focusable(false);
     auto_btn.set_focus_on_click(false);
-    auto_btn.set_sensitive(!app.borrow().markers.is_empty());
+    auto_btn.set_sensitive(!app.borrow().setup_session.markers().is_empty());
     let auto_icon = DrawingArea::new();
     auto_icon.set_content_width(18);
     auto_icon.set_content_height(16);
@@ -995,7 +996,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     auto_icon.set_valign(Align::Center);
     let app_ai = app.clone();
     auto_icon.set_draw_func(move |_da, cr, w, h| {
-        let act = app_ai.borrow().auto_switch;
+        let act = app_ai.borrow().setup_session.auto_switch();
         icons::draw_auto_icon(cr, w as f64, h as f64, act);
     });
     auto_btn.set_child(Some(&auto_icon));
@@ -1090,7 +1091,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     add_btn.set_focus_on_click(false);
     let app_add = app.clone();
     add_btn.connect_clicked(move |_| {
-        let mut ms = app_add.borrow().markers.clone();
+        let mut ms = app_add.borrow().setup_session.markers().to_vec();
         let cur = (app_add.borrow().cur_pos * 100.0).round() / 100.0;
         ms.push(Marker {
             time: cur,
@@ -1138,7 +1139,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     setup_open_btn.connect_clicked(move |_| {
         let url = {
             let a = app_so.borrow();
-            let s = a.song.as_ref().map(|x| x.slug.as_str()).unwrap_or("");
+            let s = a
+                .setup_session
+                .song()
+                .map(|x| x.slug.as_str())
+                .unwrap_or("");
             a.catalog.song_tabs_cfg(s).songsterr_url
         };
         if !url.is_empty() {
@@ -1257,7 +1262,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tab_open_url_btn.connect_clicked(move |_| {
         let url = {
             let a = app_ou.borrow();
-            let s = a.song.as_ref().map(|x| x.slug.as_str()).unwrap_or("");
+            let s = a
+                .setup_session
+                .song()
+                .map(|x| x.slug.as_str())
+                .unwrap_or("");
             a.catalog.song_tabs_cfg(s).songsterr_url
         };
         if !url.is_empty() {
@@ -1355,10 +1364,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     rm_btn.connect_clicked(move |_| {
         {
             let mut a = app_rm.borrow_mut();
-            if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
                 match a.catalog.remove_song_tab_file(&slug) {
                     Ok(updated) => {
-                        if let Some(ref mut sm) = a.song {
+                        if let Some(sm) = a.setup_session.song_mut() {
                             sm.tabs = updated;
                         }
                         set_tab_status(&a, "");
@@ -1385,11 +1394,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tab_unroll_btn.connect_clicked(move |_| {
         {
             let mut a = app_un.borrow_mut();
-            if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
                 let next_unroll = !a.catalog.song_tabs_cfg(&slug).unroll_repeats;
                 match a.catalog.update_tabs_unroll_repeats(&slug, next_unroll) {
                     Ok(updated) => {
-                        if let Some(ref mut sm) = a.song {
+                        if let Some(sm) = a.setup_session.song_mut() {
                             sm.tabs = updated;
                         }
                         set_tab_status(&a, "");
@@ -1465,7 +1474,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         {
             let mut a = app_aa.borrow_mut();
             let slot_opt = a.tab_canvas.as_ref().and_then(|tc| tc.get_active_slot());
-            if let (Some(slug), Some(sl)) = (a.song.as_ref().map(|s| s.slug.clone()), slot_opt) {
+            if let (Some(slug), Some(sl)) =
+                (a.setup_session.song().map(|s| s.slug.clone()), slot_opt)
+            {
                 let cur_t = (a.cur_pos * 100.0).round() / 100.0;
                 match a.catalog.upsert_sync_anchor(
                     &slug,
@@ -1476,7 +1487,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                     },
                 ) {
                     Ok(updated) => {
-                        if let Some(ref mut sm) = a.song {
+                        if let Some(sm) = a.setup_session.song_mut() {
                             sm.tabs = updated;
                         }
                         set_tab_status(&a, "");
@@ -1934,7 +1945,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
         let max_d = app_rse
             .borrow()
-            .song
+            .setup_session
+            .song()
             .as_ref()
             .map(|s| s.duration)
             .unwrap_or(36000.0);
@@ -1955,7 +1967,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
         let max_d = app_ree
             .borrow()
-            .song
+            .setup_session
+            .song()
             .as_ref()
             .map(|s| s.duration)
             .unwrap_or(36000.0);
