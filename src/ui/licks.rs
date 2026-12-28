@@ -1943,33 +1943,45 @@ mod tests {
             }
         );
 
-        // Verify a persisted SongCatalog's Loops remain completely unchanged across Lick Mode A-B operations.
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp_dir = std::env::temp_dir().join(format!("fretline-lick-ab-{unique}"));
-        let _ = std::fs::create_dir_all(&tmp_dir);
-        let songs_json = tmp_dir.join("songs.json");
-        let songs_dir = tmp_dir.join("songs");
-        let _ = std::fs::create_dir_all(&songs_dir);
-        let seed = serde_json::json!({
-            "songs": {
-                "pneuma": {
-                    "title": "Pneuma",
-                    "duration": 120.0,
-                    "loops": [
-                        { "id": "saved-1", "label": "Verse", "start_s": 10.0, "end_s": 20.0 }
-                    ]
-                }
-            }
+        // Run the ephemeral A-B lifecycle through PlaybackCoordinator and verify
+        // the return Song's Loops never include the session-only Lick range.
+        let saved_loop = LoopSpec {
+            id: "saved-1".to_string(),
+            start_s: 10.0,
+            end_s: 20.0,
+        };
+        let return_song = SongSnapshot {
+            slug: "pneuma".to_string(),
+            duration_s: 120.0,
+            available_mixes: vec!["full".to_string()],
+            scene_marker_times: Vec::new(),
+            loops: vec![saved_loop.clone()],
+        };
+        let mut coord = PlaybackCoordinator::new();
+        let _ = coord.handle(PlaybackIntent::SwitchSong {
+            song: return_song.clone(),
         });
-        std::fs::write(&songs_json, serde_json::to_string_pretty(&seed).unwrap()).unwrap();
-        let before = std::fs::read_to_string(&songs_json).unwrap();
-        let _catalog = SongCatalog::new(songs_json.clone(), songs_dir);
+        let _ = coord.handle(PlaybackIntent::EnterLickMode {
+            lick_id: "l1".to_string(),
+            duration_s: 10.0,
+        });
+        assert!(coord.state().loops.is_empty());
+        let _ = coord.handle(PlaybackIntent::SetLickEphemeralLoop {
+            start_s: 2.0,
+            end_s: 5.1,
+            seek: false,
+        });
+        assert_eq!(coord.state().loop_range, Some((2.0, 5.1)));
+        assert!(coord.state().loops.is_empty());
+        let _ = coord.handle(PlaybackIntent::ClearLickEphemeralLoop);
+        assert_eq!(coord.state().loop_range, None);
+        let _ = coord.handle(PlaybackIntent::ExitLickMode {
+            song: return_song,
+            mix_mode: "full".to_string(),
+            position_s: 15.0,
+        });
+        assert!(!coord.state().lick_mode);
+        assert_eq!(coord.state().loops, vec![saved_loop]);
         draft.clear();
-        let after = std::fs::read_to_string(&songs_json).unwrap();
-        assert_eq!(before, after);
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

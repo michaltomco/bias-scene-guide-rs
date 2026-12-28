@@ -7,7 +7,7 @@
 use crate::metronome::LoopCountInMode;
 use crate::mpv::{
     DEFAULT_SPEED, DEFAULT_TRANSPOSE, MAX_SPEED, MAX_TRANSPOSE, MIN_SPEED, MIN_TRANSPOSE,
-    SONG_MIN_SPEED, clamp_speed, clamp_transpose,
+    SONG_MIN_SPEED, clamp_transpose,
 };
 use crate::song_catalog::ALL_TRACK_MODES;
 
@@ -430,11 +430,7 @@ pub fn effective_speed_in_mode(lick_mode: bool, loop_enabled: bool, loop_speed: 
 }
 
 pub fn effective_speed(loop_enabled: bool, loop_speed: f64) -> f64 {
-    if loop_enabled {
-        clamp_speed(loop_speed)
-    } else {
-        DEFAULT_SPEED
-    }
+    effective_speed_in_mode(false, loop_enabled, loop_speed)
 }
 
 fn armed_loop_check_pos(
@@ -1366,8 +1362,7 @@ impl PlaybackCoordinator {
         plan.emit(PlaybackEffect::RefreshRecordingUi);
     }
 
-    fn handle_switch_song(&mut self, song: SongSnapshot, plan: &mut PlaybackPlan) {
-        let slug_changed = self.state.song_slug.as_deref() != Some(song.slug.as_str());
+    fn teardown_active_engines(&mut self, plan: &mut PlaybackPlan) {
         self.cancel_count_in(plan);
         self.teardown_practice_if_active(plan);
         if self.state.owner == AudioOwner::RecordingCapture {
@@ -1375,15 +1370,20 @@ impl PlaybackCoordinator {
         } else if self.state.owner == AudioOwner::RecordingPreview {
             plan.emit(PlaybackEffect::StopRecordingPreview);
         }
-        if slug_changed {
-            plan.emit(PlaybackEffect::ClearPracticePasses);
-        }
-        plan.emit(PlaybackEffect::MpvPause);
         plan.emit(PlaybackEffect::StopTabAnim);
         plan.emit(PlaybackEffect::SyncPlayMetronome {
             mpv_playing: false,
             suppressed: false,
         });
+    }
+
+    fn handle_switch_song(&mut self, song: SongSnapshot, plan: &mut PlaybackPlan) {
+        let slug_changed = self.state.song_slug.as_deref() != Some(song.slug.as_str());
+        self.teardown_active_engines(plan);
+        if slug_changed {
+            plan.emit(PlaybackEffect::ClearPracticePasses);
+        }
+        plan.emit(PlaybackEffect::MpvPause);
 
         self.state.owner = AudioOwner::Idle;
         self.state.lick_mode = false;
@@ -1415,22 +1415,11 @@ impl PlaybackCoordinator {
     fn handle_enter_lick_mode(&mut self, lick_id: &str, duration_s: f64, plan: &mut PlaybackPlan) {
         let lick_slug = format!("lick:{lick_id}");
         let slug_changed = self.state.song_slug.as_deref() != Some(lick_slug.as_str());
-        self.cancel_count_in(plan);
-        self.teardown_practice_if_active(plan);
-        if self.state.owner == AudioOwner::RecordingCapture {
-            plan.emit(PlaybackEffect::StopRecordingCapture);
-        } else if self.state.owner == AudioOwner::RecordingPreview {
-            plan.emit(PlaybackEffect::StopRecordingPreview);
-        }
+        self.teardown_active_engines(plan);
         if slug_changed {
             plan.emit(PlaybackEffect::ClearPracticePasses);
         }
         plan.emit(PlaybackEffect::MpvPause);
-        plan.emit(PlaybackEffect::StopTabAnim);
-        plan.emit(PlaybackEffect::SyncPlayMetronome {
-            mpv_playing: false,
-            suppressed: false,
-        });
 
         self.state.owner = AudioOwner::Idle;
         self.state.lick_mode = true;
@@ -1467,18 +1456,7 @@ impl PlaybackCoordinator {
         position_s: f64,
         plan: &mut PlaybackPlan,
     ) {
-        self.cancel_count_in(plan);
-        self.teardown_practice_if_active(plan);
-        if self.state.owner == AudioOwner::RecordingCapture {
-            plan.emit(PlaybackEffect::StopRecordingCapture);
-        } else if self.state.owner == AudioOwner::RecordingPreview {
-            plan.emit(PlaybackEffect::StopRecordingPreview);
-        }
-        plan.emit(PlaybackEffect::StopTabAnim);
-        plan.emit(PlaybackEffect::SyncPlayMetronome {
-            mpv_playing: false,
-            suppressed: false,
-        });
+        self.teardown_active_engines(plan);
 
         let restored_mix = if song.available_mixes.iter().any(|m| m == mix_mode) {
             mix_mode.to_string()
@@ -2352,7 +2330,7 @@ mod tests {
         assert_eq!(effective_speed(false, 1.35), 1.0);
         assert_eq!(effective_speed(true, 0.75), 0.75);
         assert_eq!(effective_speed(true, 1.35), 1.35);
-        assert_eq!(effective_speed(true, 0.2), MIN_SPEED);
+        assert_eq!(effective_speed(true, 0.2), SONG_MIN_SPEED);
         assert_eq!(effective_speed(true, 2.5), MAX_SPEED);
         // Mode-scoped bounds: Song mode clamps at 0.50, Lick Mode allows 0.25..=1.50 even without sub-loop.
         assert_eq!(effective_speed_in_mode(false, true, 0.25), SONG_MIN_SPEED);

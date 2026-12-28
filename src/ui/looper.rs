@@ -447,7 +447,8 @@ pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
         a.player.clear_ab_loop(true);
     }
     a.player
-        .set_speed(crate::playback_coordinator::effective_speed(
+        .set_speed(crate::playback_coordinator::effective_speed_in_mode(
+            false,
             a.loop_enabled,
             a.loop_speed,
         ));

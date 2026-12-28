@@ -698,8 +698,8 @@ impl SetupSession {
             info.default_inst.clone()
         };
         let prev_active_scene = self.active_scene;
-        let clamped_pos = if req.playhead_s.is_finite() {
-            req.playhead_s.clamp(0.0, info.duration.max(0.0))
+        let clamped_pos = if info.duration > 0.0 && req.playhead_s.is_finite() {
+            req.playhead_s.clamp(0.0, (info.duration - 0.1).max(0.0))
         } else {
             0.0
         };

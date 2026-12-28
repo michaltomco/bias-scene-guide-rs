@@ -1,5 +1,28 @@
 use super::*;
 
+fn build_lick_ab_buttons(app: &Rc<RefCell<App>>) -> (Button, Button, Button) {
+    let make_chip = |label: &str| {
+        let btn = Button::with_label(label);
+        btn.add_css_class("lick-chip");
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        btn
+    };
+    let set_a_btn = make_chip("Set A");
+    let app_a = app.clone();
+    set_a_btn.connect_clicked(move |_| lick_set_loop_a(&app_a));
+
+    let set_b_btn = make_chip("Set B");
+    let app_b = app.clone();
+    set_b_btn.connect_clicked(move |_| lick_set_loop_b(&app_b));
+
+    let clear_btn = make_chip("Clear");
+    let app_c = app.clone();
+    clear_btn.connect_clicked(move |_| lick_clear_loop(&app_c));
+
+    (set_a_btn, set_b_btn, clear_btn)
+}
+
 pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let player = app.borrow().player.clone();
     player.load_song(&song.slug, song.tracks.clone(), song.duration);
@@ -87,27 +110,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let lick_strip_ab_box = gtk4::Box::new(Orientation::Horizontal, 3);
     lick_strip_ab_box.set_valign(Align::Center);
-    let strip_set_a_btn = Button::with_label("Set A");
-    strip_set_a_btn.add_css_class("lick-chip");
-    strip_set_a_btn.set_focusable(false);
-    strip_set_a_btn.set_focus_on_click(false);
-    let app_ssa = app.clone();
-    strip_set_a_btn.connect_clicked(move |_| lick_set_loop_a(&app_ssa));
-
-    let strip_set_b_btn = Button::with_label("Set B");
-    strip_set_b_btn.add_css_class("lick-chip");
-    strip_set_b_btn.set_focusable(false);
-    strip_set_b_btn.set_focus_on_click(false);
-    let app_ssb = app.clone();
-    strip_set_b_btn.connect_clicked(move |_| lick_set_loop_b(&app_ssb));
-
-    let strip_clear_ab_btn = Button::with_label("Clear");
-    strip_clear_ab_btn.add_css_class("lick-chip");
-    strip_clear_ab_btn.set_focusable(false);
-    strip_clear_ab_btn.set_focus_on_click(false);
-    let app_sca = app.clone();
-    strip_clear_ab_btn.connect_clicked(move |_| lick_clear_loop(&app_sca));
-
+    let (strip_set_a_btn, strip_set_b_btn, strip_clear_ab_btn) = build_lick_ab_buttons(app);
     lick_strip_ab_box.append(&strip_set_a_btn);
     lick_strip_ab_box.append(&strip_set_b_btn);
     lick_strip_ab_box.append(&strip_clear_ab_btn);
@@ -1828,27 +1831,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let looper_lick_ab_row = gtk4::Box::new(Orientation::Horizontal, 4);
     looper_lick_ab_row.set_homogeneous(true);
     looper_lick_ab_row.set_visible(false);
-    let looper_set_a_btn = Button::with_label("Set A");
-    looper_set_a_btn.add_css_class("lick-chip");
-    looper_set_a_btn.set_focusable(false);
-    looper_set_a_btn.set_focus_on_click(false);
-    let app_lsa = app.clone();
-    looper_set_a_btn.connect_clicked(move |_| lick_set_loop_a(&app_lsa));
-
-    let looper_set_b_btn = Button::with_label("Set B");
-    looper_set_b_btn.add_css_class("lick-chip");
-    looper_set_b_btn.set_focusable(false);
-    looper_set_b_btn.set_focus_on_click(false);
-    let app_lsb = app.clone();
-    looper_set_b_btn.connect_clicked(move |_| lick_set_loop_b(&app_lsb));
-
-    let looper_clear_ab_btn = Button::with_label("Clear");
-    looper_clear_ab_btn.add_css_class("lick-chip");
-    looper_clear_ab_btn.set_focusable(false);
-    looper_clear_ab_btn.set_focus_on_click(false);
-    let app_lca = app.clone();
-    looper_clear_ab_btn.connect_clicked(move |_| lick_clear_loop(&app_lca));
-
+    let (looper_set_a_btn, looper_set_b_btn, looper_clear_ab_btn) = build_lick_ab_buttons(app);
     looper_lick_ab_row.append(&looper_set_a_btn);
     looper_lick_ab_row.append(&looper_set_b_btn);
     looper_lick_ab_row.append(&looper_clear_ab_btn);
