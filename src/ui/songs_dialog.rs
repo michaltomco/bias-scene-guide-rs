@@ -1,5 +1,49 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SongsDialogTab {
+    #[default]
+    Catalog,
+    Playlists,
+}
+
+pub(super) fn refresh_songs_dialog_tabs(a: &App) {
+    let pl_count = a.routines.playlist_store.all().len();
+    if let Some(ref btn) = a.songs_tab_catalog_btn {
+        if a.songs_tab == SongsDialogTab::Catalog {
+            btn.add_css_class("seg-on");
+        } else {
+            btn.remove_css_class("seg-on");
+        }
+    }
+    if let Some(ref btn) = a.songs_tab_playlists_btn {
+        btn.set_label(&format!("Playlists ({pl_count})"));
+        if a.songs_tab == SongsDialogTab::Playlists {
+            btn.add_css_class("seg-on");
+        } else {
+            btn.remove_css_class("seg-on");
+        }
+    }
+    if let Some(ref pane) = a.songs_catalog_pane {
+        pane.set_visible(a.songs_tab == SongsDialogTab::Catalog);
+    }
+    if let Some(ref pane) = a.playlists_tab.root {
+        pane.set_visible(a.songs_tab == SongsDialogTab::Playlists);
+    }
+}
+
+pub(super) fn set_songs_dialog_tab(app: &Rc<RefCell<App>>, tab: SongsDialogTab) {
+    {
+        let mut a = app.borrow_mut();
+        a.songs_tab = tab;
+        refresh_songs_dialog_tabs(&a);
+    }
+    match tab {
+        SongsDialogTab::Catalog => rebuild_songs_rows(app),
+        SongsDialogTab::Playlists => rebuild_playlists_tab(app),
+    }
+}
+
 pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
     if open && app.borrow().rec_engine.is_running() {
         return;
@@ -10,7 +54,12 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
             set_app_settings_open(app, false);
         }
         close_tab_popups(app);
-        rebuild_songs_rows(app);
+        let tab = app.borrow().songs_tab;
+        refresh_songs_dialog_tabs(&app.borrow());
+        match tab {
+            SongsDialogTab::Catalog => rebuild_songs_rows(app),
+            SongsDialogTab::Playlists => rebuild_playlists_tab(app),
+        }
     } else {
         app.borrow_mut().songs_expand = None;
     }
@@ -1275,6 +1324,7 @@ pub(super) fn open_preset_set_dialog(
 }
 
 pub(super) fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
+    notify_out_of_band_navigation(app, slug, None);
     let plan = {
         let mut a = app.borrow_mut();
         if a.licks.in_lick_mode() {

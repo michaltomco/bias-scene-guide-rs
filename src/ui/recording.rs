@@ -1547,6 +1547,11 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
     if !open && app.borrow().rec_engine.is_running() {
         return;
     }
+    set_routine_auto_pause(
+        app,
+        crate::practice_routine::AutoPauseReason::RecordMode,
+        open,
+    );
     if open {
         if app.borrow().songs_open {
             set_songs_open(app, false);

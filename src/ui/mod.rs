@@ -4,8 +4,10 @@ mod dropdowns;
 mod edit_drawer;
 mod licks;
 mod looper;
+mod playlists_tab;
 mod practice_rec;
 mod recording;
+mod routines;
 mod run;
 mod songs_dialog;
 mod stem_dialog;
@@ -20,8 +22,10 @@ use dropdowns::*;
 use edit_drawer::*;
 use licks::*;
 use looper::*;
+use playlists_tab::*;
 use practice_rec::*;
 use recording::*;
+use routines::*;
 use songs_dialog::*;
 use stem_dialog::*;
 use tabs_drawer::*;
@@ -415,10 +419,16 @@ pub struct App {
     height_val_lbl: Option<Label>,
     height_preset_btns: Vec<(i32, Button)>,
     songs_drawer: Option<gtk4::Box>,
+    songs_tab: SongsDialogTab,
+    songs_tab_catalog_btn: Option<Button>,
+    songs_tab_playlists_btn: Option<Button>,
+    songs_catalog_pane: Option<gtk4::Box>,
     songs_scroll: Option<ScrolledWindow>,
     songs_rows_box: Option<gtk4::Box>,
     songs_link_box: Option<gtk4::Box>,
     songs_add_btn: Option<Button>,
+    playlists_tab: PlaylistsTabState,
+    routines: RoutinesUiState,
     stem_runner: StemRunner,
     stem_emit: Option<Arc<dyn Fn(StemEvent) + Send + Sync>>,
     stem_running_slug: Option<String>,
@@ -1226,8 +1236,8 @@ fn save_current_prefs(a: &App) {
             loop_count_in: a.loop_count_in,
             loop_silent_count_in: a.loop_silent_count_in,
             practice_latency_ms: a.practice_latency_ms,
-            routine_cue_chime: persisted.routine_cue_chime,
-            last_routine_id: persisted.last_routine_id,
+            routine_cue_chime: a.routines.routine_cue_chime,
+            last_routine_id: a.routines.last_routine_id.clone(),
             repertoire_sort: persisted.repertoire_sort,
         },
     ) {
@@ -1308,6 +1318,7 @@ fn set_card_width(app: &Rc<RefCell<App>>, new_w: i32, save_now: bool) {
         a.card_width = snapped;
     }
     refresh_size_widgets(app);
+    refresh_top_dock(&app.borrow());
     update_window_geometry(app);
     schedule_prefs_save(app, save_now);
 }
@@ -1977,6 +1988,9 @@ fn render_song_info(
     header_row.set_end_widget(Some(&header_end));
     root_box.append(&header_row);
 
+    let top_dock = build_top_dock(app);
+    root_box.append(&top_dock);
+
     let app_settings_drawer = gtk4::Box::new(Orientation::Vertical, 8);
     app_settings_drawer.add_css_class("app-settings-drawer");
     app_settings_drawer.set_halign(Align::End);
@@ -2227,6 +2241,50 @@ fn render_song_info(
     songs_drawer.set_valign(Align::Start);
     songs_drawer.set_size_request(460, -1);
     songs_drawer.set_visible(false);
+
+    // Segmented tab strip: Catalog | Playlists (N)  [slot ready for Parts] + ×
+    let songs_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
+    let songs_seg = gtk4::Box::new(Orientation::Horizontal, 2);
+    songs_seg.add_css_class("seg-group");
+    songs_seg.set_hexpand(true);
+
+    let songs_tab_catalog_btn = Button::with_label("Catalog");
+    songs_tab_catalog_btn.add_css_class("seg-btn");
+    songs_tab_catalog_btn.add_css_class("seg-on");
+    songs_tab_catalog_btn.set_hexpand(true);
+    songs_tab_catalog_btn.set_focusable(false);
+    songs_tab_catalog_btn.set_focus_on_click(false);
+    let app_tc = app.clone();
+    songs_tab_catalog_btn.connect_clicked(move |_| {
+        set_songs_dialog_tab(&app_tc, SongsDialogTab::Catalog);
+    });
+
+    let songs_tab_playlists_btn = Button::with_label("Playlists (0)");
+    songs_tab_playlists_btn.add_css_class("seg-btn");
+    songs_tab_playlists_btn.set_hexpand(true);
+    songs_tab_playlists_btn.set_focusable(false);
+    songs_tab_playlists_btn.set_focus_on_click(false);
+    let app_tp = app.clone();
+    songs_tab_playlists_btn.connect_clicked(move |_| {
+        set_songs_dialog_tab(&app_tp, SongsDialogTab::Playlists);
+    });
+
+    songs_seg.append(&songs_tab_catalog_btn);
+    songs_seg.append(&songs_tab_playlists_btn);
+
+    let songs_close_btn = Button::with_label("×");
+    songs_close_btn.add_css_class("edit-del");
+    songs_close_btn.set_focusable(false);
+    songs_close_btn.set_focus_on_click(false);
+    songs_close_btn.set_tooltip_text(Some("Close"));
+    let app_sc = app.clone();
+    songs_close_btn.connect_clicked(move |_| set_songs_open(&app_sc, false));
+
+    songs_hdr.append(&songs_seg);
+    songs_hdr.append(&songs_close_btn);
+    songs_drawer.append(&songs_hdr);
+
+    let songs_catalog_pane = gtk4::Box::new(Orientation::Vertical, 6);
     let songs_scroll = ScrolledWindow::new();
     songs_scroll.add_css_class("edit-scroll");
     songs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -2237,10 +2295,10 @@ fn render_song_info(
     songs_scroll.set_focusable(false);
     let songs_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
     songs_scroll.set_child(Some(&songs_rows_box));
-    songs_drawer.append(&songs_scroll);
+    songs_catalog_pane.append(&songs_scroll);
     let songs_link_box = gtk4::Box::new(Orientation::Vertical, 4);
     songs_link_box.set_visible(false);
-    songs_drawer.append(&songs_link_box);
+    songs_catalog_pane.append(&songs_link_box);
 
     let songs_add_btn = Button::with_label("+ Add / Separate Song");
     songs_add_btn.add_css_class("song-add-btn");
@@ -2251,10 +2309,17 @@ fn render_song_info(
         set_songs_open(&app_sab, false);
         open_stem_dialog(&app_sab, None);
     });
-    songs_drawer.append(&songs_add_btn);
+    songs_catalog_pane.append(&songs_add_btn);
+    songs_drawer.append(&songs_catalog_pane);
+
+    let playlists_pane = build_playlists_tab(app);
+    songs_drawer.append(&playlists_pane);
 
     let player_ov = build_player(app, &song);
     root_box.append(&player_ov);
+
+    let playlist_queue_popover = build_playlist_queue_popover(app);
+    let session_summary_overlay = build_session_summary_overlay(app);
 
     let card_overlay = Overlay::new();
     card_overlay.set_child(Some(&root_box));
@@ -2262,6 +2327,10 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
+    card_overlay.add_overlay(&playlist_queue_popover);
+    card_overlay.set_measure_overlay(&playlist_queue_popover, false);
+    card_overlay.add_overlay(&session_summary_overlay);
+    card_overlay.set_measure_overlay(&session_summary_overlay, false);
     {
         let mut a = app.borrow_mut();
         a.licks.hub_btn = Some(practice_hub_btn);
@@ -2294,10 +2363,14 @@ fn render_song_info(
         a.height_preset_btns = height_preset_btns;
         a.rec_port_entry = Some(rec_port_entry);
         a.songs_drawer = Some(songs_drawer);
+        a.songs_tab_catalog_btn = Some(songs_tab_catalog_btn);
+        a.songs_tab_playlists_btn = Some(songs_tab_playlists_btn);
+        a.songs_catalog_pane = Some(songs_catalog_pane);
         a.songs_scroll = Some(songs_scroll);
         a.songs_rows_box = Some(songs_rows_box);
         a.songs_link_box = Some(songs_link_box);
         a.songs_add_btn = Some(songs_add_btn);
+        refresh_songs_dialog_tabs(&a);
         refresh_songs_add_btn(&a);
         a.layout = Some(lkey);
         a.size = (init_card_w, init_card_h);
