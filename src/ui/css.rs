@@ -577,4 +577,52 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .recall-toast.recall-toast-err {
     color: #f28480;
 }
+.recall-mode-tab {
+    font: 700 11px sans-serif;
+    min-height: 24px;
+}
+.recall-icon-btn {
+    min-width: 28px;
+    padding: 0 6px;
+}
+.recall-inst-btn {
+    padding: 0 7px;
+}
+.recall-ctx-chip {
+    background: #232328;
+    color: #a8a8b2;
+    border: 1px solid #3a3a42;
+    border-radius: 6px;
+    font: 600 10px sans-serif;
+    min-height: 24px;
+    padding: 0 7px;
+}
+.recall-ctx-chip:hover {
+    background: #2e2e36;
+    color: #efefef;
+}
+.recall-ctx-chip.chip-on {
+    background: rgba(92, 189, 184, 0.16);
+    border-color: rgba(92, 189, 184, 0.55);
+    color: #79dad5;
+}
+.recall-toast-row {
+    background: #141416;
+    border: 1px solid #2c2c34;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+.recall-undo-btn {
+    background: rgba(235, 87, 82, 0.18);
+    color: #ff9c98;
+    border: 1px solid rgba(235, 87, 82, 0.45);
+    border-radius: 5px;
+    font: 700 10px sans-serif;
+    min-height: 22px;
+    padding: 0 8px;
+}
+.recall-undo-btn:hover {
+    background: rgba(235, 87, 82, 0.32);
+    color: #ffffff;
+}
 "#;
