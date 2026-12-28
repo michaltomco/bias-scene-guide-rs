@@ -10,6 +10,7 @@ PURE_DOMAIN_MODULES=(
   "src/audio_settings.rs"
   "src/playback_coordinator.rs"
   "src/practice_groove.rs"
+  "src/practice_routine.rs"
   "src/prefs.rs"
   "src/setup_session.rs"
   "src/toolbar_dropdowns.rs"

@@ -123,6 +123,8 @@ struct MpvState {
     worker_busy: bool,
     force_poll: bool,
     poll_seq: u64,
+    eof_seq: u64,
+    eof_latched: bool,
     crash_logged: bool,
     shutdown: bool,
 }
@@ -139,6 +141,7 @@ impl MpvState {
         self.has_pos_mono = true;
         self.seek_target = Some(target);
         self.seek_guard_until = Some(Instant::now() + Duration::from_millis(POST_SEEK_GUARD_MS));
+        self.eof_latched = false;
         target
     }
 }
@@ -245,6 +248,8 @@ pub struct MpvSnapshot {
     pub mode: String,
     pub speed: f64,
     pub pos_mono: Option<Instant>,
+    #[allow(dead_code)] // Consumed by Playlist auto-next wiring in follow-up ticket #110.
+    pub eof_seq: u64,
 }
 
 impl MpvSnapshot {
@@ -304,6 +309,8 @@ impl MpvPlayer {
                 worker_busy: false,
                 force_poll: false,
                 poll_seq: 0,
+                eof_seq: 0,
+                eof_latched: false,
                 crash_logged: false,
                 shutdown: false,
             }),
@@ -364,6 +371,7 @@ impl MpvPlayer {
             } else {
                 None
             },
+            eof_seq: st.eof_seq,
         }
     }
 
@@ -432,6 +440,7 @@ impl MpvPlayer {
         st.duration = fallback_duration;
         st.seek_target = None;
         st.seek_guard_until = None;
+        st.eof_latched = false;
         st.loop_a = None;
         st.loop_b = None;
         st.loop_file = false;
@@ -577,6 +586,7 @@ impl MpvPlayer {
         st.loop_a = Some(a);
         st.loop_b = Some(b);
         st.loop_file = false;
+        st.eof_latched = false;
         if seek {
             st.pos = a;
             st.pos_mono = Instant::now();
@@ -605,6 +615,7 @@ impl MpvPlayer {
         let mut st = self.inner.shared.state.lock().unwrap();
         st.seek_target = None;
         st.seek_guard_until = None;
+        st.eof_latched = false;
         st.loop_a = None;
         st.loop_b = None;
         st.loop_file = keep_file_loop;
@@ -686,6 +697,7 @@ mod tests {
             mode: "full".to_string(),
             speed,
             pos_mono: Some(base_mono),
+            eof_seq: 0,
         };
         let p_paused = mk(false, 1.5).extrapolated_pos();
         assert!((p_paused - 10.0).abs() < 1e-9);

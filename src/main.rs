@@ -12,6 +12,7 @@ mod mpv;
 mod playback_coordinator;
 mod practice_groove;
 mod practice_rec;
+mod practice_routine;
 mod prefs;
 mod rec_audio;
 mod rec_engine;

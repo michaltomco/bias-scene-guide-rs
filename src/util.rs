@@ -31,6 +31,16 @@ pub fn playalong_dir_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/playalong")
 }
 
+#[allow(dead_code)] // Consumed by Practice Routine UI wiring in follow-up ticket #110.
+pub fn routines_file_path() -> PathBuf {
+    home_dir().join("Documents/BIAS-FX2/routines.json")
+}
+
+#[allow(dead_code)] // Consumed by Playlist UI wiring in follow-up ticket #110.
+pub fn playlists_file_path() -> PathBuf {
+    home_dir().join("Documents/BIAS-FX2/playlists.json")
+}
+
 pub fn ctl_sock_path() -> PathBuf {
     runtime_dir().join("fretline-ctl.sock")
 }

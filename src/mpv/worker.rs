@@ -539,15 +539,21 @@ fn worker_poll_once(shared: &SharedMpv, transport: &mut dyn MpvTransport) {
         }
         if let Some(ref r) = eof_r
             && r.get("error").and_then(|v| v.as_str()) == Some("success")
-            && r.get("data").and_then(|v| v.as_bool()) == Some(true)
+            && let Some(eof_reached) = r.get("data").and_then(|v| v.as_bool())
         {
-            if let (Some(a), true) = (st.loop_a, st.playing) {
-                st.pos = a;
-                st.pos_mono = Instant::now();
-                st.has_pos_mono = true;
-                wrap_loop_a = Some(a);
+            if eof_reached {
+                if let (Some(a), true) = (st.loop_a, st.playing) {
+                    st.pos = a;
+                    st.pos_mono = Instant::now();
+                    st.has_pos_mono = true;
+                    wrap_loop_a = Some(a);
+                } else if !st.eof_latched {
+                    st.eof_latched = true;
+                    st.playing = false;
+                    st.eof_seq += 1;
+                }
             } else {
-                st.playing = false;
+                st.eof_latched = false;
             }
         }
     }
@@ -1249,6 +1255,69 @@ mod tests {
         let cmds = fake.lock().unwrap().commands.clone();
         assert!(cmds.contains(&json!(["seek", 10.0, "absolute", "exact"])));
         assert!(cmds.contains(&json!(["set_property", "pause", false])));
+        assert_eq!(
+            p.snapshot().eof_seq,
+            0,
+            "active A-B loop wrap must not increment eof_seq"
+        );
+        p.stop_and_close();
+    }
+
+    #[test]
+    fn test_worker_eof_seq_rising_edge_latch_and_resets() {
+        let (p, fake) = make_fake_player();
+        load_ready_song(&p, "song-eof-1");
+        p.resume();
+        p.flush();
+        assert_eq!(p.snapshot().eof_seq, 0);
+        assert!(p.snapshot().playing);
+
+        // Rising edge: eof-reached=true increments eof_seq once and stops playing.
+        {
+            let mut fst = fake.lock().unwrap();
+            fst.pause = false;
+            fst.eof_reached = true;
+        }
+        p.trigger_poll();
+        assert_eq!(p.snapshot().eof_seq, 1);
+        assert!(!p.snapshot().playing);
+
+        // Staying at eof-reached=true must NOT increment eof_seq again.
+        p.trigger_poll();
+        assert_eq!(p.snapshot().eof_seq, 1);
+
+        // Clearing eof-reached=false resets the latch, so next true increments eof_seq.
+        fake.lock().unwrap().eof_reached = false;
+        p.trigger_poll();
+        assert_eq!(p.snapshot().eof_seq, 1);
+        fake.lock().unwrap().eof_reached = true;
+        p.trigger_poll();
+        assert_eq!(p.snapshot().eof_seq, 2);
+
+        // seek resets eof_latched.
+        p.seek(5.0);
+        p.flush();
+        fake.lock().unwrap().eof_reached = true;
+        p.trigger_poll();
+        assert_eq!(p.snapshot().eof_seq, 3);
+
+        // set_ab_loop resets eof_latched (while paused so no wrap occurs).
+        p.set_ab_loop(1.0, 10.0, false, false);
+        p.flush();
+        {
+            let mut fst = fake.lock().unwrap();
+            fst.pause = true;
+            fst.eof_reached = true;
+        }
+        p.trigger_poll();
+        assert_eq!(p.snapshot().eof_seq, 4);
+
+        // load_song resets eof_latched while preserving monotonic eof_seq.
+        load_ready_song(&p, "song-eof-2");
+        fake.lock().unwrap().eof_reached = true;
+        p.trigger_poll();
+        assert_eq!(p.snapshot().eof_seq, 5);
+
         p.stop_and_close();
     }
 
