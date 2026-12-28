@@ -1,21 +1,7 @@
 use super::*;
 
 pub(super) fn current_tab_beat_grid(a: &App) -> Option<metronome::BeatGrid> {
-    let dur = if a.pb().duration_s > 0.0 {
-        a.pb().duration_s
-    } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-    };
-    if let (Some(score), false) = (a.tab_score.as_ref(), a.tab_slots.is_empty()) {
-        Some(metronome::build_beat_grid_from_tabs(
-            score,
-            &a.tab_slots,
-            a.tab_part_idx,
-            dur,
-        ))
-    } else {
-        None
-    }
+    a.tabs_session.cached_beat_grid().cloned()
 }
 
 pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
@@ -729,48 +715,29 @@ pub(super) fn sync_tab_loops(a: &App) {
 }
 
 pub(super) fn refresh_tab_loop_widgets(a: &App) {
-    let (btn_lbl, active, clear_vis, pick_active, pending) = match a.tab_loop_pick {
-        TabLoopPick::Idle => (
-            "Pick Loop".to_string(),
-            a.pb().loop_range.is_some(),
-            a.pb().loop_range.is_some(),
-            false,
-            None,
-        ),
-        TabLoopPick::PickStart => ("Pick start beat…".to_string(), true, false, true, None),
-        TabLoopPick::PickEnd {
-            bar_num,
-            beat,
-            start_t,
-            end_t,
-        } => (
-            format!("Bar {}.{} → pick end…", bar_num, beat),
-            true,
-            false,
-            true,
-            Some((start_t, end_t)),
-        ),
-    };
+    let ui = a
+        .tabs_session
+        .loop_pick_ui_state(a.pb().loop_range.is_some());
     if let Some(ref b) = a.tab_loop_btn {
-        b.set_label(&btn_lbl);
-        if active {
+        b.set_label(&ui.label);
+        if ui.active {
             b.add_css_class("tab-on");
         } else {
             b.remove_css_class("tab-on");
         }
     }
     if let Some(ref cb) = a.tab_loop_clear_btn {
-        cb.set_visible(clear_vis);
+        cb.set_visible(ui.show_clear);
     }
     sync_tab_loops(a);
     if let Some(ref tc) = a.tab_canvas {
-        tc.set_bar_pick_mode(pick_active, pending);
+        tc.set_bar_pick_mode(ui.pick_mode, ui.pending_range);
     }
 }
 
 pub(super) fn cancel_tab_loop_pick(a: &mut App) {
-    if a.tab_loop_pick != TabLoopPick::Idle {
-        a.tab_loop_pick = TabLoopPick::Idle;
+    let plan = a.tabs_session.cancel_loop_pick();
+    if plan.refresh_tab_loop_widgets {
         refresh_tab_loop_widgets(a);
     }
 }
@@ -778,29 +745,11 @@ pub(super) fn cancel_tab_loop_pick(a: &mut App) {
 pub(super) fn handle_tab_beat_pick(app: &Rc<RefCell<App>>, pick: BeatPick) {
     let range_to_apply = {
         let mut a = app.borrow_mut();
-        match a.tab_loop_pick {
-            TabLoopPick::Idle => None,
-            TabLoopPick::PickStart => {
-                a.tab_loop_pick = TabLoopPick::PickEnd {
-                    bar_num: pick.bar_number,
-                    beat: pick.beat,
-                    start_t: pick.start_t,
-                    end_t: pick.end_t,
-                };
-                refresh_tab_loop_widgets(&a);
-                None
-            }
-            TabLoopPick::PickEnd {
-                start_t: a_s,
-                end_t: a_e,
-                ..
-            } => {
-                a.tab_loop_pick = TabLoopPick::Idle;
-                let (lo, hi) = (a_s.min(pick.start_t), a_e.max(pick.end_t));
-                refresh_tab_loop_widgets(&a);
-                Some((lo, hi))
-            }
+        let (plan, range) = a.tabs_session.pick_beat(pick);
+        if plan.refresh_tab_loop_widgets {
+            refresh_tab_loop_widgets(&a);
         }
+        range
     };
     if let Some((s, e)) = range_to_apply {
         add_loop_from_range(app, s, e, true, None);

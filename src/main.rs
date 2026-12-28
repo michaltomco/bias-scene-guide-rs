@@ -27,6 +27,7 @@ mod song_catalog;
 mod stems;
 mod sync_data;
 mod tab_view;
+mod tabs_session;
 mod toolbar_dropdowns;
 mod tuner;
 mod ui;

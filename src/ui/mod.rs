@@ -37,7 +37,7 @@ use crate::RecordLaunchRequest;
 use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
 use crate::bias_library::{self, BiasLibrary};
-use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
+use crate::gp_parser::SyncAnchor;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
@@ -58,6 +58,10 @@ use crate::song_catalog::{
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
 use crate::tab_view::{BeatPick, TabCanvas};
+use crate::tabs_session::{
+    TabsLoadRequest, TabsScoreKey, TabsSession, TabsUpdatePlan, clamp_playhead_pos,
+    map_record_playhead,
+};
 use crate::toolbar_dropdowns::{
     DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, HOVER_CLOSE_DELAY_MS,
     ToolbarDropdown, ToolbarDropdownManager, compute_floating_dropdown_pos,
@@ -251,30 +255,7 @@ fn reorder_preset_set_members(members: &mut [String], idx: usize, delta: isize) 
     true
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TabsLoadAction {
-    Skip,
-    RecomputeSlots,
-    ParseFile,
-}
-
 type RawBackingCache = BTreeMap<(String, String), (Arc<Vec<f32>>, WaveformPeaks)>;
-
-fn plan_song_tabs_load(
-    force_reload: bool,
-    has_score: bool,
-    cached_key: Option<&(String, PathBuf, Option<u64>)>,
-    next_key: &(String, PathBuf, Option<u64>),
-) -> TabsLoadAction {
-    if !force_reload && cached_key == Some(next_key) {
-        return if has_score {
-            TabsLoadAction::RecomputeSlots
-        } else {
-            TabsLoadAction::Skip
-        };
-    }
-    TabsLoadAction::ParseFile
-}
 
 #[derive(Clone, Debug, PartialEq)]
 struct TimelineLoopBrackets {
@@ -321,18 +302,6 @@ struct LayoutKey {
     tracks: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum TabLoopPick {
-    Idle,
-    PickStart,
-    PickEnd {
-        bar_num: i32,
-        beat: usize,
-        start_t: f64,
-        end_t: f64,
-    },
-}
-
 pub struct App {
     win: Window,
     main_loop: glib::MainLoop,
@@ -372,15 +341,7 @@ pub struct App {
     tabs_settings_open: bool,
     tab_parts_open: bool,
 
-    tab_score: Option<TabScore>,
-    tab_score_key: Option<(String, PathBuf, Option<u64>)>,
-    tab_base_slots: Vec<PlaybackSlot>,
-    tab_slots: Vec<PlaybackSlot>,
-    tab_part_idx: usize,
-    tab_view_sig: Option<String>,
-    tab_smooth_pos: f64,
-    tab_smooth_frame_us: i64,
-    tab_clock_rate: f64,
+    tabs_session: TabsSession,
     anim_active: bool,
     tick_id: Option<SourceId>,
 
@@ -510,7 +471,6 @@ pub struct App {
     tab_offset_entry: Option<Entry>,
     tab_anchors_box: Option<gtk4::Box>,
     tab_status_lbl: Option<Label>,
-    tab_loop_pick: TabLoopPick,
     tab_loop_btn: Option<Button>,
     tab_loop_clear_btn: Option<Button>,
 
@@ -932,35 +892,22 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             if let Some(ref ab) = a.auto_btn {
                 ab.set_sensitive(plan.auto_btn_sensitive);
             }
-            if let Some(pi) = plan.preferred_tab_part {
-                if let Some(ref sc) = a.tab_score
-                    && pi < sc.parts.len()
-                    && a.tab_part_idx != pi
-                {
-                    a.tab_part_idx = pi;
-                    recompute_tab_slots(&mut a);
-                }
-            } else if plan.clear_tab_part_to_default {
-                let default_pi = a.tab_score.as_ref().map(|score| {
-                    a.setup_session
-                        .song()
-                        .and_then(|s| s.tabs.default_part)
-                        .or_else(|| {
-                            score
-                                .parts
-                                .iter()
-                                .find(|p| p.name.to_ascii_lowercase().contains("bass"))
-                                .map(|p| p.index)
-                        })
-                        .unwrap_or(0)
-                        .min(score.parts.len().saturating_sub(1))
-                });
-                if let Some(pi) = default_pi
-                    && a.tab_part_idx != pi
-                {
-                    a.tab_part_idx = pi;
-                    recompute_tab_slots(&mut a);
-                }
+            if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
+                && let Some(song) = a.setup_session.song().cloned()
+            {
+                let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                let dur = if a.pb().duration_s > 0.0 {
+                    a.pb().duration_s
+                } else {
+                    song.duration
+                };
+                let tabs_plan = a.tabs_session.apply_part_preference(
+                    plan.preferred_tab_part,
+                    song.tabs.default_part,
+                    &tcfg,
+                    dur,
+                );
+                execute_tabs_plan(&mut a, tabs_plan);
             }
             if plan.refresh_edit_set_bar {
                 refresh_edit_set_bar(&a);
@@ -1403,37 +1350,31 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
 }
 
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
-    a.tab_smooth_pos = pos.unwrap_or(a.pb().position_s);
-    a.tab_smooth_frame_us = 0;
-    a.tab_clock_rate = a.player.speed();
+    let target = pos.unwrap_or(a.pb().position_s);
+    let speed = a.player.speed();
+    a.tabs_session.snap_playhead(target, speed);
 }
 
 fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
     let Some(ref tc) = a.tab_canvas else {
         return;
     };
-    if !a.tabs_open || a.tab_score.is_none() {
+    if !a.tabs_open || !a.tabs_session.has_score() {
         return;
     }
-    let mut pos = if interpolated {
-        a.tab_smooth_pos
+    let raw_pos = if interpolated {
+        a.tabs_session.smooth_pos()
     } else {
         a.display_pos()
     };
     let in_preroll =
         a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
-    if let (Some((la, lb)), false) = (a.pb().loop_range, in_preroll) {
-        pos = pos.clamp(la, (lb - 0.005).max(la));
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
-        let dur = if a.pb().duration_s > 0.0 {
-            a.pb().duration_s
-        } else {
-            a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-        };
-        if dur > 0.0 {
-            pos = pos.clamp(0.0, dur);
-        }
-    }
+        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+    };
+    let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
     tc.set_state(pos);
 }
 
@@ -1444,7 +1385,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             || !a.tabs_open
             || !a.pb().playing
             || !a.win.is_visible()
-            || a.tab_score.is_none()
+            || !a.tabs_session.has_score()
         {
             return;
         }
@@ -1459,61 +1400,32 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 || !a.tabs_open
                 || !a.pb().playing
                 || !a.win.is_visible()
-                || a.tab_score.is_none()
+                || !a.tabs_session.has_score()
             {
                 a.anim_active = false;
-                a.tab_smooth_frame_us = 0;
-                a.tab_clock_rate = 1.0;
+                a.tabs_session.reset_playhead_clock();
                 return ControlFlow::Break;
             }
-            let ft_us = fc.frame_time();
-            let dt = if a.tab_smooth_frame_us > 0 {
-                ((ft_us - a.tab_smooth_frame_us) as f64 / 1_000_000.0).clamp(0.0, 0.05)
-            } else {
-                0.0
-            };
-            a.tab_smooth_frame_us = ft_us;
             let snap = a.player.snapshot();
             if !snap.playing {
                 a.anim_active = false;
-                a.tab_smooth_frame_us = 0;
-                a.tab_clock_rate = 1.0;
+                a.tabs_session.reset_playhead_clock();
                 return ControlFlow::Break;
             }
             let base_speed = crate::mpv::clamp_speed(snap.speed);
-            let audio_pos = snap.extrapolated_pos();
-            let err = audio_pos - a.tab_smooth_pos;
-            if err.abs() > 0.22 * base_speed.max(0.5) {
-                a.tab_smooth_pos = audio_pos;
-                a.tab_clock_rate = base_speed;
-            } else {
-                let target_rate = if err.abs() <= 0.018 {
-                    base_speed
-                } else {
-                    (base_speed + 0.35 * (err - 0.018f64.copysign(err)))
-                        .clamp(base_speed * 0.97, base_speed * 1.03)
-                };
-                a.tab_clock_rate += 0.08 * (target_rate - a.tab_clock_rate);
-                a.tab_smooth_pos += dt * a.tab_clock_rate;
-            }
-            let mut pos = a.tab_smooth_pos;
-            let lr = a.pb().loop_range;
+            let raw_pos =
+                a.tabs_session
+                    .step_playhead(fc.frame_time(), snap.extrapolated_pos(), base_speed);
             let in_preroll =
                 a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
-            if let (Some((la, lb)), false) = (lr, in_preroll) {
-                pos = pos.clamp(la, (lb - 0.005).max(la));
+            let dur = if snap.duration > 0.0 {
+                snap.duration
+            } else if a.pb().duration_s > 0.0 {
+                a.pb().duration_s
             } else {
-                let dur = if snap.duration > 0.0 {
-                    snap.duration
-                } else if a.pb().duration_s > 0.0 {
-                    a.pb().duration_s
-                } else {
-                    a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-                };
-                if dur > 0.0 {
-                    pos = pos.clamp(0.0, dur);
-                }
-            }
+                a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+            };
+            let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
             if let Some(ref tc) = a.tab_canvas {
                 tc.set_state(pos);
             }
@@ -1776,11 +1688,11 @@ fn render_song_info(
             if let Some(ref ab) = a.auto_btn {
                 ab.set_sensitive(!a.setup_session.markers().is_empty());
             }
-            let prev_tab_sig = a.tab_view_sig.clone();
-            let had_tab_score = a.tab_score.is_some();
+            let prev_tab_sig = a.tabs_session.view_sig().map(|s| s.to_string());
+            let had_tab_score = a.tabs_session.has_score();
             ensure_tabs_for_saved_loops(&mut a);
-            let tabs_changed =
-                a.tab_view_sig != prev_tab_sig || a.tab_score.is_some() != had_tab_score;
+            let tabs_changed = a.tabs_session.view_sig() != prev_tab_sig.as_deref()
+                || a.tabs_session.has_score() != had_tab_score;
             if loops_changed
                 || (tabs_changed && a.pb().loop_enabled && a.pb().selected_loop_id.is_some())
             {
@@ -1812,23 +1724,22 @@ fn render_song_info(
             rebuild_loop_rows(app);
         }
         if tabs_op {
-            let pref = {
-                let a = app.borrow();
-                let slug = a
-                    .setup_session
-                    .song()
-                    .map(|s| s.slug.as_str())
-                    .unwrap_or("");
-                a.active_tab_part_key()
-                    .and_then(|k| a.catalog.preferred_tabs_part(slug, &k))
-            };
-            if let Some(pi) = pref {
+            {
                 let mut a = app.borrow_mut();
-                if let Some(ref sc) = a.tab_score
-                    && pi < sc.parts.len()
-                {
-                    a.tab_part_idx = pi;
-                    recompute_tab_slots(&mut a);
+                if let Some(song) = a.setup_session.song().cloned() {
+                    let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                    let pref = a
+                        .active_tab_part_key()
+                        .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k));
+                    let dur = if a.pb().duration_s > 0.0 {
+                        a.pb().duration_s
+                    } else {
+                        song.duration
+                    };
+                    let tabs_plan =
+                        a.tabs_session
+                            .apply_part_preference(pref, tcfg.default_part, &tcfg, dur);
+                    execute_tabs_plan(&mut a, tabs_plan);
                 }
             }
             refresh_tabs_widgets(app);
@@ -1870,7 +1781,6 @@ fn render_song_info(
         a.tabs_open = false;
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
-        a.tab_loop_pick = TabLoopPick::Idle;
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
@@ -2325,6 +2235,7 @@ fn render_song_info(
 
 #[cfg(test)]
 fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metronome::BeatGrid {
+    use crate::gp_parser::{PlaybackSlot, TabScore};
     let mut measures = Vec::new();
     let mut slots = Vec::new();
     for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
@@ -2443,63 +2354,6 @@ mod tests {
             resolve_timeline_loop_brackets(true, &loops, Some("l1"), Some(&shifted_grid));
         assert_eq!(on_shifted.active, Some((1.5, 9.5)));
         assert_eq!(on_shifted.inactive, vec![(16.0, 24.0)]);
-    }
-
-    #[test]
-    fn test_plan_song_tabs_load_cache_and_retry_behavior() {
-        let key_v1 = (
-            "schism".to_string(),
-            PathBuf::from("/tmp/schism.gp5"),
-            Some(100),
-        );
-        let key_v2 = (
-            "schism".to_string(),
-            PathBuf::from("/tmp/schism.gp5"),
-            Some(200),
-        );
-        let other_song = (
-            "lateralus".to_string(),
-            PathBuf::from("/tmp/lat.gp5"),
-            Some(100),
-        );
-
-        // First access before opening Tabs -> parse file
-        assert_eq!(
-            plan_song_tabs_load(false, false, None, &key_v1),
-            TabsLoadAction::ParseFile
-        );
-
-        // Cached valid score for same (slug, path, mtime) -> recompute slots only
-        assert_eq!(
-            plan_song_tabs_load(false, true, Some(&key_v1), &key_v1),
-            TabsLoadAction::RecomputeSlots
-        );
-
-        // Cached failed/missing attempt for same (slug, path, mtime) -> skip retrying
-        assert_eq!(
-            plan_song_tabs_load(false, false, Some(&key_v1), &key_v1),
-            TabsLoadAction::Skip
-        );
-
-        // Force reload retries even when failed attempt was cached
-        assert_eq!(
-            plan_song_tabs_load(true, false, Some(&key_v1), &key_v1),
-            TabsLoadAction::ParseFile
-        );
-
-        // Changed mtime or Song slug -> parse again
-        assert_eq!(
-            plan_song_tabs_load(false, true, Some(&key_v1), &key_v2),
-            TabsLoadAction::ParseFile
-        );
-        assert_eq!(
-            plan_song_tabs_load(false, false, Some(&key_v1), &key_v2),
-            TabsLoadAction::ParseFile
-        );
-        assert_eq!(
-            plan_song_tabs_load(false, true, Some(&key_v1), &other_song),
-            TabsLoadAction::ParseFile
-        );
     }
 
     #[test]

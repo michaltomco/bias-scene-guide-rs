@@ -436,7 +436,8 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
             .song()
             .map(|s| s.duration)
             .unwrap_or(start + 20.0);
-        match session.add_loop(start, dur, &a.tab_slots) {
+        let slots = a.tabs_session.timed_slots().to_vec();
+        match session.add_loop(start, dur, &slots) {
             Ok(added) => {
                 let idx = session
                     .loops()
@@ -509,6 +510,26 @@ pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
     app.borrow_mut().syncing_rec_controls = false;
 }
 
+pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
+    let lp_opt = a.active_rec_loop();
+    let has_tab = a.tabs_session.has_score();
+    let win_opt = lp_opt.and_then(|s| s.song_start_s.map(|ss| (ss, ss + s.duration_s)));
+    let show_strip = a.rec_open() && a.rec_tabs_visible && has_tab && win_opt.is_some();
+    let slice_opt = win_opt.and_then(|(ss, se)| a.tabs_session.record_window_slice(ss, se));
+    let part_opt = slice_opt
+        .as_ref()
+        .map(|sl| sl.part.clone())
+        .or_else(|| a.tabs_session.active_part().cloned());
+    let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
+    if let Some(ref rtc) = a.rec_tab_canvas {
+        if show_strip {
+            rtc.set_data(part_opt, sliced_slots, true);
+        } else {
+            rtc.set_data(None, Vec::new(), true);
+        }
+    }
+}
+
 pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
     let (
         has_tab,
@@ -529,25 +550,23 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
     ) = {
         let a = app.borrow();
         let lp_opt = a.active_rec_loop();
-        let has_tab = a.tab_score.is_some();
+        let has_tab = a.tabs_session.has_score();
         let win_opt = lp_opt.and_then(|s| s.song_start_s.map(|ss| (ss, ss + s.duration_s)));
         let has_window = win_opt.is_some();
         let show_strip = a.rec_open() && a.rec_tabs_visible && has_tab && has_window;
-        let part_opt = a
-            .tab_score
+        let slice_opt = win_opt.and_then(|(ss, se)| a.tabs_session.record_window_slice(ss, se));
+        let part_opt = slice_opt
             .as_ref()
-            .and_then(|sc| sc.parts.get(a.tab_part_idx).cloned());
+            .map(|sl| sl.part.clone())
+            .or_else(|| a.tabs_session.active_part().cloned());
         let part_name = part_opt
             .as_ref()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "Part".to_string());
-        let sliced_slots = match (has_tab, win_opt) {
-            (true, Some((ss, se))) => rec_audio::slice_slots_for_window(&a.tab_slots, ss, se),
-            _ => Vec::new(),
-        };
+        let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
         let all_parts: Vec<(usize, String)> = a
-            .tab_score
-            .as_ref()
+            .tabs_session
+            .score()
             .map(|sc| sc.parts.iter().map(|p| (p.index, p.name.clone())).collect())
             .unwrap_or_default();
         (
@@ -564,7 +583,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             a.rec_tabs_box.clone(),
             a.rec_tab_part_btn.clone(),
             a.rec_tab_canvas.clone(),
-            a.tab_part_idx,
+            a.tabs_session.part_idx(),
             all_parts,
         )
     };
@@ -761,7 +780,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
         if a.setup_session.song().is_none() {
             return;
         }
-        if a.tab_score.is_none() {
+        if !a.tabs_session.has_score() {
             load_song_tabs_state(&mut a, false);
         }
         let max_sc = rec_seed_max_scenes(
@@ -773,7 +792,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
             a.active_scene_capacity(),
         );
         let Some(seed) = a.setup_session.build_recording_seed_input(
-            &a.tab_slots,
+            a.tabs_session.timed_slots(),
             a.pb().loop_range,
             max_sc,
             a.rec_explicit_dir.clone(),
@@ -1321,7 +1340,7 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                     a.rec_tab_canvas.as_ref(),
                 ) && let Some(ss) = lp.song_start_s
                 {
-                    let song_pos = ss + (pos - layout.prefix_s).max(0.0);
+                    let song_pos = map_record_playhead(ss, pos, layout.prefix_s);
                     rtc.set_state(song_pos);
                 }
             }

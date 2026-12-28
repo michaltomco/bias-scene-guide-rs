@@ -541,7 +541,7 @@ pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones });
     let refresh_parts = {
         let a = app.borrow();
-        a.tab_parts_open && a.tab_score.is_some()
+        a.tab_parts_open && a.tabs_session.has_score()
     };
     if refresh_parts {
         refresh_tabs_widgets(app);
@@ -630,7 +630,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
                 if snap.playing && !was_playing {
                     snap_tab_clock(&mut a, Some(snap.pos));
                 } else if !snap.playing {
-                    a.tab_smooth_pos = snap.pos;
+                    a.tabs_session.set_paused_playhead(snap.pos);
                 }
             }
             follow
@@ -663,11 +663,11 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
         a.setup_session.song().map(|s| s.duration).unwrap_or(180.0)
     };
     let fb_bpm = resolve_fallback_bpm(a);
-    let has_tabs = a.tab_score.is_some() && !a.tab_slots.is_empty();
+    let has_tabs = a.tabs_session.has_score() && !a.tabs_session.timed_slots().is_empty();
     let base_beats = metronome::build_beat_schedule(
-        a.tab_score.as_ref(),
-        &a.tab_slots,
-        a.tab_part_idx,
+        a.tabs_session.score(),
+        a.tabs_session.timed_slots(),
+        a.tabs_session.part_idx(),
         fb_bpm,
         dur,
     );
@@ -676,7 +676,7 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
         .song()
         .map(|s| s.slug.clone())
         .unwrap_or_default();
-    let tab_sig = a.tab_view_sig.clone().unwrap_or_default();
+    let tab_sig = a.tabs_session.view_sig().unwrap_or_default();
     let cache_key = format!("{}|{}|{}", slug, has_tabs, tab_sig);
     let audio_path = a.setup_session.song().and_then(|s| {
         s.tracks
@@ -746,7 +746,7 @@ pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::ToggleMetronome);
         let on = a.pb().metronome_enabled;
-        if on && a.tab_score.is_none() {
+        if on && !a.tabs_session.has_score() {
             load_song_tabs_state(&mut a, false);
         }
         refresh_play_metronome_beats(&a);

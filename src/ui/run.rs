@@ -120,15 +120,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tabs_open: false,
         tabs_settings_open: false,
         tab_parts_open: false,
-        tab_score: None,
-        tab_score_key: None,
-        tab_base_slots: Vec::new(),
-        tab_slots: Vec::new(),
-        tab_part_idx: 0,
-        tab_view_sig: None,
-        tab_smooth_pos: 0.0,
-        tab_smooth_frame_us: 0,
-        tab_clock_rate: 1.0,
+        tabs_session: TabsSession::new(),
         anim_active: false,
         tick_id: None,
         root_box: None,
@@ -256,7 +248,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tab_offset_entry: None,
         tab_anchors_box: None,
         tab_status_lbl: None,
-        tab_loop_pick: TabLoopPick::Idle,
         tab_loop_btn: None,
         tab_loop_clear_btn: None,
         rec_input_port: prefs.rec_input_port.clone(),
@@ -496,7 +487,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 rebuild_lick_rows(&app_k);
                 return glib::Propagation::Stop;
             }
-            if app_k.borrow().tab_loop_pick != TabLoopPick::Idle {
+            if app_k.borrow().tabs_session.loop_pick() != crate::tabs_session::TabLoopPick::Idle {
                 cancel_tab_loop_pick(&mut app_k.borrow_mut());
                 return glib::Propagation::Stop;
             }
