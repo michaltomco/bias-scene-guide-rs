@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(dead_code)] // Legacy helper retained for #98 edit drawer migration.
 pub(super) fn set_timeline_inst(app: &Rc<RefCell<App>>, inst: &str) {
     if !TIMELINE_INST_KEYS.contains(&inst) {
         return;

@@ -244,6 +244,15 @@ impl SetupSession {
         self.playing
     }
 
+    /// Synchronizes runtime playback and BIAS window state from legacy UI
+    /// fields prior to executing a transition (removed when `#98` finishes
+    /// migrating all callers onto `SetupSession`).
+    pub fn sync_runtime_context(&mut self, playhead_pos: f64, playing: bool, bias_running: bool) {
+        self.playhead_pos = playhead_pos;
+        self.playing = playing;
+        self.bias_running = bias_running;
+    }
+
     pub fn scene_capacity(&self) -> i32 {
         self.active_setup.scene_capacity()
     }
@@ -1861,5 +1870,37 @@ mod tests {
 
         // Verify Timelines import isn't flagged unused.
         let _ = Timelines::default();
+    }
+
+    #[test]
+    fn sync_runtime_context_feeds_standalone_preset_selection_and_deduplicates_midi() {
+        let fx = TempFixture::new("sync_runtime_context");
+        let mut session = SetupSession::new(true);
+        let p_none = session.select_no_preset(&fx.catalog, &fx.presets, "pneuma");
+        assert!(p_none.clear_tab_part_to_default);
+        assert_eq!(p_none.midi_switch, None);
+
+        // Simulate legacy UI having moved playhead to 35.0s (Scene 3) while playing and BIAS running.
+        session.sync_runtime_context(35.0, true, true);
+        assert_eq!(session.playhead_pos(), 35.0);
+        assert!(session.playing());
+        assert!(session.bias_running());
+
+        let preset = fx.presets[0].clone(); // u_bass_1 (preferred_tab_part = 2 in TempFixture)
+        let plan =
+            session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", preset, |_| 4);
+
+        // Single deduplicated MIDI switch targeting the Auto-Switch Scene at 35.0s.
+        assert_eq!(
+            plan.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_bass_1".into(),
+                local_scene: Some(3),
+            })
+        );
+        assert_eq!(plan.preferred_tab_part, Some(2));
+        assert!(!plan.clear_tab_part_to_default);
+        assert_eq!(session.active_scene(), Some(3));
+        assert!(plan.prefs_patch.is_some());
     }
 }

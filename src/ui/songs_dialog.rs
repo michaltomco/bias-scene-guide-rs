@@ -189,99 +189,22 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 let member0_bank = set_row.member0_bank.clone();
                 ib.connect_clicked(move |_| {
                     set_songs_open(&app_p, false);
-                    let member0_uuid = set_clone.member_uuids.first().cloned().unwrap_or_default();
-                    let ik = set_clone.instrument.clone();
-                    let same = {
+                    let plan = {
                         let mut a = app_p.borrow_mut();
+                        let all_p = BiasLibrary::global().list_presets();
                         a.manual_slug = Some(sl_p.clone());
-                        a.active_preset_set = Some(set_clone.clone());
-                        a.preset_uuid = member0_uuid.clone();
-                        a.preset_name = set_clone.label.clone();
-                        a.preset_bank = member0_bank.clone();
-                        a.active_preset_linked_slug = sl_p.clone();
-                        a.last_song = sl_p.clone();
-                        a.last_preset_set_id = set_clone.id.clone();
-                        a.last_preset_uuid.clear();
-                        a.auto_last_key = None;
-                        save_current_prefs(&a);
-                        a.song.as_ref().map(|s| s.slug == sl_p).unwrap_or(false)
-                    };
-                    let will_auto_switch = if same {
-                        set_timeline_inst(&app_p, &ik);
-                        let (edit_open, loop_open, will_auto) = {
-                            let mut a = app_p.borrow_mut();
-                            let markers = a.active_timeline_markers();
-                            a.markers = markers.clone();
-                            a.edit_picker_row = None;
-                            a.auto_last_key = None;
-                            if let Some(ref ab) = a.auto_btn {
-                                ab.set_sensitive(!markers.is_empty());
-                            }
-                            refresh_edit_set_bar(&a);
-                            let will_auto = will_auto_switch_for_markers(a.auto_switch, &a.markers);
-                            (
-                                a.dropdowns.is_open(ToolbarDropdown::Edit),
-                                a.dropdowns.is_open(ToolbarDropdown::Looper),
-                                will_auto,
-                            )
-                        };
-                        if edit_open {
-                            rebuild_edit_rows(&app_p);
-                            schedule_reposition_toolbar_dropdowns(&app_p);
-                        }
-                        if loop_open {
-                            rebuild_loop_rows(&app_p);
-                        }
-                        let pref = {
-                            let a = app_p.borrow();
-                            let slug = a.song.as_ref().map(|s| s.slug.as_str()).unwrap_or("");
-                            a.active_tab_part_key()
-                                .and_then(|k| a.catalog.preferred_tabs_part(slug, &k))
-                        };
-                        if let Some(pi) = pref {
-                            let mut a = app_p.borrow_mut();
-                            if let Some(ref sc) = a.tab_score
-                                && pi < sc.parts.len()
-                            {
-                                a.tab_part_idx = pi;
-                                recompute_tab_slots(&mut a);
-                            }
-                        }
-                        if app_p.borrow().tabs_open {
-                            refresh_tabs_widgets(&app_p);
-                        }
-                        will_auto
-                    } else {
-                        let info_opt = {
-                            let a = app_p.borrow();
-                            a.catalog.load_song_by_slug(
+                        a.run_setup_transition(|session, catalog| {
+                            session.select_preset_set(
+                                catalog,
+                                &all_p,
                                 &sl_p,
-                                &BiasLibrary::global().list_presets(),
-                                &ik,
+                                set_clone.clone(),
+                                member0_bank.clone(),
+                                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
                             )
-                        };
-                        if let Some(info) = info_opt {
-                            render_song_info(&app_p, info, true, true, false);
-                            let a = app_p.borrow();
-                            will_auto_switch_for_markers(a.auto_switch, &a.markers)
-                        } else {
-                            false
-                        }
+                        })
                     };
-                    rebuild_scene_semaphore(&app_p);
-                    if !will_auto_switch && !member0_uuid.is_empty() {
-                        send_preset_midi(&member0_uuid);
-                    }
-                    {
-                        let mut a = app_p.borrow_mut();
-                        if a.bias_state != BiasWinState::Stopped {
-                            a.active_scene =
-                                Some(BiasLibrary::global().resolve_bias_scene(&member0_uuid));
-                            refresh_scene_btns(&a);
-                        }
-                    }
-                    refresh_player_widgets(&app_p.borrow());
-                    maybe_auto_switch(&app_p, true);
+                    execute_setup_plan(&app_p, plan);
                 });
                 if pset.origin == song_catalog::PresetSetOrigin::Manual {
                     let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
@@ -310,7 +233,6 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
 
             for prow in &item.standalone_presets {
                 let pinfo = &prow.preset;
-                let ik = prow.instrument.clone();
                 let ib = Button::new();
                 ib.add_css_class("song-sub-item");
                 ib.set_focusable(false);
@@ -343,72 +265,23 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 let app_p = app.clone();
                 let sl_p = item.slug.clone();
                 let p_clone = pinfo.clone();
-                let u_p = pinfo.uuid.clone();
                 ib.connect_clicked(move |_| {
                     set_songs_open(&app_p, false);
-                    let same = {
+                    let plan = {
                         let mut a = app_p.borrow_mut();
+                        let all_p = BiasLibrary::global().list_presets();
                         a.manual_slug = Some(sl_p.clone());
-                        a.active_preset_set = None;
-                        a.preset_uuid = p_clone.uuid.clone();
-                        a.preset_name = p_clone.name.clone();
-                        a.preset_bank = p_clone.bank.clone();
-                        a.active_preset_linked_slug = sl_p.clone();
-                        a.last_song = sl_p.clone();
-                        a.last_preset_uuid = u_p.clone();
-                        a.last_preset_set_id.clear();
-                        a.auto_last_key = None;
-                        save_current_prefs(&a);
-                        a.song.as_ref().map(|s| s.slug == sl_p).unwrap_or(false)
-                    };
-                    if same {
-                        set_timeline_inst(&app_p, &ik);
-                        let (edit_open, loop_open) = {
-                            let mut a = app_p.borrow_mut();
-                            let markers = a.active_timeline_markers();
-                            a.markers = markers.clone();
-                            a.edit_picker_row = None;
-                            a.auto_last_key = None;
-                            if let Some(ref ab) = a.auto_btn {
-                                ab.set_sensitive(!markers.is_empty());
-                            }
-                            refresh_edit_set_bar(&a);
-                            (
-                                a.dropdowns.is_open(ToolbarDropdown::Edit),
-                                a.dropdowns.is_open(ToolbarDropdown::Looper),
-                            )
-                        };
-                        if edit_open {
-                            rebuild_edit_rows(&app_p);
-                            schedule_reposition_toolbar_dropdowns(&app_p);
-                        }
-                        if loop_open {
-                            rebuild_loop_rows(&app_p);
-                        }
-                    } else {
-                        let info_opt = {
-                            let a = app_p.borrow();
-                            a.catalog.load_song_by_slug(
+                        a.run_setup_transition(|session, catalog| {
+                            session.select_standalone_preset(
+                                catalog,
+                                &all_p,
                                 &sl_p,
-                                &BiasLibrary::global().list_presets(),
-                                &ik,
+                                p_clone.clone(),
+                                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
                             )
-                        };
-                        if let Some(info) = info_opt {
-                            render_song_info(&app_p, info, true, true, false);
-                        }
-                    }
-                    rebuild_scene_semaphore(&app_p);
-                    send_preset_midi(&u_p);
-                    {
-                        let mut a = app_p.borrow_mut();
-                        if a.bias_state != BiasWinState::Stopped {
-                            a.active_scene = Some(BiasLibrary::global().resolve_bias_scene(&u_p));
-                            refresh_scene_btns(&a);
-                        }
-                    }
-                    refresh_player_widgets(&app_p.borrow());
-                    maybe_auto_switch(&app_p, true);
+                        })
+                    };
+                    execute_setup_plan(&app_p, plan);
                 });
                 match prow.link_kind {
                     song_catalog::PresetLinkKind::AutoRematch => {
@@ -450,17 +323,16 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                             match res {
                                 Ok(removed) => {
                                     if removed {
-                                        let mut a = app_u.borrow_mut();
-                                        if a.preset_uuid == uuid_u
-                                            && a.active_preset_set.is_none()
-                                            && a.active_preset_linked_slug == sl_u
-                                        {
-                                            a.active_preset_linked_slug.clear();
-                                        }
-                                        a.auto_last_key = None;
-                                        drop(a);
+                                        let plan = {
+                                            let mut a = app_u.borrow_mut();
+                                            let all_p = BiasLibrary::global().list_presets();
+                                            a.run_setup_transition(|session, catalog| {
+                                                session
+                                                    .reconcile_after_catalog_change(catalog, &all_p)
+                                            })
+                                        };
+                                        execute_setup_plan(&app_u, plan);
                                         rebuild_songs_rows(&app_u);
-                                        refresh_player_widgets(&app_u.borrow());
                                     }
                                 }
                                 Err(e) => {
@@ -538,62 +410,15 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             let sl_n = item.slug.clone();
             none_btn.connect_clicked(move |_| {
                 set_songs_open(&app_n, false);
-                let (same, info_opt) = {
+                let plan = {
                     let mut a = app_n.borrow_mut();
+                    let all_p = BiasLibrary::global().list_presets();
                     a.manual_slug = Some(sl_n.clone());
-                    a.active_preset_set = None;
-                    a.preset_uuid.clear();
-                    a.preset_name.clear();
-                    a.preset_bank.clear();
-                    a.active_preset_linked_slug.clear();
-                    a.last_song = sl_n.clone();
-                    a.last_preset_uuid.clear();
-                    a.last_preset_set_id.clear();
-                    a.auto_last_key = None;
-                    save_current_prefs(&a);
-                    let same = a.song.as_ref().map(|s| s.slug == sl_n).unwrap_or(false);
-                    let info = if same {
-                        None
-                    } else {
-                        let ti = a.timeline_inst.clone();
-                        a.catalog.load_song_by_slug(
-                            &sl_n,
-                            &BiasLibrary::global().list_presets(),
-                            &ti,
-                        )
-                    };
-                    (same, info)
+                    a.run_setup_transition(|session, catalog| {
+                        session.select_no_preset(catalog, &all_p, &sl_n)
+                    })
                 };
-                if !same {
-                    if let Some(info) = info_opt {
-                        render_song_info(&app_n, info, false, false, false);
-                    }
-                } else {
-                    let (edit_open, loop_open) = {
-                        let mut a = app_n.borrow_mut();
-                        let markers = a.active_timeline_markers();
-                        a.markers = markers.clone();
-                        a.edit_picker_row = None;
-                        a.auto_last_key = None;
-                        if let Some(ref ab) = a.auto_btn {
-                            ab.set_sensitive(!markers.is_empty());
-                        }
-                        refresh_edit_set_bar(&a);
-                        refresh_player_widgets(&a);
-                        (
-                            a.dropdowns.is_open(ToolbarDropdown::Edit),
-                            a.dropdowns.is_open(ToolbarDropdown::Looper),
-                        )
-                    };
-                    if edit_open {
-                        rebuild_edit_rows(&app_n);
-                        schedule_reposition_toolbar_dropdowns(&app_n);
-                    }
-                    if loop_open {
-                        rebuild_loop_rows(&app_n);
-                    }
-                }
-                rebuild_scene_semaphore(&app_n);
+                execute_setup_plan(&app_n, plan);
             });
             sub.append(&none_btn);
 
@@ -659,14 +484,15 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             };
             match res {
                 Ok(()) => {
-                    let mut a = app_l.borrow_mut();
-                    if a.preset_uuid == pu {
-                        a.active_preset_linked_slug = sl.clone();
-                    }
-                    a.auto_last_key = None;
-                    drop(a);
+                    let plan = {
+                        let mut a = app_l.borrow_mut();
+                        let all_p = BiasLibrary::global().list_presets();
+                        a.run_setup_transition(|session, catalog| {
+                            session.reconcile_after_catalog_change(catalog, &all_p)
+                        })
+                    };
+                    execute_setup_plan(&app_l, plan);
                     rebuild_songs_rows(&app_l);
-                    refresh_player_widgets(&app_l.borrow());
                 }
                 Err(e) => {
                     eprintln!("failed to link preset '{pu}' to '{sl}': {e}");
@@ -702,92 +528,24 @@ pub(super) fn sync_app_after_preset_set_change(
     deleted_id: Option<&str>,
     updated_id: Option<&str>,
 ) {
-    let switch_inst: Option<String> = {
+    let _ = (slug, updated_id);
+    let (plan, clear_deleted_pref) = {
         let mut a = app.borrow_mut();
         let all_p = BiasLibrary::global().list_presets();
-        let fresh_sets = if a.song.as_ref().map(|s| s.slug == slug).unwrap_or(false) {
-            let linked = a.catalog.linked_presets(slug, &all_p);
-            let psets = a.catalog.song_preset_sets(slug, &all_p);
-            if let Some(ref mut s) = a.song {
-                s.linked = linked;
-                s.preset_sets = psets.clone();
-            }
-            psets
-        } else {
-            Vec::new()
-        };
-
-        let mut next_inst = None;
-        if let Some(del_id) = deleted_id {
-            let active_match = a
-                .active_preset_set
-                .as_ref()
-                .map(|s| s.id == del_id)
-                .unwrap_or(false);
-            let pref_match = a.last_preset_set_id == del_id;
-            if active_match {
-                a.active_preset_set = None;
-                a.preset_uuid.clear();
-                a.preset_name.clear();
-                a.preset_bank.clear();
-                a.active_preset_linked_slug.clear();
-                a.auto_last_key = None;
-                a.active_scene = None;
-                a.edit_picker_row = None;
-                let markers = a.active_timeline_markers();
-                a.markers = markers.clone();
-                if let Some(ref ab) = a.auto_btn {
-                    ab.set_sensitive(!markers.is_empty());
-                }
-                refresh_edit_set_bar(&a);
-            }
-            if pref_match {
-                a.last_preset_set_id.clear();
-            }
-            if active_match || pref_match {
-                save_current_prefs(&a);
-            }
-        }
-        if let Some(upd_id) = updated_id {
-            let active_match = a
-                .active_preset_set
-                .as_ref()
-                .map(|s| s.id == upd_id)
-                .unwrap_or(false);
-            if active_match
-                && let Some(new_set) = fresh_sets.iter().find(|s| s.id == upd_id).cloned()
-            {
-                a.preset_name = new_set.label.clone();
-                if !new_set.member_uuids.iter().any(|u| u == &a.preset_uuid) {
-                    a.preset_uuid = new_set.member_uuids.first().cloned().unwrap_or_default();
-                }
-                let cap = new_set.scene_count();
-                a.active_scene = a.active_scene.map(|sc| sc.clamp(1, cap));
-                if new_set.instrument != a.timeline_inst {
-                    next_inst = Some(new_set.instrument.clone());
-                }
-                a.active_preset_set = Some(new_set);
-                a.edit_picker_row = None;
-                let markers = a.active_timeline_markers();
-                a.markers = markers.clone();
-                if let Some(ref ab) = a.auto_btn {
-                    ab.set_sensitive(!markers.is_empty());
-                }
-                refresh_edit_set_bar(&a);
-                a.auto_last_key = None;
-            }
-        }
-        next_inst
+        let plan = a.run_setup_transition(|session, catalog| {
+            session.reconcile_after_catalog_change(catalog, &all_p)
+        });
+        let clear_deleted_pref = deleted_id
+            .map(|del_id| del_id == a.last_preset_set_id && plan.prefs_patch.is_none())
+            .unwrap_or(false);
+        (plan, clear_deleted_pref)
     };
-    if let Some(ik) = switch_inst {
-        set_timeline_inst(app, &ik);
+    execute_setup_plan(app, plan);
+    if clear_deleted_pref {
+        let mut a = app.borrow_mut();
+        a.last_preset_set_id.clear();
+        save_current_prefs(&a);
     }
-    if app.borrow().dropdowns.is_open(ToolbarDropdown::Edit) {
-        rebuild_edit_rows(app);
-        schedule_reposition_toolbar_dropdowns(app);
-    }
-    rebuild_scene_semaphore(app);
-    refresh_player_widgets(&app.borrow());
     if app.borrow().songs_open {
         rebuild_songs_rows(app);
     }

@@ -812,6 +812,7 @@ impl SongCatalog {
         self.with_raw(|raw| find_song_entry(raw, slug).ok().map(parse_song_timelines))
     }
 
+    #[cfg(test)]
     pub fn song_preset_sets(&self, slug: &str, all_presets: &[PresetInfo]) -> Vec<PresetSet> {
         self.with_raw(|raw| {
             let Ok(entry) = find_song_entry(raw, slug) else {
@@ -855,6 +856,7 @@ impl SongCatalog {
         })
     }
 
+    #[cfg(test)]
     pub fn linked_presets(&self, slug: &str, all_presets: &[PresetInfo]) -> LinkedPresets {
         if slug.is_empty() {
             return LinkedPresets::default();

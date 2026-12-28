@@ -37,7 +37,7 @@ use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
 use crate::metronome::{self, PlayMetronome};
-use crate::midi::{SwitchTarget, send_preset_midi, send_scene_midi, send_target};
+use crate::midi::{SwitchTarget, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
     AudioOwner, LoopSpec, PlaybackCoordinator, PlaybackEffect, PlaybackIntent, PlaybackPlan,
@@ -47,6 +47,7 @@ use crate::prefs;
 use crate::rec_audio::{self, PreparedSlotLayout, WaveformPeaks};
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, RecordingLoop, RecordingSession};
+use crate::setup_session::{ActiveSetup, SetupPlan, SetupSession};
 use crate::song_catalog::{
     self, ALL_TRACK_MODES, Marker, SUPPORTED_TAB_EXTS, SavedLoop, SongCatalog, SongInfo,
     TIMELINE_INST_KEYS,
@@ -261,6 +262,7 @@ fn dispatch_scene_midi(sc: i32, target_opt: Option<SwitchTarget>) {
     }
 }
 
+#[cfg(test)]
 fn will_auto_switch_for_markers(auto_switch: bool, markers: &[Marker]) -> bool {
     auto_switch && !markers.is_empty()
 }
@@ -446,6 +448,7 @@ pub struct App {
     main_loop: glib::MainLoop,
     player: MpvPlayer,
     catalog: SongCatalog,
+    setup_session: SetupSession,
     layout: Option<LayoutKey>,
     size: (i32, i32),
 
@@ -1014,6 +1017,7 @@ impl App {
             .filter(|s| s.instrument == self.timeline_inst)
     }
 
+    #[allow(dead_code)] // Legacy helper retained for #98 edit drawer migration.
     fn active_timeline_markers(&self) -> Vec<Marker> {
         let Some(ref s) = self.song else {
             return Vec::new();
@@ -1060,6 +1064,189 @@ impl App {
         } else {
             BiasLibrary::global().resolve_bias_scene(&self.preset_uuid)
         }
+    }
+
+    fn run_setup_transition(
+        &mut self,
+        f: impl FnOnce(&mut SetupSession, &SongCatalog) -> SetupPlan,
+    ) -> SetupPlan {
+        let bias_running = self.bias_state != BiasWinState::Stopped;
+        self.setup_session
+            .sync_runtime_context(self.cur_pos, self.cur_playing, bias_running);
+        f(&mut self.setup_session, &self.catalog)
+    }
+
+    fn sync_legacy_from_setup_session(&mut self) {
+        match self.setup_session.active_setup().clone() {
+            ActiveSetup::NoPreset => {
+                self.active_preset_set = None;
+                self.preset_uuid.clear();
+                self.preset_name.clear();
+                self.preset_bank.clear();
+                self.active_preset_linked_slug.clear();
+            }
+            ActiveSetup::StandalonePreset {
+                uuid,
+                name,
+                bank,
+                linked_song_slug,
+            } => {
+                self.active_preset_set = None;
+                self.preset_uuid = uuid;
+                self.preset_name = name;
+                self.preset_bank = bank;
+                self.active_preset_linked_slug = linked_song_slug.unwrap_or_default();
+            }
+            ActiveSetup::PresetSet {
+                set,
+                member0_bank,
+                linked_song_slug,
+            } => {
+                let member0_uuid = set.member_uuids.first().cloned().unwrap_or_default();
+                let keep_member_uuid = if !self.preset_uuid.is_empty()
+                    && set.member_uuids.iter().any(|u| u == &self.preset_uuid)
+                {
+                    self.preset_uuid.clone()
+                } else {
+                    member0_uuid
+                };
+                self.preset_name = set.label.clone();
+                self.preset_bank = member0_bank;
+                self.preset_uuid = keep_member_uuid;
+                self.active_preset_linked_slug = linked_song_slug.unwrap_or_default();
+                self.active_preset_set = Some(set);
+            }
+        }
+        self.timeline_inst = self.setup_session.timeline_inst().to_string();
+        self.markers = self.setup_session.markers().to_vec();
+        self.active_scene = self.setup_session.active_scene();
+        self.auto_switch = self.setup_session.auto_switch();
+        self.auto_last_key = self.setup_session.auto_last_key().cloned();
+    }
+}
+
+pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
+    let (
+        reload_song_opt,
+        rebuild_edit,
+        rebuild_loops,
+        refresh_tabs,
+        rebuild_semaphore,
+        refresh_scenes,
+        refresh_player,
+        midi_switch,
+        edit_error,
+        auto_btn_sensitive,
+    ) = {
+        let mut a = app.borrow_mut();
+        a.sync_legacy_from_setup_session();
+        if let Some(ref patch) = plan.prefs_patch {
+            a.last_song = patch.last_song.clone();
+            a.last_preset_uuid = patch.last_preset_uuid.clone();
+            a.last_preset_set_id = patch.last_preset_set_id.clone();
+            a.auto_switch = patch.auto_switch;
+            save_current_prefs(&a);
+        }
+        let reload_song_opt = if plan.reload_song_audio_ui {
+            plan.song_loaded.clone()
+        } else {
+            None
+        };
+        if reload_song_opt.is_none() {
+            if let Some(song) = plan.song_loaded.clone() {
+                a.song = Some(song);
+            }
+            if plan.rebuild_edit_rows {
+                a.edit_picker_row = None;
+            }
+            if let Some(ref ab) = a.auto_btn {
+                ab.set_sensitive(plan.auto_btn_sensitive);
+            }
+            if let Some(pi) = plan.preferred_tab_part {
+                if let Some(ref sc) = a.tab_score
+                    && pi < sc.parts.len()
+                    && a.tab_part_idx != pi
+                {
+                    a.tab_part_idx = pi;
+                    recompute_tab_slots(&mut a);
+                }
+            } else if plan.clear_tab_part_to_default {
+                let default_pi = a.tab_score.as_ref().map(|score| {
+                    a.song
+                        .as_ref()
+                        .and_then(|s| s.tabs.default_part)
+                        .or_else(|| {
+                            score
+                                .parts
+                                .iter()
+                                .find(|p| p.name.to_ascii_lowercase().contains("bass"))
+                                .map(|p| p.index)
+                        })
+                        .unwrap_or(0)
+                        .min(score.parts.len().saturating_sub(1))
+                });
+                if let Some(pi) = default_pi
+                    && a.tab_part_idx != pi
+                {
+                    a.tab_part_idx = pi;
+                    recompute_tab_slots(&mut a);
+                }
+            }
+            if plan.refresh_edit_set_bar {
+                refresh_edit_set_bar(&a);
+            }
+        }
+        (
+            reload_song_opt,
+            !plan.reload_song_audio_ui
+                && plan.rebuild_edit_rows
+                && a.dropdowns.is_open(ToolbarDropdown::Edit),
+            !plan.reload_song_audio_ui
+                && plan.rebuild_loop_rows
+                && a.dropdowns.is_open(ToolbarDropdown::Looper),
+            !plan.reload_song_audio_ui && plan.refresh_tabs_widgets && a.tabs_open,
+            plan.rebuild_scene_semaphore,
+            plan.refresh_scene_buttons,
+            plan.refresh_player_widgets,
+            plan.midi_switch,
+            plan.edit_error,
+            plan.auto_btn_sensitive,
+        )
+    };
+
+    if let Some(info) = reload_song_opt {
+        render_song_info(app, info, true, true, false);
+        let mut a = app.borrow_mut();
+        a.sync_legacy_from_setup_session();
+        if let Some(ref ab) = a.auto_btn {
+            ab.set_sensitive(auto_btn_sensitive);
+        }
+        refresh_edit_set_bar(&a);
+    }
+    if rebuild_edit {
+        rebuild_edit_rows(app);
+        schedule_reposition_toolbar_dropdowns(app);
+    }
+    if rebuild_loops {
+        rebuild_loop_rows(app);
+    }
+    if refresh_tabs {
+        refresh_tabs_widgets(app);
+    }
+    if rebuild_semaphore {
+        rebuild_scene_semaphore(app);
+    }
+    if let Some(target) = midi_switch {
+        send_target(target);
+    }
+    if refresh_scenes {
+        refresh_scene_btns(&app.borrow());
+    }
+    if refresh_player {
+        refresh_player_widgets(&app.borrow());
+    }
+    if let Some(err) = edit_error {
+        set_edit_error(&app.borrow(), Some(&err));
     }
 }
 
