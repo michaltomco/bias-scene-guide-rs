@@ -2450,7 +2450,29 @@ mod tests {
         assert_eq!(c.state().owner, AudioOwner::LickPreview);
         assert!(p_lick.effects.contains(&PlaybackEffect::StopRecallAudition));
 
+        // Entering Lick mode stops active Lick preview or Recall audition.
+        let p_enter_from_lick = c.handle(PlaybackIntent::EnterLickMode {
+            lick_id: "lick-a".to_string(),
+            duration_s: 5.0,
+        });
+        assert!(
+            p_enter_from_lick
+                .effects
+                .contains(&PlaybackEffect::StopLickPreview)
+        );
+        let _ = c.handle(PlaybackIntent::StartRecallAudition);
+        let p_enter_from_recall = c.handle(PlaybackIntent::EnterLickMode {
+            lick_id: "lick-b".to_string(),
+            duration_s: 5.0,
+        });
+        assert!(
+            p_enter_from_recall
+                .effects
+                .contains(&PlaybackEffect::StopRecallAudition)
+        );
+
         // Ending Lick preview returns owner to Idle cleanly.
+        let _ = c.handle(PlaybackIntent::StartLickPreview);
         let p_end = c.handle(PlaybackIntent::LickPreviewEnded);
         assert_eq!(c.state().owner, AudioOwner::Idle);
         assert!(p_end.effects.contains(&PlaybackEffect::SyncPlayMetronome {
@@ -2607,7 +2629,16 @@ mod tests {
                             assert!(plan.effects.contains(&PlaybackEffect::StopRecordingCapture));
                         }
                     }
-                    OwnerKind::Mpv | OwnerKind::CountIn => {}
+                    OwnerKind::Mpv => {
+                        if !matches!(to, OwnerKind::Mpv | OwnerKind::CountIn) {
+                            assert!(plan.effects.contains(&PlaybackEffect::MpvPause));
+                        }
+                    }
+                    OwnerKind::CountIn => {
+                        if !matches!(to, OwnerKind::CountIn) {
+                            assert!(plan.effects.contains(&PlaybackEffect::CancelLoopCountIn));
+                        }
+                    }
                 }
             }
         }

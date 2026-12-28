@@ -824,19 +824,24 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
     let app_ec = app.clone();
     enable_chk.connect_toggled(move |chk| {
         let on = chk.is_active();
-        let should_close = {
+        let (should_close, follow) = {
             let mut a = app_ec.borrow_mut();
             if a.recall.syncing_settings || a.recall.enabled == on {
                 return;
             }
             a.recall.enabled = on;
             a.recall.engine.set_enabled(on);
-            if !on {
-                a.recall.stop_audition();
+            let follow = if !on {
+                let (_, follow) =
+                    dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
                 a.recall.snapshot = None;
-            }
-            !on && a.dropdowns.is_open(ToolbarDropdown::Recall)
+                follow
+            } else {
+                PlaybackFollowUps::default()
+            };
+            (!on && a.dropdowns.is_open(ToolbarDropdown::Recall), follow)
         };
+        run_playback_followups(&app_ec, follow);
         if should_close {
             set_toolbar_dropdown_open(&app_ec, ToolbarDropdown::Recall, false);
         }
@@ -1231,13 +1236,15 @@ pub(super) fn on_recall_close(app: &Rc<RefCell<App>>) {
 }
 
 fn refresh_recall_snapshot(app: &Rc<RefCell<App>>) {
-    {
+    let follow = {
         let mut a = app.borrow_mut();
-        a.recall.stop_audition();
+        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
         let snap = a.recall.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
         a.recall.snapshot = Some(snap);
         a.recall.sync_audition_bounds();
-    }
+        follow
+    };
+    run_playback_followups(app, follow);
     refresh_recall_ui(&app.borrow());
 }
 
@@ -1256,17 +1263,20 @@ fn set_recall_export_format(app: &Rc<RefCell<App>>, fmt: RecallExportFormat) {
 fn on_recall_clear_clicked(app: &Rc<RefCell<App>>) {
     let already_armed = app.borrow().recall.clear_armed;
     if already_armed {
-        {
+        let follow = {
             let mut a = app.borrow_mut();
             a.recall.cancel_clear_timer();
-            a.recall.stop_audition();
+            let (_, follow) =
+                dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
             a.recall.engine.clear();
             a.recall.snapshot = Some(RecallSnapshot::from_samples(
                 Vec::new(),
                 DEFAULT_WAVEFORM_BINS,
             ));
             a.recall.sync_audition_bounds();
-        }
+            follow
+        };
+        run_playback_followups(app, follow);
         refresh_recall_ui(&app.borrow());
     } else {
         let app_t = app.clone();
@@ -1504,11 +1514,13 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
         exit_lick_mode_to_return_song(app);
     }
 
-    let res = {
+    let (res, follow) = {
         let mut a = app.borrow_mut();
-        if a.licks.preview.active_lick_id() == Some(id.as_str()) {
-            a.licks.stop_preview();
-        }
+        let follow = if a.licks.preview.active_lick_id() == Some(id.as_str()) {
+            dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview).1
+        } else {
+            PlaybackFollowUps::default()
+        };
         let dir = a.licks.licks_dir.clone();
         let json = a.licks.licks_json_path.clone();
         let r = undo_saved_lick(&dir, &json, &mut a.licks.catalog, &id);
@@ -1519,8 +1531,9 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
             }
             a.licks.set_error(None);
         }
-        r
+        (r, follow)
     };
+    run_playback_followups(app, follow);
     match res {
         Ok(removed) => {
             rebuild_lick_rows(app);

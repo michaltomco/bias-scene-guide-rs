@@ -1,4 +1,5 @@
 use super::*;
+use crate::practice_rec::PracticeRecEngine;
 
 #[derive(Default)]
 pub(super) struct PlaybackFollowUps {
@@ -14,17 +15,86 @@ pub(super) struct PlaybackFollowUps {
     pub(super) close_rec_drawer: bool,
 }
 
+#[derive(Default)]
+struct ExclusiveTeardownFlags {
+    rebuild_lick_rows: bool,
+    refresh_recall_ui: bool,
+}
+
+fn apply_exclusive_engine_teardown_effect(
+    effect: &PlaybackEffect,
+    lick_preview: &mut crate::lick_library::LickPreviewController,
+    recall_audition: &mut crate::recall_buffer::RecallAuditionPlayer,
+    rec_controller: &RecordingController,
+    practice_engine: Option<&mut PracticeRecEngine>,
+    play_metro: &mut metronome::PlayMetronome,
+    flags: &mut ExclusiveTeardownFlags,
+) -> bool {
+    match effect {
+        PlaybackEffect::SyncPlayMetronome {
+            mpv_playing,
+            suppressed,
+        } => {
+            play_metro.sync_playback(*mpv_playing, *suppressed);
+            true
+        }
+        PlaybackEffect::StopPracticeCapture => {
+            if let Some(eng) = practice_engine {
+                let _ = eng.stop_capture();
+            }
+            true
+        }
+        PlaybackEffect::StopPracticeReview => {
+            if let Some(eng) = practice_engine {
+                let _ = eng.stop_review();
+            }
+            true
+        }
+        PlaybackEffect::StopRecordingPreview => {
+            rec_controller.stop_preview();
+            true
+        }
+        PlaybackEffect::StopRecordingCapture => {
+            rec_controller.stop_capture();
+            true
+        }
+        PlaybackEffect::StopLickPreview => {
+            lick_preview.stop();
+            flags.rebuild_lick_rows = true;
+            true
+        }
+        PlaybackEffect::StopRecallAudition => {
+            recall_audition.stop();
+            flags.refresh_recall_ui = true;
+            true
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn execute_playback_plan_borrowed(
     a: &mut App,
     plan: &PlaybackPlan,
 ) -> PlaybackFollowUps {
     let mut follow = PlaybackFollowUps::default();
+    let mut teardown_flags = ExclusiveTeardownFlags::default();
     let mut refresh_transport = false;
     let mut refresh_loop = false;
     let mut refresh_practice = false;
     let mut refresh_recording = false;
 
     for effect in &plan.effects {
+        if apply_exclusive_engine_teardown_effect(
+            effect,
+            &mut a.licks.preview,
+            &mut a.recall.audition,
+            &a.rec_controller,
+            a.practice_engine.as_mut(),
+            &mut a.play_metro,
+            &mut teardown_flags,
+        ) {
+            continue;
+        }
         match effect {
             PlaybackEffect::MpvPlay => {
                 a.player.resume();
@@ -87,17 +157,6 @@ pub(super) fn execute_playback_plan_borrowed(
             PlaybackEffect::CancelLoopCountIn => {
                 cancel_loop_count_in(a);
             }
-            PlaybackEffect::SyncPlayMetronome {
-                mpv_playing,
-                suppressed,
-            } => {
-                a.play_metro.sync_playback(*mpv_playing, *suppressed);
-            }
-            PlaybackEffect::StopPracticeCapture => {
-                if let Some(ref mut eng) = a.practice_engine {
-                    let _ = eng.stop_capture();
-                }
-            }
             PlaybackEffect::ClearPracticePasses => {
                 a.practice_count_in_text = None;
                 a.practice_error_msg = None;
@@ -114,11 +173,6 @@ pub(super) fn execute_playback_plan_borrowed(
             PlaybackEffect::ResumePracticeReview => {
                 if let Some(ref eng) = a.practice_engine {
                     let _ = eng.set_review_paused(false);
-                }
-            }
-            PlaybackEffect::StopPracticeReview => {
-                if let Some(ref mut eng) = a.practice_engine {
-                    let _ = eng.stop_review();
                 }
             }
             PlaybackEffect::SetPracticeMix { mix_mode } => {
@@ -146,25 +200,11 @@ pub(super) fn execute_playback_plan_borrowed(
             PlaybackEffect::StartRecordingPreview => {
                 follow.start_rec_preview = true;
             }
-            PlaybackEffect::StopRecordingPreview => {
-                a.rec_controller.stop_preview();
-            }
             PlaybackEffect::StartRecordingCapture => {
                 follow.start_rec_capture = true;
             }
-            PlaybackEffect::StopRecordingCapture => {
-                a.rec_controller.stop_capture();
-            }
             PlaybackEffect::CloseRecordingDrawer => {
                 follow.close_rec_drawer = true;
-            }
-            PlaybackEffect::StopLickPreview => {
-                a.licks.stop_preview();
-                follow.rebuild_lick_rows = true;
-            }
-            PlaybackEffect::StopRecallAudition => {
-                a.recall.stop_audition();
-                follow.refresh_recall_ui = true;
             }
             PlaybackEffect::RefreshTransportUi => {
                 refresh_transport = true;
@@ -188,10 +228,20 @@ pub(super) fn execute_playback_plan_borrowed(
             PlaybackEffect::StopTabAnim => {
                 a.anim_active = false;
             }
-            PlaybackEffect::StartPracticeCapture { .. }
+            PlaybackEffect::SyncPlayMetronome { .. }
+            | PlaybackEffect::StopPracticeCapture
+            | PlaybackEffect::StopPracticeReview
+            | PlaybackEffect::StopRecordingPreview
+            | PlaybackEffect::StopRecordingCapture
+            | PlaybackEffect::StopLickPreview
+            | PlaybackEffect::StopRecallAudition
+            | PlaybackEffect::StartPracticeCapture { .. }
             | PlaybackEffect::StartPracticeReview { .. } => {}
         }
     }
+
+    follow.rebuild_lick_rows |= teardown_flags.rebuild_lick_rows;
+    follow.refresh_recall_ui |= teardown_flags.refresh_recall_ui;
 
     if refresh_loop {
         update_loop_controls(a);
@@ -811,5 +861,172 @@ mod tests {
         assert_eq!(parse_transpose_input("abc"), None);
         assert_eq!(parse_transpose_input("2 semitones"), None);
         assert_eq!(parse_transpose_input("999999999999"), None);
+    }
+
+    struct ContinuousFakeReader;
+
+    impl crate::lick_library::PcmChunkReader for ContinuousFakeReader {
+        fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            Ok(Some(vec![0.1f32; 128]))
+        }
+    }
+
+    struct ContinuousFakeDecoder;
+
+    impl crate::lick_library::LickAudioDecoder for ContinuousFakeDecoder {
+        fn probe_duration_s(&self, _path: &std::path::Path) -> Result<f64, String> {
+            Ok(10.0)
+        }
+
+        fn open_pcm_48k_stereo(
+            &self,
+            _path: &std::path::Path,
+        ) -> Result<Box<dyn crate::lick_library::PcmChunkReader>, String> {
+            Ok(Box::new(ContinuousFakeReader))
+        }
+    }
+
+    #[test]
+    fn test_exclusive_teardown_effect_stops_live_lick_and_recall_engines() {
+        let fake_io = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let settings = Arc::new(crate::audio_settings::AudioMixSettings::default());
+        let mut coord = PlaybackCoordinator::new();
+        coord.handle(PlaybackIntent::SwitchSong {
+            song: crate::playback_coordinator::SongSnapshot {
+                slug: "test-song".to_string(),
+                duration_s: 60.0,
+                available_mixes: vec!["full".to_string()],
+                scene_marker_times: vec![0.0, 20.0],
+                loops: Vec::new(),
+            },
+        });
+        let mut lick_preview = crate::lick_library::LickPreviewController::new(
+            Arc::new(ContinuousFakeDecoder),
+            fake_io.clone(),
+        );
+        let mut recall_audition = crate::recall_buffer::RecallAuditionPlayer::new(fake_io.clone());
+        let rec_controller = RecordingController::with_audio_io(
+            fake_io.clone(),
+            fake_io.clone(),
+            settings.clone(),
+            None,
+        );
+        let mut play_metro =
+            metronome::PlayMetronome::with_audio_io(MpvPlayer::new(), settings, fake_io);
+
+        let sample_buf = Arc::new(vec![1000i16; 9600]);
+        let loop_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let bounds = Arc::new(std::sync::Mutex::new((0usize, 4800usize)));
+
+        let apply = |plan: &PlaybackPlan,
+                     lick_preview: &mut crate::lick_library::LickPreviewController,
+                     recall_audition: &mut crate::recall_buffer::RecallAuditionPlayer,
+                     play_metro: &mut metronome::PlayMetronome|
+         -> ExclusiveTeardownFlags {
+            let mut flags = ExclusiveTeardownFlags::default();
+            for eff in &plan.effects {
+                apply_exclusive_engine_teardown_effect(
+                    eff,
+                    lick_preview,
+                    recall_audition,
+                    &rec_controller,
+                    None,
+                    play_metro,
+                    &mut flags,
+                );
+            }
+            flags
+        };
+
+        // 1. Active Lick preview -> StartRecallAudition tears it down.
+        let p = coord.handle(PlaybackIntent::StartLickPreview);
+        let _ = apply(&p, &mut lick_preview, &mut recall_audition, &mut play_metro);
+        lick_preview
+            .start("lick-1".to_string(), PathBuf::from("dummy.wav"), |_| {})
+            .expect("start lick preview");
+        assert_eq!(lick_preview.active_lick_id(), Some("lick-1"));
+        let p_recall = coord.handle(PlaybackIntent::StartRecallAudition);
+        let flags = apply(
+            &p_recall,
+            &mut lick_preview,
+            &mut recall_audition,
+            &mut play_metro,
+        );
+        assert_eq!(lick_preview.active_lick_id(), None);
+        assert!(flags.rebuild_lick_rows);
+
+        // 2. Active Recall audition -> StartLickPreview tears it down.
+        recall_audition
+            .start(
+                sample_buf.clone(),
+                0,
+                loop_flag.clone(),
+                bounds.clone(),
+                |_| {},
+            )
+            .expect("start recall audition");
+        assert!(recall_audition.is_playing());
+        let p_lick = coord.handle(PlaybackIntent::StartLickPreview);
+        let flags = apply(
+            &p_lick,
+            &mut lick_preview,
+            &mut recall_audition,
+            &mut play_metro,
+        );
+        assert!(!recall_audition.is_playing());
+        assert!(flags.refresh_recall_ui);
+
+        // 3. Active Recall audition -> EnterLickMode tears it down.
+        let p_rec = coord.handle(PlaybackIntent::StartRecallAudition);
+        let _ = apply(
+            &p_rec,
+            &mut lick_preview,
+            &mut recall_audition,
+            &mut play_metro,
+        );
+        recall_audition
+            .start(sample_buf, 0, loop_flag, bounds, |_| {})
+            .expect("restart recall audition");
+        assert!(recall_audition.is_playing());
+        let p_enter = coord.handle(PlaybackIntent::EnterLickMode {
+            lick_id: "lick-2".to_string(),
+            duration_s: 10.0,
+        });
+        let flags = apply(
+            &p_enter,
+            &mut lick_preview,
+            &mut recall_audition,
+            &mut play_metro,
+        );
+        assert!(!recall_audition.is_playing());
+        assert!(flags.refresh_recall_ui);
+
+        // 4. Active Lick preview -> TogglePlay (Song playback) tears it down.
+        let p_lick2 = coord.handle(PlaybackIntent::StartLickPreview);
+        let _ = apply(
+            &p_lick2,
+            &mut lick_preview,
+            &mut recall_audition,
+            &mut play_metro,
+        );
+        lick_preview
+            .start("lick-3".to_string(), PathBuf::from("dummy.wav"), |_| {})
+            .expect("restart lick preview");
+        assert_eq!(lick_preview.active_lick_id(), Some("lick-3"));
+        let p_play = coord.handle(PlaybackIntent::TogglePlay {
+            practice_popover_open: false,
+        });
+        let flags = apply(
+            &p_play,
+            &mut lick_preview,
+            &mut recall_audition,
+            &mut play_metro,
+        );
+        assert_eq!(lick_preview.active_lick_id(), None);
+        assert!(flags.rebuild_lick_rows);
+
+        play_metro.sync_playback(false, false);
+        rec_controller.shutdown();
     }
 }

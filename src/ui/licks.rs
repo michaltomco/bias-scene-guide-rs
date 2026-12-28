@@ -451,11 +451,13 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Bu
     // Tab switching
     let app_tr = app.clone();
     tab_routines.connect_clicked(move |_| {
-        {
+        let follow = {
             let mut a = app_tr.borrow_mut();
-            a.licks.stop_preview();
+            let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
             a.licks.tab = LickHubTab::Routines;
-        }
+            follow
+        };
+        run_playback_followups(&app_tr, follow);
         sync_practice_hub_tabs(&app_tr.borrow());
     });
     let app_tl = app.clone();
@@ -523,9 +525,8 @@ pub(super) fn on_practice_hub_open(app: &Rc<RefCell<App>>) {
 pub(super) fn on_practice_hub_close(app: &Rc<RefCell<App>>) {
     let follow = {
         let mut a = app.borrow_mut();
-        a.licks.stop_preview();
         a.licks.cancel_delete_timer();
-        dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded).1
+        dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview).1
     };
     run_playback_followups(app, follow);
 }
@@ -1453,7 +1454,6 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
 
     let (midi_to_send, teardown_follow, looper_open) = {
         let mut a = app.borrow_mut();
-        a.licks.stop_preview();
 
         let was_in_lick = a.licks.in_lick_mode();
 
@@ -1554,17 +1554,18 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
 }
 
 pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
-    let (ctx, diverged, saved_mode) = {
+    let (ctx, diverged, saved_mode, stop_follow) = {
         let mut a = app.borrow_mut();
-        a.licks.stop_preview();
+        let (_, stop_follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
         let diverged = a.licks.preset_tracker.diverged_from_song();
         let saved_mode = a.licks.saved_song_mode_before_lick.take();
         let ctx = a.licks.return_context.take();
         a.licks.active_lick = None;
         a.licks.ephemeral_loop_draft.clear();
         a.licks.preset_tracker.reset();
-        (ctx, diverged, saved_mode)
+        (ctx, diverged, saved_mode, stop_follow)
     };
+    run_playback_followups(app, stop_follow);
     let Some(ctx) = ctx else {
         let mut a = app.borrow_mut();
         apply_lick_mode_chrome(&mut a);

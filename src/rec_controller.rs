@@ -1648,8 +1648,12 @@ mod tests {
 
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let settings = Arc::new(AudioMixSettings::default());
-        let ctrl =
-            RecordingController::with_audio_io(fake_io.clone(), fake_io, settings.clone(), None);
+        let ctrl = RecordingController::with_audio_io(
+            fake_io.clone(),
+            fake_io.clone(),
+            settings.clone(),
+            None,
+        );
 
         let mut mix_paths = BTreeMap::new();
         mix_paths.insert("full".to_string(), full_flac);
@@ -1703,106 +1707,17 @@ mod tests {
         );
         assert!(!ctrl.snapshot().is_decoding);
 
-        // Verify full capture lifecycle persists ADR 0003 files cleanly.
-        let rec_dir = tmp_dir("capture");
-        let rec_flac = rec_dir.join("full.flac");
-        write_test_flac(&rec_flac, 2.0, 110.0);
-        let cap_io = Arc::new(FakeAudioIo::ready_bias());
-        let cap_ctrl = RecordingController::with_audio_io(
-            cap_io.clone(),
-            cap_io.clone(),
-            Arc::new(AudioMixSettings::default()),
-            None,
-        );
-        let mut cap_paths = BTreeMap::new();
-        cap_paths.insert("full".to_string(), rec_flac);
-        cap_ctrl
-            .open_song(OpenSongRecordingRequest {
-                seed: RecordingSeedInput {
-                    slug: "cap-song".to_string(),
-                    duration_s: 2.0,
-                    markers: vec![Marker {
-                        time: 0.0,
-                        scene: 1,
-                        label: "Main".to_string(),
-                    }],
-                    tab_slots: Vec::new(),
-                    loop_range: None,
-                    max_scenes: Some(4),
-                    explicit_dir: Some(rec_dir.clone()),
-                },
-                mix_paths: cap_paths,
-                mix_mode: "full".to_string(),
-            })
-            .expect("open capture song");
-        wait_for(3_000, || cap_ctrl.snapshot().layout.is_some());
-        let total_frames = cap_ctrl.snapshot().layout.unwrap().total_frames;
-        // Push one full loop + extra chunk so LoopRecorderEngine saves take_001.
-        cap_io.push_frames(vec![0.25f32; total_frames + 2048]);
-        cap_io.push_eof();
-        cap_ctrl
-            .start_capture(String::new())
-            .expect("start capture");
-        wait_for(5_000, || {
-            cap_ctrl
-                .snapshot()
-                .takes_summary
-                .is_some_and(|s| !s.takes.is_empty())
-        });
-        cap_ctrl.stop_capture();
-        wait_for(3_000, || !cap_ctrl.snapshot().is_capturing);
-
-        let loop_dir = rec_dir.join("takes").join("scene_01");
-        assert!(loop_dir.join("take_001.f32").is_file());
-        assert!(loop_dir.join("take_001.wav").is_file());
-        assert!(loop_dir.join("main.f32").is_file());
-        assert!(loop_dir.join("main.wav").is_file());
-        assert!(rec_dir.join("takes").join("manifest.json").is_file());
-
-        // Off-thread Take .f32 preview streams into FakeAudioIo.
-        let before_frames = cap_io.playback_frames().len();
-        cap_ctrl
-            .start_take_preview("take_001".to_string())
-            .expect("start take preview");
-        wait_for(3_000, || cap_io.playback_frames().len() > before_frames);
-        cap_ctrl.stop_preview();
-
-        // Persistence rollback: replace metronome.json with a directory so atomic write fails.
-        let met_dir = rec_dir.join("metronome.json");
-        let _ = fs::remove_file(&met_dir);
-        fs::create_dir_all(&met_dir).expect("create blocking dir");
-        let prev_start = cap_ctrl.snapshot().selected_loop.unwrap().recording_start_s;
-        let save_err = cap_ctrl
-            .set_recording_start(0.75)
-            .expect_err("expected persistence error");
-        assert!(!save_err.is_empty());
-        assert!(
-            (cap_ctrl.snapshot().selected_loop.unwrap().recording_start_s - prev_start).abs()
-                < f64::EPSILON
-        );
-        assert!(
-            cap_ctrl
-                .snapshot()
-                .status_text
-                .contains("Failed to save Recording Start")
-        );
-        assert!(
-            !cap_ctrl
-                .snapshot()
-                .status_text
-                .to_ascii_lowercase()
-                .contains("slot")
-        );
-
-        cap_ctrl.shutdown();
-        let _ = fs::remove_dir_all(&rec_dir);
+        // Backing preview streams frames into FakeAudioIo.
+        ctrl.start_backing_preview().expect("start backing preview");
+        wait_for(2_000, || !fake_io.playback_frames().is_empty());
+        ctrl.stop_preview();
 
         ctrl.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn off_thread_take_preview_error_and_persistence_error_surface_glossary_status() {
+    fn capture_take_preview_and_atomic_persistence_rollback_lifecycle() {
         let dir = tmp_dir("errors");
         let full_flac = dir.join("full.flac");
         write_test_flac(&full_flac, 12.0, 110.0);
@@ -1821,18 +1736,11 @@ mod tests {
         .expect("open song");
         wait_for(3_000, || ctrl.snapshot().layout.is_some());
 
-        // Backing preview streams frames into FakeAudioIo.
-        ctrl.start_backing_preview().expect("start backing preview");
-        wait_for(2_000, || !fake_io.playback_frames().is_empty());
-        ctrl.stop_preview();
-
         // Missing take returns explicit error.
         let err = ctrl
             .start_take_preview("missing".to_string())
             .expect_err("missing take should error");
         assert!(err.contains("Take"));
-
-        // Make session dir read-only (if non-root) or trigger invalid persistence check.
         assert!(
             !ctrl
                 .snapshot()
@@ -1926,6 +1834,46 @@ mod tests {
         );
         assert!(
             !cap_ctrl
+                .snapshot()
+                .status_text
+                .to_ascii_lowercase()
+                .contains("slot")
+        );
+
+        let prev_loop = cap_ctrl.snapshot().selected_loop.unwrap();
+        let prev_start_s = prev_loop.song_start_s.unwrap_or(0.0);
+        let prev_end = prev_start_s + prev_loop.duration_s;
+        let win_err = cap_ctrl
+            .update_window(prev_start_s, (prev_end - 0.5).max(0.5), 2.0)
+            .expect_err("expected window persistence error");
+        assert!(!win_err.is_empty());
+        let after_loop = cap_ctrl.snapshot().selected_loop.unwrap();
+        assert_eq!(after_loop.song_start_s, prev_loop.song_start_s);
+        assert!((after_loop.duration_s - prev_loop.duration_s).abs() < f64::EPSILON);
+        assert!(
+            cap_ctrl
+                .snapshot()
+                .status_text
+                .contains("Failed to save Recording Loop window")
+        );
+
+        // Two-loop session rollback for group_loops.
+        let grp_dir = dir.join("metronome.json");
+        let _ = fs::remove_file(&grp_dir);
+        fs::create_dir_all(&grp_dir).expect("create blocking dir for group");
+        let prev_scene_1 = ctrl.snapshot().loops[1].target_scene;
+        let grp_err = ctrl
+            .group_loops(1, 0)
+            .expect_err("expected group persistence error");
+        assert!(!grp_err.is_empty());
+        assert_eq!(ctrl.snapshot().loops[1].target_scene, prev_scene_1);
+        assert!(
+            ctrl.snapshot()
+                .status_text
+                .contains("Failed to group Recording Loops")
+        );
+        assert!(
+            !ctrl
                 .snapshot()
                 .status_text
                 .to_ascii_lowercase()

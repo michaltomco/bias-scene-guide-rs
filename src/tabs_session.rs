@@ -739,6 +739,7 @@ mod tests {
         let gp_path = tmp_path("mini.gp");
         write_minimal_gp_fixture(&gp_path);
         let mut sess = TabsSession::new();
+        assert!(sess.record_window_slice(0.0, 4.0).is_none());
         let mut cfg = TabsCfg {
             file: "mini.gp".to_string(),
             songsterr_url: String::new(),
@@ -797,6 +798,14 @@ mod tests {
         let shifted_start = sess.timed_slots()[0].start_time;
         assert!((shifted_start - 1.5).abs() < 1e-4);
         assert!((shifted_start - orig_start).abs() > 0.5);
+
+        let slice = sess
+            .record_window_slice(1.5, 5.5)
+            .expect("expected recording window slice");
+        assert!(!slice.slots.is_empty());
+        assert!((slice.slots[0].start_time - 1.5).abs() < 1e-4);
+        assert_eq!(slice.part.index, sess.part_idx());
+        assert!(sess.record_window_slice(100.0, 104.0).is_none());
 
         // Missing file caches negative result and clears score.
         let missing = tmp_path("does-not-exist.gp");
