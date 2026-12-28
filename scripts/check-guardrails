@@ -41,8 +41,13 @@ FORBIDDEN_PATTERNS = [
 ]
 
 
-def strip_rust_comments(source: str) -> str:
-    """Replace Rust line and block comments with spaces, preserving newlines."""
+INNER_CLIPPY_ALLOW_RE = re.compile(
+    r"#\s*!\s*\[\s*allow\s*\([^)]*\bclippy\s*::[^)]*\)\s*\]"
+)
+
+
+def strip_rust_comments(source: str, mask_literals: bool = False) -> str:
+    """Replace Rust comments (and optionally literal interiors) with spaces, preserving newlines."""
     out = []
     i = 0
     n = len(source)
@@ -97,7 +102,10 @@ def strip_rust_comments(source: str) -> str:
                         out.append(end_delim)
                         i += len(end_delim)
                         break
-                    out.append(source[i])
+                    if mask_literals and source[i] != "\n":
+                        out.append(" ")
+                    else:
+                        out.append(source[i])
                     i += 1
                 continue
 
@@ -114,28 +122,47 @@ def strip_rust_comments(source: str) -> str:
                 while k < limit and source[k] not in ("\n", "'"):
                     k += 1
                 if k < limit and source[k] == "'":
-                    out.append(source[i : k + 1])
+                    if mask_literals:
+                        out.append(source[i : char_q + 1])
+                        out.append(" " * (k - (char_q + 1)))
+                        out.append("'")
+                    else:
+                        out.append(source[i : k + 1])
                     i = k + 1
                     continue
             elif char_q + 2 < n and source[char_q + 1] != "\n" and source[char_q + 2] == "'":
-                out.append(source[i : char_q + 3])
+                if mask_literals:
+                    out.append(source[i : char_q + 1])
+                    out.append(" ")
+                    out.append("'")
+                else:
+                    out.append(source[i : char_q + 3])
                 i = char_q + 3
                 continue
 
-        # Normal string literal: "..."
+        # Normal string literal: "..." (also handles b"..." and c"..." interiors)
         if ch == '"':
             out.append(ch)
             i += 1
             while i < n:
                 c = source[i]
-                out.append(c)
                 if c == "\\" and i + 1 < n:
-                    out.append(source[i + 1])
+                    if mask_literals:
+                        out.append(" ")
+                        out.append("\n" if source[i + 1] == "\n" else " ")
+                    else:
+                        out.append(c)
+                        out.append(source[i + 1])
                     i += 2
                     continue
                 i += 1
                 if c == '"':
+                    out.append(c)
                     break
+                if mask_literals and c != "\n":
+                    out.append(" ")
+                else:
+                    out.append(c)
             continue
 
         out.append(ch)
@@ -192,6 +219,22 @@ def check_doc_pointers(repo_root: pathlib.Path, out_errors: list[str]) -> None:
             out_errors.append(f"AGENTS.md: missing doc pointer '{pointer}'")
 
 
+def check_inner_clippy_allows(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        for match in INNER_CLIPPY_ALLOW_RE.finditer(masked):
+            line_no = masked.count("\n", 0, match.start()) + 1
+            snippet = " ".join(match.group(0).split())
+            out_errors.append(
+                f"{rel}:{line_no}: forbidden inner Clippy allow attribute '{snippet}'"
+            )
+
+
 errors = []
 
 for rel in modules:
@@ -210,6 +253,7 @@ for rel in modules:
                 )
                 break
 
+check_inner_clippy_allows(root, errors)
 check_doc_pointers(root, errors)
 
 if errors:
