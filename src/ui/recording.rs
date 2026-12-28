@@ -650,7 +650,8 @@ pub(super) fn rebuild_rec_layout_from_raw(
         layout.prefix_frames,
         layout.total_frames,
     ));
-    let peaks = peaks_override.unwrap_or_else(|| rec_audio::compute_waveform_bins(&padded, 3600));
+    let peaks =
+        peaks_override.unwrap_or_else(|| crate::audio_codec::compute_waveform_peaks(&padded, 3600));
     {
         let mut a = app.borrow_mut();
         a.rec_live.set_backing(padded);
@@ -718,10 +719,10 @@ pub(super) fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str, kee
     std::thread::spawn(move || {
         let res: Result<Vec<f32>, String> = match (slot.song_start_s, flac_path_opt) {
             (Some(ss), Some(fp)) if fp.is_file() => {
-                rec_audio::load_flac_window_stereo_f32(&fp, ss, slot.duration_s)
+                crate::audio_codec::decode_flac_window_stereo_f32(&fp, ss, slot.duration_s)
             }
             _ => match slot.backing_wav {
-                Some(ref wp) if wp.is_file() => rec_audio::load_wav_stereo_f32(wp),
+                Some(ref wp) if wp.is_file() => crate::audio_codec::decode_wav_stereo_f32(wp),
                 _ => Err(
                     "No FLAC Audio Mix or backing WAV available for this recording loop."
                         .to_string(),
@@ -730,7 +731,7 @@ pub(super) fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str, kee
         };
         match res {
             Ok(raw) => {
-                let peaks = rec_audio::compute_waveform_bins(&raw, 3600);
+                let peaks = crate::audio_codec::compute_waveform_peaks(&raw, 3600);
                 emit(RecEngineEvent::MixDecoded {
                     slot_key: slot.key,
                     mix_mode: mode_s,

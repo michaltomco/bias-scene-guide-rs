@@ -34,6 +34,7 @@ use tuner_view::*;
 pub use run::run;
 
 use crate::RecordLaunchRequest;
+use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
 use crate::bias_library::{self, BiasLibrary};
 use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
@@ -48,7 +49,7 @@ use crate::playback_coordinator::{
     SongSnapshot, SpeedChangeSource,
 };
 use crate::prefs;
-use crate::rec_audio::{self, PreparedSlotLayout, WaveformPeaks};
+use crate::rec_audio::{self, PreparedSlotLayout};
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, RecordingLoop, RecordingSession};
 use crate::setup_session::{ActiveSetup, SetupPlan, SetupSession};
@@ -1744,7 +1745,7 @@ fn render_song_info(
                     .map(|(k, v)| (k.clone(), PathBuf::from(v)))
                     .collect();
                 eng.update_tracks(Arc::new(
-                    crate::practice_rec::FileBackingSourceFactory::new(tracks_map),
+                    crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks_map),
                 ));
             }
             if slug_changed {

@@ -9,8 +9,8 @@ use crate::practice_groove::{
     compute_beat_viewport,
 };
 use crate::practice_rec::{
-    BIAS_UNAVAILABLE_BANNER, CaptureConfig, EngineState, FileBackingSourceFactory,
-    LockedPlaybackSettings, PassSummary, PracticeEvent, PracticeRecEngine, PracticeScope, SoloMode,
+    BIAS_UNAVAILABLE_BANNER, CaptureConfig, EngineState, LockedPlaybackSettings, PassSummary,
+    PracticeEvent, PracticeRecEngine, PracticeScope, SoloMode,
 };
 
 pub(super) const AUTO_LATENCY_TOOLTIP: &str =
@@ -228,7 +228,7 @@ pub(super) fn create_practice_engine_with_hub(
     tracks: BTreeMap<String, PathBuf>,
     audio_settings: Arc<AudioMixSettings>,
 ) -> PracticeRecEngine {
-    let factory = Arc::new(FileBackingSourceFactory::new(tracks));
+    let factory = Arc::new(crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks));
     PracticeRecEngine::new(hub, io, factory, audio_settings)
 }
 
@@ -257,7 +257,9 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
     let tracks = current_song_tracks_map(a);
     if let Some(ref eng) = a.practice_engine {
         let _ = eng.on_song_switch(slug);
-        eng.update_tracks(Arc::new(FileBackingSourceFactory::new(tracks)));
+        eng.update_tracks(Arc::new(
+            crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks),
+        ));
         a.practice_engine_slug = slug.to_string();
         return;
     }

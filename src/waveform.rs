@@ -1,4 +1,4 @@
-use crate::rec_audio::WaveformPeaks;
+use crate::audio_codec::WaveformPeaks;
 use gtk4::cairo::{
     Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, SurfaceType,
 };

@@ -671,27 +671,7 @@ pub fn apply_raised_cosine_fade(samples_i16: &mut [i16], fade_frames: usize) {
 }
 
 pub fn encode_wav_stereo_i16(samples_i16: &[i16], sample_rate: u32) -> Vec<u8> {
-    let data_bytes = (samples_i16.len() * 2) as u32;
-    let byte_rate = sample_rate * CHANNELS as u32 * 2;
-    let block_align = (CHANNELS * 2) as u16;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36u32.saturating_add(data_bytes)).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM format
-    out.extend_from_slice(&(CHANNELS as u16).to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&block_align.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-    for &s in samples_i16 {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
-    out
+    crate::audio_codec::encode_wav_stereo_i16(samples_i16, sample_rate)
 }
 
 pub fn encode_flac_stereo_i16(samples_i16: &[i16], sample_rate: u32) -> Result<Vec<u8>, String> {

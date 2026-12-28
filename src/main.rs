@@ -1,12 +1,13 @@
+mod audio_codec;
 mod audio_io;
 mod audio_settings;
 mod bias_audio;
 mod bias_library;
+mod ffmpeg_decoder;
 mod gp_parser;
 mod hypr;
 mod icons;
 mod instrument_audio;
-mod lick_audio;
 mod lick_library;
 mod metronome;
 mod midi;

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::audio_io::AudioPlayback;
-use crate::lick_audio::DefaultLickAudioDecoder;
+use crate::ffmpeg_decoder::CodecLickAudioDecoder;
 use crate::lick_library::{
     Lick, LickAbCommand, LickAudioDecoder, LickCatalog, LickEphemeralLoopDraft, LickFilter,
     LickInstrument, LickMetadataPatch, LickPresetTracker, LickPreviewController, LickPreviewEvent,
@@ -112,7 +112,7 @@ impl LickModeState {
     pub(super) fn new(playback: Arc<dyn AudioPlayback>) -> Self {
         let licks_dir = crate::util::licks_dir_path();
         let licks_json_path = crate::util::licks_file_path();
-        let decoder: Arc<dyn LickAudioDecoder> = Arc::new(DefaultLickAudioDecoder);
+        let decoder: Arc<dyn LickAudioDecoder> = Arc::new(CodecLickAudioDecoder);
         let (catalog, error_msg) = match load_lick_catalog(&licks_json_path) {
             Ok(c) => (c, None),
             Err(e) => {

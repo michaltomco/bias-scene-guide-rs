@@ -1,7 +1,6 @@
+use crate::audio_codec::{decode_wav_stereo_f32, probe_wav_duration_s};
 use crate::gp_parser::PlaybackSlot;
-use crate::rec_audio::{
-    detect_entry_and_bpm, load_wav_stereo_f32, probe_wav_duration, save_mono_f32_and_wav,
-};
+use crate::rec_audio::{detect_entry_and_bpm, save_mono_f32_and_wav};
 use crate::song_catalog::MAX_SCENES;
 use crate::util::{atomic_write_json, playalong_dir_path};
 use serde_json::{Value, json};
@@ -492,7 +491,7 @@ impl RecordingSession {
                 let backing_wav = wav_entry.map(|w| w.2.clone());
                 let wav_dur = backing_wav
                     .as_ref()
-                    .and_then(|p| probe_wav_duration(p).ok());
+                    .and_then(|p| probe_wav_duration_s(p).ok());
 
                 let (
                     recording_start_s,
@@ -524,7 +523,7 @@ impl RecordingSession {
                 } else {
                     let (e, b) = backing_wav
                         .as_ref()
-                        .and_then(|p| load_wav_stereo_f32(p).ok())
+                        .and_then(|p| decode_wav_stereo_f32(p).ok())
                         .map(|arr| detect_entry_and_bpm(&arr))
                         .unwrap_or((2.0, 110.0));
                     (e, b, e, b, 4, None, wav_dur.unwrap_or(20.0).max(1.0))

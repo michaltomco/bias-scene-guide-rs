@@ -1,8 +1,9 @@
+use crate::audio_codec::WaveformPeaks;
 use crate::audio_io::{
     AudioCapture, AudioPlayback, CaptureEvent, CaptureSource, PipeWireAudioIo, PlaybackProfile,
 };
 use crate::audio_settings::AudioMixSettings;
-use crate::rec_audio::{MetronomeSound, PreparedSlotLayout, REC_CHUNK_FRAMES, SR, WaveformPeaks};
+use crate::rec_audio::{MetronomeSound, PreparedSlotLayout, REC_CHUNK_FRAMES, SR};
 use crate::rec_store::{RecordingLoop, RecordingSession, TakeRecord};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
