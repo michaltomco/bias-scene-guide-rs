@@ -42,7 +42,11 @@ pub struct PreparedSlotLayout {
     pub sound: MetronomeSound,
 }
 
-pub fn slice_slots_for_window(slots: &[PlaybackSlot], start_s: f64, end_s: f64) -> Vec<PlaybackSlot> {
+pub fn slice_slots_for_window(
+    slots: &[PlaybackSlot],
+    start_s: f64,
+    end_s: f64,
+) -> Vec<PlaybackSlot> {
     slots
         .iter()
         .filter(|s| s.end_time > start_s + 0.05 && s.start_time < end_s - 0.05)
@@ -73,11 +77,19 @@ pub fn load_flac_window_stereo_f32(
     }
     let ch = info.channels as usize;
     if ch != 1 && ch != 2 {
-        return Err(format!("Unsupported channel count {} in {}", ch, path.display()));
+        return Err(format!(
+            "Unsupported channel count {} in {}",
+            ch,
+            path.display()
+        ));
     }
     let bps = info.bits_per_sample;
     if bps != 16 && bps != 24 {
-        return Err(format!("Unsupported bit depth {} in {}", bps, path.display()));
+        return Err(format!(
+            "Unsupported bit depth {} in {}",
+            bps,
+            path.display()
+        ));
     }
     let scale = 1.0f32 / (1i64 << (bps - 1)) as f32;
     let start_frame = (start_s.max(0.0) * SR as f64).round() as u64;
@@ -124,7 +136,11 @@ pub fn load_flac_window_stereo_f32(
         }
     }
     if out.is_empty() {
-        return Err(format!("No audio frames decoded from {} at {:.2}s", path.display(), start_s));
+        return Err(format!(
+            "No audio frames decoded from {} at {:.2}s",
+            path.display(),
+            start_s
+        ));
     }
     Ok(out)
 }
@@ -147,7 +163,12 @@ fn parse_wav_header(bytes: &[u8], path: &Path) -> Result<WavFmt, String> {
     let mut data_info: Option<(usize, usize)> = None;
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         let payload = pos + 8;
         if payload > bytes.len() {
             break;
@@ -224,12 +245,21 @@ pub fn load_wav_stereo_f32(path: &Path) -> Result<Vec<f32>, String> {
             (1, 16) => Ok(i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0),
             (1, 24) => {
                 let raw = (s[0] as i32) | ((s[1] as i32) << 8) | ((s[2] as i32) << 16);
-                let signed = if raw & 0x80_0000 != 0 { raw | !0xff_ffff } else { raw };
+                let signed = if raw & 0x80_0000 != 0 {
+                    raw | !0xff_ffff
+                } else {
+                    raw
+                };
                 Ok(signed as f32 / 8_388_608.0)
             }
             (1, 32) => Ok(i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0),
             (3, 32) => Ok(f32::from_le_bytes([s[0], s[1], s[2], s[3]]).clamp(-1.0, 1.0)),
-            (af, b) => Err(format!("Unsupported WAV format={} bits={} in {}", af, b, path.display())),
+            (af, b) => Err(format!(
+                "Unsupported WAV format={} bits={} in {}",
+                af,
+                b,
+                path.display()
+            )),
         }
     };
 
@@ -253,7 +283,12 @@ pub fn load_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let b = i * 4;
-        out.push(f32::from_le_bytes([bytes[b], bytes[b + 1], bytes[b + 2], bytes[b + 3]]));
+        out.push(f32::from_le_bytes([
+            bytes[b],
+            bytes[b + 1],
+            bytes[b + 2],
+            bytes[b + 3],
+        ]));
     }
     Ok(out)
 }
@@ -358,14 +393,16 @@ pub fn save_mono_f32_and_wav(
         hdr[34..36].copy_from_slice(&16u16.to_le_bytes());
         hdr[36..40].copy_from_slice(b"data");
         hdr[40..44].copy_from_slice(&data_bytes.to_le_bytes());
-        f.write_all(&hdr).map_err(|e| format!("write wav hdr: {}", e))?;
+        f.write_all(&hdr)
+            .map_err(|e| format!("write wav hdr: {}", e))?;
 
         let mut pcm = Vec::with_capacity(mono.len() * 2);
         for &s in mono {
             let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
             pcm.extend_from_slice(&v.to_le_bytes());
         }
-        f.write_all(&pcm).map_err(|e| format!("write wav data: {}", e))?;
+        f.write_all(&pcm)
+            .map_err(|e| format!("write wav data: {}", e))?;
     }
     fs::rename(&tmp_wav, wav_path).map_err(|e| format!("rename {}: {}", wav_path.display(), e))?;
 
@@ -445,7 +482,10 @@ pub fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
         }
     }
     let bpm = (60.0 / ((best_lag * hop) as f64 / SR as f64) * 10.0).round() / 10.0;
-    (((entry_s * 1000.0).round() / 1000.0), bpm.clamp(50.0, 220.0))
+    (
+        ((entry_s * 1000.0).round() / 1000.0),
+        bpm.clamp(50.0, 220.0),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -580,7 +620,11 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
             let att_n = (0.0006 * sr) as usize;
             let f_ring = if accent { 1880.0f32 } else { 1260.0f32 };
             let f_body = if accent { 340.0f32 } else { 250.0f32 };
-            let mut rng = if accent { 0xA511_E9B3u32 } else { 0x6C8E_9CF5u32 };
+            let mut rng = if accent {
+                0xA511_E9B3u32
+            } else {
+                0x6C8E_9CF5u32
+            };
             let mut prev_n = 0.0f32;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
@@ -604,8 +648,16 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
             for i in 0..n {
                 let t = i as f32 / sr;
                 let attack = raised_cosine_attack(i, att_n);
-                let env = if t < 0.012 { 1.0 } else { (-(t - 0.012) * 180.0).exp() };
-                let harm = if accent { 0.14 * (4.0 * PI * f1 * t).sin() } else { 0.0 };
+                let env = if t < 0.012 {
+                    1.0
+                } else {
+                    (-(t - 0.012) * 180.0).exp()
+                };
+                let harm = if accent {
+                    0.14 * (4.0 * PI * f1 * t).sin()
+                } else {
+                    0.0
+                };
                 let sig = ((2.0 * PI * f1 * t).sin() + harm) * env * attack;
                 out.push(sig);
             }
@@ -614,7 +666,11 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
         MetronomeSound::Cowbell => {
             let n = (0.058 * sr) as usize;
             let att_n = (0.0008 * sr) as usize;
-            let (f1, f2) = if accent { (610.0f32, 905.0f32) } else { (540.0f32, 800.0f32) };
+            let (f1, f2) = if accent {
+                (610.0f32, 905.0f32)
+            } else {
+                (540.0f32, 800.0f32)
+            };
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
                 let t = i as f32 / sr;
@@ -636,7 +692,11 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
             let decay = if accent { 110.0f32 } else { 205.0f32 };
             let ratios: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
             let pitch_mul = if accent { 5.2f32 } else { 4.4f32 };
-            let mut rng = if accent { 0x9E37_79B9u32 } else { 0x7F4A_7C15u32 };
+            let mut rng = if accent {
+                0x9E37_79B9u32
+            } else {
+                0x7F4A_7C15u32
+            };
             let mut prev_n = 0.0f32;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
@@ -743,7 +803,10 @@ pub fn render_click_overlays(
     (countin_overlay, riff_overlay)
 }
 
-pub fn rebuild_slot_overlays(layout: &PreparedSlotLayout, sound: MetronomeSound) -> PreparedSlotLayout {
+pub fn rebuild_slot_overlays(
+    layout: &PreparedSlotLayout,
+    sound: MetronomeSound,
+) -> PreparedSlotLayout {
     let (countin_overlay, riff_overlay) = render_click_overlays(
         layout.total_frames,
         &layout.countin_times,
@@ -899,7 +962,10 @@ mod tests {
     #[test]
     fn test_metronome_sound_presets_synthesis_and_bounds() {
         assert_eq!(MetronomeSound::ALL.len(), 5);
-        assert_eq!(MetronomeSound::from_id("unknown"), MetronomeSound::Woodblock);
+        assert_eq!(
+            MetronomeSound::from_id("unknown"),
+            MetronomeSound::Woodblock
+        );
         assert_eq!(MetronomeSound::from_id(""), MetronomeSound::Woodblock);
         assert_eq!(MetronomeSound::from_id("hi-hat"), MetronomeSound::HiHat);
 
@@ -914,16 +980,44 @@ mod tests {
 
             let hi = make_click(sound, true, 1.0);
             let lo = make_click(sound, false, 1.0);
-            assert!(hi.len() >= (0.020 * SR as f32) as usize, "{} too short", sound.label());
-            assert!(lo.len() >= (0.020 * SR as f32) as usize, "{} regular too short", sound.label());
+            assert!(
+                hi.len() >= (0.020 * SR as f32) as usize,
+                "{} too short",
+                sound.label()
+            );
+            assert!(
+                lo.len() >= (0.020 * SR as f32) as usize,
+                "{} regular too short",
+                sound.label()
+            );
 
-            assert!(hi.iter().all(|s| s.is_finite()), "{} hi has non-finite", sound.label());
-            assert!(lo.iter().all(|s| s.is_finite()), "{} lo has non-finite", sound.label());
+            assert!(
+                hi.iter().all(|s| s.is_finite()),
+                "{} hi has non-finite",
+                sound.label()
+            );
+            assert!(
+                lo.iter().all(|s| s.is_finite()),
+                "{} lo has non-finite",
+                sound.label()
+            );
 
             let hi_pk = hi.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
             let lo_pk = lo.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-            assert!(hi_pk > 0.05 && lo_pk > 0.03, "{} too quiet: hi={}, lo={}", sound.label(), hi_pk, lo_pk);
-            assert!(hi_pk > lo_pk * 1.15, "{} accent not clearly louder than regular: {} vs {}", sound.label(), hi_pk, lo_pk);
+            assert!(
+                hi_pk > 0.05 && lo_pk > 0.03,
+                "{} too quiet: hi={}, lo={}",
+                sound.label(),
+                hi_pk,
+                lo_pk
+            );
+            assert!(
+                hi_pk > lo_pk * 1.15,
+                "{} accent not clearly louder than regular: {} vs {}",
+                sound.label(),
+                hi_pk,
+                lo_pk
+            );
             assert!(
                 hi_pk * max_gain <= 0.98 && lo_pk * max_gain <= 0.98,
                 "{} clips at 6x gain: hi={}, lo={}",
@@ -939,11 +1033,18 @@ mod tests {
                 let d = hi[i] / hi_pk - lo[i] / lo_pk;
                 diff_energy += d * d;
             }
-            assert!(diff_energy / min_n as f32 > 0.01, "{} accent/regular too similar", sound.label());
+            assert!(
+                diff_energy / min_n as f32 > 0.01,
+                "{} accent/regular too similar",
+                sound.label()
+            );
 
             // Timbre signature: (zero-crossing rate, RMS/peak crest inverse, length in ms).
             let norm: Vec<f32> = hi.iter().map(|s| s / hi_pk).collect();
-            let zc = norm.windows(2).filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0)).count() as f32
+            let zc = norm
+                .windows(2)
+                .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
+                .count() as f32
                 / norm.len() as f32;
             let rms = (norm.iter().map(|s| s * s).sum::<f32>() / norm.len() as f32).sqrt();
             let dur_ms = hi.len() as f32 * 1000.0 / SR as f32;
@@ -984,8 +1085,16 @@ mod tests {
         let wb_rebuilt = rebuild_slot_overlays(&wb, MetronomeSound::HiHat);
         assert_eq!(wb_rebuilt.countin_overlay, hh.countin_overlay);
         assert_eq!(wb_rebuilt.riff_overlay, hh.riff_overlay);
-        let ci_pk = hh.countin_overlay.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        let rf_pk = hh.riff_overlay.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        let ci_pk = hh
+            .countin_overlay
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0f32, f32::max);
+        let rf_pk = hh
+            .riff_overlay
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0f32, f32::max);
         assert!(ci_pk * max_gain <= 0.98 && rf_pk * max_gain <= 0.98);
     }
 
@@ -1024,7 +1133,9 @@ mod tests {
             let start = SR as usize + beat * (SR as usize / 2);
             for j in 0..1200 {
                 if start + j < total {
-                    let v = 0.8 * (-(j as f32) / 200.0).exp() * (2.0 * PI * 220.0 * j as f32 / SR as f32).sin();
+                    let v = 0.8
+                        * (-(j as f32) / 200.0).exp()
+                        * (2.0 * PI * 220.0 * j as f32 / SR as f32).sin();
                     stereo[(start + j) * 2] = v;
                     stereo[(start + j) * 2 + 1] = v;
                 }
@@ -1059,7 +1170,12 @@ mod tests {
             start_time: s,
             end_time: e,
         };
-        let slots = vec![mk(0, 0.0, 2.0), mk(1, 2.0, 4.0), mk(2, 4.0, 6.0), mk(3, 6.0, 8.0)];
+        let slots = vec![
+            mk(0, 0.0, 2.0),
+            mk(1, 2.0, 4.0),
+            mk(2, 4.0, 6.0),
+            mk(3, 6.0, 8.0),
+        ];
         let sliced = slice_slots_for_window(&slots, 2.0, 6.0);
         assert_eq!(sliced.len(), 2);
         assert_eq!(sliced[0].slot_idx, 0);

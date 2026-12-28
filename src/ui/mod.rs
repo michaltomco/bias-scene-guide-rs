@@ -29,40 +29,36 @@ use tuner_view::*;
 
 pub use run::run;
 
+use crate::RecordLaunchRequest;
 use crate::audio_settings::AudioMixSettings;
 use crate::bias_library::{self, BiasLibrary, PresetInfo};
 use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
-use crate::instrument_audio::{
-    InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT,
-};
+use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
 use crate::metronome::{self, PlayMetronome};
-use crate::midi::{send_preset_midi, send_scene_midi, send_target, SwitchTarget};
+use crate::midi::{SwitchTarget, send_preset_midi, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;
 use crate::prefs;
-use crate::rec_audio::{
-    self, PreparedSlotLayout, WaveformPeaks,
-};
+use crate::rec_audio::{self, PreparedSlotLayout, WaveformPeaks};
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
 use crate::rec_store::{self, RecordingLoop, RecordingSession};
 use crate::song_catalog::{
-    self, Marker, SavedLoop, SongCatalog, SongInfo, ALL_TRACK_MODES, SUPPORTED_TAB_EXTS,
+    self, ALL_TRACK_MODES, Marker, SUPPORTED_TAB_EXTS, SavedLoop, SongCatalog, SongInfo,
     TIMELINE_INST_KEYS,
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
 use crate::tab_view::{BeatPick, TabCanvas};
 use crate::toolbar_dropdowns::{
-    compute_floating_dropdown_pos, DropdownAlign, DropdownContext, DropdownPlan,
-    ToolbarDropdown, ToolbarDropdownManager, DROPDOWN_EDGE_PAD, HOVER_CLOSE_DELAY_MS,
+    DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, HOVER_CLOSE_DELAY_MS,
+    ToolbarDropdown, ToolbarDropdownManager, compute_floating_dropdown_pos,
 };
-use crate::tuner::{NotePitch, TunerEngine, TunerUpdate, DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ};
+use crate::tuner::{DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ, NotePitch, TunerEngine, TunerUpdate};
 use crate::util::{
     ctl_sock_path, fmt_offset, fmt_time, fmt_time_cs, mtime_secs, parse_offset, parse_time,
     songs_dir_path, songs_file_path, state_file_path,
 };
 use crate::waveform::{WaveformPlayMode, WaveformWidget};
-use crate::RecordLaunchRequest;
 use gtk4::cairo::Context;
 use gtk4::gdk::{self, Key, ModifierType};
 use gtk4::gio;
@@ -177,9 +173,10 @@ fn resolve_active_timeline_markers(
     inst: &str,
 ) -> Vec<Marker> {
     if let Some(set) = active_set
-        && set.instrument == inst {
-            return set.effective_timeline(&song.timelines).to_vec();
-        }
+        && set.instrument == inst
+    {
+        return set.effective_timeline(&song.timelines).to_vec();
+    }
     song.timelines.get(inst).to_vec()
 }
 
@@ -187,7 +184,11 @@ fn edit_dropdown_extra_h(member_count: usize, show_set_bar: bool) -> i32 {
     let rows = member_count.clamp(1, song_catalog::MAX_PRESET_SET_MEMBERS) as i32;
     EDIT_DROPDOWN_BASE_EXTRA_H
         + (rows - 1) * EDIT_DROPDOWN_ROW_H
-        + if show_set_bar { EDIT_DROPDOWN_SET_BAR_H } else { 0 }
+        + if show_set_bar {
+            EDIT_DROPDOWN_SET_BAR_H
+        } else {
+            0
+        }
 }
 
 fn hotkey_to_scene(key: Key, max_scenes: i32) -> Option<i32> {
@@ -206,11 +207,7 @@ fn hotkey_to_scene(key: Key, max_scenes: i32) -> Option<i32> {
         Key::equal => 12,
         _ => return None,
     };
-    if sc <= max_scenes {
-        Some(sc)
-    } else {
-        None
-    }
+    if sc <= max_scenes { Some(sc) } else { None }
 }
 
 fn scene_hotkey_label(scene: i32) -> Option<&'static str> {
@@ -300,7 +297,6 @@ fn reorder_preset_set_members(members: &mut [String], idx: usize, delta: isize) 
     members.swap(idx, target as usize);
     true
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabsLoadAction {
@@ -796,7 +792,6 @@ struct StemDialogWidgets {
     start_btn: Button,
 }
 
-
 fn is_descendant(widget: Option<&Widget>, ancestor: Option<&Widget>) -> bool {
     let (Some(w), Some(anc)) = (widget, ancestor) else {
         return false;
@@ -849,13 +844,10 @@ fn attach_hold_repeat(
         let gest_s = g.clone();
         let btn_s = btn_p.clone();
         let tid = glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
-            let alive = held_s.get()
-                && gest_s.is_active()
-                && btn_s.is_mapped()
-                && {
-                    let a = app_s.borrow();
-                    a.song.is_some() && a.win.is_visible() && ac_s(&a)
-                };
+            let alive = held_s.get() && gest_s.is_active() && btn_s.is_mapped() && {
+                let a = app_s.borrow();
+                a.song.is_some() && a.win.is_visible() && ac_s(&a)
+            };
             if !alive {
                 held_s.set(false);
                 app_s.borrow_mut().nudge_timer = None;
@@ -874,13 +866,10 @@ fn attach_hold_repeat(
             let gest_r = gest_s.clone();
             let btn_r = btn_s.clone();
             let rt = glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                let alive = held_r.get()
-                    && gest_r.is_active()
-                    && btn_r.is_mapped()
-                    && {
-                        let a = app_r.borrow();
-                        a.song.is_some() && a.win.is_visible() && ac_r(&a)
-                    };
+                let alive = held_r.get() && gest_r.is_active() && btn_r.is_mapped() && {
+                    let a = app_r.borrow();
+                    a.song.is_some() && a.win.is_visible() && ac_r(&a)
+                };
                 if !alive {
                     held_r.set(false);
                     app_r.borrow_mut().nudge_timer = None;
@@ -996,7 +985,11 @@ impl App {
     fn active_member_count(&self) -> usize {
         self.active_preset_set
             .as_ref()
-            .map(|s| s.member_uuids.len().clamp(1, song_catalog::MAX_PRESET_SET_MEMBERS))
+            .map(|s| {
+                s.member_uuids
+                    .len()
+                    .clamp(1, song_catalog::MAX_PRESET_SET_MEMBERS)
+            })
             .unwrap_or(1)
     }
 
@@ -1022,10 +1015,11 @@ impl App {
 
     fn resolve_active_scene_target(&self, global_scene: i32) -> Option<SwitchTarget> {
         if let Some(ref set) = self.active_preset_set {
-            set.resolve_scene(global_scene).map(|(uuid, local_sc)| SwitchTarget {
-                preset_uuid: uuid.to_string(),
-                local_scene: Some(local_sc),
-            })
+            set.resolve_scene(global_scene)
+                .map(|(uuid, local_sc)| SwitchTarget {
+                    preset_uuid: uuid.to_string(),
+                    local_scene: Some(local_sc),
+                })
         } else if !self.preset_uuid.is_empty() && (1..=4).contains(&global_scene) {
             Some(SwitchTarget {
                 preset_uuid: self.preset_uuid.clone(),
@@ -1150,7 +1144,21 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
 }
 
 fn update_window_geometry(app: &Rc<RefCell<App>>) {
-    let (win, ts_opt, td_opt, tl_box_opt, rd_opt, rts_opt, card_w, card_h, tabs_open, rec_open, tl_opt, tc_opt, rtc_opt) = {
+    let (
+        win,
+        ts_opt,
+        td_opt,
+        tl_box_opt,
+        rd_opt,
+        rts_opt,
+        card_w,
+        card_h,
+        tabs_open,
+        rec_open,
+        tl_opt,
+        tc_opt,
+        rtc_opt,
+    ) = {
         let mut a = app.borrow_mut();
         let card_w = a.card_width.clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W);
         let card_h = a.card_height.clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
@@ -1293,9 +1301,10 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
         lbl.set_label(&format!("{} px", w));
     }
     if let Some(sc) = ws_opt
-        && (sc.value() - w as f64).abs() > 0.5 {
-            sc.set_value(w as f64);
-        }
+        && (sc.value() - w as f64).abs() > 0.5
+    {
+        sc.set_value(w as f64);
+    }
     for (pw, btn) in w_presets {
         if pw == w {
             btn.add_css_class("width-preset-on");
@@ -1307,9 +1316,10 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
         lbl.set_label(&format!("{} px", h));
     }
     if let Some(sc) = hs_opt
-        && (sc.value() - h as f64).abs() > 0.5 {
-            sc.set_value(h as f64);
-        }
+        && (sc.value() - h as f64).abs() > 0.5
+    {
+        sc.set_value(h as f64);
+    }
     for (ph, btn) in h_presets {
         if ph == h {
             btn.add_css_class("width-preset-on");
@@ -1367,17 +1377,16 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
         )
     };
     if let Some(drawer) = drawer_opt {
-        if open
-            && let (Some(ov), Some(btn)) = (ov_opt, btn_opt.as_ref()) {
-                let top_y = btn
-                    .compute_point(&ov, &Point::new(0.0, btn.height() as f32))
-                    .map(|pt| (pt.y() as f64 + 4.0).round() as i32)
-                    .unwrap_or(44)
-                    .max(4);
-                if drawer.margin_top() != top_y {
-                    drawer.set_margin_top(top_y);
-                }
+        if open && let (Some(ov), Some(btn)) = (ov_opt, btn_opt.as_ref()) {
+            let top_y = btn
+                .compute_point(&ov, &Point::new(0.0, btn.height() as f32))
+                .map(|pt| (pt.y() as f64 + 4.0).round() as i32)
+                .unwrap_or(44)
+                .max(4);
+            if drawer.margin_top() != top_y {
+                drawer.set_margin_top(top_y);
             }
+        }
         drawer.set_visible(open);
     }
     if let Some(btn) = btn_opt {
@@ -1481,8 +1490,13 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
     if !a.tabs_open || a.tab_score.is_none() {
         return;
     }
-    let mut pos = if interpolated { a.tab_smooth_pos } else { a.cur_pos };
-    let in_preroll = a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+    let mut pos = if interpolated {
+        a.tab_smooth_pos
+    } else {
+        a.cur_pos
+    };
+    let in_preroll =
+        a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
     if let (Some((la, lb)), false) = (a.loop_range, in_preroll) {
         pos = pos.clamp(la, (lb - 0.005).max(la));
     } else {
@@ -1501,7 +1515,12 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
 fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
     let tc_opt = {
         let mut a = app.borrow_mut();
-        if a.anim_active || !a.tabs_open || !a.cur_playing || !a.win.is_visible() || a.tab_score.is_none() {
+        if a.anim_active
+            || !a.tabs_open
+            || !a.cur_playing
+            || !a.win.is_visible()
+            || a.tab_score.is_none()
+        {
             return;
         }
         a.anim_active = true;
@@ -1511,7 +1530,12 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
         let app_c = app.clone();
         widget.add_tick_callback(move |_w, fc| {
             let mut a = app_c.borrow_mut();
-            if !a.anim_active || !a.tabs_open || !a.cur_playing || !a.win.is_visible() || a.tab_score.is_none() {
+            if !a.anim_active
+                || !a.tabs_open
+                || !a.cur_playing
+                || !a.win.is_visible()
+                || a.tab_score.is_none()
+            {
                 a.anim_active = false;
                 a.tab_smooth_frame_us = 0;
                 a.tab_clock_rate = 1.0;
@@ -1549,7 +1573,8 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             }
             let mut pos = a.tab_smooth_pos;
             let lr = a.loop_range;
-            let in_preroll = a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+            let in_preroll =
+                a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
             if let (Some((la, lb)), false) = (lr, in_preroll) {
                 pos = pos.clamp(la, (lb - 0.005).max(la));
             } else {
@@ -1609,8 +1634,14 @@ fn update_hover_pill(a: &App) {
         lbl.set_visible(false);
         return;
     };
-    let ov_w = if ov.width() > 0 { ov.width() as f64 } else { tl_w + 24.0 };
-    let px = (pt.x() as f64 - pw / 2.0).clamp(4.0, (ov_w - pw - 4.0).max(4.0)).round() as i32;
+    let ov_w = if ov.width() > 0 {
+        ov.width() as f64
+    } else {
+        tl_w + 24.0
+    };
+    let px = (pt.x() as f64 - pw / 2.0)
+        .clamp(4.0, (ov_w - pw - 4.0).max(4.0))
+        .round() as i32;
     let py = (pt.y() as f64 + BAR_Y - ph - 5.0).max(2.0).round() as i32;
     if lbl.margin_start() != px {
         lbl.set_margin_start(px);
@@ -1627,7 +1658,11 @@ fn refresh_player_widgets(a: &App) {
     let Some(ref song) = a.song else {
         return;
     };
-    let dur = if a.cur_dur > 0.0 { a.cur_dur } else { song.duration };
+    let dur = if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        song.duration
+    };
     if let Some(ref pb) = a.play_btn {
         if a.cur_playing {
             pb.add_css_class("playing");
@@ -1680,7 +1715,6 @@ fn refresh_player_widgets(a: &App) {
     }
 }
 
-
 fn close_tab_popups(app: &Rc<RefCell<App>>) {
     let need = {
         let mut a = app.borrow_mut();
@@ -1692,9 +1726,15 @@ fn close_tab_popups(app: &Rc<RefCell<App>>) {
         if a.tabs_settings_open {
             a.tabs_settings_open = false;
             if let Some(fw) = RootExt::focus(&a.win)
-                && is_descendant(Some(&fw), a.tab_settings_box.as_ref().map(|b| b.upcast_ref::<Widget>())) {
-                    RootExt::set_focus(&a.win, None::<&Widget>);
-                }
+                && is_descendant(
+                    Some(&fw),
+                    a.tab_settings_box
+                        .as_ref()
+                        .map(|b| b.upcast_ref::<Widget>()),
+                )
+            {
+                RootExt::set_focus(&a.win, None::<&Widget>);
+            }
             ch = true;
         }
         ch
@@ -1704,7 +1744,13 @@ fn close_tab_popups(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn position_card_popup(a: &App, drawer: &gtk4::Box, scroll: &ScrolledWindow, anchor: &Button, extra_h: i32) {
+fn position_card_popup(
+    a: &App,
+    drawer: &gtk4::Box,
+    scroll: &ScrolledWindow,
+    anchor: &Button,
+    extra_h: i32,
+) {
     let Some(ref ov) = a.card_overlay else {
         return;
     };
@@ -1713,13 +1759,16 @@ fn position_card_popup(a: &App, drawer: &gtk4::Box, scroll: &ScrolledWindow, anc
         .map(|pt| (pt.y() as f64 + 4.0).round() as i32)
         .unwrap_or(44)
         .max(4);
-    let ov_h = if ov.height() > 0 { ov.height() } else { a.size.1.max(260) };
+    let ov_h = if ov.height() > 0 {
+        ov.height()
+    } else {
+        a.size.1.max(260)
+    };
     scroll.set_max_content_height((ov_h - top_y - 26 - extra_h).clamp(84, 320));
     if drawer.margin_top() != top_y {
         drawer.set_margin_top(top_y);
     }
 }
-
 
 fn render_song_info(
     app: &Rc<RefCell<App>>,
@@ -1746,7 +1795,8 @@ fn render_song_info(
                 a.timeline_inst = song.default_inst.clone();
             }
             let ti = a.timeline_inst.clone();
-            let new_markers = resolve_active_timeline_markers(&song, a.active_preset_set.as_ref(), &ti);
+            let new_markers =
+                resolve_active_timeline_markers(&song, a.active_preset_set.as_ref(), &ti);
             let markers_changed = a.markers != new_markers;
             a.markers = new_markers;
             let loops_changed = a.saved_loops != song.loops;
@@ -1754,10 +1804,11 @@ fn render_song_info(
                 a.last_loop_check_pos = None;
                 a.saved_loops = song.loops.clone();
                 if let Some(ref sid) = a.selected_loop_id.clone()
-                    && !a.saved_loops.iter().any(|x| &x.id == sid) {
-                        cancel_loop_count_in(&mut a);
-                        a.selected_loop_id = None;
-                    }
+                    && !a.saved_loops.iter().any(|x| &x.id == sid)
+                {
+                    cancel_loop_count_in(&mut a);
+                    a.selected_loop_id = None;
+                }
             }
             a.song = Some(song);
             refresh_edit_set_bar(&a);
@@ -1808,10 +1859,11 @@ fn render_song_info(
             if let Some(pi) = pref {
                 let mut a = app.borrow_mut();
                 if let Some(ref sc) = a.tab_score
-                    && pi < sc.parts.len() {
-                        a.tab_part_idx = pi;
-                        recompute_tab_slots(&mut a);
-                    }
+                    && pi < sc.parts.len()
+                {
+                    a.tab_part_idx = pi;
+                    recompute_tab_slots(&mut a);
+                }
             }
             refresh_tabs_widgets(app);
         }
@@ -1837,7 +1889,8 @@ fn render_song_info(
         a.player.clear_ab_loop(false);
         a.timeline_inst = song.default_inst.clone();
         a.mix_inst = song_catalog::pick_default_mix_instrument(&song.default_inst, &song.tracks);
-        a.markers = resolve_active_timeline_markers(&song, a.active_preset_set.as_ref(), &a.timeline_inst);
+        a.markers =
+            resolve_active_timeline_markers(&song, a.active_preset_set.as_ref(), &a.timeline_inst);
         a.edit_picker_row = None;
         a.song = Some(song.clone());
         refresh_edit_set_bar(&a);
@@ -1888,7 +1941,10 @@ fn render_song_info(
         a.auto_last_key = None;
         a.card_width.clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W)
     };
-    let init_card_h = app.borrow().card_height.clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
+    let init_card_h = app
+        .borrow()
+        .card_height
+        .clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
     let root_box = gtk4::Box::new(Orientation::Vertical, 8);
     root_box.set_margin_top(16);
     root_box.set_margin_bottom(16);
@@ -1945,9 +2001,17 @@ fn render_song_info(
     app_settings_drawer.set_visible(false);
 
     let width_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
-    let width_title = Label::builder().label("WINDOW WIDTH").xalign(0.0).hexpand(true).build();
+    let width_title = Label::builder()
+        .label("WINDOW WIDTH")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     width_title.add_css_class("edit-hdr");
-    let width_val_lbl = Label::builder().label(format!("{} px", init_card_w)).xalign(1.0).width_chars(7).build();
+    let width_val_lbl = Label::builder()
+        .label(format!("{} px", init_card_w))
+        .xalign(1.0)
+        .width_chars(7)
+        .build();
     width_val_lbl.add_css_class("width-val");
     width_hdr.append(&width_title);
     width_hdr.append(&width_val_lbl);
@@ -2031,9 +2095,17 @@ fn render_song_info(
     app_settings_drawer.append(&sep);
 
     let height_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
-    let height_title = Label::builder().label("WINDOW HEIGHT").xalign(0.0).hexpand(true).build();
+    let height_title = Label::builder()
+        .label("WINDOW HEIGHT")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     height_title.add_css_class("edit-hdr");
-    let height_val_lbl = Label::builder().label(format!("{} px", init_card_h)).xalign(1.0).width_chars(7).build();
+    let height_val_lbl = Label::builder()
+        .label(format!("{} px", init_card_h))
+        .xalign(1.0)
+        .width_chars(7)
+        .build();
     height_val_lbl.add_css_class("width-val");
     height_hdr.append(&height_title);
     height_hdr.append(&height_val_lbl);
@@ -2067,7 +2139,10 @@ fn render_song_info(
     height_scale.set_value(init_card_h as f64);
     let app_hs = app.clone();
     height_scale.connect_value_changed(move |sc| {
-        let syncing = app_hs.try_borrow().map(|a| a.syncing_height).unwrap_or(true);
+        let syncing = app_hs
+            .try_borrow()
+            .map(|a| a.syncing_height)
+            .unwrap_or(true);
         if syncing {
             return;
         }
@@ -2240,7 +2315,6 @@ fn render_song_info(
     rebuild_scene_semaphore(app);
 }
 
-
 #[cfg(test)]
 fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metronome::BeatGrid {
     let mut measures = Vec::new();
@@ -2302,8 +2376,16 @@ mod tests {
                 label: "Bars 1–4".to_string(),
                 start_s: 0.0,
                 end_s: 8.0,
-                start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
-                end_coord: Some(LoopCoord { bar: 4, pass: 1, beat: 4 }),
+                start_coord: Some(LoopCoord {
+                    bar: 1,
+                    pass: 1,
+                    beat: 1,
+                }),
+                end_coord: Some(LoopCoord {
+                    bar: 4,
+                    pass: 1,
+                    beat: 4,
+                }),
             },
             SavedLoop {
                 id: "l2".to_string(),
@@ -2341,16 +2423,29 @@ mod tests {
             ],
             25.0,
         );
-        let on_shifted = resolve_timeline_loop_brackets(true, &loops, Some("l1"), Some(&shifted_grid));
+        let on_shifted =
+            resolve_timeline_loop_brackets(true, &loops, Some("l1"), Some(&shifted_grid));
         assert_eq!(on_shifted.active, Some((1.5, 9.5)));
         assert_eq!(on_shifted.inactive, vec![(16.0, 24.0)]);
     }
 
     #[test]
     fn test_plan_song_tabs_load_cache_and_retry_behavior() {
-        let key_v1 = ("schism".to_string(), PathBuf::from("/tmp/schism.gp5"), Some(100));
-        let key_v2 = ("schism".to_string(), PathBuf::from("/tmp/schism.gp5"), Some(200));
-        let other_song = ("lateralus".to_string(), PathBuf::from("/tmp/lat.gp5"), Some(100));
+        let key_v1 = (
+            "schism".to_string(),
+            PathBuf::from("/tmp/schism.gp5"),
+            Some(100),
+        );
+        let key_v2 = (
+            "schism".to_string(),
+            PathBuf::from("/tmp/schism.gp5"),
+            Some(200),
+        );
+        let other_song = (
+            "lateralus".to_string(),
+            PathBuf::from("/tmp/lat.gp5"),
+            Some(100),
+        );
 
         // First access before opening Tabs -> parse file
         assert_eq!(
@@ -2407,8 +2502,16 @@ mod tests {
             label: "Bars 1–4".to_string(),
             start_s: 0.0,
             end_s: 8.0,
-            start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
-            end_coord: Some(LoopCoord { bar: 4, pass: 1, beat: 4 }),
+            start_coord: Some(LoopCoord {
+                bar: 1,
+                pass: 1,
+                beat: 1,
+            }),
+            end_coord: Some(LoopCoord {
+                bar: 4,
+                pass: 1,
+                beat: 4,
+            }),
         };
         let shifted_grid = mk_test_tabs_grid(
             &[
@@ -2421,8 +2524,7 @@ mod tests {
         );
 
         // Selected saved Loop resolves against freshly loaded grid instead of stale caller start_s.
-        let (start_s, bounds) =
-            resolve_count_in_start(0.5, Some(&saved), Some(&shifted_grid));
+        let (start_s, bounds) = resolve_count_in_start(0.5, Some(&saved), Some(&shifted_grid));
         assert_eq!(start_s, 2.25);
         assert_eq!(bounds, Some((2.25, 10.25)));
 
@@ -2438,8 +2540,24 @@ mod tests {
         let lb = 20.0;
 
         // Seeking past lb (prev_pos cleared to None) must NOT snap back into Count-In
-        assert!(!should_wrap_loop_count_in(None, lb + 5.0, lb + 5.0, true, true, la, lb));
-        assert!(!should_wrap_loop_count_in(None, lb + 0.1, lb + 0.1, true, true, la, lb));
+        assert!(!should_wrap_loop_count_in(
+            None,
+            lb + 5.0,
+            lb + 5.0,
+            true,
+            true,
+            la,
+            lb
+        ));
+        assert!(!should_wrap_loop_count_in(
+            None,
+            lb + 0.1,
+            lb + 0.1,
+            true,
+            true,
+            la,
+            lb
+        ));
 
         // Already playing past lb (e.g. after seeking past lb) must NOT snap back
         assert!(!should_wrap_loop_count_in(
@@ -2609,7 +2727,10 @@ mod tests {
 
     #[test]
     fn test_armed_loop_check_pos() {
-        assert_eq!(armed_loop_check_pos(true, true, Some((10.0, 10.2))), Some(10.0));
+        assert_eq!(
+            armed_loop_check_pos(true, true, Some((10.0, 10.2))),
+            Some(10.0)
+        );
         assert_eq!(armed_loop_check_pos(false, true, Some((10.0, 20.0))), None);
         assert_eq!(armed_loop_check_pos(true, false, Some((10.0, 20.0))), None);
         assert_eq!(armed_loop_check_pos(true, true, None), None);
@@ -2642,7 +2763,11 @@ mod tests {
             let ci = scene_color(i);
             assert!(ci.0.max(ci.1).max(ci.2) >= 0.65, "scene {i} color too dark");
             for j in (i + 1)..=16 {
-                assert_ne!(ci, scene_color(j), "scene {i} and {j} share identical color");
+                assert_ne!(
+                    ci,
+                    scene_color(j),
+                    "scene {i} and {j} share identical color"
+                );
             }
             assert!(
                 APP_CSS.contains(&format!(".loop-scene-dot.sc-on-{i} ")),
@@ -2703,8 +2828,16 @@ mod tests {
         assert_eq!(edit_dropdown_extra_h(8, false), 190);
 
         let pos = compute_floating_dropdown_pos(
-            750.0, 96.0, 26.0, 30.0, spec.width, 860, 600,
-            edit_dropdown_extra_h(4, false) - 38, min_h, max_h,
+            750.0,
+            96.0,
+            26.0,
+            30.0,
+            spec.width,
+            860,
+            600,
+            edit_dropdown_extra_h(4, false) - 38,
+            min_h,
+            max_h,
             spec.align,
         );
         assert_eq!(pos.margin_start, 0);
@@ -2738,7 +2871,11 @@ mod tests {
 
     #[test]
     fn test_will_auto_switch_for_markers_transitions() {
-        let non_empty = vec![Marker { time: 0.0, scene: 1, label: "Intro".to_string() }];
+        let non_empty = vec![Marker {
+            time: 0.0,
+            scene: 1,
+            label: "Intro".to_string(),
+        }];
         // empty -> non-empty
         assert!(!will_auto_switch_for_markers(true, &[]));
         assert!(will_auto_switch_for_markers(true, &non_empty));
@@ -2755,8 +2892,16 @@ mod tests {
         timelines.set(
             "bass",
             vec![
-                Marker { time: 0.0, scene: 1, label: "Default 1".to_string() },
-                Marker { time: 20.0, scene: 2, label: "Default 2".to_string() },
+                Marker {
+                    time: 0.0,
+                    scene: 1,
+                    label: "Default 1".to_string(),
+                },
+                Marker {
+                    time: 20.0,
+                    scene: 2,
+                    label: "Default 2".to_string(),
+                },
             ],
         );
         let song = song_catalog::SongInfo {
@@ -2777,16 +2922,26 @@ mod tests {
             instrument: "bass".to_string(),
             member_uuids: vec!["u1".to_string(), "u2".to_string()],
             timeline_override: Some(vec![
-                Marker { time: 0.0, scene: 1, label: "Intro".to_string() },
-                Marker { time: 30.0, scene: 5, label: "Verse P2".to_string() },
-                Marker { time: 60.0, scene: 8, label: "Outro P2".to_string() },
+                Marker {
+                    time: 0.0,
+                    scene: 1,
+                    label: "Intro".to_string(),
+                },
+                Marker {
+                    time: 30.0,
+                    scene: 5,
+                    label: "Verse P2".to_string(),
+                },
+                Marker {
+                    time: 60.0,
+                    scene: 8,
+                    label: "Outro P2".to_string(),
+                },
             ]),
             origin: song_catalog::PresetSetOrigin::AutoGrouped,
         };
-        let tmp = std::env::temp_dir().join(format!(
-            "fretline_rec_seed_input_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("fretline_rec_seed_input_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
 
         let seed = build_rec_seed_input(
@@ -2805,13 +2960,27 @@ mod tests {
         assert_eq!(seed.explicit_dir.as_deref(), Some(tmp.as_path()));
         let session = rec_store::RecordingSession::open(seed).expect("lazy seed open must succeed");
         let loops = session.loops();
-        assert_eq!(loops.iter().map(|l| l.num).collect::<Vec<_>>(), vec![1, 5, 8]);
+        assert_eq!(
+            loops.iter().map(|l| l.num).collect::<Vec<_>>(),
+            vec![1, 5, 8]
+        );
         assert_eq!(loops[1].name, "Verse P2");
         assert_eq!(loops[2].name, "Outro P2");
-        assert!(!tmp.exists(), "opening a lazily seeded session must not create dir");
+        assert!(
+            !tmp.exists(),
+            "opening a lazily seeded session must not create dir"
+        );
 
         // Mismatched instrument falls back to song default timeline markers
-        let gtr_seed = build_rec_seed_input(&song, Some(&active_set), "guitar", &[], None, Some(4), Some(tmp));
+        let gtr_seed = build_rec_seed_input(
+            &song,
+            Some(&active_set),
+            "guitar",
+            &[],
+            None,
+            Some(4),
+            Some(tmp),
+        );
         assert!(gtr_seed.markers.is_empty());
     }
 
@@ -2858,9 +3027,21 @@ mod tests {
         assert_eq!(edit_set_actions_visibility(true, true), (true, true));
 
         // Active timeline resolves Preset Set override only on matching instrument
-        let default_bass = vec![Marker { time: 0.0, scene: 1, label: "BassDef".to_string() }];
-        let default_gtr = vec![Marker { time: 0.0, scene: 2, label: "GtrDef".to_string() }];
-        let override_bass = vec![Marker { time: 0.0, scene: 6, label: "BassOvr".to_string() }];
+        let default_bass = vec![Marker {
+            time: 0.0,
+            scene: 1,
+            label: "BassDef".to_string(),
+        }];
+        let default_gtr = vec![Marker {
+            time: 0.0,
+            scene: 2,
+            label: "GtrDef".to_string(),
+        }];
+        let override_bass = vec![Marker {
+            time: 0.0,
+            scene: 6,
+            label: "BassOvr".to_string(),
+        }];
         let song = SongInfo {
             slug: "pneuma".to_string(),
             title: "Pneuma".to_string(),
@@ -2884,9 +3065,18 @@ mod tests {
             timeline_override: Some(override_bass.clone()),
             origin: song_catalog::PresetSetOrigin::Manual,
         };
-        assert_eq!(resolve_active_timeline_markers(&song, Some(&pset), "bass"), override_bass);
-        assert_eq!(resolve_active_timeline_markers(&song, Some(&pset), "guitar"), default_gtr);
-        assert_eq!(resolve_active_timeline_markers(&song, None, "bass"), default_bass);
+        assert_eq!(
+            resolve_active_timeline_markers(&song, Some(&pset), "bass"),
+            override_bass
+        );
+        assert_eq!(
+            resolve_active_timeline_markers(&song, Some(&pset), "guitar"),
+            default_gtr
+        );
+        assert_eq!(
+            resolve_active_timeline_markers(&song, None, "bass"),
+            default_bass
+        );
 
         // Edit dropdown stays right-aligned (DropdownAlign::End) at expanded multi-Preset heights with set bar
         let spec = ToolbarDropdown::Edit.spec();
@@ -2955,5 +3145,4 @@ mod tests {
         ));
         assert_eq!(saved, 1);
     }
-
 }

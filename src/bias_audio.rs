@@ -62,9 +62,10 @@ fn is_reamp_port(port: &str) -> bool {
 fn pick_di_input<'a>(out_ports: &[&'a str], override_di_port: &str) -> Option<&'a str> {
     let ov = override_di_port.trim();
     if !ov.is_empty()
-        && let Some(&p) = out_ports.iter().find(|&&p| p == ov) {
-            return Some(p);
-        }
+        && let Some(&p) = out_ports.iter().find(|&&p| p == ov)
+    {
+        return Some(p);
+    }
     if let Some(&p) = out_ports
         .iter()
         .find(|&&p| p.contains("Scarlett") && p.contains("Mic1__source:capture_MONO"))
@@ -77,7 +78,11 @@ fn pick_di_input<'a>(out_ports: &[&'a str], override_di_port: &str) -> Option<&'
         .copied()
 }
 
-fn pick_spk_port<'a>(in_ports: &[&'a str], preferred_suffix: &str, fallback_suffix: &str) -> Option<&'a str> {
+fn pick_spk_port<'a>(
+    in_ports: &[&'a str],
+    preferred_suffix: &str,
+    fallback_suffix: &str,
+) -> Option<&'a str> {
     if let Some(&p) = in_ports
         .iter()
         .find(|&&p| p.contains("Scarlett") && p.contains(preferred_suffix))
@@ -113,17 +118,20 @@ pub fn plan_missing_bias_links(
     let mut plan = Vec::new();
 
     if !links.iter().any(|(_, dst)| dst == bias_in)
-        && let Some(di_in) = pick_di_input(out_ports, override_di_port) {
-            plan.push((di_in.to_string(), bias_in.to_string()));
-        }
+        && let Some(di_in) = pick_di_input(out_ports, override_di_port)
+    {
+        plan.push((di_in.to_string(), bias_in.to_string()));
+    }
     if !links.iter().any(|(src, _)| src == bias_out1)
-        && let Some(spk_fl) = pick_spk_port(in_ports, "Line__sink:playback_FL", ":playback_FL") {
-            plan.push((bias_out1.to_string(), spk_fl.to_string()));
-        }
+        && let Some(spk_fl) = pick_spk_port(in_ports, "Line__sink:playback_FL", ":playback_FL")
+    {
+        plan.push((bias_out1.to_string(), spk_fl.to_string()));
+    }
     if !links.iter().any(|(src, _)| src == bias_out2)
-        && let Some(spk_fr) = pick_spk_port(in_ports, "Line__sink:playback_FR", ":playback_FR") {
-            plan.push((bias_out2.to_string(), spk_fr.to_string()));
-        }
+        && let Some(spk_fr) = pick_spk_port(in_ports, "Line__sink:playback_FR", ":playback_FR")
+    {
+        plan.push((bias_out2.to_string(), spk_fr.to_string()));
+    }
 
     plan
 }
@@ -147,18 +155,25 @@ pub fn start_bias_audio_route_watcher(override_di_port: Arc<Mutex<String>>) {
             if let Some(links_text) = links_out {
                 let links = parse_pw_links(&links_text);
                 if !bias_links_present(&links)
-                    && let (Some(outs_text), Some(ins_text)) = (run_pw_link("-o"), run_pw_link("-i"))
-                    {
-                        let out_ports: Vec<&str> =
-                            outs_text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-                        let in_ports: Vec<&str> =
-                            ins_text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-                        let ov = override_di_port
-                            .lock()
-                            .map(|g| g.clone())
-                            .unwrap_or_default();
-                        plan = plan_missing_bias_links(&out_ports, &in_ports, &links, &ov);
-                    }
+                    && let (Some(outs_text), Some(ins_text)) =
+                        (run_pw_link("-o"), run_pw_link("-i"))
+                {
+                    let out_ports: Vec<&str> = outs_text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    let in_ports: Vec<&str> = ins_text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    let ov = override_di_port
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    plan = plan_missing_bias_links(&out_ports, &in_ports, &links, &ov);
+                }
             }
 
             if plan.is_empty() {
@@ -201,10 +216,8 @@ pub fn start_bias_audio_route_watcher(override_di_port: Arc<Mutex<String>>) {
 mod tests {
     use super::*;
 
-    const MIC1: &str =
-        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic1__source:capture_MONO";
-    const MIC2: &str =
-        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic2__source:capture_MONO";
+    const MIC1: &str = "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic1__source:capture_MONO";
+    const MIC2: &str = "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic2__source:capture_MONO";
     const SPK_FL: &str =
         "alsa_output.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Line__sink:playback_FL";
     const SPK_FR: &str =
@@ -320,8 +333,12 @@ mod tests {
         .into_iter()
         .collect();
         assert!(!bias_links_present(&links_in_missing));
-        let plan_in =
-            plan_missing_bias_links(&default_out_ports(), &default_in_ports(), &links_in_missing, "");
+        let plan_in = plan_missing_bias_links(
+            &default_out_ports(),
+            &default_in_ports(),
+            &links_in_missing,
+            "",
+        );
         assert_eq!(plan_in, vec![(MIC1.to_string(), BIAS_IN.to_string())]);
     }
 }

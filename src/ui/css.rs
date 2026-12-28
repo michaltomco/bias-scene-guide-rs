@@ -393,4 +393,3 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .practice-step-btn { background: #262626; border: 1px solid #363636; border-radius: 5px; padding: 1px 6px; font: 700 10px monospace; color: #cfcfcf; min-height: 22px; min-width: 26px; }
 .practice-step-btn:hover { background: #363636; color: #ffffff; }
 "#;
-

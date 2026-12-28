@@ -25,9 +25,10 @@ fn hypr_json(cmd: &str) -> Option<Value> {
             if s.write_all(format!("j/{}", cmd).as_bytes()).is_ok() {
                 let mut buf = Vec::new();
                 if s.read_to_end(&mut buf).is_ok()
-                    && let Ok(v) = serde_json::from_slice::<Value>(&buf) {
-                        return Some(v);
-                    }
+                    && let Ok(v) = serde_json::from_slice::<Value>(&buf)
+                {
+                    return Some(v);
+                }
             }
         }
     }
@@ -90,7 +91,10 @@ pub fn query_bias_state() -> BiasWinState {
     if rows.is_empty() {
         return BiasWinState::Stopped;
     }
-    if rows.iter().any(|(_, ws)| ws == BIAS_BG_WS || ws == "bias-bg") {
+    if rows
+        .iter()
+        .any(|(_, ws)| ws == BIAS_BG_WS || ws == "bias-bg")
+    {
         BiasWinState::Hidden
     } else {
         BiasWinState::Visible
@@ -160,23 +164,25 @@ const BIAS_WAKE_PREFIXES: &[&str] = &[
 pub fn start_bias_status_watcher(on_state: impl Fn(BiasWinState) + Send + 'static) {
     let wake = Arc::new((Mutex::new(false), Condvar::new()));
     let wake_ev = wake.clone();
-    std::thread::spawn(move || loop {
-        if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
-            let sock = runtime_dir().join("hypr").join(sig).join(".socket2.sock");
-            if let Ok(s) = UnixStream::connect(&sock) {
-                let reader = BufReader::new(s);
-                for line in reader.lines().map_while(Result::ok) {
-                    if BIAS_WAKE_PREFIXES.iter().any(|p| line.starts_with(p)) {
-                        let (lk, cv) = &*wake_ev;
-                        if let Ok(mut g) = lk.lock() {
-                            *g = true;
-                            cv.notify_all();
+    std::thread::spawn(move || {
+        loop {
+            if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+                let sock = runtime_dir().join("hypr").join(sig).join(".socket2.sock");
+                if let Ok(s) = UnixStream::connect(&sock) {
+                    let reader = BufReader::new(s);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if BIAS_WAKE_PREFIXES.iter().any(|p| line.starts_with(p)) {
+                            let (lk, cv) = &*wake_ev;
+                            if let Ok(mut g) = lk.lock() {
+                                *g = true;
+                                cv.notify_all();
+                            }
                         }
                     }
                 }
             }
+            std::thread::sleep(Duration::from_secs(1));
         }
-        std::thread::sleep(Duration::from_secs(1));
     });
 
     std::thread::spawn(move || {

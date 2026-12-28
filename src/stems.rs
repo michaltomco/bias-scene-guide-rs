@@ -263,10 +263,7 @@ impl StemRunner {
     }
 
     pub fn is_running(&self) -> bool {
-        self.inner
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+        self.inner.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     #[allow(dead_code)]
@@ -332,9 +329,10 @@ impl StemRunner {
                 let _ = t.join();
             }
             if let Ok(mut g) = inner.lock()
-                && g.as_ref().map(|j| j.pid) == Some(pid) {
-                    *g = None;
-                }
+                && g.as_ref().map(|j| j.pid) == Some(pid)
+            {
+                *g = None;
+            }
             let was_cancelled = cancelled.load(Ordering::Acquire);
             let (ok, message) = if was_cancelled {
                 (false, "Separation cancelled.".to_string())
@@ -345,10 +343,7 @@ impl StemRunner {
                         format!("Finished separating '{slug}' (9 lossless 48 kHz Audio Mixes)."),
                     ),
                     Ok(s) => {
-                        let tail = last_err
-                            .lock()
-                            .map(|g| g.clone())
-                            .unwrap_or_default();
+                        let tail = last_err.lock().map(|g| g.clone()).unwrap_or_default();
                         let code = s
                             .code()
                             .map(|c| c.to_string())
@@ -403,7 +398,10 @@ mod tests {
 
     #[test]
     fn test_validate_slug() {
-        assert_eq!(validate_slug("forty-six-and-2"), Ok("forty-six-and-2".to_string()));
+        assert_eq!(
+            validate_slug("forty-six-and-2"),
+            Ok("forty-six-and-2".to_string())
+        );
         assert!(validate_slug("").is_err());
         assert!(validate_slug("-bad").is_err());
         assert!(validate_slug("bad-").is_err());
@@ -417,8 +415,14 @@ mod tests {
             parse_progress_line("@@PROGRESS 0.440 Stage 2/3 — Bass & Drums"),
             Some((0.44, "Stage 2/3 — Bass & Drums".to_string()))
         );
-        assert_eq!(parse_progress_line("@@PROGRESS 1.500 Done"), Some((1.0, "Done".to_string())));
-        assert_eq!(parse_progress_line("@@PROGRESS -0.100 Start"), Some((0.0, "Start".to_string())));
+        assert_eq!(
+            parse_progress_line("@@PROGRESS 1.500 Done"),
+            Some((1.0, "Done".to_string()))
+        );
+        assert_eq!(
+            parse_progress_line("@@PROGRESS -0.100 Start"),
+            Some((0.0, "Start".to_string()))
+        );
         assert_eq!(parse_progress_line("regular log line"), None);
         assert_eq!(parse_progress_line("@@PROGRESS notanumber nope"), None);
     }

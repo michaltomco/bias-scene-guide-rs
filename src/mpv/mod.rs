@@ -2,13 +2,13 @@ mod transport;
 mod worker;
 
 use crate::util::runtime_dir;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use self::transport::UnixSocketMpvTransport;
-use self::worker::{worker_loop, MpvTransport};
+use self::worker::{MpvTransport, worker_loop};
 
 pub const MIN_SPEED: f64 = 0.5;
 pub const MAX_SPEED: f64 = 1.5;
@@ -173,14 +173,8 @@ fn push_action(actions: &mut VecDeque<TransportAction>, next: TransportAction) {
             *prev_autoplay = *prev_autoplay || *autoplay;
             *prev_seek = *prev_seek || *seek;
         }
-        (
-            TransportAction::ClearAbLoop { .. },
-            Some(back @ TransportAction::ClearAbLoop { .. }),
-        )
-        | (
-            TransportAction::ClearAbLoop { .. },
-            Some(back @ TransportAction::SetAbLoop { .. }),
-        ) => {
+        (TransportAction::ClearAbLoop { .. }, Some(back @ TransportAction::ClearAbLoop { .. }))
+        | (TransportAction::ClearAbLoop { .. }, Some(back @ TransportAction::SetAbLoop { .. })) => {
             *back = next;
         }
         (TransportAction::Seek { .. }, Some(back @ TransportAction::Seek { .. })) => {
@@ -274,7 +268,6 @@ impl MpvPlayer {
         let sock_path = runtime_dir().join("fretline-mpv.sock");
         Self::with_transport(Box::new(UnixSocketMpvTransport::new(sock_path)))
     }
-
 
     fn with_transport(mut transport: Box<dyn MpvTransport>) -> Self {
         let shared = Arc::new(SharedMpv {
@@ -518,7 +511,10 @@ impl MpvPlayer {
                 },
             );
         } else {
-            push_action(&mut st.actions, TransportAction::SetPaused { paused: !want });
+            push_action(
+                &mut st.actions,
+                TransportAction::SetPaused { paused: !want },
+            );
         }
         st.playing = want;
         self.inner.shared.cvar.notify_all();
@@ -542,7 +538,10 @@ impl MpvPlayer {
         st.playing = true;
         st.pos_mono = Instant::now();
         st.has_pos_mono = true;
-        push_action(&mut st.actions, TransportAction::SetPaused { paused: false });
+        push_action(
+            &mut st.actions,
+            TransportAction::SetPaused { paused: false },
+        );
         self.inner.shared.cvar.notify_all();
     }
 
@@ -725,16 +724,24 @@ mod tests {
         assert_eq!(transpose_af_spec(0), None);
         assert_eq!(
             transpose_af_spec(-1),
-            Some("@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=0.94387431".to_string())
+            Some(
+                "@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=0.94387431"
+                    .to_string()
+            )
         );
         assert_eq!(
             transpose_af_spec(12),
-            Some("@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=2.00000000".to_string())
+            Some(
+                "@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=2.00000000"
+                    .to_string()
+            )
         );
         assert_eq!(
             transpose_af_spec(-24),
-            Some("@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=0.50000000".to_string())
+            Some(
+                "@transpose:rubberband=engine=finer:formant=preserved:pitch-scale=0.50000000"
+                    .to_string()
+            )
         );
     }
-
 }

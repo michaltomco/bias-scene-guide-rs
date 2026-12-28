@@ -371,7 +371,10 @@ pub fn draw_numbered_scene_dot(
         } else {
             cr.set_source_rgba(color.0, color.1, color.2, 0.92);
         }
-        cr.move_to(cx - ext.width() / 2.0 - ext.x_bearing(), cy - ext.height() / 2.0 - ext.y_bearing());
+        cr.move_to(
+            cx - ext.width() / 2.0 - ext.x_bearing(),
+            cy - ext.height() / 2.0 - ext.y_bearing(),
+        );
         let _ = cr.show_text(&text);
     }
 }
