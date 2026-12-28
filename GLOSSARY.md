@@ -131,6 +131,10 @@ _Avoid_: Play-mode take, wet take, self-review take
 A short, standalone captured audio phrase stored in its own lightweight library (often saved from the **Recall Buffer**) and optionally linked to a **Preset** or **Song**, distinct from a full stem-separated **Song** in the **Song Catalog**.
 _Avoid_: Riff, clip, idea, snippet
 
+**Lick Library**:
+The persisted collection of **Licks** and their standalone audio files in `~/Documents/BIAS-FX2/licks/` (`licks.json`), supporting quick preview, local import, metadata editing, and orphan-file reconciliation.
+_Avoid_: Lick store, lick catalog, riff library
+
 **Practice Routine**:
 An ordered queue of practice items (**Songs**, **Loops**, and **Licks**) with optional per-item time targets, serving as both a structured practice session and a timerless play-through setlist, distinct from a **Playlist**.
 _Avoid_: Setlist, drill list, schedule

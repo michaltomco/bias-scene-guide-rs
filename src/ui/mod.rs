@@ -2,6 +2,7 @@ mod build_player;
 mod css;
 mod dropdowns;
 mod edit_drawer;
+mod licks;
 mod looper;
 mod practice_rec;
 mod recording;
@@ -17,6 +18,7 @@ use build_player::*;
 use css::*;
 use dropdowns::*;
 use edit_drawer::*;
+use licks::*;
 use looper::*;
 use practice_rec::*;
 use recording::*;
@@ -693,6 +695,7 @@ pub struct App {
     practice_ab_scale: Option<Scale>,
     practice_lat_val_lbl: Option<Label>,
     practice_auto_lat_btn: Option<Button>,
+    licks: LickModeState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1428,6 +1431,9 @@ fn preset_connected_for_auto(a: &App) -> bool {
 fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
     let plan = {
         let mut a = app.borrow_mut();
+        if a.licks.in_lick_mode() {
+            return;
+        }
         let pos = a.cur_pos;
         let playing = a.cur_playing;
         a.run_setup_transition(|ss, cat| ss.on_playhead_tick(cat, pos, playing, force))
@@ -1935,6 +1941,36 @@ fn render_song_info(
         set_songs_open(&app_sb, op);
     });
 
+    // Lick Mode header center: golden LICK badge + title + ← <Song> return pill
+    let header_lick_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    header_lick_box.set_halign(Align::Center);
+    header_lick_box.set_valign(Align::Center);
+    header_lick_box.set_visible(false);
+    let lick_badge = Label::builder().label("LICK").build();
+    lick_badge.add_css_class("lick-mode-badge");
+    let header_lick_title = Label::builder()
+        .label("")
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    header_lick_title.add_css_class("song-btn");
+    let header_return_btn = Button::with_label("← Song");
+    header_return_btn.add_css_class("lick-return-pill");
+    header_return_btn.set_focusable(false);
+    header_return_btn.set_focus_on_click(false);
+    let app_ret = app.clone();
+    header_return_btn.connect_clicked(move |_| exit_lick_mode_to_return_song(&app_ret));
+    header_lick_box.append(&lick_badge);
+    header_lick_box.append(&header_lick_title);
+    header_lick_box.append(&header_return_btn);
+
+    let header_center = gtk4::Box::new(Orientation::Horizontal, 0);
+    header_center.set_halign(Align::Center);
+    header_center.append(&songs_btn);
+    header_center.append(&header_lick_box);
+
+    let practice_hub_btn = build_practice_hub_btn(app);
+    let practice_hub_drawer = build_practice_hub_drawer(app, &practice_hub_btn);
+
     let app_settings_btn = Button::new();
     app_settings_btn.add_css_class("app-settings-btn");
     app_settings_btn.set_valign(Align::Center);
@@ -1956,10 +1992,15 @@ fn render_song_info(
         set_app_settings_open(&app_asb, op);
     });
 
+    let header_end = gtk4::Box::new(Orientation::Horizontal, 6);
+    header_end.set_valign(Align::Center);
+    header_end.append(&practice_hub_btn);
+    header_end.append(&app_settings_btn);
+
     let header_row = CenterBox::new();
     header_row.set_hexpand(true);
-    header_row.set_center_widget(Some(&songs_btn));
-    header_row.set_end_widget(Some(&app_settings_btn));
+    header_row.set_center_widget(Some(&header_center));
+    header_row.set_end_widget(Some(&header_end));
     root_box.append(&header_row);
 
     let app_settings_drawer = gtk4::Box::new(Orientation::Vertical, 8);
@@ -2247,6 +2288,14 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
+    {
+        let mut a = app.borrow_mut();
+        a.licks.hub_btn = Some(practice_hub_btn);
+        a.licks.hub_drawer = Some(practice_hub_drawer);
+        a.licks.header_lick_box = Some(header_lick_box);
+        a.licks.header_lick_title = Some(header_lick_title);
+        a.licks.header_return_btn = Some(header_return_btn);
+    }
     for &dd in ToolbarDropdown::ALL {
         let drawer = toolbar_dropdown_widgets(&app.borrow(), dd).1;
         if let Some(d) = drawer {

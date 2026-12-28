@@ -1277,6 +1277,9 @@ pub(super) fn open_preset_set_dialog(
 pub(super) fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
     let plan = {
         let mut a = app.borrow_mut();
+        if a.licks.in_lick_mode() {
+            clear_lick_mode_state(&mut a);
+        }
         let all_presets = BiasLibrary::global().list_presets();
         let keep_standalone = match a.setup_session.active_setup() {
             ActiveSetup::StandalonePreset { uuid, .. }

@@ -1,6 +1,10 @@
 use super::*;
 
 pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
+    if a.licks.in_lick_mode() {
+        draw_lick_timeline(cr, width, a);
+        return;
+    }
     let Some(song) = a.setup_session.song() else {
         return;
     };
