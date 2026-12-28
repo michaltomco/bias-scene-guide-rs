@@ -431,4 +431,35 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .lick-return-pill { background: #2c2c2c; border: 1px solid #3c3c3c; color: #efefef; border-radius: 99px; font: 600 11px sans-serif; min-height: 24px; padding: 0 10px; }
 .lick-return-pill:hover { background: #383838; border-color: #ea9e24; color: #f6b84a; }
 .lick-info-strip { background: #161616; border: 1px solid #2b2b2b; border-radius: 8px; min-height: 28px; padding: 3px 10px; }
+.rep-tab-strip { margin-bottom: 2px; }
+.rep-tab-btn { font: 700 11px sans-serif; min-height: 24px; }
+.rep-pane { min-width: 0; }
+.rep-controls-row { margin-bottom: 2px; }
+.rep-chip { background: #262626; color: #b0b0b0; border: 1px solid #363636; border-radius: 5px; font: 600 10px sans-serif; min-height: 22px; padding: 0 6px; }
+.rep-chip:hover { background: #333333; color: #efefef; }
+.rep-chip.rep-chip-on { background: rgba(234, 158, 36, 0.14); border-color: #ea9e24; color: #f6b84a; }
+.rep-sort-btn { background: #222222; color: #cfcfcf; border: 1px solid #363636; border-radius: 5px; font: 600 10px sans-serif; min-height: 22px; padding: 0 7px; }
+.rep-sort-btn:hover { background: #303030; color: #efefef; border-color: #444444; }
+.rep-error-lbl { font: 600 10px sans-serif; color: #f08a86; background: rgba(235, 87, 82, 0.14); border: 1px solid rgba(235, 87, 82, 0.45); border-radius: 5px; padding: 4px 7px; }
+.rep-song-card { background: #242424; border: 1px solid #323232; border-radius: 6px; padding: 4px 6px; }
+.rep-song-card.rep-song-card-expanded { background: #241e13; border-color: rgba(234, 158, 36, 0.52); }
+.rep-song-hdr { background: transparent; color: #efefef; padding: 2px 2px; min-height: 24px; border-radius: 4px; }
+.rep-song-hdr:hover { background: rgba(255, 255, 255, 0.04); }
+.rep-song-title { font: 600 12px sans-serif; color: #efefef; }
+.rep-frac { font: 600 10px monospace; color: #b0b0b0; }
+.rep-chev { font: 700 10px sans-serif; color: #888888; }
+.rep-pill { border-radius: 4px; font: 600 9px sans-serif; padding: 1px 6px; border: 1px solid transparent; }
+.rep-pill-progress { background: rgba(234, 158, 36, 0.14); border-color: rgba(234, 158, 36, 0.52); color: #f6b84a; }
+.rep-pill-not-started { background: #2a2a2a; border-color: #3a3a3a; color: #b0b0b0; }
+.rep-pill-no-loops { background: #1e1e1e; border-color: #333333; color: #888888; }
+.rep-pill-learned { background: rgba(234, 158, 36, 0.10); border-color: rgba(234, 158, 36, 0.35); color: #f3d289; }
+.rep-sub-list { margin-top: 2px; padding-top: 3px; border-top: 1px solid #302819; }
+.rep-loop-row { background: #1a1a1a; border: 1px solid #2b2b2b; border-radius: 5px; padding: 3px 6px; }
+.rep-loop-lbl { font: 500 11px sans-serif; color: #efefef; }
+.rep-muted-lbl { font: 11px sans-serif; color: #888888; }
+.rep-mastery-btn { border-radius: 4px; font: 600 9px sans-serif; min-height: 20px; padding: 0 7px; border: 1px solid transparent; }
+.rep-mastery-btn:hover { filter: brightness(1.12); }
+.rep-speed-lbl { font: 600 10px monospace; color: #b0b0b0; }
+.rep-primary-icon-btn { background: #ea9e24; border: 1px solid #f6b84a; border-radius: 4px; min-width: 24px; min-height: 22px; padding: 0; }
+.rep-primary-icon-btn:hover { background: #f6b84a; }
 "#;
