@@ -33,6 +33,13 @@ Ignore https://example.com/nope.md and `<placeholder>.md`.
 EOF
   : >"$dir/GLOSSARY.md"
   : >"$dir/docs/agents/domain.md"
+  local module modules_list
+  modules_list="$("$CHECK_GUARDRAILS" --list-pure-domain-modules)"
+  while IFS= read -r module; do
+    [[ -z "$module" ]] && continue
+    mkdir -p "$(dirname "$dir/$module")"
+    : >"$dir/$module"
+  done <<<"$modules_list"
   cat >"$dir/src/practice_groove.rs" <<'EOF'
 //! Pure-Rust groove analysis DSP.
 //! Zero `gtk4`, `libc`, or `std::process::Command` dependencies.
@@ -44,11 +51,6 @@ pub fn ok() -> i32 {
     42
 }
 EOF
-  : >"$dir/src/audio_settings.rs"
-  : >"$dir/src/playback_coordinator.rs"
-  : >"$dir/src/prefs.rs"
-  : >"$dir/src/setup_session.rs"
-  : >"$dir/src/toolbar_dropdowns.rs"
 }
 
 run_expect_fail() {
@@ -67,6 +69,19 @@ if [[ -n "$live_out" ]]; then
   fail "live-repo check expected zero diagnostics, got: $live_out"
 fi
 echo "PASS: live-repo check"
+
+# Test 1b: Authoritative pure-domain module list query
+modules_out="$("$CHECK_GUARDRAILS" --list-pure-domain-modules 2>&1)" \
+  || fail "pure-domain module list query failed: $modules_out"
+if [[ -z "$modules_out" ]]; then
+  fail "pure-domain module list query returned empty output"
+fi
+modules_out_again="$("$CHECK_GUARDRAILS" --list-pure-domain-modules 2>&1)" \
+  || fail "second pure-domain module list query failed: $modules_out_again"
+if [[ "$modules_out" != "$modules_out_again" ]]; then
+  fail "pure-domain module list query is not deterministic"
+fi
+echo "PASS: pure-domain module list query"
 
 # Test 2: Pure-domain negative fixtures + comment-only pass
 comment_repo="$TMPDIR_ROOT/comment-only"
