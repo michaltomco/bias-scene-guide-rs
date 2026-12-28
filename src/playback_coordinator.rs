@@ -391,7 +391,7 @@ fn snap_loop_speed(speed: f64) -> f64 {
     }
 }
 
-fn effective_speed(loop_enabled: bool, loop_speed: f64) -> f64 {
+pub fn effective_speed(loop_enabled: bool, loop_speed: f64) -> f64 {
     if loop_enabled {
         clamp_speed(loop_speed)
     } else {
@@ -1938,5 +1938,122 @@ mod tests {
         assert!(btn.effects.contains(&PlaybackEffect::SetPracticeMix {
             mix_mode: "no_bass".to_string(),
         }));
+    }
+
+    #[test]
+    fn space_arbitration_during_loop_count_in_cancels_and_pauses_mpv() {
+        let mut c = PlaybackCoordinator::new();
+        c.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("song-a"),
+        });
+        c.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l1".to_string(),
+        });
+        c.handle(PlaybackIntent::ToggleCountIn);
+        c.handle(PlaybackIntent::TogglePlay {
+            practice_popover_open: false,
+        });
+        assert!(c.state().owner.is_count_in_active());
+
+        let stop = c.handle(PlaybackIntent::TogglePlay {
+            practice_popover_open: false,
+        });
+        assert_eq!(c.state().owner, AudioOwner::Idle);
+        assert!(!c.state().playing);
+        assert!(stop.effects.contains(&PlaybackEffect::CancelLoopCountIn));
+        assert!(stop.effects.contains(&PlaybackEffect::MpvPause));
+        assert!(stop.effects.contains(&PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        }));
+    }
+
+    #[test]
+    fn recording_drawer_open_cancels_count_in_and_close_stops_active_rec_engine() {
+        let mut c = PlaybackCoordinator::new();
+        c.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("song-a"),
+        });
+        c.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l1".to_string(),
+        });
+        c.handle(PlaybackIntent::ToggleCountIn);
+        c.handle(PlaybackIntent::TogglePlay {
+            practice_popover_open: false,
+        });
+        assert!(c.state().owner.is_count_in_active());
+
+        let open = c.handle(PlaybackIntent::OpenRecordingDrawer);
+        assert!(c.state().rec_drawer_open);
+        assert_eq!(c.state().owner, AudioOwner::Idle);
+        assert!(open.effects.contains(&PlaybackEffect::CancelLoopCountIn));
+        assert!(open.effects.contains(&PlaybackEffect::MpvPause));
+
+        let cap = c.handle(PlaybackIntent::StartRecordingCapture {
+            has_layout: true,
+            has_loop: true,
+        });
+        assert_eq!(c.state().owner, AudioOwner::RecordingCapture);
+        assert!(cap.effects.contains(&PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: true,
+        }));
+
+        let close = c.handle(PlaybackIntent::CloseRecordingDrawer);
+        assert!(!c.state().rec_drawer_open);
+        assert_eq!(c.state().owner, AudioOwner::Idle);
+        assert!(
+            close
+                .effects
+                .contains(&PlaybackEffect::StopRecordingCapture)
+        );
+        assert!(
+            close
+                .effects
+                .contains(&PlaybackEffect::CloseRecordingDrawer)
+        );
+    }
+
+    #[test]
+    fn switch_song_clears_practice_passes_only_when_slug_changes() {
+        let mut c = PlaybackCoordinator::new();
+        c.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("song-a"),
+        });
+        c.handle(PlaybackIntent::StartPracticeCapture { bias_ready: true });
+        assert_eq!(c.state().owner, AudioOwner::PracticeCapture);
+
+        let same_slug = c.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("song-a"),
+        });
+        assert!(
+            same_slug
+                .effects
+                .contains(&PlaybackEffect::StopPracticeCapture)
+        );
+        assert!(
+            !same_slug
+                .effects
+                .contains(&PlaybackEffect::ClearPracticePasses)
+        );
+
+        let new_slug = c.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("song-b"),
+        });
+        assert!(
+            new_slug
+                .effects
+                .contains(&PlaybackEffect::ClearPracticePasses)
+        );
+    }
+
+    #[test]
+    fn effective_speed_is_scoped_to_loop_and_clamped() {
+        assert_eq!(effective_speed(false, 0.75), 1.0);
+        assert_eq!(effective_speed(false, 1.35), 1.0);
+        assert_eq!(effective_speed(true, 0.75), 0.75);
+        assert_eq!(effective_speed(true, 1.35), 1.35);
+        assert_eq!(effective_speed(true, 0.2), MIN_SPEED);
+        assert_eq!(effective_speed(true, 2.5), MAX_SPEED);
     }
 }

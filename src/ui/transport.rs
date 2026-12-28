@@ -6,11 +6,9 @@ pub(super) struct PlaybackFollowUps {
     pub(super) rec_mix_decode: Option<String>,
     pub(super) ensure_tab_anim: bool,
     pub(super) maybe_auto_switch_force: Option<bool>,
-    pub(super) toggle_practice_capture: bool,
-    pub(super) toggle_rec_preview: bool,
-    pub(super) stop_rec_preview: bool,
-    pub(super) toggle_rec_capture: bool,
-    pub(super) stop_rec_capture: bool,
+    pub(super) rebuild_practice_pills: bool,
+    pub(super) start_rec_preview: bool,
+    pub(super) start_rec_capture: bool,
 }
 
 fn current_audio_owner(a: &App) -> AudioOwner {
@@ -115,6 +113,7 @@ fn sync_app_mirror_from_coord(a: &mut App) {
     a.loop_silent_count_in = st.loop_silent_count_in;
     a.last_loop_check_pos = st.last_loop_check_pos;
     a.metronome_enabled = st.metronome_enabled;
+    a.rec_open = st.rec_drawer_open;
 }
 
 pub(super) fn execute_playback_plan_borrowed(
@@ -126,6 +125,7 @@ pub(super) fn execute_playback_plan_borrowed(
     let mut refresh_transport = false;
     let mut refresh_loop = false;
     let mut refresh_practice = false;
+    let mut refresh_recording = false;
 
     for effect in &plan.effects {
         match effect {
@@ -196,7 +196,17 @@ pub(super) fn execute_playback_plan_borrowed(
                 a.play_metro.sync_playback(*mpv_playing, *suppressed);
             }
             PlaybackEffect::StopPracticeCapture => {
-                follow.toggle_practice_capture = true;
+                if let Some(ref mut eng) = a.practice_engine {
+                    let _ = eng.stop_capture();
+                }
+            }
+            PlaybackEffect::ClearPracticePasses => {
+                a.practice_count_in_text = None;
+                a.practice_error_msg = None;
+                if let Some(ref eng) = a.practice_engine {
+                    eng.clear_passes();
+                }
+                follow.rebuild_practice_pills = true;
             }
             PlaybackEffect::PausePracticeReview => {
                 if let Some(ref eng) = a.practice_engine {
@@ -238,16 +248,19 @@ pub(super) fn execute_playback_plan_borrowed(
                 a.play_metro.set_enabled(*enabled);
             }
             PlaybackEffect::StartRecordingPreview => {
-                follow.toggle_rec_preview = true;
+                follow.start_rec_preview = true;
             }
             PlaybackEffect::StopRecordingPreview => {
-                follow.stop_rec_preview = true;
+                a.rec_preview.stop();
             }
             PlaybackEffect::StartRecordingCapture => {
-                follow.toggle_rec_capture = true;
+                follow.start_rec_capture = true;
             }
             PlaybackEffect::StopRecordingCapture => {
-                follow.stop_rec_capture = true;
+                a.rec_engine.stop();
+            }
+            PlaybackEffect::CloseRecordingDrawer => {
+                a.rec_open = false;
             }
             PlaybackEffect::RefreshTransportUi => {
                 refresh_transport = true;
@@ -257,6 +270,9 @@ pub(super) fn execute_playback_plan_borrowed(
             }
             PlaybackEffect::RefreshPracticeUi => {
                 refresh_practice = true;
+            }
+            PlaybackEffect::RefreshRecordingUi => {
+                refresh_recording = true;
             }
             PlaybackEffect::MaybeAutoSwitchScene { force } => {
                 let prev = follow.maybe_auto_switch_force.unwrap_or(false);
@@ -269,10 +285,7 @@ pub(super) fn execute_playback_plan_borrowed(
                 a.anim_active = false;
             }
             PlaybackEffect::StartPracticeCapture { .. }
-            | PlaybackEffect::StartPracticeReview { .. }
-            | PlaybackEffect::ClearPracticePasses
-            | PlaybackEffect::CloseRecordingDrawer
-            | PlaybackEffect::RefreshRecordingUi => {}
+            | PlaybackEffect::StartPracticeReview { .. } => {}
         }
     }
 
@@ -286,6 +299,9 @@ pub(super) fn execute_playback_plan_borrowed(
     if refresh_practice {
         refresh_practice_ui(a);
     }
+    if refresh_recording {
+        refresh_rec_controls(a);
+    }
     if refresh_transport {
         refresh_count_in_badge(a);
         refresh_player_widgets(a);
@@ -297,20 +313,16 @@ pub(super) fn execute_playback_plan_borrowed(
 }
 
 pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFollowUps) {
-    if follow.toggle_rec_capture || follow.stop_rec_capture {
-        toggle_rec_record(app);
+    if follow.rebuild_practice_pills {
+        rebuild_practice_pass_pills(app);
+    }
+    if follow.start_rec_capture {
+        start_rec_capture_live(app);
         return;
     }
-    if follow.toggle_practice_capture {
-        toggle_practice_capture(app);
+    if follow.start_rec_preview {
+        start_rec_backing_live(app);
         return;
-    }
-    if follow.toggle_rec_preview {
-        toggle_rec_backing(app);
-        return;
-    }
-    if follow.stop_rec_preview {
-        app.borrow().rec_preview.stop();
     }
     if let Some(mix_mode) = follow.rec_mix_decode {
         request_rec_mix_decode(app, &mix_mode, false);
@@ -362,19 +374,17 @@ pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: b
     run_playback_followups(app, follow);
 }
 
-#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
-pub(super) fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
-    let _ = dispatch_playback(app, PlaybackIntent::ToggleFullSongPlay);
-}
-
 pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
     let practice_popover_open = app.borrow().dropdowns.is_open(ToolbarDropdown::Practice);
-    let _ = dispatch_playback(
+    let plan = dispatch_playback(
         app,
         PlaybackIntent::TogglePlay {
             practice_popover_open,
         },
     );
+    if plan.effects.contains(&PlaybackEffect::StopPracticeCapture) {
+        set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+    }
 }
 
 pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {

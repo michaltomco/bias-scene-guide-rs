@@ -41,7 +41,7 @@ use crate::midi::{SwitchTarget, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
     AudioOwner, LoopSpec, PlaybackCoordinator, PlaybackEffect, PlaybackIntent, PlaybackPlan,
-    PlaybackState, SpeedChangeSource,
+    PlaybackState, SongSnapshot, SpeedChangeSource,
 };
 use crate::prefs;
 use crate::rec_audio::{self, PreparedSlotLayout, WaveformPeaks};
@@ -302,66 +302,10 @@ fn resolve_timeline_loop_brackets(
     TimelineLoopBrackets { inactive, active }
 }
 
-#[allow(dead_code)] // Retained until #102 removes legacy loop-wrap helpers.
-fn armed_loop_check_pos(
-    loop_enabled: bool,
-    loop_count_in: bool,
-    loop_range: Option<(f64, f64)>,
-) -> Option<f64> {
-    if loop_enabled && loop_count_in {
-        loop_range.map(|(la, _)| la)
-    } else {
-        None
-    }
-}
-
 fn has_coord_saved_loops(loops: &[SavedLoop]) -> bool {
     loops
         .iter()
         .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
-}
-
-fn should_resync_loop_after_reload(
-    loops_changed: bool,
-    tabs_changed: bool,
-    loop_enabled: bool,
-    has_selected_loop: bool,
-) -> bool {
-    loops_changed || (tabs_changed && loop_enabled && has_selected_loop)
-}
-
-fn resolve_count_in_start(
-    fallback_start_s: f64,
-    selected_loop: Option<&SavedLoop>,
-    tab_grid: Option<&metronome::BeatGrid>,
-) -> (f64, Option<(f64, f64)>) {
-    if let Some(l) = selected_loop {
-        let bounds = metronome::resolve_saved_loop_bounds(l, tab_grid);
-        (bounds.0, Some(bounds))
-    } else {
-        (fallback_start_s, None)
-    }
-}
-
-#[allow(dead_code)] // Retained until #102 removes legacy loop-wrap helpers.
-fn should_wrap_loop_count_in(
-    prev_pos: Option<f64>,
-    audio_now: f64,
-    snap_pos: f64,
-    playing: bool,
-    was_playing: bool,
-    la: f64,
-    lb: f64,
-) -> bool {
-    let Some(prev) = prev_pos else {
-        return false;
-    };
-    if playing {
-        prev < lb && audio_now >= lb - 0.04
-    } else {
-        let stop_floor = (lb - 0.5).max(la + 0.04);
-        was_playing && prev >= la && prev < lb + 0.5 && snap_pos >= stop_floor
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -1438,14 +1382,6 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
     }
 }
 
-fn effective_playback_speed(loop_enabled: bool, loop_speed: f64) -> f64 {
-    if loop_enabled {
-        crate::mpv::clamp_speed(loop_speed)
-    } else {
-        crate::mpv::DEFAULT_SPEED
-    }
-}
-
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
     a.tab_smooth_pos = pos.unwrap_or(a.cur_pos);
     a.tab_smooth_frame_us = 0;
@@ -1754,11 +1690,48 @@ fn render_song_info(
     };
     let same_layout = !force_rebuild && app.borrow().layout.as_ref() == Some(&lkey);
     if !same_layout {
-        let cleared =
-            stop_practice_for_song_switch(&mut app.borrow_mut(), &song.slug, &song.tracks);
-        if cleared {
-            rebuild_practice_pass_pills(app);
-        }
+        let follow = {
+            let mut a = app.borrow_mut();
+            let snapshot = SongSnapshot {
+                slug: song.slug.clone(),
+                duration_s: song.duration,
+                available_mixes: ALL_TRACK_MODES
+                    .iter()
+                    .filter(|m| song.tracks.contains_key(**m))
+                    .map(|m| (*m).to_string())
+                    .collect(),
+                scene_marker_times: a.setup_session.markers().iter().map(|m| m.time).collect(),
+                loops: song
+                    .loops
+                    .iter()
+                    .map(|l| LoopSpec {
+                        id: l.id.clone(),
+                        start_s: l.start_s,
+                        end_s: l.end_s,
+                    })
+                    .collect(),
+            };
+            let (_, follow) =
+                dispatch_playback_borrowed(&mut a, PlaybackIntent::SwitchSong { song: snapshot });
+            let slug_changed = a.practice_engine_slug != song.slug;
+            if let Some(ref eng) = a.practice_engine {
+                let tracks_map: BTreeMap<String, PathBuf> = song
+                    .tracks
+                    .iter()
+                    .map(|(k, v)| (k.clone(), PathBuf::from(v)))
+                    .collect();
+                eng.update_tracks(Arc::new(
+                    crate::practice_rec::FileBackingSourceFactory::new(tracks_map),
+                ));
+            }
+            if slug_changed {
+                a.practice_engine_slug = song.slug.clone();
+                a.practice_count_in_text = None;
+                a.practice_error_msg = None;
+            }
+            follow
+        };
+        run_playback_followups(app, follow);
     }
     if same_layout {
         let (songs_op, edit_op, loop_op, tabs_op) = {
@@ -1791,12 +1764,7 @@ fn render_song_info(
             ensure_tabs_for_saved_loops(&mut a);
             let tabs_changed =
                 a.tab_view_sig != prev_tab_sig || a.tab_score.is_some() != had_tab_score;
-            if should_resync_loop_after_reload(
-                loops_changed,
-                tabs_changed,
-                a.loop_enabled,
-                a.selected_loop_id.is_some(),
-            ) {
+            if loops_changed || (tabs_changed && a.loop_enabled && a.selected_loop_id.is_some()) {
                 sync_active_loop_to_player(&mut a, false);
             } else {
                 refresh_player_widgets(&a);
@@ -2462,270 +2430,6 @@ mod tests {
             plan_song_tabs_load(false, true, Some(&key_v1), &other_song),
             TabsLoadAction::ParseFile
         );
-    }
-
-    #[test]
-    fn test_should_resync_loop_after_reload() {
-        assert!(should_resync_loop_after_reload(true, false, false, false));
-        assert!(should_resync_loop_after_reload(false, true, true, true));
-        assert!(!should_resync_loop_after_reload(false, true, false, true));
-        assert!(!should_resync_loop_after_reload(false, true, true, false));
-        assert!(!should_resync_loop_after_reload(false, false, true, true));
-    }
-
-    #[test]
-    fn test_resolve_count_in_start_prefers_fresh_saved_loop() {
-        let saved = SavedLoop {
-            id: "l1".to_string(),
-            label: "Bars 1–4".to_string(),
-            start_s: 0.0,
-            end_s: 8.0,
-            start_coord: Some(LoopCoord {
-                bar: 1,
-                pass: 1,
-                beat: 1,
-            }),
-            end_coord: Some(LoopCoord {
-                bar: 4,
-                pass: 1,
-                beat: 4,
-            }),
-            mastery: crate::song_catalog::MasteryState::NotStarted,
-            best_clean_speed_pct: None,
-            practice_time_s: 0,
-            last_practiced_at: None,
-        };
-        let shifted_grid = mk_test_tabs_grid(
-            &[
-                (1, 4, 4, 2.25, 4.25),
-                (2, 4, 4, 4.25, 6.25),
-                (3, 4, 4, 6.25, 8.25),
-                (4, 4, 4, 8.25, 10.25),
-            ],
-            20.0,
-        );
-
-        // Selected saved Loop resolves against freshly loaded grid instead of stale caller start_s.
-        let (start_s, bounds) = resolve_count_in_start(0.5, Some(&saved), Some(&shifted_grid));
-        assert_eq!(start_s, 2.25);
-        assert_eq!(bounds, Some((2.25, 10.25)));
-
-        // Without a selected saved Loop, keep the caller's fallback start_s.
-        let (fallback_s, no_bounds) = resolve_count_in_start(7.5, None, Some(&shifted_grid));
-        assert_eq!(fallback_s, 7.5);
-        assert_eq!(no_bounds, None);
-    }
-
-    #[test]
-    fn test_should_wrap_loop_count_in() {
-        let la = 10.0;
-        let lb = 20.0;
-
-        // Seeking past lb (prev_pos cleared to None) must NOT snap back into Count-In
-        assert!(!should_wrap_loop_count_in(
-            None,
-            lb + 5.0,
-            lb + 5.0,
-            true,
-            true,
-            la,
-            lb
-        ));
-        assert!(!should_wrap_loop_count_in(
-            None,
-            lb + 0.1,
-            lb + 0.1,
-            true,
-            true,
-            la,
-            lb
-        ));
-
-        // Already playing past lb (e.g. after seeking past lb) must NOT snap back
-        assert!(!should_wrap_loop_count_in(
-            Some(lb + 0.2),
-            lb + 0.3,
-            lb + 0.3,
-            true,
-            true,
-            la,
-            lb
-        ));
-
-        // Playing across lb from inside/before lb DOES trigger wrap
-        assert!(should_wrap_loop_count_in(
-            Some(lb - 0.2),
-            lb,
-            lb,
-            true,
-            true,
-            la,
-            lb
-        ));
-        assert!(should_wrap_loop_count_in(
-            Some(lb - 0.15),
-            lb - 0.03,
-            lb - 0.03,
-            true,
-            true,
-            la,
-            lb
-        ));
-
-        // Still well before lb does NOT wrap
-        assert!(!should_wrap_loop_count_in(
-            Some(la + 1.0),
-            la + 1.1,
-            la + 1.1,
-            true,
-            true,
-            la,
-            lb
-        ));
-
-        // Stopped right at loop/EOF end while playing inside loop DOES wrap
-        assert!(should_wrap_loop_count_in(
-            Some(lb - 0.1),
-            lb,
-            lb,
-            false,
-            true,
-            la,
-            lb
-        ));
-        // Stopped after seeking past lb does NOT wrap
-        assert!(!should_wrap_loop_count_in(
-            None,
-            lb + 5.0,
-            lb + 5.0,
-            false,
-            true,
-            la,
-            lb
-        ));
-        assert!(!should_wrap_loop_count_in(
-            Some(lb + 2.0),
-            lb + 2.0,
-            lb + 2.0,
-            false,
-            true,
-            la,
-            lb
-        ));
-
-        // Short 1-beat loop (e.g. 200 BPM at 1.5x speed = 0.2s) seeded at la after Count-In:
-        let s_la = 10.0;
-        let s_lb = 10.2;
-        // Reached or crossed lb on first tick after Count-In -> wraps
-        assert!(should_wrap_loop_count_in(
-            Some(s_la),
-            s_lb - 0.03,
-            s_lb - 0.03,
-            true,
-            true,
-            s_la,
-            s_lb
-        ));
-        assert!(should_wrap_loop_count_in(
-            Some(s_la),
-            s_lb + 0.15,
-            s_lb + 0.15,
-            true,
-            true,
-            s_la,
-            s_lb
-        ));
-        // Still well inside short loop -> does not wrap yet
-        assert!(!should_wrap_loop_count_in(
-            Some(s_la),
-            s_la + 0.08,
-            s_la + 0.08,
-            true,
-            true,
-            s_la,
-            s_lb
-        ));
-        // Brief pause right at la before resume takes effect must NOT spuriously wrap
-        assert!(!should_wrap_loop_count_in(
-            Some(s_la),
-            s_la,
-            s_la,
-            false,
-            true,
-            s_la,
-            s_lb
-        ));
-        // Stopped at EOF of short loop -> wraps
-        assert!(should_wrap_loop_count_in(
-            Some(s_la),
-            s_lb,
-            s_lb,
-            false,
-            true,
-            s_la,
-            s_lb
-        ));
-
-        // Enabling Looper power while already playing past lb with seeded check_pos -> wraps
-        assert!(should_wrap_loop_count_in(
-            Some(la),
-            lb + 15.0,
-            lb + 15.0,
-            true,
-            true,
-            la,
-            lb
-        ));
-        // Enabling Looper power while paused past lb -> must NOT wrap/auto-start
-        assert!(!should_wrap_loop_count_in(
-            Some(la),
-            lb + 15.0,
-            lb + 15.0,
-            false,
-            false,
-            la,
-            lb
-        ));
-        // Enabling Looper power while playing before or inside loop -> must NOT wrap early
-        assert!(!should_wrap_loop_count_in(
-            Some(la),
-            la - 5.0,
-            la - 5.0,
-            true,
-            true,
-            la,
-            lb
-        ));
-        assert!(!should_wrap_loop_count_in(
-            Some(la),
-            la + 5.0,
-            la + 5.0,
-            true,
-            true,
-            la,
-            lb
-        ));
-    }
-
-    #[test]
-    fn test_armed_loop_check_pos() {
-        assert_eq!(
-            armed_loop_check_pos(true, true, Some((10.0, 10.2))),
-            Some(10.0)
-        );
-        assert_eq!(armed_loop_check_pos(false, true, Some((10.0, 20.0))), None);
-        assert_eq!(armed_loop_check_pos(true, false, Some((10.0, 20.0))), None);
-        assert_eq!(armed_loop_check_pos(true, true, None), None);
-    }
-
-    #[test]
-    fn test_effective_playback_speed_scoped_to_loop() {
-        assert_eq!(effective_playback_speed(false, 0.75), 1.0);
-        assert_eq!(effective_playback_speed(false, 1.35), 1.0);
-        assert_eq!(effective_playback_speed(true, 0.75), 0.75);
-        assert_eq!(effective_playback_speed(true, 1.35), 1.35);
-        assert_eq!(effective_playback_speed(true, 0.2), crate::mpv::MIN_SPEED);
-        assert_eq!(effective_playback_speed(true, 2.5), crate::mpv::MAX_SPEED);
     }
 
     #[test]
