@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const CLEAR_CONFIRM_TIMEOUT_MS: u64 = 3_000;
 const TOAST_SUCCESS_TIMEOUT_MS: u64 = 6_000;
 const HANDLE_HIT_PX: f64 = 10.0;
+const DRAG_SEEK_THRESHOLD_PX: f64 = 4.0;
 const RECALL_POPOVER_BASE_W: i32 = 480;
 const RECALL_POPOVER_MIN_W: i32 = 280;
 
@@ -43,7 +44,6 @@ pub(super) enum RecallDragMode {
     StartHandle,
     EndHandle,
     RangeBody,
-    Seek,
 }
 
 pub(super) fn format_recall_pill_label(status: RecallStatus, duration_s: f64) -> String {
@@ -92,7 +92,7 @@ pub(super) fn classify_waveform_drag_target(
     } else if x > sx0 && x < sx1 {
         RecallDragMode::RangeBody
     } else {
-        RecallDragMode::Seek
+        RecallDragMode::None
     }
 }
 
@@ -115,6 +115,7 @@ pub(super) struct RecallUiState {
     pub(super) toast_timer: Option<SourceId>,
     pub(super) ui_emit: Option<RecallUiEmit>,
     pub(super) drag_mode: RecallDragMode,
+    pub(super) drag_moved: bool,
     pub(super) drag_start_x: f64,
     pub(super) drag_orig_start: f64,
     pub(super) drag_orig_end: f64,
@@ -175,6 +176,7 @@ impl RecallUiState {
             toast_timer: None,
             ui_emit: Some(ui_emit),
             drag_mode: RecallDragMode::None,
+            drag_moved: false,
             drag_start_x: 0.0,
             drag_orig_start: 0.0,
             drag_orig_end: 0.0,
@@ -859,33 +861,38 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
         if snap.playhead_s >= snap.trim_end_s - 0.05 || snap.playhead_s < snap.trim_start_s {
             snap.playhead_s = snap.trim_start_s;
         }
-        let samples = snap.samples.clone();
-        let cursor_frame = (snap.playhead_s * SAMPLE_RATE as f64).round().max(0.0) as usize;
-        let bounds_range = snap.trim_frame_range();
-        let loop_flag = a.recall.audition_loop_flag.clone();
-        let bounds = a.recall.audition_bounds.clone();
-        *bounds.lock().unwrap() = bounds_range;
-        let emit = a.recall.ui_emit.clone();
-        match a
-            .recall
-            .audition
-            .start(samples, cursor_frame, loop_flag, bounds, move |ev| {
-                if let Some(ref e) = emit {
-                    e(RecallUiEvent::Audition(ev));
-                }
-            }) {
-            Ok(seq) => {
-                a.recall.audition_active_seq = Some(seq);
-                None
-            }
-            Err(e) => Some(e),
-        }
+        start_audition_from_snapshot(&mut a)
     };
     if let Some(msg) = err {
         eprintln!("recall audition failed: {msg}");
         set_recall_toast(app, format!("Audition failed: {msg}"), true);
     }
     refresh_recall_ui(&app.borrow());
+}
+
+fn start_audition_from_snapshot(a: &mut App) -> Option<String> {
+    let snap = a.recall.snapshot.as_ref()?;
+    let samples = snap.samples.clone();
+    let cursor_frame = (snap.playhead_s * SAMPLE_RATE as f64).round().max(0.0) as usize;
+    let bounds_range = snap.trim_frame_range();
+    let loop_flag = a.recall.audition_loop_flag.clone();
+    let bounds = a.recall.audition_bounds.clone();
+    *bounds.lock().unwrap() = bounds_range;
+    let emit = a.recall.ui_emit.clone();
+    match a
+        .recall
+        .audition
+        .start(samples, cursor_frame, loop_flag, bounds, move |ev| {
+            if let Some(ref e) = emit {
+                e(RecallUiEvent::Audition(ev));
+            }
+        }) {
+        Ok(seq) => {
+            a.recall.audition_active_seq = Some(seq);
+            None
+        }
+        Err(e) => Some(e),
+    }
 }
 
 fn start_recall_export(app: &Rc<RefCell<App>>) {
@@ -919,7 +926,7 @@ fn start_recall_export(app: &Rc<RefCell<App>>) {
     refresh_recall_ui(&app.borrow());
 
     let (slice, target, format, emit) = job;
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("recall-export".to_string())
         .spawn(move || {
             let res = export_recall_slice(&slice, &target, format);
@@ -927,7 +934,11 @@ fn start_recall_export(app: &Rc<RefCell<App>>) {
                 e(RecallUiEvent::ExportDone(res));
             }
         })
-        .ok();
+    {
+        app.borrow_mut().recall.exporting = false;
+        eprintln!("recall export worker spawn failed: {e}");
+        set_recall_toast(app, format!("Export failed: {e}"), true);
+    }
 }
 
 fn set_recall_toast(app: &Rc<RefCell<App>>, msg: String, is_error: bool) {
@@ -1020,126 +1031,114 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
     let (app_b, da_b) = (app.clone(), area.clone());
     drag.connect_drag_begin(move |_g, sx, _sy| {
         let w = da_b.width() as f64;
-        let mut restart_seek = None;
-        {
-            let mut a = app_b.borrow_mut();
-            let playing = a.recall.audition.is_playing();
-            let Some(ref mut snap) = a.recall.snapshot else {
-                return;
-            };
-            let dur = snap.duration_s();
-            if dur <= 0.0 || w <= 1.0 {
-                return;
-            }
-            let mode =
-                classify_waveform_drag_target(sx, w, dur, snap.trim_start_s, snap.trim_end_s);
-            let orig_start = snap.trim_start_s;
-            let orig_end = snap.trim_end_s;
-            if mode == RecallDragMode::Seek {
-                let t = ((sx / w).clamp(0.0, 1.0) * dur).clamp(snap.trim_start_s, snap.trim_end_s);
-                snap.playhead_s = t;
-                if playing {
-                    restart_seek = Some(t);
-                }
-            }
-            a.recall.drag_mode = mode;
-            a.recall.drag_start_x = sx;
-            a.recall.drag_orig_start = orig_start;
-            a.recall.drag_orig_end = orig_end;
-            if let Some(ref da) = a.recall.wave_da {
-                da.queue_draw();
-            }
+        let mut a = app_b.borrow_mut();
+        let Some(ref snap) = a.recall.snapshot else {
+            return;
+        };
+        let dur = snap.duration_s();
+        if dur <= 0.0 || w <= 1.0 {
+            return;
         }
-        if restart_seek.is_some() {
-            restart_audition_at_playhead(&app_b);
-        }
+        let mode = classify_waveform_drag_target(sx, w, dur, snap.trim_start_s, snap.trim_end_s);
+        let orig_start = snap.trim_start_s;
+        let orig_end = snap.trim_end_s;
+        a.recall.drag_mode = mode;
+        a.recall.drag_moved = false;
+        a.recall.drag_start_x = sx;
+        a.recall.drag_orig_start = orig_start;
+        a.recall.drag_orig_end = orig_end;
     });
 
     let (app_u, da_u) = (app.clone(), area.clone());
     drag.connect_drag_update(move |_g, ox, _oy| {
         let w = da_u.width() as f64;
-        {
-            let mut a = app_u.borrow_mut();
-            let mode = a.recall.drag_mode;
-            let start_x = a.recall.drag_start_x;
-            let orig_start = a.recall.drag_orig_start;
-            let orig_end = a.recall.drag_orig_end;
-            let Some(ref mut snap) = a.recall.snapshot else {
-                return;
-            };
-            let dur = snap.duration_s();
-            if dur <= 0.0 || w <= 1.0 {
+        let mut a = app_u.borrow_mut();
+        let mode = a.recall.drag_mode;
+        if mode == RecallDragMode::None {
+            return;
+        }
+        if mode == RecallDragMode::RangeBody && !a.recall.drag_moved {
+            if ox.abs() < DRAG_SEEK_THRESHOLD_PX {
                 return;
             }
-            let dt = (ox / w) * dur;
-            match mode {
-                RecallDragMode::StartHandle => {
-                    let t = ((start_x + ox) / w).clamp(0.0, 1.0) * dur;
-                    snap.set_trim_start(t);
-                }
-                RecallDragMode::EndHandle => {
-                    let t = ((start_x + ox) / w).clamp(0.0, 1.0) * dur;
-                    snap.set_trim_end(t);
-                }
-                RecallDragMode::RangeBody => {
-                    snap.shift_trim_range(orig_start, orig_end, dt);
-                }
-                RecallDragMode::Seek => {
-                    let t = (((start_x + ox) / w).clamp(0.0, 1.0) * dur)
-                        .clamp(snap.trim_start_s, snap.trim_end_s);
-                    snap.playhead_s = t;
-                }
-                RecallDragMode::None => return,
+            a.recall.drag_moved = true;
+        }
+        let start_x = a.recall.drag_start_x;
+        let orig_start = a.recall.drag_orig_start;
+        let orig_end = a.recall.drag_orig_end;
+        let Some(ref mut snap) = a.recall.snapshot else {
+            return;
+        };
+        let dur = snap.duration_s();
+        if dur <= 0.0 || w <= 1.0 {
+            return;
+        }
+        let dt = (ox / w) * dur;
+        match mode {
+            RecallDragMode::StartHandle => {
+                let t = ((start_x + ox) / w).clamp(0.0, 1.0) * dur;
+                snap.set_trim_start(t);
             }
-            a.recall.sync_audition_bounds();
-            if let Some(ref da) = a.recall.wave_da {
-                da.queue_draw();
+            RecallDragMode::EndHandle => {
+                let t = ((start_x + ox) / w).clamp(0.0, 1.0) * dur;
+                snap.set_trim_end(t);
             }
+            RecallDragMode::RangeBody => {
+                snap.shift_trim_range(orig_start, orig_end, dt);
+            }
+            RecallDragMode::None => return,
+        }
+        a.recall.sync_audition_bounds();
+        if let Some(ref da) = a.recall.wave_da {
+            da.queue_draw();
         }
     });
 
-    let app_e = app.clone();
+    let (app_e, da_e) = (app.clone(), area.clone());
     drag.connect_drag_end(move |_g, _ox, _oy| {
-        let was_seek = {
+        let w = da_e.width() as f64;
+        let restart_seek = {
             let mut a = app_e.borrow_mut();
-            let ws = a.recall.drag_mode == RecallDragMode::Seek && a.recall.audition.is_playing();
+            let mode = a.recall.drag_mode;
+            let moved = a.recall.drag_moved;
+            let start_x = a.recall.drag_start_x;
             a.recall.drag_mode = RecallDragMode::None;
-            ws
+            a.recall.drag_moved = false;
+            if mode == RecallDragMode::RangeBody && !moved && w > 1.0 {
+                let playing = a.recall.audition.is_playing();
+                if let Some(ref mut snap) = a.recall.snapshot {
+                    let dur = snap.duration_s();
+                    if dur > 0.0 {
+                        let t = ((start_x / w).clamp(0.0, 1.0) * dur)
+                            .clamp(snap.trim_start_s, snap.trim_end_s);
+                        snap.playhead_s = t;
+                        if let Some(ref da) = a.recall.wave_da {
+                            da.queue_draw();
+                        }
+                        playing
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
         };
-        if was_seek {
-            restart_audition_at_playhead(&app_e);
+        if restart_seek {
+            let err = {
+                let mut a = app_e.borrow_mut();
+                start_audition_from_snapshot(&mut a)
+            };
+            if let Some(msg) = err {
+                eprintln!("recall audition seek failed: {msg}");
+                set_recall_toast(&app_e, format!("Audition failed: {msg}"), true);
+            }
         }
     });
 
     area.add_controller(drag);
-}
-
-fn restart_audition_at_playhead(app: &Rc<RefCell<App>>) {
-    let mut a = app.borrow_mut();
-    if !a.recall.audition.is_playing() {
-        return;
-    }
-    let Some(ref snap) = a.recall.snapshot else {
-        return;
-    };
-    let samples = snap.samples.clone();
-    let cursor_frame = (snap.playhead_s * SAMPLE_RATE as f64).round().max(0.0) as usize;
-    let bounds_range = snap.trim_frame_range();
-    let loop_flag = a.recall.audition_loop_flag.clone();
-    let bounds = a.recall.audition_bounds.clone();
-    *bounds.lock().unwrap() = bounds_range;
-    let emit = a.recall.ui_emit.clone();
-    if let Ok(seq) = a
-        .recall
-        .audition
-        .start(samples, cursor_frame, loop_flag, bounds, move |ev| {
-            if let Some(ref e) = emit {
-                e(RecallUiEvent::Audition(ev));
-            }
-        })
-    {
-        a.recall.audition_active_seq = Some(seq);
-    }
 }
 
 fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
@@ -1186,15 +1185,26 @@ fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
         let idx = (frac * max_idx).round() as usize;
         let bin = snap.waveform[idx];
         let x = i as f64 * step_x;
+        let bw = (step_x - 0.6).max(1.0);
         let in_sel = x >= sel_x0 && x <= sel_x1;
-        if in_sel {
-            cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.88);
-        } else {
-            cr.set_source_rgba(0.42, 0.56, 0.70, 0.42);
-        }
         let hl = (bin.peak_l as f64 * half_max).max(1.0);
         let hr = (bin.peak_r as f64 * half_max).max(1.0);
-        cr.rectangle(x, mid - hl, (step_x - 0.6).max(1.0), hl + hr);
+        if in_sel {
+            cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.50);
+        } else {
+            cr.set_source_rgba(0.42, 0.56, 0.70, 0.28);
+        }
+        cr.rectangle(x, mid - hl, bw, hl + hr);
+        let _ = cr.fill();
+
+        let rl = (bin.rms_l as f64 * half_max).max(0.5);
+        let rr = (bin.rms_r as f64 * half_max).max(0.5);
+        if in_sel {
+            cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.92);
+        } else {
+            cr.set_source_rgba(0.42, 0.56, 0.70, 0.55);
+        }
+        cr.rectangle(x, mid - rl, bw, rl + rr);
         let _ = cr.fill();
     }
 
@@ -1329,11 +1339,11 @@ mod tests {
         );
         assert_eq!(
             classify_waveform_drag_target(40.0, 500.0, 100.0, 20.0, 60.0),
-            RecallDragMode::Seek
+            RecallDragMode::None
         );
         assert_eq!(
             classify_waveform_drag_target(400.0, 500.0, 100.0, 20.0, 60.0),
-            RecallDragMode::Seek
+            RecallDragMode::None
         );
     }
 }

@@ -61,6 +61,16 @@ pub enum BiasPortStatus {
     Unavailable,
 }
 
+impl BiasPortStatus {
+    fn unavailable_reason(&self) -> &'static str {
+        match self {
+            BiasPortStatus::SuppressedReamp => "BIAS FX 2 paused during offline re-amp",
+            BiasPortStatus::Unavailable => "BIAS FX 2 output ports (out_1/out_2) unavailable",
+            BiasPortStatus::Ready { .. } => "BIAS FX 2 output ports ready",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureEvent {
     Frames(Arc<[f32]>),
@@ -300,7 +310,7 @@ impl WetAudioHub {
             let mut epoch = start_epoch;
             loop {
                 let latest = capture.probe_bias_ports();
-                let stream_to_stop = {
+                let (stream_to_stop, reprobe) = {
                     let mut inner = inner_ref.lock().unwrap();
                     let stop = if inner.status_epoch == epoch && inner.status != latest {
                         let became_non_ready = !matches!(latest, BiasPortStatus::Ready { .. });
@@ -324,10 +334,10 @@ impl WetAudioHub {
                         (stop, false)
                     }
                 };
-                if let Some(cancel) = stream_to_stop.0 {
+                if let Some(cancel) = stream_to_stop {
                     cancel();
                 }
-                if !stream_to_stop.1 {
+                if !reprobe {
                     break;
                 }
             }
@@ -364,12 +374,7 @@ impl WetAudioHub {
                 inner.status_epoch = inner.status_epoch.saturating_add(1);
                 if !matches!(status, BiasPortStatus::Ready { .. }) {
                     inner.subscribers.retain(|(sid, _)| *sid != id);
-                    return Err(match status {
-                        BiasPortStatus::SuppressedReamp => {
-                            "BIAS FX 2 paused during offline re-amp".to_string()
-                        }
-                        _ => "BIAS FX 2 output ports (out_1/out_2) unavailable".to_string(),
-                    });
+                    return Err(status.unavailable_reason().to_string());
                 }
                 let stop_flag = Arc::new(AtomicBool::new(false));
                 inner.worker_running = true;
@@ -379,12 +384,7 @@ impl WetAudioHub {
             } else if !matches!(inner.status, BiasPortStatus::Ready { .. }) {
                 let status = inner.status.clone();
                 inner.subscribers.retain(|(sid, _)| *sid != id);
-                return Err(match status {
-                    BiasPortStatus::SuppressedReamp => {
-                        "BIAS FX 2 paused during offline re-amp".to_string()
-                    }
-                    _ => "BIAS FX 2 output ports (out_1/out_2) unavailable".to_string(),
-                });
+                return Err(status.unavailable_reason().to_string());
             }
             id
         };
@@ -952,12 +952,7 @@ impl AudioCapture for FakeAudioIo {
             if matches!(source, CaptureSource::WetBiasStereo)
                 && !matches!(st.bias_status, BiasPortStatus::Ready { .. })
             {
-                return Err(match st.bias_status {
-                    BiasPortStatus::SuppressedReamp => {
-                        "BIAS FX 2 paused during offline re-amp".to_string()
-                    }
-                    _ => "BIAS FX 2 output ports (out_1/out_2) unavailable".to_string(),
-                });
+                return Err(st.bias_status.unavailable_reason().to_string());
             }
             st.open_capture_count += 1;
             st.opened_sources.push(source);
@@ -1228,12 +1223,7 @@ impl AudioCapture for PipeWireAudioIo {
             }
             CaptureSource::WetBiasStereo => match self.probe_bias_ports() {
                 BiasPortStatus::Ready { out_1, out_2 } => vec![out_1, out_2],
-                BiasPortStatus::SuppressedReamp => {
-                    return Err("BIAS FX 2 paused during offline re-amp".to_string());
-                }
-                BiasPortStatus::Unavailable => {
-                    return Err("BIAS FX 2 output ports (out_1/out_2) unavailable".to_string());
-                }
+                status => return Err(status.unavailable_reason().to_string()),
             },
         };
 
@@ -1564,6 +1554,7 @@ mod tests {
             .expect("sub2 receives chunk");
         assert_eq!(ev1, WetEvent::Frames(Arc::from(chunk.clone())));
         assert_eq!(ev2, WetEvent::Frames(Arc::from(chunk)));
+        assert_eq!(hub.frame_seq(), 2);
 
         // Dropping one subscriber keeps stream alive.
         drop(sub1);
@@ -1574,6 +1565,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("sub2 still receives after sub1 drops");
         assert_eq!(ev2b, WetEvent::Frames(Arc::from(chunk2)));
+        assert_eq!(hub.frame_seq(), 3);
 
         // Dropping the last subscriber stops the stream cleanly.
         drop(sub2);

@@ -857,7 +857,7 @@ impl RecallEngine {
         let stop_t = stop.clone();
         let inner_t = self.inner.clone();
 
-        let join = thread::Builder::new()
+        let join = match thread::Builder::new()
             .name("recall-ingest".to_string())
             .spawn(move || {
                 while !stop_t.load(Ordering::Acquire) {
@@ -872,8 +872,13 @@ impl RecallEngine {
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
-            })
-            .ok();
+            }) {
+            Ok(jh) => Some(jh),
+            Err(e) => {
+                eprintln!("[recall] failed to spawn ingest worker thread: {e}");
+                return;
+            }
+        };
 
         self.worker = Some(ActiveWorker { stop, join });
     }
@@ -1564,6 +1569,26 @@ mod tests {
         assert_eq!(engine.ui_snapshot().status, RecallStatus::NoBias);
         assert_eq!(engine.ui_snapshot().filled_frames, CHUNK_FRAMES);
 
+        // Reconnect and simulate offline re-amp -> SuppressedReamp preserves buffered audio.
+        fake.simulate_reconnect("BIAS FX 2_x64:out_1", "BIAS FX 2_x64:out_2");
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if engine.ui_snapshot().status != RecallStatus::NoBias {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        fake.simulate_reamp_start();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if engine.ui_snapshot().status == RecallStatus::SuppressedReamp {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(engine.ui_snapshot().status, RecallStatus::SuppressedReamp);
+        assert_eq!(engine.ui_snapshot().filled_frames, CHUNK_FRAMES);
+
         // Disable unsubscribes from hub and frees ring allocation.
         engine.set_enabled(false);
         assert_eq!(hub.subscriber_count(), 0);
@@ -1609,5 +1634,28 @@ mod tests {
         assert_eq!(fake.playback_finish_count(), 1);
         player.clear_if_finished(seq);
         assert!(!player.is_playing());
+
+        // Loop mode wraps past trim end until explicitly stopped mid-stream.
+        let loop_flag_on = Arc::new(AtomicBool::new(true));
+        let (prog_tx, prog_rx) = mpsc::channel();
+        let _loop_seq = player
+            .start(samples.clone(), 0, loop_flag_on, bounds, move |ev| {
+                if let RecallAuditionEvent::Progress { .. } = ev {
+                    let _ = prog_tx.send(());
+                }
+            })
+            .expect("start looping audition");
+        let mut saw_chunks = 0usize;
+        while saw_chunks < 4 {
+            prog_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("loop progress chunk");
+            saw_chunks += 1;
+        }
+        assert!(player.is_playing());
+        player.stop();
+        assert!(!player.is_playing());
+        assert!(fake.playback_frames().len() >= samples.len() * 2);
+        assert!(fake.playback_stop_count() >= 1);
     }
 }
