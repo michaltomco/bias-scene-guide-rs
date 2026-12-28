@@ -55,7 +55,8 @@ pub(super) fn snapshot_playback_state_from_app(a: &App) -> PlaybackState {
         })
         .collect();
     let available_mixes = a
-        .song
+        .setup_session
+        .song()
         .as_ref()
         .map(|s| {
             ALL_TRACK_MODES
@@ -68,14 +69,14 @@ pub(super) fn snapshot_playback_state_from_app(a: &App) -> PlaybackState {
     let duration_s = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
     PlaybackState {
         owner: current_audio_owner(a),
-        song_slug: a.song.as_ref().map(|s| s.slug.clone()),
+        song_slug: a.setup_session.song().map(|s| s.slug.clone()),
         duration_s,
         available_mixes,
-        scene_marker_times: a.markers.iter().map(|m| m.time).collect(),
+        scene_marker_times: a.setup_session.markers().iter().map(|m| m.time).collect(),
         position_s: a.cur_pos,
         playing: a.cur_playing,
         mix_mode: a.cur_mode.clone(),
@@ -667,19 +668,16 @@ pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
 }
 
 pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {
-    let force_sw = {
+    let plan = {
         let mut a = app.borrow_mut();
-        if a.markers.is_empty() {
+        if a.setup_session.markers().is_empty() {
             return;
         }
-        a.auto_switch = !a.auto_switch;
-        save_current_prefs(&a);
-        if !a.auto_switch {
-            a.auto_last_key = None;
-        }
-        refresh_player_widgets(&a);
-        a.auto_switch
+        let next = !a.setup_session.auto_switch();
+        a.run_setup_transition(|ss, cat| ss.set_auto_switch(cat, next))
     };
+    let force_sw = plan.will_auto_switch;
+    execute_setup_plan(app, plan);
     if force_sw {
         maybe_auto_switch(app, true);
     }
@@ -693,7 +691,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
         let follow = {
             let mut a = app_c.borrow_mut();
-            if a.song.is_none() {
+            if a.setup_session.song().is_none() {
                 a.tick_id = None;
                 return ControlFlow::Break;
             }
@@ -739,7 +737,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn resolve_fallback_bpm(a: &App) -> f64 {
-    let Some(ref song) = a.song else {
+    let Some(song) = a.setup_session.song() else {
         return 120.0;
     };
     let song_dir = a
@@ -753,7 +751,7 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.song.as_ref().map(|s| s.duration).unwrap_or(180.0)
+        a.setup_session.song().map(|s| s.duration).unwrap_or(180.0)
     };
     let fb_bpm = resolve_fallback_bpm(a);
     let has_tabs = a.tab_score.is_some() && !a.tab_slots.is_empty();
@@ -764,10 +762,14 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
         fb_bpm,
         dur,
     );
-    let slug = a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
+    let slug = a
+        .setup_session
+        .song()
+        .map(|s| s.slug.clone())
+        .unwrap_or_default();
     let tab_sig = a.tab_view_sig.clone().unwrap_or_default();
     let cache_key = format!("{}|{}|{}", slug, has_tabs, tab_sig);
-    let audio_path = a.song.as_ref().and_then(|s| {
+    let audio_path = a.setup_session.song().and_then(|s| {
         s.tracks
             .get("drums")
             .or_else(|| s.tracks.get("full"))

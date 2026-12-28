@@ -1,43 +1,5 @@
 use super::*;
 
-#[allow(dead_code)] // Legacy helper retained for #98 edit drawer migration.
-pub(super) fn set_timeline_inst(app: &Rc<RefCell<App>>, inst: &str) {
-    if !TIMELINE_INST_KEYS.contains(&inst) {
-        return;
-    }
-    let (edit_open, loop_open) = {
-        let mut a = app.borrow_mut();
-        if a.timeline_inst == inst {
-            refresh_player_widgets(&a);
-            return;
-        }
-        a.timeline_inst = inst.to_string();
-        a.edit_picker_row = None;
-        if a.song.is_some() {
-            let markers = a.active_timeline_markers();
-            a.markers = markers.clone();
-            a.auto_last_key = None;
-            if let Some(ref ab) = a.auto_btn {
-                ab.set_sensitive(!markers.is_empty());
-            }
-        }
-        refresh_edit_set_bar(&a);
-        (
-            a.dropdowns.is_open(ToolbarDropdown::Edit),
-            a.dropdowns.is_open(ToolbarDropdown::Looper),
-        )
-    };
-    if edit_open {
-        rebuild_edit_rows(app);
-        schedule_reposition_toolbar_dropdowns(app);
-    }
-    if loop_open {
-        rebuild_loop_rows(app);
-    }
-    refresh_player_widgets(&app.borrow());
-    maybe_auto_switch(app, true);
-}
-
 pub(super) fn refresh_edit_btn(a: &App) {
     if let Some(ref b) = a.edit_btn {
         if a.dropdowns.is_pinned(ToolbarDropdown::Edit) {
@@ -52,15 +14,7 @@ pub(super) fn refresh_edit_btn(a: &App) {
 }
 
 pub(super) fn refresh_edit_set_bar(a: &App) {
-    let (has_set, has_override, diverged) =
-        match (a.song.as_ref(), a.active_preset_set_for_timeline()) {
-            (Some(song), Some(set)) => (
-                true,
-                set.timeline_override.is_some(),
-                song_catalog::preset_set_has_divergence(set, &song.timelines),
-            ),
-            _ => (false, false, false),
-        };
+    let (has_set, has_override, diverged) = a.setup_session.edit_set_actions_visibility();
     let (show_reset, show_promote) = edit_set_actions_visibility(has_set, diverged);
     if let Some(ref bar) = a.edit_set_bar {
         bar.set_visible(show_reset);
@@ -71,23 +25,6 @@ pub(super) fn refresh_edit_set_bar(a: &App) {
     }
     if let Some(ref btn) = a.edit_promote_btn {
         btn.set_visible(show_promote);
-    }
-}
-
-pub(super) fn sync_active_set_override_in_app(
-    a: &mut App,
-    set_id: &str,
-    new_override: Option<Vec<Marker>>,
-) {
-    if let Some(ref mut active) = a.active_preset_set
-        && active.id == set_id
-    {
-        active.timeline_override = new_override.clone();
-    }
-    if let Some(ref mut song) = a.song
-        && let Some(entry) = song.preset_sets.iter_mut().find(|s| s.id == set_id)
-    {
-        entry.timeline_override = new_override;
     }
 }
 
@@ -107,147 +44,42 @@ pub(super) fn set_edit_error(a: &App, msg: Option<&str>) {
 }
 
 pub(super) fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
-    let (saved_opt, edit_open) = {
-        let mut a = app.borrow_mut();
-        let (Some(slug), Some(set)) = (
-            a.song.as_ref().map(|s| s.slug.clone()),
-            a.active_preset_set_for_timeline().cloned(),
-        ) else {
-            return;
-        };
-        match a.catalog.reset_preset_set_timeline(&slug, &set) {
-            Ok(default_markers) => {
-                set_edit_error(&a, None);
-                sync_active_set_override_in_app(&mut a, &set.id, None);
-                a.markers = default_markers.clone();
-                a.edit_picker_row = None;
-                a.auto_last_key = None;
-                if let Some(ref ab) = a.auto_btn {
-                    ab.set_sensitive(!default_markers.is_empty());
-                }
-                refresh_edit_set_bar(&a);
-                (
-                    Some(default_markers),
-                    a.dropdowns.is_open(ToolbarDropdown::Edit),
-                )
-            }
-            Err(e) => {
-                eprintln!(
-                    "failed to reset Preset Set '{}' timeline for '{}': {e}",
-                    set.id, slug
-                );
-                set_edit_error(&a, Some(&format!("Failed to reset timeline: {e}")));
-                (None, a.dropdowns.is_open(ToolbarDropdown::Edit))
-            }
-        }
+    let plan = {
+        let mut a_guard = app.borrow_mut();
+        let a = &mut *a_guard;
+        a.setup_session.reset_active_set_timeline(&mut a.catalog)
     };
-    if saved_opt.is_some() {
-        rebuild_edit_rows(app);
-        schedule_reposition_toolbar_dropdowns(app);
-        refresh_player_widgets(&app.borrow());
-        maybe_auto_switch(app, true);
-    } else if edit_open {
-        schedule_reposition_toolbar_dropdowns(app);
+    if let Some(ref err) = plan.edit_error {
+        eprintln!("{err}");
     }
+    execute_setup_plan(app, plan);
 }
 
 pub(super) fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
-    let (saved_opt, edit_open) = {
-        let mut a = app.borrow_mut();
-        let (Some(slug), Some(set)) = (
-            a.song.as_ref().map(|s| s.slug.clone()),
-            a.active_preset_set_for_timeline().cloned(),
-        ) else {
-            return;
-        };
-        let cur_markers = a.markers.clone();
-        match a
-            .catalog
-            .promote_preset_set_timeline_to_song_default(&slug, &set, &cur_markers)
-        {
-            Ok(promoted) => {
-                set_edit_error(&a, None);
-                if let Some(ref mut song) = a.song {
-                    song.timelines.set(&set.instrument, promoted.clone());
-                }
-                sync_active_set_override_in_app(&mut a, &set.id, None);
-                a.markers = promoted.clone();
-                a.auto_last_key = None;
-                if let Some(ref ab) = a.auto_btn {
-                    ab.set_sensitive(!promoted.is_empty());
-                }
-                refresh_edit_set_bar(&a);
-                (Some(promoted), a.dropdowns.is_open(ToolbarDropdown::Edit))
-            }
-            Err(e) => {
-                eprintln!(
-                    "failed to promote Preset Set '{}' timeline to Song '{}' default: {e}",
-                    set.id, slug
-                );
-                set_edit_error(&a, Some(&format!("Failed to save Song default: {e}")));
-                (None, a.dropdowns.is_open(ToolbarDropdown::Edit))
-            }
-        }
+    let plan = {
+        let mut a_guard = app.borrow_mut();
+        let a = &mut *a_guard;
+        a.setup_session.promote_active_set_timeline(&mut a.catalog)
     };
-    if saved_opt.is_some() {
-        rebuild_edit_rows(app);
-        schedule_reposition_toolbar_dropdowns(app);
-        refresh_player_widgets(&app.borrow());
-        maybe_auto_switch(app, true);
-    } else if edit_open {
-        schedule_reposition_toolbar_dropdowns(app);
+    if let Some(ref err) = plan.edit_error {
+        eprintln!("{err}");
     }
+    execute_setup_plan(app, plan);
 }
 
 pub(super) fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, rebuild: bool) {
-    let (changed, edit_open) = {
-        let mut a = app.borrow_mut();
-        let Some(ref s) = a.song else {
-            return;
-        };
-        let slug = s.slug.clone();
-        let ti = a.timeline_inst.clone();
-        let active_set = a.active_preset_set_for_timeline().cloned();
-        let saved_res = if let Some(ref set) = active_set {
-            a.catalog.save_preset_set_timeline(&slug, set, &new_markers)
-        } else {
-            a.catalog.save_song_timeline(&slug, &ti, &new_markers)
-        };
-        match saved_res {
-            Ok(saved) => {
-                set_edit_error(&a, None);
-                if let Some(ref set) = active_set {
-                    sync_active_set_override_in_app(&mut a, &set.id, Some(saved.clone()));
-                } else if let Some(ref mut sm) = a.song {
-                    sm.timelines.set(&ti, saved.clone());
-                }
-                a.markers = saved.clone();
-                a.auto_last_key = None;
-                if let Some(ref ab) = a.auto_btn {
-                    ab.set_sensitive(!saved.is_empty());
-                }
-                refresh_edit_set_bar(&a);
-                (true, a.dropdowns.is_open(ToolbarDropdown::Edit))
-            }
-            Err(e) => {
-                eprintln!("failed to save timeline for '{}': {e}", slug);
-                set_edit_error(&a, Some(&format!("Failed to save timeline: {e}")));
-                (false, a.dropdowns.is_open(ToolbarDropdown::Edit))
-            }
-        }
+    let mut plan = {
+        let mut a_guard = app.borrow_mut();
+        let a = &mut *a_guard;
+        a.setup_session.edit_markers(&mut a.catalog, new_markers)
     };
-    if changed {
-        if rebuild {
-            rebuild_edit_rows(app);
-        }
-        if edit_open {
-            schedule_reposition_toolbar_dropdowns(app);
-        }
-        refresh_player_widgets(&app.borrow());
-        maybe_auto_switch(app, true);
-    } else if edit_open {
-        schedule_reposition_toolbar_dropdowns(app);
+    if let Some(ref err) = plan.edit_error {
+        eprintln!("{err}");
     }
+    if !rebuild {
+        plan.rebuild_edit_rows = false;
+    }
+    execute_setup_plan(app, plan);
 }
 
 pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
@@ -259,12 +91,11 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         let d = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
-            a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+            a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
         };
         let cap = a.active_scene_capacity();
-        if a.edit_picker_row
-            .map(|r| r >= a.markers.len())
-            .unwrap_or(false)
+        let ms_len = a.setup_session.markers().len();
+        if a.edit_picker_row.map(|r| r >= ms_len).unwrap_or(false)
             || edit_scene_picker_mode(cap) != EditScenePickerMode::GridBadge
         {
             a.edit_picker_row = None;
@@ -272,11 +103,14 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         (
             rb,
             sgs,
-            a.markers.clone(),
+            a.setup_session.markers().to_vec(),
             d,
             cap,
             a.edit_picker_row,
-            a.song.as_ref().map(|s| s.slug.clone()).unwrap_or_default(),
+            a.setup_session
+                .song()
+                .map(|s| s.slug.clone())
+                .unwrap_or_default(),
         )
     };
     clear_box(&rows_box);
@@ -332,7 +166,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     sb.set_child(Some(&dot));
                     let app_c = app.clone();
                     sb.connect_clicked(move |_| {
-                        let mut ms = app_c.borrow().markers.clone();
+                        let mut ms = app_c.borrow().setup_session.markers().to_vec();
                         if idx < ms.len() {
                             ms[idx].scene = sc_num;
                             apply_markers(&app_c, ms, true);
@@ -419,7 +253,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         attach_hold_repeat(
             &minus,
             Rc::new(move || {
-                let mut ms = app_m.borrow().markers.clone();
+                let mut ms = app_m.borrow().setup_session.markers().to_vec();
                 if idx >= ms.len() {
                     return;
                 }
@@ -438,7 +272,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         attach_hold_repeat(
             &plus,
             Rc::new(move || {
-                let mut ms = app_p.borrow().markers.clone();
+                let mut ms = app_p.borrow().setup_session.markers().to_vec();
                 if idx >= ms.len() {
                     return;
                 }
@@ -456,7 +290,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         let app_e = app.clone();
         entry.connect_activate(move |e| {
             if let Some(nt) = parse_time(&e.text(), dur) {
-                let mut ms = app_e.borrow().markers.clone();
+                let mut ms = app_e.borrow().setup_session.markers().to_vec();
                 if idx < ms.len() {
                     ms[idx].time = nt;
                     apply_markers(&app_e, ms, true);
@@ -478,9 +312,9 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     let a = app_c.borrow();
                     should_commit_edit_marker_focus_leave(
                         a.dropdowns.is_open(ToolbarDropdown::Edit),
-                        a.song.as_ref().map(|s| s.slug.as_str()),
+                        a.setup_session.song().map(|s| s.slug.as_str()),
                         &row_song_slug,
-                        a.markers.get(idx),
+                        a.setup_session.markers().get(idx),
                         orig_time,
                         orig_scene,
                     )
@@ -489,7 +323,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     return;
                 }
                 if let Some(nt) = parse_time(txt, dur) {
-                    let mut ms = app_c.borrow().markers.clone();
+                    let mut ms = app_c.borrow().setup_session.markers().to_vec();
                     if idx < ms.len() && (ms[idx].time - nt).abs() >= 0.005 {
                         ms[idx].time = nt;
                         apply_markers(app_c, ms, false);
@@ -510,7 +344,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         sgs.2.add_widget(&del);
         let app_d = app.clone();
         del.connect_clicked(move |_| {
-            let mut ms = app_d.borrow().markers.clone();
+            let mut ms = app_d.borrow().setup_session.markers().to_vec();
             if idx < ms.len() {
                 ms.remove(idx);
                 app_d.borrow_mut().edit_picker_row = None;
@@ -555,7 +389,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 gb.set_child(Some(&gdot));
                 let app_g = app.clone();
                 gb.connect_clicked(move |_| {
-                    let mut ms = app_g.borrow().markers.clone();
+                    let mut ms = app_g.borrow().setup_session.markers().to_vec();
                     if idx < ms.len() {
                         ms[idx].scene = sc_num;
                         app_g.borrow_mut().edit_picker_row = None;
