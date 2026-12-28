@@ -39,6 +39,26 @@ pub fn licks_file_path() -> PathBuf {
     licks_dir_path().join("licks.json")
 }
 
+pub fn recall_dir_path() -> PathBuf {
+    home_dir().join("Documents/BIAS-FX2/recalls")
+}
+
+pub fn local_timestamp_ymd_hm() -> String {
+    let t = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&t, &mut tm);
+    }
+    format!(
+        "{:04}-{:02}-{:02}_{:02}{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min
+    )
+}
+
 #[allow(dead_code)] // Consumed by Practice Routine UI wiring in follow-up ticket #110.
 pub fn routines_file_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/routines.json")

@@ -85,6 +85,7 @@ pub(super) fn refresh_rec_controls(a: &App) {
     if let Some(ref sb) = a.songs_btn {
         sb.set_sensitive(!is_live);
     }
+    refresh_recall_btn(a);
     if let Some(ref lbl) = a.rec_status_lbl {
         lbl.set_text(&a.rec_status_text);
     }

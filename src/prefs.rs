@@ -1,4 +1,8 @@
 use crate::rec_audio::MetronomeSound;
+use crate::recall_buffer::{
+    DEFAULT_DURATION_MINS as DEFAULT_RECALL_DURATION_MINS, RecallExportFormat,
+    normalize_recall_duration_mins,
+};
 use crate::repertoire::RepertoireSort;
 use crate::util::atomic_write_json;
 use serde_json::{Value, json};
@@ -48,6 +52,10 @@ pub struct UserPrefs {
     pub routine_cue_chime: bool,
     pub last_routine_id: String,
     pub repertoire_sort: RepertoireSort,
+    pub recall_enabled: bool,
+    pub recall_duration_mins: u16,
+    pub recall_export_format: RecallExportFormat,
+    pub recall_export_dir: String,
 }
 
 impl UserPrefs {
@@ -92,6 +100,10 @@ impl Default for UserPrefs {
             routine_cue_chime: true,
             last_routine_id: String::new(),
             repertoire_sort: RepertoireSort::Suggested,
+            recall_enabled: true,
+            recall_duration_mins: DEFAULT_RECALL_DURATION_MINS,
+            recall_export_format: RecallExportFormat::Flac,
+            recall_export_dir: String::new(),
         }
     }
 }
@@ -178,6 +190,25 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .map(RepertoireSort::from_str_lossy)
         .unwrap_or(RepertoireSort::Suggested);
+    let recall_enabled = raw
+        .get("recall_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let recall_duration_mins = raw
+        .get("recall_duration_mins")
+        .and_then(|v| v.as_u64())
+        .map(|v| normalize_recall_duration_mins(v as u16))
+        .unwrap_or(DEFAULT_RECALL_DURATION_MINS);
+    let recall_export_format = raw
+        .get("recall_export_format")
+        .and_then(|v| v.as_str())
+        .map(RecallExportFormat::from_str_lossy)
+        .unwrap_or(RecallExportFormat::Flac);
+    let recall_export_dir = raw
+        .get("recall_export_dir")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     UserPrefs {
         auto_switch,
         card_width,
@@ -195,6 +226,10 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         routine_cue_chime,
         last_routine_id,
         repertoire_sort,
+        recall_enabled,
+        recall_duration_mins,
+        recall_export_format,
+        recall_export_dir,
     }
 }
 
@@ -222,6 +257,10 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "routine_cue_chime": prefs.routine_cue_chime,
             "last_routine_id": prefs.last_routine_id,
             "repertoire_sort": prefs.repertoire_sort.as_str(),
+            "recall_enabled": prefs.recall_enabled,
+            "recall_duration_mins": normalize_recall_duration_mins(prefs.recall_duration_mins),
+            "recall_export_format": prefs.recall_export_format.as_str(),
+            "recall_export_dir": prefs.recall_export_dir,
         }),
     )
 }
@@ -604,6 +643,54 @@ mod tests {
             load_prefs(&state_file).repertoire_sort,
             RepertoireSort::Suggested
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_recall_prefs_defaults_legacy_roundtrip_and_fallbacks() {
+        let dir = mk_temp_dir("recall_prefs");
+        let state_file = dir.join("state.json");
+
+        let def = UserPrefs::default();
+        assert!(def.recall_enabled);
+        assert_eq!(def.recall_duration_mins, 5);
+        assert_eq!(def.recall_export_format, RecallExportFormat::Flac);
+        assert_eq!(def.recall_export_dir, "");
+
+        // Legacy state.json missing all recall keys defaults cleanly.
+        fs::write(&state_file, r#"{"auto_switch":true,"last_song":"pneuma"}"#).unwrap();
+        let legacy = load_prefs(&state_file);
+        assert!(legacy.auto_switch);
+        assert!(legacy.recall_enabled);
+        assert_eq!(legacy.recall_duration_mins, 5);
+        assert_eq!(legacy.recall_export_format, RecallExportFormat::Flac);
+        assert_eq!(legacy.recall_export_dir, "");
+
+        // Round-trip explicit values.
+        let prefs = UserPrefs {
+            recall_enabled: false,
+            recall_duration_mins: 10,
+            recall_export_format: RecallExportFormat::Wav,
+            recall_export_dir: "~/Music/recalls".to_string(),
+            ..UserPrefs::default()
+        };
+        save_prefs(&state_file, &prefs).unwrap();
+        let loaded = load_prefs(&state_file);
+        assert!(!loaded.recall_enabled);
+        assert_eq!(loaded.recall_duration_mins, 10);
+        assert_eq!(loaded.recall_export_format, RecallExportFormat::Wav);
+        assert_eq!(loaded.recall_export_dir, "~/Music/recalls");
+
+        // Invalid duration & unknown format fall back safely.
+        fs::write(
+            &state_file,
+            r#"{"recall_duration_mins":7,"recall_export_format":"ogg"}"#,
+        )
+        .unwrap();
+        let fallback = load_prefs(&state_file);
+        assert_eq!(fallback.recall_duration_mins, 5);
+        assert_eq!(fallback.recall_export_format, RecallExportFormat::Flac);
 
         let _ = fs::remove_dir_all(&dir);
     }

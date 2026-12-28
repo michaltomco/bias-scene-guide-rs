@@ -19,6 +19,7 @@ mod prefs;
 mod rec_audio;
 mod rec_engine;
 mod rec_store;
+mod recall_buffer;
 mod repertoire;
 mod setup_session;
 mod song_catalog;

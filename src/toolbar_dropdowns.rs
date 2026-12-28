@@ -80,10 +80,11 @@ pub enum ToolbarDropdown {
     Looper,
     Practice,
     PracticeHub,
+    Recall,
 }
 
 impl ToolbarDropdown {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
 
     pub const ALL: &'static [ToolbarDropdown] = &[
         ToolbarDropdown::Sound,
@@ -95,6 +96,7 @@ impl ToolbarDropdown {
         ToolbarDropdown::Looper,
         ToolbarDropdown::Practice,
         ToolbarDropdown::PracticeHub,
+        ToolbarDropdown::Recall,
     ];
 
     pub const fn index(self) -> usize {
@@ -108,6 +110,7 @@ impl ToolbarDropdown {
             ToolbarDropdown::Looper => 6,
             ToolbarDropdown::Practice => 7,
             ToolbarDropdown::PracticeHub => 8,
+            ToolbarDropdown::Recall => 9,
         }
     }
 
@@ -200,6 +203,16 @@ impl ToolbarDropdown {
                 scroll_bounds: None,
                 focus_protected: true,
                 closes_rec_on_click: true,
+                blocks_hover_when_rec_open: true,
+                blocked_while_recording: true,
+            },
+            // Recall (header start-slot Recall Buffer status pill -> wide trim/export popover)
+            ToolbarDropdownSpec {
+                align: DropdownAlign::Start,
+                width: 480,
+                scroll_bounds: None,
+                focus_protected: true,
+                closes_rec_on_click: false,
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
             },
@@ -468,7 +481,7 @@ mod tests {
 
     #[test]
     fn descriptor_table_matches_alignment_and_policy_spec() {
-        assert_eq!(ToolbarDropdown::COUNT, 9);
+        assert_eq!(ToolbarDropdown::COUNT, 10);
         assert_eq!(ToolbarDropdown::ALL.len(), ToolbarDropdown::COUNT);
         for (i, &dd) in ToolbarDropdown::ALL.iter().enumerate() {
             assert_eq!(dd.index(), i);
@@ -583,11 +596,43 @@ mod tests {
                     blocked_while_recording: true,
                 },
             ),
+            (
+                ToolbarDropdown::Recall,
+                ToolbarDropdownSpec {
+                    align: DropdownAlign::Start,
+                    width: 480,
+                    scroll_bounds: None,
+                    focus_protected: true,
+                    closes_rec_on_click: false,
+                    blocks_hover_when_rec_open: true,
+                    blocked_while_recording: true,
+                },
+            ),
         ];
 
         for (dd, expected) in cases {
             assert_eq!(dd.spec(), &expected, "spec mismatch for {dd:?}");
         }
+
+        // Recall Start-aligned popover clamps cleanly inside the minimum 520px card width.
+        let pos_520 = compute_floating_dropdown_pos(
+            16.0,
+            16.0,
+            80.0,
+            28.0,
+            ToolbarDropdown::Recall.spec().width,
+            520,
+            420,
+            0,
+            0,
+            420,
+            ToolbarDropdown::Recall.spec().align,
+        );
+        assert_eq!(pos_520.margin_start, 16);
+        assert_eq!(pos_520.margin_end, 0);
+        assert!(
+            pos_520.margin_start + ToolbarDropdown::Recall.spec().width <= 520 - DROPDOWN_EDGE_PAD
+        );
     }
 
     #[test]

@@ -31,8 +31,38 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     let init_metro = PlayMetronome::new(player.clone(), audio_settings.clone());
 
     let practice_audio_io = Arc::new(crate::audio_io::PipeWireAudioIo::new());
-    let practice_wet_hub =
-        crate::audio_io::WetAudioHub::new(practice_audio_io.clone(), crate::audio_io::CHUNK_FRAMES);
+    let practice_wet_hub = crate::audio_io::WetAudioHub::with_poll_interval(
+        practice_audio_io.clone(),
+        crate::audio_io::CHUNK_FRAMES,
+        std::time::Duration::from_secs(2),
+    );
+
+    let (recall_tx, recall_rx) = std::sync::mpsc::channel::<RecallUiEvent>();
+    let recall_pending = Arc::new(AtomicBool::new(false));
+    let recall_pending_tx = recall_pending.clone();
+    let recall_tx_m = Arc::new(Mutex::new(recall_tx));
+    let recall_emit: RecallUiEmit = Arc::new(move |ev| {
+        if let Ok(g) = recall_tx_m.lock() {
+            let _ = g.send(ev);
+        }
+        if !recall_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = RECALL_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+    let init_recall = RecallUiState::new(
+        practice_wet_hub.clone(),
+        practice_audio_io.clone(),
+        prefs.recall_enabled,
+        prefs.recall_duration_mins,
+        prefs.recall_export_format,
+        prefs.recall_export_dir.clone(),
+        recall_emit,
+    );
 
     let (inst_tx, inst_rx) = std::sync::mpsc::channel::<InstrumentAudioState>();
     let inst_pending = Arc::new(AtomicBool::new(false));
@@ -353,6 +383,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         practice_lat_val_lbl: None,
         practice_auto_lat_btn: None,
         licks: LickModeState::new(practice_audio_io.clone()),
+        recall: init_recall,
     }));
 
     // Click-away dismissal for floating overlays & Entry focus
@@ -627,7 +658,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
         match k {
             Key::space | Key::KP_Space => {
-                toggle_play(&app_k);
+                if app_k.borrow().dropdowns.is_open(ToolbarDropdown::Recall) {
+                    toggle_recall_audition(&app_k);
+                } else {
+                    toggle_play(&app_k);
+                }
                 glib::Propagation::Stop
             }
             Key::Left | Key::KP_Left | Key::h => {
@@ -718,6 +753,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.licks.stop_preview();
             a.licks.cancel_delete_timer();
+            a.recall.shutdown();
             a.play_metro.stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
@@ -912,6 +948,28 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
     app.borrow_mut().practice_emit = Some(practice_emit);
+
+    // Recall Buffer event drain -> coalesced GTK main-thread wakeup via idle_add_once
+    let app_rc_d = app.clone();
+    let recall_pending_d = recall_pending;
+    let recall_drain: Rc<dyn Fn()> = Rc::new(move || {
+        recall_pending_d.store(false, Ordering::Release);
+        let mut engine_dirty = false;
+        while let Ok(ev) = recall_rx.try_recv() {
+            match ev {
+                RecallUiEvent::EngineUpdated => {
+                    engine_dirty = true;
+                }
+                other => {
+                    handle_recall_ui_event(&app_rc_d, other);
+                }
+            }
+        }
+        if engine_dirty {
+            handle_recall_ui_event(&app_rc_d, RecallUiEvent::EngineUpdated);
+        }
+    });
+    RECALL_DRAIN.with(|s| *s.borrow_mut() = Some(recall_drain));
 
     // Single-instance control Unix socket IPC (--record forwarding)
     let (itx, irx) = std::sync::mpsc::channel::<RecordLaunchRequest>();

@@ -431,4 +431,150 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .lick-return-pill { background: #2c2c2c; border: 1px solid #3c3c3c; color: #efefef; border-radius: 99px; font: 600 11px sans-serif; min-height: 24px; padding: 0 10px; }
 .lick-return-pill:hover { background: #383838; border-color: #ea9e24; color: #f6b84a; }
 .lick-info-strip { background: #161616; border: 1px solid #2b2b2b; border-radius: 8px; min-height: 28px; padding: 3px 10px; }
+
+/* Recall Buffer (Variant A + Loop audition) */
+.recall-pill {
+    background: #242424;
+    color: #d0d0d0;
+    border: 1px solid #383838;
+    border-radius: 99px;
+    font: 700 11px monospace;
+    min-height: 28px;
+    padding: 0 10px;
+}
+.recall-pill:hover {
+    background: #303030;
+    color: #ffffff;
+}
+.recall-pill.recall-pill-open {
+    border-color: #ea9e24;
+    background: rgba(234, 158, 36, 0.16);
+    color: #f6b84a;
+}
+.recall-pill.recall-pill-paused {
+    color: #9e9e9e;
+    border-color: #343434;
+}
+.recall-pill.recall-pill-bias-off {
+    background: rgba(235, 87, 82, 0.12);
+    border-color: rgba(235, 87, 82, 0.45);
+    color: #f08a86;
+}
+.recall-popover {
+    background: #1c1c1e;
+    border: 1px solid #444448;
+    border-radius: 10px;
+    padding: 10px 12px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+}
+.recall-title {
+    font: 700 12px sans-serif;
+    color: #f0f0f0;
+}
+.recall-meta {
+    font: 600 10px monospace;
+    color: #9a9a9a;
+}
+.recall-frozen-badge {
+    background: rgba(92, 189, 184, 0.16);
+    color: #6fd1cc;
+    border: 1px solid rgba(92, 189, 184, 0.40);
+    border-radius: 99px;
+    font: 700 10px monospace;
+    min-height: 22px;
+    padding: 0 8px;
+}
+.recall-frozen-badge:hover {
+    background: rgba(92, 189, 184, 0.28);
+    color: #b4f0ec;
+}
+.recall-bias-banner {
+    background: rgba(235, 87, 82, 0.14);
+    border: 1px solid rgba(235, 87, 82, 0.45);
+    border-radius: 7px;
+    padding: 6px 8px;
+}
+.recall-bias-banner-lbl {
+    font: 600 11px sans-serif;
+    color: #f29692;
+}
+.recall-reamp-banner {
+    background: rgba(234, 158, 36, 0.12);
+    border: 1px solid rgba(234, 158, 36, 0.40);
+    border-radius: 7px;
+    padding: 5px 8px;
+    font: 600 10px sans-serif;
+    color: #f6b84a;
+}
+.recall-action-btn {
+    background: #2b2b30;
+    color: #dfdfdf;
+    border: 1px solid #3c3c44;
+    border-radius: 6px;
+    font: 600 11px sans-serif;
+    min-height: 26px;
+    padding: 0 8px;
+}
+.recall-action-btn:hover {
+    background: #38383e;
+    color: #ffffff;
+}
+.recall-action-btn:disabled {
+    opacity: 0.4;
+}
+.recall-action-btn.playing {
+    background: #5cbdb8;
+    border-color: #5cbdb8;
+    color: #141414;
+}
+.recall-action-btn.chip-on {
+    background: rgba(234, 158, 36, 0.22);
+    border-color: #ea9e24;
+    color: #f6b84a;
+}
+.recall-action-btn.recall-clear-confirm {
+    background: rgba(235, 87, 82, 0.22);
+    border-color: #eb5752;
+    color: #ff9c98;
+}
+.recall-export-btn {
+    background: #ea9e24;
+    color: #141414;
+    border-radius: 6px;
+    font: 700 11px sans-serif;
+    min-height: 26px;
+    padding: 0 11px;
+}
+.recall-export-btn:hover {
+    background: #f2ad3c;
+}
+.recall-export-btn:disabled {
+    background: #2c2c2c;
+    color: #666666;
+}
+.recall-entry {
+    background: #141416;
+    color: #efefef;
+    border: 1px solid #36363c;
+    border-radius: 6px;
+    font: 600 11px monospace;
+    min-height: 26px;
+    padding: 0 7px;
+    caret-color: #ea9e24;
+}
+.recall-entry:focus-within {
+    border-color: #ea9e24;
+}
+.recall-wave-box {
+    background: #121214;
+    border: 1px solid #2b2b30;
+    border-radius: 6px;
+}
+.recall-toast {
+    font: 600 10px monospace;
+    color: #67d694;
+}
+.recall-toast.recall-toast-err {
+    color: #f28480;
+}
 "#;
