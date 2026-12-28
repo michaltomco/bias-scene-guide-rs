@@ -402,3 +402,143 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         }
     }
 }
+
+pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
+    // Edit drawer (15 rows before scrolling)
+    let edit_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    edit_drawer.add_css_class("edit-drawer");
+    edit_drawer.set_visible(false);
+    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Edit, edit_btn, &edit_drawer);
+    let edit_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    edit_ctrl_row.set_halign(Align::Center);
+    let auto_btn = Button::new();
+    auto_btn.add_css_class("auto-btn");
+    auto_btn.set_focusable(false);
+    auto_btn.set_focus_on_click(false);
+    auto_btn.set_sensitive(!app.borrow().setup_session.markers().is_empty());
+    let auto_icon = DrawingArea::new();
+    auto_icon.set_content_width(18);
+    auto_icon.set_content_height(16);
+    auto_icon.set_halign(Align::Center);
+    auto_icon.set_valign(Align::Center);
+    let app_ai = app.clone();
+    auto_icon.set_draw_func(move |_da, cr, w, h| {
+        let act = app_ai.borrow().setup_session.auto_switch();
+        icons::draw_auto_icon(cr, w as f64, h as f64, act);
+    });
+    auto_btn.set_child(Some(&auto_icon));
+    let app_ac = app.clone();
+    auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
+    edit_ctrl_row.append(&auto_btn);
+    edit_drawer.append(&edit_ctrl_row);
+
+    let scene_semaphore_box = gtk4::Box::new(Orientation::Vertical, 3);
+    scene_semaphore_box.set_halign(Align::Center);
+    edit_drawer.append(&scene_semaphore_box);
+    let edit_set_bar = gtk4::Box::new(Orientation::Horizontal, 6);
+    edit_set_bar.add_css_class("edit-set-bar");
+    edit_set_bar.set_halign(Align::Center);
+    edit_set_bar.set_visible(false);
+    let edit_reset_btn = Button::with_label("Reset to Song default");
+    edit_reset_btn.add_css_class("edit-set-action");
+    edit_reset_btn.set_focusable(false);
+    edit_reset_btn.set_focus_on_click(false);
+    edit_reset_btn.set_tooltip_text(Some(
+        "Discard this Preset Set's timeline override and restore the Song default",
+    ));
+    let app_rst = app.clone();
+    edit_reset_btn.connect_clicked(move |_| {
+        reset_active_set_timeline(&app_rst);
+    });
+    let edit_promote_btn = Button::with_label("Save as Song default");
+    edit_promote_btn.add_css_class("edit-set-promote");
+    edit_promote_btn.set_focusable(false);
+    edit_promote_btn.set_focus_on_click(false);
+    edit_promote_btn.set_visible(false);
+    edit_promote_btn.set_tooltip_text(Some(
+        "Promote this Preset Set's timeline to become the Song's official default",
+    ));
+    let app_prm = app.clone();
+    edit_promote_btn.connect_clicked(move |_| {
+        promote_active_set_timeline(&app_prm);
+    });
+    edit_set_bar.append(&edit_reset_btn);
+    edit_set_bar.append(&edit_promote_btn);
+    edit_drawer.append(&edit_set_bar);
+    let edit_err_lbl = Label::builder()
+        .label("")
+        .xalign(0.5)
+        .wrap(true)
+        .visible(false)
+        .build();
+    edit_err_lbl.add_css_class("pset-err-lbl");
+    edit_drawer.append(&edit_err_lbl);
+    let sg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
+    let sg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
+    let sg_del = SizeGroup::new(SizeGroupMode::Horizontal);
+    let ehdr = gtk4::Box::new(Orientation::Horizontal, 5);
+    ehdr.set_margin_end(12);
+    let o_h = Label::builder().label("#").xalign(1.0).build();
+    o_h.add_css_class("edit-hdr");
+    o_h.set_size_request(20, -1);
+    sg_ord.add_widget(&o_h);
+    ehdr.append(&o_h);
+    let s_h = Label::builder().label("SCENE").xalign(0.5).build();
+    s_h.add_css_class("edit-hdr");
+    s_h.set_size_request(90, -1);
+    sg_sc.add_widget(&s_h);
+    ehdr.append(&s_h);
+    let t_h = Label::builder()
+        .label("TIME")
+        .xalign(0.5)
+        .hexpand(true)
+        .build();
+    t_h.add_css_class("edit-hdr");
+    ehdr.append(&t_h);
+    let dsp = gtk4::Box::new(Orientation::Horizontal, 0);
+    dsp.set_size_request(22, -1);
+    sg_del.add_widget(&dsp);
+    ehdr.append(&dsp);
+    edit_drawer.append(&ehdr);
+    let edit_scroll = ScrolledWindow::new();
+    edit_scroll.add_css_class("edit-scroll");
+    edit_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    edit_scroll.set_overlay_scrolling(true);
+    edit_scroll.set_kinetic_scrolling(false);
+    edit_scroll.set_propagate_natural_height(true);
+    edit_scroll.set_max_content_height(460);
+    edit_scroll.set_focusable(false);
+    let edit_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
+    edit_rows_box.set_margin_end(12);
+    edit_scroll.set_child(Some(&edit_rows_box));
+    edit_drawer.append(&edit_scroll);
+    let add_btn = Button::with_label("+");
+    add_btn.add_css_class("edit-add");
+    add_btn.set_focusable(false);
+    add_btn.set_focus_on_click(false);
+    let app_add = app.clone();
+    add_btn.connect_clicked(move |_| {
+        let mut ms = app_add.borrow().setup_session.markers().to_vec();
+        let cur = (app_add.borrow().cur_pos * 100.0).round() / 100.0;
+        ms.push(Marker {
+            time: cur,
+            scene: 1,
+            label: "Scene 1".to_string(),
+        });
+        apply_markers(&app_add, ms, true);
+    });
+    edit_drawer.append(&add_btn);
+
+    let mut a = app.borrow_mut();
+    a.auto_btn = Some(auto_btn);
+    a.auto_icon = Some(auto_icon);
+    a.scene_semaphore_box = Some(scene_semaphore_box);
+    a.edit_drawer = Some(edit_drawer);
+    a.edit_scroll = Some(edit_scroll);
+    a.edit_rows_box = Some(edit_rows_box);
+    a.edit_sgs = Some((sg_ord, sg_sc, sg_del));
+    a.edit_set_bar = Some(edit_set_bar);
+    a.edit_reset_btn = Some(edit_reset_btn);
+    a.edit_promote_btn = Some(edit_promote_btn);
+    a.edit_err_lbl = Some(edit_err_lbl);
+}

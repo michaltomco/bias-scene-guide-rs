@@ -601,3 +601,494 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
         oe.set_text(&fmt_offset(shown_off));
     }
 }
+
+pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
+    // Tabs drawer
+    let tabs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    tabs_drawer.add_css_class("tabs-drawer");
+    tabs_drawer.set_visible(false);
+    let tab_status_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
+    tab_status_lbl.add_css_class("tab-status");
+    tab_status_lbl.set_visible(false);
+    tabs_drawer.append(&tab_status_lbl);
+
+    let tab_setup_box = gtk4::Box::new(Orientation::Vertical, 6);
+    let su_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let tab_url_setup_entry = Entry::new();
+    tab_url_setup_entry.add_css_class("tab-setup-entry");
+    tab_url_setup_entry.set_placeholder_text(Some("Songsterr URL (optional)"));
+    tab_url_setup_entry.set_hexpand(true);
+    let app_su = app.clone();
+    tab_url_setup_entry.connect_activate(move |e| {
+        commit_tab_url(&app_su, &e.text());
+        RootExt::set_focus(&app_su.borrow().win, None::<&Widget>);
+    });
+    su_row.append(&tab_url_setup_entry);
+    let setup_open_btn = Button::new();
+    setup_open_btn.add_css_class("tab-icon-btn");
+    setup_open_btn.set_focusable(false);
+    setup_open_btn.set_focus_on_click(false);
+    let su_oi = DrawingArea::new();
+    su_oi.set_content_width(16);
+    su_oi.set_content_height(16);
+    let so_c = setup_open_btn.clone();
+    su_oi.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_extlink_icon(cr, w as f64, h as f64, so_c.is_sensitive())
+    });
+    setup_open_btn.set_child(Some(&su_oi));
+    let app_so = app.clone();
+    setup_open_btn.connect_clicked(move |_| {
+        let url = {
+            let a = app_so.borrow();
+            let s = a
+                .setup_session
+                .song()
+                .map(|x| x.slug.as_str())
+                .unwrap_or("");
+            a.catalog.song_tabs_cfg(s).songsterr_url
+        };
+        if !url.is_empty() {
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        }
+    });
+    su_row.append(&setup_open_btn);
+    tab_setup_box.append(&su_row);
+    let import_btn = Button::with_label("Choose .gp file");
+    import_btn.add_css_class("tab-import-btn");
+    import_btn.set_focusable(false);
+    import_btn.set_focus_on_click(false);
+    let app_imp = app.clone();
+    import_btn.connect_clicked(move |_| open_tab_file_dialog(&app_imp));
+    tab_setup_box.append(&import_btn);
+    tabs_drawer.append(&tab_setup_box);
+
+    let tab_loaded_box = gtk4::Box::new(Orientation::Vertical, 6);
+    let tab_toolbar = gtk4::Box::new(Orientation::Horizontal, 6);
+    let tab_part_btn = Button::with_label("Part ▾");
+    tab_part_btn.add_css_class("tab-part-btn");
+    tab_part_btn.set_focusable(false);
+    tab_part_btn.set_focus_on_click(false);
+    let app_ptb = app.clone();
+    tab_part_btn.connect_clicked(move |_| {
+        let open_now = {
+            let mut a = app_ptb.borrow_mut();
+            a.tab_parts_open = !a.tab_parts_open;
+            if a.tab_parts_open {
+                a.tabs_settings_open = false;
+            }
+            a.tab_parts_open
+        };
+        if open_now {
+            close_other_toolbar_dropdowns(&app_ptb, None);
+            if app_ptb.borrow().app_settings_open {
+                set_app_settings_open(&app_ptb, false);
+            }
+        }
+        refresh_tabs_widgets(&app_ptb);
+    });
+    tab_toolbar.append(&tab_part_btn);
+
+    let tab_loop_btn = Button::with_label("Pick Loop");
+    tab_loop_btn.add_css_class("tab-small-btn");
+    tab_loop_btn.set_focusable(false);
+    tab_loop_btn.set_focus_on_click(false);
+    let app_tlb = app.clone();
+    tab_loop_btn.connect_clicked(move |_| {
+        let mut a = app_tlb.borrow_mut();
+        if a.tab_loop_pick == TabLoopPick::Idle {
+            a.tab_loop_pick = TabLoopPick::PickStart;
+        } else {
+            a.tab_loop_pick = TabLoopPick::Idle;
+        }
+        refresh_tab_loop_widgets(&a);
+    });
+    tab_toolbar.append(&tab_loop_btn);
+
+    let tab_loop_clear_btn = Button::with_label("✕");
+    tab_loop_clear_btn.add_css_class("tab-small-btn");
+    tab_loop_clear_btn.set_visible(false);
+    tab_loop_clear_btn.set_focusable(false);
+    tab_loop_clear_btn.set_focus_on_click(false);
+    let app_tlc = app.clone();
+    tab_loop_clear_btn.connect_clicked(move |_| {
+        deselect_active_loop(&app_tlc);
+    });
+    tab_toolbar.append(&tab_loop_clear_btn);
+
+    let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    tab_toolbar.append(&spacer);
+
+    let tab_follow_btn = Button::new();
+    tab_follow_btn.add_css_class("tab-icon-btn");
+    tab_follow_btn.set_focusable(false);
+    tab_follow_btn.set_focus_on_click(false);
+    let tab_follow_icon = DrawingArea::new();
+    tab_follow_icon.set_content_width(16);
+    tab_follow_icon.set_content_height(16);
+    let app_fi = app.clone();
+    tab_follow_icon.set_draw_func(move |_da, cr, w, h| {
+        let det = app_fi
+            .borrow()
+            .tab_canvas
+            .as_ref()
+            .map(|tc| !tc.get_auto_follow())
+            .unwrap_or(false);
+        icons::draw_follow_icon(cr, w as f64, h as f64, det);
+    });
+    tab_follow_btn.set_child(Some(&tab_follow_icon));
+    let app_fc = app.clone();
+    tab_follow_btn.connect_clicked(move |_| {
+        let a = app_fc.borrow();
+        if let Some(ref tc) = a.tab_canvas {
+            tc.set_auto_follow(true);
+            refresh_tab_follow_btn(&a);
+        }
+    });
+    tab_toolbar.append(&tab_follow_btn);
+
+    let tab_open_url_btn = Button::new();
+    tab_open_url_btn.add_css_class("tab-icon-btn");
+    tab_open_url_btn.set_focusable(false);
+    tab_open_url_btn.set_focus_on_click(false);
+    let tou_i = DrawingArea::new();
+    tou_i.set_content_width(16);
+    tou_i.set_content_height(16);
+    let tou_c = tab_open_url_btn.clone();
+    tou_i.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_extlink_icon(cr, w as f64, h as f64, tou_c.is_sensitive())
+    });
+    tab_open_url_btn.set_child(Some(&tou_i));
+    let app_ou = app.clone();
+    tab_open_url_btn.connect_clicked(move |_| {
+        let url = {
+            let a = app_ou.borrow();
+            let s = a
+                .setup_session
+                .song()
+                .map(|x| x.slug.as_str())
+                .unwrap_or("");
+            a.catalog.song_tabs_cfg(s).songsterr_url
+        };
+        if !url.is_empty() {
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        }
+    });
+    tab_toolbar.append(&tab_open_url_btn);
+
+    let tab_settings_btn = Button::new();
+    tab_settings_btn.add_css_class("tab-icon-btn");
+    tab_settings_btn.set_focusable(false);
+    tab_settings_btn.set_focus_on_click(false);
+    let tab_settings_icon = DrawingArea::new();
+    tab_settings_icon.set_content_width(16);
+    tab_settings_icon.set_content_height(16);
+    let app_si = app.clone();
+    tab_settings_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_gear_icon(cr, w as f64, h as f64, app_si.borrow().tabs_settings_open);
+    });
+    tab_settings_btn.set_child(Some(&tab_settings_icon));
+    let app_sc_b = app.clone();
+    tab_settings_btn.connect_clicked(move |_| {
+        let open_now = {
+            let mut a = app_sc_b.borrow_mut();
+            a.tabs_settings_open = !a.tabs_settings_open;
+            if a.tabs_settings_open {
+                a.tab_parts_open = false;
+            }
+            a.tabs_settings_open
+        };
+        if open_now {
+            close_other_toolbar_dropdowns(&app_sc_b, None);
+            if app_sc_b.borrow().app_settings_open {
+                set_app_settings_open(&app_sc_b, false);
+            }
+        }
+        refresh_tabs_widgets(&app_sc_b);
+    });
+    tab_toolbar.append(&tab_settings_btn);
+    tab_loaded_box.append(&tab_toolbar);
+
+    // Floating Part picker overlay
+    let tab_parts_box = gtk4::Box::new(Orientation::Vertical, 0);
+    tab_parts_box.add_css_class("tab-parts-box");
+    tab_parts_box.set_halign(Align::Start);
+    tab_parts_box.set_valign(Align::Start);
+    tab_parts_box.set_margin_top(2);
+    tab_parts_box.set_size_request(260, -1);
+    tab_parts_box.set_visible(false);
+    let tp_scroll = ScrolledWindow::new();
+    tp_scroll.add_css_class("edit-scroll");
+    tp_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    tp_scroll.set_overlay_scrolling(true);
+    tp_scroll.set_kinetic_scrolling(false);
+    tp_scroll.set_propagate_natural_height(true);
+    tp_scroll.set_max_content_height(210);
+    tp_scroll.set_focusable(false);
+    let tab_parts_list = gtk4::Box::new(Orientation::Vertical, 3);
+    tab_parts_list.set_margin_end(6);
+    tp_scroll.set_child(Some(&tab_parts_list));
+    tab_parts_box.append(&tp_scroll);
+
+    // Floating Settings overlay
+    let tab_settings_box = gtk4::Box::new(Orientation::Vertical, 6);
+    tab_settings_box.add_css_class("tab-settings-box");
+    tab_settings_box.set_halign(Align::Fill);
+    tab_settings_box.set_valign(Align::Start);
+    tab_settings_box.set_margin_top(2);
+    tab_settings_box.set_margin_start(4);
+    tab_settings_box.set_margin_end(4);
+    tab_settings_box.set_visible(false);
+    let sr_a = gtk4::Box::new(Orientation::Horizontal, 4);
+    let tab_url_entry = Entry::new();
+    tab_url_entry.add_css_class("tab-setup-entry");
+    tab_url_entry.set_placeholder_text(Some("Songsterr URL (optional)"));
+    tab_url_entry.set_hexpand(true);
+    let app_tu = app.clone();
+    tab_url_entry.connect_activate(move |e| {
+        commit_tab_url(&app_tu, &e.text());
+        RootExt::set_focus(&app_tu.borrow().win, None::<&Widget>);
+    });
+    sr_a.append(&tab_url_entry);
+    let rep_btn = Button::with_label("Replace .gp");
+    rep_btn.add_css_class("tab-small-btn");
+    rep_btn.set_focusable(false);
+    rep_btn.set_focus_on_click(false);
+    let app_rep = app.clone();
+    rep_btn.connect_clicked(move |_| open_tab_file_dialog(&app_rep));
+    sr_a.append(&rep_btn);
+    let rm_btn = Button::with_label("×");
+    rm_btn.add_css_class("edit-del");
+    rm_btn.set_focusable(false);
+    rm_btn.set_focus_on_click(false);
+    let app_rm = app.clone();
+    rm_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_rm.borrow_mut();
+            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
+                match a.catalog.remove_song_tab_file(&slug) {
+                    Ok(updated) => {
+                        if let Some(sm) = a.setup_session.song_mut() {
+                            sm.tabs = updated;
+                        }
+                        set_tab_status(&a, "");
+                        load_song_tabs_state(&mut a, true);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to remove tab file for '{}': {e}", slug);
+                        set_tab_status(&a, &format!("Failed to remove tab: {e}"));
+                    }
+                }
+            }
+        }
+        refresh_tabs_widgets(&app_rm);
+    });
+    sr_a.append(&rm_btn);
+    tab_settings_box.append(&sr_a);
+
+    let sr_b = gtk4::Box::new(Orientation::Horizontal, 6);
+    let tab_unroll_btn = Button::with_label("Unroll");
+    tab_unroll_btn.add_css_class("tab-small-btn");
+    tab_unroll_btn.set_focusable(false);
+    tab_unroll_btn.set_focus_on_click(false);
+    let app_un = app.clone();
+    tab_unroll_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_un.borrow_mut();
+            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
+                let next_unroll = !a.catalog.song_tabs_cfg(&slug).unroll_repeats;
+                match a.catalog.update_tabs_unroll_repeats(&slug, next_unroll) {
+                    Ok(updated) => {
+                        if let Some(sm) = a.setup_session.song_mut() {
+                            sm.tabs = updated;
+                        }
+                        set_tab_status(&a, "");
+                        recompute_tab_slots(&mut a);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to update repeat unroll for '{}': {e}", slug);
+                        set_tab_status(&a, &format!("Failed to save unroll setting: {e}"));
+                    }
+                }
+            }
+        }
+        refresh_tabs_widgets(&app_un);
+    });
+    sr_b.append(&tab_unroll_btn);
+    let off_lbl = Label::builder()
+        .label("OFFSET")
+        .xalign(1.0)
+        .hexpand(true)
+        .build();
+    off_lbl.add_css_class("edit-hdr");
+    sr_b.append(&off_lbl);
+    let off_minus = Button::with_label("−");
+    off_minus.add_css_class("loop-nudge");
+    off_minus.set_focusable(false);
+    off_minus.set_focus_on_click(false);
+    let tab_offset_entry = Entry::new();
+    tab_offset_entry.add_css_class("edit-time");
+    tab_offset_entry.set_width_chars(7);
+    EditableExt::set_alignment(&tab_offset_entry, 0.5);
+    let app_oe = app.clone();
+    tab_offset_entry.connect_activate(move |e| {
+        commit_tab_offset(&app_oe, &e.text());
+        RootExt::set_focus(&app_oe.borrow().win, None::<&Widget>);
+    });
+    let off_plus = Button::with_label("+");
+    off_plus.add_css_class("loop-nudge");
+    off_plus.set_focusable(false);
+    off_plus.set_focus_on_click(false);
+    let app_om = app.clone();
+    attach_hold_repeat(
+        &off_minus,
+        Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)),
+        app.clone(),
+        |a| a.tabs_open && a.tabs_settings_open,
+    );
+    let app_op = app.clone();
+    attach_hold_repeat(
+        &off_plus,
+        Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)),
+        app.clone(),
+        |a| a.tabs_open && a.tabs_settings_open,
+    );
+    sr_b.append(&off_minus);
+    sr_b.append(&tab_offset_entry);
+    sr_b.append(&off_plus);
+    tab_settings_box.append(&sr_b);
+
+    let anc_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
+    let anc_l = Label::builder()
+        .label("SYNC ANCHORS")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    anc_l.add_css_class("edit-hdr");
+    anc_hdr.append(&anc_l);
+    let anc_add = Button::with_label("+");
+    anc_add.add_css_class("loop-nudge");
+    anc_add.set_focusable(false);
+    anc_add.set_focus_on_click(false);
+    let app_aa = app.clone();
+    anc_add.connect_clicked(move |_| {
+        {
+            let mut a = app_aa.borrow_mut();
+            let slot_opt = a.tab_canvas.as_ref().and_then(|tc| tc.get_active_slot());
+            if let (Some(slug), Some(sl)) =
+                (a.setup_session.song().map(|s| s.slug.clone()), slot_opt)
+            {
+                let cur_t = (a.cur_pos * 100.0).round() / 100.0;
+                match a.catalog.upsert_sync_anchor(
+                    &slug,
+                    SyncAnchor {
+                        bar: sl.bar_number,
+                        pass: sl.pass_num,
+                        time: cur_t,
+                    },
+                ) {
+                    Ok(updated) => {
+                        if let Some(sm) = a.setup_session.song_mut() {
+                            sm.tabs = updated;
+                        }
+                        set_tab_status(&a, "");
+                        recompute_tab_slots(&mut a);
+                    }
+                    Err(e) => {
+                        eprintln!("failed to save Sync Anchor for '{}': {e}", slug);
+                        set_tab_status(&a, &format!("Failed to save Sync Anchor: {e}"));
+                    }
+                }
+            }
+        }
+        refresh_tabs_widgets(&app_aa);
+    });
+    anc_hdr.append(&anc_add);
+    tab_settings_box.append(&anc_hdr);
+    let tab_anchors_box = gtk4::Box::new(Orientation::Vertical, 4);
+    tab_settings_box.append(&tab_anchors_box);
+
+    let tab_frame = gtk4::Box::new(Orientation::Vertical, 0);
+    tab_frame.add_css_class("tab-frame");
+    tab_frame.set_vexpand(true);
+    let tabs_scroll = ScrolledWindow::new();
+    tabs_scroll.add_css_class("edit-scroll");
+    tabs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    tabs_scroll.set_overlay_scrolling(true);
+    tabs_scroll.set_kinetic_scrolling(false);
+    tabs_scroll.set_propagate_natural_height(false);
+    tabs_scroll.set_min_content_height(0);
+    tabs_scroll.set_max_content_height(-1);
+    tabs_scroll.set_vexpand(true);
+    tabs_scroll.set_focusable(false);
+
+    let app_ts = app.clone();
+    let app_tf = app.clone();
+    let tab_canvas = TabCanvas::new(
+        move |target| {
+            {
+                let a = app_ts.borrow();
+                RootExt::set_focus(&a.win, None::<&Widget>);
+            }
+            seek_to(&app_ts, target, false);
+        },
+        move |_f| {
+            if let Ok(a) = app_tf.try_borrow() {
+                refresh_tab_follow_btn(&a);
+            } else {
+                let app_c = app_tf.clone();
+                glib::idle_add_local_once(move || {
+                    if let Ok(a) = app_c.try_borrow() {
+                        refresh_tab_follow_btn(&a);
+                    }
+                });
+            }
+        },
+    );
+    let app_bp = app.clone();
+    tab_canvas.set_beat_pick_handler(move |pick| {
+        handle_tab_beat_pick(&app_bp, pick);
+    });
+    tab_canvas.attach_scroll_window(&tabs_scroll);
+    tabs_scroll.set_child(Some(&tab_canvas.widget()));
+    tab_frame.append(&tabs_scroll);
+
+    let tab_overlay = Overlay::new();
+    tab_overlay.set_vexpand(true);
+    tab_overlay.set_child(Some(&tab_frame));
+    tab_overlay.add_overlay(&tab_parts_box);
+    tab_overlay.set_measure_overlay(&tab_parts_box, false);
+    tab_overlay.add_overlay(&tab_settings_box);
+    tab_overlay.set_measure_overlay(&tab_settings_box, false);
+    tab_loaded_box.append(&tab_overlay);
+    tabs_drawer.append(&tab_loaded_box);
+
+    {
+        let mut a = app.borrow_mut();
+        a.tabs_drawer = Some(tabs_drawer.clone());
+        a.tabs_scroll = Some(tabs_scroll);
+        a.tab_canvas = Some(tab_canvas);
+        a.tab_part_btn = Some(tab_part_btn);
+        a.tab_parts_box = Some(tab_parts_box);
+        a.tab_parts_list = Some(tab_parts_list);
+        a.tab_follow_btn = Some(tab_follow_btn);
+        a.tab_follow_icon = Some(tab_follow_icon);
+        a.tab_open_url_btn = Some(tab_open_url_btn);
+        a.tab_setup_open_btn = Some(setup_open_btn);
+        a.tab_url_entry = Some(tab_url_entry);
+        a.tab_url_setup_entry = Some(tab_url_setup_entry);
+        a.tab_settings_btn = Some(tab_settings_btn);
+        a.tab_settings_icon = Some(tab_settings_icon);
+        a.tab_settings_box = Some(tab_settings_box);
+        a.tab_setup_box = Some(tab_setup_box);
+        a.tab_loaded_box = Some(tab_loaded_box);
+        a.tab_unroll_btn = Some(tab_unroll_btn);
+        a.tab_offset_entry = Some(tab_offset_entry);
+        a.tab_anchors_box = Some(tab_anchors_box);
+        a.tab_status_lbl = Some(tab_status_lbl);
+        a.tab_loop_btn = Some(tab_loop_btn);
+        a.tab_loop_clear_btn = Some(tab_loop_clear_btn);
+        refresh_tab_loop_widgets(&a);
+    }
+    tabs_drawer
+}

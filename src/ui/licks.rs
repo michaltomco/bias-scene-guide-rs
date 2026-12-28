@@ -1892,6 +1892,29 @@ pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
     let _ = cr.fill();
 }
 
+pub(super) fn build_lick_ab_buttons(app: &Rc<RefCell<App>>) -> (Button, Button, Button) {
+    let make_chip = |label: &str| {
+        let btn = Button::with_label(label);
+        btn.add_css_class("lick-chip");
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        btn
+    };
+    let set_a_btn = make_chip("Set A");
+    let app_a = app.clone();
+    set_a_btn.connect_clicked(move |_| lick_set_loop_a(&app_a));
+
+    let set_b_btn = make_chip("Set B");
+    let app_b = app.clone();
+    set_b_btn.connect_clicked(move |_| lick_set_loop_b(&app_b));
+
+    let clear_btn = make_chip("Clear");
+    let app_c = app.clone();
+    clear_btn.connect_clicked(move |_| lick_clear_loop(&app_c));
+
+    (set_a_btn, set_b_btn, clear_btn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

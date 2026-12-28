@@ -15,6 +15,23 @@ if [[ "${1:-}" == "--print-rustc-wrapper" ]]; then
   exit 0
 fi
 
+if [[ -z "${CARGO_TARGET_DIR+x}" && -z "${CARGO_BUILD_TARGET_DIR+x}" ]] && command -v git >/dev/null 2>&1; then
+  git_dir="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
+  git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [[ -n "$git_dir" && -n "$git_common_dir" && "$git_dir" != "$git_common_dir" && "$(basename "$git_common_dir")" == ".git" ]]; then
+    export CARGO_TARGET_DIR="$(dirname "$git_common_dir")/target"
+  fi
+fi
+
+if [[ "${1:-}" == "--print-target-dir" ]]; then
+  if [[ -n "${CARGO_TARGET_DIR+x}" ]]; then
+    printf '%s\n' "$CARGO_TARGET_DIR"
+  else
+    printf '<unset>\n'
+  fi
+  exit 0
+fi
+
 resolve_test_cmd() {
   if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     TEST_CMD=(cargo test)
@@ -34,8 +51,8 @@ fi
 
 resolve_test_cmd
 
-./scripts/check-guardrails
-./scripts/test-guardrails
 cargo fmt --check
+./scripts/check-guardrails
 cargo clippy --all-targets -- -D warnings
+./scripts/test-guardrails
 "${TEST_CMD[@]}"

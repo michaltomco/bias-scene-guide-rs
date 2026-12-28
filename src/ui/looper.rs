@@ -1063,6 +1063,310 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
+pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
+    // Floating Looper dropdown (anchored below loop_btn via card_overlay)
+    let loop_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    loop_drawer.add_css_class("loop-drawer");
+    loop_drawer.set_visible(false);
+    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Looper, loop_btn, &loop_drawer);
+
+    let lh_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let l_hdr = Label::builder()
+        .label("LOOPER")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    l_hdr.add_css_class("loop-hdr");
+    lh_row.append(&l_hdr);
+
+    let loop_power_btn = Button::new();
+    loop_power_btn.add_css_class("loop-power-btn");
+    loop_power_btn.set_focusable(false);
+    loop_power_btn.set_focus_on_click(false);
+    let loop_power_icon = DrawingArea::new();
+    loop_power_icon.set_content_width(16);
+    loop_power_icon.set_content_height(16);
+    loop_power_icon.set_halign(Align::Center);
+    loop_power_icon.set_valign(Align::Center);
+    let app_lpi = app.clone();
+    loop_power_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().loop_enabled);
+    });
+    loop_power_btn.set_child(Some(&loop_power_icon));
+    let app_lpc = app.clone();
+    loop_power_btn.connect_clicked(move |_| {
+        let next = !app_lpc.borrow().loop_enabled;
+        set_looper_enabled(&app_lpc, next);
+    });
+    lh_row.append(&loop_power_btn);
+    loop_drawer.append(&lh_row);
+
+    let loop_ci_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let loop_count_in_btn = Button::with_label("Count-In");
+    loop_count_in_btn.add_css_class("loop-toggle-btn");
+    loop_count_in_btn.set_hexpand(true);
+    loop_count_in_btn.set_focusable(false);
+    loop_count_in_btn.set_focus_on_click(false);
+    let app_lci = app.clone();
+    loop_count_in_btn.connect_clicked(move |_| {
+        toggle_loop_count_in(&app_lci);
+    });
+    let loop_silent_count_in_btn = Button::with_label("Silent Count-In");
+    loop_silent_count_in_btn.add_css_class("loop-toggle-btn");
+    loop_silent_count_in_btn.set_hexpand(true);
+    loop_silent_count_in_btn.set_focusable(false);
+    loop_silent_count_in_btn.set_focus_on_click(false);
+    let app_lsci = app.clone();
+    loop_silent_count_in_btn.connect_clicked(move |_| {
+        toggle_loop_silent_count_in(&app_lsci);
+    });
+    loop_ci_row.append(&loop_count_in_btn);
+    loop_ci_row.append(&loop_silent_count_in_btn);
+    loop_drawer.append(&loop_ci_row);
+
+    let loop_speed_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    loop_speed_row.add_css_class("loop-speed-row");
+    loop_speed_row.set_valign(Align::Center);
+    let sp_minus = Button::with_label("−");
+    sp_minus.add_css_class("loop-nudge");
+    sp_minus.set_focusable(false);
+    sp_minus.set_focus_on_click(false);
+    let app_spm = app.clone();
+    sp_minus.connect_clicked(move |_| {
+        let next = app_spm.borrow().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
+        set_loop_speed_with_source(&app_spm, next, SpeedChangeSource::StepButton);
+    });
+    let loop_speed_scale = Scale::with_range(
+        Orientation::Horizontal,
+        crate::mpv::MIN_SPEED * 100.0,
+        crate::mpv::MAX_SPEED * 100.0,
+        LOOP_SPEED_STEP_PCT,
+    );
+    loop_speed_scale.add_css_class("vol-scale");
+    loop_speed_scale.set_hexpand(true);
+    loop_speed_scale.set_valign(Align::Center);
+    loop_speed_scale.set_draw_value(false);
+    loop_speed_scale.set_focusable(false);
+    loop_speed_scale.set_value(app.borrow().loop_speed * 100.0);
+    let app_sps = app.clone();
+    loop_speed_scale.connect_value_changed(move |sc| {
+        let pct = (sc.value() / LOOP_SPEED_STEP_PCT).round() * LOOP_SPEED_STEP_PCT;
+        let Ok(mut a) = app_sps.try_borrow_mut() else {
+            return;
+        };
+        if a.syncing_loop_speed.get() {
+            return;
+        }
+        let snapped =
+            crate::playback_coordinator::clamp_speed_for_mode(pct / 100.0, a.licks.in_lick_mode());
+        let (plan, _) = dispatch_playback_borrowed(
+            &mut a,
+            PlaybackIntent::SetLoopSpeed {
+                speed: snapped,
+                source: SpeedChangeSource::Slider,
+            },
+        );
+        if plan.speed_locked {
+            refresh_loop_speed_widgets(&a);
+        }
+    });
+    let sp_plus = Button::with_label("+");
+    sp_plus.add_css_class("loop-nudge");
+    sp_plus.set_focusable(false);
+    sp_plus.set_focus_on_click(false);
+    let app_spp = app.clone();
+    sp_plus.connect_clicked(move |_| {
+        let next = app_spp.borrow().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
+        set_loop_speed_with_source(&app_spp, next, SpeedChangeSource::StepButton);
+    });
+    let loop_speed_reset_btn = Button::with_label("100%");
+    loop_speed_reset_btn.add_css_class("loop-speed-val");
+    loop_speed_reset_btn.set_focusable(false);
+    loop_speed_reset_btn.set_focus_on_click(false);
+    let app_spr = app.clone();
+    loop_speed_reset_btn.connect_clicked(move |_| {
+        set_loop_speed_with_source(
+            &app_spr,
+            crate::mpv::DEFAULT_SPEED,
+            SpeedChangeSource::Reset,
+        );
+    });
+    loop_speed_row.append(&sp_minus);
+    loop_speed_row.append(&loop_speed_scale);
+    loop_speed_row.append(&sp_plus);
+    loop_speed_row.append(&loop_speed_reset_btn);
+    loop_drawer.append(&loop_speed_row);
+
+    let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
+    let col_a = gtk4::Box::new(Orientation::Vertical, 2);
+    col_a.set_hexpand(true);
+    let la_lbl = Label::builder().label("START").xalign(0.5).build();
+    la_lbl.add_css_class("loop-ab-lbl");
+    col_a.append(&la_lbl);
+    let ra_box = gtk4::Box::new(Orientation::Horizontal, 3);
+    let am = Button::with_label("−");
+    am.add_css_class("loop-nudge");
+    am.set_focusable(false);
+    am.set_focus_on_click(false);
+    let loop_start_lbl = Label::builder()
+        .label("0:00.00")
+        .xalign(0.5)
+        .hexpand(true)
+        .build();
+    loop_start_lbl.add_css_class("loop-time-val");
+    let ap = Button::with_label("+");
+    ap.add_css_class("loop-nudge");
+    ap.set_focusable(false);
+    ap.set_focus_on_click(false);
+    ra_box.append(&am);
+    ra_box.append(&loop_start_lbl);
+    ra_box.append(&ap);
+    col_a.append(&ra_box);
+
+    let dash = Label::builder().label("–").valign(Align::End).build();
+    dash.add_css_class("loop-dash");
+    dash.set_margin_bottom(4);
+
+    let col_b = gtk4::Box::new(Orientation::Vertical, 2);
+    col_b.set_hexpand(true);
+    let lb_lbl = Label::builder().label("END").xalign(0.5).build();
+    lb_lbl.add_css_class("loop-ab-lbl");
+    col_b.append(&lb_lbl);
+    let rb_box = gtk4::Box::new(Orientation::Horizontal, 3);
+    let bm = Button::with_label("−");
+    bm.add_css_class("loop-nudge");
+    bm.set_focusable(false);
+    bm.set_focus_on_click(false);
+    let loop_end_lbl = Label::builder()
+        .label("0:00.00")
+        .xalign(0.5)
+        .hexpand(true)
+        .build();
+    loop_end_lbl.add_css_class("loop-time-val");
+    let bp = Button::with_label("+");
+    bp.add_css_class("loop-nudge");
+    bp.set_focusable(false);
+    bp.set_focus_on_click(false);
+    rb_box.append(&bm);
+    rb_box.append(&loop_end_lbl);
+    rb_box.append(&bp);
+    col_b.append(&rb_box);
+
+    ab_bar.append(&col_a);
+    ab_bar.append(&dash);
+    ab_bar.append(&col_b);
+    loop_drawer.append(&ab_bar);
+
+    for (btn, is_start, delta_beats) in [
+        (&am, true, -1isize),
+        (&ap, true, 1isize),
+        (&bm, false, -1isize),
+        (&bp, false, 1isize),
+    ] {
+        let app_n = app.clone();
+        attach_hold_repeat(
+            btn,
+            Rc::new(move || {
+                nudge_selected_loop(&app_n, is_start, delta_beats);
+            }),
+            app.clone(),
+            |a| {
+                a.dropdowns.is_open(ToolbarDropdown::Looper)
+                    && (a.selected_loop_id.is_some()
+                        || (a.licks.in_lick_mode() && a.licks.ephemeral_loop.is_some()))
+            },
+        );
+    }
+
+    // Lick Mode ephemeral session-only A-B loop controls (shown instead of Song Loops in Lick Mode)
+    let looper_lick_ab_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    looper_lick_ab_row.set_homogeneous(true);
+    looper_lick_ab_row.set_visible(false);
+    let (looper_set_a_btn, looper_set_b_btn, looper_clear_ab_btn) = build_lick_ab_buttons(app);
+    looper_lick_ab_row.append(&looper_set_a_btn);
+    looper_lick_ab_row.append(&looper_set_b_btn);
+    looper_lick_ab_row.append(&looper_clear_ab_btn);
+    loop_drawer.append(&looper_lick_ab_row);
+
+    let looper_lick_hint_lbl = Label::builder()
+        .label("Full-Lick repeat (session-only A–B)")
+        .xalign(0.5)
+        .wrap(true)
+        .build();
+    looper_lick_hint_lbl.add_css_class("edit-empty");
+    looper_lick_hint_lbl.set_visible(false);
+    loop_drawer.append(&looper_lick_hint_lbl);
+
+    let loop_scroll = ScrolledWindow::new();
+    loop_scroll.add_css_class("edit-scroll");
+    loop_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    loop_scroll.set_overlay_scrolling(true);
+    loop_scroll.set_kinetic_scrolling(false);
+    loop_scroll.set_propagate_natural_height(true);
+    if let Some((_, max_h)) = ToolbarDropdown::Looper.spec().scroll_bounds {
+        loop_scroll.set_max_content_height(max_h);
+    }
+    loop_scroll.set_focusable(false);
+    let loop_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
+    loop_rows_box.set_margin_end(8);
+    loop_scroll.set_child(Some(&loop_rows_box));
+    loop_drawer.append(&loop_scroll);
+
+    let loop_add_btn = Button::with_label("+");
+    loop_add_btn.add_css_class("edit-add");
+    loop_add_btn.set_focusable(false);
+    loop_add_btn.set_focus_on_click(false);
+    let app_la = app.clone();
+    loop_add_btn.connect_clicked(move |_| {
+        add_loop_at_playhead(&app_la);
+    });
+    loop_drawer.append(&loop_add_btn);
+
+    let loop_scene_box = gtk4::Box::new(Orientation::Vertical, 3);
+    loop_scene_box.set_visible(false);
+    let ls_hdr = Label::builder().label("ADD FROM SCENE").xalign(0.0).build();
+    ls_hdr.add_css_class("loop-scene-hdr");
+    loop_scene_box.append(&ls_hdr);
+    let ls_scroll = ScrolledWindow::new();
+    ls_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+    ls_scroll.set_overlay_scrolling(true);
+    ls_scroll.set_kinetic_scrolling(false);
+    ls_scroll.set_focusable(false);
+    let loop_scene_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    ls_scroll.set_child(Some(&loop_scene_row));
+    loop_scene_box.append(&ls_scroll);
+    loop_drawer.append(&loop_scene_box);
+
+    let mut a = app.borrow_mut();
+    a.loop_drawer = Some(loop_drawer);
+    a.loop_scroll = Some(loop_scroll);
+    a.loop_rows_box = Some(loop_rows_box);
+    a.loop_power_btn = Some(loop_power_btn);
+    a.loop_power_icon = Some(loop_power_icon);
+    a.loop_ci_row = Some(loop_ci_row);
+    a.loop_count_in_btn = Some(loop_count_in_btn);
+    a.loop_silent_count_in_btn = Some(loop_silent_count_in_btn);
+    a.loop_speed_row = Some(loop_speed_row);
+    a.loop_speed_scale = Some(loop_speed_scale);
+    a.loop_speed_reset_btn = Some(loop_speed_reset_btn);
+    refresh_loop_count_in_btns(&a);
+    refresh_loop_speed_widgets(&a);
+    a.loop_start_lbl = Some(loop_start_lbl);
+    a.loop_end_lbl = Some(loop_end_lbl);
+    a.loop_start_minus_btn = Some(am);
+    a.loop_start_plus_btn = Some(ap);
+    a.loop_end_minus_btn = Some(bm);
+    a.loop_end_plus_btn = Some(bp);
+    a.loop_add_btn = Some(loop_add_btn);
+    a.loop_scene_box = Some(loop_scene_box);
+    a.loop_scene_row = Some(loop_scene_row);
+    a.licks.looper_ab_row = Some(looper_lick_ab_row);
+    a.licks.looper_set_a_btn = Some(looper_set_a_btn);
+    a.licks.looper_set_b_btn = Some(looper_set_b_btn);
+    a.licks.looper_clear_ab_btn = Some(looper_clear_ab_btn);
+    a.licks.looper_hint_lbl = Some(looper_lick_hint_lbl);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

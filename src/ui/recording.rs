@@ -1691,6 +1691,548 @@ pub(super) fn start_ctl_ipc_listener(on_req: impl Fn(RecordLaunchRequest) + Send
     });
 }
 
+pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
+    // Record drawer (merged BIAS Loop Recorder — owns bottom area when open)
+    let rec_drawer = gtk4::Box::new(Orientation::Vertical, 6);
+    rec_drawer.add_css_class("rec-drawer");
+    rec_drawer.set_vexpand(true);
+    rec_drawer.set_visible(false);
+
+    // Band 1: Scrollable slot pills (S1-S16, drag-to-group/ungroup) + window Start/End + compact Tabs toggle
+    let rec_top_bar = gtk4::Box::new(Orientation::Horizontal, 6);
+    let rec_pills_scroll = ScrolledWindow::new();
+    rec_pills_scroll.add_css_class("rec-pills-scroll");
+    rec_pills_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+    rec_pills_scroll.set_overlay_scrolling(true);
+    rec_pills_scroll.set_kinetic_scrolling(false);
+    rec_pills_scroll.set_propagate_natural_width(false);
+    rec_pills_scroll.set_min_content_width(64);
+    rec_pills_scroll.set_hexpand(true);
+    rec_pills_scroll.set_focusable(false);
+    let rec_slot_pills_box = gtk4::Box::new(Orientation::Horizontal, 4);
+    rec_slot_pills_box.set_hexpand(true);
+    rec_pills_scroll.set_child(Some(&rec_slot_pills_box));
+    rec_top_bar.append(&rec_pills_scroll);
+
+    // Compact ungroup drop zone shown while dragging a grouped pill (reachable even when 16 pills overflow)
+    let rec_slot_drop_zone = gtk4::Box::new(Orientation::Horizontal, 0);
+    rec_slot_drop_zone.add_css_class("rec-slot-drop-zone");
+    rec_slot_drop_zone.set_valign(Align::Center);
+    rec_slot_drop_zone.set_tooltip_text(Some("Drop grouped loop here to ungroup"));
+    rec_slot_drop_zone.set_visible(false);
+    let dz_lbl = Label::new(Some("Ungroup"));
+    dz_lbl.set_valign(Align::Center);
+    rec_slot_drop_zone.append(&dz_lbl);
+    {
+        let dz_dt = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
+        let dz_enter = rec_slot_drop_zone.clone();
+        dz_dt.connect_enter(move |_, _, _| {
+            dz_enter.add_css_class("rec-drop-hover");
+            gdk::DragAction::MOVE
+        });
+        let dz_leave = rec_slot_drop_zone.clone();
+        dz_dt.connect_leave(move |_| {
+            dz_leave.remove_css_class("rec-drop-hover");
+        });
+        let app_dz = app.clone();
+        let dz_drop = rec_slot_drop_zone.clone();
+        dz_dt.connect_drop(move |_, value, _, _| {
+            dz_drop.remove_css_class("rec-drop-hover");
+            dz_drop.remove_css_class("rec-drop-active");
+            dz_drop.set_visible(false);
+            if let Ok(src_idx_i32) = value.get::<i32>()
+                && src_idx_i32 >= 0
+            {
+                ungroup_rec_slot(&app_dz, src_idx_i32 as usize);
+                return true;
+            }
+            false
+        });
+        rec_slot_drop_zone.add_controller(dz_dt);
+    }
+    rec_top_bar.append(&rec_slot_drop_zone);
+
+    let rs_lbl = Label::new(Some("START"));
+    rs_lbl.add_css_class("loop-ab-lbl");
+    let rs_m = Button::with_label("−");
+    rs_m.add_css_class("loop-nudge");
+    rs_m.set_focusable(false);
+    rs_m.set_focus_on_click(false);
+    let rec_start_entry = Entry::new();
+    rec_start_entry.add_css_class("edit-time");
+    rec_start_entry.set_width_chars(8);
+    rec_start_entry.set_max_width_chars(8);
+    rec_start_entry.set_size_request(76, -1);
+    EditableExt::set_alignment(&rec_start_entry, 0.5);
+    let rs_p = Button::with_label("+");
+    rs_p.add_css_class("loop-nudge");
+    rs_p.set_focusable(false);
+    rs_p.set_focus_on_click(false);
+
+    let re_lbl = Label::new(Some("END"));
+    re_lbl.add_css_class("loop-ab-lbl");
+    re_lbl.set_margin_start(4);
+    let re_m = Button::with_label("−");
+    re_m.add_css_class("loop-nudge");
+    re_m.set_focusable(false);
+    re_m.set_focus_on_click(false);
+    let rec_end_entry = Entry::new();
+    rec_end_entry.add_css_class("edit-time");
+    rec_end_entry.set_width_chars(8);
+    rec_end_entry.set_max_width_chars(8);
+    rec_end_entry.set_size_request(76, -1);
+    EditableExt::set_alignment(&rec_end_entry, 0.5);
+    let re_p = Button::with_label("+");
+    re_p.add_css_class("loop-nudge");
+    re_p.set_focusable(false);
+    re_p.set_focus_on_click(false);
+
+    for (btn, is_start, delta) in [
+        (&rs_m, true, -LOOP_NUDGE),
+        (&rs_p, true, LOOP_NUDGE),
+        (&re_m, false, -LOOP_NUDGE),
+        (&re_p, false, LOOP_NUDGE),
+    ] {
+        let app_rn = app.clone();
+        attach_hold_repeat(
+            btn,
+            Rc::new(move || {
+                let (s, e) = {
+                    let a = app_rn.borrow();
+                    let Some(sl) = a.active_rec_loop() else {
+                        return;
+                    };
+                    let mut ss = sl.song_start_s.unwrap_or(0.0);
+                    let mut ee = ss + sl.duration_s;
+                    if is_start {
+                        ss = (ss + delta).max(0.0).min((ee - 1.0).max(0.0));
+                    } else {
+                        ee = (ee + delta).max(ss + 1.0);
+                    }
+                    (ss, ee)
+                };
+                apply_rec_slot_window(&app_rn, s, e);
+            }),
+            app.clone(),
+            |a| a.rec_open && !a.rec_engine.is_running(),
+        );
+    }
+
+    let app_rse = app.clone();
+    rec_start_entry.connect_activate(move |e| {
+        if app_rse.borrow().syncing_rec_controls {
+            return;
+        }
+        let max_d = app_rse
+            .borrow()
+            .setup_session
+            .song()
+            .as_ref()
+            .map(|s| s.duration)
+            .unwrap_or(36000.0);
+        if let Some(new_s) = parse_time(&e.text(), max_d) {
+            let cur_e = {
+                let a = app_rse.borrow();
+                a.active_rec_loop()
+                    .map(|sl| sl.song_start_s.unwrap_or(0.0) + sl.duration_s)
+                    .unwrap_or(new_s + 20.0)
+            };
+            apply_rec_slot_window(&app_rse, new_s, cur_e.max(new_s + 1.0));
+        }
+    });
+    let app_ree = app.clone();
+    rec_end_entry.connect_activate(move |e| {
+        if app_ree.borrow().syncing_rec_controls {
+            return;
+        }
+        let max_d = app_ree
+            .borrow()
+            .setup_session
+            .song()
+            .as_ref()
+            .map(|s| s.duration)
+            .unwrap_or(36000.0);
+        if let Some(new_e) = parse_time(&e.text(), max_d) {
+            let cur_s = {
+                let a = app_ree.borrow();
+                a.active_rec_loop()
+                    .map(|sl| sl.song_start_s.unwrap_or(0.0))
+                    .unwrap_or(0.0)
+            };
+            apply_rec_slot_window(&app_ree, cur_s, new_e.max(cur_s + 1.0));
+        }
+    });
+
+    let rec_tabs_toggle_btn = Button::with_label("Tabs ▾");
+    rec_tabs_toggle_btn.add_css_class("tab-small-btn");
+    rec_tabs_toggle_btn.set_margin_start(4);
+    rec_tabs_toggle_btn.set_focusable(false);
+    rec_tabs_toggle_btn.set_focus_on_click(false);
+    let app_rtt = app.clone();
+    rec_tabs_toggle_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_rtt.borrow_mut();
+            a.rec_tabs_visible = !a.rec_tabs_visible;
+            if !a.rec_tabs_visible {
+                a.rec_tab_parts_open = false;
+            }
+        }
+        refresh_rec_tabs(&app_rtt);
+    });
+
+    for w in [
+        rs_lbl.upcast_ref::<Widget>(),
+        rs_m.upcast_ref(),
+        rec_start_entry.upcast_ref(),
+        rs_p.upcast_ref(),
+        re_lbl.upcast_ref(),
+        re_m.upcast_ref(),
+        rec_end_entry.upcast_ref(),
+        re_p.upcast_ref(),
+        rec_tabs_toggle_btn.upcast_ref(),
+    ] {
+        rec_top_bar.append(w);
+    }
+    rec_drawer.append(&rec_top_bar);
+
+    // Band 2: Compact collapsible slot-sliced Tabs strip
+    let rec_tabs_box = gtk4::Box::new(Orientation::Vertical, 4);
+    rec_tabs_box.set_visible(false);
+    let rec_tabs_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
+    let rt_lbl = Label::builder()
+        .label("RECORDING TABS")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    rt_lbl.add_css_class("edit-hdr");
+    let rec_tab_part_btn = Button::with_label("Part ▾");
+    rec_tab_part_btn.add_css_class("tab-part-btn");
+    rec_tab_part_btn.set_focusable(false);
+    rec_tab_part_btn.set_focus_on_click(false);
+    let app_rtpb = app.clone();
+    rec_tab_part_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_rtpb.borrow_mut();
+            a.rec_tab_parts_open = !a.rec_tab_parts_open;
+        }
+        refresh_rec_tabs(&app_rtpb);
+    });
+    rec_tabs_hdr.append(&rt_lbl);
+    rec_tabs_hdr.append(&rec_tab_part_btn);
+    rec_tabs_box.append(&rec_tabs_hdr);
+
+    let rec_tabs_overlay = Overlay::new();
+    let rec_tabs_frame = gtk4::Box::new(Orientation::Vertical, 0);
+    rec_tabs_frame.add_css_class("rec-tabs-frame");
+    let rec_tabs_scroll = ScrolledWindow::new();
+    rec_tabs_scroll.add_css_class("edit-scroll");
+    rec_tabs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    rec_tabs_scroll.set_overlay_scrolling(true);
+    rec_tabs_scroll.set_kinetic_scrolling(false);
+    rec_tabs_scroll.set_min_content_height(145);
+    rec_tabs_scroll.set_max_content_height(165);
+    let rec_tab_canvas = TabCanvas::new(|_t| {}, |_f| {});
+    rec_tab_canvas.attach_scroll_window(&rec_tabs_scroll);
+    rec_tabs_scroll.set_child(Some(&rec_tab_canvas.widget()));
+    rec_tabs_frame.append(&rec_tabs_scroll);
+    rec_tabs_overlay.set_child(Some(&rec_tabs_frame));
+
+    let rec_tab_parts_box = gtk4::Box::new(Orientation::Vertical, 3);
+    rec_tab_parts_box.add_css_class("tab-parts-box");
+    rec_tab_parts_box.set_halign(Align::End);
+    rec_tab_parts_box.set_valign(Align::Start);
+    rec_tab_parts_box.set_margin_top(2);
+    rec_tab_parts_box.set_margin_end(2);
+    rec_tab_parts_box.set_visible(false);
+    let rec_tab_parts_list = gtk4::Box::new(Orientation::Vertical, 3);
+    rec_tab_parts_box.append(&rec_tab_parts_list);
+    rec_tabs_overlay.add_overlay(&rec_tab_parts_box);
+    rec_tabs_overlay.set_measure_overlay(&rec_tab_parts_box, false);
+    rec_tabs_box.append(&rec_tabs_overlay);
+    rec_drawer.append(&rec_tabs_box);
+
+    // Band 3: Waveform + transport + Count-In / Metronome / BPM / DI meter
+    let app_wfp = app.clone();
+    let app_wfc = app.clone();
+    let rec_waveform = WaveformWidget::new(
+        96,
+        move |orig_entry| {
+            let a = app_wfp.borrow();
+            if let Some(ref rst) = a.rec_reset_btn {
+                let preview_s = (orig_entry * 1000.0).round() / 1000.0;
+                rst.set_label(&format!("Start {:.2}s ↺", preview_s));
+            }
+        },
+        move |orig_entry| {
+            let (raw_opt, failed) = {
+                let mut a = app_wfc.borrow_mut();
+                let Some(session) = a.rec_session.clone() else {
+                    return;
+                };
+                let idx = a.rec_slot_idx;
+                let Some(lp) = session.loop_at(idx) else {
+                    return;
+                };
+                let cur_mode = a.cur_mode.clone();
+                let prev_start = lp.recording_start_s;
+                let failed = if let Err(e) = session.set_recording_start(&lp.key, orig_entry) {
+                    report_rec_error(&mut a, "failed to save recording start", &e);
+                    true
+                } else {
+                    false
+                };
+                let committed = !failed
+                    || session
+                        .loop_at(idx)
+                        .map(|after| (after.recording_start_s - prev_start).abs() > f64::EPSILON)
+                        .unwrap_or(false);
+                let raw = if committed {
+                    a.rec_raw_backing_cache
+                        .get(&(lp.key, cur_mode))
+                        .map(|(r, _)| r.clone())
+                } else {
+                    None
+                };
+                (raw, failed)
+            };
+            if failed {
+                sync_rec_slot_entries(&app_wfc);
+            }
+            if let Some(raw) = raw_opt {
+                rebuild_rec_layout_from_raw(&app_wfc, raw, None);
+            }
+        },
+    );
+    rec_drawer.append(&rec_waveform.widget());
+
+    let rec_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let rec_record_btn = Button::with_label("● Record Loop");
+    rec_record_btn.add_css_class("rec-rec-btn");
+    rec_record_btn.set_focusable(false);
+    rec_record_btn.set_focus_on_click(false);
+    let app_rrb = app.clone();
+    rec_record_btn.connect_clicked(move |_| toggle_rec_record(&app_rrb));
+    rec_ctrl_row.append(&rec_record_btn);
+
+    let rec_backing_btn = Button::with_label("▶ Backing");
+    rec_backing_btn.add_css_class("rec-play-btn");
+    rec_backing_btn.set_focusable(false);
+    rec_backing_btn.set_focus_on_click(false);
+    let app_rbb = app.clone();
+    rec_backing_btn.connect_clicked(move |_| toggle_rec_backing(&app_rbb));
+    rec_ctrl_row.append(&rec_backing_btn);
+
+    let rec_countin_chk = CheckButton::with_label("Count-In (4)");
+    rec_countin_chk.add_css_class("rec-toggle-chk");
+    rec_countin_chk.set_active(true);
+    rec_countin_chk.set_focusable(false);
+    let app_rci = app.clone();
+    rec_countin_chk.connect_toggled(move |chk| {
+        let on = chk.is_active();
+        let a = app_rci.borrow();
+        a.rec_live.count_in_enabled.store(on, Ordering::Relaxed);
+        if let Some(ref wf) = a.rec_waveform {
+            wf.set_flags(
+                a.rec_live.riff_click_enabled.load(Ordering::Relaxed),
+                on,
+                a.rec_engine.is_running(),
+            );
+        }
+    });
+    rec_ctrl_row.append(&rec_countin_chk);
+
+    let bpm_lbl = Label::new(Some("BPM"));
+    bpm_lbl.add_css_class("loop-ab-lbl");
+    bpm_lbl.set_margin_start(4);
+    let bpm_adj = Adjustment::new(110.0, 50.0, 220.0, 1.0, 5.0, 0.0);
+    let rec_bpm_spin = SpinButton::new(Some(&bpm_adj), 1.0, 0);
+    rec_bpm_spin.add_css_class("rec-bpm-spin");
+    rec_bpm_spin.set_focusable(false);
+    let app_rbs = app.clone();
+    rec_bpm_spin.connect_value_changed(move |sp| {
+        let (syncing, failed, raw_opt) = {
+            let mut a = app_rbs.borrow_mut();
+            if a.syncing_rec_controls || a.rec_engine.is_running() {
+                (true, false, None)
+            } else {
+                let Some(session) = a.rec_session.clone() else {
+                    return;
+                };
+                let idx = a.rec_slot_idx;
+                let Some(lp) = session.loop_at(idx) else {
+                    return;
+                };
+                let bpm = sp.value().clamp(50.0, 220.0);
+                let cur_mode = a.cur_mode.clone();
+                let prev_bpm = lp.bpm;
+                match session.set_bpm(&lp.key, bpm) {
+                    Ok(_) => {
+                        let raw = a
+                            .rec_raw_backing_cache
+                            .get(&(lp.key, cur_mode))
+                            .map(|(r, _)| r.clone());
+                        (false, false, raw)
+                    }
+                    Err(e) => {
+                        report_rec_error(&mut a, "failed to save recording loop BPM", &e);
+                        let committed = session
+                            .loop_at(idx)
+                            .map(|after| (after.bpm - prev_bpm).abs() > f64::EPSILON)
+                            .unwrap_or(false);
+                        let raw = if committed {
+                            a.rec_raw_backing_cache
+                                .get(&(lp.key, cur_mode))
+                                .map(|(r, _)| r.clone())
+                        } else {
+                            None
+                        };
+                        (false, !committed, raw)
+                    }
+                }
+            }
+        };
+        if !syncing {
+            if failed {
+                sync_rec_slot_entries(&app_rbs);
+            }
+            if let Some(raw) = raw_opt {
+                rebuild_rec_layout_from_raw(&app_rbs, raw, None);
+            }
+        }
+    });
+    rec_ctrl_row.append(&bpm_lbl);
+    rec_ctrl_row.append(&rec_bpm_spin);
+
+    let rec_reset_btn = Button::with_label("Start 0.00s ↺");
+    rec_reset_btn.add_css_class("tab-small-btn");
+    rec_reset_btn.set_focusable(false);
+    rec_reset_btn.set_focus_on_click(false);
+    let app_rrst = app.clone();
+    rec_reset_btn.connect_clicked(move |_| {
+        let raw_opt = {
+            let mut a = app_rrst.borrow_mut();
+            if a.rec_engine.is_running() {
+                return;
+            }
+            let Some(session) = a.rec_session.clone() else {
+                return;
+            };
+            let idx = a.rec_slot_idx;
+            let Some(lp) = session.loop_at(idx) else {
+                return;
+            };
+            let cur_mode = a.cur_mode.clone();
+            let prev_bpm = lp.bpm;
+            let prev_start = lp.recording_start_s;
+            let committed = match session.reset_defaults(&lp.key) {
+                Ok(_) => true,
+                Err(e) => {
+                    report_rec_error(&mut a, "failed to reset recording loop defaults", &e);
+                    session
+                        .loop_at(idx)
+                        .map(|after| {
+                            (after.bpm - prev_bpm).abs() > f64::EPSILON
+                                || (after.recording_start_s - prev_start).abs() > f64::EPSILON
+                        })
+                        .unwrap_or(false)
+                }
+            };
+            if committed {
+                a.rec_raw_backing_cache
+                    .get(&(lp.key, cur_mode))
+                    .map(|(r, _)| r.clone())
+            } else {
+                None
+            }
+        };
+        sync_rec_slot_entries(&app_rrst);
+        if let Some(raw) = raw_opt {
+            rebuild_rec_layout_from_raw(&app_rrst, raw, None);
+        }
+    });
+    rec_ctrl_row.append(&rec_reset_btn);
+    rec_drawer.append(&rec_ctrl_row);
+
+    let rec_status_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    let rec_status_lbl = Label::builder()
+        .label("Ready")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    rec_status_lbl.add_css_class("rec-status-lbl");
+    let rec_meter = ProgressBar::new();
+    rec_meter.add_css_class("rec-meter");
+    rec_meter.set_size_request(140, -1);
+    rec_meter.set_valign(Align::Center);
+    rec_meter.set_fraction(0.0);
+    let di_lbl = Label::new(Some("DI"));
+    di_lbl.add_css_class("loop-ab-lbl");
+    rec_status_row.append(&rec_status_lbl);
+    rec_status_row.append(&di_lbl);
+    rec_status_row.append(&rec_meter);
+    rec_drawer.append(&rec_status_row);
+
+    // Band 4: Takes list (fills remaining bottom area)
+    let takes_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
+    let tk_lbl = Label::builder()
+        .label("TAKES")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    tk_lbl.add_css_class("edit-hdr");
+    let rec_mix_prev_chk = CheckButton::with_label("Mix backing in preview");
+    rec_mix_prev_chk.add_css_class("rec-toggle-chk");
+    rec_mix_prev_chk.set_active(true);
+    rec_mix_prev_chk.set_focusable(false);
+    let app_rmp = app.clone();
+    rec_mix_prev_chk.connect_toggled(move |chk| {
+        app_rmp.borrow_mut().rec_mix_backing_preview = chk.is_active();
+    });
+    takes_hdr.append(&tk_lbl);
+    takes_hdr.append(&rec_mix_prev_chk);
+    rec_drawer.append(&takes_hdr);
+
+    let rec_takes_scroll = ScrolledWindow::new();
+    rec_takes_scroll.add_css_class("edit-scroll");
+    rec_takes_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    rec_takes_scroll.set_overlay_scrolling(true);
+    rec_takes_scroll.set_kinetic_scrolling(false);
+    rec_takes_scroll.set_vexpand(true);
+    let rec_takes_box = gtk4::Box::new(Orientation::Vertical, 4);
+    rec_takes_box.set_margin_end(10);
+    rec_takes_scroll.set_child(Some(&rec_takes_box));
+    rec_drawer.append(&rec_takes_scroll);
+
+    {
+        let mut a = app.borrow_mut();
+        a.rec_drawer = Some(rec_drawer.clone());
+        a.rec_slot_pills_box = Some(rec_slot_pills_box);
+        a.rec_slot_drop_zone = Some(rec_slot_drop_zone);
+        a.rec_start_entry = Some(rec_start_entry);
+        a.rec_end_entry = Some(rec_end_entry);
+        a.rec_nudge_btns = vec![rs_m, rs_p, re_m, re_p];
+        a.rec_tabs_toggle_btn = Some(rec_tabs_toggle_btn);
+        a.rec_tabs_box = Some(rec_tabs_box);
+        a.rec_tabs_scroll = Some(rec_tabs_scroll);
+        a.rec_tab_canvas = Some(rec_tab_canvas);
+        a.rec_tab_part_btn = Some(rec_tab_part_btn);
+        a.rec_tab_parts_box = Some(rec_tab_parts_box);
+        a.rec_tab_parts_list = Some(rec_tab_parts_list);
+        a.rec_waveform = Some(rec_waveform);
+        a.rec_status_lbl = Some(rec_status_lbl);
+        a.rec_record_btn = Some(rec_record_btn);
+        a.rec_backing_btn = Some(rec_backing_btn);
+        a.rec_countin_chk = Some(rec_countin_chk);
+        a.rec_bpm_spin = Some(rec_bpm_spin);
+        a.rec_reset_btn = Some(rec_reset_btn);
+        a.rec_meter = Some(rec_meter);
+        a.rec_mix_prev_chk = Some(rec_mix_prev_chk);
+        a.rec_takes_scroll = Some(rec_takes_scroll);
+        a.rec_takes_box = Some(rec_takes_box);
+    }
+    rec_drawer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
