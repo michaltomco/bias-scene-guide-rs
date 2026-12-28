@@ -335,7 +335,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         practice_wet_hub,
         practice_engine: None,
         practice_engine_slug: String::new(),
-        practice_poll_timer: None,
+        practice_emit: None,
         practice_banner_override: None,
         practice_count_in_text: None,
         practice_error_msg: None,
@@ -726,9 +726,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 let _ = eng.stop_capture();
                 let _ = eng.stop_review();
             }
-            if let Some(tid) = a.practice_poll_timer.take() {
-                tid.remove();
-            }
             a.play_metro.stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
@@ -862,6 +859,37 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
     app.borrow_mut().tuner_emit = Some(tuner_emit);
+
+    // Practice Recording engine event drain -> coalesced GTK main-thread wakeup via idle_add_once
+    let (ptx, prx) = std::sync::mpsc::channel::<crate::practice_rec::PracticeEvent>();
+    let p_pending = Arc::new(AtomicBool::new(false));
+    let app_p = app.clone();
+    let p_pending_d = p_pending.clone();
+    let p_drain: Rc<dyn Fn()> = Rc::new(move || {
+        p_pending_d.store(false, Ordering::Release);
+        let mut batch = Vec::new();
+        while let Ok(ev) = prx.try_recv() {
+            batch.push(ev);
+        }
+        handle_practice_events(&app_p, &batch);
+    });
+    PRACTICE_DRAIN.with(|s| *s.borrow_mut() = Some(p_drain));
+    let p_pending_tx = p_pending;
+    let ptx_m = Arc::new(std::sync::Mutex::new(ptx));
+    let practice_emit: crate::practice_rec::PracticeEventCallback = Arc::new(move |ev| {
+        if let Ok(g) = ptx_m.lock() {
+            let _ = g.send(ev);
+        }
+        if !p_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = PRACTICE_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+    app.borrow_mut().practice_emit = Some(practice_emit);
 
     // Single-instance control Unix socket IPC (--record forwarding)
     let (itx, irx) = std::sync::mpsc::channel::<RecordLaunchRequest>();
