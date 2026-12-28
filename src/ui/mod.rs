@@ -31,7 +31,7 @@ pub use run::run;
 
 use crate::RecordLaunchRequest;
 use crate::audio_settings::AudioMixSettings;
-use crate::bias_library::{self, BiasLibrary, PresetInfo};
+use crate::bias_library::{self, BiasLibrary};
 use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
@@ -286,6 +286,7 @@ fn preset_set_scene_range_label(member_idx: usize) -> String {
     format!("S{}–{}", start, start + 3)
 }
 
+#[cfg(test)]
 fn reorder_preset_set_members(members: &mut [String], idx: usize, delta: isize) -> bool {
     if delta == 0 || idx >= members.len() {
         return false;
