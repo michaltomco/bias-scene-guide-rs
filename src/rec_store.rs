@@ -1289,7 +1289,7 @@ impl RecordingSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // atomic commit helper taking staged paths and rollback snapshot
     fn commit_main_staged_locked(
         inner: &mut RecordingSessionInner,
         loop_key: &str,

@@ -564,7 +564,7 @@ fn draw_playhead(cr: &Context, px: f64, y0: f64, bar_h: f64) {
     let _ = cr.fill();
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // cairo row-rendering helper taking explicit drawing and loop state
 fn draw_row_static(
     cr: &Context,
     layout: &Layout,

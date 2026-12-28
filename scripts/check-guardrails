@@ -45,6 +45,10 @@ INNER_CLIPPY_ALLOW_RE = re.compile(
     r"#\s*!\s*\[\s*allow\s*\([^)]*\bclippy\s*::[^)]*\)\s*\]"
 )
 
+OUTER_CLIPPY_ALLOW_RE = re.compile(
+    r"#\s*\[\s*allow\s*\([^)]*\bclippy\s*::[^)]*\)\s*\]"
+)
+
 
 def strip_rust_comments(source: str, mask_literals: bool = False) -> str:
     """Replace Rust comments (and optionally literal interiors) with spaces, preserving newlines."""
@@ -235,6 +239,93 @@ def check_inner_clippy_allows(repo_root: pathlib.Path, out_errors: list[str]) ->
             )
 
 
+def _has_non_doc_comment_text(line: str, preceding: bool = False) -> bool:
+    """Return True if `line` contains a non-empty non-doc `//` or `/* ... */` comment."""
+    if preceding:
+        stripped = line.strip()
+        if stripped.startswith("//"):
+            if stripped.startswith("///") or stripped.startswith("//!"):
+                return False
+            return bool(stripped[2:].strip())
+        if stripped.startswith("/*"):
+            if stripped.startswith("/**") or stripped.startswith("/*!"):
+                return False
+            inner = stripped[2:]
+            end = inner.find("*/")
+            if end >= 0:
+                inner = inner[:end]
+            return bool(inner.strip())
+        return False
+
+    # Same-line trailing comment: skip string literals and look after the closing `]`.
+    i = 0
+    n = len(line)
+    last_close_bracket = -1
+    while i < n:
+        ch = line[i]
+        if ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and line[i + 1] in ("/", "*"):
+            if last_close_bracket < 0:
+                return False
+            if line[i + 1] == "/":
+                if line[i:].startswith("///") or line[i:].startswith("//!"):
+                    return False
+                return bool(line[i + 2 :].strip())
+            if line[i:].startswith("/**") or line[i:].startswith("/*!"):
+                return False
+            inner = line[i + 2 :]
+            end = inner.find("*/")
+            if end >= 0:
+                inner = inner[:end]
+            return bool(inner.strip())
+        if ch == "]":
+            last_close_bracket = i
+        i += 1
+    return False
+
+
+def has_outer_allow_justification(
+    raw_lines: list[str], start_line: int, end_line: int
+) -> bool:
+    """Return True if an outer Clippy allow attribute has a justification comment."""
+    if 1 <= end_line <= len(raw_lines):
+        if _has_non_doc_comment_text(raw_lines[end_line - 1], preceding=False):
+            return True
+    if start_line >= 2 and start_line - 2 < len(raw_lines):
+        if _has_non_doc_comment_text(raw_lines[start_line - 2], preceding=True):
+            return True
+    return False
+
+
+def check_outer_clippy_allows(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        raw_lines = raw.splitlines()
+        masked = strip_rust_comments(raw, mask_literals=True)
+        for match in OUTER_CLIPPY_ALLOW_RE.finditer(masked):
+            start_line = masked.count("\n", 0, match.start()) + 1
+            end_line = masked.count("\n", 0, match.end() - 1) + 1
+            if not has_outer_allow_justification(raw_lines, start_line, end_line):
+                snippet = " ".join(match.group(0).split())
+                out_errors.append(
+                    f"{rel}:{start_line}: outer Clippy allow attribute '{snippet}' requires a brief justification comment"
+                )
+
+
 errors = []
 
 for rel in modules:
@@ -254,6 +345,7 @@ for rel in modules:
                 break
 
 check_inner_clippy_allows(root, errors)
+check_outer_clippy_allows(root, errors)
 check_doc_pointers(root, errors)
 
 if errors:
