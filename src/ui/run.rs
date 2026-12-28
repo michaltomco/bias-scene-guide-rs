@@ -713,14 +713,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         flush_prefs_save(&app_cl);
         {
             let mut a = app_cl.borrow_mut();
-            a.rec_engine.stop();
-            a.rec_preview.stop();
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.licks.stop_preview();
             a.licks.cancel_delete_timer();
-            if let Some(ref mut eng) = a.practice_engine {
-                let _ = eng.stop_capture();
-                let _ = eng.stop_review();
-            }
             a.play_metro.stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)

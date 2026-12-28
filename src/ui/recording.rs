@@ -1068,10 +1068,18 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
         if a.rec_engine.is_running() {
             return;
         }
-        a.player.pause();
-        a.cur_playing = false;
-        a.anim_active = false;
         let already = a.rec_preview.playing_id().as_deref() == Some(take.id.as_str());
+        if already {
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecordingPreview);
+        } else {
+            let (plan, _) = dispatch_playback_borrowed(
+                &mut a,
+                PlaybackIntent::StartRecordingPreview { has_layout: true },
+            );
+            if plan.rejected_reason.is_some() {
+                return;
+            }
+        }
         (
             already,
             a.rec_live.clone(),
@@ -1082,7 +1090,6 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
         )
     };
     if already {
-        preview.stop();
         {
             let mut a = app.borrow_mut();
             a.rec_play_pos_s = None;
@@ -1131,41 +1138,20 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
         total_s,
         move |ev| emit(ev),
     );
-    sync_play_metronome(&app.borrow());
     rebuild_rec_takes(app);
     ensure_rec_anim(app);
 }
 
-pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
-    let (already, layout_opt, live, preview, emit_opt) = {
-        let mut a = app.borrow_mut();
-        if a.rec_engine.is_running() {
-            return;
-        }
-        a.player.pause();
-        a.cur_playing = false;
-        a.anim_active = false;
-        let already = a.rec_preview.playing_id().as_deref() == Some("__backing__");
+pub(super) fn start_rec_backing_live(app: &Rc<RefCell<App>>) {
+    let (layout_opt, live, preview, emit_opt) = {
+        let a = app.borrow();
         (
-            already,
             a.rec_layout.clone(),
             a.rec_live.clone(),
             a.rec_preview.clone(),
             a.rec_emit.clone(),
         )
     };
-    if already {
-        preview.stop();
-        let mut a = app.borrow_mut();
-        a.rec_play_pos_s = None;
-        a.rec_play_mode = WaveformPlayMode::Idle;
-        a.rec_anim_active = false;
-        if let Some(ref wf) = a.rec_waveform {
-            wf.set_playhead(None, WaveformPlayMode::Idle);
-        }
-        refresh_rec_controls(&a);
-        return;
-    }
     let (Some(layout), Some(emit)) = (layout_opt, emit_opt) else {
         return;
     };
@@ -1180,24 +1166,52 @@ pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
     preview.play_backing_live("__backing__".to_string(), layout, live, move |ev| emit(ev));
     {
         let a = app.borrow();
-        sync_play_metronome(&a);
         refresh_rec_controls(&a);
     }
     ensure_rec_anim(app);
 }
 
-pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
-    let running = app.borrow().rec_engine.is_running();
-    if running {
-        app.borrow().rec_engine.stop();
-        set_rec_status(&mut app.borrow_mut(), "Stopping… (discarding partial loop)");
+pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
+    let (already, has_layout) = {
+        let mut a = app.borrow_mut();
+        if a.rec_engine.is_running() {
+            return;
+        }
+        let already = a.rec_preview.playing_id().as_deref() == Some("__backing__");
+        let has_layout = a.rec_layout.is_some();
+        if already {
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecordingPreview);
+        } else {
+            let (plan, _) = dispatch_playback_borrowed(
+                &mut a,
+                PlaybackIntent::StartRecordingPreview { has_layout },
+            );
+            if plan.rejected_reason.is_some() {
+                return;
+            }
+        }
+        (already, has_layout)
+    };
+    if already {
+        let mut a = app.borrow_mut();
+        a.rec_play_pos_s = None;
+        a.rec_play_mode = WaveformPlayMode::Idle;
+        a.rec_anim_active = false;
+        if let Some(ref wf) = a.rec_waveform {
+            wf.set_playhead(None, WaveformPlayMode::Idle);
+        }
+        refresh_rec_controls(&a);
         return;
     }
+    if !has_layout {
+        return;
+    }
+    start_rec_backing_live(app);
+}
+
+pub(super) fn start_rec_capture_live(app: &Rc<RefCell<App>>) {
     let (idx, layout_opt, live, session_opt, port, emit_opt, preview) = {
-        let mut a = app.borrow_mut();
-        a.player.pause();
-        a.cur_playing = false;
-        a.anim_active = false;
+        let a = app.borrow();
         (
             a.rec_slot_idx,
             a.rec_layout.clone(),
@@ -1230,7 +1244,6 @@ pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
         a.rec_play_pos_mono = Some(Instant::now());
         a.rec_play_total_s = layout.total_s;
         a.rec_play_mode = WaveformPlayMode::Recording;
-        sync_play_metronome(&a);
         refresh_rec_controls(&a);
     }
     let close_plan = app.borrow_mut().dropdowns.on_recording_started();
@@ -1239,6 +1252,35 @@ pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
     engine.start(recording_loop, layout, live, session, port, move |ev| {
         emit(ev)
     });
+}
+
+pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
+    let running = app.borrow().rec_engine.is_running();
+    if running {
+        let _ = dispatch_playback(app, PlaybackIntent::StopRecordingCapture);
+        set_rec_status(&mut app.borrow_mut(), "Stopping… (discarding partial loop)");
+        return;
+    }
+    let allowed = {
+        let mut a = app.borrow_mut();
+        let has_layout = a.rec_layout.is_some();
+        let has_loop = a
+            .rec_session
+            .as_ref()
+            .and_then(|s| s.loop_at(a.rec_slot_idx))
+            .is_some();
+        let (plan, _) = dispatch_playback_borrowed(
+            &mut a,
+            PlaybackIntent::StartRecordingCapture {
+                has_layout,
+                has_loop,
+            },
+        );
+        plan.rejected_reason.is_none()
+    };
+    if allowed {
+        start_rec_capture_live(app);
+    }
 }
 
 pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
@@ -1506,7 +1548,6 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         return;
     }
     if open {
-        stop_practice_for_rec_drawer(app);
         if app.borrow().songs_open {
             set_songs_open(app, false);
         }
@@ -1516,13 +1557,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         {
             let mut a = app.borrow_mut();
-            cancel_loop_count_in(&mut a);
-            a.last_loop_check_pos = None;
-            a.player.pause();
-            a.cur_playing = false;
-            a.anim_active = false;
-            sync_play_metronome(&a);
-            a.rec_open = true;
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
             if let Some(ref d) = a.rec_drawer {
                 d.set_visible(true);
             }
@@ -1555,8 +1590,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
     } else {
         stop_nudge_repeat(app);
         let mut a = app.borrow_mut();
-        a.rec_preview.stop();
-        a.rec_open = false;
+        let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
         a.rec_explicit_dir = None;
