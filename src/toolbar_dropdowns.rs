@@ -590,7 +590,7 @@ mod tests {
             pos,
             DropdownPos {
                 margin_start: 0,
-                margin_end: 84, // 860 - (750 + 26)
+                margin_end: 84,  // 860 - (750 + 26)
                 margin_top: 130, // 96 + 30 + 4
                 max_height: 392, // 600 - 130 - 16 - 62
             }
@@ -948,7 +948,10 @@ mod tests {
 
             let p = mgr.on_click_toggle_pin(dd, rec_idle);
             assert_eq!(p.to_open, Some(dd));
-            assert!(p.close_recording, "{dd:?} click should close Recording drawer");
+            assert!(
+                p.close_recording,
+                "{dd:?} click should close Recording drawer"
+            );
             assert!(mgr.is_open(dd) && mgr.is_pinned(dd));
         }
 
@@ -964,7 +967,10 @@ mod tests {
             let p = mgr.on_hover_enter_btn(dd, rec_idle);
             assert_eq!(p.to_open, Some(dd));
             let p = mgr.on_click_toggle_pin(dd, rec_idle);
-            assert!(!p.close_recording, "{dd:?} click must not close Recording drawer");
+            assert!(
+                !p.close_recording,
+                "{dd:?} click must not close Recording drawer"
+            );
             assert!(mgr.is_open(dd) && mgr.is_pinned(dd));
         }
 
@@ -1082,7 +1088,8 @@ mod tests {
         let _ = mgr.force_close_all();
         let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Sound, idle);
         assert_eq!(
-            mgr.on_hover_timer_fire(ToolbarDropdown::Transpose, idle).to_close,
+            mgr.on_hover_timer_fire(ToolbarDropdown::Transpose, idle)
+                .to_close,
             Vec::<ToolbarDropdown>::new()
         );
     }

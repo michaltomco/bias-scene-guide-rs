@@ -1,8 +1,8 @@
 use crate::bias_library::{
-    ai_bank_instrument, is_bias_process_running, parse_midi_program_changes, BiasLibrary,
+    BiasLibrary, ai_bank_instrument, is_bias_process_running, parse_midi_program_changes,
 };
 use crate::util::{atomic_write_json, read_json_optional, songs_file_path};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -39,9 +39,10 @@ pub fn resolve_repo_dir_from(
         .into_iter()
         .find_map(|key| get_env(key).filter(|v| !v.is_empty()).map(PathBuf::from));
     if let Some(dir) = env_dir
-        && dir.is_dir() {
-            return Ok(dir);
-        }
+        && dir.is_dir()
+    {
+        return Ok(dir);
+    }
     if let Some(exe_path) = exe {
         let mut cur = exe_path.parent();
         for _ in 0..4 {
@@ -56,9 +57,10 @@ pub fn resolve_repo_dir_from(
         }
     }
     if let Some(dir) = cwd
-        && dir.join("Cargo.toml").is_file() {
-            return Ok(dir.to_path_buf());
-        }
+        && dir.join("Cargo.toml").is_file()
+    {
+        return Ok(dir.to_path_buf());
+    }
     Err(
         "Could not locate repository directory. Set FRETLINE_REPO_DIR or run from the repository root."
             .to_string(),
@@ -108,7 +110,12 @@ fn read_dir_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn remove_path(path: &Path) -> Result<(), String> {
-    let res = if path.is_dir() && !path.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+    let res = if path.is_dir()
+        && !path
+            .symlink_metadata()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -125,14 +132,23 @@ fn read_bytes_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn backup_copy(src: &Path, bak: &Path) -> Result<(), String> {
-    fs::copy(src, bak)
-        .map(|_| ())
-        .map_err(|e| format!("Failed to back up {} -> {}: {e}", src.display(), bak.display()))
+    fs::copy(src, bak).map(|_| ()).map_err(|e| {
+        format!(
+            "Failed to back up {} -> {}: {e}",
+            src.display(),
+            bak.display()
+        )
+    })
 }
 
 fn backup_rename(src: &Path, bak: &Path) -> Result<(), String> {
-    fs::rename(src, bak)
-        .map_err(|e| format!("Failed to back up {} -> {}: {e}", src.display(), bak.display()))
+    fs::rename(src, bak).map_err(|e| {
+        format!(
+            "Failed to back up {} -> {}: {e}",
+            src.display(),
+            bak.display()
+        )
+    })
 }
 
 fn copy_if_different(src: &Path, dst: &Path) -> Result<bool, String> {
@@ -143,9 +159,10 @@ fn copy_if_different(src: &Path, dst: &Path) -> Result<bool, String> {
     }
     if dst.exists()
         && let (Ok(rs), Ok(rd)) = (fs::canonicalize(src), fs::canonicalize(dst))
-            && rs == rd {
-                return Ok(false);
-            }
+        && rs == rd
+    {
+        return Ok(false);
+    }
     if let Some(parent) = dst.parent() {
         create_dir_all(parent)?;
     }
@@ -167,9 +184,8 @@ pub fn build_midi_program_changes(raw_midi: &Value, bank_presets: &[(String, Str
     } else {
         json!({})
     };
-    let mut existing_presets: HashSet<String> = parse_midi_program_changes(&result)
-        .into_keys()
-        .collect();
+    let mut existing_presets: HashSet<String> =
+        parse_midi_program_changes(&result).into_keys().collect();
     let obj = result.as_object_mut().unwrap();
     obj.entry("control_number").or_insert_with(|| json!({}));
     obj.entry("enabled").or_insert_with(|| json!(true));
@@ -187,9 +203,10 @@ pub fn build_midi_program_changes(raw_midi: &Value, bank_presets: &[(String, Str
     if let Some(pc_map) = obj.get("program_change").and_then(|v| v.as_object()) {
         for k in pc_map.keys() {
             if let Ok(n) = k.parse::<i64>()
-                && (0..=127).contains(&n) {
-                    used_pcs.insert(n);
-                }
+                && (0..=127).contains(&n)
+            {
+                used_pcs.insert(n);
+            }
         }
     }
 
@@ -276,7 +293,12 @@ fn export_inner(ctx: &SyncContext) -> Result<(), String> {
             &presets_out.join("banks.json"),
             &json!({ "LiveBanks": custom_raw }),
         )
-        .map_err(|e| format!("Failed to write {}: {e}", presets_out.join("banks.json").display()))?;
+        .map_err(|e| {
+            format!(
+                "Failed to write {}: {e}",
+                presets_out.join("banks.json").display()
+            )
+        })?;
 
         let mut keep_bank_folders = HashSet::new();
         for bank in &custom_banks {
@@ -386,7 +408,11 @@ fn validate_preset_file_optional(path: &Path) -> Result<(), String> {
     let Some(val) = read_json_optional(path, "preset file")? else {
         return Ok(());
     };
-    if !val.get("LivePresets").map(|v| v.is_array()).unwrap_or(false) {
+    if !val
+        .get("LivePresets")
+        .map(|v| v.is_array())
+        .unwrap_or(false)
+    {
         return Err(format!(
             "Preset file {} is missing LivePresets array",
             path.display()
@@ -419,7 +445,12 @@ fn restore_inner(ctx: &SyncContext) -> Result<(), String> {
             .get("LiveBanks")
             .and_then(|a| a.as_array())
             .cloned()
-            .ok_or_else(|| format!("Banks file {} is missing LiveBanks array", banks_src.display()))?;
+            .ok_or_else(|| {
+                format!(
+                    "Banks file {} is missing LiveBanks array",
+                    banks_src.display()
+                )
+            })?;
 
         let raw_live = match ctx.bias_lib.read_bank_file()? {
             Some(bf) => bf.raw,
@@ -590,10 +621,15 @@ pub fn cmd_restore(repo_dir: &Path) -> i32 {
 fn sync_midi_inner(ctx: &SyncContext, write_live: bool, force: bool) -> Result<(), String> {
     let data_dir = ctx.repo_dir.join("data");
     let midi_live = ctx.bias_lib.midi_path();
-    let bank_file = ctx
-        .bias_lib
-        .read_bank_file()?
-        .ok_or_else(|| format!("Missing {}", ctx.bias_lib.global_presets_dir().join("bank.json").display()))?;
+    let bank_file = ctx.bias_lib.read_bank_file()?.ok_or_else(|| {
+        format!(
+            "Missing {}",
+            ctx.bias_lib
+                .global_presets_dir()
+                .join("bank.json")
+                .display()
+        )
+    })?;
 
     let target_banks: Vec<_> = bank_file
         .banks
@@ -730,7 +766,8 @@ mod tests {
     }
 
     fn read_json_assert(path: &Path) -> Value {
-        let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let text =
+            fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
     }
 
@@ -791,7 +828,10 @@ mod tests {
         // 1. FRETLINE_REPO_DIR wins over BIAS_GUIDE_REPO_DIR, exe, and cwd.
         assert_eq!(
             resolve_repo_dir_from(
-                make_env(Some(fretline_repo.0.as_os_str()), Some(legacy_repo.0.as_os_str())),
+                make_env(
+                    Some(fretline_repo.0.as_os_str()),
+                    Some(legacy_repo.0.as_os_str())
+                ),
                 Some(&fake_exe),
                 Some(&cwd_repo.0),
             ),
@@ -811,7 +851,10 @@ mod tests {
         // 3. Falls back to BIAS_GUIDE_REPO_DIR when FRETLINE_REPO_DIR is empty.
         assert_eq!(
             resolve_repo_dir_from(
-                make_env(Some(std::ffi::OsStr::new("")), Some(legacy_repo.0.as_os_str())),
+                make_env(
+                    Some(std::ffi::OsStr::new("")),
+                    Some(legacy_repo.0.as_os_str())
+                ),
                 Some(&fake_exe),
                 Some(&cwd_repo.0),
             ),
@@ -823,7 +866,10 @@ mod tests {
         let missing_env = empty.0.join("does-not-exist");
         assert_eq!(
             resolve_repo_dir_from(
-                make_env(Some(missing_env.as_os_str()), Some(legacy_repo.0.as_os_str())),
+                make_env(
+                    Some(missing_env.as_os_str()),
+                    Some(legacy_repo.0.as_os_str())
+                ),
                 Some(&fake_exe),
                 Some(&cwd_repo.0),
             ),
@@ -842,12 +888,8 @@ mod tests {
         );
 
         // 6. Returns Err when no candidate resolves (no hardcoded personal fallback).
-        let err = resolve_repo_dir_from(
-            make_env(None, None),
-            Some(&unrelated_exe),
-            Some(&empty.0),
-        )
-        .expect_err("should fail when no repo dir is found");
+        let err = resolve_repo_dir_from(make_env(None, None), Some(&unrelated_exe), Some(&empty.0))
+            .expect_err("should fail when no repo dir is found");
         assert!(
             err.contains("FRETLINE_REPO_DIR"),
             "error should mention FRETLINE_REPO_DIR, got: {err}"
@@ -909,14 +951,38 @@ mod tests {
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["bank_folder"], "custom-1");
 
-        assert!(ctx.repo_dir.join("data/presets/custom-1/preset.json").is_file());
-        assert!(ctx.repo_dir.join("data/presets/custom-1/u1/data.json").is_file());
-        assert!(ctx.repo_dir.join("data/presets/custom-1/u1/meta.json").is_file());
+        assert!(
+            ctx.repo_dir
+                .join("data/presets/custom-1/preset.json")
+                .is_file()
+        );
+        assert!(
+            ctx.repo_dir
+                .join("data/presets/custom-1/u1/data.json")
+                .is_file()
+        );
+        assert!(
+            ctx.repo_dir
+                .join("data/presets/custom-1/u1/meta.json")
+                .is_file()
+        );
         assert!(!ctx.repo_dir.join("data/presets/factory-1").exists());
         assert!(!ctx.repo_dir.join("data/presets/stale-bank").exists());
-        assert!(!ctx.repo_dir.join("data/presets/custom-1/stale-uuid").exists());
-        assert!(!ctx.repo_dir.join("data/presets/custom-1/u1/extra.bin").exists());
-        assert!(!ctx.repo_dir.join("data/presets/custom-1/u1/extra-dir").exists());
+        assert!(
+            !ctx.repo_dir
+                .join("data/presets/custom-1/stale-uuid")
+                .exists()
+        );
+        assert!(
+            !ctx.repo_dir
+                .join("data/presets/custom-1/u1/extra.bin")
+                .exists()
+        );
+        assert!(
+            !ctx.repo_dir
+                .join("data/presets/custom-1/u1/extra-dir")
+                .exists()
+        );
     }
 
     #[test]
@@ -924,7 +990,10 @@ mod tests {
         let dir = TestDir::new("export_err");
         let ctx = dir.ctx(false);
 
-        dir.write("repo/data/presets/banks.json", r#"{"LiveBanks":[{"bank_folder":"keep"}]}"#);
+        dir.write(
+            "repo/data/presets/banks.json",
+            r#"{"LiveBanks":[{"bank_folder":"keep"}]}"#,
+        );
         dir.write("repo/data/midi.json", r#"{"keep":true}"#);
 
         // Corrupt live bank.json -> exits 1 without overwriting existing banks.json or midi.json
@@ -983,7 +1052,10 @@ mod tests {
 
         // Seed repo data
         dir.write("repo/data/songs.json", r#"{"songs":["s1"]}"#);
-        dir.write("repo/data/midi.json", r#"{"enabled":true,"program_change":{"1":[]}}"#);
+        dir.write(
+            "repo/data/midi.json",
+            r#"{"enabled":true,"program_change":{"1":[]}}"#,
+        );
         dir.write(
             "repo/data/presets/banks.json",
             &json!({
@@ -997,7 +1069,10 @@ mod tests {
             "repo/data/presets/custom-1/preset.json",
             &json!({ "LivePresets": [{ "preset_name": "P1", "preset_uuid": "u1" }] }).to_string(),
         );
-        dir.write("repo/data/presets/custom-1/u1/data.json", r#"{"scenes":{}}"#);
+        dir.write(
+            "repo/data/presets/custom-1/u1/data.json",
+            r#"{"scenes":{}}"#,
+        );
         dir.write("repo/data/presets/custom-1/u1/meta.json", r#"{"m":1}"#);
 
         // Seed live data to be backed up / merged
@@ -1017,19 +1092,28 @@ mod tests {
         assert_eq!(restore(&ctx), 0);
 
         // songs.json is symlinked to repo/data/songs.json and old file was backed up
-        assert!(ctx.songs_path.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(
+            ctx.songs_path
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(
             fs::canonicalize(&ctx.songs_path).unwrap(),
             fs::canonicalize(ctx.repo_dir.join("data/songs.json")).unwrap()
         );
-        assert!(has_backup_matching(ctx.songs_path.parent().unwrap(), "songs.json.bak."));
+        assert!(has_backup_matching(
+            ctx.songs_path.parent().unwrap(),
+            "songs.json.bak."
+        ));
 
         // midi.json was restored and backed up
-        assert_eq!(
-            read_json_assert(ctx.bias_lib.midi_path())["enabled"],
-            true
-        );
-        assert!(has_backup_matching(ctx.bias_lib.midi_path().parent().unwrap(), "midi.json.bak."));
+        assert_eq!(read_json_assert(ctx.bias_lib.midi_path())["enabled"], true);
+        assert!(has_backup_matching(
+            ctx.bias_lib.midi_path().parent().unwrap(),
+            "midi.json.bak."
+        ));
 
         // bank.json merged custom bank while preserving Favorites and factory bank, with backup
         let live_bank = read_json_assert(&ctx.bias_lib.global_presets_dir().join("bank.json"));
@@ -1038,12 +1122,30 @@ mod tests {
         assert_eq!(banks.len(), 2);
         assert_eq!(banks[0]["bank_folder"], "factory-1");
         assert_eq!(banks[1]["bank_folder"], "custom-1");
-        assert!(has_backup_matching(ctx.bias_lib.global_presets_dir(), "bank.json.bak."));
+        assert!(has_backup_matching(
+            ctx.bias_lib.global_presets_dir(),
+            "bank.json.bak."
+        ));
 
         // Preset files restored
-        assert!(ctx.bias_lib.global_presets_dir().join("custom-1/preset.json").is_file());
-        assert!(ctx.bias_lib.global_presets_dir().join("custom-1/u1/data.json").is_file());
-        assert!(ctx.bias_lib.global_presets_dir().join("custom-1/u1/meta.json").is_file());
+        assert!(
+            ctx.bias_lib
+                .global_presets_dir()
+                .join("custom-1/preset.json")
+                .is_file()
+        );
+        assert!(
+            ctx.bias_lib
+                .global_presets_dir()
+                .join("custom-1/u1/data.json")
+                .is_file()
+        );
+        assert!(
+            ctx.bias_lib
+                .global_presets_dir()
+                .join("custom-1/u1/meta.json")
+                .is_file()
+        );
 
         // Second restore is idempotent (symlink already points to repo/data/songs.json)
         assert_eq!(restore(&ctx), 0);
@@ -1093,13 +1195,13 @@ mod tests {
             r#"{"Favorites":["keep"],"LiveBanks":[]}"#,
         );
         let ts = timestamp();
-        fs::create_dir_all(
-            live_bank_path.with_file_name(format!("bank.json.bak.{}", ts)),
-        )
-        .unwrap();
+        fs::create_dir_all(live_bank_path.with_file_name(format!("bank.json.bak.{}", ts))).unwrap();
         assert_eq!(restore(&c3), 1);
         assert_eq!(
-            read_json_assert(&live_bank_path)["LiveBanks"].as_array().unwrap().len(),
+            read_json_assert(&live_bank_path)["LiveBanks"]
+                .as_array()
+                .unwrap()
+                .len(),
             0
         );
     }

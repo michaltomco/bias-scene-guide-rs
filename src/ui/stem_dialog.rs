@@ -16,13 +16,15 @@ pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option
     match mode {
         StemSourceMode::Url => {
             d.src_row.set_visible(true);
-            d.src_entry.set_placeholder_text(Some("https://www.youtube.com/watch?v=... or video ID"));
+            d.src_entry
+                .set_placeholder_text(Some("https://www.youtube.com/watch?v=... or video ID"));
             d.browse_btn.set_visible(false);
             d.resep_info_lbl.set_visible(false);
         }
         StemSourceMode::LocalFile => {
             d.src_row.set_visible(true);
-            d.src_entry.set_placeholder_text(Some("/path/to/audio.(flac|wav|mp3|m4a|ogg)"));
+            d.src_entry
+                .set_placeholder_text(Some("/path/to/audio.(flac|wav|mp3|m4a|ogg)"));
             d.browse_btn.set_visible(true);
             d.resep_info_lbl.set_visible(false);
         }
@@ -33,8 +35,9 @@ pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| d.slug_entry.text().trim().to_string());
             let disp = if sl.is_empty() { "<slug>" } else { sl.as_str() };
-            d.resep_info_lbl
-                .set_label(&format!("Reuses ~/Documents/BIAS-FX2/songs/{disp}/full.flac"));
+            d.resep_info_lbl.set_label(&format!(
+                "Reuses ~/Documents/BIAS-FX2/songs/{disp}/full.flac"
+            ));
         }
     }
 }
@@ -128,7 +131,10 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     title_entry.set_placeholder_text(Some("e.g. Tool - Lateralus"));
     root.append(&title_entry);
 
-    let slug_hdr = Label::builder().label("SLUG (FOLDER NAME)").xalign(0.0).build();
+    let slug_hdr = Label::builder()
+        .label("SLUG (FOLDER NAME)")
+        .xalign(0.0)
+        .build();
     slug_hdr.add_css_class("edit-hdr");
     root.append(&slug_hdr);
     let slug_entry = Entry::new();
@@ -308,7 +314,9 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         dw.browse_btn.connect_clicked(move |_| {
             let dialog = FileDialog::builder().title("Choose Audio File").build();
             let filter = FileFilter::new();
-            filter.set_name(Some("Audio (*.flac, *.wav, *.mp3, *.m4a, *.ogg, *.opus, *.aac)"));
+            filter.set_name(Some(
+                "Audio (*.flac, *.wav, *.mp3, *.m4a, *.ogg, *.opus, *.aac)",
+            ));
             for ext in ["flac", "wav", "mp3", "m4a", "ogg", "opus", "aac"] {
                 filter.add_pattern(&format!("*.{ext}"));
                 filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
@@ -319,14 +327,16 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             let dw_f = dw_c.clone();
             dialog.open(Some(&dw_c.win), gio::Cancellable::NONE, move |res| {
                 if let Ok(file) = res
-                    && let Some(path) = file.path() {
-                        dw_f.src_entry.set_text(&path.to_string_lossy());
-                        if dw_f.title_entry.text().trim().is_empty()
-                            && let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                                let clean = stem.replace('_', " ").trim().to_string();
-                                dw_f.title_entry.set_text(&clean);
-                            }
+                    && let Some(path) = file.path()
+                {
+                    dw_f.src_entry.set_text(&path.to_string_lossy());
+                    if dw_f.title_entry.text().trim().is_empty()
+                        && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    {
+                        let clean = stem.replace('_', " ").trim().to_string();
+                        dw_f.title_entry.set_text(&clean);
                     }
+                }
             });
         });
     }
@@ -383,7 +393,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 StemSourceMode::Url => {
                     let url = dw_c.src_entry.text().trim().to_string();
                     if url.is_empty() {
-                        dw_c.status_lbl.set_label("Please enter a YouTube URL or video ID.");
+                        dw_c.status_lbl
+                            .set_label("Please enter a YouTube URL or video ID.");
                         dw_c.progress_bar.remove_css_class("stem-ok");
                         dw_c.progress_bar.add_css_class("stem-err");
                         return;
@@ -393,7 +404,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 StemSourceMode::LocalFile => {
                     let raw = dw_c.src_entry.text().trim().to_string();
                     if raw.is_empty() {
-                        dw_c.status_lbl.set_label("Please choose a local audio file.");
+                        dw_c.status_lbl
+                            .set_label("Please choose a local audio file.");
                         dw_c.progress_bar.remove_css_class("stem-ok");
                         dw_c.progress_bar.add_css_class("stem-err");
                         return;
@@ -414,7 +426,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 (a.stem_runner.clone(), a.stem_emit.clone())
             };
             let Some(emit) = emit_opt else {
-                dw_c.status_lbl.set_label("Separator channel not initialized.");
+                dw_c.status_lbl
+                    .set_label("Separator channel not initialized.");
                 return;
             };
             match runner.start(spec, emit) {
@@ -448,7 +461,10 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     dw
 }
 
-pub(super) fn open_stem_dialog(app: &Rc<RefCell<App>>, reseparate_target: Option<(String, String)>) {
+pub(super) fn open_stem_dialog(
+    app: &Rc<RefCell<App>>,
+    reseparate_target: Option<(String, String)>,
+) {
     let dw = ensure_stem_dialog(app);
     let running = app.borrow().stem_runner.is_running();
     if !running {
@@ -496,8 +512,11 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 d.progress_bar.remove_css_class("stem-ok");
                 d.progress_bar.remove_css_class("stem-err");
                 d.progress_bar.set_fraction(fraction);
-                d.status_lbl
-                    .set_label(&format!("{} ({:.0}%)", stage, (fraction * 100.0).clamp(0.0, 100.0)));
+                d.status_lbl.set_label(&format!(
+                    "{} ({:.0}%)",
+                    stage,
+                    (fraction * 100.0).clamp(0.0, 100.0)
+                ));
             }
             refresh_songs_add_btn(&a);
         }
@@ -569,4 +588,3 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
         }
     }
 }
-

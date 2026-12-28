@@ -17,5 +17,6 @@ fi
 
 ./scripts/check-guardrails
 ./scripts/test-guardrails
+cargo fmt --check
 RUSTFLAGS="-D warnings" cargo clippy --all-targets -- -D warnings
 cargo test

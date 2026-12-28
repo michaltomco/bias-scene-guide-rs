@@ -1,5 +1,5 @@
-use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Read};
@@ -268,9 +268,10 @@ fn parse_xml_dom(xml_bytes: &[u8]) -> Result<XmlNode, String> {
             }
             Ok(Event::Text(e)) => {
                 if let Some(top) = stack.last_mut()
-                    && let Ok(t) = e.unescape() {
-                        top.text.push_str(&t);
-                    }
+                    && let Ok(t) = e.unescape()
+                {
+                    top.text.push_str(&t);
+                }
             }
             Ok(Event::CData(e)) => {
                 if let Some(top) = stack.last_mut() {
@@ -330,7 +331,10 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
             if bar_idx == 0 && pos_frac <= 1e-4 && initial_tempo == 120.0 {
                 initial_tempo = bpm;
             }
-            tempo_events.entry(bar_idx).or_default().push((pos_frac, bpm));
+            tempo_events
+                .entry(bar_idx)
+                .or_default()
+                .push((pos_frac, bpm));
         }
     }
 
@@ -428,10 +432,12 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
         let t_txt = mb.text_at(&["Time"]);
         if let Some((ns, ds)) = t_txt.split_once('/')
             && let (Ok(n), Ok(d)) = (ns.trim().parse::<i32>(), ds.trim().parse::<i32>())
-                && n > 0 && d > 0 {
-                    cur_num = n;
-                    cur_den = d;
-                }
+            && n > 0
+            && d > 0
+        {
+            cur_num = n;
+            cur_den = d;
+        }
         let mut bar_tempo = cur_tempo;
         let mut changes = Vec::new();
         if let Some(evs) = tempo_events.get(&(idx as i32)) {
@@ -504,7 +510,11 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
         q.max(0.015625)
     };
 
-    let parse_note = |n_el: &XmlNode, is_perc: bool, is_fretted: bool, str_count: usize| -> (Option<TabNote>, bool, bool) {
+    let parse_note = |n_el: &XmlNode,
+                      is_perc: bool,
+                      is_fretted: bool,
+                      str_count: usize|
+     -> (Option<TabNote>, bool, bool) {
         let mut str_idx: Option<i32> = None;
         let mut fret: Option<i32> = None;
         let mut midi: Option<i32> = None;
@@ -523,13 +533,14 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                 .attr("destination")
                 .map(|s| s.eq_ignore_ascii_case("true"))
                 .unwrap_or(false)
-            {
-                tied = true;
-            }
+        {
+            tied = true;
+        }
         if let Some(v) = n_el.text_at(&["AntiAccent"]).chars().next()
-            && (v == '(' || n_el.text_at(&["AntiAccent"]).eq_ignore_ascii_case("normal")) {
-                ghost = true;
-            }
+            && (v == '(' || n_el.text_at(&["AntiAccent"]).eq_ignore_ascii_case("normal"))
+        {
+            ghost = true;
+        }
         if !n_el.text_at(&["Vibrato"]).is_empty() {
             vibrato = true;
         }
@@ -602,7 +613,9 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                 n
             }
         };
-        let inst_type = t_el.text_at(&["InstrumentSet", "Type"]).to_ascii_lowercase();
+        let inst_type = t_el
+            .text_at(&["InstrumentSet", "Type"])
+            .to_ascii_lowercase();
         let midi_ch: i32 = t_el
             .text_at(&["MidiConnection", "PrimaryChannel"])
             .parse()
@@ -629,16 +642,17 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
             }
         }
         if tuning_pitches.is_empty()
-            && let Some(props) = t_el.child("Properties") {
-                for p in props.children_named("Property") {
-                    if p.attr("name") == Some("Tuning") {
-                        tuning_pitches = parse_int_list(&p.text_at(&["Pitches"]));
-                        if !tuning_pitches.is_empty() {
-                            break;
-                        }
+            && let Some(props) = t_el.child("Properties")
+        {
+            for p in props.children_named("Property") {
+                if p.attr("name") == Some("Tuning") {
+                    tuning_pitches = parse_int_list(&p.text_at(&["Pitches"]));
+                    if !tuning_pitches.is_empty() {
+                        break;
                     }
                 }
             }
+        }
 
         let is_fretted = !is_perc && !tuning_pitches.is_empty();
         let tuning_htl: Vec<i32> = if is_fretted {
@@ -646,7 +660,10 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
         } else {
             Vec::new()
         };
-        let tuning_labels: Vec<String> = tuning_htl.iter().map(|&m| midi_to_note_name(m, false)).collect();
+        let tuning_labels: Vec<String> = tuning_htl
+            .iter()
+            .map(|&m| midi_to_note_name(m, false))
+            .collect();
         let str_count = tuning_htl.len();
 
         let mut measures = Vec::with_capacity(bar_meta.len());
@@ -660,74 +677,76 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
             if let Some(bel) = bar_el {
                 let voice_ids = parse_int_list(&bel.text_at(&["Voices"]));
                 if let Some(vid) = voice_ids.into_iter().find(|&v| v >= 0)
-                    && let Some(vel) = voices_by_id.get(&vid.to_string()).copied() {
-                        let beat_ids = parse_int_list(&vel.text_at(&["Beats"]));
-                        let bar_quarters = (meta.time_num as f64 * (4.0 / meta.time_den as f64)).max(0.25);
-                        let mut raw_beats = Vec::new();
-                        let mut total_q = 0.0;
-                        for bid in beat_ids {
-                            if let Some(bt_el) = beats_by_id.get(&bid.to_string()).copied() {
-                                let rid = bt_el
-                                    .child("Rhythm")
-                                    .and_then(|r| r.attr("ref"))
-                                    .unwrap_or("");
-                                let dq = rhythm_quarters(rhythms_by_id.get(rid));
-                                raw_beats.push((bt_el, dq));
-                                total_q += dq;
-                            }
-                        }
-                        let norm_q = if raw_beats.is_empty() {
-                            bar_quarters
-                        } else {
-                            bar_quarters.max(total_q)
-                        };
-                        let mut cur_q = 0.0;
-                        for (bt_el, dq) in raw_beats {
-                            let start_frac = (cur_q / norm_q).min(0.999);
-                            cur_q += dq;
-                            let b_text = bt_el.text_at(&["FreeText"]);
-                            let n_ids = parse_int_list(&bt_el.text_at(&["Notes"]));
-                            let mut notes_list = Vec::new();
-                            let mut beat_pm = false;
-                            let mut next_hopo = HashMap::new();
-                            for nid in n_ids {
-                                if let Some(nel) = notes_by_id.get(&nid.to_string()).copied() {
-                                    let (pn_opt, is_orig, is_dest) =
-                                        parse_note(nel, is_perc, is_fretted, str_count);
-                                    if let Some(mut pn) = pn_opt {
-                                        if is_fretted && is_dest
-                                            && let (Some(&pf), Some(cf)) =
-                                                (prev_hopo_origin.get(&pn.string), pn.fret)
-                                            {
-                                                if cf > pf {
-                                                    pn.hopo = "h".to_string();
-                                                } else if cf < pf {
-                                                    pn.hopo = "p".to_string();
-                                                }
-                                            }
-                                        if pn.palm_mute {
-                                            beat_pm = true;
-                                        }
-                                        if is_orig
-                                            && let Some(cf) = pn.fret {
-                                                next_hopo.insert(pn.string, cf);
-                                            }
-                                        notes_list.push(pn);
-                                    }
-                                }
-                            }
-                            prev_hopo_origin = next_hopo;
-                            let rest = notes_list.is_empty();
-                            beats_out.push(TabBeat {
-                                start_frac,
-                                dur_quarters: dq,
-                                rest,
-                                notes: notes_list,
-                                palm_mute: beat_pm,
-                                text: b_text,
-                            });
+                    && let Some(vel) = voices_by_id.get(&vid.to_string()).copied()
+                {
+                    let beat_ids = parse_int_list(&vel.text_at(&["Beats"]));
+                    let bar_quarters =
+                        (meta.time_num as f64 * (4.0 / meta.time_den as f64)).max(0.25);
+                    let mut raw_beats = Vec::new();
+                    let mut total_q = 0.0;
+                    for bid in beat_ids {
+                        if let Some(bt_el) = beats_by_id.get(&bid.to_string()).copied() {
+                            let rid = bt_el
+                                .child("Rhythm")
+                                .and_then(|r| r.attr("ref"))
+                                .unwrap_or("");
+                            let dq = rhythm_quarters(rhythms_by_id.get(rid));
+                            raw_beats.push((bt_el, dq));
+                            total_q += dq;
                         }
                     }
+                    let norm_q = if raw_beats.is_empty() {
+                        bar_quarters
+                    } else {
+                        bar_quarters.max(total_q)
+                    };
+                    let mut cur_q = 0.0;
+                    for (bt_el, dq) in raw_beats {
+                        let start_frac = (cur_q / norm_q).min(0.999);
+                        cur_q += dq;
+                        let b_text = bt_el.text_at(&["FreeText"]);
+                        let n_ids = parse_int_list(&bt_el.text_at(&["Notes"]));
+                        let mut notes_list = Vec::new();
+                        let mut beat_pm = false;
+                        let mut next_hopo = HashMap::new();
+                        for nid in n_ids {
+                            if let Some(nel) = notes_by_id.get(&nid.to_string()).copied() {
+                                let (pn_opt, is_orig, is_dest) =
+                                    parse_note(nel, is_perc, is_fretted, str_count);
+                                if let Some(mut pn) = pn_opt {
+                                    if is_fretted
+                                        && is_dest
+                                        && let (Some(&pf), Some(cf)) =
+                                            (prev_hopo_origin.get(&pn.string), pn.fret)
+                                    {
+                                        if cf > pf {
+                                            pn.hopo = "h".to_string();
+                                        } else if cf < pf {
+                                            pn.hopo = "p".to_string();
+                                        }
+                                    }
+                                    if pn.palm_mute {
+                                        beat_pm = true;
+                                    }
+                                    if is_orig && let Some(cf) = pn.fret {
+                                        next_hopo.insert(pn.string, cf);
+                                    }
+                                    notes_list.push(pn);
+                                }
+                            }
+                        }
+                        prev_hopo_origin = next_hopo;
+                        let rest = notes_list.is_empty();
+                        beats_out.push(TabBeat {
+                            start_frac,
+                            dur_quarters: dq,
+                            rest,
+                            notes: notes_list,
+                            palm_mute: beat_pm,
+                            text: b_text,
+                        });
+                    }
+                }
             }
             measures.push(TabMeasure {
                 index: meta.index,
@@ -881,12 +900,18 @@ fn extract_bcfs_file(bcfs: &[u8], target: &str) -> Result<Vec<u8>, String> {
             continue;
         }
         let raw_name = &bcfs[base + 4..base + 132];
-        let name_end = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
-        let name = String::from_utf8_lossy(&raw_name[..name_end]).trim().to_ascii_lowercase();
+        let name_end = raw_name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(raw_name.len());
+        let name = String::from_utf8_lossy(&raw_name[..name_end])
+            .trim()
+            .to_ascii_lowercase();
         if !name.ends_with(&target_l) {
             continue;
         }
-        let file_size = u32::from_le_bytes(bcfs[base + 140..base + 144].try_into().unwrap()) as usize;
+        let file_size =
+            u32::from_le_bytes(bcfs[base + 140..base + 144].try_into().unwrap()) as usize;
         let mut data = Vec::with_capacity(file_size);
         let mut off = base + 148;
         while off + 4 <= base + sec_sz {
@@ -924,9 +949,10 @@ fn extract_gpx_gpif(raw: &[u8]) -> Result<Vec<u8>, String> {
         for rev in [false, true] {
             if let Ok(bcfs) = decompress_bcfz(raw, rev)
                 && bcfs.starts_with(b"BCFS")
-                    && let Ok(xml) = extract_bcfs_file(&bcfs, "score.gpif") {
-                        return Ok(xml);
-                    }
+                && let Ok(xml) = extract_bcfs_file(&bcfs, "score.gpif")
+            {
+                return Ok(xml);
+            }
         }
         return Err("Failed to decompress BCFZ stream in .gpx file".to_string());
     }
@@ -977,7 +1003,12 @@ impl<'a> BinReader<'a> {
     fn decode_str(raw: &[u8]) -> String {
         match std::str::from_utf8(raw) {
             Ok(s) => s.trim().to_string(),
-            Err(_) => raw.iter().map(|&b| b as char).collect::<String>().trim().to_string(),
+            Err(_) => raw
+                .iter()
+                .map(|&b| b as char)
+                .collect::<String>()
+                .trim()
+                .to_string(),
         }
     }
     fn byte_size_str(&mut self, max_len: usize) -> Result<String, String> {
@@ -1018,7 +1049,10 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
     } else if ver_str.contains("v3.") {
         (3, 0)
     } else {
-        return Err(format!("Unsupported Guitar Pro binary version: {:?}", ver_str));
+        return Err(format!(
+            "Unsupported Guitar Pro binary version: {:?}",
+            ver_str
+        ));
     };
 
     let title = r.int_byte_size_str()?;
@@ -1129,7 +1163,10 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
             }
             if flags & 0x10 != 0 {
                 let mask = r.u8()?;
-                alt_endings = (0..8).filter(|i| mask & (1 << i) != 0).map(|i| i + 1).collect();
+                alt_endings = (0..8)
+                    .filter(|i| mask & (1 << i) != 0)
+                    .map(|i| i + 1)
+                    .collect();
             }
             if flags & 0x03 != 0 {
                 r.skip(4);
@@ -1141,7 +1178,10 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
         } else {
             if flags & 0x10 != 0 {
                 let mask = r.u8()?;
-                alt_endings = (0..8).filter(|i| mask & (1 << i) != 0).map(|i| i + 1).collect();
+                alt_endings = (0..8)
+                    .filter(|i| mask & (1 << i) != 0)
+                    .map(|i| i + 1)
+                    .collect();
             }
             if flags & 0x20 != 0 {
                 section = r.int_byte_size_str()?;
@@ -1312,7 +1352,11 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                 let _ = r.int_byte_size_str()?;
             }
         }
-        Ok(if new_tempo > 0 { Some(new_tempo as f64) } else { None })
+        Ok(if new_tempo > 0 {
+            Some(new_tempo as f64)
+        } else {
+            None
+        })
     };
 
     let mut part_measures: Vec<Vec<TabMeasure>> = vec![Vec::with_capacity(mc); tc];
@@ -1356,7 +1400,9 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                             let _ = r.byte_size_str(21)?;
                             r.skip(2 + 4 + 7 * 4 + 1 + 5 * 3 + 7 + 1 + 7 + 1);
                         } else {
-                            return Err("GP3/4 chord diagrams not supported in legacy parser".to_string());
+                            return Err(
+                                "GP3/4 chord diagrams not supported in legacy parser".to_string()
+                            );
                         }
                     }
                     let b_text = if b_flags & 0x04 != 0 {
@@ -1368,15 +1414,16 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                         read_beat_fx(&mut r)?;
                     }
                     if b_flags & 0x10 != 0
-                        && let Some(nt) = read_mix_table(&mut r)? {
-                            if total_q <= 1e-4 {
-                                bar_tempo = nt;
-                                cur_tempo = nt;
-                            } else {
-                                tempo_changes.push((total_q, nt));
-                                cur_tempo = nt;
-                            }
+                        && let Some(nt) = read_mix_table(&mut r)?
+                    {
+                        if total_q <= 1e-4 {
+                            bar_tempo = nt;
+                            cur_tempo = nt;
+                        } else {
+                            tempo_changes.push((total_q, nt));
+                            cur_tempo = nt;
                         }
+                    }
                     let str_mask = r.u8()?;
                     let mut notes_list = Vec::new();
                     let mut beat_pm = false;
@@ -1392,7 +1439,11 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                         if n_flags & 0x10 != 0 {
                             r.skip(1);
                         }
-                        let fret = if n_flags & 0x20 != 0 { r.i8()? as i32 } else { 0 };
+                        let fret = if n_flags & 0x20 != 0 {
+                            r.i8()? as i32
+                        } else {
+                            0
+                        };
                         if n_flags & 0x80 != 0 {
                             r.skip(2);
                         }
@@ -1507,7 +1558,11 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
             is_percussion: tm.is_perc,
             is_fretted: tm.is_fretted,
             string_count: tm.str_count,
-            tuning_labels: tm.tuning.iter().map(|&m| midi_to_note_name(m, false)).collect(),
+            tuning_labels: tm
+                .tuning
+                .iter()
+                .map(|&m| midi_to_note_name(m, false))
+                .collect(),
             tuning_midi: tm.tuning,
             measures,
         })
@@ -1606,7 +1661,8 @@ pub fn build_playback_slots(score: &TabScore) -> Vec<PlaybackSlot> {
 
     while idx < n && slots.len() < cap {
         let m = &measures[idx];
-        if in_repeat && last_rep_end.map(|lr| idx > lr).unwrap_or(false) && m.alt_endings.is_empty() {
+        if in_repeat && last_rep_end.map(|lr| idx > lr).unwrap_or(false) && m.alt_endings.is_empty()
+        {
             pass_num = 1;
             in_repeat = false;
             last_rep_end = None;
@@ -1794,10 +1850,7 @@ mod tests {
         );
 
         let custom = fretted_part(vec![63, 58, 54], vec!["Eb", "Bb", "Gb"]);
-        assert_eq!(
-            transpose_tuning_labels(&custom, 0),
-            vec!["Eb", "Bb", "Gb"]
-        );
+        assert_eq!(transpose_tuning_labels(&custom, 0), vec!["Eb", "Bb", "Gb"]);
     }
 
     #[test]
@@ -1812,10 +1865,7 @@ mod tests {
         );
 
         let bass = fretted_part(vec![43, 38, 33, 28], vec!["G", "D", "A", "E"]);
-        assert_eq!(
-            transpose_tuning_labels(&bass, -2),
-            vec!["F", "C", "G", "D"]
-        );
+        assert_eq!(transpose_tuning_labels(&bass, -2), vec!["F", "C", "G", "D"]);
 
         // Full chromatic descending spell table from C (midi 60)
         let c_part = fretted_part(vec![60], vec!["C"]);
@@ -1854,10 +1904,7 @@ mod tests {
         );
 
         let bass = fretted_part(vec![43, 38, 33, 28], vec!["G", "D", "A", "E"]);
-        assert_eq!(
-            transpose_tuning_labels(&bass, 2),
-            vec!["A", "E", "B", "F#"]
-        );
+        assert_eq!(transpose_tuning_labels(&bass, 2), vec!["A", "E", "B", "F#"]);
 
         // Full chromatic ascending spell table from C (midi 60)
         let c_part = fretted_part(vec![60], vec!["C"]);
@@ -1921,7 +1968,10 @@ mod tests {
             is_fretted: true,
             string_count: 3,
             tuning_midi: vec![64, 59, 55],
-            tuning_labels: vec!["HI", "MD", "LO"].into_iter().map(String::from).collect(),
+            tuning_labels: vec!["HI", "MD", "LO"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
             measures: Vec::new(),
         };
         assert_eq!(

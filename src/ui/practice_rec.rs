@@ -5,13 +5,13 @@
 use super::*;
 use crate::audio_io::{BiasPortStatus, PipeWireAudioIo, WetAudioHub};
 use crate::practice_groove::{
-    compute_beat_viewport, GrooveAnalysis, GrooveStatus, GrooveViewport, POCKET_BEAT_MS,
-    VIEWPORT_MAX_BEATS,
+    GrooveAnalysis, GrooveStatus, GrooveViewport, POCKET_BEAT_MS, VIEWPORT_MAX_BEATS,
+    compute_beat_viewport,
 };
 use crate::practice_rec::{
-    CaptureConfig, EngineState, FileBackingSourceFactory, LockedPlaybackSettings,
-    PracticeEvent, PracticePass, PracticeRecEngine, PracticeScope, SoloMode,
-    BIAS_UNAVAILABLE_BANNER,
+    BIAS_UNAVAILABLE_BANNER, CaptureConfig, EngineState, FileBackingSourceFactory,
+    LockedPlaybackSettings, PracticeEvent, PracticePass, PracticeRecEngine, PracticeScope,
+    SoloMode,
 };
 
 pub(super) const AUTO_LATENCY_TOOLTIP: &str =
@@ -175,7 +175,10 @@ pub(super) fn format_latency_ms(ms: i32) -> String {
     }
 }
 
-pub(super) fn format_scope_chip(scope: Option<&PracticeScope>, loop_range: Option<(f64, f64)>) -> String {
+pub(super) fn format_scope_chip(
+    scope: Option<&PracticeScope>,
+    loop_range: Option<(f64, f64)>,
+) -> String {
     if let Some(sc) = scope {
         match sc {
             PracticeScope::Loop { start_s, end_s, .. } => {
@@ -349,14 +352,12 @@ fn is_practice_bias_ready(a: &App) -> bool {
 }
 
 pub(super) fn is_practice_capturing(a: &App) -> bool {
-    a.practice_engine
-        .as_ref()
-        .is_some_and(|e| {
-            matches!(
-                e.session().state(),
-                EngineState::CountIn { .. } | EngineState::Capturing { .. }
-            )
-        })
+    a.practice_engine.as_ref().is_some_and(|e| {
+        matches!(
+            e.session().state(),
+            EngineState::CountIn { .. } | EngineState::Capturing { .. }
+        )
+    })
 }
 
 pub(super) fn is_practice_reviewing(a: &App) -> bool {
@@ -400,13 +401,14 @@ fn resolve_active_practice_scope(a: &App) -> PracticeScope {
     };
     if a.loop_enabled
         && let Some((la, lb)) = a.loop_range
-            && lb > la + 0.1 {
-                return PracticeScope::Loop {
-                    start_s: la,
-                    end_s: lb,
-                    label: format!("Loop {}–{}", fmt_time(la), fmt_time(lb)),
-                };
-            }
+        && lb > la + 0.1
+    {
+        return PracticeScope::Loop {
+            start_s: la,
+            end_s: lb,
+            label: format!("Loop {}–{}", fmt_time(la), fmt_time(lb)),
+        };
+    }
     let start_s = crate::practice_rec::resolve_full_song_start_s(a.cur_pos, dur);
     PracticeScope::FullSong {
         start_s,
@@ -527,7 +529,8 @@ fn start_practice_poll_timer(app: &Rc<RefCell<App>>) {
             }
             let still_active = {
                 let a = app_t.borrow();
-                is_practice_capturing(&a) || (is_practice_reviewing(&a) && !is_practice_review_paused(&a))
+                is_practice_capturing(&a)
+                    || (is_practice_reviewing(&a) && !is_practice_review_paused(&a))
             };
             if stop_timer || !still_active {
                 app_t.borrow_mut().practice_poll_timer = None;
@@ -618,14 +621,10 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         let ok = if let Some(ref mut eng) = a.practice_engine {
             match eng.start_capture(cfg) {
                 Ok(evs) => {
-                    if evs.iter().any(|e| {
-                        matches!(
-                            e,
-                            PracticeEvent::BiasStatusBanner {
-                                message: Some(_)
-                            }
-                        )
-                    }) {
+                    if evs
+                        .iter()
+                        .any(|e| matches!(e, PracticeEvent::BiasStatusBanner { message: Some(_) }))
+                    {
                         a.practice_banner_override = Some(BIAS_UNAVAILABLE_BANNER.to_string());
                         false
                     } else {
@@ -723,10 +722,8 @@ pub(super) fn stop_practice_review_and_resume_mpv(app: &Rc<RefCell<App>>) {
 
 pub(super) fn stop_practice_for_rec_drawer(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
-    let plan = teardown_plan_for_rec_drawer_open(
-        is_practice_capturing(&a),
-        is_practice_reviewing(&a),
-    );
+    let plan =
+        teardown_plan_for_rec_drawer_open(is_practice_capturing(&a), is_practice_reviewing(&a));
     if !plan.stop_capture && !plan.stop_review {
         return;
     }
@@ -768,9 +765,10 @@ pub(super) fn handle_practice_mix_change(a: &mut App, mix_mode: &str) {
         return;
     }
     if let Some(ref mut eng) = a.practice_engine
-        && let Err(err) = eng.hot_swap_mix(mix_mode) {
-            eprintln!("practice mix hot-swap failed: {err}");
-        }
+        && let Err(err) = eng.hot_swap_mix(mix_mode)
+    {
+        eprintln!("practice mix hot-swap failed: {err}");
+    }
     refresh_practice_ui(a);
 }
 
@@ -831,9 +829,10 @@ pub(super) fn step_practice_latency(app: &Rc<RefCell<App>>, delta: i32) {
     a.practice_latency_ms = next;
     let beats = current_practice_beat_times(&a);
     if let Some(ref mut eng) = a.practice_engine
-        && let Some(pass) = eng.session_mut().store_mut().selected_mut() {
-            let _ = pass.set_latency_offset_ms(next, &beats);
-        }
+        && let Some(pass) = eng.session_mut().store_mut().selected_mut()
+    {
+        let _ = pass.set_latency_offset_ms(next, &beats);
+    }
     save_current_prefs(&a);
     refresh_practice_ui(&a);
 }
@@ -841,20 +840,18 @@ pub(super) fn step_practice_latency(app: &Rc<RefCell<App>>, delta: i32) {
 pub(super) fn apply_practice_auto_latency(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
     let beats = current_practice_beat_times(&a);
-    let detected = a
-        .practice_engine
-        .as_mut()
-        .and_then(|eng| {
-            eng.session_mut()
-                .store_mut()
-                .selected_mut()
-                .and_then(|pass| pass.auto_align_latency(&beats).ok().flatten())
-        });
+    let detected = a.practice_engine.as_mut().and_then(|eng| {
+        eng.session_mut()
+            .store_mut()
+            .selected_mut()
+            .and_then(|pass| pass.auto_align_latency(&beats).ok().flatten())
+    });
     if let Some(ms) = detected
-        && let Some(next) = prefs::auto_apply_practice_latency(a.practice_latency_ms, ms) {
-            a.practice_latency_ms = next;
-            save_current_prefs(&a);
-        }
+        && let Some(next) = prefs::auto_apply_practice_latency(a.practice_latency_ms, ms)
+    {
+        a.practice_latency_ms = next;
+        save_current_prefs(&a);
+    }
     refresh_practice_ui(&a);
 }
 
@@ -1117,11 +1114,18 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
 
     // 1. Header row: title + scope chip + pocket summary
     let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let title = Label::builder().label("Practice Recording").xalign(0.0).build();
+    let title = Label::builder()
+        .label("Practice Recording")
+        .xalign(0.0)
+        .build();
     title.add_css_class("practice-hdr-title");
     let scope_chip = Label::builder().label("Full Song").build();
     scope_chip.add_css_class("practice-scope-chip");
-    let summary_lbl = Label::builder().label("No pass").xalign(1.0).hexpand(true).build();
+    let summary_lbl = Label::builder()
+        .label("No pass")
+        .xalign(1.0)
+        .hexpand(true)
+        .build();
     summary_lbl.add_css_class("practice-summary-lbl");
     hdr.append(&title);
     hdr.append(&scope_chip);
@@ -1422,24 +1426,25 @@ pub(super) fn refresh_practice_ui(a: &App) {
 
     // Centered meta slot badge (count-in, error, or BIAS unavailable banner)
     if let Some(ref lbl) = a.count_in_lbl
-        && a.play_metro.count_in_status().is_none() {
-            if let Some(ref ci) = a.practice_count_in_text {
-                lbl.set_text(ci);
-                lbl.set_visible(true);
-            } else if let Some(ref err) = a.practice_error_msg {
-                lbl.set_text(err);
-                lbl.set_visible(true);
-            } else if !bias_running && !capturing {
-                lbl.set_text(
-                    a.practice_banner_override
-                        .as_deref()
-                        .unwrap_or(BIAS_UNAVAILABLE_BANNER),
-                );
-                lbl.set_visible(true);
-            } else {
-                lbl.set_visible(false);
-            }
+        && a.play_metro.count_in_status().is_none()
+    {
+        if let Some(ref ci) = a.practice_count_in_text {
+            lbl.set_text(ci);
+            lbl.set_visible(true);
+        } else if let Some(ref err) = a.practice_error_msg {
+            lbl.set_text(err);
+            lbl.set_visible(true);
+        } else if !bias_running && !capturing {
+            lbl.set_text(
+                a.practice_banner_override
+                    .as_deref()
+                    .unwrap_or(BIAS_UNAVAILABLE_BANNER),
+            );
+            lbl.set_visible(true);
+        } else {
+            lbl.set_visible(false);
         }
+    }
 
     refresh_practice_toolbar_btn(a);
 
@@ -1465,7 +1470,11 @@ pub(super) fn refresh_practice_ui(a: &App) {
 
     // New Pass / Stop button
     if let Some(ref np) = a.practice_new_pass_btn {
-        np.set_label(if capturing { "■ Stop" } else { "↻ New Pass" });
+        np.set_label(if capturing {
+            "■ Stop"
+        } else {
+            "↻ New Pass"
+        });
         np.set_sensitive(capturing || bias_running);
     }
     if let Some(ref cl) = a.practice_clear_btn {

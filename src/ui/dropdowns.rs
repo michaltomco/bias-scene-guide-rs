@@ -34,8 +34,16 @@ pub(super) fn position_floating_dropdown(
     let Some(ref ov) = a.card_overlay else {
         return;
     };
-    let ov_w = if ov.width() > 0 { ov.width() } else { a.size.0.max(320) };
-    let ov_h = if ov.height() > 0 { ov.height() } else { a.size.1.max(260) };
+    let ov_w = if ov.width() > 0 {
+        ov.width()
+    } else {
+        a.size.0.max(320)
+    };
+    let ov_h = if ov.height() > 0 {
+        ov.height()
+    } else {
+        a.size.1.max(260)
+    };
     let nat_w = drawer.measure(Orientation::Horizontal, -1).1;
     let (req_w, _) = drawer.size_request();
     let dropdown_w = if drawer.width() > 0 {
@@ -61,7 +69,9 @@ pub(super) fn position_floating_dropdown(
         };
         (ax, 40.0, aw, ah)
     };
-    let (extra_h, min_h, max_h) = scroll.map(|(_, e, mn, mx)| (e, mn, mx)).unwrap_or((0, 0, ov_h));
+    let (extra_h, min_h, max_h) = scroll
+        .map(|(_, e, mn, mx)| (e, mn, mx))
+        .unwrap_or((0, 0, ov_h));
     let pos = compute_floating_dropdown_pos(
         ax, ay, aw, ah, dropdown_w, ov_w, ov_h, extra_h, min_h, max_h, align,
     );
@@ -83,7 +93,10 @@ pub(super) fn position_floating_dropdown(
     }
 }
 
-pub(super) fn toolbar_dropdown_widgets(a: &App, which: ToolbarDropdown) -> (Option<Button>, Option<gtk4::Box>) {
+pub(super) fn toolbar_dropdown_widgets(
+    a: &App,
+    which: ToolbarDropdown,
+) -> (Option<Button>, Option<gtk4::Box>) {
     match which {
         ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
         ToolbarDropdown::Tuner => (a.tuner_btn.clone(), a.tuner_drawer.clone()),
@@ -312,7 +325,11 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
     }
 }
 
-pub(super) fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: ToolbarDropdown, open: bool) {
+pub(super) fn set_toolbar_dropdown_open(
+    app: &Rc<RefCell<App>>,
+    which: ToolbarDropdown,
+    open: bool,
+) {
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
@@ -386,9 +403,8 @@ pub(super) fn wire_toolbar_dropdown_motion(
 
     let drawer_motion = EventControllerMotion::new();
     let app_de = app.clone();
-    drawer_motion.connect_enter(move |_c, _x, _y| {
-        hover_enter_drawer_toolbar_dropdown(&app_de, which)
-    });
+    drawer_motion
+        .connect_enter(move |_c, _x, _y| hover_enter_drawer_toolbar_dropdown(&app_de, which));
     let app_dl = app.clone();
     drawer_motion.connect_leave(move |_c| hover_leave_drawer_toolbar_dropdown(&app_dl, which));
     drawer.add_controller(drawer_motion);
@@ -640,11 +656,7 @@ mod tests {
             Some("lateralus"),
             "schism",
         ));
-        assert!(!should_commit_transpose_focus_leave(
-            true,
-            None,
-            "schism",
-        ));
+        assert!(!should_commit_transpose_focus_leave(true, None, "schism",));
     }
 
     #[test]
@@ -663,5 +675,4 @@ mod tests {
             Some(ToolbarDropdown::Looper)
         );
     }
-
 }

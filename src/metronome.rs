@@ -1,7 +1,7 @@
+use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
-use crate::rec_audio::{make_click, MetronomeSound, SR};
-use crate::audio_settings::{pct_to_click_gain, AudioMixSettings};
+use crate::rec_audio::{MetronomeSound, SR, make_click};
 use crate::song_catalog::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
@@ -107,7 +107,8 @@ impl BeatGrid {
             self.steps.len() - 1
         } else {
             let prev = idx - 1;
-            if (target - self.steps[prev].start_s).abs() <= (self.steps[idx].start_s - target).abs() {
+            if (target - self.steps[prev].start_s).abs() <= (self.steps[idx].start_s - target).abs()
+            {
                 prev
             } else {
                 idx
@@ -194,47 +195,48 @@ pub fn build_beat_grid_from_tabs(
     let mut last_end = 0.0f64;
 
     if let Some(first) = tab_slots.first()
-        && first.start_time > 0.05 {
-            let first_dur = (first.end_time - first.start_time).max(0.1);
-            let (tn, td) = part
-                .and_then(|p| p.measures.get(first.measure_idx))
-                .map(|m| (m.time_num, m.time_den))
-                .unwrap_or((4, 4));
-            let bpb = metric_beats_per_bar(tn, td, first.beat_quarters);
-            let beat_s = first_dur / bpb as f64;
-            if beat_s >= 0.15 {
-                let mut intro_starts = Vec::new();
-                let mut k = 1usize;
-                loop {
-                    let t = first.start_time - k as f64 * beat_s;
-                    if t < -0.001 {
-                        break;
-                    }
-                    intro_starts.push(t.max(0.0));
-                    k += 1;
+        && first.start_time > 0.05
+    {
+        let first_dur = (first.end_time - first.start_time).max(0.1);
+        let (tn, td) = part
+            .and_then(|p| p.measures.get(first.measure_idx))
+            .map(|m| (m.time_num, m.time_den))
+            .unwrap_or((4, 4));
+        let bpb = metric_beats_per_bar(tn, td, first.beat_quarters);
+        let beat_s = first_dur / bpb as f64;
+        if beat_s >= 0.15 {
+            let mut intro_starts = Vec::new();
+            let mut k = 1usize;
+            loop {
+                let t = first.start_time - k as f64 * beat_s;
+                if t < -0.001 {
+                    break;
                 }
-                intro_starts.reverse();
-                let total_intro = intro_starts.len();
-                for (i, st) in intro_starts.into_iter().enumerate() {
-                    let en = if i + 1 < total_intro {
-                        first.start_time - (total_intro - i - 1) as f64 * beat_s
-                    } else {
-                        first.start_time
-                    };
-                    if en > st + 0.02 {
-                        steps.push(BeatGridStep {
-                            index: steps.len(),
-                            start_s: st,
-                            end_s: en,
-                            bar: None,
-                            pass: None,
-                            beat: (i % bpb) + 1,
-                            beats_in_bar: bpb,
-                        });
-                    }
+                intro_starts.push(t.max(0.0));
+                k += 1;
+            }
+            intro_starts.reverse();
+            let total_intro = intro_starts.len();
+            for (i, st) in intro_starts.into_iter().enumerate() {
+                let en = if i + 1 < total_intro {
+                    first.start_time - (total_intro - i - 1) as f64 * beat_s
+                } else {
+                    first.start_time
+                };
+                if en > st + 0.02 {
+                    steps.push(BeatGridStep {
+                        index: steps.len(),
+                        start_s: st,
+                        end_s: en,
+                        bar: None,
+                        pass: None,
+                        beat: (i % bpb) + 1,
+                        beats_in_bar: bpb,
+                    });
                 }
             }
         }
+    }
 
     for slot in tab_slots {
         let dur = slot.end_time - slot.start_time;
@@ -350,9 +352,10 @@ pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatG
 /// timestamps otherwise.
 pub fn resolve_saved_loop_bounds(l: &SavedLoop, grid: Option<&BeatGrid>) -> (f64, f64) {
     if let (Some(g), Some(sc), Some(ec)) = (grid, l.start_coord.as_ref(), l.end_coord.as_ref())
-        && let Some((s, e)) = g.snap_coord_range(sc, ec) {
-            return (s.start_s, e.end_s);
-        }
+        && let Some((s, e)) = g.snap_coord_range(sc, ec)
+    {
+        return (s.start_s, e.end_s);
+    }
     (l.start_s, l.end_s)
 }
 
@@ -535,61 +538,62 @@ pub fn build_beat_schedule(
     duration_s: f64,
 ) -> Vec<BeatEvent> {
     if let Some(score) = tab_score
-        && !tab_slots.is_empty() {
-            let part = score.parts.get(part_idx).or_else(|| score.parts.first());
-            let mut beats = Vec::with_capacity(tab_slots.len() * 4);
+        && !tab_slots.is_empty()
+    {
+        let part = score.parts.get(part_idx).or_else(|| score.parts.first());
+        let mut beats = Vec::with_capacity(tab_slots.len() * 4);
 
-            // Extrapolate intro beats backward before bar 1 if bar 1 starts after 0.05s
-            let first = &tab_slots[0];
-            if first.start_time > 0.05 {
-                let first_dur = (first.end_time - first.start_time).max(0.1);
-                let (tn, td) = part
-                    .and_then(|p| p.measures.get(first.measure_idx))
-                    .map(|m| (m.time_num, m.time_den))
-                    .unwrap_or((4, 4));
-                let bpb = beats_per_bar(tn, td, first.beat_quarters);
-                let beat_s = first_dur / bpb as f64;
-                if beat_s >= 0.15 {
-                    let mut intro = Vec::new();
-                    let mut k: usize = 1;
-                    loop {
-                        let t = first.start_time - k as f64 * beat_s;
-                        if t < -0.001 {
-                            break;
-                        }
-                        let accent = k.is_multiple_of(bpb);
-                        intro.push(BeatEvent {
-                            time_s: t.max(0.0),
-                            accent,
-                        });
-                        k += 1;
+        // Extrapolate intro beats backward before bar 1 if bar 1 starts after 0.05s
+        let first = &tab_slots[0];
+        if first.start_time > 0.05 {
+            let first_dur = (first.end_time - first.start_time).max(0.1);
+            let (tn, td) = part
+                .and_then(|p| p.measures.get(first.measure_idx))
+                .map(|m| (m.time_num, m.time_den))
+                .unwrap_or((4, 4));
+            let bpb = beats_per_bar(tn, td, first.beat_quarters);
+            let beat_s = first_dur / bpb as f64;
+            if beat_s >= 0.15 {
+                let mut intro = Vec::new();
+                let mut k: usize = 1;
+                loop {
+                    let t = first.start_time - k as f64 * beat_s;
+                    if t < -0.001 {
+                        break;
                     }
-                    intro.reverse();
-                    beats.extend(intro);
-                }
-            }
-
-            for slot in tab_slots {
-                let dur = slot.end_time - slot.start_time;
-                if dur <= 0.05 {
-                    continue;
-                }
-                let (tn, td) = part
-                    .and_then(|p| p.measures.get(slot.measure_idx))
-                    .map(|m| (m.time_num, m.time_den))
-                    .unwrap_or((4, 4));
-                let bpb = beats_per_bar(tn, td, slot.beat_quarters);
-                let step = dur / bpb as f64;
-                for b in 0..bpb {
-                    beats.push(BeatEvent {
-                        time_s: slot.start_time + b as f64 * step,
-                        accent: b == 0,
+                    let accent = k.is_multiple_of(bpb);
+                    intro.push(BeatEvent {
+                        time_s: t.max(0.0),
+                        accent,
                     });
+                    k += 1;
                 }
+                intro.reverse();
+                beats.extend(intro);
             }
-            beats.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
-            return beats;
         }
+
+        for slot in tab_slots {
+            let dur = slot.end_time - slot.start_time;
+            if dur <= 0.05 {
+                continue;
+            }
+            let (tn, td) = part
+                .and_then(|p| p.measures.get(slot.measure_idx))
+                .map(|m| (m.time_num, m.time_den))
+                .unwrap_or((4, 4));
+            let bpb = beats_per_bar(tn, td, slot.beat_quarters);
+            let step = dur / bpb as f64;
+            for b in 0..bpb {
+                beats.push(BeatEvent {
+                    time_s: slot.start_time + b as f64 * step,
+                    accent: b == 0,
+                });
+            }
+        }
+        beats.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        return beats;
+    }
 
     let bpm = fallback_bpm.clamp(40.0, 240.0);
     let beat_s = 60.0 / bpm;
@@ -622,7 +626,12 @@ pub fn compute_onset_envelope_from_flac(path: &Path) -> Result<(Vec<f32>, f64), 
     let ch = info.channels as usize;
     let bps = info.bits_per_sample;
     if ch == 0 || (bps != 16 && bps != 24) {
-        return Err(format!("Unsupported FLAC format ch={} bps={} in {}", ch, bps, path.display()));
+        return Err(format!(
+            "Unsupported FLAC format ch={} bps={} in {}",
+            ch,
+            bps,
+            path.display()
+        ));
     }
     let scale = 1.0f32 / (1i64 << (bps - 1)) as f32;
 
@@ -718,7 +727,11 @@ fn env_peak_near(env: &[f32], hop_s: f64, t: f64, half_win_s: f64) -> f32 {
 /// Refine tab-derived beats against the real drum-stem onset envelope:
 /// 1. Detect half-time notation (e.g. 75 BPM tab on a 150 BPM rock beat) and insert midpoint beats.
 /// 2. Snap global phase offset within ±45 ms (2 ms steps) to lock straight onto real drum transients.
-pub fn refine_tab_beats_with_drums(mut beats: Vec<BeatEvent>, env: &[f32], hop_s: f64) -> Vec<BeatEvent> {
+pub fn refine_tab_beats_with_drums(
+    mut beats: Vec<BeatEvent>,
+    env: &[f32],
+    hop_s: f64,
+) -> Vec<BeatEvent> {
     if beats.len() < 4 || env.len() < 50 {
         return beats;
     }
@@ -745,7 +758,10 @@ pub fn refine_tab_beats_with_drums(mut beats: Vec<BeatEvent>, env: &[f32], hop_s
                     pairs += 1;
                 }
             }
-            if pairs > 0 && on_sum > 1e-4 && (mid_sum / pairs as f64) >= 0.45 * (on_sum / pairs as f64) {
+            if pairs > 0
+                && on_sum > 1e-4
+                && (mid_sum / pairs as f64) >= 0.45 * (on_sum / pairs as f64)
+            {
                 let mut expanded = Vec::with_capacity(beats.len() * 2);
                 for (i, &b) in beats.iter().enumerate() {
                     expanded.push(b);
@@ -1127,7 +1143,11 @@ impl PlayMetronome {
                 refine_tab_beats_with_drums(base_beats, &env, hop_s)
             } else {
                 let tracked = track_beats_from_onset_envelope(&env, hop_s);
-                if tracked.is_empty() { base_beats } else { tracked }
+                if tracked.is_empty() {
+                    base_beats
+                } else {
+                    tracked
+                }
             };
             let arc = Arc::new(refined);
             let mut st = state_ref.lock().unwrap();
@@ -1279,15 +1299,16 @@ impl PlayMetronome {
                         {
                             let mut st = state_ref.lock().unwrap();
                             if let Some(ref mut ci) = st.count_in
-                                && ci.gen_id == ci_gen {
-                                    ci.silent_elapsed_s = win_end;
-                                    if win_end >= ci.plan.total_dur_s {
-                                        st.count_in = None;
-                                        st.count_in_gen = st.count_in_gen.wrapping_add(1);
-                                        finished = true;
-                                        keep_running = st.enabled;
-                                    }
+                                && ci.gen_id == ci_gen
+                            {
+                                ci.silent_elapsed_s = win_end;
+                                if win_end >= ci.plan.total_dur_s {
+                                    st.count_in = None;
+                                    st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                                    finished = true;
+                                    keep_running = st.enabled;
                                 }
+                            }
                         }
                         if finished {
                             player.resume();
@@ -1372,8 +1393,7 @@ impl PlayMetronome {
 
                 // Continuous Play metronome mode (no active Count-In)
                 seen_ci_gen = None;
-                let Some(active_beats) =
-                    select_active_click_beats(cont_enabled, &cont_beats, None)
+                let Some(active_beats) = select_active_click_beats(cont_enabled, &cont_beats, None)
                 else {
                     break;
                 };
@@ -1444,13 +1464,14 @@ fn advance_pll_window(
         *clock_rate = base_speed;
         let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
         if let Some(b) = beats.get(lo_idx)
-            && b.time_s <= target_pos + 0.008 {
-                voices.push(ClickVoice {
-                    sound_idx: cur_sound_idx,
-                    accent: b.accent,
-                    pos: 0,
-                });
-            }
+            && b.time_s <= target_pos + 0.008
+        {
+            voices.push(ClickVoice {
+                sound_idx: cur_sound_idx,
+                accent: b.accent,
+                pos: 0,
+            });
+        }
         (target_pos, target_pos + chunk_s * base_speed)
     } else {
         let sp = stream_pos.unwrap();
@@ -1517,7 +1538,11 @@ fn render_metro_chunk(
     }
     voices.retain(|v| {
         let (hi_click, lo_click) = &click_bank[v.sound_idx];
-        let len = if v.accent { hi_click.len() } else { lo_click.len() } as isize;
+        let len = if v.accent {
+            hi_click.len()
+        } else {
+            lo_click.len()
+        } as isize;
         v.pos < len
     });
 }
@@ -1667,10 +1692,18 @@ mod tests {
         }
         let beats = track_beats_from_onset_envelope(&env, hop_s);
         assert!(beats.len() >= 35, "got {} beats", beats.len());
-        let mut dts: Vec<f64> = beats.windows(2).map(|w| w[1].time_s - w[0].time_s).collect();
+        let mut dts: Vec<f64> = beats
+            .windows(2)
+            .map(|w| w[1].time_s - w[0].time_s)
+            .collect();
         dts.sort_by(|a, b| a.total_cmp(b));
         let med = dts[dts.len() / 2];
-        assert!((med - period_s).abs() < 0.015, "med={} expected={}", med, period_s);
+        assert!(
+            (med - period_s).abs() < 0.015,
+            "med={} expected={}",
+            med,
+            period_s
+        );
     }
 
     #[test]
@@ -1682,14 +1715,28 @@ mod tests {
             let score = gp_parser::parse_tab_file(mm_tab).expect("tab mm");
             let base = gp_parser::build_playback_slots(&score);
             let anchors = vec![
-                crate::gp_parser::SyncAnchor { bar: 1, pass: 1, time: 12.63 },
-                crate::gp_parser::SyncAnchor { bar: 53, pass: 1, time: 179.03 },
+                crate::gp_parser::SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 12.63,
+                },
+                crate::gp_parser::SyncAnchor {
+                    bar: 53,
+                    pass: 1,
+                    time: 179.03,
+                },
             ];
             let timed = gp_parser::compute_slot_timings(&base, &anchors, 0.0);
             let raw_beats = build_beat_schedule(Some(&score), &timed, 3, 150.0, 210.0);
             let refined = refine_tab_beats_with_drums(raw_beats, &env, hop_s);
-            let mid_beats: Vec<_> = refined.iter().filter(|b| b.time_s >= 47.0 && b.time_s <= 59.0).collect();
-            let mut dts: Vec<f64> = mid_beats.windows(2).map(|w| w[1].time_s - w[0].time_s).collect();
+            let mid_beats: Vec<_> = refined
+                .iter()
+                .filter(|b| b.time_s >= 47.0 && b.time_s <= 59.0)
+                .collect();
+            let mut dts: Vec<f64> = mid_beats
+                .windows(2)
+                .map(|w| w[1].time_s - w[0].time_s)
+                .collect();
             dts.sort_by(|a, b| a.total_cmp(b));
             let med = dts[dts.len() / 2];
             // Expect auto double-time from 0.80s (75 BPM) to 0.40s (150 BPM)!
@@ -1704,7 +1751,9 @@ mod tests {
         }
     }
 
-    fn mk_mixed_meter_score(bar_defs: &[(i32, i32, i32, f64, f64)]) -> (TabScore, Vec<PlaybackSlot>) {
+    fn mk_mixed_meter_score(
+        bar_defs: &[(i32, i32, i32, f64, f64)],
+    ) -> (TabScore, Vec<PlaybackSlot>) {
         let mut measures = Vec::new();
         let mut slots = Vec::new();
         for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
@@ -1796,8 +1845,16 @@ mod tests {
         // Single whole bar Bar 13
         let (s1, e1) = grid
             .snap_coord_range(
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 1 },
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 4 },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 1,
+                },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 4,
+                },
             )
             .unwrap();
         assert_eq!(format_default_loop_label(s1, e1), "Bar 13");
@@ -1805,8 +1862,16 @@ mod tests {
         // Sub-bar across bars (even when supplied reversed)
         let (sr, er) = grid
             .snap_coord_range(
-                &crate::song_catalog::LoopCoord { bar: 15, pass: 1, beat: 2 },
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 3 },
+                &crate::song_catalog::LoopCoord {
+                    bar: 15,
+                    pass: 1,
+                    beat: 2,
+                },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 3,
+                },
             )
             .unwrap();
         assert!((sr.start_s - 25.0).abs() < 1e-6);
@@ -1816,8 +1881,16 @@ mod tests {
         // Single beat Bar 13.2
         let (sb, eb) = grid
             .snap_coord_range(
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 2 },
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 2 },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 2,
+                },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 2,
+                },
             )
             .unwrap();
         assert!((sb.start_s - 24.5).abs() < 1e-6);
@@ -1827,10 +1900,7 @@ mod tests {
 
     #[test]
     fn test_beat_grid_step_start_end_clamping() {
-        let (score, slots) = mk_mixed_meter_score(&[
-            (1, 4, 4, 0.0, 2.0),
-            (2, 5, 8, 2.0, 3.25),
-        ]);
+        let (score, slots) = mk_mixed_meter_score(&[(1, 4, 4, 0.0, 2.0), (2, 5, 8, 2.0, 3.25)]);
         let grid = build_beat_grid_from_tabs(&score, &slots, 0, 3.25);
 
         // Start at Bar 1 beat 4 (1.5s), End at Bar 2 beat 1 (2.25s)
@@ -1858,12 +1928,30 @@ mod tests {
     #[test]
     fn test_beat_grid_drum_onset_fallback() {
         let beats = vec![
-            BeatEvent { time_s: 0.0, accent: true },
-            BeatEvent { time_s: 0.5, accent: false },
-            BeatEvent { time_s: 1.0, accent: false },
-            BeatEvent { time_s: 1.5, accent: false },
-            BeatEvent { time_s: 2.0, accent: true },
-            BeatEvent { time_s: 2.5, accent: false },
+            BeatEvent {
+                time_s: 0.0,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 0.5,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 1.0,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 1.5,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 2.0,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 2.5,
+                accent: false,
+            },
         ];
         let grid = build_beat_grid_from_beats(&beats, 3.0);
         assert!(!grid.has_tabs);
@@ -1883,10 +1971,10 @@ mod tests {
     #[test]
     fn test_plan_loop_count_in_audio_silent_and_zero_fallback() {
         let (score, slots) = mk_mixed_meter_score(&[
-            (1, 4, 4, 0.0, 2.0),   // 4 beats @ 0.5s (bar dur 2.0s)
-            (2, 4, 4, 2.0, 4.0),   // 4 beats @ 0.5s (bar dur 2.0s)
-            (3, 7, 4, 4.0, 7.5),   // 7 beats @ 0.5s (bar dur 3.5s)
-            (4, 5, 8, 7.5, 8.75),  // 5 beats @ 0.25s (bar dur 1.25s)
+            (1, 4, 4, 0.0, 2.0),    // 4 beats @ 0.5s (bar dur 2.0s)
+            (2, 4, 4, 2.0, 4.0),    // 4 beats @ 0.5s (bar dur 2.0s)
+            (3, 7, 4, 4.0, 7.5),    // 7 beats @ 0.5s (bar dur 3.5s)
+            (4, 5, 8, 7.5, 8.75),   // 5 beats @ 0.25s (bar dur 1.25s)
             (5, 6, 8, 8.75, 10.25), // 6 beats @ 0.25s (bar dur 1.5s)
         ]);
         let grid = build_beat_grid_from_tabs(&score, &slots, 0, 10.25);
@@ -1992,10 +2080,19 @@ mod tests {
 
     #[test]
     fn test_select_active_click_beats_count_in_always_fires_and_no_double_click() {
-        let continuous = vec![BeatEvent { time_s: 2.0, accent: true }];
+        let continuous = vec![BeatEvent {
+            time_s: 2.0,
+            accent: true,
+        }];
         let count_in = vec![
-            BeatEvent { time_s: 0.0, accent: true },
-            BeatEvent { time_s: 0.5, accent: false },
+            BeatEvent {
+                time_s: 0.0,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 0.5,
+                accent: false,
+            },
         ];
 
         // Continuous OFF, no Count-In -> silent
@@ -2031,8 +2128,16 @@ mod tests {
             label: "Bar 2".to_string(),
             start_s: 2.0,
             end_s: 4.0,
-            start_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 1 }),
-            end_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 4 }),
+            start_coord: Some(LoopCoord {
+                bar: 2,
+                pass: 1,
+                beat: 1,
+            }),
+            end_coord: Some(LoopCoord {
+                bar: 2,
+                pass: 1,
+                beat: 4,
+            }),
         };
         assert_eq!(
             resolve_saved_loop_bounds(&with_coords, Some(&grid_shifted)),
@@ -2060,8 +2165,16 @@ mod tests {
             label: "Missing".to_string(),
             start_s: 8.0,
             end_s: 10.0,
-            start_coord: Some(LoopCoord { bar: 99, pass: 1, beat: 1 }),
-            end_coord: Some(LoopCoord { bar: 100, pass: 1, beat: 4 }),
+            start_coord: Some(LoopCoord {
+                bar: 99,
+                pass: 1,
+                beat: 1,
+            }),
+            end_coord: Some(LoopCoord {
+                bar: 100,
+                pass: 1,
+                beat: 4,
+            }),
         };
         assert_eq!(
             resolve_saved_loop_bounds(&missing_bar, Some(&grid_shifted)),
@@ -2076,13 +2189,23 @@ mod tests {
         for speed in [0.5, 1.5] {
             let mut sp = None;
             let mut rate = 1.0;
-            let (s0, e0) = advance_pll_window(10.0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
+            let (s0, e0) = advance_pll_window(
+                10.0,
+                chunk_s,
+                speed,
+                &mut sp,
+                &mut rate,
+                &mut voices,
+                &[],
+                0,
+            );
             assert!((s0 - 10.0).abs() < 1e-9);
             assert!(((e0 - s0) - chunk_s * speed).abs() < 1e-9);
             assert!((rate - speed).abs() < 1e-9);
 
             // Follow-up chunk stays locked smoothly around `speed` without resetting
-            let (s1, e1) = advance_pll_window(e0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
+            let (s1, e1) =
+                advance_pll_window(e0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
             assert!((s1 - e0).abs() < 1e-9);
             assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);
             assert!((rate - speed).abs() < 1e-4);

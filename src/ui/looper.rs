@@ -7,7 +7,12 @@ pub(super) fn current_tab_beat_grid(a: &App) -> Option<metronome::BeatGrid> {
         a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
     };
     if let (Some(score), false) = (a.tab_score.as_ref(), a.tab_slots.is_empty()) {
-        Some(metronome::build_beat_grid_from_tabs(score, &a.tab_slots, a.tab_part_idx, dur))
+        Some(metronome::build_beat_grid_from_tabs(
+            score,
+            &a.tab_slots,
+            a.tab_part_idx,
+            dur,
+        ))
     } else {
         None
     }
@@ -74,7 +79,10 @@ pub(super) fn update_loop_controls(a: &App) {
         &a.loop_start_plus_btn,
         &a.loop_end_minus_btn,
         &a.loop_end_plus_btn,
-    ].into_iter().flatten() {
+    ]
+    .into_iter()
+    .flatten()
+    {
         b.set_sensitive(has_sel);
     }
     if let Some(ref pb) = a.loop_power_btn {
@@ -353,7 +361,8 @@ pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
         a.last_loop_check_pos = None;
         a.player.clear_ab_loop(true);
     }
-    a.player.set_speed(effective_playback_speed(a.loop_enabled, a.loop_speed));
+    a.player
+        .set_speed(effective_playback_speed(a.loop_enabled, a.loop_speed));
     update_loop_controls(a);
     refresh_loop_btn(a);
     refresh_tab_loop_widgets(a);
@@ -689,14 +698,13 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
             false,
             None,
         ),
-        TabLoopPick::PickStart => (
-            "Pick start beat…".to_string(),
-            true,
-            false,
-            true,
-            None,
-        ),
-        TabLoopPick::PickEnd { bar_num, beat, start_t, end_t } => (
+        TabLoopPick::PickStart => ("Pick start beat…".to_string(), true, false, true, None),
+        TabLoopPick::PickEnd {
+            bar_num,
+            beat,
+            start_t,
+            end_t,
+        } => (
             format!("Bar {}.{} → pick end…", bar_num, beat),
             true,
             false,
@@ -767,7 +775,18 @@ pub(super) fn ensure_tabs_for_saved_loops(a: &mut App) {
 }
 
 pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, scene_box, scene_row, loops, selected_id, loop_enabled, editing_id, markers, dur, tab_grid) = {
+    let (
+        rows_box,
+        scene_box,
+        scene_row,
+        loops,
+        selected_id,
+        loop_enabled,
+        editing_id,
+        markers,
+        dur,
+        tab_grid,
+    ) = {
         let mut a = app.borrow_mut();
         let Some(rb) = a.loop_rows_box.clone() else {
             return;
@@ -867,8 +886,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
                     .build();
                 name_lbl.add_css_class("loop-name");
-                let (res_s, res_e) =
-                    metronome::resolve_saved_loop_bounds(item, tab_grid.as_ref());
+                let (res_s, res_e) = metronome::resolve_saved_loop_bounds(item, tab_grid.as_ref());
                 let time_lbl = Label::builder()
                     .label(format!("{}–{}", fmt_time(res_s), fmt_time(res_e)))
                     .xalign(1.0)
@@ -924,7 +942,10 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 chip.set_focusable(false);
                 chip.set_focus_on_click(false);
                 let cbox = gtk4::Box::new(Orientation::Horizontal, 4);
-                let dot = Label::builder().label(m.scene.to_string()).xalign(0.5).build();
+                let dot = Label::builder()
+                    .label(m.scene.to_string())
+                    .xalign(0.5)
+                    .build();
                 dot.add_css_class("loop-scene-dot");
                 dot.add_css_class(&format!("sc-on-{}", m.scene));
                 let t_lbl = Label::builder().label(fmt_time(st_t)).build();
@@ -942,7 +963,6 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,8 +972,8 @@ mod tests {
         // Mixed-meter grid shifted by +1.0s offset (e.g. after a Sync Anchor or offset update)
         let grid = mk_test_tabs_grid(
             &[
-                (1, 4, 4, 1.0, 3.0),   // 4 beats @ 0.5s
-                (2, 5, 8, 3.0, 4.25),  // 5 beats @ 0.25s
+                (1, 4, 4, 1.0, 3.0),  // 4 beats @ 0.5s
+                (2, 5, 8, 3.0, 4.25), // 5 beats @ 0.25s
             ],
             5.0,
         );
@@ -963,8 +983,16 @@ mod tests {
             label: "Bar 1.1 – 2.2".to_string(),
             start_s: 0.0,
             end_s: 2.5,
-            start_coord: Some(LoopCoord { bar: 1, pass: 1, beat: 1 }),
-            end_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 2 }),
+            start_coord: Some(LoopCoord {
+                bar: 1,
+                pass: 1,
+                beat: 1,
+            }),
+            end_coord: Some(LoopCoord {
+                bar: 2,
+                pass: 1,
+                beat: 2,
+            }),
         };
 
         // Nudging end +1 beat steps from Bar 2 beat 2 -> Bar 2 beat 3 on the shifted 5/8 bar
@@ -973,11 +1001,19 @@ mod tests {
         assert!((nudged_end.end_s - 3.75).abs() < 1e-6);
         assert_eq!(
             nudged_end.start_coord,
-            Some(LoopCoord { bar: 1, pass: 1, beat: 1 })
+            Some(LoopCoord {
+                bar: 1,
+                pass: 1,
+                beat: 1
+            })
         );
         assert_eq!(
             nudged_end.end_coord,
-            Some(LoopCoord { bar: 2, pass: 1, beat: 3 })
+            Some(LoopCoord {
+                bar: 2,
+                pass: 1,
+                beat: 3
+            })
         );
 
         // Nudging start +1 beat steps from Bar 1 beat 1 -> Bar 1 beat 2 preserving coords
@@ -986,11 +1022,19 @@ mod tests {
         assert!((nudged_start.end_s - 3.75).abs() < 1e-6);
         assert_eq!(
             nudged_start.start_coord,
-            Some(LoopCoord { bar: 1, pass: 1, beat: 2 })
+            Some(LoopCoord {
+                bar: 1,
+                pass: 1,
+                beat: 2
+            })
         );
         assert_eq!(
             nudged_start.end_coord,
-            Some(LoopCoord { bar: 2, pass: 1, beat: 3 })
+            Some(LoopCoord {
+                bar: 2,
+                pass: 1,
+                beat: 3
+            })
         );
 
         // Fallback drum-onset/default grid continues to work without coords
@@ -1009,5 +1053,4 @@ mod tests {
         assert_eq!(fb_nudged.start_coord, None);
         assert_eq!(fb_nudged.end_coord, None);
     }
-
 }

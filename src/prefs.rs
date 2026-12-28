@@ -1,6 +1,6 @@
 use crate::rec_audio::MetronomeSound;
 use crate::util::atomic_write_json;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -279,7 +279,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_prefs(&state_file).metronome_volume, 100);
-        assert_eq!(load_prefs(&state_file).metronome_sound, MetronomeSound::Cowbell);
+        assert_eq!(
+            load_prefs(&state_file).metronome_sound,
+            MetronomeSound::Cowbell
+        );
 
         save_prefs(
             &state_file,
@@ -291,7 +294,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_prefs(&state_file).metronome_volume, 0);
-        assert_eq!(load_prefs(&state_file).metronome_sound, MetronomeSound::Rimshot);
+        assert_eq!(
+            load_prefs(&state_file).metronome_sound,
+            MetronomeSound::Rimshot
+        );
 
         // Legacy state.json missing metronome_sound defaults safely to Woodblock
         fs::write(
@@ -362,7 +368,11 @@ mod tests {
         let state_file = dir.join("state.json");
 
         assert_eq!(UserPrefs::default().last_preset_set_id, "");
-        fs::write(&state_file, r#"{"last_song":"pneuma","last_preset_uuid":"u1"}"#).unwrap();
+        fs::write(
+            &state_file,
+            r#"{"last_song":"pneuma","last_preset_uuid":"u1"}"#,
+        )
+        .unwrap();
         let legacy = load_prefs(&state_file);
         assert_eq!(legacy.last_song, "pneuma");
         assert_eq!(legacy.last_preset_uuid, "u1");
@@ -404,7 +414,10 @@ mod tests {
         let dir = mk_temp_dir("practice_latency");
         let state_file = dir.join("state.json");
 
-        assert_eq!(UserPrefs::default().practice_latency_ms, DEFAULT_PRACTICE_LATENCY_MS);
+        assert_eq!(
+            UserPrefs::default().practice_latency_ms,
+            DEFAULT_PRACTICE_LATENCY_MS
+        );
         assert_eq!(DEFAULT_PRACTICE_LATENCY_MS, 0);
 
         // Missing file defaults to 0

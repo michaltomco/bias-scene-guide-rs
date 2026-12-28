@@ -1,12 +1,10 @@
 use crate::audio_settings::AudioMixSettings;
-use crate::rec_audio::{
-    MetronomeSound, PreparedSlotLayout, WaveformPeaks, REC_CHUNK_FRAMES, SR,
-};
+use crate::rec_audio::{MetronomeSound, PreparedSlotLayout, REC_CHUNK_FRAMES, SR, WaveformPeaks};
 use crate::rec_store::{RecordingLoop, RecordingSession, TakeRecord};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -422,7 +420,11 @@ impl PreviewPlayer {
             let mut last_ui = Instant::now() - Duration::from_secs(1);
 
             while pos < n && !stop_flag.load(Ordering::Acquire) {
-                let backing = if mix_backing { Some(live.get_backing()) } else { None };
+                let backing = if mix_backing {
+                    Some(live.get_backing())
+                } else {
+                    None
+                };
                 let vol = live.settings.effective_volume() * 0.55;
                 let end = (pos + REC_CHUNK_FRAMES).min(n);
 
@@ -552,7 +554,10 @@ impl LoopRecorderEngine {
                         "--channels=1",
                         "--latency=20ms",
                         "-P",
-                        &format!("node.name={} stream.capture.sink=false node.autoconnect=false", rec_node),
+                        &format!(
+                            "node.name={} stream.capture.sink=false node.autoconnect=false",
+                            rec_node
+                        ),
                         "-",
                     ])
                     .stdout(Stdio::piped())
@@ -574,7 +579,11 @@ impl LoopRecorderEngine {
                     }
                     if let Ok(out) = Command::new("pw-link").arg("-i").output() {
                         let text = String::from_utf8_lossy(&out.stdout);
-                        if let Some(m) = text.lines().map(|l| l.trim()).find(|p| p.starts_with(&prefix)) {
+                        if let Some(m) = text
+                            .lines()
+                            .map(|l| l.trim())
+                            .find(|p| p.starts_with(&prefix))
+                        {
                             in_port = Some(m.to_string());
                             break;
                         }
@@ -584,7 +593,9 @@ impl LoopRecorderEngine {
                 if stop_flag.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                let in_port = in_port.ok_or_else(|| "Timed out waiting for PipeWire DI recorder port.".to_string())?;
+                let in_port = in_port.ok_or_else(|| {
+                    "Timed out waiting for PipeWire DI recorder port.".to_string()
+                })?;
 
                 let link_status = Command::new("pw-link")
                     .args([&di_port, &in_port])
@@ -911,8 +922,10 @@ mod tests {
     #[test]
     fn test_run_take_saver_saved_only() {
         let (tx, rx) = mpsc::channel();
-        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5)).unwrap();
-        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5)).unwrap();
+        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5))
+            .unwrap();
+        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5))
+            .unwrap();
         drop(tx);
 
         let mut next = 0i32;
@@ -926,7 +939,13 @@ mod tests {
             |ev| events.push(ev),
         );
 
-        assert_eq!(outcomes, SaveOutcomes { saved: 2, failed: 0 });
+        assert_eq!(
+            outcomes,
+            SaveOutcomes {
+                saved: 2,
+                failed: 0
+            }
+        );
         assert_eq!(events.len(), 2);
         assert!(matches!(
             &events[0],
@@ -947,8 +966,10 @@ mod tests {
     #[test]
     fn test_run_take_saver_failed_only() {
         let (tx, rx) = mpsc::channel();
-        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5)).unwrap();
-        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5)).unwrap();
+        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5))
+            .unwrap();
+        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5))
+            .unwrap();
         drop(tx);
 
         let mut events = Vec::new();
@@ -958,7 +979,13 @@ mod tests {
             |ev| events.push(ev),
         );
 
-        assert_eq!(outcomes, SaveOutcomes { saved: 0, failed: 2 });
+        assert_eq!(
+            outcomes,
+            SaveOutcomes {
+                saved: 0,
+                failed: 2
+            }
+        );
         assert_eq!(events.len(), 2);
         assert!(matches!(
             &events[0],
@@ -978,9 +1005,12 @@ mod tests {
     #[test]
     fn test_run_take_saver_mixed_does_not_count_failed_as_saved() {
         let (tx, rx) = mpsc::channel();
-        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5)).unwrap();
-        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5)).unwrap();
-        tx.send(("scene_01".to_string(), vec![0.3; 8], 0.5)).unwrap();
+        tx.send(("scene_01".to_string(), vec![0.1; 8], 0.5))
+            .unwrap();
+        tx.send(("scene_01".to_string(), vec![0.2; 8], 0.5))
+            .unwrap();
+        tx.send(("scene_01".to_string(), vec![0.3; 8], 0.5))
+            .unwrap();
         drop(tx);
 
         let mut attempt = 0usize;
@@ -999,7 +1029,13 @@ mod tests {
             |ev| events.push(ev),
         );
 
-        assert_eq!(outcomes, SaveOutcomes { saved: 2, failed: 1 });
+        assert_eq!(
+            outcomes,
+            SaveOutcomes {
+                saved: 2,
+                failed: 1
+            }
+        );
         assert_eq!(events.len(), 3);
         assert!(matches!(
             &events[0],
@@ -1028,12 +1064,32 @@ mod tests {
         drop(rx); // simulate exited/panicked saver thread
 
         let mut dropped = 0usize;
-        enqueue_take(&tx, ("scene_01".to_string(), vec![0.1; 4], 0.5), &mut dropped);
-        enqueue_take(&tx, ("scene_01".to_string(), vec![0.2; 4], 0.5), &mut dropped);
+        enqueue_take(
+            &tx,
+            ("scene_01".to_string(), vec![0.1; 4], 0.5),
+            &mut dropped,
+        );
+        enqueue_take(
+            &tx,
+            ("scene_01".to_string(), vec![0.2; 4], 0.5),
+            &mut dropped,
+        );
         assert_eq!(dropped, 2);
 
-        let merged = merge_dropped_saves(SaveOutcomes { saved: 1, failed: 1 }, dropped);
-        assert_eq!(merged, SaveOutcomes { saved: 1, failed: 3 });
+        let merged = merge_dropped_saves(
+            SaveOutcomes {
+                saved: 1,
+                failed: 1,
+            },
+            dropped,
+        );
+        assert_eq!(
+            merged,
+            SaveOutcomes {
+                saved: 1,
+                failed: 3
+            }
+        );
 
         assert_eq!(
             format_failed_saves_suffix(2, Some("disk full")),

@@ -1,10 +1,10 @@
 use super::{
-    clamp_speed, clamp_transpose, has_runnable_actions, has_runnable_dirty, transpose_ipc_cmd,
-    MpvState, PendingLoad, SharedMpv, TransportAction, POLL_INTERVAL_PAUSED_MS,
-    POLL_INTERVAL_PLAYING_MS, POST_SEEK_STALE_TOLERANCE_SEC,
+    MpvState, POLL_INTERVAL_PAUSED_MS, POLL_INTERVAL_PLAYING_MS, POST_SEEK_STALE_TOLERANCE_SEC,
+    PendingLoad, SharedMpv, TransportAction, clamp_speed, clamp_transpose, has_runnable_actions,
+    has_runnable_dirty, transpose_ipc_cmd,
 };
-use crate::song_catalog::{track_title, ALL_TRACK_MODES};
-use serde_json::{json, Value};
+use crate::song_catalog::{ALL_TRACK_MODES, track_title};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,7 +26,6 @@ pub(super) trait MpvTransport: Send {
     fn send(&mut self, command: &Value, timeout_ms: u64) -> Option<Value>;
     fn shutdown(&mut self);
 }
-
 
 enum WorkerTask {
     Shutdown,
@@ -81,10 +80,11 @@ pub(super) fn worker_loop(shared: Arc<SharedMpv>, transport: &mut dyn MpvTranspo
                     break WorkerTask::DirtyProps;
                 }
                 if has_runnable_actions(&st)
-                    && let Some(action) = st.actions.pop_front() {
-                        st.worker_busy = true;
-                        break WorkerTask::Action(action);
-                    }
+                    && let Some(action) = st.actions.pop_front()
+                {
+                    st.worker_busy = true;
+                    break WorkerTask::Action(action);
+                }
                 if st.ready {
                     let now = Instant::now();
                     if st.force_poll || now >= next_poll_at {
@@ -175,7 +175,10 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
             transport.send(&json!(["set_property", "ab-loop-a", "no"]), 300);
             transport.send(&json!(["set_property", "ab-loop-b", "no"]), 300);
             transport.send(&json!(["set_property", "loop-file", "no"]), 300);
-            transport.send(&json!(["set_property", "audio-pitch-correction", true]), 300);
+            transport.send(
+                &json!(["set_property", "audio-pitch-correction", true]),
+                300,
+            );
             transport.send(&json!(["set_property", "speed", speed]), 300);
             transport.send(&transpose_ipc_cmd(transpose), 300);
         }
@@ -259,7 +262,10 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
     }) else {
         return;
     };
-    transport.send(&json!(["set_property", "audio-pitch-correction", true]), 300);
+    transport.send(
+        &json!(["set_property", "audio-pitch-correction", true]),
+        300,
+    );
     transport.send(&json!(["set_property", "speed", speed]), 300);
 
     let Some(transpose) = take_prop_for_load(shared, load.load_gen, |st| {
@@ -270,7 +276,11 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
     };
     transport.send(&transpose_ipc_cmd(transpose), 300);
 
-    let Some(full_path) = load.tracks.get("full").or_else(|| load.tracks.values().next()) else {
+    let Some(full_path) = load
+        .tracks
+        .get("full")
+        .or_else(|| load.tracks.values().next())
+    else {
         let mut st = shared.state.lock().unwrap();
         if st.load_gen == load.load_gen {
             st.loading = false;
@@ -290,11 +300,12 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
         }
         if let Some(res) = transport.send(&json!(["get_property", "duration"]), 250)
             && res.get("error").and_then(|v| v.as_str()) == Some("success")
-                && let Some(d) = res.get("data").and_then(|v| v.as_f64())
-                    && d > 0.0 {
-                        dur = d;
-                        break;
-                    }
+            && let Some(d) = res.get("data").and_then(|v| v.as_f64())
+            && d > 0.0
+        {
+            dur = d;
+            break;
+        }
         let st = shared.state.lock().unwrap();
         if st.shutdown || st.load_gen != load.load_gen {
             return;
@@ -405,7 +416,10 @@ fn worker_flush_dirty_props(shared: &SharedMpv, transport: &mut dyn MpvTransport
         transport.send(&json!(["set_property", "mute", m]), 300);
     }
     if let Some(s) = speed {
-        transport.send(&json!(["set_property", "audio-pitch-correction", true]), 300);
+        transport.send(
+            &json!(["set_property", "audio-pitch-correction", true]),
+            300,
+        );
         transport.send(&json!(["set_property", "speed", s]), 300);
     }
     if let Some(t) = transpose {
@@ -501,39 +515,41 @@ fn worker_poll_once(shared: &SharedMpv, transport: &mut dyn MpvTransport) {
         }
         if let Some(ref r) = pos_r
             && r.get("error").and_then(|v| v.as_str()) == Some("success")
-                && let Some(d) = r.get("data").and_then(|v| v.as_f64()) {
-                    let stale = match (st.seek_guard_until, st.seek_target) {
-                        (Some(until), Some(tgt)) if Instant::now() < until => {
-                            (d - tgt).abs() > POST_SEEK_STALE_TOLERANCE_SEC
-                        }
-                        _ => false,
-                    };
-                    if !stale {
-                        st.seek_guard_until = None;
-                        st.seek_target = None;
-                        st.pos = d;
-                        st.pos_mono = t_sample;
-                        st.has_pos_mono = true;
-                    }
+            && let Some(d) = r.get("data").and_then(|v| v.as_f64())
+        {
+            let stale = match (st.seek_guard_until, st.seek_target) {
+                (Some(until), Some(tgt)) if Instant::now() < until => {
+                    (d - tgt).abs() > POST_SEEK_STALE_TOLERANCE_SEC
                 }
+                _ => false,
+            };
+            if !stale {
+                st.seek_guard_until = None;
+                st.seek_target = None;
+                st.pos = d;
+                st.pos_mono = t_sample;
+                st.has_pos_mono = true;
+            }
+        }
         if let Some(ref r) = pause_r
             && r.get("error").and_then(|v| v.as_str()) == Some("success")
-                && let Some(paused) = r.get("data").and_then(|v| v.as_bool()) {
-                    st.playing = !paused;
-                }
+            && let Some(paused) = r.get("data").and_then(|v| v.as_bool())
+        {
+            st.playing = !paused;
+        }
         if let Some(ref r) = eof_r
             && r.get("error").and_then(|v| v.as_str()) == Some("success")
-                && r.get("data").and_then(|v| v.as_bool()) == Some(true)
-            {
-                if let (Some(a), true) = (st.loop_a, st.playing) {
-                    st.pos = a;
-                    st.pos_mono = Instant::now();
-                    st.has_pos_mono = true;
-                    wrap_loop_a = Some(a);
-                } else {
-                    st.playing = false;
-                }
+            && r.get("data").and_then(|v| v.as_bool()) == Some(true)
+        {
+            if let (Some(a), true) = (st.loop_a, st.playing) {
+                st.pos = a;
+                st.pos_mono = Instant::now();
+                st.has_pos_mono = true;
+                wrap_loop_a = Some(a);
+            } else {
+                st.playing = false;
             }
+        }
     }
     if let Some(a) = wrap_loop_a {
         transport.send(&json!(["seek", a, "absolute", "exact"]), 300);
@@ -545,7 +561,7 @@ fn worker_poll_once(shared: &SharedMpv, transport: &mut dyn MpvTransport) {
 mod tests {
     use super::*;
     use crate::mpv::{
-        push_action, transpose_af_spec, MpvPlayer, DEFAULT_SPEED, DEFAULT_TRANSPOSE, MAX_TRANSPOSE,
+        DEFAULT_SPEED, DEFAULT_TRANSPOSE, MAX_TRANSPOSE, MpvPlayer, push_action, transpose_af_spec,
     };
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::Mutex;
@@ -577,8 +593,7 @@ mod tests {
 
     type EnsureStartedHook =
         Box<dyn FnMut(&dyn Fn(Duration) -> bool, &mut FakeMpvState) -> Option<bool> + Send>;
-    type SendHook =
-        Box<dyn FnMut(&Value, &mut FakeMpvState) -> Option<Option<Value>> + Send>;
+    type SendHook = Box<dyn FnMut(&Value, &mut FakeMpvState) -> Option<Option<Value>> + Send>;
 
     struct FakeMpvState {
         alive: bool,
@@ -818,7 +833,11 @@ mod tests {
             .filter_map(|c| c[2].as_i64())
             .collect();
 
-        assert_eq!(vols, vec![30.0, 90.0], "volume burst must coalesce to latest");
+        assert_eq!(
+            vols,
+            vec![30.0, 90.0],
+            "volume burst must coalesce to latest"
+        );
         assert_eq!(mutes, vec![true], "mute burst must coalesce to latest");
         assert_eq!(speeds, vec![1.25], "speed burst must coalesce to latest");
         assert_eq!(
@@ -826,15 +845,20 @@ mod tests {
             vec![&json!(["af", "remove", "@transpose"])],
             "transpose burst must coalesce to latest"
         );
-        assert_eq!(aids, vec![3], "mode burst must coalesce to latest (bass aid=3)");
+        assert_eq!(
+            aids,
+            vec![3],
+            "mode burst must coalesce to latest (bass aid=3)"
+        );
         p.stop_and_close();
     }
 
     #[test]
     fn test_worker_load_song_does_not_clobber_concurrent_property_updates() {
         let (p, fake) = make_fake_player();
-        let (pause_rx, release_tx) =
-            install_one_shot_gate(&fake, |cmd| cmd == &json!(["set_property", "loop-file", "no"]));
+        let (pause_rx, release_tx) = install_one_shot_gate(&fake, |cmd| {
+            cmd == &json!(["set_property", "loop-file", "no"])
+        });
 
         p.load_song("song-a", sample_tracks(), 60.0);
         pause_rx
@@ -966,9 +990,8 @@ mod tests {
         fake.lock().unwrap().commands.clear();
 
         // Pause worker briefly by holding the first command while enqueueing causal sequence.
-        let (entered_rx, release_tx) = install_one_shot_gate(&fake, |cmd| {
-            cmd == &json!(["set_property", "volume", 65.0])
-        });
+        let (entered_rx, release_tx) =
+            install_one_shot_gate(&fake, |cmd| cmd == &json!(["set_property", "volume", 65.0]));
 
         p.set_volume(65.0);
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1242,7 +1265,10 @@ mod tests {
         p.trigger_poll();
 
         let snap = p.snapshot();
-        assert!(!snap.playing, "unexpected exit must immediately clear playing");
+        assert!(
+            !snap.playing,
+            "unexpected exit must immediately clear playing"
+        );
         {
             let st = p.inner.shared.state.lock().unwrap();
             assert!(!st.alive);
@@ -1399,7 +1425,10 @@ mod tests {
         );
         let cmds = fake.lock().unwrap().commands.clone();
         let loads: Vec<&Value> = cmds.iter().filter(|c| c[0] == json!("loadfile")).collect();
-        assert_eq!(loads, vec![&json!(["loadfile", "/tmp/song-b.wav", "replace"])]);
+        assert_eq!(
+            loads,
+            vec![&json!(["loadfile", "/tmp/song-b.wav", "replace"])]
+        );
         assert!(p.inner.shared.state.lock().unwrap().ready);
         p.stop_and_close();
     }

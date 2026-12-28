@@ -1,9 +1,17 @@
-use crate::gp_parser::{locate_time, pick_slot_for_measure, transpose_tuning_labels, PlaybackSlot, TabPart};
+use crate::gp_parser::{
+    PlaybackSlot, TabPart, locate_time, pick_slot_for_measure, transpose_tuning_labels,
+};
 use crate::metronome::metric_beats_per_bar;
-use gtk4::cairo::{Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, LinearGradient, SurfaceType};
+use gtk4::cairo::{
+    Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, LinearGradient,
+    SurfaceType,
+};
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{DrawingArea, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags, GestureClick, PropagationPhase, ScrolledWindow, StateFlags};
+use gtk4::{
+    DrawingArea, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags,
+    GestureClick, PropagationPhase, ScrolledWindow, StateFlags,
+};
 use pangocairo::functions::{create_layout, show_layout};
 use pangocairo::pango::{FontDescription, Layout};
 use std::cell::RefCell;
@@ -213,7 +221,11 @@ fn draw_text(
 
 #[inline]
 fn cell_pad_l(unroll: bool, cell: &CellBox) -> f64 {
-    if !unroll && cell.repeat_start { 18.0 } else { 12.0 }
+    if !unroll && cell.repeat_start {
+        18.0
+    } else {
+        12.0
+    }
 }
 
 #[inline]
@@ -230,7 +242,11 @@ fn bar_x_span(unroll: bool, cell: &CellBox, next: Option<&CellBox>) -> (f64, f64
 fn beat_x(unroll: bool, cell: &CellBox, start_frac: f64, next: Option<&CellBox>) -> f64 {
     let (x0, x1) = bar_x_span(unroll, cell, next);
     let x = x0 + start_frac.clamp(0.0, 1.0) * (x1 - x0);
-    let rm = if !unroll && cell.repeat_end >= 2 { 14.0 } else { 8.0 };
+    let rm = if !unroll && cell.repeat_end >= 2 {
+        14.0
+    } else {
+        8.0
+    };
     x.min(cell.x + cell.w - rm)
 }
 
@@ -313,7 +329,12 @@ fn cell_loop_span(
     }
     let (first_st, first_en, last_st, last_en) = if unroll && cell.slot_idx.is_some() {
         if cell.slot_end > la + LOOP_TOL && cell.slot_start < lb - LOOP_TOL {
-            (cell.slot_start, cell.slot_end, cell.slot_start, cell.slot_end)
+            (
+                cell.slot_start,
+                cell.slot_end,
+                cell.slot_start,
+                cell.slot_end,
+            )
         } else {
             return None;
         }
@@ -327,7 +348,12 @@ fn cell_loop_span(
             .rev()
             .find(|s| s.end_time > la + LOOP_TOL && s.start_time < lb - LOOP_TOL)
             .unwrap_or(first);
-        (first.start_time, first.end_time, last.start_time, last.end_time)
+        (
+            first.start_time,
+            first.end_time,
+            last.start_time,
+            last.end_time,
+        )
     };
     let first_dur = (first_en - first_st).max(1e-6);
     let last_dur = (last_en - last_st).max(1e-6);
@@ -490,7 +516,12 @@ fn draw_fret_note(
     let dx = x - tw as f64 / 2.0;
     let dy = y - th as f64 / 2.0;
     bg_cr.set_source_rgba(bg_rgba.0, bg_rgba.1, bg_rgba.2, bg_rgba.3);
-    bg_cr.rectangle(dx - pad_x, dy + 2.0, tw as f64 + pad_x * 2.0, (th as f64 - 4.0).max(2.0));
+    bg_cr.rectangle(
+        dx - pad_x,
+        dy + 2.0,
+        tw as f64 + pad_x * 2.0,
+        (th as f64 - 4.0).max(2.0),
+    );
     let _ = bg_cr.fill();
     fg_cr.set_source_rgba(14.0 / 255.0, 14.0 / 255.0, 14.0 / 255.0, 0.82);
     for (ox, oy) in [(-0.8, 0.0), (0.8, 0.0), (0.0, -0.8), (0.0, 0.8)] {
@@ -557,18 +588,45 @@ fn draw_row_static(
     let first = &row[0];
     if is_fretted {
         let labels = transpose_tuning_labels(part, transpose);
-        let col = if transpose != 0 { COL_ORANGE } else { COL_TUNING };
+        let col = if transpose != 0 {
+            COL_ORANGE
+        } else {
+            COL_TUNING
+        };
         for s_idx in 0..line_count {
             let sy = first.staff_y + s_idx as f64 * spacing;
             if let Some(t_lbl) = labels.get(s_idx)
-                && !t_lbl.is_empty() {
-                    draw_text(cr, layout, t_lbl, &fonts.tuning, PAD_X + TUNING_GUTTER - 6.0, sy, col, 2, None, 0.0);
-                }
+                && !t_lbl.is_empty()
+            {
+                draw_text(
+                    cr,
+                    layout,
+                    t_lbl,
+                    &fonts.tuning,
+                    PAD_X + TUNING_GUTTER - 6.0,
+                    sy,
+                    col,
+                    2,
+                    None,
+                    0.0,
+                );
+            }
         }
     } else {
         for (s_idx, lbl) in ["HI", "MD", "LO"].iter().enumerate() {
             let sy = first.staff_y + s_idx as f64 * spacing;
-            draw_text(cr, layout, lbl, &fonts.tuning, PAD_X + TUNING_GUTTER - 6.0, sy, COL_TUNING, 2, None, 0.0);
+            draw_text(
+                cr,
+                layout,
+                lbl,
+                &fonts.tuning,
+                PAD_X + TUNING_GUTTER - 6.0,
+                sy,
+                COL_TUNING,
+                2,
+                None,
+                0.0,
+            );
         }
     }
 
@@ -579,14 +637,24 @@ fn draw_row_static(
         let nxt = row.get(idx_in_row + 1);
 
         cr.set_source_rgba(BG_ROW_BAND.0, BG_ROW_BAND.1, BG_ROW_BAND.2, BG_ROW_BAND.3);
-        cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
+        cr.rectangle(
+            cell.x,
+            cell.staff_y - BAND_PAD,
+            cell.w,
+            cell.staff_h + BAND_PAD * 2.0,
+        );
         let _ = cr.fill();
         if is_hover {
             if pick_mode {
                 let bpb = cell_metric_beats(part, cell);
                 let y0 = cell.staff_y - BAND_PAD;
                 let bh = cell.staff_h + BAND_PAD * 2.0;
-                cr.set_source_rgba(COL_BEAT_DIV.0, COL_BEAT_DIV.1, COL_BEAT_DIV.2, COL_BEAT_DIV.3);
+                cr.set_source_rgba(
+                    COL_BEAT_DIV.0,
+                    COL_BEAT_DIV.1,
+                    COL_BEAT_DIV.2,
+                    COL_BEAT_DIV.3,
+                );
                 cr.set_line_width(1.0);
                 for b in 1..bpb {
                     let (bx0, _) = cell_beat_span_x(unroll, cell, b, bpb, nxt);
@@ -598,7 +666,12 @@ fn draw_row_static(
                 if hover_beat >= 0 && (hover_beat as usize) < bpb {
                     let (bx0, bx1) = cell_beat_span_x(unroll, cell, hover_beat as usize, bpb, nxt);
                     let bw = (bx1 - bx0).max(1.0);
-                    cr.set_source_rgba(BG_BEAT_HOVER.0, BG_BEAT_HOVER.1, BG_BEAT_HOVER.2, BG_BEAT_HOVER.3);
+                    cr.set_source_rgba(
+                        BG_BEAT_HOVER.0,
+                        BG_BEAT_HOVER.1,
+                        BG_BEAT_HOVER.2,
+                        BG_BEAT_HOVER.3,
+                    );
                     cr.rectangle(bx0, y0, bw, bh);
                     let _ = cr.fill();
                     cr.set_source_rgba(
@@ -616,7 +689,12 @@ fn draw_row_static(
                 }
             } else {
                 cr.set_source_rgba(BG_HOVER.0, BG_HOVER.1, BG_HOVER.2, BG_HOVER.3);
-                cr.rectangle(cell.x, cell.staff_y - BAND_PAD, cell.w, cell.staff_h + BAND_PAD * 2.0);
+                cr.rectangle(
+                    cell.x,
+                    cell.staff_y - BAND_PAD,
+                    cell.w,
+                    cell.staff_h + BAND_PAD * 2.0,
+                );
                 let _ = cr.fill();
             }
         }
@@ -627,7 +705,18 @@ fn draw_row_static(
             format!("{}", cell.bar_number)
         };
         let bar_col = if in_loop { COL_ORANGE } else { COL_BAR_NUM };
-        let (tw_b, _) = draw_text(cr, layout, &bar_lbl, &fonts.meta, cell.x + 3.0, cell.y + 7.0, bar_col, 0, None, 0.0);
+        let (tw_b, _) = draw_text(
+            cr,
+            layout,
+            &bar_lbl,
+            &fonts.meta,
+            cell.x + 3.0,
+            cell.y + 7.0,
+            bar_col,
+            0,
+            None,
+            0.0,
+        );
         let mut meta_x = cell.x + tw_b as f64 + 8.0;
 
         let show_ts = m.index == 0
@@ -638,12 +727,34 @@ fn draw_row_static(
                 .unwrap_or(true);
         if show_ts {
             let ts_lbl = format!("{}/{}", m.time_num, m.time_den);
-            let (tw_ts, _) = draw_text(cr, layout, &ts_lbl, &fonts.tech, meta_x, cell.y + 7.0, COL_BRACKET, 0, None, 0.0);
+            let (tw_ts, _) = draw_text(
+                cr,
+                layout,
+                &ts_lbl,
+                &fonts.tech,
+                meta_x,
+                cell.y + 7.0,
+                COL_BRACKET,
+                0,
+                None,
+                0.0,
+            );
             meta_x += tw_ts as f64 + 6.0;
         }
         if !m.section.is_empty() {
             let sec: String = m.section.chars().take(22).collect();
-            draw_text(cr, layout, &sec, &fonts.section, meta_x, cell.y + 7.0, COL_ORANGE, 0, None, 0.0);
+            draw_text(
+                cr,
+                layout,
+                &sec,
+                &fonts.section,
+                meta_x,
+                cell.y + 7.0,
+                COL_ORANGE,
+                0,
+                None,
+                0.0,
+            );
         }
         if !unroll && !m.alt_endings.is_empty() {
             let by = cell.y + 14.0;
@@ -656,9 +767,24 @@ fn draw_row_static(
             if m.section.is_empty() {
                 let end_lbl = format!(
                     "{}.",
-                    m.alt_endings.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(",")
+                    m.alt_endings
+                        .iter()
+                        .map(|e| e.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
                 );
-                draw_text(cr, layout, &end_lbl, &fonts.tech, meta_x, cell.y + 7.0, COL_BRACKET, 0, None, 0.0);
+                draw_text(
+                    cr,
+                    layout,
+                    &end_lbl,
+                    &fonts.tech,
+                    meta_x,
+                    cell.y + 7.0,
+                    COL_BRACKET,
+                    0,
+                    None,
+                    0.0,
+                );
             }
         }
 
@@ -685,7 +811,12 @@ fn draw_row_static(
 
         if !unroll && m.repeat_start {
             let lx = cell.x + 1.5;
-            cr.set_source_rgba(COL_REPEAT_DOT.0, COL_REPEAT_DOT.1, COL_REPEAT_DOT.2, COL_REPEAT_DOT.3);
+            cr.set_source_rgba(
+                COL_REPEAT_DOT.0,
+                COL_REPEAT_DOT.1,
+                COL_REPEAT_DOT.2,
+                COL_REPEAT_DOT.3,
+            );
             cr.set_line_width(2.2);
             cr.move_to(lx, cell.staff_y);
             cr.line_to(lx, cell.staff_y + cell.staff_h);
@@ -695,12 +826,23 @@ fn draw_row_static(
             cr.line_to(lx + 3.5, cell.staff_y + cell.staff_h);
             let _ = cr.stroke();
             for dy in [0.33, 0.67] {
-                cr.arc(lx + 7.5, cell.staff_y + cell.staff_h * dy, 1.8, 0.0, 2.0 * PI);
+                cr.arc(
+                    lx + 7.5,
+                    cell.staff_y + cell.staff_h * dy,
+                    1.8,
+                    0.0,
+                    2.0 * PI,
+                );
                 let _ = cr.fill();
             }
         }
         if !unroll && m.repeat_end >= 2 {
-            cr.set_source_rgba(COL_REPEAT_DOT.0, COL_REPEAT_DOT.1, COL_REPEAT_DOT.2, COL_REPEAT_DOT.3);
+            cr.set_source_rgba(
+                COL_REPEAT_DOT.0,
+                COL_REPEAT_DOT.1,
+                COL_REPEAT_DOT.2,
+                COL_REPEAT_DOT.3,
+            );
             cr.set_line_width(2.2);
             cr.move_to(rx - 0.5, cell.staff_y);
             cr.line_to(rx - 0.5, cell.staff_y + cell.staff_h);
@@ -710,12 +852,29 @@ fn draw_row_static(
             cr.line_to(rx - 4.0, cell.staff_y + cell.staff_h);
             let _ = cr.stroke();
             for dy in [0.33, 0.67] {
-                cr.arc(rx - 8.0, cell.staff_y + cell.staff_h * dy, 1.8, 0.0, 2.0 * PI);
+                cr.arc(
+                    rx - 8.0,
+                    cell.staff_y + cell.staff_h * dy,
+                    1.8,
+                    0.0,
+                    2.0 * PI,
+                );
                 let _ = cr.fill();
             }
             if m.repeat_end > 2 {
                 let rl = format!("×{}", m.repeat_end);
-                draw_text(cr, layout, &rl, &fonts.tech, rx - 4.0, cell.y + 7.0, COL_REPEAT_DOT, 2, None, 0.0);
+                draw_text(
+                    cr,
+                    layout,
+                    &rl,
+                    &fonts.tech,
+                    rx - 4.0,
+                    cell.y + 7.0,
+                    COL_REPEAT_DOT,
+                    2,
+                    None,
+                    0.0,
+                );
             }
         }
 
@@ -736,7 +895,18 @@ fn draw_row_static(
             pm_ranges.push((s0, cell.x + cell.w - 6.0));
         }
         for (x0, x1) in pm_ranges {
-            draw_text(cr, layout, "PM", &fonts.tech, x0, cell.staff_y - 18.0, COL_TECH, 0, None, 0.0);
+            draw_text(
+                cr,
+                layout,
+                "PM",
+                &fonts.tech,
+                x0,
+                cell.staff_y - 18.0,
+                COL_TECH,
+                0,
+                None,
+                0.0,
+            );
             if x1 > x0 + 18.0 {
                 cr.set_source_rgba(COL_TECH.0, COL_TECH.1, COL_TECH.2, 0.55);
                 cr.set_line_width(1.0);
@@ -750,7 +920,12 @@ fn draw_row_static(
 
         let note_bg = BG_ROW_BAND;
         let inner_l = cell.x + if !unroll && m.repeat_start { 14.0 } else { 3.0 };
-        let inner_r = cell.x + cell.w - if !unroll && m.repeat_end >= 2 { 14.0 } else { 3.0 };
+        let inner_r = cell.x + cell.w
+            - if !unroll && m.repeat_end >= 2 {
+                14.0
+            } else {
+                3.0
+            };
         let mut prev_note_pos: HashMap<usize, f64> = HashMap::new();
 
         for bt in &m.beats {
@@ -765,7 +940,11 @@ fn draw_row_static(
                     let t = if n.dead {
                         "x".to_string()
                     } else if let Some(fr) = n.fret {
-                        if n.tied || n.ghost { format!("({})", fr) } else { fr.to_string() }
+                        if n.tied || n.ghost {
+                            format!("({})", fr)
+                        } else {
+                            fr.to_string()
+                        }
                     } else {
                         continue;
                     };
@@ -775,7 +954,9 @@ fn draw_row_static(
                     let t = if !n.label.is_empty() {
                         n.label.clone()
                     } else {
-                        n.fret.map(|f| f.to_string()).unwrap_or_else(|| "•".to_string())
+                        n.fret
+                            .map(|f| f.to_string())
+                            .unwrap_or_else(|| "•".to_string())
                     };
                     (si, t)
                 };
@@ -799,19 +980,35 @@ fn draw_row_static(
             let fg_cr = notes_cr.unwrap_or(cr);
             let fg_layout = notes_layout.unwrap_or(layout);
             for (s_idx, ny, txt, n) in prepared {
-                let col = if n.tied || n.ghost { COL_NOTE_DIM } else { COL_NOTE };
-                let (tw_n, _) = draw_fret_note(cr, fg_cr, fg_layout, &txt, &fonts.fret, nx, ny, col, note_bg, 1.5);
+                let col = if n.tied || n.ghost {
+                    COL_NOTE_DIM
+                } else {
+                    COL_NOTE
+                };
+                let (tw_n, _) = draw_fret_note(
+                    cr,
+                    fg_cr,
+                    fg_layout,
+                    &txt,
+                    &fonts.fret,
+                    nx,
+                    ny,
+                    col,
+                    note_bg,
+                    1.5,
+                );
                 let half_n = tw_n as f64 / 2.0;
                 if is_fretted {
                     if !n.hopo.is_empty()
-                        && let Some(&px) = prev_note_pos.get(&s_idx) {
-                            let mid_x = (px + nx) / 2.0;
-                            fg_cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.8);
-                            fg_cr.set_line_width(1.1);
-                            fg_cr.move_to(px + 4.5, ny - 6.0);
-                            fg_cr.curve_to(mid_x, ny - 11.5, mid_x, ny - 11.5, nx - 4.5, ny - 6.0);
-                            let _ = fg_cr.stroke();
-                        }
+                        && let Some(&px) = prev_note_pos.get(&s_idx)
+                    {
+                        let mid_x = (px + nx) / 2.0;
+                        fg_cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.8);
+                        fg_cr.set_line_width(1.1);
+                        fg_cr.move_to(px + 4.5, ny - 6.0);
+                        fg_cr.curve_to(mid_x, ny - 11.5, mid_x, ny - 11.5, nx - 4.5, ny - 6.0);
+                        let _ = fg_cr.stroke();
+                    }
                     if n.slide && nx + half_n + 2.5 < inner_r {
                         fg_cr.set_source_rgba(COL_TECH.0, COL_TECH.1, COL_TECH.2, COL_TECH.3);
                         fg_cr.set_line_width(1.1);
@@ -820,10 +1017,32 @@ fn draw_row_static(
                         let _ = fg_cr.stroke();
                     }
                     if n.vibrato && nx + half_n + 4.5 < inner_r {
-                        draw_text(fg_cr, fg_layout, "~", &fonts.tech, nx + half_n + 1.5, ny - 5.0, COL_TECH, 0, None, 0.0);
+                        draw_text(
+                            fg_cr,
+                            fg_layout,
+                            "~",
+                            &fonts.tech,
+                            nx + half_n + 1.5,
+                            ny - 5.0,
+                            COL_TECH,
+                            0,
+                            None,
+                            0.0,
+                        );
                     }
                     if n.bend && nx + half_n + 4.5 < inner_r {
-                        draw_text(fg_cr, fg_layout, "b", &fonts.tech, nx + half_n + 1.5, ny - 4.5, COL_ORANGE, 0, None, 0.0);
+                        draw_text(
+                            fg_cr,
+                            fg_layout,
+                            "b",
+                            &fonts.tech,
+                            nx + half_n + 1.5,
+                            ny - 4.5,
+                            COL_ORANGE,
+                            0,
+                            None,
+                            0.0,
+                        );
                     }
                     prev_note_pos.insert(s_idx, nx);
                 }
@@ -840,7 +1059,15 @@ fn draw_row_static(
             if Some(li) == loops.active_loop_idx {
                 continue;
             }
-            draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, range, COL_LOOP_INACTIVE, 0.35);
+            draw_loop_repeat_signs(
+                cr,
+                row,
+                unroll,
+                slots_by_measure,
+                range,
+                COL_LOOP_INACTIVE,
+                0.35,
+            );
         }
     }
     if let Some(range) = loops.active_loop_range {
@@ -852,7 +1079,12 @@ impl TabCanvasInner {
     fn staff_metrics(&self) -> (usize, f64, f64, f64) {
         let Some(ref part) = self.part else {
             let sh = (PERC_LINES - 1) as f64 * PERC_SPACING;
-            return (PERC_LINES, PERC_SPACING, sh, ROW_TOP_META + sh + ROW_BOTTOM_PAD);
+            return (
+                PERC_LINES,
+                PERC_SPACING,
+                sh,
+                ROW_TOP_META + sh + ROW_BOTTOM_PAD,
+            );
         };
         let (lines, spacing) = if !part.is_fretted || part.is_percussion {
             (PERC_LINES, PERC_SPACING)
@@ -874,7 +1106,11 @@ impl TabCanvasInner {
         let (idx, frac) = locate_time(&self.slots, self.pos);
         self.active_slot_idx = Some(idx);
         self.active_frac = frac;
-        self.active_visual_idx = Some(if self.unroll { idx } else { self.slots[idx].measure_idx });
+        self.active_visual_idx = Some(if self.unroll {
+            idx
+        } else {
+            self.slots[idx].measure_idx
+        });
     }
 
     fn ensure_layout(&mut self, width: i32) {
@@ -946,7 +1182,11 @@ impl TabCanvasInner {
                 let first_sl = self.slots_by_measure.get(&m.index).and_then(|v| v.first());
                 let d = if let Some(s) = first_sl {
                     let span = s.end_time - s.start_time;
-                    if span > 0.05 { span } else { s.nominal_duration.max(0.05) }
+                    if span > 0.05 {
+                        span
+                    } else {
+                        s.nominal_duration.max(0.05)
+                    }
                 } else {
                     let q = (m.time_num as f64 * 4.0) / m.time_den.max(1) as f64;
                     (q * 60.0 / m.tempo_bpm.max(1.0)).max(0.05)
@@ -1042,7 +1282,10 @@ impl TabCanvasInner {
         let part = self.part.as_deref()?;
         let bpb = cell_metric_beats(part, cell);
         let row = self.rows.get(cell.row_idx)?;
-        let idx_r = row.iter().position(|c| c.visual_idx == cell.visual_idx).unwrap_or(0);
+        let idx_r = row
+            .iter()
+            .position(|c| c.visual_idx == cell.visual_idx)
+            .unwrap_or(0);
         let nxt = row.get(idx_r + 1);
         let mut beat_idx = bpb - 1;
         for b in 0..bpb {
@@ -1100,23 +1343,34 @@ impl TabCanvasInner {
         self.programmatic_scroll = false;
     }
 
-fn apply_crisp_font_options(cr: &Context) {
-    if let Ok(mut opts) = FontOptions::new() {
-        opts.set_antialias(Antialias::Gray);
-        opts.set_hint_style(HintStyle::Slight);
-        opts.set_hint_metrics(HintMetrics::On);
-        cr.set_font_options(&opts);
+    fn apply_crisp_font_options(cr: &Context) {
+        if let Ok(mut opts) = FontOptions::new() {
+            opts.set_antialias(Antialias::Gray);
+            opts.set_hint_style(HintStyle::Slight);
+            opts.set_hint_metrics(HintMetrics::On);
+            cr.set_font_options(&opts);
+        }
     }
-}
 
-/// Zero-allocation draw path on row cache hits (no part/rows/measure clones).
+    /// Zero-allocation draw path on row cache hits (no part/rows/measure clones).
     pub fn draw(&mut self, cr: &Context, width: i32, height: i32) {
         cr.set_source_rgba(BG_CANVAS.0, BG_CANVAS.1, BG_CANVAS.2, BG_CANVAS.3);
         let _ = cr.paint();
 
         if self.part.is_none() {
             let layout = create_layout(cr);
-            draw_text(cr, &layout, "No tab part selected", &self.fonts.meta, width as f64 / 2.0, height as f64 / 2.0, COL_TUNING, 1, None, 0.0);
+            draw_text(
+                cr,
+                &layout,
+                "No tab part selected",
+                &self.fonts.meta,
+                width as f64 / 2.0,
+                height as f64 / 2.0,
+                COL_TUNING,
+                1,
+                None,
+                0.0,
+            );
             return;
         }
         self.ensure_layout(width);
@@ -1124,7 +1378,9 @@ fn apply_crisp_font_options(cr: &Context) {
             return;
         }
 
-        let (_cx0, mut vis_top, _cx1, mut vis_bot) = cr.clip_extents().unwrap_or((0.0, 0.0, width as f64, height as f64));
+        let (_cx0, mut vis_top, _cx1, mut vis_bot) =
+            cr.clip_extents()
+                .unwrap_or((0.0, 0.0, width as f64, height as f64));
         if let Some(ref sw) = self.scroll_win {
             let va = sw.vadjustment();
             if va.page_size() > 0.0 {
@@ -1228,9 +1484,11 @@ fn apply_crisp_font_options(cr: &Context) {
                     hover_col = ci as i32;
                 }
                 if let Some((la, lb)) = active_loop_range
-                    && ci < 32 && cell_loop_span(unroll, la, lb, slots_by_measure, cell).is_some() {
-                        active_loop_mask |= 1u32 << ci;
-                    }
+                    && ci < 32
+                    && cell_loop_span(unroll, la, lb, slots_by_measure, cell).is_some()
+                {
+                    active_loop_mask |= 1u32 << ci;
+                }
             }
             let hover_beat = if pick_mode && hover_col >= 0 {
                 hover_beat_opt.map(|b| b as i32).unwrap_or(-1)
@@ -1238,7 +1496,9 @@ fn apply_crisp_font_options(cr: &Context) {
                 -1
             };
             let active_loops_hash = match active_loop_range {
-                Some((la, lb)) => row_loop_span_hash(FNV_OFFSET, row, unroll, slots_by_measure, la, lb),
+                Some((la, lb)) => {
+                    row_loop_span_hash(FNV_OFFSET, row, unroll, slots_by_measure, la, lb)
+                }
                 None => FNV_OFFSET,
             };
             let mut inactive_loops_hash = FNV_OFFSET;
@@ -1247,7 +1507,14 @@ fn apply_crisp_font_options(cr: &Context) {
                     if Some(li) == active_loop_idx {
                         continue;
                     }
-                    inactive_loops_hash = row_loop_span_hash(inactive_loops_hash, row, unroll, slots_by_measure, la, lb);
+                    inactive_loops_hash = row_loop_span_hash(
+                        inactive_loops_hash,
+                        row,
+                        unroll,
+                        slots_by_measure,
+                        la,
+                        lb,
+                    );
                 }
             }
             let row_origin_y = (first.y - 2.0).floor();
@@ -1316,7 +1583,14 @@ fn apply_crisp_font_options(cr: &Context) {
                 }
                 rsurf.flush();
                 nsurf.flush();
-                row_cache.insert(first.row_idx, CachedRow { sig: row_sig, bg: rsurf, notes: nsurf });
+                row_cache.insert(
+                    first.row_idx,
+                    CachedRow {
+                        sig: row_sig,
+                        bg: rsurf,
+                        notes: nsurf,
+                    },
+                );
             }
             if let Some(cached) = row_cache.get(&first.row_idx) {
                 let _ = cr.set_source_surface(&cached.bg, 0.0, row_origin_y);
@@ -1337,7 +1611,11 @@ fn apply_crisp_font_options(cr: &Context) {
                 .map(|(lo, hi)| (lo + hi) as f64 / 2.0)
                 .unwrap_or(0.0);
             let mut keys: Vec<usize> = row_cache.keys().copied().collect();
-            keys.sort_by(|a, b| (*a as f64 - center).abs().total_cmp(&(*b as f64 - center).abs()));
+            keys.sort_by(|a, b| {
+                (*a as f64 - center)
+                    .abs()
+                    .total_cmp(&(*b as f64 - center).abs())
+            });
             let keep: HashSet<usize> = keys.into_iter().take(12).collect();
             row_cache.retain(|k, _| keep.contains(k));
         }
@@ -1345,7 +1623,10 @@ fn apply_crisp_font_options(cr: &Context) {
 }
 
 impl TabCanvas {
-    pub fn new(on_seek: impl Fn(f64) + 'static, on_follow_changed: impl Fn(bool) + 'static) -> Self {
+    pub fn new(
+        on_seek: impl Fn(f64) + 'static,
+        on_follow_changed: impl Fn(bool) + 'static,
+    ) -> Self {
         let area = DrawingArea::new();
         area.set_hexpand(true);
         area.set_content_height(240);
@@ -1422,13 +1703,17 @@ impl TabCanvas {
                 };
                 let (st_t, en_t) = if st.unroll && cell.slot_idx.is_some() {
                     (cell.slot_start, cell.slot_end)
-                } else if let Some(sl) = pick_slot_for_measure(&st.slots, cell.measure_idx, st.pos) {
+                } else if let Some(sl) = pick_slot_for_measure(&st.slots, cell.measure_idx, st.pos)
+                {
                     (sl.start_time, sl.end_time)
                 } else {
                     return;
                 };
                 let row = &st.rows[cell.row_idx];
-                let idx_r = row.iter().position(|c| c.visual_idx == cell.visual_idx).unwrap_or(0);
+                let idx_r = row
+                    .iter()
+                    .position(|c| c.visual_idx == cell.visual_idx)
+                    .unwrap_or(0);
                 let nxt = row.get(idx_r + 1);
                 let (x0, x1) = bar_x_span(st.unroll, &cell, nxt);
                 let frac = ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 0.999);
@@ -1515,7 +1800,10 @@ impl TabCanvas {
                 if st.programmatic_scroll {
                     return;
                 }
-                if sw_c.is_mapped() && st.auto_follow && sw_c.state_flags().contains(StateFlags::ACTIVE) {
+                if sw_c.is_mapped()
+                    && st.auto_follow
+                    && sw_c.state_flags().contains(StateFlags::ACTIVE)
+                {
                     st.auto_follow = false;
                     st.on_follow_changed.clone()
                 } else {
@@ -1561,7 +1849,10 @@ impl TabCanvas {
         st.pos = pos;
         let old_vis = st.active_visual_idx;
         st.recompute_active();
-        if st.auto_follow && st.active_visual_idx.is_some() && (old_vis != st.active_visual_idx || st.last_scrolled_row.is_none()) {
+        if st.auto_follow
+            && st.active_visual_idx.is_some()
+            && (old_vis != st.active_visual_idx || st.last_scrolled_row.is_none())
+        {
             st.scroll_to_active_row(false);
         }
         st.area.queue_draw();
@@ -1587,7 +1878,11 @@ impl TabCanvas {
                 st.scroll_to_active_row(true);
             }
             st.area.queue_draw();
-            if changed { st.on_follow_changed.clone() } else { None }
+            if changed {
+                st.on_follow_changed.clone()
+            } else {
+                None
+            }
         };
         if let Some(f) = cb {
             f(enabled);
@@ -1639,7 +1934,8 @@ impl TabCanvas {
         if !active {
             st.hover_beat = None;
         }
-        st.area.set_cursor_from_name(Some(if active { "crosshair" } else { "default" }));
+        st.area
+            .set_cursor_from_name(Some(if active { "crosshair" } else { "default" }));
         st.area.queue_draw();
     }
 }
@@ -1652,7 +1948,7 @@ mod tests {
     use std::time::Instant;
 
     fn with_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
-        use std::sync::{mpsc, OnceLock};
+        use std::sync::{OnceLock, mpsc};
         type Job = Box<dyn FnOnce() + Send>;
         static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
         let tx = TX.get_or_init(|| {
@@ -1691,8 +1987,14 @@ mod tests {
             return;
         }
         let sc = gp_parser::parse_tab_file(p).unwrap();
-        let slots = gp_parser::compute_slot_timings(&gp_parser::build_playback_slots(&sc), &[], 0.78);
-        let bass = sc.parts.iter().find(|pt| pt.name.to_ascii_lowercase().contains("bass")).unwrap().clone();
+        let slots =
+            gp_parser::compute_slot_timings(&gp_parser::build_playback_slots(&sc), &[], 0.78);
+        let bass = sc
+            .parts
+            .iter()
+            .find(|pt| pt.name.to_ascii_lowercase().contains("bass"))
+            .unwrap()
+            .clone();
 
         let tc = TabCanvas::new(|_| {}, |_| {});
         tc.set_data(Some(bass), slots, false);
@@ -1708,7 +2010,10 @@ mod tests {
             let v50 = speed(50);
             let v52 = speed(52);
             let v53 = speed(53);
-            println!("Playhead px/s: bar50(4/4)={:.2} bar52(7/4)={:.2} bar53(5/8)={:.2}", v50, v52, v53);
+            println!(
+                "Playhead px/s: bar50(4/4)={:.2} bar52(7/4)={:.2} bar53(5/8)={:.2}",
+                v50, v52, v53
+            );
             assert!((v50 - v52).abs() / v50 < 0.005);
             assert!((v50 - v53).abs() / v50 < 0.005);
             for r in &st.rows {
@@ -1722,7 +2027,11 @@ mod tests {
         tc.set_state(120.0);
         let scroll_y = {
             let st = tc.inner.borrow();
-            let ac = st.cells.iter().find(|c| Some(c.visual_idx) == st.active_visual_idx).unwrap();
+            let ac = st
+                .cells
+                .iter()
+                .find(|c| Some(c.visual_idx) == st.active_visual_idx)
+                .unwrap();
             (ac.y - 36.0).max(0.0)
         };
         let draw_at = |t: f64| {
@@ -1731,7 +2040,9 @@ mod tests {
             cr.translate(0.0, -scroll_y);
             cr.rectangle(0.0, scroll_y, 782.0, 340.0);
             cr.clip();
-            tc.inner.borrow_mut().draw(&cr, 782, (scroll_y + 420.0) as i32);
+            tc.inner
+                .borrow_mut()
+                .draw(&cr, 782, (scroll_y + 420.0) as i32);
             let _ = cr.restore();
             surf.flush();
         };
@@ -1751,7 +2062,12 @@ mod tests {
         let mx = *times.last().unwrap();
         println!(
             "Rust TabCanvas ZERO-ALLOC (per-row cache, 5 dense rows @ 160 Hz): avg={:.4} ms p95={:.4} ms p99={:.4} ms max={:.4} ms ({:.2}% of 1 core, ~{:.0} FPS)",
-            avg, p95, p99, mx, avg / 6.25 * 100.0, 1000.0 / avg
+            avg,
+            p95,
+            p99,
+            mx,
+            avg / 6.25 * 100.0,
+            1000.0 / avg
         );
         assert!(avg < 0.25);
 
@@ -1814,7 +2130,10 @@ mod tests {
             is_fretted: true,
             string_count: 4,
             tuning_midi: vec![43, 38, 33, 28],
-            tuning_labels: vec!["G", "D", "A", "E"].into_iter().map(String::from).collect(),
+            tuning_labels: vec!["G", "D", "A", "E"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
             measures,
         };
         let slots = specs
@@ -2046,7 +2365,10 @@ mod tests {
         let sig_off = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
         assert!(!sig_off.looper_enabled);
         for &px in &[b13_start_x, b13_end_x, b14_start_x, b14_end_x] {
-            assert_eq!(read_px(&mut s_off, px, staff_mid_y), read_px(&mut baseline, px, staff_mid_y));
+            assert_eq!(
+                read_px(&mut s_off, px, staff_mid_y),
+                read_px(&mut baseline, px, staff_mid_y)
+            );
         }
 
         // Case B: Looper ON, Loop 0 active (golden sub-bar) + Loop 1 inactive (muted grey)
@@ -2055,20 +2377,44 @@ mod tests {
         let sig_b = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
         assert!(sig_b.looper_enabled);
         assert_ne!(sig_b, sig_off);
-        assert!(is_golden(read_px(&mut s_b, b13_start_x, staff_mid_y)), "Bar 13.2 start must be golden");
-        assert!(is_golden(read_px(&mut s_b, b13_end_x, staff_mid_y)), "Bar 13.3 end must be golden");
-        assert!(is_muted_grey(read_px(&mut s_b, b14_start_x, staff_mid_y)), "Bar 14 start must be muted grey");
-        assert!(is_muted_grey(read_px(&mut s_b, b14_end_x, staff_mid_y)), "Bar 14 end must be muted grey");
+        assert!(
+            is_golden(read_px(&mut s_b, b13_start_x, staff_mid_y)),
+            "Bar 13.2 start must be golden"
+        );
+        assert!(
+            is_golden(read_px(&mut s_b, b13_end_x, staff_mid_y)),
+            "Bar 13.3 end must be golden"
+        );
+        assert!(
+            is_muted_grey(read_px(&mut s_b, b14_start_x, staff_mid_y)),
+            "Bar 14 start must be muted grey"
+        );
+        assert!(
+            is_muted_grey(read_px(&mut s_b, b14_end_x, staff_mid_y)),
+            "Bar 14 end must be muted grey"
+        );
 
         // Case C: Looper ON, Loop 1 active (swaps golden and grey)
         tc.set_loops(loops.clone(), Some(1), true);
         let mut s_c = render_tc(&tc, w, h);
         let sig_c = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
         assert_ne!(sig_c, sig_b);
-        assert!(is_muted_grey(read_px(&mut s_c, b13_start_x, staff_mid_y)), "Bar 13.2 start must be muted grey");
-        assert!(is_muted_grey(read_px(&mut s_c, b13_end_x, staff_mid_y)), "Bar 13.3 end must be muted grey");
-        assert!(is_golden(read_px(&mut s_c, b14_start_x, staff_mid_y)), "Bar 14 start must be golden");
-        assert!(is_golden(read_px(&mut s_c, b14_end_x, staff_mid_y)), "Bar 14 end must be golden");
+        assert!(
+            is_muted_grey(read_px(&mut s_c, b13_start_x, staff_mid_y)),
+            "Bar 13.2 start must be muted grey"
+        );
+        assert!(
+            is_muted_grey(read_px(&mut s_c, b13_end_x, staff_mid_y)),
+            "Bar 13.3 end must be muted grey"
+        );
+        assert!(
+            is_golden(read_px(&mut s_c, b14_start_x, staff_mid_y)),
+            "Bar 14 start must be golden"
+        );
+        assert!(
+            is_golden(read_px(&mut s_c, b14_end_x, staff_mid_y)),
+            "Bar 14 end must be golden"
+        );
 
         // Case D: Looper ON, no active loop (all muted grey)
         tc.set_loops(loops, None, true);
@@ -2126,9 +2472,17 @@ mod tests {
         for pair in xs.windows(2) {
             assert!(pair[1] > pair[0], "playhead stalled at barline: {:?}", xs);
         }
-        assert!(xs[3] > c0.x + c0.w, "expected playhead to reach next bar's beat 1");
+        assert!(
+            xs[3] > c0.x + c0.w,
+            "expected playhead to reach next bar's beat 1"
+        );
         let x_c1_start = clamped_playhead_x(false, &c1, 0.0, Some(&c2));
-        assert!((xs[3] - x_c1_start).abs() < 1e-6, "bar seam mismatch: {} vs {}", xs[3], x_c1_start);
+        assert!(
+            (xs[3] - x_c1_start).abs() < 1e-6,
+            "bar seam mismatch: {} vs {}",
+            xs[3],
+            x_c1_start
+        );
 
         // Last cell on a row ends cleanly at c_last.x + c_last.w - 1.0
         let x_last = clamped_playhead_x(false, &c_last, 1.0, None);
@@ -2294,7 +2648,8 @@ mod tests {
                 let st = tc.inner.borrow();
                 let c0 = st.rows[0][0];
                 let cached = st.row_cache.get(&0).unwrap();
-                let nb = copy_surface_bytes(&cached.notes, cached.notes.width(), cached.notes.height());
+                let nb =
+                    copy_surface_bytes(&cached.notes, cached.notes.width(), cached.notes.height());
                 (
                     cached.sig,
                     cached.bg.to_raw_none() as usize,
@@ -2325,7 +2680,13 @@ mod tests {
             tc.set_transpose(0);
             let _ = render_tc(&tc, w, h);
             assert_eq!(
-                tc.inner.borrow().row_cache.get(&0).unwrap().bg.to_raw_none() as usize,
+                tc.inner
+                    .borrow()
+                    .row_cache
+                    .get(&0)
+                    .unwrap()
+                    .bg
+                    .to_raw_none() as usize,
                 bg_ptr0
             );
 
@@ -2335,7 +2696,8 @@ mod tests {
             let (sig_m1, notes_bytes_m1) = {
                 let st = tc.inner.borrow();
                 let cached = st.row_cache.get(&0).unwrap();
-                let nb = copy_surface_bytes(&cached.notes, cached.notes.width(), cached.notes.height());
+                let nb =
+                    copy_surface_bytes(&cached.notes, cached.notes.width(), cached.notes.height());
                 (cached.sig, nb)
             };
             assert_ne!(sig_m1, sig0, "RowSig must change when transpose changes");

@@ -39,7 +39,6 @@ pub(super) fn plan_tuner_open_async_mute(
     }
 }
 
-
 pub(super) fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
     let clamped = hz.round().clamp(MIN_A4_HZ, MAX_A4_HZ);
     let mut a = app.borrow_mut();
@@ -87,7 +86,11 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
 
     if let Some(ref err) = a.tuner_error {
         cr.set_source_rgba(0.922, 0.341, 0.322, 0.95);
-        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.select_font_face(
+            "sans-serif",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Bold,
+        );
         cr.set_font_size(12.0);
         let title = "No DI input found";
         if let Ok(ext) = cr.text_extents(title) {
@@ -95,7 +98,11 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
             let _ = cr.show_text(title);
         }
         cr.set_source_rgba(0.65, 0.65, 0.65, 0.9);
-        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Normal);
+        cr.select_font_face(
+            "sans-serif",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Normal,
+        );
         cr.set_font_size(10.0);
         let first_line = err.lines().next().unwrap_or(err.as_str());
         let clipped: String = if first_line.chars().count() > 36 {
@@ -130,7 +137,11 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     let note_y = 48.0;
     cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3);
     if let Some(p) = pitch {
-        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.select_font_face(
+            "sans-serif",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Bold,
+        );
         cr.set_font_size(44.0);
         let n_ext = cr.text_extents(p.note_name).ok();
         let n_w = n_ext.map(|e| e.x_advance()).unwrap_or(28.0);
@@ -143,11 +154,20 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         cr.move_to(start_x, note_y);
         let _ = cr.show_text(p.note_name);
         cr.set_font_size(18.0);
-        cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3 * 0.85);
+        cr.set_source_rgba(
+            status_col.0,
+            status_col.1,
+            status_col.2,
+            status_col.3 * 0.85,
+        );
         cr.move_to(start_x + n_w + 1.0, note_y + 2.0);
         let _ = cr.show_text(&oct_str);
     } else {
-        cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+        cr.select_font_face(
+            "sans-serif",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Bold,
+        );
         cr.set_font_size(38.0);
         if let Ok(ext) = cr.text_extents("—") {
             cr.move_to((w - ext.width()) * 0.5 - ext.x_bearing(), note_y - 4.0);
@@ -200,7 +220,11 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     // Flat / Sharp end symbols (drawn as Cairo vectors to avoid missing font glyphs)
     let flat_lit = active && pitch.map(|p| p.cents < -5.0).unwrap_or(false);
     let sharp_lit = active && pitch.map(|p| p.cents > 5.0).unwrap_or(false);
-    let fc = if flat_lit { status_col } else { (0.38, 0.38, 0.38, 1.0) };
+    let fc = if flat_lit {
+        status_col
+    } else {
+        (0.38, 0.38, 0.38, 1.0)
+    };
     cr.set_source_rgba(fc.0, fc.1, fc.2, fc.3);
     cr.set_line_width(1.3);
     cr.set_line_cap(gtk4::cairo::LineCap::Round);
@@ -214,7 +238,11 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         cr.curve_to(fx + 1.0, fy - 1.0, fx + 0.2, fy - 0.2, fx, fy + 0.4);
         let _ = cr.stroke();
     }
-    let sc = if sharp_lit { status_col } else { (0.38, 0.38, 0.38, 1.0) };
+    let sc = if sharp_lit {
+        status_col
+    } else {
+        (0.38, 0.38, 0.38, 1.0)
+    };
     cr.set_source_rgba(sc.0, sc.1, sc.2, sc.3);
     cr.set_line_width(1.2);
     {
@@ -247,7 +275,11 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
 
     // 3. Numeric readout row (cents left, Hz right)
     let read_y = h - 20.0;
-    cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+    cr.select_font_face(
+        "monospace",
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Bold,
+    );
     cr.set_font_size(11.0);
     let (cents_txt, hz_txt, txt_col) = match pitch {
         Some(p) => (
@@ -282,7 +314,6 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         let _ = cr.fill();
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -333,5 +364,4 @@ mod tests {
         assert!(!plan_tuner_open_async_mute(true, true, &mut remember));
         assert!(!remember);
     }
-
 }

@@ -111,7 +111,11 @@ pub(super) fn rec_hotkey_to_slot_idx(key: Key, slot_count: usize) -> Option<usiz
     hotkey_to_scene(key, cap).map(|n| (n - 1) as usize)
 }
 
-pub(super) fn rec_seed_max_scenes(has_active_preset_set: bool, preset_uuid: &str, active_capacity: i32) -> Option<i32> {
+pub(super) fn rec_seed_max_scenes(
+    has_active_preset_set: bool,
+    preset_uuid: &str,
+    active_capacity: i32,
+) -> Option<i32> {
     if has_active_preset_set || !preset_uuid.is_empty() {
         Some(active_capacity)
     } else {
@@ -326,11 +330,10 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             });
             let dz_begin = drop_zone_opt.clone();
             drag_src.connect_drag_begin(move |_, _| {
-                if is_grouped
-                    && let Some(ref dz) = dz_begin {
-                        dz.set_visible(true);
-                        dz.add_css_class("rec-drop-active");
-                    }
+                if is_grouped && let Some(ref dz) = dz_begin {
+                    dz.set_visible(true);
+                    dz.add_css_class("rec-drop-active");
+                }
             });
             let dz_end = drop_zone_opt.clone();
             drag_src.connect_drag_end(move |_, _, _| {
@@ -357,13 +360,14 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             drop_t.connect_drop(move |_, value, _, _| {
                 b_drop.remove_css_class("rec-slot-drop-hover");
                 if let Ok(src_idx_i32) = value.get::<i32>()
-                    && src_idx_i32 >= 0 {
-                        let src_idx = src_idx_i32 as usize;
-                        if src_idx != i {
-                            group_rec_slots(&app_d, src_idx, i);
-                            return true;
-                        }
+                    && src_idx_i32 >= 0
+                {
+                    let src_idx = src_idx_i32 as usize;
+                    if src_idx != i {
+                        group_rec_slots(&app_d, src_idx, i);
+                        return true;
                     }
+                }
                 false
             });
             b.add_controller(drop_t);
@@ -402,10 +406,11 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
         empty_dt.connect_drop(move |_, value, _, _| {
             ed_drop.remove_css_class("rec-drop-hover");
             if let Ok(src_idx_i32) = value.get::<i32>()
-                && src_idx_i32 >= 0 {
-                    ungroup_rec_slot(&app_ug, src_idx_i32 as usize);
-                    return true;
-                }
+                && src_idx_i32 >= 0
+            {
+                ungroup_rec_slot(&app_ug, src_idx_i32 as usize);
+                return true;
+            }
             false
         });
         empty_drop.add_controller(empty_dt);
@@ -500,7 +505,23 @@ pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
-    let (has_tab, has_window, show_strip, part_name, part_opt, sliced_slots, parts_open, parts_list_opt, parts_box_opt, toggle_btn_opt, strip_box_opt, part_btn_opt, rtc_opt, cur_pi, all_parts) = {
+    let (
+        has_tab,
+        has_window,
+        show_strip,
+        part_name,
+        part_opt,
+        sliced_slots,
+        parts_open,
+        parts_list_opt,
+        parts_box_opt,
+        toggle_btn_opt,
+        strip_box_opt,
+        part_btn_opt,
+        rtc_opt,
+        cur_pi,
+        all_parts,
+    ) = {
         let a = app.borrow();
         let lp_opt = a.active_rec_loop();
         let has_tab = a.tab_score.is_some();
@@ -568,29 +589,28 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
     if let Some(pbox) = parts_box_opt {
         pbox.set_visible(show_strip && parts_open);
     }
-    if parts_open
-        && let Some(plist) = parts_list_opt {
-            clear_box(&plist);
-            for (idx, pname) in all_parts {
-                let ib = Button::with_label(&pname);
-                ib.add_css_class("tab-part-item");
-                ib.set_focusable(false);
-                ib.set_focus_on_click(false);
-                if idx == cur_pi {
-                    ib.add_css_class("tab-part-active");
-                }
-                let app_p = app.clone();
-                ib.connect_clicked(move |_| {
-                    {
-                        let mut a = app_p.borrow_mut();
-                        a.rec_tab_parts_open = false;
-                        select_active_tabs_part(&mut a, idx);
-                    }
-                    refresh_rec_tabs(&app_p);
-                });
-                plist.append(&ib);
+    if parts_open && let Some(plist) = parts_list_opt {
+        clear_box(&plist);
+        for (idx, pname) in all_parts {
+            let ib = Button::with_label(&pname);
+            ib.add_css_class("tab-part-item");
+            ib.set_focusable(false);
+            ib.set_focus_on_click(false);
+            if idx == cur_pi {
+                ib.add_css_class("tab-part-active");
             }
+            let app_p = app.clone();
+            ib.connect_clicked(move |_| {
+                {
+                    let mut a = app_p.borrow_mut();
+                    a.rec_tab_parts_open = false;
+                    select_active_tabs_part(&mut a, idx);
+                }
+                refresh_rec_tabs(&app_p);
+            });
+            plist.append(&ib);
         }
+    }
 }
 
 pub(super) fn rebuild_rec_layout_from_raw(
@@ -678,7 +698,10 @@ pub(super) fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str, kee
 
     if !keep_status {
         let mut a = app.borrow_mut();
-        set_rec_status(&mut a, format!("Loading {} mix…", song_catalog::track_title(mix_mode)));
+        set_rec_status(
+            &mut a,
+            format!("Loading {} mix…", song_catalog::track_title(mix_mode)),
+        );
     }
 
     std::thread::spawn(move || {
@@ -688,7 +711,10 @@ pub(super) fn request_rec_mix_decode(app: &Rc<RefCell<App>>, mix_mode: &str, kee
             }
             _ => match slot.backing_wav {
                 Some(ref wp) if wp.is_file() => rec_audio::load_wav_stereo_f32(wp),
-                _ => Err("No FLAC Audio Mix or backing WAV available for this recording loop.".to_string()),
+                _ => Err(
+                    "No FLAC Audio Mix or backing WAV available for this recording loop."
+                        .to_string(),
+                ),
             },
         };
         match res {
@@ -807,13 +833,14 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         let sc_num = lp.target_scene;
-        let send_sc = if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
-            a.active_scene = Some(sc_num);
-            refresh_scene_btns(&a);
-            Some((sc_num, a.resolve_active_scene_target(sc_num)))
-        } else {
-            None
-        };
+        let send_sc =
+            if a.auto_switch && (a.active_preset_set.is_some() || !a.preset_uuid.is_empty()) {
+                a.active_scene = Some(sc_num);
+                refresh_scene_btns(&a);
+                Some((sc_num, a.resolve_active_scene_target(sc_num)))
+            } else {
+                None
+            };
         if let Some(ref tl) = a.timeline {
             tl.queue_draw();
         }
@@ -923,7 +950,10 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         let info = gtk4::Box::new(Orientation::Vertical, 1);
         info.set_hexpand(true);
         let top = gtk4::Box::new(Orientation::Horizontal, 6);
-        let title = Label::builder().label(take.id.replace('_', " ").to_uppercase()).xalign(0.0).build();
+        let title = Label::builder()
+            .label(take.id.replace('_', " ").to_uppercase())
+            .xalign(0.0)
+            .build();
         title.add_css_class("rec-take-title");
         top.append(&title);
         if is_main {
@@ -976,9 +1006,10 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
             use_b.connect_clicked(move |_| {
                 let s_opt = app_u.borrow().rec_session.clone();
                 if let Some(s) = s_opt
-                    && let Err(e) = s.set_main_take(&sk_u, &tid_u) {
-                        report_rec_error(&mut app_u.borrow_mut(), "failed to set main take", &e);
-                    }
+                    && let Err(e) = s.set_main_take(&sk_u, &tid_u)
+                {
+                    report_rec_error(&mut app_u.borrow_mut(), "failed to set main take", &e);
+                }
                 rebuild_rec_slot_pills(&app_u);
                 rebuild_rec_takes(&app_u);
             });
@@ -997,15 +1028,19 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         del_b.connect_clicked(move |_| {
             let (s_opt, stop_prev) = {
                 let a = app_d.borrow();
-                (a.rec_session.clone(), a.rec_preview.playing_id().as_deref() == Some(tid_d.as_str()))
+                (
+                    a.rec_session.clone(),
+                    a.rec_preview.playing_id().as_deref() == Some(tid_d.as_str()),
+                )
             };
             if stop_prev {
                 app_d.borrow().rec_preview.stop();
             }
             if let Some(s) = s_opt
-                && let Err(e) = s.delete_take(&sk_d, &tid_d) {
-                    report_rec_error(&mut app_d.borrow_mut(), "failed to delete take", &e);
-                }
+                && let Err(e) = s.delete_take(&sk_d, &tid_d)
+            {
+                report_rec_error(&mut app_d.borrow_mut(), "failed to delete take", &e);
+            }
             rebuild_rec_slot_pills(&app_d);
             rebuild_rec_takes(&app_d);
         });
@@ -1060,8 +1095,12 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
     };
     // Align take preview using this take's own saved backing_offset_s + current prefix_s
     let prefix_s = layout_opt.as_ref().map(|l| l.prefix_s).unwrap_or(0.0);
-    let total_s = layout_opt.as_ref().map(|l| l.total_s).unwrap_or(take.duration);
-    let offset_frame = ((take.backing_offset_s + prefix_s).max(0.0) * rec_audio::SR as f64).round() as usize;
+    let total_s = layout_opt
+        .as_ref()
+        .map(|l| l.total_s)
+        .unwrap_or(take.duration);
+    let offset_frame =
+        ((take.backing_offset_s + prefix_s).max(0.0) * rec_audio::SR as f64).round() as usize;
 
     {
         let mut a = app.borrow_mut();
@@ -1095,7 +1134,13 @@ pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
         a.cur_playing = false;
         a.anim_active = false;
         let already = a.rec_preview.playing_id().as_deref() == Some("__backing__");
-        (already, a.rec_layout.clone(), a.rec_live.clone(), a.rec_preview.clone(), a.rec_emit.clone())
+        (
+            already,
+            a.rec_layout.clone(),
+            a.rec_live.clone(),
+            a.rec_preview.clone(),
+            a.rec_emit.clone(),
+        )
     };
     if already {
         preview.stop();
@@ -1179,7 +1224,9 @@ pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
     let close_plan = app.borrow_mut().dropdowns.on_recording_started();
     execute_dropdown_plan(app, close_plan);
     let engine = app.borrow().rec_engine.clone();
-    engine.start(recording_loop, layout, live, session, port, move |ev| emit(ev));
+    engine.start(recording_loop, layout, live, session, port, move |ev| {
+        emit(ev)
+    });
 }
 
 pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
@@ -1216,11 +1263,11 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                     a.active_rec_loop(),
                     a.rec_layout.as_ref(),
                     a.rec_tab_canvas.as_ref(),
-                )
-                    && let Some(ss) = lp.song_start_s {
-                        let song_pos = ss + (pos - layout.prefix_s).max(0.0);
-                        rtc.set_state(song_pos);
-                    }
+                ) && let Some(ss) = lp.song_start_s
+                {
+                    let song_pos = ss + (pos - layout.prefix_s).max(0.0);
+                    rtc.set_state(song_pos);
+                }
             }
             ControlFlow::Continue
         });
@@ -1229,7 +1276,11 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
 
 pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
     match ev {
-        RecEngineEvent::RecordingStarted { slot_key: _, total_s, entry_s: _ } => {
+        RecEngineEvent::RecordingStarted {
+            slot_key: _,
+            total_s,
+            entry_s: _,
+        } => {
             {
                 let mut a = app.borrow_mut();
                 a.rec_failed_saves = 0;
@@ -1261,9 +1312,20 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
             a.rec_di_peak_dbfs = peak_dbfs;
             update_rec_meter(&a, peak_dbfs);
             let mut msg = if pos_s < entry_s {
-                format!("Loop {} · Count-In {:.1}s · DI {:.1} dBFS", loop_num, (entry_s - pos_s).max(0.0), peak_dbfs)
+                format!(
+                    "Loop {} · Count-In {:.1}s · DI {:.1} dBFS",
+                    loop_num,
+                    (entry_s - pos_s).max(0.0),
+                    peak_dbfs
+                )
             } else {
-                format!("Loop {} · REC {:.1}/{:.1}s · DI {:.1} dBFS", loop_num, pos_s - entry_s, (total_s - entry_s).max(0.0), peak_dbfs)
+                format!(
+                    "Loop {} · REC {:.1}/{:.1}s · DI {:.1} dBFS",
+                    loop_num,
+                    pos_s - entry_s,
+                    (total_s - entry_s).max(0.0),
+                    peak_dbfs
+                )
             };
             msg.push_str(&crate::rec_engine::format_failed_saves_suffix(
                 a.rec_failed_saves,
@@ -1271,24 +1333,43 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
             ));
             set_rec_status(&mut a, msg);
         }
-        RecEngineEvent::TakeSaved { slot_key: _, take, count_in_session } => {
+        RecEngineEvent::TakeSaved {
+            slot_key: _,
+            take,
+            count_in_session,
+        } => {
             set_rec_status(
                 &mut app.borrow_mut(),
-                format!("Saved {} (#{} this session) — peak {:.1} dBFS", take.id, count_in_session, take.peak_dbfs),
+                format!(
+                    "Saved {} (#{} this session) — peak {:.1} dBFS",
+                    take.id, count_in_session, take.peak_dbfs
+                ),
             );
             rebuild_rec_slot_pills(app);
             rebuild_rec_takes(app);
         }
-        RecEngineEvent::TakeSaveFailed { slot_key: _, error, failed_in_session } => {
+        RecEngineEvent::TakeSaveFailed {
+            slot_key: _,
+            error,
+            failed_in_session,
+        } => {
             let mut a = app.borrow_mut();
             a.rec_failed_saves = failed_in_session;
             a.rec_last_save_error = Some(error.clone());
             set_rec_status(
                 &mut a,
-                format!("Take save failed (#{} this session): {}", failed_in_session, error),
+                format!(
+                    "Take save failed (#{} this session): {}",
+                    failed_in_session, error
+                ),
             );
         }
-        RecEngineEvent::RecordingStopped { slot_key: _, saved, failed, error } => {
+        RecEngineEvent::RecordingStopped {
+            slot_key: _,
+            saved,
+            failed,
+            error,
+        } => {
             {
                 let mut a = app.borrow_mut();
                 let last_save_err = a.rec_last_save_error.take();
@@ -1307,10 +1388,11 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                 );
                 if failed > 0
                     && let Some(ref save_err) = last_save_err
-                        && !save_err.is_empty() {
-                            stop_msg = stop_msg.trim_end_matches('.').to_string();
-                            stop_msg.push_str(&format!(": {}", save_err));
-                        }
+                    && !save_err.is_empty()
+                {
+                    stop_msg = stop_msg.trim_end_matches('.').to_string();
+                    stop_msg.push_str(&format!(": {}", save_err));
+                }
                 set_rec_status(&mut a, stop_msg);
                 sync_play_metronome(&a);
                 refresh_rec_controls(&a);
@@ -1318,7 +1400,11 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
             rebuild_rec_slot_pills(app);
             rebuild_rec_takes(app);
         }
-        RecEngineEvent::PreviewProgress { item_id: _, pos_s, total_s } => {
+        RecEngineEvent::PreviewProgress {
+            item_id: _,
+            pos_s,
+            total_s,
+        } => {
             let mut a = app.borrow_mut();
             a.rec_play_pos_s = Some(pos_s);
             a.rec_play_pos_mono = Some(Instant::now());
@@ -1344,10 +1430,19 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
             }
             rebuild_rec_takes(app);
         }
-        RecEngineEvent::MixDecoded { slot_key, mix_mode, decode_gen, backing, peaks } => {
+        RecEngineEvent::MixDecoded {
+            slot_key,
+            mix_mode,
+            decode_gen,
+            backing,
+            peaks,
+        } => {
             let should_apply = {
                 let mut a = app.borrow_mut();
-                a.rec_raw_backing_cache.insert((slot_key.clone(), mix_mode.clone()), (backing.clone(), peaks.clone()));
+                a.rec_raw_backing_cache.insert(
+                    (slot_key.clone(), mix_mode.clone()),
+                    (backing.clone(), peaks.clone()),
+                );
                 let cur_slot = a
                     .active_rec_loop()
                     .map(|l| l.key == slot_key)
@@ -1368,14 +1463,26 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                 rebuild_rec_layout_from_raw(app, backing, None);
             }
         }
-        RecEngineEvent::MixDecodeError { slot_key, mix_mode, decode_gen, error } => {
+        RecEngineEvent::MixDecodeError {
+            slot_key,
+            mix_mode,
+            decode_gen,
+            error,
+        } => {
             let mut a = app.borrow_mut();
             let cur_slot = a
                 .active_rec_loop()
                 .map(|l| l.key == slot_key)
                 .unwrap_or(false);
             if cur_slot && decode_gen == a.rec_decode_gen {
-                set_rec_status(&mut a, format!("{} mix error: {}", song_catalog::track_title(&mix_mode), error));
+                set_rec_status(
+                    &mut a,
+                    format!(
+                        "{} mix error: {}",
+                        song_catalog::track_title(&mix_mode),
+                        error
+                    ),
+                );
                 refresh_rec_controls(&a);
             }
         }
@@ -1466,7 +1573,8 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
             let same = a.song.as_ref().map(|s| s.slug == *slug).unwrap_or(false);
             if !same {
                 let ti = a.timeline_inst.clone();
-                a.catalog.load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
+                a.catalog
+                    .load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
             } else {
                 None
             }
@@ -1510,25 +1618,26 @@ pub(super) fn start_ctl_ipc_listener(on_req: impl Fn(RecordLaunchRequest) + Send
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() && !line.trim().is_empty()
+            if reader.read_line(&mut line).is_ok()
+                && !line.trim().is_empty()
                 && let Ok(v) = serde_json::from_str::<Value>(&line)
-                    && v.get("cmd").and_then(|c| c.as_str()) == Some("record") {
-                        let slug = v
-                            .get("slug")
-                            .and_then(|s| s.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(|s| s.to_string());
-                        let explicit_dir = v
-                            .get("dir")
-                            .and_then(|s| s.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(PathBuf::from);
-                        on_req(RecordLaunchRequest { slug, explicit_dir });
-                    }
+                && v.get("cmd").and_then(|c| c.as_str()) == Some("record")
+            {
+                let slug = v
+                    .get("slug")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let explicit_dir = v
+                    .get("dir")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
+                on_req(RecordLaunchRequest { slug, explicit_dir });
+            }
         }
     });
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1565,7 +1674,11 @@ mod tests {
             count_in_beats: 4,
             persisted: false,
         };
-        let loops = vec![mk_loop(1, 1, "Intro"), mk_loop(2, 2, "Verse A"), mk_loop(5, 2, "Verse B")];
+        let loops = vec![
+            mk_loop(1, 1, "Intro"),
+            mk_loop(2, 2, "Verse A"),
+            mk_loop(5, 2, "Verse B"),
+        ];
         let badges = rec_store::loop_badges(&loops);
 
         let empty_meta = build_rec_pill_meta(&loops, 0, false, false, &badges[0]);
@@ -1591,5 +1704,4 @@ mod tests {
         assert!(grp_empty.tooltip.contains("Scene 2"));
         assert!(grp_empty.tooltip.contains("skipped"));
     }
-
 }
