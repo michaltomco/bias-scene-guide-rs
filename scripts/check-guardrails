@@ -11,6 +11,7 @@ PURE_DOMAIN_MODULES=(
   "src/playback_coordinator.rs"
   "src/practice_groove.rs"
   "src/prefs.rs"
+  "src/repertoire.rs"
   "src/setup_session.rs"
   "src/toolbar_dropdowns.rs"
 )

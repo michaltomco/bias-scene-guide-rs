@@ -397,6 +397,10 @@ pub(super) fn add_loop_from_range(
             end_s: e_step.end_s,
             start_coord: s_step.to_coord(),
             end_coord: e_step.to_coord(),
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         match a.catalog.add_song_loop(&slug, item) {
             Ok(saved) => {
@@ -477,6 +481,10 @@ pub(super) fn compute_nudged_loop(
         end_s: e_step.end_s,
         start_coord: s_step.to_coord(),
         end_coord: e_step.to_coord(),
+        mastery: cur.mastery,
+        best_clean_speed_pct: cur.best_clean_speed_pct,
+        practice_time_s: cur.practice_time_s,
+        last_practiced_at: cur.last_practiced_at.clone(),
     })
 }
 
@@ -938,12 +946,26 @@ mod tests {
                 pass: 1,
                 beat: 2,
             }),
+            mastery: crate::song_catalog::MasteryState::InProgress,
+            best_clean_speed_pct: Some(85),
+            practice_time_s: 120,
+            last_practiced_at: Some("2026-05-01T12:00:00Z".to_string()),
         };
 
         // Nudging end +1 beat steps from Bar 2 beat 2 -> Bar 2 beat 3 on the shifted 5/8 bar
         let nudged_end = compute_nudged_loop(&cur, &grid, false, 1).expect("nudged end");
         assert!((nudged_end.start_s - 1.0).abs() < 1e-6);
         assert!((nudged_end.end_s - 3.75).abs() < 1e-6);
+        assert_eq!(
+            nudged_end.mastery,
+            crate::song_catalog::MasteryState::InProgress
+        );
+        assert_eq!(nudged_end.best_clean_speed_pct, Some(85));
+        assert_eq!(nudged_end.practice_time_s, 120);
+        assert_eq!(
+            nudged_end.last_practiced_at.as_deref(),
+            Some("2026-05-01T12:00:00Z")
+        );
         assert_eq!(
             nudged_end.start_coord,
             Some(LoopCoord {
@@ -992,6 +1014,10 @@ mod tests {
             end_s: 2.0,
             start_coord: None,
             end_coord: None,
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         let fb_nudged = compute_nudged_loop(&fb_loop, &fallback_grid, false, 1).expect("fb nudge");
         assert!((fb_nudged.end_s - 2.5).abs() < 1e-6);

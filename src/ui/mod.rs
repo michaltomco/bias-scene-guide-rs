@@ -1439,6 +1439,7 @@ fn flush_prefs_save(app: &Rc<RefCell<App>>) {
 
 fn save_current_prefs(a: &App) {
     let state_file = state_file_path();
+    let repertoire_sort = prefs::load_prefs(&state_file).repertoire_sort;
     if let Err(e) = prefs::save_prefs(
         &state_file,
         &prefs::UserPrefs {
@@ -1455,6 +1456,7 @@ fn save_current_prefs(a: &App) {
             loop_count_in: a.loop_count_in,
             loop_silent_count_in: a.loop_silent_count_in,
             practice_latency_ms: a.practice_latency_ms,
+            repertoire_sort,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -2581,6 +2583,10 @@ mod tests {
                     pass: 1,
                     beat: 4,
                 }),
+                mastery: crate::song_catalog::MasteryState::NotStarted,
+                best_clean_speed_pct: None,
+                practice_time_s: 0,
+                last_practiced_at: None,
             },
             SavedLoop {
                 id: "l2".to_string(),
@@ -2589,6 +2595,10 @@ mod tests {
                 end_s: 24.0,
                 start_coord: None,
                 end_coord: None,
+                mastery: crate::song_catalog::MasteryState::NotStarted,
+                best_clean_speed_pct: None,
+                practice_time_s: 0,
+                last_practiced_at: None,
             },
         ];
 
@@ -2707,6 +2717,10 @@ mod tests {
                 pass: 1,
                 beat: 4,
             }),
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         let shifted_grid = mk_test_tabs_grid(
             &[
