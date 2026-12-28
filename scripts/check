@@ -15,8 +15,27 @@ if [[ "${1:-}" == "--print-rustc-wrapper" ]]; then
   exit 0
 fi
 
+resolve_test_cmd() {
+  if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    TEST_CMD=(cargo test)
+  elif command -v xvfb-run >/dev/null 2>&1; then
+    TEST_CMD=(xvfb-run -a cargo test)
+  else
+    echo "error: no display server (DISPLAY or WAYLAND_DISPLAY) and xvfb-run is not installed (install xorg-server-xvfb)" >&2
+    return 1
+  fi
+}
+
+if [[ "${1:-}" == "--print-test-cmd" ]]; then
+  resolve_test_cmd
+  printf '%s\n' "${TEST_CMD[*]}"
+  exit 0
+fi
+
+resolve_test_cmd
+
 ./scripts/check-guardrails
 ./scripts/test-guardrails
 cargo fmt --check
-RUSTFLAGS="-D warnings" cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --all-targets -- -D warnings
+"${TEST_CMD[@]}"
