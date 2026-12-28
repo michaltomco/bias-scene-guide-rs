@@ -1131,6 +1131,7 @@ impl PracticeSession {
     }
 
     /// Hook for Speed Ramp: returns `true` while Count-In or capture is active.
+    #[allow(dead_code)] // Retained until #102 removes legacy helpers.
     pub fn speed_lock_active(&self) -> bool {
         self.active_capture.is_some()
     }
@@ -1878,6 +1879,7 @@ pub struct PracticeSnapshot {
     pub review_cursor_frame: Option<usize>,
     #[allow(dead_code)]
     pub review_mix_mode: Option<String>,
+    #[allow(dead_code)] // Retained until #102 removes legacy helpers.
     pub speed_lock_active: bool,
     pub locked_speed: Option<f64>,
     #[allow(dead_code)]
@@ -2973,6 +2975,7 @@ impl PracticeRecEngine {
         out
     }
 
+    #[allow(dead_code)] // Retained until #102 removes legacy helpers.
     pub fn speed_lock_active(&self) -> bool {
         self.snapshot().speed_lock_active
     }

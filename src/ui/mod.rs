@@ -39,6 +39,10 @@ use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_I
 use crate::metronome::{self, PlayMetronome};
 use crate::midi::{SwitchTarget, send_preset_midi, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;
+use crate::playback_coordinator::{
+    AudioOwner, LoopSpec, PlaybackCoordinator, PlaybackEffect, PlaybackIntent, PlaybackPlan,
+    PlaybackState, SpeedChangeSource,
+};
 use crate::prefs;
 use crate::rec_audio::{self, PreparedSlotLayout, WaveformPeaks};
 use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
@@ -355,6 +359,7 @@ fn resolve_timeline_loop_brackets(
     TimelineLoopBrackets { inactive, active }
 }
 
+#[allow(dead_code)] // Retained until #102 removes legacy loop-wrap helpers.
 fn armed_loop_check_pos(
     loop_enabled: bool,
     loop_count_in: bool,
@@ -395,6 +400,7 @@ fn resolve_count_in_start(
     }
 }
 
+#[allow(dead_code)] // Retained until #102 removes legacy loop-wrap helpers.
 fn should_wrap_loop_count_in(
     prev_pos: Option<f64>,
     audio_now: f64,
@@ -724,6 +730,7 @@ pub struct App {
     tuner_ref_lbl: Option<Label>,
 
     // Practice Recording state & widgets (Play-mode wet capture & self-review)
+    playback_coord: PlaybackCoordinator,
     practice_latency_ms: i32,
     practice_audio_io: Arc<crate::audio_io::PipeWireAudioIo>,
     practice_wet_hub: crate::audio_io::WetAudioHub,

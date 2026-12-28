@@ -123,22 +123,15 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
     }
 }
 
-pub(super) fn set_loop_speed(app: &Rc<RefCell<App>>, speed: f64) {
-    let snapped = crate::mpv::clamp_speed((speed * 20.0).round() / 20.0);
-    let mut a = app.borrow_mut();
-    let guarded = guard_practice_speed_change(
-        app_practice_speed_lock_active(&a),
-        app_practice_locked_speed(&a),
-        snapped,
-    );
-    if (guarded - a.loop_speed).abs() < 1e-6 && app_practice_speed_lock_active(&a) {
-        refresh_loop_speed_widgets(&a);
-        return;
+pub(super) fn set_loop_speed_with_source(
+    app: &Rc<RefCell<App>>,
+    speed: f64,
+    source: SpeedChangeSource,
+) {
+    let plan = dispatch_playback(app, PlaybackIntent::SetLoopSpeed { speed, source });
+    if plan.speed_locked {
+        refresh_loop_speed_widgets(&app.borrow());
     }
-    a.loop_speed = guarded;
-    let eff = effective_playback_speed(a.loop_enabled, a.loop_speed);
-    a.player.set_speed(eff);
-    refresh_loop_speed_widgets(&a);
 }
 
 pub(super) fn refresh_loop_count_in_btns(a: &App) {
@@ -213,7 +206,7 @@ pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
     }
     let app_c = app.clone();
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
-        let (done, playing, open_tabs) = {
+        let follow = {
             let mut a = app_c.borrow_mut();
             if a.play_metro.is_count_in_active() {
                 refresh_count_in_badge(&a);
@@ -221,18 +214,23 @@ pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
             }
             a.count_in_timer = None;
             let snap = a.player.snapshot();
-            a.cur_playing = snap.playing;
-            a.cur_pos = snap.pos;
             if snap.playing {
                 snap_tab_clock(&mut a, Some(snap.pos));
             }
-            refresh_count_in_badge(&a);
-            refresh_player_widgets(&a);
-            (true, snap.playing, a.tabs_open)
+            let (_, follow) = dispatch_playback_borrowed(
+                &mut a,
+                PlaybackIntent::CountInFinished {
+                    pos_s: snap.pos,
+                    playing: snap.playing,
+                },
+            );
+            follow
         };
-        if done && playing && open_tabs {
-            ensure_tab_anim(&app_c);
+        let mut adjusted = follow;
+        if adjusted.ensure_tab_anim && !app_c.borrow().tabs_open {
+            adjusted.ensure_tab_anim = false;
         }
+        run_playback_followups(&app_c, adjusted);
         ControlFlow::Break
     });
     app.borrow_mut().count_in_timer = Some(tid);
@@ -277,38 +275,20 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
 }
 
 pub(super) fn toggle_loop_count_in(app: &Rc<RefCell<App>>) {
-    let next_playing_tabs = {
+    let mut follow = {
         let mut a = app.borrow_mut();
-        a.last_loop_check_pos = None;
-        a.loop_count_in = !a.loop_count_in;
-        if !a.loop_count_in {
-            let cancelled = a.play_metro.cancel_count_in();
-            stop_count_in_ui_timer(&mut a);
-            if cancelled == Some(metronome::LoopCountInMode::Silent) {
-                a.player.resume();
-                a.cur_playing = true;
-                let p = a.cur_pos;
-                snap_tab_clock(&mut a, Some(p));
-            }
-            refresh_count_in_badge(&a);
-        }
-        sync_active_loop_to_player(&mut a, false);
-        a.last_loop_check_pos = armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
-        refresh_loop_count_in_btns(&a);
-        (a.cur_playing, a.tabs_open)
+        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::ToggleCountIn);
+        follow
     };
-    schedule_prefs_save(app, true);
-    if next_playing_tabs.0 && next_playing_tabs.1 {
-        ensure_tab_anim(app);
+    if follow.ensure_tab_anim && !app.borrow().tabs_open {
+        follow.ensure_tab_anim = false;
     }
+    run_playback_followups(app, follow);
+    schedule_prefs_save(app, true);
 }
 
 pub(super) fn toggle_loop_silent_count_in(app: &Rc<RefCell<App>>) {
-    {
-        let mut a = app.borrow_mut();
-        a.loop_silent_count_in = !a.loop_silent_count_in;
-        refresh_loop_count_in_btns(&a);
-    }
+    let _ = dispatch_playback(app, PlaybackIntent::ToggleSilentCountIn);
     schedule_prefs_save(app, true);
 }
 
@@ -370,60 +350,22 @@ pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
 }
 
 pub(super) fn deselect_active_loop(app: &Rc<RefCell<App>>) {
-    {
-        let mut a = app.borrow_mut();
-        cancel_loop_count_in(&mut a);
-        a.last_loop_check_pos = None;
-        a.selected_loop_id = None;
-        sync_active_loop_to_player(&mut a, false);
-    }
+    let _ = dispatch_playback(app, PlaybackIntent::DeselectLoop);
     rebuild_loop_rows(app);
 }
 
 pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
-    {
-        let mut a = app.borrow_mut();
-        if !enabled {
-            cancel_loop_count_in(&mut a);
-        }
-        a.last_loop_check_pos = None;
-        a.loop_enabled = enabled;
-        sync_active_loop_to_player(&mut a, false);
-        a.last_loop_check_pos = armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
-    }
+    let _ = dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
     rebuild_loop_rows(app);
 }
 
 pub(super) fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
-    let start_ci_at = {
-        let mut a = app.borrow_mut();
-        a.last_loop_check_pos = None;
-        if a.loop_enabled && a.selected_loop_id.as_deref() == Some(loop_id) {
-            cancel_loop_count_in(&mut a);
-            a.selected_loop_id = None;
-            sync_active_loop_to_player(&mut a, false);
-            None
-        } else if let Some(l) = a.saved_loops.iter().find(|l| l.id == loop_id).cloned() {
-            cancel_loop_count_in(&mut a);
-            a.selected_loop_id = Some(loop_id.to_string());
-            a.loop_enabled = true;
-            if a.cur_playing && a.loop_count_in {
-                ensure_song_tabs_loaded(&mut a);
-                let tab_grid = current_tab_beat_grid(&a);
-                let (la, _) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
-                sync_active_loop_to_player(&mut a, false);
-                Some(la)
-            } else {
-                sync_active_loop_to_player(&mut a, true);
-                None
-            }
-        } else {
-            return;
-        }
-    };
-    if let Some(la) = start_ci_at {
-        start_loop_count_in(app, la);
-    }
+    let _ = dispatch_playback(
+        app,
+        PlaybackIntent::SelectLoop {
+            loop_id: loop_id.to_string(),
+        },
+    );
     rebuild_loop_rows(app);
 }
 
@@ -461,22 +403,21 @@ pub(super) fn add_loop_from_range(
                 if let Some(ref mut sm) = a.song {
                     sm.loops = saved.clone();
                 }
-                let new_id = saved.last().map(|l| l.id.clone());
+                let added_spec = saved.last().map(|l| LoopSpec {
+                    id: l.id.clone(),
+                    start_s: l.start_s,
+                    end_s: l.end_s,
+                });
                 a.saved_loops = saved;
-                a.selected_loop_id = new_id;
-                a.loop_enabled = true;
                 a.editing_loop_id = None;
                 a.editing_loop_entry = None;
-                a.last_loop_check_pos = None;
-                if seek && a.cur_playing && a.loop_count_in {
-                    cancel_loop_count_in(&mut a);
-                    sync_active_loop_to_player(&mut a, false);
-                    (true, Some(start_s))
+                if let Some(loop_spec) = added_spec {
+                    let (_, follow) = dispatch_playback_borrowed(
+                        &mut a,
+                        PlaybackIntent::AddLoop { loop_spec, seek },
+                    );
+                    (true, follow.start_count_in_at)
                 } else {
-                    if seek {
-                        cancel_loop_count_in(&mut a);
-                    }
-                    sync_active_loop_to_player(&mut a, seek);
                     (true, None)
                 }
             }
@@ -553,18 +494,22 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
         let Some(next) = compute_nudged_loop(&cur, &grid, is_start, delta_beats) else {
             return;
         };
+        let new_start_s = next.start_s;
+        let new_end_s = next.end_s;
         match a.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
                 if let Some(ref mut sm) = a.song {
                     sm.loops = saved.clone();
                 }
                 a.saved_loops = saved;
-                a.last_loop_check_pos = None;
-                let seek_now = is_start && a.loop_enabled;
-                if seek_now {
-                    cancel_loop_count_in(&mut a);
-                }
-                sync_active_loop_to_player(&mut a, seek_now);
+                let _ = dispatch_playback_borrowed(
+                    &mut a,
+                    PlaybackIntent::NudgeSelectedLoop {
+                        is_start,
+                        new_start_s,
+                        new_end_s,
+                    },
+                );
                 true
             }
             Err(e) => {

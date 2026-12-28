@@ -448,6 +448,12 @@ impl PlaybackCoordinator {
         &self.state
     }
 
+    /// Synchronize coordinator state from legacy UI fields for unmigrated
+    /// hand-off paths until `#102` routes every lifecycle transition here.
+    pub fn sync_external_state(&mut self, state: PlaybackState) {
+        self.state = state;
+    }
+
     pub fn speed_bounds() -> (f64, f64) {
         (MIN_SPEED, MAX_SPEED)
     }
@@ -1882,5 +1888,55 @@ mod tests {
         });
         assert_eq!(c.state().loop_range, Some((102.0, 112.0)));
         assert_eq!(c.state().position_s, 102.0);
+    }
+
+    #[test]
+    fn sync_external_state_enforces_guards_for_unmigrated_owners() {
+        let mut c = PlaybackCoordinator::new();
+        c.sync_external_state(PlaybackState {
+            owner: AudioOwner::PracticeCapture,
+            song_slug: Some("demo".to_string()),
+            available_mixes: vec!["full".to_string(), "no_bass".to_string()],
+            mix_mode: "full".to_string(),
+            loop_enabled: true,
+            loop_speed: 0.75,
+            locked_speed: Some(0.75),
+            ..PlaybackState::default()
+        });
+
+        let slider = c.handle(PlaybackIntent::SetLoopSpeed {
+            speed: 1.0,
+            source: SpeedChangeSource::Slider,
+        });
+        let step = c.handle(PlaybackIntent::SetLoopSpeed {
+            speed: 0.80,
+            source: SpeedChangeSource::StepButton,
+        });
+        assert_eq!(
+            slider.rejected_reason,
+            Some(RejectReason::SpeedLockedDuringCapture)
+        );
+        assert_eq!(
+            step.rejected_reason,
+            Some(RejectReason::SpeedLockedDuringCapture)
+        );
+        assert_eq!(c.state().loop_speed, 0.75);
+
+        c.sync_external_state(PlaybackState {
+            owner: AudioOwner::PracticeReview { paused: false },
+            song_slug: Some("demo".to_string()),
+            available_mixes: vec!["full".to_string(), "no_bass".to_string()],
+            mix_mode: "full".to_string(),
+            ..PlaybackState::default()
+        });
+        let btn = c.handle(PlaybackIntent::SetAudioMix {
+            mix_mode: "no_bass".to_string(),
+        });
+        assert!(btn.effects.contains(&PlaybackEffect::MpvSetMix {
+            mix_mode: "no_bass".to_string(),
+        }));
+        assert!(btn.effects.contains(&PlaybackEffect::SetPracticeMix {
+            mix_mode: "no_bass".to_string(),
+        }));
     }
 }
