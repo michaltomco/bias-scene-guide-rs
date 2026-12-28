@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) fn refresh_songs_dialog_tabs(a: &App) {
+    sync_songs_dialog_tab_visibility(a);
+}
+
 pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
     if open && app.borrow().rec_engine.is_running() {
         return;
@@ -15,6 +19,7 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         match tab {
             SongsDialogTab::Catalog => rebuild_songs_rows(app),
             SongsDialogTab::Parts => rebuild_parts_rows(app),
+            SongsDialogTab::Playlists => rebuild_playlists_tab(app),
         }
     } else {
         let mut a = app.borrow_mut();
@@ -1266,6 +1271,7 @@ pub(super) fn open_preset_set_dialog(
 }
 
 pub(super) fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
+    notify_out_of_band_navigation(app, slug, None);
     let plan = {
         let mut a = app.borrow_mut();
         if a.licks.in_lick_mode() {

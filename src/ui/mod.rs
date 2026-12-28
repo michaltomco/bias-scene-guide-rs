@@ -4,9 +4,11 @@ mod dropdowns;
 mod edit_drawer;
 mod licks;
 mod looper;
+mod playlists_tab;
 mod practice_rec;
 mod recording;
 mod repertoire_tab;
+mod routines;
 mod run;
 mod songs_dialog;
 mod stem_dialog;
@@ -21,9 +23,11 @@ use dropdowns::*;
 use edit_drawer::*;
 use licks::*;
 use looper::*;
+use playlists_tab::*;
 use practice_rec::*;
 use recording::*;
 use repertoire_tab::*;
+use routines::*;
 use songs_dialog::*;
 use stem_dialog::*;
 use tabs_drawer::*;
@@ -424,6 +428,8 @@ pub struct App {
     songs_rows_box: Option<gtk4::Box>,
     songs_link_box: Option<gtk4::Box>,
     songs_add_btn: Option<Button>,
+    playlists_tab: PlaylistsTabState,
+    routines: RoutinesUiState,
     stem_runner: StemRunner,
     stem_emit: Option<Arc<dyn Fn(StemEvent) + Send + Sync>>,
     stem_running_slug: Option<String>,
@@ -1213,7 +1219,6 @@ fn flush_prefs_save(app: &Rc<RefCell<App>>) {
 
 fn save_current_prefs(a: &App) {
     let state_file = state_file_path();
-    let persisted = prefs::load_prefs(&state_file);
     let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
     if let Err(e) = prefs::save_prefs(
         &state_file,
@@ -1231,8 +1236,8 @@ fn save_current_prefs(a: &App) {
             loop_count_in: a.loop_count_in,
             loop_silent_count_in: a.loop_silent_count_in,
             practice_latency_ms: a.practice_latency_ms,
-            routine_cue_chime: persisted.routine_cue_chime,
-            last_routine_id: persisted.last_routine_id,
+            routine_cue_chime: a.routines.routine_cue_chime,
+            last_routine_id: a.routines.last_routine_id.clone(),
             repertoire_sort: a.repertoire.sort,
         },
     ) {
@@ -1313,6 +1318,7 @@ fn set_card_width(app: &Rc<RefCell<App>>, new_w: i32, save_now: bool) {
         a.card_width = snapped;
     }
     refresh_size_widgets(app);
+    refresh_top_dock(&app.borrow());
     update_window_geometry(app);
     schedule_prefs_save(app, save_now);
 }
@@ -1982,6 +1988,9 @@ fn render_song_info(
     header_row.set_end_widget(Some(&header_end));
     root_box.append(&header_row);
 
+    let top_dock = build_top_dock(app);
+    root_box.append(&top_dock);
+
     let app_settings_drawer = gtk4::Box::new(Orientation::Vertical, 8);
     app_settings_drawer.add_css_class("app-settings-drawer");
     app_settings_drawer.set_halign(Align::End);
@@ -2233,7 +2242,8 @@ fn render_song_info(
     songs_drawer.set_size_request(songs_drawer_width_for_card(init_card_w), -1);
     songs_drawer.set_visible(false);
 
-    let (songs_tab_strip, rep_tab_catalog_btn, rep_tab_parts_btn) = build_songs_tab_strip(app);
+    let (songs_tab_strip, rep_tab_catalog_btn, rep_tab_parts_btn, rep_tab_playlists_btn) =
+        build_songs_tab_strip(app);
     songs_drawer.append(&songs_tab_strip);
 
     let catalog_pane = gtk4::Box::new(Orientation::Vertical, 6);
@@ -2275,8 +2285,14 @@ fn render_song_info(
     ) = build_parts_pane(app, init_rep_sort);
     songs_drawer.append(&parts_pane);
 
+    let playlists_pane = build_playlists_tab(app);
+    songs_drawer.append(&playlists_pane);
+
     let player_ov = build_player(app, &song);
     root_box.append(&player_ov);
+
+    let playlist_queue_popover = build_playlist_queue_popover(app);
+    let session_summary_overlay = build_session_summary_overlay(app);
 
     let card_overlay = Overlay::new();
     card_overlay.set_child(Some(&root_box));
@@ -2284,6 +2300,10 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
     card_overlay.set_measure_overlay(&app_settings_drawer, false);
+    card_overlay.add_overlay(&playlist_queue_popover);
+    card_overlay.set_measure_overlay(&playlist_queue_popover, false);
+    card_overlay.add_overlay(&session_summary_overlay);
+    card_overlay.set_measure_overlay(&session_summary_overlay, false);
     {
         let mut a = app.borrow_mut();
         a.licks.hub_btn = Some(practice_hub_btn);
@@ -2323,6 +2343,7 @@ fn render_song_info(
         a.repertoire_ui = RepertoireUiWidgets {
             tab_catalog_btn: Some(rep_tab_catalog_btn),
             tab_parts_btn: Some(rep_tab_parts_btn),
+            tab_playlists_btn: Some(rep_tab_playlists_btn),
             catalog_pane: Some(catalog_pane),
             parts_pane: Some(parts_pane),
             parts_scroll: Some(parts_scroll),

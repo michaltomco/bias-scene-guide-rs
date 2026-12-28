@@ -144,6 +144,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         songs_rows_box: None,
         songs_link_box: None,
         songs_add_btn: None,
+        playlists_tab: PlaylistsTabState::new(),
+        routines: RoutinesUiState::new(prefs.last_routine_id.clone(), prefs.routine_cue_chime),
         stem_runner: StemRunner::new(),
         stem_emit: None,
         stem_running_slug: None,
@@ -374,6 +376,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             close_set,
             close_parts,
             close_rec_parts,
+            close_pl_queue,
+            close_summary,
             unfocus,
         ) = {
             let a = app_wc.borrow();
@@ -398,6 +402,20 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             let crp = a.rec_tab_parts_open
                 && !is_descendant(p_ref, a.rec_tab_part_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
+            let cpq = a.routines.playlist_queue_open
+                && !is_descendant(
+                    p_ref,
+                    a.routines.queue_popover.as_ref().map(|w| w.upcast_ref()),
+                )
+                && !is_descendant(
+                    p_ref,
+                    a.routines.dock_center_btn.as_ref().map(|w| w.upcast_ref()),
+                );
+            let csum = a.routines.summary.is_some()
+                && !is_descendant(
+                    p_ref,
+                    a.routines.summary_overlay.as_ref().map(|w| w.upcast_ref()),
+                );
             let mut uf = false;
             if let Some(fw) = RootExt::focus(&a.win)
                 && (fw.is::<Text>() || fw.is::<Entry>())
@@ -411,9 +429,15 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     uf = true;
                 }
             }
-            (picked, cs, cas, cdd, ct, cp, crp, uf)
+            (picked, cs, cas, cdd, ct, cp, crp, cpq, csum, uf)
         };
         let _ = picked;
+        if close_pl_queue {
+            set_playlist_queue_open(&app_wc, false);
+        }
+        if close_summary {
+            dismiss_session_summary(&app_wc);
+        }
         if close_songs {
             set_songs_open(&app_wc, false);
         }
@@ -473,6 +497,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         let shift = state.contains(ModifierType::SHIFT_MASK);
         let k = keyval.to_lower();
         if k == Key::Escape {
+            if app_k.borrow().routines.summary.is_some() {
+                dismiss_session_summary(&app_k);
+                return glib::Propagation::Stop;
+            }
+            if app_k.borrow().routines.playlist_queue_open {
+                set_playlist_queue_open(&app_k, false);
+                return glib::Propagation::Stop;
+            }
             if app_k.borrow().licks.preview.active_lick_id().is_some() {
                 app_k.borrow_mut().licks.stop_preview();
                 rebuild_lick_rows(&app_k);
@@ -561,7 +593,24 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             return glib::Propagation::Proceed;
         }
         if alt {
+            let dock_nav = {
+                let a = app_k.borrow();
+                should_handle_dock_alt_nav(
+                    has_song,
+                    a.routines.dock_mode() != DockMode::Hidden,
+                    a.rec_open,
+                    is_editable_focus,
+                )
+            };
             match k {
+                Key::Left | Key::KP_Left if dock_nav => {
+                    dock_prev(&app_k);
+                    return glib::Propagation::Stop;
+                }
+                Key::Right | Key::KP_Right if dock_nav => {
+                    dock_next(&app_k);
+                    return glib::Propagation::Stop;
+                }
                 Key::h | Key::Left | Key::KP_Left => {
                     cycle_mode(&app_k, -1);
                     return glib::Propagation::Stop;

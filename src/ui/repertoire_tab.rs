@@ -14,12 +14,14 @@ pub(super) enum SongsDialogTab {
     #[default]
     Catalog,
     Parts,
+    Playlists,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct RepertoireUiWidgets {
     pub(super) tab_catalog_btn: Option<Button>,
     pub(super) tab_parts_btn: Option<Button>,
+    pub(super) tab_playlists_btn: Option<Button>,
     pub(super) catalog_pane: Option<gtk4::Box>,
     pub(super) parts_pane: Option<gtk4::Box>,
     pub(super) parts_scroll: Option<ScrolledWindow>,
@@ -154,7 +156,7 @@ fn draw_jump_loop_icon(cr: &gtk4::cairo::Context, w: f64, h: f64) {
 
 /// Build the segmented `Catalog | Parts` tab strip at the top of `songs_drawer`.
 /// `#110` can append the `Playlists (N)` button to the returned container.
-pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Button, Button) {
+pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Button, Button, Button) {
     let strip = gtk4::Box::new(Orientation::Horizontal, 4);
     strip.add_css_class("rep-tab-strip");
     strip.set_hexpand(true);
@@ -185,11 +187,31 @@ pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Butto
         set_songs_dialog_tab(&app_parts, SongsDialogTab::Parts);
     });
 
+    let playlists_btn = Button::with_label("Playlists (0)");
+    playlists_btn.add_css_class("practice-seg-btn");
+    playlists_btn.add_css_class("rep-tab-btn");
+    playlists_btn.set_focusable(false);
+    playlists_btn.set_focus_on_click(false);
+    let app_pl = app.clone();
+    playlists_btn.connect_clicked(move |_| {
+        set_songs_dialog_tab(&app_pl, SongsDialogTab::Playlists);
+    });
+
     seg.append(&catalog_btn);
     seg.append(&parts_btn);
+    seg.append(&playlists_btn);
     strip.append(&seg);
 
-    (strip, catalog_btn, parts_btn)
+    let close_btn = Button::with_label("×");
+    close_btn.add_css_class("edit-del");
+    close_btn.set_focusable(false);
+    close_btn.set_focus_on_click(false);
+    close_btn.set_tooltip_text(Some("Close"));
+    let app_cl = app.clone();
+    close_btn.connect_clicked(move |_| set_songs_open(&app_cl, false));
+    strip.append(&close_btn);
+
+    (strip, catalog_btn, parts_btn, playlists_btn)
 }
 
 /// Build the `Parts` (Repertoire overview) pane placed inside `songs_drawer`.
@@ -302,17 +324,21 @@ pub(super) fn set_songs_dialog_tab(app: &Rc<RefCell<App>>, tab: SongsDialogTab) 
     match tab {
         SongsDialogTab::Catalog => rebuild_songs_rows(app),
         SongsDialogTab::Parts => rebuild_parts_rows(app),
+        SongsDialogTab::Playlists => rebuild_playlists_tab(app),
     }
     reposition_songs_drawer(&app.borrow());
 }
 
 pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
+    let is_cat = a.songs_tab == SongsDialogTab::Catalog;
     let is_parts = a.songs_tab == SongsDialogTab::Parts;
+    let is_pl = a.songs_tab == SongsDialogTab::Playlists;
+    let pl_count = a.routines.playlist_store.all().len();
     if let Some(ref btn) = a.repertoire_ui.tab_catalog_btn {
-        if is_parts {
-            btn.remove_css_class("seg-on");
-        } else {
+        if is_cat {
             btn.add_css_class("seg-on");
+        } else {
+            btn.remove_css_class("seg-on");
         }
     }
     if let Some(ref btn) = a.repertoire_ui.tab_parts_btn {
@@ -322,11 +348,22 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
             btn.remove_css_class("seg-on");
         }
     }
+    if let Some(ref btn) = a.repertoire_ui.tab_playlists_btn {
+        btn.set_label(&format!("Playlists ({pl_count})"));
+        if is_pl {
+            btn.add_css_class("seg-on");
+        } else {
+            btn.remove_css_class("seg-on");
+        }
+    }
     if let Some(ref pane) = a.repertoire_ui.catalog_pane {
-        pane.set_visible(!is_parts);
+        pane.set_visible(is_cat);
     }
     if let Some(ref pane) = a.repertoire_ui.parts_pane {
         pane.set_visible(is_parts);
+    }
+    if let Some(ref pane) = a.playlists_tab.root {
+        pane.set_visible(is_pl);
     }
 }
 
@@ -350,6 +387,11 @@ pub(super) fn reposition_songs_drawer(a: &App) {
                     0
                 }) + 68;
                 position_card_popup(a, drawer, scroll, btn, extra_h);
+            }
+        }
+        SongsDialogTab::Playlists => {
+            if let Some(ref scroll) = a.songs_scroll {
+                position_card_popup(a, drawer, scroll, btn, 76);
             }
         }
         SongsDialogTab::Parts => {
