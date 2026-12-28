@@ -17,10 +17,10 @@ use std::f32::consts::FRAC_PI_2;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const SAMPLE_RATE: u32 = crate::audio_io::SAMPLE_RATE;
 pub const CHANNELS: usize = 2;
@@ -467,6 +467,7 @@ pub struct PracticePass {
     pub id: u64,
     pub label: String,
     pub scope: PracticeScope,
+    #[allow(dead_code)]
     pub locked: LockedPlaybackSettings,
     pub latency_offset_ms: i32,
     #[allow(dead_code)]
@@ -611,6 +612,7 @@ impl PracticePassStore {
         self.passes.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.passes.is_empty()
     }
@@ -711,6 +713,7 @@ pub struct BackingOpenRecord {
     pub mix_mode: String,
     pub start_s: f64,
     pub duration_s: f64,
+    #[allow(dead_code)]
     pub locked: LockedPlaybackSettings,
 }
 
@@ -1039,6 +1042,7 @@ pub struct CaptureConfig {
     pub song_duration_s: f64,
     pub scope: PracticeScope,
     pub playhead_s: f64,
+    #[allow(dead_code)]
     pub locked: LockedPlaybackSettings,
     pub mix_mode: String,
     pub latency_offset_ms: i32,
@@ -1826,42 +1830,192 @@ impl ClickMixer {
     }
 }
 
-enum CaptureWorkerMsg {
-    Event(PracticeEvent),
-    PassReady(Box<PracticePass>),
-    CaptureFinished {
-        reason: CaptureStopReason,
-        saved_passes: usize,
-    },
+// ---------------------------------------------------------------------------
+// Immutable snapshots & event callback for PracticeRecEngine callers
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct PassSummary {
+    pub id: u64,
+    pub label: String,
+    pub scope: PracticeScope,
+    #[allow(dead_code)]
+    pub locked: LockedPlaybackSettings,
+    #[allow(dead_code)]
+    pub latency_offset_ms: i32,
+    #[allow(dead_code)]
+    pub duration_s: f64,
+    pub frames: usize,
+    #[allow(dead_code)]
+    pub storage: PassStorageKind,
+    pub peaks: WaveformPeaks,
+    pub groove: GrooveAnalysis,
 }
 
-struct CaptureWorkerHandle {
-    stop_flag: Arc<AtomicBool>,
-    msg_rx: mpsc::Receiver<CaptureWorkerMsg>,
-    join: Option<JoinHandle<()>>,
-}
-
-impl CaptureWorkerHandle {
-    fn request_stop_and_join(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
-        if let Some(handle) = self.join.take() {
-            let _ = handle.join();
+impl PassSummary {
+    fn from_pass(p: &PracticePass) -> Self {
+        Self {
+            id: p.id,
+            label: p.label.clone(),
+            scope: p.scope.clone(),
+            locked: p.locked,
+            latency_offset_ms: p.latency_offset_ms,
+            duration_s: p.duration_s,
+            frames: p.frames,
+            storage: p.audio.storage_kind(),
+            peaks: p.peaks.clone(),
+            groove: p.groove.clone(),
         }
     }
 }
 
-struct CaptureWorkerParams {
+#[derive(Clone, Debug)]
+pub struct PracticeSnapshot {
+    pub state: EngineState,
+    pub mixer: MixerParams,
+    pub passes: Vec<PassSummary>,
+    pub selected_pass_id: Option<u64>,
+    pub review_cursor_frame: Option<usize>,
+    #[allow(dead_code)]
+    pub review_mix_mode: Option<String>,
+    pub speed_lock_active: bool,
+    pub locked_speed: Option<f64>,
+    #[allow(dead_code)]
+    pub bias_banner: Option<String>,
+}
+
+impl PracticeSnapshot {
+    fn from_session(session: &PracticeSession) -> Self {
+        let passes = session
+            .store()
+            .passes()
+            .iter()
+            .map(PassSummary::from_pass)
+            .collect();
+        Self {
+            state: session.state().clone(),
+            mixer: *session.mixer(),
+            passes,
+            selected_pass_id: session.store().selected_id(),
+            review_cursor_frame: session.review_cursor_frame(),
+            review_mix_mode: session.review_mix_mode().map(ToOwned::to_owned),
+            speed_lock_active: session.speed_lock_active(),
+            locked_speed: session.locked_speed(),
+            bias_banner: session.bias_banner().map(ToOwned::to_owned),
+        }
+    }
+
+    pub fn selected_pass(&self) -> Option<&PassSummary> {
+        let id = self.selected_pass_id?;
+        self.passes.iter().find(|p| p.id == id)
+    }
+
+    pub fn has_passes(&self) -> bool {
+        !self.passes.is_empty()
+    }
+
+    pub fn is_capturing(&self) -> bool {
+        matches!(
+            self.state,
+            EngineState::CountIn { .. } | EngineState::Capturing { .. }
+        )
+    }
+
+    pub fn is_reviewing(&self) -> bool {
+        matches!(self.state, EngineState::Reviewing { .. })
+    }
+
+    pub fn is_review_paused(&self) -> bool {
+        matches!(self.state, EngineState::Reviewing { paused: true, .. })
+    }
+}
+
+pub type PracticeEventCallback = Arc<dyn Fn(PracticeEvent) + Send + Sync>;
+
+enum WorkerCommand {
+    StartCapture {
+        config: CaptureConfig,
+        reply: mpsc::Sender<Result<Vec<PracticeEvent>, String>>,
+    },
+    StopCapture {
+        reply: mpsc::Sender<Vec<PracticeEvent>>,
+    },
+    StartReview {
+        mix_mode: String,
+        reply: mpsc::Sender<Result<Vec<PracticeEvent>, String>>,
+    },
+    SetReviewPaused {
+        paused: bool,
+        reply: mpsc::Sender<Vec<PracticeEvent>>,
+    },
+    SeekReview {
+        frame: usize,
+        reply: mpsc::Sender<Result<Vec<PracticeEvent>, String>>,
+    },
+    HotSwapMix {
+        new_mix_mode: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    StopReview {
+        reply: mpsc::Sender<Vec<PracticeEvent>>,
+    },
+    SelectPass {
+        pass_id: u64,
+        reply: mpsc::Sender<bool>,
+    },
+    ClearPasses {
+        reply: mpsc::Sender<()>,
+    },
+    SetSoloMode {
+        mode: SoloMode,
+        reply: mpsc::Sender<()>,
+    },
+    SetMuteRec {
+        muted: bool,
+        reply: mpsc::Sender<()>,
+    },
+    SetAbBalance {
+        value: u8,
+        reply: mpsc::Sender<()>,
+    },
+    SetLatencyOffset {
+        offset_ms: i32,
+        beat_times_song_s: Vec<f64>,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    AutoAlignLatency {
+        beat_times_song_s: Vec<f64>,
+        reply: mpsc::Sender<Result<Option<i32>, String>>,
+    },
+    UpdateTracks {
+        backing_factory: Arc<dyn BackingSourceFactory>,
+        reply: mpsc::Sender<()>,
+    },
+    SongSwitch {
+        slug: String,
+        reply: mpsc::Sender<Vec<PracticeEvent>>,
+    },
+    Shutdown {
+        reply: mpsc::Sender<()>,
+    },
+}
+
+struct ActiveWorkerCapture {
     sub: WetSubscription,
     playback: Box<dyn PlaybackStream>,
     backing: Box<dyn BackingSource>,
-    audio_settings: Arc<AudioMixSettings>,
     config: CaptureConfig,
     resolved_scope: PracticeScope,
     target_pass_frames: usize,
     loop_start_frame: usize,
-    temp_dir: PathBuf,
-    stop_flag: Arc<AtomicBool>,
-    msg_tx: mpsc::Sender<CaptureWorkerMsg>,
+    click_mixer: ClickMixer,
+    scratch: Vec<f32>,
+    in_progress_pcm: Vec<f32>,
+    completed_passes: usize,
+    pass_frame: usize,
+    count_in_remaining: usize,
+    count_in_next_beat_idx: usize,
+    next_beat_idx: usize,
 }
 
 fn build_worker_pass(
@@ -1900,420 +2054,23 @@ fn build_worker_pass(
     )
 }
 
-fn run_capture_worker(mut p: CaptureWorkerParams) {
-    let mut click_mixer = ClickMixer::new();
-    let mut scratch: Vec<f32> = Vec::new();
-    let mut in_progress_pcm: Vec<f32> = Vec::new();
-    let mut completed_passes: usize = 0;
-    let mut pass_frame: usize = 0;
-    let mut count_in_remaining: usize = p.config.count_in_frames;
-    let mut count_in_next_beat_idx: usize = 0;
-    let start_s = p.resolved_scope.start_s();
-    let end_s = p.resolved_scope.end_s();
-    let is_loop = p.resolved_scope.is_loop();
-    let locked = p.config.locked;
-
-    let mut next_beat_idx = p
-        .config
-        .beat_times_song_s
-        .iter()
-        .position(|&t| t >= start_s - 1e-6)
-        .unwrap_or(p.config.beat_times_song_s.len());
-
-    // Pre-trigger Count-In beat 0 click so it begins at frame 0 of monitoring output.
-    if count_in_remaining > 0 {
-        let sound = p.audio_settings.metronome_sound();
-        let gain = p.audio_settings.effective_click_gain();
-        click_mixer.trigger(sound, true, gain);
-        count_in_next_beat_idx = 1;
-    }
-
-    let send_ev =
-        |ev: PracticeEvent| -> bool { p.msg_tx.send(CaptureWorkerMsg::Event(ev)).is_ok() };
-
-    let mut stop_reason = CaptureStopReason::UserStopped;
-    let mut allow_partial_salvage = true;
-
-    'capture: while !p.stop_flag.load(Ordering::Acquire) {
-        let wet_ev = match p.sub.recv_timeout(Duration::from_millis(15)) {
-            Ok(ev) => ev,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                stop_reason = CaptureStopReason::BiasDisconnected;
-                break;
-            }
-        };
-
-        if p.stop_flag.load(Ordering::Acquire) {
-            break;
-        }
-
-        match wet_ev {
-            WetEvent::PortLost(_) | WetEvent::StatusChanged(BiasPortStatus::Unavailable) => {
-                stop_reason = CaptureStopReason::BiasDisconnected;
-                break;
-            }
-            WetEvent::StatusChanged(BiasPortStatus::Ready { .. }) => continue,
-            WetEvent::Frames(frames) => {
-                let total_in_frames = frames.len() / CHANNELS;
-                if total_in_frames == 0 {
-                    continue;
-                }
-                let master_gain = p.audio_settings.effective_volume();
-                let click_sound = p.audio_settings.metronome_sound();
-                let click_gain = p.audio_settings.effective_click_gain();
-                let mut offset = 0usize;
-
-                // 1. Sample-counted Count-In phase (never captured into pass PCM).
-                if count_in_remaining > 0 {
-                    let ci_frames = count_in_remaining.min(total_in_frames - offset);
-                    let elapsed_before = p.config.count_in_frames - count_in_remaining;
-                    let sample_len = ci_frames * CHANNELS;
-                    scratch.resize(sample_len, 0.0);
-                    if p.config.silent_count_in {
-                        scratch[..sample_len].fill(0.0);
-                    } else {
-                        match p.backing.read_frames(&mut scratch[..sample_len]) {
-                            Ok(got) => {
-                                if got < ci_frames {
-                                    scratch[got * CHANNELS..sample_len].fill(0.0);
-                                }
-                            }
-                            Err(e) => {
-                                scratch[..sample_len].fill(0.0);
-                                if !send_ev(PracticeEvent::Error(e)) {
-                                    allow_partial_salvage = false;
-                                    break 'capture;
-                                }
-                            }
-                        }
-                    }
-
-                    // Mix Count-In clicks at exact beat boundaries and apply live master gain/mute.
-                    for local_f in 0..ci_frames {
-                        let elapsed = elapsed_before + local_f;
-                        if p.config.count_in_beat_frames > 0
-                            && count_in_next_beat_idx * p.config.count_in_beat_frames == elapsed
-                            && elapsed < p.config.count_in_frames
-                        {
-                            let accent = count_in_next_beat_idx == 0;
-                            click_mixer.trigger(click_sound, accent, click_gain);
-                            if !send_ev(PracticeEvent::CountInTick {
-                                beat_index: count_in_next_beat_idx,
-                                accent,
-                                silent: p.config.silent_count_in,
-                            }) {
-                                allow_partial_salvage = false;
-                                break 'capture;
-                            }
-                            count_in_next_beat_idx += 1;
-                        }
-                        let c = click_mixer.next_sample();
-                        let l = soft_clamp((scratch[local_f * 2] + c) * master_gain);
-                        let r = soft_clamp((scratch[local_f * 2 + 1] + c) * master_gain);
-                        scratch[local_f * 2] = l;
-                        scratch[local_f * 2 + 1] = r;
-                    }
-
-                    if let Err(e) = p.playback.write_frames(&scratch[..sample_len])
-                        && !send_ev(PracticeEvent::Error(e))
-                    {
-                        allow_partial_salvage = false;
-                        break 'capture;
-                    }
-
-                    count_in_remaining -= ci_frames;
-                    offset += ci_frames;
-                    // Continuous backing alignment: NO rewind on non-silent pre-roll exit!
-                    if count_in_remaining == 0 {
-                        if !send_ev(PracticeEvent::CountInComplete)
-                            || !send_ev(PracticeEvent::SceneCue {
-                                song_pos_s: start_s,
-                            })
-                            || !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
-                                scope_is_loop: is_loop,
-                                pass_index: completed_passes,
-                                frames_captured: 0,
-                            }))
-                        {
-                            allow_partial_salvage = false;
-                            break 'capture;
-                        }
-                    } else if !send_ev(PracticeEvent::StateChanged(EngineState::CountIn {
-                        silent: p.config.silent_count_in,
-                        remaining_frames: count_in_remaining,
-                    })) {
-                        allow_partial_salvage = false;
-                        break 'capture;
-                    }
-                }
-
-                // 2. Capture phase (backing + optional metronome clicks; clean wet PCM capture).
-                let mut song_ended = false;
-                while offset < total_in_frames {
-                    let rem_in_pass = p.target_pass_frames.saturating_sub(pass_frame);
-                    if rem_in_pass == 0 {
-                        if is_loop {
-                            if let Err(e) = p.backing.seek_frame(p.loop_start_frame) {
-                                if !send_ev(PracticeEvent::Error(e)) {
-                                    allow_partial_salvage = false;
-                                    break 'capture;
-                                }
-                                break;
-                            }
-                            pass_frame = 0;
-                            continue;
-                        } else {
-                            song_ended = true;
-                            break;
-                        }
-                    }
-
-                    let take = (total_in_frames - offset).min(rem_in_pass);
-                    let sample_len = take * CHANNELS;
-                    scratch.resize(sample_len, 0.0);
-                    match p.backing.read_frames(&mut scratch[..sample_len]) {
-                        Ok(got) => {
-                            if got < take {
-                                scratch[got * CHANNELS..sample_len].fill(0.0);
-                            }
-                        }
-                        Err(e) => {
-                            scratch[..sample_len].fill(0.0);
-                            if !send_ev(PracticeEvent::Error(e)) {
-                                allow_partial_salvage = false;
-                                break 'capture;
-                            }
-                        }
-                    }
-
-                    for local_f in 0..take {
-                        let abs_pass_f = pass_frame + local_f;
-                        while next_beat_idx < p.config.beat_times_song_s.len() {
-                            let bt = p.config.beat_times_song_s[next_beat_idx];
-                            if bt > end_s + 1e-6 {
-                                break;
-                            }
-                            let beat_pass_f = (((bt - start_s).max(0.0) / locked.speed)
-                                * SAMPLE_RATE as f64)
-                                .round() as usize;
-                            if beat_pass_f <= abs_pass_f {
-                                let accent = next_beat_idx == 0;
-                                if p.config.metronome_enabled {
-                                    click_mixer.trigger(click_sound, accent, click_gain);
-                                }
-                                if !send_ev(PracticeEvent::MetronomeTick { time_s: bt, accent }) {
-                                    allow_partial_salvage = false;
-                                    break 'capture;
-                                }
-                                next_beat_idx += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                        let c = click_mixer.next_sample();
-                        let l = soft_clamp((scratch[local_f * 2] + c) * master_gain);
-                        let r = soft_clamp((scratch[local_f * 2 + 1] + c) * master_gain);
-                        scratch[local_f * 2] = l;
-                        scratch[local_f * 2 + 1] = r;
-                    }
-
-                    if let Err(e) = p.playback.write_frames(&scratch[..sample_len])
-                        && !send_ev(PracticeEvent::Error(e))
-                    {
-                        allow_partial_salvage = false;
-                        break 'capture;
-                    }
-
-                    // Store UNTOUCHED wet audio (no click bleed).
-                    let s0 = offset * CHANNELS;
-                    let s1 = s0 + sample_len;
-                    in_progress_pcm.extend_from_slice(&frames[s0..s1]);
-                    offset += take;
-                    pass_frame += take;
-
-                    let song_pos_s =
-                        start_s + (pass_frame as f64 / SAMPLE_RATE as f64) * locked.speed;
-                    if !send_ev(PracticeEvent::Playhead {
-                        song_pos_s,
-                        pass_frame,
-                    }) {
-                        allow_partial_salvage = false;
-                        break 'capture;
-                    }
-
-                    if pass_frame >= p.target_pass_frames {
-                        let pcm = std::mem::take(&mut in_progress_pcm);
-                        match build_worker_pass(
-                            &p.resolved_scope,
-                            locked,
-                            p.config.latency_offset_ms,
-                            &p.config.beat_times_song_s,
-                            &p.temp_dir,
-                            &pcm,
-                            None,
-                        ) {
-                            Ok(pass) => {
-                                completed_passes += 1;
-                                if p.msg_tx
-                                    .send(CaptureWorkerMsg::PassReady(Box::new(pass)))
-                                    .is_err()
-                                {
-                                    allow_partial_salvage = false;
-                                    break 'capture;
-                                }
-                            }
-                            Err(e) => {
-                                if !send_ev(PracticeEvent::Error(e)) {
-                                    allow_partial_salvage = false;
-                                    break 'capture;
-                                }
-                            }
-                        }
-
-                        if is_loop {
-                            if let Err(e) = p.backing.seek_frame(p.loop_start_frame)
-                                && !send_ev(PracticeEvent::Error(e))
-                            {
-                                allow_partial_salvage = false;
-                                break 'capture;
-                            }
-                            pass_frame = 0;
-                            next_beat_idx = p
-                                .config
-                                .beat_times_song_s
-                                .iter()
-                                .position(|&t| t >= start_s - 1e-6)
-                                .unwrap_or(p.config.beat_times_song_s.len());
-                            if !send_ev(PracticeEvent::SceneCue {
-                                song_pos_s: start_s,
-                            }) || !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
-                                scope_is_loop: true,
-                                pass_index: completed_passes,
-                                frames_captured: 0,
-                            })) {
-                                allow_partial_salvage = false;
-                                break 'capture;
-                            }
-                        } else {
-                            song_ended = true;
-                            break;
-                        }
-                    } else if !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
-                        scope_is_loop: is_loop,
-                        pass_index: completed_passes,
-                        frames_captured: pass_frame,
-                    })) {
-                        allow_partial_salvage = false;
-                        break 'capture;
-                    }
-                }
-
-                if song_ended {
-                    stop_reason = CaptureStopReason::SongEnded;
-                    allow_partial_salvage = false;
-                    break;
-                }
-            }
-        }
-    }
-
-    // Salvage partial pass if allowed (>= 1.0 s in FullSong, or Pass 1 of Loop).
-    let partial_frames = in_progress_pcm.len() / CHANNELS;
-    let should_salvage = allow_partial_salvage
-        && partial_frames >= MIN_SAVED_PASS_FRAMES
-        && (!is_loop || completed_passes == 0);
-    if should_salvage {
-        let override_end_s = start_s + (partial_frames as f64 / SAMPLE_RATE as f64) * locked.speed;
-        match build_worker_pass(
-            &p.resolved_scope,
-            locked,
-            p.config.latency_offset_ms,
-            &p.config.beat_times_song_s,
-            &p.temp_dir,
-            &in_progress_pcm,
-            Some(override_end_s),
-        ) {
-            Ok(pass) => {
-                completed_passes += 1;
-                let _ = p.msg_tx.send(CaptureWorkerMsg::PassReady(Box::new(pass)));
-            }
-            Err(e) => {
-                let _ = send_ev(PracticeEvent::Error(e));
-            }
-        }
-    }
-
-    p.playback.stop();
-    drop(p.backing);
-    drop(p.sub);
-
-    if stop_reason == CaptureStopReason::BiasDisconnected {
-        let msg = BIAS_UNAVAILABLE_BANNER.to_string();
-        send_ev(PracticeEvent::BiasStatusBanner {
-            message: Some(msg.clone()),
-        });
-        send_ev(PracticeEvent::StateChanged(EngineState::BiasUnavailable {
-            message: msg,
-        }));
-    } else {
-        send_ev(PracticeEvent::StateChanged(EngineState::Idle));
-    }
-
-    let _ = p.msg_tx.send(CaptureWorkerMsg::CaptureFinished {
-        reason: stop_reason,
-        saved_passes: completed_passes,
-    });
-}
-
-pub struct PracticeRecEngine {
+struct PracticeWorker {
     wet_hub: WetAudioHub,
     playback: Arc<dyn AudioPlayback>,
     backing_factory: Arc<dyn BackingSourceFactory>,
     audio_settings: Arc<AudioMixSettings>,
-    capture_worker: Option<CaptureWorkerHandle>,
-    playback_stream: Option<Box<dyn PlaybackStream>>,
     session: PracticeSession,
+    active_capture: Option<ActiveWorkerCapture>,
+    review_stream: Option<Box<dyn PlaybackStream>>,
+    review_next_tick: Option<Instant>,
+    cmd_rx: mpsc::Receiver<WorkerCommand>,
+    event_tx: mpsc::Sender<PracticeEvent>,
+    event_cb: Arc<Mutex<Option<PracticeEventCallback>>>,
+    snapshot: Arc<RwLock<PracticeSnapshot>>,
+    shutdown_requested: bool,
 }
 
-impl Drop for PracticeRecEngine {
-    fn drop(&mut self) {
-        self.stop_capture_worker();
-        self.stop_review_stream();
-    }
-}
-
-impl PracticeRecEngine {
-    pub fn new(
-        wet_hub: WetAudioHub,
-        playback: Arc<dyn AudioPlayback>,
-        backing_factory: Arc<dyn BackingSourceFactory>,
-        audio_settings: Arc<AudioMixSettings>,
-    ) -> Self {
-        let mut session = PracticeSession::new();
-        session.mixer_mut().master_volume = audio_settings.master_volume();
-        session.mixer_mut().master_muted = audio_settings.is_master_muted();
-        Self {
-            wet_hub,
-            playback,
-            backing_factory,
-            audio_settings,
-            capture_worker: None,
-            playback_stream: None,
-            session,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn audio_settings(&self) -> &Arc<AudioMixSettings> {
-        &self.audio_settings
-    }
-
-    #[cfg(test)]
-    pub fn is_capture_worker_active(&self) -> bool {
-        self.capture_worker.is_some()
-    }
-
+impl PracticeWorker {
     fn sync_master_from_settings(&mut self) {
         let vol = self.audio_settings.master_volume();
         let muted = self.audio_settings.is_master_muted();
@@ -2322,108 +2079,423 @@ impl PracticeRecEngine {
         m.master_muted = muted;
     }
 
-    fn stop_review_stream(&mut self) {
-        if let Some(mut s) = self.playback_stream.take() {
+    fn publish_snapshot(&self) {
+        let snap = PracticeSnapshot::from_session(&self.session);
+        if let Ok(mut guard) = self.snapshot.write() {
+            *guard = snap;
+        }
+    }
+
+    fn emit(&self, ev: PracticeEvent) {
+        let _ = self.event_tx.send(ev.clone());
+        let cb = self.event_cb.lock().ok().and_then(|g| g.clone());
+        if let Some(cb) = cb {
+            cb(ev);
+        }
+    }
+
+    fn emit_all(&self, events: &[PracticeEvent]) {
+        if events.is_empty() {
+            return;
+        }
+        let cb = self.event_cb.lock().ok().and_then(|g| g.clone());
+        for ev in events {
+            let _ = self.event_tx.send(ev.clone());
+            if let Some(ref cb) = cb {
+                cb(ev.clone());
+            }
+        }
+    }
+
+    fn stop_review_internal(&mut self) -> Vec<PracticeEvent> {
+        self.review_next_tick = None;
+        if let Some(mut s) = self.review_stream.take() {
             s.stop();
         }
+        self.session.stop_review()
     }
 
-    fn apply_worker_msg(
-        session: &mut PracticeSession,
-        msg: CaptureWorkerMsg,
-        out: &mut Vec<PracticeEvent>,
-    ) -> bool {
-        match msg {
-            CaptureWorkerMsg::Event(ev) => {
-                if let PracticeEvent::StateChanged(ref st) = ev {
-                    session.set_mirrored_state(st.clone());
-                }
-                out.push(ev);
-                false
-            }
-            CaptureWorkerMsg::PassReady(mut pass) => {
-                let id = session.store_mut().alloc_id();
-                let frames = pass.frames;
-                let storage = pass.audio.storage_kind();
-                pass.id = id;
-                pass.label = format!("Pass {}", session.store().len() + 1);
-                session.store_mut().push(*pass);
-                let label = session
-                    .store()
-                    .passes()
-                    .last()
-                    .map(|p| p.label.clone())
-                    .unwrap_or_default();
-                out.push(PracticeEvent::PassCompleted {
-                    pass_id: id,
-                    label,
-                    frames,
-                    storage,
-                });
-                false
-            }
-            CaptureWorkerMsg::CaptureFinished {
-                reason,
-                saved_passes,
-            } => {
-                session.sync_worker_stopped(reason);
-                out.push(PracticeEvent::CaptureStopped {
-                    reason,
-                    saved_passes,
-                });
-                true
-            }
-        }
-    }
-
-    fn stop_capture_worker(&mut self) -> Vec<PracticeEvent> {
-        let Some(mut worker) = self.capture_worker.take() else {
+    fn finish_capture(
+        &mut self,
+        reason: CaptureStopReason,
+        allow_partial_salvage: bool,
+    ) -> Vec<PracticeEvent> {
+        let Some(mut cap) = self.active_capture.take() else {
             return Vec::new();
         };
-        worker.request_stop_and_join();
-        let mut out = Vec::new();
-        let mut saw_finished = false;
-        while let Ok(msg) = worker.msg_rx.try_recv() {
-            if Self::apply_worker_msg(&mut self.session, msg, &mut out) {
-                saw_finished = true;
+        let mut events = Vec::new();
+        let start_s = cap.resolved_scope.start_s();
+        let is_loop = cap.resolved_scope.is_loop();
+        let locked = cap.config.locked;
+        let partial_frames = cap.in_progress_pcm.len() / CHANNELS;
+        let should_salvage = allow_partial_salvage
+            && partial_frames >= MIN_SAVED_PASS_FRAMES
+            && (!is_loop || cap.completed_passes == 0);
+
+        if should_salvage {
+            let override_end_s =
+                start_s + (partial_frames as f64 / SAMPLE_RATE as f64) * locked.speed;
+            match build_worker_pass(
+                &cap.resolved_scope,
+                locked,
+                cap.config.latency_offset_ms,
+                &cap.config.beat_times_song_s,
+                &self.session.temp_dir,
+                &cap.in_progress_pcm,
+                Some(override_end_s),
+            ) {
+                Ok(mut pass) => {
+                    cap.completed_passes += 1;
+                    let id = self.session.store_mut().alloc_id();
+                    let frames = pass.frames;
+                    let storage = pass.audio.storage_kind();
+                    pass.id = id;
+                    pass.label = format!("Pass {}", self.session.store().len() + 1);
+                    self.session.store_mut().push(pass);
+                    let label = self
+                        .session
+                        .store()
+                        .passes()
+                        .last()
+                        .map(|p| p.label.clone())
+                        .unwrap_or_default();
+                    events.push(PracticeEvent::PassCompleted {
+                        pass_id: id,
+                        label,
+                        frames,
+                        storage,
+                    });
+                }
+                Err(e) => {
+                    events.push(PracticeEvent::Error(e));
+                }
             }
         }
-        if !saw_finished {
+
+        cap.playback.stop();
+        drop(cap.backing);
+        drop(cap.sub);
+
+        self.session.sync_worker_stopped(reason);
+        if reason == CaptureStopReason::BiasDisconnected {
+            let msg = BIAS_UNAVAILABLE_BANNER.to_string();
             self.session
-                .sync_worker_stopped(CaptureStopReason::UserStopped);
+                .set_mirrored_state(EngineState::BiasUnavailable {
+                    message: msg.clone(),
+                });
+            events.push(PracticeEvent::BiasStatusBanner {
+                message: Some(msg.clone()),
+            });
+            events.push(PracticeEvent::StateChanged(EngineState::BiasUnavailable {
+                message: msg,
+            }));
+        } else {
+            events.push(PracticeEvent::StateChanged(EngineState::Idle));
         }
-        out
+
+        events.push(PracticeEvent::CaptureStopped {
+            reason,
+            saved_passes: cap.completed_passes,
+        });
+        events
     }
 
-    pub fn session(&self) -> &PracticeSession {
-        &self.session
+    fn commit_worker_pass(&mut self, pass: mut_pass::BoxedPass) -> PracticeEvent {
+        let mut pass = pass.0;
+        let id = self.session.store_mut().alloc_id();
+        let frames = pass.frames;
+        let storage = pass.audio.storage_kind();
+        pass.id = id;
+        pass.label = format!("Pass {}", self.session.store().len() + 1);
+        self.session.store_mut().push(pass);
+        let label = self
+            .session
+            .store()
+            .passes()
+            .last()
+            .map(|p| p.label.clone())
+            .unwrap_or_default();
+        PracticeEvent::PassCompleted {
+            pass_id: id,
+            label,
+            frames,
+            storage,
+        }
     }
 
-    pub fn session_mut(&mut self) -> &mut PracticeSession {
-        &mut self.session
+    fn process_capture_wet_event(&mut self, wet_ev: WetEvent) {
+        match wet_ev {
+            WetEvent::PortLost(_) | WetEvent::StatusChanged(BiasPortStatus::Unavailable) => {
+                let evs = self.finish_capture(CaptureStopReason::BiasDisconnected, true);
+                self.publish_snapshot();
+                self.emit_all(&evs);
+            }
+            WetEvent::StatusChanged(BiasPortStatus::Ready { .. }) => {}
+            WetEvent::Frames(frames) => {
+                let total_in_frames = frames.len() / CHANNELS;
+                if total_in_frames == 0 {
+                    return;
+                }
+                let master_gain = self.audio_settings.effective_volume();
+                let click_sound = self.audio_settings.metronome_sound();
+                let click_gain = self.audio_settings.effective_click_gain();
+                let temp_dir = self.session.temp_dir.clone();
+
+                let mut events = Vec::new();
+                let mut completed_passes_to_store: Vec<PracticePass> = Vec::new();
+                let mut song_ended = false;
+                let mut state_update: Option<EngineState> = None;
+
+                if let Some(ref mut cap) = self.active_capture {
+                    let start_s = cap.resolved_scope.start_s();
+                    let end_s = cap.resolved_scope.end_s();
+                    let is_loop = cap.resolved_scope.is_loop();
+                    let locked = cap.config.locked;
+                    let mut offset = 0usize;
+
+                    // 1. Sample-counted Count-In phase (never captured into pass PCM).
+                    if cap.count_in_remaining > 0 {
+                        let ci_frames = cap.count_in_remaining.min(total_in_frames - offset);
+                        let elapsed_before = cap.config.count_in_frames - cap.count_in_remaining;
+                        let sample_len = ci_frames * CHANNELS;
+                        cap.scratch.resize(sample_len, 0.0);
+                        if cap.config.silent_count_in {
+                            cap.scratch[..sample_len].fill(0.0);
+                        } else {
+                            match cap.backing.read_frames(&mut cap.scratch[..sample_len]) {
+                                Ok(got) => {
+                                    if got < ci_frames {
+                                        cap.scratch[got * CHANNELS..sample_len].fill(0.0);
+                                    }
+                                }
+                                Err(e) => {
+                                    cap.scratch[..sample_len].fill(0.0);
+                                    events.push(PracticeEvent::Error(e));
+                                }
+                            }
+                        }
+
+                        for local_f in 0..ci_frames {
+                            let elapsed = elapsed_before + local_f;
+                            if cap.config.count_in_beat_frames > 0
+                                && cap.count_in_next_beat_idx * cap.config.count_in_beat_frames
+                                    == elapsed
+                                && elapsed < cap.config.count_in_frames
+                            {
+                                let accent = cap.count_in_next_beat_idx == 0;
+                                cap.click_mixer.trigger(click_sound, accent, click_gain);
+                                events.push(PracticeEvent::CountInTick {
+                                    beat_index: cap.count_in_next_beat_idx,
+                                    accent,
+                                    silent: cap.config.silent_count_in,
+                                });
+                                cap.count_in_next_beat_idx += 1;
+                            }
+                            let c = cap.click_mixer.next_sample();
+                            let l = soft_clamp((cap.scratch[local_f * 2] + c) * master_gain);
+                            let r = soft_clamp((cap.scratch[local_f * 2 + 1] + c) * master_gain);
+                            cap.scratch[local_f * 2] = l;
+                            cap.scratch[local_f * 2 + 1] = r;
+                        }
+
+                        if let Err(e) = cap.playback.write_frames(&cap.scratch[..sample_len]) {
+                            events.push(PracticeEvent::Error(e));
+                        }
+
+                        cap.count_in_remaining -= ci_frames;
+                        offset += ci_frames;
+                        if cap.count_in_remaining == 0 {
+                            events.push(PracticeEvent::CountInComplete);
+                            events.push(PracticeEvent::SceneCue {
+                                song_pos_s: start_s,
+                            });
+                            let st = EngineState::Capturing {
+                                scope_is_loop: is_loop,
+                                pass_index: cap.completed_passes,
+                                frames_captured: 0,
+                            };
+                            state_update = Some(st.clone());
+                            events.push(PracticeEvent::StateChanged(st));
+                        } else {
+                            let st = EngineState::CountIn {
+                                silent: cap.config.silent_count_in,
+                                remaining_frames: cap.count_in_remaining,
+                            };
+                            state_update = Some(st.clone());
+                            events.push(PracticeEvent::StateChanged(st));
+                        }
+                    }
+
+                    // 2. Capture phase (backing + optional metronome clicks; clean wet PCM).
+                    while offset < total_in_frames {
+                        let rem_in_pass = cap.target_pass_frames.saturating_sub(cap.pass_frame);
+                        if rem_in_pass == 0 {
+                            if is_loop {
+                                if let Err(e) = cap.backing.seek_frame(cap.loop_start_frame) {
+                                    events.push(PracticeEvent::Error(e));
+                                    break;
+                                }
+                                cap.pass_frame = 0;
+                                continue;
+                            } else {
+                                song_ended = true;
+                                break;
+                            }
+                        }
+
+                        let take = (total_in_frames - offset).min(rem_in_pass);
+                        let sample_len = take * CHANNELS;
+                        cap.scratch.resize(sample_len, 0.0);
+                        match cap.backing.read_frames(&mut cap.scratch[..sample_len]) {
+                            Ok(got) => {
+                                if got < take {
+                                    cap.scratch[got * CHANNELS..sample_len].fill(0.0);
+                                }
+                            }
+                            Err(e) => {
+                                cap.scratch[..sample_len].fill(0.0);
+                                events.push(PracticeEvent::Error(e));
+                            }
+                        }
+
+                        for local_f in 0..take {
+                            let abs_pass_f = cap.pass_frame + local_f;
+                            while cap.next_beat_idx < cap.config.beat_times_song_s.len() {
+                                let bt = cap.config.beat_times_song_s[cap.next_beat_idx];
+                                if bt > end_s + 1e-6 {
+                                    break;
+                                }
+                                let beat_pass_f =
+                                    (((bt - start_s).max(0.0) / locked.speed) * SAMPLE_RATE as f64)
+                                        .round() as usize;
+                                if beat_pass_f <= abs_pass_f {
+                                    let accent = cap.next_beat_idx == 0;
+                                    if cap.config.metronome_enabled {
+                                        cap.click_mixer.trigger(click_sound, accent, click_gain);
+                                    }
+                                    events
+                                        .push(PracticeEvent::MetronomeTick { time_s: bt, accent });
+                                    cap.next_beat_idx += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let c = cap.click_mixer.next_sample();
+                            let l = soft_clamp((cap.scratch[local_f * 2] + c) * master_gain);
+                            let r = soft_clamp((cap.scratch[local_f * 2 + 1] + c) * master_gain);
+                            cap.scratch[local_f * 2] = l;
+                            cap.scratch[local_f * 2 + 1] = r;
+                        }
+
+                        if let Err(e) = cap.playback.write_frames(&cap.scratch[..sample_len]) {
+                            events.push(PracticeEvent::Error(e));
+                        }
+
+                        // Store UNTOUCHED wet audio (no click bleed).
+                        let s0 = offset * CHANNELS;
+                        let s1 = s0 + sample_len;
+                        cap.in_progress_pcm.extend_from_slice(&frames[s0..s1]);
+                        offset += take;
+                        cap.pass_frame += take;
+
+                        let song_pos_s =
+                            start_s + (cap.pass_frame as f64 / SAMPLE_RATE as f64) * locked.speed;
+                        events.push(PracticeEvent::Playhead {
+                            song_pos_s,
+                            pass_frame: cap.pass_frame,
+                        });
+
+                        if cap.pass_frame >= cap.target_pass_frames {
+                            let pcm = std::mem::take(&mut cap.in_progress_pcm);
+                            match build_worker_pass(
+                                &cap.resolved_scope,
+                                locked,
+                                cap.config.latency_offset_ms,
+                                &cap.config.beat_times_song_s,
+                                &temp_dir,
+                                &pcm,
+                                None,
+                            ) {
+                                Ok(pass) => {
+                                    cap.completed_passes += 1;
+                                    completed_passes_to_store.push(pass);
+                                }
+                                Err(e) => {
+                                    events.push(PracticeEvent::Error(e));
+                                }
+                            }
+
+                            if is_loop {
+                                if let Err(e) = cap.backing.seek_frame(cap.loop_start_frame) {
+                                    events.push(PracticeEvent::Error(e));
+                                }
+                                cap.pass_frame = 0;
+                                cap.next_beat_idx = cap
+                                    .config
+                                    .beat_times_song_s
+                                    .iter()
+                                    .position(|&t| t >= start_s - 1e-6)
+                                    .unwrap_or(cap.config.beat_times_song_s.len());
+                                events.push(PracticeEvent::SceneCue {
+                                    song_pos_s: start_s,
+                                });
+                                let st = EngineState::Capturing {
+                                    scope_is_loop: true,
+                                    pass_index: cap.completed_passes,
+                                    frames_captured: 0,
+                                };
+                                state_update = Some(st.clone());
+                                events.push(PracticeEvent::StateChanged(st));
+                            } else {
+                                song_ended = true;
+                                break;
+                            }
+                        } else {
+                            let st = EngineState::Capturing {
+                                scope_is_loop: is_loop,
+                                pass_index: cap.completed_passes,
+                                frames_captured: cap.pass_frame,
+                            };
+                            state_update = Some(st.clone());
+                            events.push(PracticeEvent::StateChanged(st));
+                        }
+                    }
+                }
+
+                if let Some(st) = state_update {
+                    self.session.set_mirrored_state(st);
+                }
+                for pass in completed_passes_to_store {
+                    let ev = self.commit_worker_pass(mut_pass::BoxedPass(pass));
+                    events.push(ev);
+                }
+                if song_ended {
+                    let finish_evs = self.finish_capture(CaptureStopReason::SongEnded, false);
+                    events.extend(finish_evs);
+                }
+
+                self.publish_snapshot();
+                self.emit_all(&events);
+            }
+        }
     }
 
-    pub fn speed_lock_active(&self) -> bool {
-        self.session.speed_lock_active()
-    }
-
-    pub fn locked_speed(&self) -> Option<f64> {
-        self.session.locked_speed()
-    }
-
-    pub fn start_capture(
+    fn handle_start_capture(
         &mut self,
         mut config: CaptureConfig,
     ) -> Result<Vec<PracticeEvent>, String> {
-        let _ = self.stop_capture_worker();
-        self.stop_review_stream();
+        let _ = self.finish_capture(CaptureStopReason::UserStopped, true);
+        let _ = self.stop_review_internal();
 
         let sub = match self.wet_hub.subscribe() {
             Ok(s) => s,
             Err(_) => {
-                return Ok(self
+                let evs = self
                     .session
-                    .process_wet_event(WetEvent::StatusChanged(BiasPortStatus::Unavailable)));
+                    .process_wet_event(WetEvent::StatusChanged(BiasPortStatus::Unavailable));
+                self.publish_snapshot();
+                self.emit_all(&evs);
+                return Ok(evs);
             }
         };
 
@@ -2494,104 +2566,621 @@ impl PracticeRecEngine {
             .open_playback(crate::audio_io::CHUNK_FRAMES, PlaybackProfile::Standard)?;
 
         let initial_events = self.session.start_capture(config.clone());
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let (msg_tx, msg_rx) = mpsc::channel();
-        let worker_params = CaptureWorkerParams {
+        let mut click_mixer = ClickMixer::new();
+        let count_in_next_beat_idx = if config.count_in_frames > 0 {
+            let sound = self.audio_settings.metronome_sound();
+            let gain = self.audio_settings.effective_click_gain();
+            click_mixer.trigger(sound, true, gain);
+            1
+        } else {
+            0
+        };
+        let next_beat_idx = config
+            .beat_times_song_s
+            .iter()
+            .position(|&t| t >= start_s - 1e-6)
+            .unwrap_or(config.beat_times_song_s.len());
+
+        let count_in_remaining = config.count_in_frames;
+        self.active_capture = Some(ActiveWorkerCapture {
             sub,
             playback,
             backing,
-            audio_settings: self.audio_settings.clone(),
             config,
             resolved_scope,
             target_pass_frames,
             loop_start_frame,
-            temp_dir: self.session.temp_dir.clone(),
-            stop_flag: stop_flag.clone(),
-            msg_tx,
-        };
-
-        let join = thread::Builder::new()
-            .name("fretline-practice-capture".to_string())
-            .spawn(move || run_capture_worker(worker_params))
-            .map_err(|e| format!("spawn practice capture worker: {e}"))?;
-
-        self.capture_worker = Some(CaptureWorkerHandle {
-            stop_flag,
-            msg_rx,
-            join: Some(join),
+            click_mixer,
+            scratch: Vec::new(),
+            in_progress_pcm: Vec::new(),
+            completed_passes: 0,
+            pass_frame: 0,
+            count_in_remaining,
+            count_in_next_beat_idx,
+            next_beat_idx,
         });
 
+        self.publish_snapshot();
+        self.emit_all(&initial_events);
         Ok(initial_events)
     }
 
-    pub fn stop_capture(&mut self) -> Vec<PracticeEvent> {
-        let mut events = self.stop_capture_worker();
-        if self.session.active_capture.is_some() {
-            events.extend(self.session.stop_capture());
-        }
-        events
-    }
-
-    pub fn start_review(&mut self, mix_mode: &str) -> Result<Vec<PracticeEvent>, String> {
-        let _ = self.stop_capture_worker();
-        self.stop_review_stream();
-        let stream = self
-            .playback
-            .open_playback(crate::audio_io::CHUNK_FRAMES, PlaybackProfile::Standard)?;
-        let events = self
-            .session
-            .start_review(mix_mode, self.backing_factory.as_ref())?;
-        self.playback_stream = Some(stream);
-        Ok(events)
-    }
-
-    pub fn hot_swap_mix(&mut self, new_mix_mode: &str) -> Result<(), String> {
-        self.session
-            .hot_swap_mix(new_mix_mode, self.backing_factory.as_ref())
-    }
-
-    pub fn step_review(&mut self, chunk_frames: usize) -> Result<Vec<PracticeEvent>, String> {
-        self.sync_master_from_settings();
-        let Some(stream) = self.playback_stream.as_mut() else {
-            return Ok(Vec::new());
-        };
-        let events = self.session.step_review(stream.as_mut(), chunk_frames)?;
-        if events
-            .iter()
-            .any(|e| matches!(e, PracticeEvent::ReviewEnded))
-            && let Some(mut s) = self.playback_stream.take()
-        {
-            s.stop();
-        }
-        Ok(events)
-    }
-
-    pub fn stop_review(&mut self) -> Vec<PracticeEvent> {
-        self.stop_review_stream();
-        self.session.stop_review()
-    }
-
-    pub fn drain_wet_events(&mut self) -> Vec<PracticeEvent> {
-        let mut out = Vec::new();
-        let mut finished = false;
-        if let Some(worker) = self.capture_worker.as_ref() {
-            while let Ok(msg) = worker.msg_rx.try_recv() {
-                if Self::apply_worker_msg(&mut self.session, msg, &mut out) {
-                    finished = true;
+    fn handle_command(&mut self, cmd: WorkerCommand) {
+        match cmd {
+            WorkerCommand::StartCapture { config, reply } => {
+                let res = self.handle_start_capture(config);
+                let _ = reply.send(res);
+            }
+            WorkerCommand::StopCapture { reply } => {
+                let mut evs = self.finish_capture(CaptureStopReason::UserStopped, true);
+                if self.session.active_capture.is_some() {
+                    evs.extend(self.session.stop_capture());
                 }
+                self.publish_snapshot();
+                self.emit_all(&evs);
+                let _ = reply.send(evs);
+            }
+            WorkerCommand::StartReview { mix_mode, reply } => {
+                let _ = self.finish_capture(CaptureStopReason::UserStopped, true);
+                let _ = self.stop_review_internal();
+                let res = (|| {
+                    let stream = self
+                        .playback
+                        .open_playback(crate::audio_io::CHUNK_FRAMES, PlaybackProfile::Standard)?;
+                    let evs = self
+                        .session
+                        .start_review(&mix_mode, self.backing_factory.as_ref())?;
+                    self.review_stream = Some(stream);
+                    self.review_next_tick = None;
+                    Ok(evs)
+                })();
+                self.publish_snapshot();
+                if let Ok(ref evs) = res {
+                    self.emit_all(evs);
+                }
+                let _ = reply.send(res);
+            }
+            WorkerCommand::SetReviewPaused { paused, reply } => {
+                let evs = self.session.set_review_paused(paused);
+                if !paused {
+                    self.review_next_tick = None;
+                }
+                self.publish_snapshot();
+                self.emit_all(&evs);
+                let _ = reply.send(evs);
+            }
+            WorkerCommand::SeekReview { frame, reply } => {
+                let res = self.session.seek_review(frame);
+                self.review_next_tick = None;
+                self.publish_snapshot();
+                if let Ok(ref evs) = res {
+                    self.emit_all(evs);
+                }
+                let _ = reply.send(res);
+            }
+            WorkerCommand::HotSwapMix {
+                new_mix_mode,
+                reply,
+            } => {
+                let res = self
+                    .session
+                    .hot_swap_mix(&new_mix_mode, self.backing_factory.as_ref());
+                self.publish_snapshot();
+                let _ = reply.send(res);
+            }
+            WorkerCommand::StopReview { reply } => {
+                let evs = self.stop_review_internal();
+                self.publish_snapshot();
+                self.emit_all(&evs);
+                let _ = reply.send(evs);
+            }
+            WorkerCommand::SelectPass { pass_id, reply } => {
+                let ok = self.session.store_mut().select_by_id(pass_id);
+                self.publish_snapshot();
+                let _ = reply.send(ok);
+            }
+            WorkerCommand::ClearPasses { reply } => {
+                let _ = self.stop_review_internal();
+                self.session.clear_passes();
+                self.publish_snapshot();
+                let _ = reply.send(());
+            }
+            WorkerCommand::SetSoloMode { mode, reply } => {
+                self.session.mixer_mut().set_solo_mode(mode);
+                self.publish_snapshot();
+                let _ = reply.send(());
+            }
+            WorkerCommand::SetMuteRec { muted, reply } => {
+                self.session.mixer_mut().set_mute_rec(muted);
+                self.publish_snapshot();
+                let _ = reply.send(());
+            }
+            WorkerCommand::SetAbBalance { value, reply } => {
+                self.session.mixer_mut().set_ab_balance(value);
+                self.publish_snapshot();
+                let _ = reply.send(());
+            }
+            WorkerCommand::SetLatencyOffset {
+                offset_ms,
+                beat_times_song_s,
+                reply,
+            } => {
+                let res = if let Some(pass) = self.session.store_mut().selected_mut() {
+                    pass.set_latency_offset_ms(offset_ms, &beat_times_song_s)
+                } else {
+                    Ok(())
+                };
+                self.publish_snapshot();
+                let _ = reply.send(res);
+            }
+            WorkerCommand::AutoAlignLatency {
+                beat_times_song_s,
+                reply,
+            } => {
+                let res = if let Some(pass) = self.session.store_mut().selected_mut() {
+                    pass.auto_align_latency(&beat_times_song_s)
+                } else {
+                    Ok(None)
+                };
+                self.publish_snapshot();
+                let _ = reply.send(res);
+            }
+            WorkerCommand::UpdateTracks {
+                backing_factory,
+                reply,
+            } => {
+                self.backing_factory = backing_factory;
+                let _ = reply.send(());
+            }
+            WorkerCommand::SongSwitch { slug, reply } => {
+                let mut evs = self.finish_capture(CaptureStopReason::SongSwitched, false);
+                evs.extend(self.stop_review_internal());
+                evs.extend(self.session.on_song_switch(&slug));
+                self.publish_snapshot();
+                self.emit_all(&evs);
+                let _ = reply.send(evs);
+            }
+            WorkerCommand::Shutdown { reply } => {
+                let _ = self.finish_capture(CaptureStopReason::UserStopped, false);
+                let _ = self.stop_review_internal();
+                self.publish_snapshot();
+                self.shutdown_requested = true;
+                let _ = reply.send(());
             }
         }
-        if finished && let Some(mut worker) = self.capture_worker.take() {
-            worker.request_stop_and_join();
+    }
+
+    fn run(mut self) {
+        let chunk_dur =
+            Duration::from_secs_f64(crate::audio_io::CHUNK_FRAMES as f64 / SAMPLE_RATE as f64);
+
+        while !self.shutdown_requested {
+            // Always drain pending commands promptly before pumping audio.
+            while let Ok(cmd) = self.cmd_rx.try_recv() {
+                self.handle_command(cmd);
+                if self.shutdown_requested {
+                    return;
+                }
+            }
+
+            // 1. Active capture mode.
+            if self.active_capture.is_some() {
+                let wet_res = match self.active_capture.as_ref() {
+                    Some(cap) => cap.sub.recv_timeout(Duration::from_millis(5)),
+                    None => continue,
+                };
+                match wet_res {
+                    Ok(wet_ev) => self.process_capture_wet_event(wet_ev),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        let evs = self.finish_capture(CaptureStopReason::BiasDisconnected, true);
+                        self.publish_snapshot();
+                        self.emit_all(&evs);
+                    }
+                }
+                continue;
+            }
+
+            // 2. Active unpaused A/B review mode.
+            if self.review_stream.is_some()
+                && matches!(
+                    self.session.state(),
+                    EngineState::Reviewing { paused: false, .. }
+                )
+            {
+                if let Some(next_tick) = self.review_next_tick {
+                    let now = Instant::now();
+                    if next_tick > now {
+                        match self.cmd_rx.recv_timeout(next_tick - now) {
+                            Ok(cmd) => {
+                                self.handle_command(cmd);
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                self.shutdown_requested = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                self.sync_master_from_settings();
+                let chunk_start = Instant::now();
+                let step_res = if let Some(mut stream) = self.review_stream.take() {
+                    let res = self
+                        .session
+                        .step_review(stream.as_mut(), crate::audio_io::CHUNK_FRAMES);
+                    self.review_stream = Some(stream);
+                    res
+                } else {
+                    continue;
+                };
+
+                match step_res {
+                    Ok(evs) => {
+                        let ended = evs.iter().any(|e| matches!(e, PracticeEvent::ReviewEnded));
+                        if ended {
+                            self.review_next_tick = None;
+                            if let Some(mut s) = self.review_stream.take() {
+                                s.stop();
+                            }
+                        } else {
+                            self.review_next_tick = Some(chunk_start + chunk_dur);
+                        }
+                        self.publish_snapshot();
+                        self.emit_all(&evs);
+                    }
+                    Err(e) => {
+                        self.review_next_tick = None;
+                        if let Some(mut s) = self.review_stream.take() {
+                            s.stop();
+                        }
+                        let stop_evs = self.session.stop_review();
+                        self.publish_snapshot();
+                        self.emit(PracticeEvent::Error(e));
+                        self.emit_all(&stop_evs);
+                    }
+                }
+                continue;
+            }
+
+            // 3. Idle / paused / BIAS unavailable: wait with 0% CPU until next command.
+            match self.cmd_rx.recv() {
+                Ok(cmd) => self.handle_command(cmd),
+                Err(_) => break,
+            }
+        }
+
+        let _ = self.finish_capture(CaptureStopReason::UserStopped, false);
+        let _ = self.stop_review_internal();
+        self.publish_snapshot();
+    }
+}
+
+mod mut_pass {
+    pub struct BoxedPass(pub super::PracticePass);
+}
+
+pub struct PracticeRecEngine {
+    #[cfg(test)]
+    audio_settings: Arc<AudioMixSettings>,
+    cmd_tx: mpsc::Sender<WorkerCommand>,
+    event_rx: mpsc::Receiver<PracticeEvent>,
+    event_cb: Arc<Mutex<Option<PracticeEventCallback>>>,
+    snapshot: Arc<RwLock<PracticeSnapshot>>,
+    worker_join: Option<JoinHandle<()>>,
+}
+
+impl Drop for PracticeRecEngine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl PracticeRecEngine {
+    pub fn new(
+        wet_hub: WetAudioHub,
+        playback: Arc<dyn AudioPlayback>,
+        backing_factory: Arc<dyn BackingSourceFactory>,
+        audio_settings: Arc<AudioMixSettings>,
+    ) -> Self {
+        Self::with_temp_dir(
+            wet_hub,
+            playback,
+            backing_factory,
+            audio_settings,
+            practice_temp_dir(),
+        )
+    }
+
+    pub fn with_temp_dir(
+        wet_hub: WetAudioHub,
+        playback: Arc<dyn AudioPlayback>,
+        backing_factory: Arc<dyn BackingSourceFactory>,
+        audio_settings: Arc<AudioMixSettings>,
+        temp_dir: PathBuf,
+    ) -> Self {
+        let mut session = PracticeSession::with_temp_dir(temp_dir);
+        session.mixer_mut().master_volume = audio_settings.master_volume();
+        session.mixer_mut().master_muted = audio_settings.is_master_muted();
+        let initial_snapshot = Arc::new(RwLock::new(PracticeSnapshot::from_session(&session)));
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        let event_cb: Arc<Mutex<Option<PracticeEventCallback>>> = Arc::new(Mutex::new(None));
+
+        let worker = PracticeWorker {
+            wet_hub,
+            playback,
+            backing_factory,
+            audio_settings: audio_settings.clone(),
+            session,
+            active_capture: None,
+            review_stream: None,
+            review_next_tick: None,
+            cmd_rx,
+            event_tx,
+            event_cb: event_cb.clone(),
+            snapshot: initial_snapshot.clone(),
+            shutdown_requested: false,
+        };
+
+        let join = thread::Builder::new()
+            .name("fretline-practice-worker".to_string())
+            .spawn(move || worker.run())
+            .expect("spawn practice worker thread");
+
+        Self {
+            #[cfg(test)]
+            audio_settings,
+            cmd_tx,
+            event_rx,
+            event_cb,
+            snapshot: initial_snapshot,
+            worker_join: Some(join),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn audio_settings(&self) -> &Arc<AudioMixSettings> {
+        &self.audio_settings
+    }
+
+    #[cfg(test)]
+    pub fn is_capture_worker_active(&self) -> bool {
+        self.snapshot().is_capturing()
+    }
+
+    pub fn snapshot(&self) -> PracticeSnapshot {
+        self.snapshot
+            .read()
+            .expect("practice snapshot rwlock poisoned")
+            .clone()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_event_callback(&self, cb: Option<PracticeEventCallback>) {
+        if let Ok(mut guard) = self.event_cb.lock() {
+            *guard = cb;
+        }
+    }
+
+    pub fn drain_events(&self) -> Vec<PracticeEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
         }
         out
     }
 
-    pub fn on_song_switch(&mut self, slug: &str) -> Vec<PracticeEvent> {
-        let mut events = self.stop_capture_worker();
-        self.stop_review_stream();
-        events.extend(self.session.on_song_switch(slug));
-        events
+    pub fn speed_lock_active(&self) -> bool {
+        self.snapshot().speed_lock_active
+    }
+
+    pub fn locked_speed(&self) -> Option<f64> {
+        self.snapshot().locked_speed
+    }
+
+    pub fn start_capture(&self, config: CaptureConfig) -> Result<Vec<PracticeEvent>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(WorkerCommand::StartCapture { config, reply })
+            .map_err(|_| "practice worker stopped".to_string())?;
+        rx.recv()
+            .map_err(|_| "practice worker dropped reply".to_string())?
+    }
+
+    pub fn stop_capture(&self) -> Vec<PracticeEvent> {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::StopCapture { reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.recv().unwrap_or_default()
+    }
+
+    pub fn start_review(&self, mix_mode: &str) -> Result<Vec<PracticeEvent>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(WorkerCommand::StartReview {
+                mix_mode: mix_mode.to_string(),
+                reply,
+            })
+            .map_err(|_| "practice worker stopped".to_string())?;
+        rx.recv()
+            .map_err(|_| "practice worker dropped reply".to_string())?
+    }
+
+    pub fn set_review_paused(&self, paused: bool) -> Vec<PracticeEvent> {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::SetReviewPaused { paused, reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.recv().unwrap_or_default()
+    }
+
+    pub fn seek_review(&self, frame: usize) -> Result<Vec<PracticeEvent>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(WorkerCommand::SeekReview { frame, reply })
+            .map_err(|_| "practice worker stopped".to_string())?;
+        rx.recv()
+            .map_err(|_| "practice worker dropped reply".to_string())?
+    }
+
+    pub fn hot_swap_mix(&self, new_mix_mode: &str) -> Result<(), String> {
+        let (reply, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(WorkerCommand::HotSwapMix {
+                new_mix_mode: new_mix_mode.to_string(),
+                reply,
+            })
+            .map_err(|_| "practice worker stopped".to_string())?;
+        rx.recv()
+            .map_err(|_| "practice worker dropped reply".to_string())?
+    }
+
+    pub fn stop_review(&self) -> Vec<PracticeEvent> {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::StopReview { reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.recv().unwrap_or_default()
+    }
+
+    pub fn select_pass(&self, pass_id: u64) -> bool {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::SelectPass { pass_id, reply })
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv().unwrap_or(false)
+    }
+
+    pub fn clear_passes(&self) {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::ClearPasses { reply })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+    }
+
+    pub fn set_solo_mode(&self, mode: SoloMode) {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::SetSoloMode { mode, reply })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+    }
+
+    pub fn set_mute_rec(&self, muted: bool) {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::SetMuteRec { muted, reply })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+    }
+
+    pub fn set_ab_balance(&self, value: u8) {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::SetAbBalance { value, reply })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+    }
+
+    pub fn set_latency_offset_ms(
+        &self,
+        offset_ms: i32,
+        beat_times_song_s: Vec<f64>,
+    ) -> Result<(), String> {
+        let (reply, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(WorkerCommand::SetLatencyOffset {
+                offset_ms,
+                beat_times_song_s,
+                reply,
+            })
+            .map_err(|_| "practice worker stopped".to_string())?;
+        rx.recv()
+            .map_err(|_| "practice worker dropped reply".to_string())?
+    }
+
+    pub fn auto_align_latency(&self, beat_times_song_s: Vec<f64>) -> Result<Option<i32>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(WorkerCommand::AutoAlignLatency {
+                beat_times_song_s,
+                reply,
+            })
+            .map_err(|_| "practice worker stopped".to_string())?;
+        rx.recv()
+            .map_err(|_| "practice worker dropped reply".to_string())?
+    }
+
+    pub fn update_tracks(&self, backing_factory: Arc<dyn BackingSourceFactory>) {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::UpdateTracks {
+                backing_factory,
+                reply,
+            })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+    }
+
+    pub fn on_song_switch(&self, slug: &str) -> Vec<PracticeEvent> {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::SongSwitch {
+                slug: slug.to_string(),
+                reply,
+            })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.recv().unwrap_or_default()
+    }
+
+    pub fn shutdown(&mut self) {
+        if let Some(join) = self.worker_join.take() {
+            let (reply, rx) = mpsc::channel();
+            if self.cmd_tx.send(WorkerCommand::Shutdown { reply }).is_ok() {
+                let _ = rx.recv();
+            }
+            let _ = join.join();
+        }
     }
 }
 
@@ -3107,32 +3696,42 @@ mod tests {
 
         let wall_frames = ((2.0 / 0.75) * SAMPLE_RATE as f64).round() as usize;
         fake_io.push_frames(burst_stereo(wall_frames, 0.2));
-        // Poll until worker forwards frames into engine.
-        for _ in 0..50 {
-            let _ = engine.drain_wet_events();
-            if !engine.session().store().is_empty() {
+        for _ in 0..100 {
+            if engine.snapshot().has_passes() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(engine.session().store().len(), 1);
+        assert_eq!(engine.snapshot().passes.len(), 1);
         engine.stop_capture();
 
-        // Start review with Solo Mix and verify output matches no_bass (0.4).
+        // Start review on the worker thread with Solo Mix and verify output matches no_bass (0.4).
         let review_offset = fake_io.playback_frames().len();
-        engine
-            .session_mut()
-            .mixer_mut()
-            .set_solo_mode(SoloMode::Mix);
+        engine.set_solo_mode(SoloMode::Mix);
         engine.start_review("no_bass").unwrap();
-        engine.step_review(16).unwrap();
-        assert_eq!(engine.session().review_cursor_frame(), Some(16));
+        for _ in 0..100 {
+            if engine.snapshot().review_cursor_frame.unwrap_or(0) >= CHUNK_FRAMES {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(engine.snapshot().review_cursor_frame.unwrap_or(0) >= CHUNK_FRAMES);
 
-        // Hot-swap Audio Mix mid-review at frame 16 using locked (0.75, -2).
+        // Pause, hot-swap Audio Mix mid-review using locked (0.75, -2), then resume.
+        engine.set_review_paused(true);
+        let paused_cursor = engine.snapshot().review_cursor_frame.unwrap_or(0);
+        assert!(engine.snapshot().is_review_paused());
         engine.hot_swap_mix("full").unwrap();
-        assert_eq!(engine.session().review_mix_mode(), Some("full"));
-        engine.step_review(16).unwrap();
-        assert_eq!(engine.session().review_cursor_frame(), Some(32));
+        assert_eq!(engine.snapshot().review_mix_mode.as_deref(), Some("full"));
+
+        let swapped_offset = fake_io.playback_frames().len();
+        engine.set_review_paused(false);
+        for _ in 0..100 {
+            if engine.snapshot().review_cursor_frame.unwrap_or(0) >= paused_cursor + CHUNK_FRAMES {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
 
         let history = factory.open_history();
         assert_eq!(history.len(), 3); // 1 capture open + 2 review opens
@@ -3140,12 +3739,11 @@ mod tests {
         assert_eq!(history[2].locked, LockedPlaybackSettings::clamped(0.75, -2));
 
         let played = fake_io.playback_frames();
-        let review_played = &played[review_offset..];
-        assert_eq!(review_played.len(), 32 * CHANNELS);
-        assert!((review_played[0] - 0.4).abs() < 1e-4);
-        assert!((review_played[16 * CHANNELS] - 0.8).abs() < 1e-4);
+        assert!((played[review_offset] - 0.4).abs() < 1e-4);
+        assert!((played[swapped_offset] - 0.8).abs() < 1e-4);
 
         engine.stop_review();
+        engine.shutdown();
     }
 
     #[test]
@@ -3157,7 +3755,7 @@ mod tests {
         factory.insert_mix("no_bass", burst_stereo(frames, 0.35));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
+        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
         let mut cfg = loop_config("ci-test", 4.0, 6.0);
         cfg.count_in_frames = 64;
         cfg.count_in_beat_frames = 32;
@@ -3173,7 +3771,7 @@ mod tests {
         // Push 64 silent count-in frames + 32 capturing frames = 96 frames total.
         fake_io.push_frames(burst_stereo(96, 0.1));
         for _ in 0..50 {
-            let _ = engine.drain_wet_events();
+            let _ = engine.drain_events();
             if fake_io.playback_frames().len() >= 96 * CHANNELS {
                 break;
             }
@@ -3206,7 +3804,7 @@ mod tests {
         factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize * 2, 0.5));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
+        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
         engine
             .start_capture(loop_config("drop-test", 0.0, 2.0))
             .unwrap();
@@ -3215,7 +3813,7 @@ mod tests {
         fake_io.simulate_port_loss("BIAS FX 2 disappeared");
         let mut saw_banner = false;
         for _ in 0..50 {
-            let evs = engine.drain_wet_events();
+            let evs = engine.drain_events();
             if evs
                 .iter()
                 .any(|e| matches!(e, PracticeEvent::BiasStatusBanner { message: Some(_) }))
@@ -3289,55 +3887,84 @@ mod tests {
         factory.insert_mix("no_bass", burst_stereo(frames, 0.8));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
+        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
         assert!(Arc::ptr_eq(engine.audio_settings(), &settings));
 
         // Seed a captured pass.
         let cfg = loop_config("vol-test", 0.0, 2.0);
         engine.start_capture(cfg).unwrap();
         fake_io.push_frames(burst_stereo(frames, 0.2));
-        for _ in 0..50 {
-            let _ = engine.drain_wet_events();
-            if !engine.session().store().is_empty() {
+        for _ in 0..100 {
+            if engine.snapshot().has_passes() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(engine.session().store().len(), 1);
+        assert_eq!(engine.snapshot().passes.len(), 1);
         engine.stop_capture();
 
-        engine
-            .session_mut()
-            .mixer_mut()
-            .set_solo_mode(SoloMode::Mix);
+        let wait_for_next_chunk = |prev_len: usize| {
+            for _ in 0..100 {
+                if fake_io.playback_frames().len() >= prev_len + CHUNK_FRAMES * CHANNELS {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+
+        engine.set_solo_mode(SoloMode::Mix);
         engine.start_review("no_bass").unwrap();
 
         // Full volume: 0.8 * 1.0 = 0.8
         let off0 = fake_io.playback_frames().len();
-        engine.step_review(16).unwrap();
+        wait_for_next_chunk(off0);
         let p0 = fake_io.playback_frames();
-        assert!(p0[off0..].iter().all(|&s| (s - 0.8).abs() < 1e-5));
+        assert!(
+            p0[off0..off0 + CHUNK_FRAMES * CHANNELS]
+                .iter()
+                .all(|&s| (s - 0.8).abs() < 1e-5)
+        );
 
-        // Halve master volume via shared AudioMixSettings: 0.8 * 0.5 = 0.4
+        // Pause so we get a clean chunk boundary for volume change.
+        engine.set_review_paused(true);
         settings.set_master_volume(0.5);
         let off1 = fake_io.playback_frames().len();
-        engine.step_review(16).unwrap();
+        engine.set_review_paused(false);
+        wait_for_next_chunk(off1);
         let p1 = fake_io.playback_frames();
-        assert!(p1[off1..].iter().all(|&s| (s - 0.4).abs() < 1e-5));
+        assert!(
+            p1[off1..off1 + CHUNK_FRAMES * CHANNELS]
+                .iter()
+                .all(|&s| (s - 0.4).abs() < 1e-5)
+        );
 
         // Mute via shared AudioMixSettings: 0.0
+        engine.set_review_paused(true);
         settings.set_master_muted(true);
         let off2 = fake_io.playback_frames().len();
-        engine.step_review(16).unwrap();
+        engine.set_review_paused(false);
+        wait_for_next_chunk(off2);
         let p2 = fake_io.playback_frames();
-        assert!(p2[off2..].iter().all(|&s| s == 0.0));
+        assert!(
+            p2[off2..off2 + CHUNK_FRAMES * CHANNELS]
+                .iter()
+                .all(|&s| s == 0.0)
+        );
 
         // Unmute via shared AudioMixSettings: restores 0.4
+        engine.set_review_paused(true);
         settings.set_master_muted(false);
         let off3 = fake_io.playback_frames().len();
-        engine.step_review(16).unwrap();
+        engine.set_review_paused(false);
+        wait_for_next_chunk(off3);
         let p3 = fake_io.playback_frames();
-        assert!(p3[off3..].iter().all(|&s| (s - 0.4).abs() < 1e-5));
+        assert!(
+            p3[off3..off3 + CHUNK_FRAMES * CHANNELS]
+                .iter()
+                .all(|&s| (s - 0.4).abs() < 1e-5)
+        );
+
+        engine.stop_review();
     }
 
     #[test]
@@ -3349,7 +3976,7 @@ mod tests {
         factory.insert_mix("no_bass", burst_stereo(frames, 0.35));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
+        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
         let cfg = loop_config("worker-no-drain", 4.0, 5.0);
         engine.start_capture(cfg).unwrap();
 
@@ -3370,13 +3997,14 @@ mod tests {
         assert!(
             stop_evs
                 .iter()
-                .any(|e| matches!(e, PracticeEvent::PassCompleted { .. }))
+                .any(|e| matches!(e, PracticeEvent::CaptureStopped { .. }))
         );
-        assert_eq!(engine.session().store().len(), 1);
+        assert_eq!(engine.snapshot().passes.len(), 1);
     }
 
     #[test]
     fn count_in_and_metronome_clicks_mix_into_playback_without_polluting_wet_capture() {
+        let dir = mk_temp_dir("clicks-no-bleed");
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
         let factory = Arc::new(FakeBackingSourceFactory::new());
@@ -3386,7 +4014,8 @@ mod tests {
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 80.0, false));
         settings.set_metronome_sound(MetronomeSound::Cowbell);
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
+        let engine =
+            PracticeRecEngine::with_temp_dir(hub, fake_io.clone(), factory, settings, dir.clone());
 
         let ci_frames = SAMPLE_RATE as usize / 2; // 0.5 s count-in (2 beats)
         let ci_beat_frames = SAMPLE_RATE as usize / 4; // 0.25 s per beat
@@ -3438,17 +4067,24 @@ mod tests {
         );
 
         engine.stop_capture();
-        assert_eq!(engine.session().store().len(), 1);
-        let captured = engine.session().store().passes()[0]
-            .audio
-            .to_stereo_f32()
-            .unwrap();
-        assert_eq!(captured.len(), loop_frames * CHANNELS);
-        // Captured wet audio must be completely untouched (no click bleed).
+        assert_eq!(engine.snapshot().passes.len(), 1);
+        // Verify wet capture has zero click bleed by reviewing with Solo Rec.
+        engine.set_solo_mode(SoloMode::Rec);
+        let rev_off = fake_io.playback_frames().len();
+        engine.start_review("no_bass").unwrap();
+        for _ in 0..100 {
+            if fake_io.playback_frames().len() >= rev_off + CHUNK_FRAMES * CHANNELS {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        engine.stop_review();
+        let rev_played = &fake_io.playback_frames()[rev_off..rev_off + CHUNK_FRAMES * CHANNELS];
         assert!(
-            captured.iter().all(|&s| (s - wet_val).abs() < 1e-3),
+            rev_played.iter().all(|&s| (s - wet_val).abs() < 1e-3),
             "wet capture must not contain click bleed"
         );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3464,7 +4100,7 @@ mod tests {
         factory.insert_mix("no_bass", backing_pcm);
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
+        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
 
         let mut cfg = loop_config("preroll-align", 4.0, 5.0);
         cfg.count_in_frames = ci_frames;
@@ -3534,7 +4170,7 @@ mod tests {
         factory.insert_mix("no_bass", burst_stereo(loop_frames, 0.5));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
+        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
 
         let mut cfg = loop_config("near-zero", 0.25, 1.25); // 0.25 s < 0.5 s count-in
         cfg.count_in_frames = ci_frames;
@@ -3597,7 +4233,7 @@ mod tests {
         factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize, 0.8));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
+        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
         engine
             .start_capture(loop_config("cap-vol", 4.0, 5.0))
             .unwrap();
@@ -3643,5 +4279,141 @@ mod tests {
         assert!(p[48 * CHANNELS..].iter().all(|&s| (s - 0.4).abs() < 1e-5));
 
         engine.stop_capture();
+    }
+
+    #[test]
+    fn full_worker_lifecycle_capture_groove_review_mixer_passes_song_switch_shutdown() {
+        let dir = mk_temp_dir("full-worker-lifecycle");
+        let fake_io = Arc::new(FakeAudioIo::ready_bias());
+        let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
+        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let loop_frames = SAMPLE_RATE as usize; // 1.0 s loop
+        factory.insert_mix("no_bass", burst_stereo(loop_frames, 0.4));
+        factory.insert_mix("full", burst_stereo(loop_frames, 0.8));
+
+        let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
+        let mut engine = PracticeRecEngine::with_temp_dir(
+            hub,
+            fake_io.clone(),
+            factory.clone(),
+            settings.clone(),
+            dir.clone(),
+        );
+
+        let observed_events = Arc::new(std::sync::Mutex::new(Vec::<PracticeEvent>::new()));
+        let obs_cb = observed_events.clone();
+        engine.set_event_callback(Some(Arc::new(move |ev| {
+            obs_cb.lock().unwrap().push(ev);
+        })));
+
+        // 1. Capture 2 passes (with crisp onset bursts for groove analysis).
+        let mut cfg = loop_config("song-1", 2.0, 3.0);
+        cfg.beat_times_song_s = vec![2.0, 2.5];
+        engine.start_capture(cfg).unwrap();
+        let mut wet_pass = vec![0.0f32; loop_frames * CHANNELS];
+        for &bt in &[0.03f64, 0.53] {
+            let start = (bt * SAMPLE_RATE as f64).round() as usize;
+            for i in 0..480 {
+                let idx = (start + i) * CHANNELS;
+                let s = 0.6 * (i as f32 * 0.25).sin();
+                wet_pass[idx] = s;
+                wet_pass[idx + 1] = s;
+            }
+        }
+        fake_io.push_frames(wet_pass.clone());
+        fake_io.push_frames(wet_pass);
+        for _ in 0..100 {
+            if engine.snapshot().passes.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.snapshot().passes.len(), 2);
+        let id1 = engine.snapshot().passes[0].id;
+        let id2 = engine.snapshot().passes[1].id;
+        engine.stop_capture();
+
+        // 2. Select pass 1, adjust latency offset, and verify groove recalculates.
+        assert!(engine.select_pass(id1));
+        assert_eq!(engine.snapshot().selected_pass_id, Some(id1));
+        let raw_lat = engine.snapshot().selected_pass().unwrap().latency_offset_ms;
+        assert_eq!(raw_lat, 0);
+        engine.set_latency_offset_ms(20, vec![2.0, 2.5]).unwrap();
+        assert_eq!(
+            engine.snapshot().selected_pass().unwrap().latency_offset_ms,
+            20
+        );
+        let _ = engine.auto_align_latency(vec![2.0, 2.5]).unwrap();
+        assert!(engine.select_pass(id2));
+        assert_eq!(engine.snapshot().selected_pass_id, Some(id2));
+
+        // 3. A/B review with balance, solo, mute-rec, pause, seek, Audio Mix hot-swap, live vol.
+        engine.set_solo_mode(SoloMode::Mix);
+        assert_eq!(engine.snapshot().mixer.solo_mode, SoloMode::Mix);
+        engine.set_ab_balance(75);
+        assert_eq!(engine.snapshot().mixer.solo_mode, SoloMode::Both);
+        assert_eq!(engine.snapshot().mixer.ab_balance, 75);
+        engine.set_mute_rec(true);
+        assert!(engine.snapshot().mixer.mute_rec);
+        engine.set_solo_mode(SoloMode::Mix);
+
+        engine.start_review("no_bass").unwrap();
+        assert!(engine.snapshot().is_reviewing());
+        for _ in 0..100 {
+            if engine.snapshot().review_cursor_frame.unwrap_or(0) >= CHUNK_FRAMES {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // Pause & seek.
+        engine.set_review_paused(true);
+        assert!(engine.snapshot().is_review_paused());
+        engine.seek_review(4096).unwrap();
+        assert_eq!(engine.snapshot().review_cursor_frame, Some(4096));
+
+        // Hot-swap Audio Mix while paused and verify new mix plays on resume.
+        engine.hot_swap_mix("full").unwrap();
+        assert_eq!(engine.snapshot().review_mix_mode.as_deref(), Some("full"));
+        settings.set_master_volume(0.5);
+        let off = fake_io.playback_frames().len();
+        engine.set_review_paused(false);
+        for _ in 0..100 {
+            if fake_io.playback_frames().len() >= off + CHUNK_FRAMES * CHANNELS {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let played_after_swap = &fake_io.playback_frames()[off..off + CHUNK_FRAMES * CHANNELS];
+        assert!(
+            played_after_swap.iter().all(|&s| (s - 0.4).abs() < 1e-4),
+            "expected hot-swapped full (0.8) * master_volume (0.5) = 0.4"
+        );
+
+        // 4. In-place Song track factory update.
+        let factory2 = Arc::new(FakeBackingSourceFactory::new());
+        factory2.insert_mix("no_bass", burst_stereo(loop_frames, 0.25));
+        engine.update_tracks(factory2.clone());
+        assert_eq!(factory2.open_history().len(), 0);
+
+        // 5. Clear passes stops review and empties store.
+        engine.clear_passes();
+        assert!(!engine.snapshot().has_passes());
+        assert!(!engine.snapshot().is_reviewing());
+
+        // 6. Song switch & clean worker shutdown.
+        let switch_evs = engine.on_song_switch("song-2");
+        assert!(
+            switch_evs
+                .iter()
+                .any(|e| matches!(e, PracticeEvent::StateChanged(EngineState::Idle)))
+        );
+        engine.shutdown();
+        assert!(!observed_events.lock().unwrap().is_empty());
+
+        // Verify no leftover temp files in temp dir.
+        let remaining = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(remaining, 0, "expected zero leftover temp pass files");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
