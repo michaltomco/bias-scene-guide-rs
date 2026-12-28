@@ -241,8 +241,12 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
         let mut a = app.borrow_mut();
         ensure_song_tabs_loaded(&mut a);
         let tab_grid = current_tab_beat_grid(&a);
-        let (fresh_start_s, fresh_bounds) =
-            resolve_count_in_start(loop_start_s, selected_saved_loop(&a), tab_grid.as_ref());
+        let (fresh_start_s, fresh_bounds) = if let Some(l) = selected_saved_loop(&a) {
+            let bounds = metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref());
+            (bounds.0, Some(bounds))
+        } else {
+            (loop_start_s, None)
+        };
         if let Some(bounds) = fresh_bounds {
             a.loop_range = Some(bounds);
         }
@@ -342,7 +346,10 @@ pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
         a.player.clear_ab_loop(true);
     }
     a.player
-        .set_speed(effective_playback_speed(a.loop_enabled, a.loop_speed));
+        .set_speed(crate::playback_coordinator::effective_speed(
+            a.loop_enabled,
+            a.loop_speed,
+        ));
     update_loop_controls(a);
     refresh_loop_btn(a);
     refresh_tab_loop_widgets(a);

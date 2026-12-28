@@ -49,35 +49,6 @@ pub(super) fn practice_hotkey_action(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
-pub(super) enum PlaySpaceAction {
-    StopCapture,
-    ToggleReviewPause,
-    StopReviewAndResumeMpv,
-    NormalTogglePlay,
-}
-
-/// Transport `▶` / `Space` hand-off rules for Play-mode Practice Recording.
-#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
-pub(super) fn play_space_handoff(
-    is_capturing: bool,
-    is_reviewing: bool,
-    popover_open: bool,
-) -> PlaySpaceAction {
-    if is_capturing {
-        PlaySpaceAction::StopCapture
-    } else if is_reviewing {
-        if popover_open {
-            PlaySpaceAction::ToggleReviewPause
-        } else {
-            PlaySpaceAction::StopReviewAndResumeMpv
-        }
-    } else {
-        PlaySpaceAction::NormalTogglePlay
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PracticeRecBtnState {
     pub label: &'static str,
     pub is_live: bool,
@@ -111,56 +82,6 @@ pub(super) fn practice_rec_btn_state(
             sensitive: true,
             tooltip: "One-click wet Practice Recording over active Loop or Full Song (Shift+R)",
         }
-    }
-}
-
-/// Guard hook for Speed Ramp / speed changes: returns `true` while capturing.
-#[allow(dead_code)] // Retained until #102 removes legacy practice speed-lock helpers.
-pub(super) fn practice_speed_lock_active(is_capturing: bool) -> bool {
-    is_capturing
-}
-
-/// When Practice Recording capture is active, keep the locked speed unchanged.
-#[allow(dead_code)] // Retained until #102 removes legacy practice speed-lock helpers.
-pub(super) fn guard_practice_speed_change(
-    is_capturing: bool,
-    locked_speed: Option<f64>,
-    requested_speed: f64,
-) -> f64 {
-    if is_capturing {
-        locked_speed.unwrap_or(requested_speed)
-    } else {
-        requested_speed
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PracticeTeardownPlan {
-    pub stop_capture: bool,
-    pub stop_review: bool,
-    pub clear_passes: bool,
-}
-
-pub(super) fn teardown_plan_for_rec_drawer_open(
-    is_capturing: bool,
-    is_reviewing: bool,
-) -> PracticeTeardownPlan {
-    PracticeTeardownPlan {
-        stop_capture: is_capturing,
-        stop_review: is_reviewing,
-        clear_passes: false,
-    }
-}
-
-pub(super) fn teardown_plan_for_song_switch(
-    is_capturing: bool,
-    is_reviewing: bool,
-    slug_changed: bool,
-) -> PracticeTeardownPlan {
-    PracticeTeardownPlan {
-        stop_capture: is_capturing,
-        stop_review: is_reviewing,
-        clear_passes: slug_changed,
     }
 }
 
@@ -379,7 +300,7 @@ pub(super) fn app_practice_speed_lock_active(a: &App) -> bool {
         .practice_engine
         .as_ref()
         .is_some_and(|e| e.speed_lock_active());
-    practice_speed_lock_active(capturing || eng_locked)
+    capturing || eng_locked
 }
 
 pub(super) fn app_practice_locked_speed(a: &App) -> Option<f64> {
@@ -526,23 +447,21 @@ pub(super) fn handle_practice_events(app: &Rc<RefCell<App>>, events: &[PracticeE
 pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
     let was_capturing = is_practice_capturing(&app.borrow());
     if was_capturing {
-        {
-            let mut a = app.borrow_mut();
-            if let Some(ref mut eng) = a.practice_engine {
-                let _ = eng.stop_capture();
-            }
-            refresh_practice_ui(&a);
-        }
+        let _ = dispatch_playback(app, PlaybackIntent::StopPracticeCapture);
         set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
         return;
     }
 
-    {
+    let started = {
         let mut a = app.borrow_mut();
         let port_status = a.practice_wet_hub.refresh_bias_status();
-        if a.bias_state == BiasWinState::Stopped
-            || !matches!(port_status, BiasPortStatus::Ready { .. })
-        {
+        let bias_ready = a.bias_state != BiasWinState::Stopped
+            && matches!(port_status, BiasPortStatus::Ready { .. });
+        if !bias_ready {
+            let _ = dispatch_playback_borrowed(
+                &mut a,
+                PlaybackIntent::StartPracticeCapture { bias_ready: false },
+            );
             a.practice_banner_override = Some(BIAS_UNAVAILABLE_BANNER.to_string());
             refresh_practice_ui(&a);
             return;
@@ -561,7 +480,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             song.duration
         };
         let scope = resolve_active_practice_scope(&a);
-        let speed = effective_playback_speed(a.loop_enabled, a.loop_speed);
+        let speed = crate::playback_coordinator::effective_speed(a.loop_enabled, a.loop_speed);
         let transpose = a.player.transpose();
         let mix_mode = a.cur_mode.clone();
         let latency_offset_ms = a.practice_latency_ms;
@@ -587,12 +506,13 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             silent_count_in,
             metronome_enabled: a.metronome_enabled,
         };
-        cancel_loop_count_in(&mut a);
-        a.last_loop_check_pos = None;
-        a.player.pause();
-        a.cur_playing = false;
-        a.anim_active = false;
-        sync_play_metronome(&a);
+        let (plan, _) = dispatch_playback_borrowed(
+            &mut a,
+            PlaybackIntent::StartPracticeCapture { bias_ready: true },
+        );
+        if plan.rejected_reason.is_some() {
+            return;
+        }
         if let Some(ref mut eng) = a.practice_engine {
             match eng.start_capture(cfg) {
                 Ok(evs) => {
@@ -611,10 +531,13 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         }
         refresh_practice_ui(&a);
         refresh_player_widgets(&a);
-    }
+        true
+    };
 
-    // Auto-open/pin Practice popover on capture start.
-    set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+    if started {
+        // Auto-open/pin Practice popover on capture start.
+        set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+    }
 }
 
 pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
@@ -630,98 +553,31 @@ pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
         .map(|s| s.state.clone())
         .unwrap_or(EngineState::Idle);
     match cur_state {
-        EngineState::Reviewing { paused: false, .. } => {
-            if let Some(ref eng) = a.practice_engine {
-                let _ = eng.set_review_paused(true);
-            }
-        }
-        EngineState::Reviewing { paused: true, .. } => {
-            if let Some(ref eng) = a.practice_engine {
-                let _ = eng.set_review_paused(false);
-            }
+        EngineState::Reviewing { .. } => {
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::TogglePracticeReviewPause);
         }
         _ => {
             let has_selected = cur_snap
                 .as_ref()
                 .is_some_and(|s| s.selected_pass().is_some());
-            if !has_selected {
+            let (plan, _) = dispatch_playback_borrowed(
+                &mut a,
+                PlaybackIntent::StartPracticeReview {
+                    has_selected_pass: has_selected,
+                },
+            );
+            if plan.rejected_reason.is_some() {
                 return;
             }
-            a.player.pause();
-            a.cur_playing = false;
-            a.anim_active = false;
-            sync_play_metronome(&a);
             if let Some(ref eng) = a.practice_engine
                 && let Err(err) = eng.start_review(&mix_mode)
             {
                 eprintln!("practice review start failed: {err}");
             }
+            refresh_practice_ui(&a);
+            refresh_player_widgets(&a);
         }
     }
-    refresh_practice_ui(&a);
-    refresh_player_widgets(&a);
-}
-
-#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
-pub(super) fn stop_practice_review_and_resume_mpv(app: &Rc<RefCell<App>>) {
-    {
-        let a = app.borrow();
-        if let Some(ref eng) = a.practice_engine {
-            let _ = eng.stop_review();
-        }
-        refresh_practice_ui(&a);
-    }
-    toggle_full_song_play(app);
-}
-
-pub(super) fn stop_practice_for_rec_drawer(app: &Rc<RefCell<App>>) {
-    let a = app.borrow();
-    let plan =
-        teardown_plan_for_rec_drawer_open(is_practice_capturing(&a), is_practice_reviewing(&a));
-    if !plan.stop_capture && !plan.stop_review {
-        return;
-    }
-    if let Some(ref eng) = a.practice_engine {
-        if plan.stop_capture {
-            let _ = eng.stop_capture();
-        }
-        if plan.stop_review {
-            let _ = eng.stop_review();
-        }
-    }
-    refresh_practice_ui(&a);
-}
-
-pub(super) fn stop_practice_for_song_switch(
-    a: &mut App,
-    next_slug: &str,
-    next_tracks: &BTreeMap<String, String>,
-) -> bool {
-    let slug_changed = a.practice_engine_slug != next_slug;
-    let plan = teardown_plan_for_song_switch(
-        is_practice_capturing(a),
-        is_practice_reviewing(a),
-        slug_changed,
-    );
-    let tracks_map: BTreeMap<String, PathBuf> = next_tracks
-        .iter()
-        .map(|(k, v)| (k.clone(), PathBuf::from(v)))
-        .collect();
-    if let Some(ref eng) = a.practice_engine {
-        if plan.stop_capture || plan.stop_review || plan.clear_passes {
-            let _ = eng.on_song_switch(next_slug);
-        }
-        eng.update_tracks(Arc::new(FileBackingSourceFactory::new(tracks_map)));
-    }
-    if slug_changed {
-        a.practice_engine_slug = next_slug.to_string();
-        a.practice_count_in_text = None;
-        a.practice_error_msg = None;
-    }
-    if plan.stop_capture || plan.stop_review || plan.clear_passes {
-        refresh_practice_ui(a);
-    }
-    plan.clear_passes
 }
 
 pub(super) fn handle_practice_mix_change(a: &mut App, mix_mode: &str) {
@@ -1584,62 +1440,6 @@ mod tests {
             practice_hotkey_action(Key::R, true, false, true, false, false),
             PracticeHotkeyAction::None
         );
-    }
-
-    #[test]
-    fn play_space_handoff_rules() {
-        assert_eq!(
-            play_space_handoff(true, false, false),
-            PlaySpaceAction::StopCapture
-        );
-        assert_eq!(
-            play_space_handoff(true, false, true),
-            PlaySpaceAction::StopCapture
-        );
-        assert_eq!(
-            play_space_handoff(false, true, true),
-            PlaySpaceAction::ToggleReviewPause
-        );
-        assert_eq!(
-            play_space_handoff(false, true, false),
-            PlaySpaceAction::StopReviewAndResumeMpv
-        );
-        assert_eq!(
-            play_space_handoff(false, false, false),
-            PlaySpaceAction::NormalTogglePlay
-        );
-        assert_eq!(
-            play_space_handoff(false, false, true),
-            PlaySpaceAction::NormalTogglePlay
-        );
-    }
-
-    #[test]
-    fn record_drawer_and_song_switch_teardown_plans() {
-        let idle = teardown_plan_for_rec_drawer_open(false, false);
-        assert!(!idle.stop_capture && !idle.stop_review && !idle.clear_passes);
-
-        let cap = teardown_plan_for_rec_drawer_open(true, false);
-        assert!(cap.stop_capture && !cap.stop_review && !cap.clear_passes);
-
-        let rev = teardown_plan_for_rec_drawer_open(false, true);
-        assert!(!rev.stop_capture && rev.stop_review && !rev.clear_passes);
-
-        let sw_same = teardown_plan_for_song_switch(false, true, false);
-        assert!(!sw_same.stop_capture && sw_same.stop_review && !sw_same.clear_passes);
-
-        let sw_new = teardown_plan_for_song_switch(true, false, true);
-        assert!(sw_new.stop_capture && !sw_new.stop_review && sw_new.clear_passes);
-    }
-
-    #[test]
-    fn speed_lock_guards_speed_changes_during_capture() {
-        assert!(practice_speed_lock_active(true));
-        assert!(!practice_speed_lock_active(false));
-
-        assert_eq!(guard_practice_speed_change(true, Some(0.85), 1.0), 0.85);
-        assert_eq!(guard_practice_speed_change(false, Some(0.85), 1.0), 1.0);
-        assert_eq!(guard_practice_speed_change(false, None, 1.25), 1.25);
     }
 
     #[test]
