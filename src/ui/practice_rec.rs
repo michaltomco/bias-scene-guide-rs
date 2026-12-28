@@ -293,16 +293,6 @@ pub(super) fn is_practice_reviewing(a: &App) -> bool {
         .is_some_and(|e| e.snapshot().is_reviewing())
 }
 
-#[allow(dead_code)] // Retained until #102 removes legacy practice speed-lock helpers.
-pub(super) fn app_practice_speed_lock_active(a: &App) -> bool {
-    let capturing = is_practice_capturing(a);
-    let eng_locked = a
-        .practice_engine
-        .as_ref()
-        .is_some_and(|e| e.speed_lock_active());
-    capturing || eng_locked
-}
-
 pub(super) fn app_practice_locked_speed(a: &App) -> Option<f64> {
     a.practice_engine.as_ref().and_then(|e| e.locked_speed())
 }

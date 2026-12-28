@@ -316,6 +316,32 @@ pub(super) fn refresh_loop_btn(a: &App) {
 }
 
 pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
+    if a.licks.in_lick_mode() {
+        if let Some((la, lb)) = a.licks.ephemeral_loop
+            && a.loop_enabled
+        {
+            a.loop_range = Some((la, lb));
+            if seek_to_start {
+                a.last_loop_check_pos = None;
+                a.cur_pos = la;
+            }
+            a.player.set_ab_loop(la, lb, false, seek_to_start);
+        } else {
+            a.loop_range = None;
+            a.last_loop_check_pos = None;
+            a.player.clear_ab_loop(true);
+        }
+        a.player
+            .set_speed(crate::playback_coordinator::effective_speed(
+                a.loop_enabled,
+                a.loop_speed,
+            ));
+        update_loop_controls(a);
+        refresh_loop_btn(a);
+        refresh_tab_loop_widgets(a);
+        refresh_player_widgets(a);
+        return;
+    }
     if !a.loop_enabled {
         a.loop_range = None;
         a.last_loop_check_pos = None;
@@ -357,11 +383,29 @@ pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
 }
 
 pub(super) fn deselect_active_loop(app: &Rc<RefCell<App>>) {
+    if app.borrow().licks.in_lick_mode() {
+        clear_lick_ephemeral_loop(&mut app.borrow_mut());
+        rebuild_loop_rows(app);
+        return;
+    }
     let _ = dispatch_playback(app, PlaybackIntent::DeselectLoop);
     rebuild_loop_rows(app);
 }
 
 pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
+    if app.borrow().licks.in_lick_mode() {
+        let mut a = app.borrow_mut();
+        if enabled {
+            if let Some((la, lb)) = a.licks.ephemeral_loop {
+                let _ = set_lick_ephemeral_loop(&mut a, la, lb, false);
+            }
+        } else {
+            clear_lick_ephemeral_loop(&mut a);
+        }
+        drop(a);
+        rebuild_loop_rows(app);
+        return;
+    }
     let _ = dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
     rebuild_loop_rows(app);
 }
@@ -385,56 +429,61 @@ pub(super) fn add_loop_from_range(
 ) {
     let (added, start_ci_at) = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
-            return;
-        };
-        ensure_song_tabs_loaded(&mut a);
-        let grid = current_beat_grid(&a);
-        let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
-            return;
-        };
-        let label = custom_label
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| metronome::format_default_loop_label(s_step, e_step));
-        let start_s = s_step.start_s;
-        let item = SavedLoop {
-            id: String::new(),
-            label,
-            start_s,
-            end_s: e_step.end_s,
-            start_coord: s_step.to_coord(),
-            end_coord: e_step.to_coord(),
-            mastery: crate::song_catalog::MasteryState::NotStarted,
-            best_clean_speed_pct: None,
-            practice_time_s: 0,
-            last_practiced_at: None,
-        };
-        match a.catalog.add_song_loop(&slug, item) {
-            Ok(saved) => {
-                if let Some(sm) = a.setup_session.song_mut() {
-                    sm.loops = saved.clone();
+        if a.licks.in_lick_mode() {
+            let ok = set_lick_ephemeral_loop(&mut a, raw_start, raw_end, seek);
+            (ok, None)
+        } else {
+            let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+                return;
+            };
+            ensure_song_tabs_loaded(&mut a);
+            let grid = current_beat_grid(&a);
+            let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
+                return;
+            };
+            let label = custom_label
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| metronome::format_default_loop_label(s_step, e_step));
+            let start_s = s_step.start_s;
+            let item = SavedLoop {
+                id: String::new(),
+                label,
+                start_s,
+                end_s: e_step.end_s,
+                start_coord: s_step.to_coord(),
+                end_coord: e_step.to_coord(),
+                mastery: crate::song_catalog::MasteryState::NotStarted,
+                best_clean_speed_pct: None,
+                practice_time_s: 0,
+                last_practiced_at: None,
+            };
+            match a.catalog.add_song_loop(&slug, item) {
+                Ok(saved) => {
+                    if let Some(sm) = a.setup_session.song_mut() {
+                        sm.loops = saved.clone();
+                    }
+                    let added_spec = saved.last().map(|l| LoopSpec {
+                        id: l.id.clone(),
+                        start_s: l.start_s,
+                        end_s: l.end_s,
+                    });
+                    a.saved_loops = saved;
+                    a.editing_loop_id = None;
+                    a.editing_loop_entry = None;
+                    if let Some(loop_spec) = added_spec {
+                        let (_, follow) = dispatch_playback_borrowed(
+                            &mut a,
+                            PlaybackIntent::AddLoop { loop_spec, seek },
+                        );
+                        (true, follow.start_count_in_at)
+                    } else {
+                        (true, None)
+                    }
                 }
-                let added_spec = saved.last().map(|l| LoopSpec {
-                    id: l.id.clone(),
-                    start_s: l.start_s,
-                    end_s: l.end_s,
-                });
-                a.saved_loops = saved;
-                a.editing_loop_id = None;
-                a.editing_loop_entry = None;
-                if let Some(loop_spec) = added_spec {
-                    let (_, follow) = dispatch_playback_borrowed(
-                        &mut a,
-                        PlaybackIntent::AddLoop { loop_spec, seek },
-                    );
-                    (true, follow.start_count_in_at)
-                } else {
-                    (true, None)
+                Err(e) => {
+                    eprintln!("failed to add Loop for '{slug}': {e}");
+                    (false, None)
                 }
-            }
-            Err(e) => {
-                eprintln!("failed to add Loop for '{slug}': {e}");
-                (false, None)
             }
         }
     };

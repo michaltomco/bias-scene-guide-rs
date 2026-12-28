@@ -67,8 +67,10 @@ pub(super) struct LickModeState {
     pub(super) preview: LickPreviewController,
     pub(super) preview_emit: Option<LickPreviewEmit>,
     pub(super) active_lick: Option<Lick>,
+    pub(super) active_lick_preset_uuid: Option<String>,
     pub(super) return_context: Option<LickReturnContext>,
     pub(super) saved_song_mode_before_lick: Option<String>,
+    pub(super) saved_song_only_tooltips: Option<[Option<String>; 5]>,
     pub(super) ephemeral_loop: Option<(f64, f64)>,
     // Header & popover widgets
     pub(super) hub_btn: Option<Button>,
@@ -125,8 +127,10 @@ impl LickModeState {
             decoder,
             preview_emit: None,
             active_lick: None,
+            active_lick_preset_uuid: None,
             return_context: None,
             saved_song_mode_before_lick: None,
+            saved_song_only_tooltips: None,
             ephemeral_loop: None,
             hub_btn: None,
             hub_drawer: None,
@@ -276,7 +280,7 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Bu
         .build();
     r_title.add_css_class("song-row-title");
     let r_sub = Label::builder()
-        .label("Structured practice routines & setlists are coming soon.")
+        .label("Structured Practice Routines & Playlists are coming soon.")
         .xalign(0.5)
         .wrap(true)
         .build();
@@ -1241,7 +1245,7 @@ fn build_inline_editor(
         if let Err(e) = res {
             app_sv.borrow_mut().licks.set_error(Some(e));
         } else {
-            apply_lick_mode_chrome(&app_sv.borrow());
+            apply_lick_mode_chrome(&mut app_sv.borrow_mut());
         }
         rebuild_lick_rows(&app_sv);
     });
@@ -1249,6 +1253,82 @@ fn build_inline_editor(
     actions.append(&save_btn);
     ed.append(&actions);
     ed
+}
+
+/// Resolve which BIAS FX 2 preset UUID (if any) needs a MIDI send when entering Lick Mode.
+/// When already in Lick Mode, compares against the active Lick's preset UUID;
+/// when transitioning from Song -> Lick, compares against the active Song setup's standalone preset UUID.
+pub(super) fn lick_preset_midi_target<'a>(
+    in_lick_mode: bool,
+    active_lick_preset_uuid: Option<&str>,
+    active_song_preset_uuid: Option<&str>,
+    target_lick_preset_uuid: Option<&'a str>,
+) -> Option<&'a str> {
+    let target = target_lick_preset_uuid?;
+    let current = if in_lick_mode {
+        active_lick_preset_uuid
+    } else {
+        active_song_preset_uuid
+    };
+    if current == Some(target) {
+        None
+    } else {
+        Some(target)
+    }
+}
+
+/// Normalize an ephemeral A–B loop range for a Lick of duration `dur_s`.
+/// Returns `None` if the range is invalid (collapsed or narrower than 50 ms).
+pub(super) fn normalize_lick_ephemeral_loop(a_s: f64, b_s: f64, dur_s: f64) -> Option<(f64, f64)> {
+    let dur = dur_s.max(0.1);
+    let lo = a_s.min(b_s).clamp(0.0, dur);
+    let hi = a_s.max(b_s).clamp(0.0, dur);
+    if hi - lo >= 0.05 {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+/// Apply an ephemeral session-only A–B loop while in Lick Mode without persisting to `songs.json`.
+pub(super) fn set_lick_ephemeral_loop(
+    a: &mut App,
+    a_s: f64,
+    b_s: f64,
+    seek_to_start: bool,
+) -> bool {
+    if !a.licks.in_lick_mode() {
+        return false;
+    }
+    let Some((la, lb)) = normalize_lick_ephemeral_loop(a_s, b_s, a.cur_dur) else {
+        return false;
+    };
+    a.licks.ephemeral_loop = Some((la, lb));
+    a.loop_range = Some((la, lb));
+    a.loop_enabled = true;
+    a.selected_loop_id = None;
+    a.last_loop_check_pos = None;
+    if seek_to_start {
+        a.cur_pos = la;
+    }
+    a.player.set_ab_loop(la, lb, false, seek_to_start);
+    refresh_loop_btn(a);
+    refresh_player_widgets(a);
+    true
+}
+
+/// Clear the ephemeral A–B loop and restore full-Lick repeat default when in Lick Mode.
+pub(super) fn clear_lick_ephemeral_loop(a: &mut App) {
+    a.licks.ephemeral_loop = None;
+    a.loop_range = None;
+    a.loop_enabled = false;
+    a.selected_loop_id = None;
+    a.last_loop_check_pos = None;
+    if a.licks.in_lick_mode() {
+        a.player.clear_ab_loop(true);
+    }
+    refresh_loop_btn(a);
+    refresh_player_widgets(a);
 }
 
 pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
@@ -1267,9 +1347,12 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
     // Close PracticeHub popover & stop any active preview.
     set_toolbar_dropdown_open(app, ToolbarDropdown::PracticeHub, false);
 
-    let midi_to_send = {
+    let (midi_to_send, teardown_follow) = {
         let mut a = app.borrow_mut();
         a.licks.stop_preview();
+
+        let was_in_lick = a.licks.in_lick_mode();
+        let prev_lick_preset = a.licks.active_lick_preset_uuid.clone();
 
         // Capture return context ONLY when transitioning Song -> Lick.
         let current_song_ctx = a.setup_session.song().map(|s| {
@@ -1289,23 +1372,41 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
         let existing = a.licks.return_context.take();
         a.licks.return_context = enter_lick_mode_context(existing, current_song_ctx);
 
-        if a.licks.active_lick.is_none() {
+        if !was_in_lick {
             a.licks.saved_song_mode_before_lick = Some(a.cur_mode.clone());
         }
+
+        // Route teardown through PlaybackCoordinator so any active Count-In,
+        // Practice Recording capture/review, or Recording Session engine is stopped
+        // before loading the Lick (ADR 0003).
+        let dur = lick.duration_s.max(0.1);
+        let lick_slug = format!("lick:{}", lick.id);
+        let (_, teardown_follow) = dispatch_playback_borrowed(
+            &mut a,
+            crate::playback_coordinator::PlaybackIntent::SwitchSong {
+                song: crate::playback_coordinator::SongSnapshot {
+                    slug: lick_slug.clone(),
+                    duration_s: dur,
+                    available_mixes: vec!["full".to_string()],
+                    scene_marker_times: Vec::new(),
+                    loops: Vec::new(),
+                },
+            },
+        );
+
         a.licks.active_lick = Some(lick.clone());
 
         // Clear persisted song loops view state & use ephemeral session-only A-B loop with full-Lick repeat default.
         a.saved_loops.clear();
         a.selected_loop_id = None;
         a.loop_enabled = false;
+        a.loop_range = None;
         a.licks.ephemeral_loop = None;
 
         // Load single audio file into MpvPlayer with full-Lick repeat enabled by default.
         let mut tracks = BTreeMap::new();
         tracks.insert("full".to_string(), audio_path.to_string_lossy().to_string());
-        let dur = lick.duration_s.max(0.1);
-        a.player
-            .load_song(&format!("lick:{}", lick.id), tracks, dur);
+        a.player.load_song(&lick_slug, tracks, dur);
         a.player.clear_ab_loop(true);
         a.cur_dur = dur;
         a.cur_pos = 0.0;
@@ -1313,31 +1414,41 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
         a.cur_mode = "full".to_string();
 
         // Switch BIAS Preset if linked & present in library, skipping redundant MIDI send.
-        let already_active_uuid = match a.setup_session.active_setup() {
+        let song_preset_uuid = match a.setup_session.active_setup() {
             ActiveSetup::StandalonePreset { uuid, .. } => Some(uuid.as_str()),
             _ => None,
         };
-        if let Some(ref target_uuid) = lick.preset_uuid
-            && already_active_uuid != Some(target_uuid.as_str())
-        {
+        let (target, active_after) = if let Some(target_uuid) = lick_preset_midi_target(
+            was_in_lick,
+            prev_lick_preset.as_deref(),
+            song_preset_uuid,
+            lick.preset_uuid.as_deref(),
+        ) {
             let all = BiasLibrary::global().list_presets();
-            all.iter()
-                .find(|p| p.uuid == *target_uuid)
+            let target = all
+                .iter()
+                .find(|p| p.uuid == target_uuid)
                 .map(|preset| SwitchTarget {
                     preset_uuid: preset.uuid.clone(),
                     local_scene: Some(1),
-                })
+                });
+            let active_after = target.as_ref().map(|t| t.preset_uuid.clone());
+            (target, active_after)
         } else {
-            None
-        }
+            (None, lick.preset_uuid.clone())
+        };
+        a.licks.active_lick_preset_uuid = active_after;
+        (target, teardown_follow)
     };
+
+    run_playback_followups(app, teardown_follow);
 
     if let Some(target) = midi_to_send {
         send_target(target);
     }
 
-    let a = app.borrow();
-    apply_lick_mode_chrome(&a);
+    let mut a = app.borrow_mut();
+    apply_lick_mode_chrome(&mut a);
     refresh_player_widgets(&a);
 }
 
@@ -1346,10 +1457,12 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         a.licks.stop_preview();
         a.licks.active_lick = None;
+        a.licks.active_lick_preset_uuid = None;
+        a.licks.ephemeral_loop = None;
         a.licks.return_context.take()
     };
     let Some(ctx) = ctx else {
-        apply_lick_mode_chrome(&app.borrow());
+        apply_lick_mode_chrome(&mut app.borrow_mut());
         return;
     };
 
@@ -1397,10 +1510,10 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         execute_setup_plan(app, plan);
     }
     {
-        let a = app.borrow();
+        let mut a = app.borrow_mut();
         a.player.pause();
         a.player.seek(ctx.playhead_s.max(0.0));
-        apply_lick_mode_chrome(&a);
+        apply_lick_mode_chrome(&mut a);
     }
     app.borrow_mut().cur_pos = ctx.playhead_s.max(0.0);
     app.borrow_mut().cur_playing = false;
@@ -1411,12 +1524,14 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
 pub(super) fn clear_lick_mode_state(a: &mut App) {
     a.licks.stop_preview();
     a.licks.active_lick = None;
+    a.licks.active_lick_preset_uuid = None;
+    a.licks.ephemeral_loop = None;
     a.licks.return_context = None;
     a.licks.saved_song_mode_before_lick = None;
     apply_lick_mode_chrome(a);
 }
 
-pub(super) fn apply_lick_mode_chrome(a: &App) {
+pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     let in_lick = a.licks.in_lick_mode();
     let gate = song_only_action_gate(in_lick);
 
@@ -1475,19 +1590,55 @@ pub(super) fn apply_lick_mode_chrome(a: &App) {
     }
 
     // Song-only actions gated with tooltip "Return to Song to use"
-    for btn in [
-        &a.tabs_btn,
-        &a.edit_btn,
-        &a.rec_btn,
-        &a.practice_rec_btn,
-        &a.practice_btn,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        btn.set_sensitive(gate.enabled);
-        if in_lick {
+    if in_lick {
+        if a.licks.saved_song_only_tooltips.is_none() {
+            a.licks.saved_song_only_tooltips = Some([
+                a.tabs_btn
+                    .as_ref()
+                    .and_then(|b| b.tooltip_text().map(|s| s.to_string())),
+                a.edit_btn
+                    .as_ref()
+                    .and_then(|b| b.tooltip_text().map(|s| s.to_string())),
+                a.rec_btn
+                    .as_ref()
+                    .and_then(|b| b.tooltip_text().map(|s| s.to_string())),
+                a.practice_rec_btn
+                    .as_ref()
+                    .and_then(|b| b.tooltip_text().map(|s| s.to_string())),
+                a.practice_btn
+                    .as_ref()
+                    .and_then(|b| b.tooltip_text().map(|s| s.to_string())),
+            ]);
+        }
+        for btn in [
+            &a.tabs_btn,
+            &a.edit_btn,
+            &a.rec_btn,
+            &a.practice_rec_btn,
+            &a.practice_btn,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            btn.set_sensitive(gate.enabled);
             btn.set_tooltip_text(gate.tooltip);
+        }
+    } else {
+        let saved = a.licks.saved_song_only_tooltips.take();
+        let btns = [
+            &a.tabs_btn,
+            &a.edit_btn,
+            &a.rec_btn,
+            &a.practice_rec_btn,
+            &a.practice_btn,
+        ];
+        for (idx, btn_opt) in btns.into_iter().enumerate() {
+            if let Some(btn) = btn_opt {
+                btn.set_sensitive(gate.enabled);
+                if let Some(ref saved_tips) = saved {
+                    btn.set_tooltip_text(saved_tips[idx].as_deref());
+                }
+            }
         }
     }
 }
@@ -1565,5 +1716,53 @@ mod tests {
         let after_first_lick = enter_lick_mode_context(None, Some(song_ctx.clone()));
         let after_second_lick = enter_lick_mode_context(after_first_lick, None);
         assert_eq!(after_second_lick, Some(song_ctx));
+    }
+
+    #[test]
+    fn lick_preset_midi_skips_redundant_send_on_same_preset() {
+        // Song -> Lick with same standalone preset skips MIDI send
+        assert_eq!(
+            lick_preset_midi_target(false, None, Some("p-1"), Some("p-1")),
+            None
+        );
+        // Song -> Lick with different preset sends MIDI
+        assert_eq!(
+            lick_preset_midi_target(false, None, Some("p-1"), Some("p-2")),
+            Some("p-2")
+        );
+        // Lick A -> Lick B with same preset skips redundant MIDI send even if Song had different preset
+        assert_eq!(
+            lick_preset_midi_target(true, Some("p-2"), Some("p-1"), Some("p-2")),
+            None
+        );
+        // Lick A -> Lick B with different preset sends MIDI
+        assert_eq!(
+            lick_preset_midi_target(true, Some("p-2"), Some("p-1"), Some("p-3")),
+            Some("p-3")
+        );
+        // Lick with no preset never sends MIDI
+        assert_eq!(
+            lick_preset_midi_target(true, Some("p-2"), Some("p-1"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn ephemeral_loop_normalizes_and_clamps_without_persisting() {
+        assert_eq!(
+            normalize_lick_ephemeral_loop(2.0, 5.0, 10.0),
+            Some((2.0, 5.0))
+        );
+        assert_eq!(
+            normalize_lick_ephemeral_loop(6.0, 3.0, 10.0),
+            Some((3.0, 6.0))
+        );
+        assert_eq!(
+            normalize_lick_ephemeral_loop(-1.0, 12.0, 8.0),
+            Some((0.0, 8.0))
+        );
+        // Collapsed / tiny ranges are rejected
+        assert_eq!(normalize_lick_ephemeral_loop(2.0, 2.0, 10.0), None);
+        assert_eq!(normalize_lick_ephemeral_loop(2.0, 2.02, 10.0), None);
     }
 }
