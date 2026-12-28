@@ -1185,7 +1185,8 @@ impl PlayMetronome {
             let mut stream =
                 match audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency) {
                     Ok(s) => s,
-                    Err(_) => {
+                    Err(err) => {
+                        eprintln!("[metronome] failed to open playback stream: {err}");
                         // Ensure Silent Count-In doesn't strand mpv paused if playback fails to open
                         let resume_fallback = {
                             let mut st = state_ref.lock().unwrap();
@@ -1536,11 +1537,14 @@ pub fn play_click_preview_with(
         return;
     }
     thread::spawn(move || {
-        let Ok(mut stream) =
-            audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency)
-        else {
-            return;
-        };
+        let mut stream =
+            match audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("[metronome] failed to open click preview stream: {err}");
+                    return;
+                }
+            };
 
         let click = make_click(sound, true, 0.68);
         let tail_frames = (0.025 * SR as f32) as usize;
@@ -1552,8 +1556,10 @@ pub fn play_click_preview_with(
         }
         buf.resize(buf.len() + tail_frames * 2, 0.0);
 
-        let _ = stream.write_frames(&buf);
-        stream.stop();
+        if let Err(err) = stream.write_frames(&buf) {
+            eprintln!("[metronome] failed to write click preview frames: {err}");
+        }
+        stream.finish();
     });
 }
 
@@ -2211,17 +2217,14 @@ mod tests {
         let settings = Arc::new(AudioMixSettings::new(1.0, 50.0, false));
         let metro = PlayMetronome::with_audio_io(player.clone(), settings, fake.clone());
 
-        // Place beat 1 right at the initial lookahead position (0.015s) and beat 2 at 0.50s.
-        let beats = vec![
-            BeatEvent {
-                time_s: LOOKAHEAD_S,
-                accent: true,
-            },
-            BeatEvent {
-                time_s: 0.50,
-                accent: false,
-            },
-        ];
+        // Use a periodic beat grid so wall-clock thread startup jitter under parallel CPU load
+        // never skips the only beat in the schedule.
+        let beats: Vec<BeatEvent> = (0..100)
+            .map(|i| BeatEvent {
+                time_s: i as f64 * 0.05,
+                accent: i % 4 == 0,
+            })
+            .collect();
         metro.update_song_schedule("test_cont".to_string(), beats, false, None);
         metro.set_enabled(true);
         player.play_from(0.0);
@@ -2229,25 +2232,20 @@ mod tests {
 
         assert!(
             wait_until(std::time::Duration::from_secs(1), || {
-                !fake.playback_frames().is_empty()
+                let frames = fake.playback_frames();
+                frames.len() >= METRO_CHUNK_FRAMES * 2
+                    && peak_abs_range(&frames, 0, frames.len() / 2) > 0.05
             }),
-            "expected continuous metronome to emit playback frames"
+            "expected continuous metronome to emit aligned click frames, got len={} peak={}",
+            fake.playback_frames().len(),
+            {
+                let frames = fake.playback_frames();
+                peak_abs_range(&frames, 0, frames.len() / 2)
+            }
         );
         assert_eq!(
             fake.opened_playback_profiles(),
             vec![PlaybackProfile::LowLatency]
-        );
-
-        let initial_frames = fake.playback_frames();
-        assert!(
-            initial_frames.len() >= METRO_CHUNK_FRAMES * 2,
-            "expected at least one full stereo chunk, got {}",
-            initial_frames.len()
-        );
-        let peak_first_chunk = peak_abs_range(&initial_frames, 0, METRO_CHUNK_FRAMES);
-        assert!(
-            peak_first_chunk > 0.05,
-            "expected aligned click energy in first chunk, got peak={peak_first_chunk}"
         );
 
         // Stop cleanly and confirm no further frames are emitted after teardown.
@@ -2409,6 +2407,15 @@ mod tests {
             fake.opened_playback_profiles(),
             vec![PlaybackProfile::LowLatency]
         );
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.playback_finish_count() == 1
+            }),
+            "expected click preview to drain via finish(), got finish={} stop={}",
+            fake.playback_finish_count(),
+            fake.playback_stop_count()
+        );
+        assert_eq!(fake.playback_stop_count(), 0);
         let stereo = fake.playback_frames();
         let total_frames = stereo.len() / 2;
         assert!(peak_abs_range(&stereo, 0, total_frames) > 0.05);

@@ -85,6 +85,7 @@ pub trait AudioCapture: Send + Sync {
 
 pub trait PlaybackStream: Send {
     fn write_frames(&mut self, interleaved_stereo: &[f32]) -> Result<(), String>;
+    fn finish(&mut self);
     fn stop(&mut self);
 }
 
@@ -574,6 +575,8 @@ struct FakeState {
     playback_frames: Vec<f32>,
     active_stream_stops: u64,
     open_playback_count: usize,
+    playback_finish_count: u64,
+    playback_stop_count: u64,
     opened_playback_profiles: Vec<PlaybackProfile>,
     output_ports: Vec<String>,
     input_ports: Vec<String>,
@@ -602,6 +605,8 @@ impl FakeAudioIo {
                 playback_frames: Vec::new(),
                 active_stream_stops: 0,
                 open_playback_count: 0,
+                playback_finish_count: 0,
+                playback_stop_count: 0,
                 opened_playback_profiles: Vec::new(),
                 output_ports,
                 input_ports: Vec::new(),
@@ -675,6 +680,14 @@ impl FakeAudioIo {
 
     pub fn opened_playback_profiles(&self) -> Vec<PlaybackProfile> {
         self.state.lock().unwrap().opened_playback_profiles.clone()
+    }
+
+    pub fn playback_finish_count(&self) -> u64 {
+        self.state.lock().unwrap().playback_finish_count
+    }
+
+    pub fn playback_stop_count(&self) -> u64 {
+        self.state.lock().unwrap().playback_stop_count
     }
 
     pub fn stop_count(&self) -> u64 {
@@ -801,8 +814,18 @@ impl PlaybackStream for FakePlaybackStream {
         Ok(())
     }
 
+    fn finish(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            self.state.lock().unwrap().playback_finish_count += 1;
+        }
+    }
+
     fn stop(&mut self) {
-        self.stopped = true;
+        if !self.stopped {
+            self.stopped = true;
+            self.state.lock().unwrap().playback_stop_count += 1;
+        }
     }
 }
 
@@ -1200,6 +1223,14 @@ impl PlaybackStream for PipeWirePlaybackStream {
         stdin
             .write_all(&self.byte_buf)
             .map_err(|e| format!("pw-cat playback write failed: {}", e))
+    }
+
+    fn finish(&mut self) {
+        self.stopped = true;
+        self.stdin = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.wait();
+        }
     }
 
     fn stop(&mut self) {

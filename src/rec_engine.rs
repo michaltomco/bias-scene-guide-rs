@@ -277,7 +277,8 @@ impl PreviewPlayer {
             let mut stream =
                 match playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard) {
                     Ok(s) => s,
-                    Err(_) => {
+                    Err(err) => {
+                        eprintln!("[rec-engine] failed to open preview playback stream: {err}");
                         clear_playing_id(&state_ref, &item_id);
                         emit(RecEngineEvent::PreviewDone { item_id });
                         return;
@@ -363,7 +364,8 @@ impl PreviewPlayer {
             let mut stream =
                 match playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard) {
                     Ok(s) => s,
-                    Err(_) => {
+                    Err(err) => {
+                        eprintln!("[rec-engine] failed to open preview playback stream: {err}");
                         clear_playing_id(&state_ref, &item_id);
                         emit(RecEngineEvent::PreviewDone { item_id });
                         return;

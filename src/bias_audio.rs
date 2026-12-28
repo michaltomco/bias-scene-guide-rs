@@ -93,14 +93,33 @@ impl BiasRouteHealer {
     ) -> Vec<(String, String)> {
         let mut plan = Vec::new();
 
-        if let Ok(links) = graph.list_links()
-            && !bias_links_present(&links)
-            && let (Ok(out_ports), Ok(in_ports)) =
-                (graph.list_output_ports(), graph.list_input_ports())
-        {
-            let out_refs: Vec<&str> = out_ports.iter().map(String::as_str).collect();
-            let in_refs: Vec<&str> = in_ports.iter().map(String::as_str).collect();
-            plan = plan_missing_bias_links(&out_refs, &in_refs, &links, override_di_port);
+        match graph.list_links() {
+            Ok(links) => {
+                if !bias_links_present(&links) {
+                    match (graph.list_output_ports(), graph.list_input_ports()) {
+                        (Ok(out_ports), Ok(in_ports)) => {
+                            let out_refs: Vec<&str> =
+                                out_ports.iter().map(String::as_str).collect();
+                            let in_refs: Vec<&str> = in_ports.iter().map(String::as_str).collect();
+                            plan = plan_missing_bias_links(
+                                &out_refs,
+                                &in_refs,
+                                &links,
+                                override_di_port,
+                            );
+                        }
+                        (Err(e), _) => {
+                            eprintln!("[bias-audio] failed to list output ports: {e}");
+                        }
+                        (_, Err(e)) => {
+                            eprintln!("[bias-audio] failed to list input ports: {e}");
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("[bias-audio] failed to list PipeWire links: {e}");
+            }
         }
 
         if plan.is_empty() {
