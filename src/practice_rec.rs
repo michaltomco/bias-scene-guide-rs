@@ -1279,7 +1279,9 @@ impl PracticeSession {
         match event {
             WetEvent::Frames(frames) => self.ingest_wet_frames(&frames),
             WetEvent::PortLost(_reason) => self.handle_bias_unavailable(),
-            WetEvent::StatusChanged(BiasPortStatus::Unavailable) => self.handle_bias_unavailable(),
+            WetEvent::StatusChanged(
+                BiasPortStatus::Unavailable | BiasPortStatus::SuppressedReamp,
+            ) => self.handle_bias_unavailable(),
             WetEvent::StatusChanged(BiasPortStatus::Ready { .. }) => {
                 if matches!(self.state, EngineState::BiasUnavailable { .. }) {
                     self.state = EngineState::Idle;
@@ -2227,7 +2229,10 @@ impl PracticeWorker {
 
     fn process_capture_wet_event(&mut self, wet_ev: WetEvent) {
         match wet_ev {
-            WetEvent::PortLost(_) | WetEvent::StatusChanged(BiasPortStatus::Unavailable) => {
+            WetEvent::PortLost(_)
+            | WetEvent::StatusChanged(
+                BiasPortStatus::Unavailable | BiasPortStatus::SuppressedReamp,
+            ) => {
                 let evs = self.finish_capture(CaptureStopReason::BiasDisconnected, true);
                 self.publish_snapshot();
                 self.emit_all(&evs);

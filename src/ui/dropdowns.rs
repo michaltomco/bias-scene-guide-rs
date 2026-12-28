@@ -107,6 +107,7 @@ pub(super) fn toolbar_dropdown_widgets(
         ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
         ToolbarDropdown::Practice => (a.practice_btn.clone(), a.practice_drawer.clone()),
         ToolbarDropdown::PracticeHub => (a.licks.hub_btn.clone(), a.licks.hub_drawer.clone()),
+        ToolbarDropdown::Recall => (a.recall.pill_btn.clone(), a.recall.drawer.clone()),
     }
 }
 
@@ -148,6 +149,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: ToolbarDropdown) {
         ToolbarDropdown::Looper => refresh_loop_btn(a),
         ToolbarDropdown::Practice => refresh_practice_toolbar_btn(a),
         ToolbarDropdown::PracticeHub => refresh_practice_hub_btn(a),
+        ToolbarDropdown::Recall => refresh_recall_btn(a),
     }
 }
 
@@ -185,6 +187,9 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
         }
         ToolbarDropdown::PracticeHub => {
             on_practice_hub_close(app);
+        }
+        ToolbarDropdown::Recall => {
+            on_recall_close(app);
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::Transpose
@@ -237,6 +242,9 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
         }
         ToolbarDropdown::PracticeHub => {
             on_practice_hub_open(app);
+        }
+        ToolbarDropdown::Recall => {
+            on_recall_open(app);
         }
         ToolbarDropdown::Sound | ToolbarDropdown::Transpose => {}
     }
@@ -517,6 +525,14 @@ pub(super) fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
         }
         _ => None,
     };
+    if which == ToolbarDropdown::Recall {
+        let ov_w = a
+            .card_overlay
+            .as_ref()
+            .map(|ov| if ov.width() > 0 { ov.width() } else { a.size.0 })
+            .unwrap_or(a.size.0);
+        d.set_size_request(recall_popover_width_for_overlay(ov_w), -1);
+    }
     position_floating_dropdown(a, d, btn, spec.align, scroll);
 }
 

@@ -174,6 +174,7 @@ pub(super) fn execute_playback_plan_borrowed(
     for effect in &plan.effects {
         match effect {
             PlaybackEffect::MpvPlay => {
+                a.recall.stop_audition();
                 a.player.resume();
                 let p = a.cur_pos;
                 snap_tab_clock(a, Some(p));

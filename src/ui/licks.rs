@@ -608,6 +608,7 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
     // Starting preview auto-pauses active MpvPlayer playback without unloading Song or switching BIAS Preset.
     let err = {
         let mut a = app.borrow_mut();
+        a.recall.stop_audition();
         if a.player.snapshot().playing {
             a.player.pause();
             a.cur_playing = false;

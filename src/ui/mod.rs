@@ -5,6 +5,7 @@ mod edit_drawer;
 mod licks;
 mod looper;
 mod practice_rec;
+mod recall;
 mod recording;
 mod run;
 mod songs_dialog;
@@ -21,6 +22,7 @@ use edit_drawer::*;
 use licks::*;
 use looper::*;
 use practice_rec::*;
+use recall::*;
 use recording::*;
 use songs_dialog::*;
 use stem_dialog::*;
@@ -642,6 +644,7 @@ pub struct App {
     practice_lat_val_lbl: Option<Label>,
     practice_auto_lat_btn: Option<Button>,
     licks: LickModeState,
+    recall: RecallUiState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1229,6 +1232,10 @@ fn save_current_prefs(a: &App) {
             routine_cue_chime: persisted.routine_cue_chime,
             last_routine_id: persisted.last_routine_id,
             repertoire_sort: persisted.repertoire_sort,
+            recall_enabled: a.recall.enabled,
+            recall_duration_mins: a.recall.duration_mins,
+            recall_export_format: a.recall.export_format,
+            recall_export_dir: a.recall.export_dir.clone(),
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -1971,8 +1978,12 @@ fn render_song_info(
     header_end.append(&practice_hub_btn);
     header_end.append(&app_settings_btn);
 
+    let recall_pill = build_recall_pill(app);
+    let (recall_drawer, recall_widgets) = build_recall_drawer(app);
+
     let header_row = CenterBox::new();
     header_row.set_hexpand(true);
+    header_row.set_start_widget(Some(&recall_pill));
     header_row.set_center_widget(Some(&header_center));
     header_row.set_end_widget(Some(&header_end));
     root_box.append(&header_row);
@@ -2220,6 +2231,7 @@ fn render_song_info(
         schedule_prefs_save(&app_lbc, false);
     });
     app_settings_drawer.append(&launch_bias_chk);
+    append_recall_settings_section(app, &app_settings_drawer);
 
     let songs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     songs_drawer.add_css_class("songs-drawer");
@@ -2269,6 +2281,8 @@ fn render_song_info(
         a.licks.header_lick_box = Some(header_lick_box);
         a.licks.header_lick_title = Some(header_lick_title);
         a.licks.header_return_btn = Some(header_return_btn);
+        a.recall
+            .attach_header_widgets(recall_pill, recall_drawer, recall_widgets);
     }
     for &dd in ToolbarDropdown::ALL {
         let drawer = toolbar_dropdown_widgets(&app.borrow(), dd).1;
@@ -2303,6 +2317,7 @@ fn render_song_info(
         a.size = (init_card_w, init_card_h);
         load_song_tabs_state(&mut a, false);
         refresh_bias_btn(&a);
+        refresh_recall_ui(&a);
         a.win.set_child(Some(&card_overlay));
     }
     rebuild_scene_semaphore(app);
