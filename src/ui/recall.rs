@@ -6,8 +6,8 @@ use super::*;
 use crate::audio_io::{AudioPlayback, WetAudioHub};
 use crate::lick_library::{
     Lick, LickInstrument, SaveRecallLickRequest, default_recall_lick_instrument,
-    default_recall_lick_title, load_lick_catalog, parse_tags_csv, reconcile_licks_dir,
-    save_recall_slice_as_lick, undo_saved_lick,
+    default_recall_lick_title, parse_tags_csv, reconcile_licks_dir, save_recall_slice_as_lick,
+    undo_saved_lick,
 };
 use crate::recall_buffer::{
     DEFAULT_WAVEFORM_BINS, DURATION_PRESETS_MINS, RecallAuditionEvent, RecallAuditionPlayer,
@@ -76,24 +76,58 @@ struct RecallSessionContext {
     instrument: LickInstrument,
 }
 
-pub(super) fn format_preset_chip_label(name: &str, attached: bool) -> String {
+pub(super) fn format_ctx_chip_label(kind: &str, value: &str, attached: bool) -> String {
     if attached {
-        format!("Preset: {name} ×")
+        format!("{kind}: {value} ×")
     } else {
-        "+ Preset".to_string()
-    }
-}
-
-pub(super) fn format_song_chip_label(title: &str, attached: bool) -> String {
-    if attached {
-        format!("Song: {title} ×")
-    } else {
-        "+ Song".to_string()
+        format!("+ {kind}")
     }
 }
 
 pub(super) fn format_saved_lick_toast(title: &str) -> String {
     format!("✓ Saved \"{title}\"")
+}
+
+fn build_ctx_chip(on_click: impl Fn() + 'static) -> (Button, Label) {
+    let btn = Button::new();
+    btn.add_css_class("recall-ctx-chip");
+    btn.set_focusable(false);
+    btn.set_focus_on_click(false);
+    btn.set_visible(false);
+    let lbl = Label::builder()
+        .label("")
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .max_width_chars(18)
+        .build();
+    btn.set_child(Some(&lbl));
+    btn.connect_clicked(move |_| on_click());
+    (btn, lbl)
+}
+
+fn refresh_ctx_chip(
+    btn: Option<&Button>,
+    lbl: Option<&Label>,
+    kind: &str,
+    ctx: Option<&(String, String)>,
+    attached: bool,
+    detach_tooltip: &str,
+) {
+    let (Some(btn), Some(lbl)) = (btn, lbl) else {
+        return;
+    };
+    if let Some((_, value)) = ctx {
+        lbl.set_text(&format_ctx_chip_label(kind, value, attached));
+        if attached {
+            btn.add_css_class("chip-on");
+            btn.set_tooltip_text(Some(detach_tooltip));
+        } else {
+            btn.remove_css_class("chip-on");
+            btn.set_tooltip_text(Some(&format!("Click to attach {kind}: {value}")));
+        }
+        btn.set_visible(true);
+    } else {
+        btn.set_visible(false);
+    }
 }
 
 pub(super) fn format_recall_pill_label(status: RecallStatus, duration_s: f64) -> String {
@@ -613,19 +647,8 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     let app_tg = app.clone();
     lick_tags_entry.connect_activate(move |_| start_recall_save_lick(&app_tg));
 
-    let lick_preset_chip_btn = Button::new();
-    lick_preset_chip_btn.add_css_class("recall-ctx-chip");
-    lick_preset_chip_btn.set_focusable(false);
-    lick_preset_chip_btn.set_focus_on_click(false);
-    lick_preset_chip_btn.set_visible(false);
-    let lick_preset_chip_lbl = Label::builder()
-        .label("")
-        .ellipsize(gtk4::pango::EllipsizeMode::End)
-        .max_width_chars(18)
-        .build();
-    lick_preset_chip_btn.set_child(Some(&lick_preset_chip_lbl));
     let app_pc = app.clone();
-    lick_preset_chip_btn.connect_clicked(move |_| {
+    let (lick_preset_chip_btn, lick_preset_chip_lbl) = build_ctx_chip(move || {
         {
             let mut a = app_pc.borrow_mut();
             a.recall.lick_attach_preset = !a.recall.lick_attach_preset;
@@ -633,19 +656,8 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
         refresh_recall_ui(&app_pc.borrow());
     });
 
-    let lick_song_chip_btn = Button::new();
-    lick_song_chip_btn.add_css_class("recall-ctx-chip");
-    lick_song_chip_btn.set_focusable(false);
-    lick_song_chip_btn.set_focus_on_click(false);
-    lick_song_chip_btn.set_visible(false);
-    let lick_song_chip_lbl = Label::builder()
-        .label("")
-        .ellipsize(gtk4::pango::EllipsizeMode::End)
-        .max_width_chars(18)
-        .build();
-    lick_song_chip_btn.set_child(Some(&lick_song_chip_lbl));
     let app_sc = app.clone();
-    lick_song_chip_btn.connect_clicked(move |_| {
+    let (lick_song_chip_btn, lick_song_chip_lbl) = build_ctx_chip(move || {
         {
             let mut a = app_sc.borrow_mut();
             a.recall.lick_attach_song = !a.recall.lick_attach_song;
@@ -1060,44 +1072,22 @@ pub(super) fn refresh_recall_ui(a: &App) {
             gb.remove_css_class("chip-on");
         }
     }
-    if let (Some(btn), Some(lbl)) = (
+    refresh_ctx_chip(
         a.recall.lick_preset_chip_btn.as_ref(),
         a.recall.lick_preset_chip_lbl.as_ref(),
-    ) {
-        if let Some((_, ref name)) = a.recall.lick_ctx_preset {
-            let text = format_preset_chip_label(name, a.recall.lick_attach_preset);
-            lbl.set_text(&text);
-            if a.recall.lick_attach_preset {
-                btn.add_css_class("chip-on");
-                btn.set_tooltip_text(Some("Click to detach active Preset from this Lick"));
-            } else {
-                btn.remove_css_class("chip-on");
-                btn.set_tooltip_text(Some(&format!("Click to attach Preset: {name}")));
-            }
-            btn.set_visible(true);
-        } else {
-            btn.set_visible(false);
-        }
-    }
-    if let (Some(btn), Some(lbl)) = (
+        "Preset",
+        a.recall.lick_ctx_preset.as_ref(),
+        a.recall.lick_attach_preset,
+        "Click to detach active Preset from this Lick",
+    );
+    refresh_ctx_chip(
         a.recall.lick_song_chip_btn.as_ref(),
         a.recall.lick_song_chip_lbl.as_ref(),
-    ) {
-        if let Some((_, ref title)) = a.recall.lick_ctx_song {
-            let text = format_song_chip_label(title, a.recall.lick_attach_song);
-            lbl.set_text(&text);
-            if a.recall.lick_attach_song {
-                btn.add_css_class("chip-on");
-                btn.set_tooltip_text(Some("Click to detach loaded Song from this Lick"));
-            } else {
-                btn.remove_css_class("chip-on");
-                btn.set_tooltip_text(Some(&format!("Click to attach Song: {title}")));
-            }
-            btn.set_visible(true);
-        } else {
-            btn.set_visible(false);
-        }
-    }
+        "Song",
+        a.recall.lick_ctx_song.as_ref(),
+        a.recall.lick_attach_song,
+        "Click to detach loaded Song from this Lick",
+    );
     if let Some(ref sb) = a.recall.lick_save_btn {
         sb.set_label(if a.recall.saving_lick {
             "Saving…"
@@ -1490,9 +1480,7 @@ fn start_recall_save_lick(app: &Rc<RefCell<App>>) {
     if let Err(e) = std::thread::Builder::new()
         .name("recall-save-lick".to_string())
         .spawn(move || {
-            let res = load_lick_catalog(&licks_json_path).and_then(|mut cat| {
-                save_recall_slice_as_lick(&licks_dir, &licks_json_path, &mut cat, &slice, &req)
-            });
+            let res = save_recall_slice_as_lick(&licks_dir, &licks_json_path, &slice, &req);
             if let Some(e) = emit {
                 e(RecallUiEvent::SaveLickDone(res.map(Box::new)));
             }
@@ -1997,12 +1985,18 @@ mod tests {
     #[test]
     fn context_chips_and_saved_lick_toast_format_cleanly() {
         assert_eq!(
-            format_preset_chip_label("Wal Bridge", true),
+            format_ctx_chip_label("Preset", "Wal Bridge", true),
             "Preset: Wal Bridge ×"
         );
-        assert_eq!(format_preset_chip_label("Wal Bridge", false), "+ Preset");
-        assert_eq!(format_song_chip_label("Schism", true), "Song: Schism ×");
-        assert_eq!(format_song_chip_label("Schism", false), "+ Song");
+        assert_eq!(
+            format_ctx_chip_label("Preset", "Wal Bridge", false),
+            "+ Preset"
+        );
+        assert_eq!(
+            format_ctx_chip_label("Song", "Schism", true),
+            "Song: Schism ×"
+        );
+        assert_eq!(format_ctx_chip_label("Song", "Schism", false), "+ Song");
         assert_eq!(
             format_saved_lick_toast("Schism — Wal Bridge"),
             "✓ Saved \"Schism — Wal Bridge\""

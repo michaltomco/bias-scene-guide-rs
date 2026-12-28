@@ -918,20 +918,20 @@ pub struct SaveRecallLickRequest {
 }
 
 /// Encode a trimmed **Recall Buffer** slice as 48 kHz 16-bit stereo FLAC (with `5 ms`
-/// raised-cosine de-click fades) into `licks_dir`, append the new `Lick`, and atomically
-/// persist `licks.json`. Always writes FLAC regardless of `UserPrefs.recall_export_format`.
-/// Rolls back the newly written `.flac` file if persisting `licks.json` fails.
+/// raised-cosine de-click fades) into `licks_dir`, then load the latest `licks.json` from
+/// disk immediately before appending and atomically persisting so concurrent edits during
+/// FLAC encoding are not overwritten. Always writes FLAC regardless of
+/// `UserPrefs.recall_export_format`. Rolls back the `.flac` file if loading or saving
+/// `licks.json` fails.
 pub fn save_recall_slice_as_lick(
     licks_dir: &Path,
     licks_json_path: &Path,
-    catalog: &mut LickCatalog,
     samples_i16: &[i16],
     req: &SaveRecallLickRequest,
 ) -> Result<Lick, String> {
     save_recall_slice_as_lick_with_id(
         licks_dir,
         licks_json_path,
-        catalog,
         samples_i16,
         req,
         generate_lick_id(),
@@ -941,7 +941,6 @@ pub fn save_recall_slice_as_lick(
 fn save_recall_slice_as_lick_with_id(
     licks_dir: &Path,
     licks_json_path: &Path,
-    catalog: &mut LickCatalog,
     samples_i16: &[i16],
     req: &SaveRecallLickRequest,
     id: String,
@@ -951,7 +950,62 @@ fn save_recall_slice_as_lick_with_id(
         return Err("Cannot save an empty Recall Buffer slice as a Lick.".to_string());
     }
     let aligned = &samples_i16[..frame_count * CHANNELS];
+    let (title, preset_uuid, preset_name, song_slug) = normalize_recall_lick_request(req);
 
+    fs::create_dir_all(licks_dir)
+        .map_err(|e| format!("Failed to create licks dir {}: {e}", licks_dir.display()))?;
+
+    let pre_existing: HashSet<String> = fs::read_dir(licks_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect();
+    let file_name = sanitize_lick_filename(licks_dir, &id, &title, "flac", &pre_existing)?;
+    let dest = licks_dir.join(&file_name);
+
+    // Encode outside the catalog read-modify-write window.
+    export_recall_slice(aligned, &dest, RecallExportFormat::Flac)?;
+
+    let lick = Lick {
+        id,
+        title,
+        file: file_name,
+        duration_s: frame_count as f64 / SAMPLE_RATE as f64,
+        created_at: now_iso8601_utc(),
+        instrument: Some(req.instrument),
+        tuning: None,
+        key: None,
+        bpm: None,
+        tags: normalize_tags(&req.tags),
+        notes: String::new(),
+        favorite: false,
+        preset_uuid,
+        preset_name,
+        song_slug,
+    };
+
+    let persist_res = load_lick_catalog(licks_json_path).and_then(|mut catalog| {
+        catalog.licks.push(lick.clone());
+        save_lick_catalog(licks_json_path, &catalog)
+    });
+    if let Err(e) = persist_res {
+        if let Err(rm_err) = fs::remove_file(&dest)
+            && rm_err.kind() != ErrorKind::NotFound
+        {
+            eprintln!(
+                "lick_library: failed to rollback saved recall FLAC {}: {rm_err}",
+                dest.display()
+            );
+        }
+        return Err(e);
+    }
+    Ok(lick)
+}
+
+fn normalize_recall_lick_request(
+    req: &SaveRecallLickRequest,
+) -> (String, Option<String>, Option<String>, Option<String>) {
     let preset_uuid = opt_non_empty(req.preset_uuid.clone());
     let preset_name = if preset_uuid.is_some() {
         opt_non_empty(req.preset_name.clone())
@@ -975,49 +1029,7 @@ fn save_recall_slice_as_lick_with_id(
             &req.local_ts,
         )
     };
-
-    fs::create_dir_all(licks_dir)
-        .map_err(|e| format!("Failed to create licks dir {}: {e}", licks_dir.display()))?;
-
-    let existing: HashSet<String> = catalog.licks.iter().map(|l| l.file.clone()).collect();
-    let file_name = sanitize_lick_filename(licks_dir, &id, &title, "flac", &existing)?;
-    let dest = licks_dir.join(&file_name);
-
-    export_recall_slice(aligned, &dest, RecallExportFormat::Flac)?;
-
-    let lick = Lick {
-        id,
-        title,
-        file: file_name,
-        duration_s: frame_count as f64 / SAMPLE_RATE as f64,
-        created_at: now_iso8601_utc(),
-        instrument: Some(req.instrument),
-        tuning: None,
-        key: None,
-        bpm: None,
-        tags: normalize_tags(&req.tags),
-        notes: String::new(),
-        favorite: false,
-        preset_uuid,
-        preset_name,
-        song_slug,
-    };
-
-    let mut next_catalog = catalog.clone();
-    next_catalog.licks.push(lick.clone());
-    if let Err(e) = save_lick_catalog(licks_json_path, &next_catalog) {
-        if let Err(rm_err) = fs::remove_file(&dest)
-            && rm_err.kind() != ErrorKind::NotFound
-        {
-            eprintln!(
-                "lick_library: failed to rollback saved recall FLAC {}: {rm_err}",
-                dest.display()
-            );
-        }
-        return Err(e);
-    }
-    *catalog = next_catalog;
-    Ok(lick)
+    (title, preset_uuid, preset_name, song_slug)
 }
 
 /// Deterministically undo a freshly saved **Recall Buffer** **Lick**: removes the entry
@@ -2074,7 +2086,6 @@ mod tests {
         let dir = temp_dir("recall-save");
         let licks_dir = dir.join("licks");
         let json_path = licks_dir.join("licks.json");
-        let mut cat = LickCatalog::default();
 
         let frames = crate::recall_buffer::SAMPLE_RATE as usize; // 1.0 s stereo
         let raw = stereo_sine_i16(frames, 110.0, 220.0, 0.5);
@@ -2092,9 +2103,7 @@ mod tests {
             song_title: None,
             local_ts: "2026-12-28_1300".to_string(),
         };
-        assert!(
-            save_recall_slice_as_lick(&licks_dir, &json_path, &mut cat, &[], &empty_req).is_err()
-        );
+        assert!(save_recall_slice_as_lick(&licks_dir, &json_path, &[], &empty_req).is_err());
         assert!(!json_path.exists());
 
         // Attached Preset + Song, special title chars, unnormalized tags.
@@ -2112,7 +2121,7 @@ mod tests {
             song_title: Some("Schism".to_string()),
             local_ts: "2026-12-28_1300".to_string(),
         };
-        let lick = save_recall_slice_as_lick(&licks_dir, &json_path, &mut cat, &raw, &req).unwrap();
+        let lick = save_recall_slice_as_lick(&licks_dir, &json_path, &raw, &req).unwrap();
         assert!(lick.file.ends_with("-schism-wal-1.flac"));
         assert!((lick.duration_s - 1.0).abs() < 1e-6);
         assert_eq!(lick.created_at.len(), 20);
@@ -2149,9 +2158,9 @@ mod tests {
         }
         assert_eq!(decoded, expected);
 
-        // Catalog persisted on disk matches in-memory state.
+        // Catalog persisted on disk contains the saved lick.
         let reloaded = load_lick_catalog(&json_path).unwrap();
-        assert_eq!(reloaded, cat);
+        assert_eq!(reloaded.licks, vec![lick]);
 
         // Blank title with detached preset/song uses timestamp default and clears links.
         let req_blank = SaveRecallLickRequest {
@@ -2164,8 +2173,7 @@ mod tests {
             song_title: Some("Ignored Without Slug".to_string()),
             local_ts: "2026-12-28_1305".to_string(),
         };
-        let lick2 =
-            save_recall_slice_as_lick(&licks_dir, &json_path, &mut cat, &raw, &req_blank).unwrap();
+        let lick2 = save_recall_slice_as_lick(&licks_dir, &json_path, &raw, &req_blank).unwrap();
         assert_eq!(lick2.title, "Recall 2026-12-28_1305");
         assert_eq!(lick2.instrument, Some(LickInstrument::Guitar));
         assert_eq!(lick2.preset_uuid, None);
@@ -2176,7 +2184,6 @@ mod tests {
         let c1 = save_recall_slice_as_lick_with_id(
             &licks_dir,
             &json_path,
-            &mut cat,
             &raw,
             &req,
             "same-id".to_string(),
@@ -2185,7 +2192,6 @@ mod tests {
         let c2 = save_recall_slice_as_lick_with_id(
             &licks_dir,
             &json_path,
-            &mut cat,
             &raw,
             &req,
             "same-id".to_string(),
@@ -2194,7 +2200,6 @@ mod tests {
         let c3 = save_recall_slice_as_lick_with_id(
             &licks_dir,
             &json_path,
-            &mut cat,
             &raw,
             &req,
             "same-id".to_string(),
@@ -2214,7 +2219,6 @@ mod tests {
         fs::create_dir_all(&licks_dir).unwrap();
         let bad_json = dir.join("dir_not_file");
         fs::create_dir_all(&bad_json).unwrap();
-        let mut cat = LickCatalog::default();
         let raw = stereo_sine_i16(2048, 220.0, 440.0, 0.4);
         let req = SaveRecallLickRequest {
             title: "Rollback Me".to_string(),
@@ -2227,8 +2231,7 @@ mod tests {
             local_ts: "2026-12-28_1310".to_string(),
         };
 
-        assert!(save_recall_slice_as_lick(&licks_dir, &bad_json, &mut cat, &raw, &req).is_err());
-        assert!(cat.licks.is_empty());
+        assert!(save_recall_slice_as_lick(&licks_dir, &bad_json, &raw, &req).is_err());
         let flac_count = fs::read_dir(&licks_dir)
             .unwrap()
             .flatten()
@@ -2249,7 +2252,6 @@ mod tests {
         let json_path = licks_dir.join("licks.json");
         let bad_json = dir.join("dir_not_file");
         fs::create_dir_all(&bad_json).unwrap();
-        let mut cat = LickCatalog::default();
         let raw = stereo_sine_i16(2048, 220.0, 440.0, 0.4);
         let req = SaveRecallLickRequest {
             title: "Undo Me".to_string(),
@@ -2262,8 +2264,8 @@ mod tests {
             local_ts: "2026-12-28_1315".to_string(),
         };
 
-        let saved =
-            save_recall_slice_as_lick(&licks_dir, &json_path, &mut cat, &raw, &req).unwrap();
+        let saved = save_recall_slice_as_lick(&licks_dir, &json_path, &raw, &req).unwrap();
+        let mut cat = load_lick_catalog(&json_path).unwrap();
         let audio_path = licks_dir.join(&saved.file);
         assert!(audio_path.is_file());
 
