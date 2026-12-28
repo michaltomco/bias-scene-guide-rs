@@ -1,8 +1,6 @@
-use crate::audio_io::{
-    AudioCapture, AudioPlayback, CaptureEvent, CaptureSource, PipeWireAudioIo, PlaybackProfile,
-};
+use crate::audio_io::{AudioCapture, AudioPlayback, CaptureEvent, CaptureSource, PlaybackProfile};
 use crate::audio_settings::AudioMixSettings;
-use crate::rec_audio::{MetronomeSound, PreparedSlotLayout, REC_CHUNK_FRAMES, SR, WaveformPeaks};
+use crate::rec_audio::{MetronomeSound, PreparedSlotLayout, REC_CHUNK_FRAMES, SR};
 use crate::rec_store::{RecordingLoop, RecordingSession, TakeRecord};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -77,19 +75,6 @@ pub enum RecEngineEvent {
     },
     PreviewDone {
         item_id: String,
-    },
-    MixDecoded {
-        slot_key: String,
-        mix_mode: String,
-        decode_gen: u64,
-        backing: Arc<Vec<f32>>,
-        peaks: WaveformPeaks,
-    },
-    MixDecodeError {
-        slot_key: String,
-        mix_mode: String,
-        decode_gen: u64,
-        error: String,
     },
 }
 
@@ -228,10 +213,6 @@ struct PreviewState {
 }
 
 impl PreviewPlayer {
-    pub fn new() -> Self {
-        Self::with_audio_io(Arc::new(PipeWireAudioIo::new()))
-    }
-
     pub fn with_audio_io(playback: Arc<dyn AudioPlayback>) -> Self {
         Self {
             state: Arc::new(Mutex::new(PreviewState {
@@ -442,11 +423,6 @@ pub struct LoopRecorderEngine {
 }
 
 impl LoopRecorderEngine {
-    pub fn new() -> Self {
-        let io = Arc::new(PipeWireAudioIo::new());
-        Self::with_audio_io(io.clone(), io)
-    }
-
     pub fn with_audio_io(capture: Arc<dyn AudioCapture>, playback: Arc<dyn AudioPlayback>) -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),

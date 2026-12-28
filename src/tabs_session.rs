@@ -1,0 +1,901 @@
+//! Pure-domain Tabs session state, score caching, canonical Part resolution,
+//! cached BeatGrid derivation, Tab Timeline Loop beat-range picking,
+//! Record-drawer window slicing, and deterministic PLL Playhead smoothing.
+//!
+//! Zero `gtk4`, `libc`, or subprocess dependencies (enforced by `scripts/check-guardrails`).
+
+use crate::gp_parser::{self, PlaybackSlot, TabPart, TabScore};
+use crate::metronome::{self, BeatGrid};
+use crate::rec_audio::slice_slots_for_window;
+use crate::song_catalog::TabsCfg;
+use std::path::PathBuf;
+
+/// Metadata for a clicked beat on the Tab Timeline during two-click Loop picking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeatPick {
+    pub bar_number: i32,
+    pub pass_num: i32,
+    pub beat: usize,
+    pub beats_in_bar: usize,
+    pub start_t: f64,
+    pub end_t: f64,
+}
+
+/// Cache key fingerprinting the loaded Tabs file for a Song.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabsScoreKey {
+    pub song_slug: String,
+    pub path: PathBuf,
+    pub mtime_secs: Option<u64>,
+}
+
+/// Cache decision for loading a Song's Tabs file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabsLoadAction {
+    Skip,
+    RecomputeSlots,
+    ParseFile,
+}
+
+/// Two-click beat-range picking state machine on the Tab Timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TabLoopPick {
+    #[default]
+    Idle,
+    PickStart,
+    PickEnd {
+        bar_num: i32,
+        beat: usize,
+        start_t: f64,
+        end_t: f64,
+    },
+}
+
+/// Projected UI state for the Tab Timeline Loop-picker controls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabLoopPickUiState {
+    pub label: String,
+    pub active: bool,
+    pub show_clear: bool,
+    pub pick_mode: bool,
+    pub pending_range: Option<(f64, f64)>,
+}
+
+/// Sliced Notation data for the compact Record-drawer Tab Timeline.
+#[derive(Clone, Debug)]
+pub struct RecordTabSlice {
+    pub part: TabPart,
+    pub slots: Vec<PlaybackSlot>,
+}
+
+/// Declarative UI update plan emitted by `TabsSession` transitions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabsUpdatePlan {
+    pub refresh_play_canvas_data: bool,
+    pub refresh_play_canvas_pos: bool,
+    pub refresh_record_canvas: bool,
+    pub refresh_metronome_beats: bool,
+    pub sync_loop_bounds_to_playback: bool,
+    pub refresh_tab_loop_widgets: bool,
+    pub refresh_status: bool,
+}
+
+/// Inputs required to load or refresh Tabs for the active Song.
+pub struct TabsLoadRequest<'a> {
+    pub song_slug: &'a str,
+    pub tab_path: Option<PathBuf>,
+    pub mtime_secs: Option<u64>,
+    pub tabs_cfg: &'a TabsCfg,
+    pub preset_part_pref: Option<usize>,
+    pub force_reload: bool,
+    pub duration_s: f64,
+}
+
+/// Canonical Tabs Part resolution across the entire application.
+///
+/// Priority:
+/// 1. Per-`(song_slug, preset_or_set_key)` preference (`preset_pref`)
+/// 2. Per-Song configured default Part (`default_part`)
+/// 3. First Part whose name contains `"bass"` (case-insensitive)
+/// 4. Index `0`
+///
+/// Always clamped to `parts.len().saturating_sub(1)`.
+pub fn resolve_preferred_part_idx(
+    parts: &[TabPart],
+    preset_pref: Option<usize>,
+    default_part: Option<usize>,
+) -> usize {
+    if parts.is_empty() {
+        return 0;
+    }
+    let chosen = preset_pref
+        .or(default_part)
+        .or_else(|| {
+            parts
+                .iter()
+                .find(|p| p.name.to_ascii_lowercase().contains("bass"))
+                .map(|p| p.index)
+        })
+        .unwrap_or(0);
+    chosen.min(parts.len().saturating_sub(1))
+}
+
+/// Pure fingerprint-based cache decision for loading a Song's Tabs file.
+pub fn plan_song_tabs_load(
+    force_reload: bool,
+    has_score: bool,
+    cached_key: Option<&TabsScoreKey>,
+    next_key: &TabsScoreKey,
+) -> TabsLoadAction {
+    if !force_reload && cached_key == Some(next_key) {
+        return if has_score {
+            TabsLoadAction::RecomputeSlots
+        } else {
+            TabsLoadAction::Skip
+        };
+    }
+    TabsLoadAction::ParseFile
+}
+
+/// Deterministic PLL smoother for scrolling Tab Timeline Playhead rendering.
+#[derive(Clone, Debug)]
+pub struct TabPlayheadSmoother {
+    smooth_pos: f64,
+    last_frame_us: i64,
+    clock_rate: f64,
+}
+
+impl Default for TabPlayheadSmoother {
+    fn default() -> Self {
+        Self {
+            smooth_pos: 0.0,
+            last_frame_us: 0,
+            clock_rate: 1.0,
+        }
+    }
+}
+
+impl TabPlayheadSmoother {
+    pub fn smooth_pos(&self) -> f64 {
+        self.smooth_pos
+    }
+
+    pub fn snap(&mut self, pos_s: f64, base_speed: f64) {
+        self.smooth_pos = pos_s;
+        self.last_frame_us = 0;
+        self.clock_rate = base_speed;
+    }
+
+    pub fn reset_clock(&mut self) {
+        self.last_frame_us = 0;
+        self.clock_rate = 1.0;
+    }
+
+    pub fn set_paused_pos(&mut self, pos_s: f64) {
+        self.smooth_pos = pos_s;
+    }
+
+    /// Advance the PLL Playhead smoother by one frame tick and return the new position.
+    pub fn step(&mut self, frame_time_us: i64, audio_pos_s: f64, base_speed: f64) -> f64 {
+        let dt = if self.last_frame_us > 0 {
+            ((frame_time_us - self.last_frame_us) as f64 / 1_000_000.0).clamp(0.0, 0.05)
+        } else {
+            0.0
+        };
+        self.last_frame_us = frame_time_us;
+
+        let err = audio_pos_s - self.smooth_pos;
+        if err.abs() > 0.22 * base_speed.max(0.5) {
+            self.smooth_pos = audio_pos_s;
+            self.clock_rate = base_speed;
+        } else {
+            let target_rate = if err.abs() <= 0.018 {
+                base_speed
+            } else {
+                (base_speed + 0.35 * (err - 0.018f64.copysign(err)))
+                    .clamp(base_speed * 0.97, base_speed * 1.03)
+            };
+            self.clock_rate += 0.08 * (target_rate - self.clock_rate);
+            self.smooth_pos += dt * self.clock_rate;
+        }
+        self.smooth_pos
+    }
+}
+
+/// Clamp a Tab Timeline Playhead position to active Loop bounds (unless in Pre-Roll Count-In)
+/// or to the Song duration.
+pub fn clamp_playhead_pos(
+    pos_s: f64,
+    duration_s: f64,
+    loop_range: Option<(f64, f64)>,
+    in_preroll: bool,
+) -> f64 {
+    if let (Some((la, lb)), false) = (loop_range, in_preroll) {
+        pos_s.clamp(la, (lb - 0.005).max(la))
+    } else if duration_s > 0.0 {
+        pos_s.clamp(0.0, duration_s)
+    } else {
+        pos_s
+    }
+}
+
+/// Map a dry DI Recording Session timeline position onto Song time for the compact
+/// Record-drawer Tab Timeline, pinning at `song_start_s` during the Count-In prefix.
+pub fn map_record_playhead(song_start_s: f64, recorder_pos_s: f64, prefix_s: f64) -> f64 {
+    song_start_s + (recorder_pos_s - prefix_s).max(0.0)
+}
+
+/// Pure-Rust owner of Tabs score caching, Part resolution, Sync Anchor timings,
+/// cached BeatGrid derivation, Loop picking, Record slicing, and Playhead smoothing.
+#[derive(Clone, Debug, Default)]
+pub struct TabsSession {
+    score: Option<TabScore>,
+    score_key: Option<TabsScoreKey>,
+    base_slots: Vec<PlaybackSlot>,
+    timed_slots: Vec<PlaybackSlot>,
+    part_idx: usize,
+    view_sig: Option<String>,
+    cached_beat_grid: Option<(String, u64, BeatGrid)>,
+    loop_pick: TabLoopPick,
+    playhead: TabPlayheadSmoother,
+    status_message: Option<String>,
+}
+
+impl TabsSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn score(&self) -> Option<&TabScore> {
+        self.score.as_ref()
+    }
+
+    pub fn has_score(&self) -> bool {
+        self.score.is_some()
+    }
+
+    pub fn active_part(&self) -> Option<&TabPart> {
+        self.score.as_ref()?.parts.get(self.part_idx)
+    }
+
+    pub fn part_idx(&self) -> usize {
+        self.part_idx
+    }
+
+    pub fn timed_slots(&self) -> &[PlaybackSlot] {
+        &self.timed_slots
+    }
+
+    pub fn view_sig(&self) -> Option<&str> {
+        self.view_sig.as_deref()
+    }
+
+    pub fn loop_pick(&self) -> TabLoopPick {
+        self.loop_pick
+    }
+
+    pub fn status_message(&self) -> Option<&str> {
+        self.status_message.as_deref()
+    }
+
+    pub fn smooth_pos(&self) -> f64 {
+        self.playhead.smooth_pos()
+    }
+
+    pub fn snap_playhead(&mut self, pos_s: f64, base_speed: f64) {
+        self.playhead.snap(pos_s, base_speed);
+    }
+
+    pub fn reset_playhead_clock(&mut self) {
+        self.playhead.reset_clock();
+    }
+
+    pub fn set_paused_playhead(&mut self, pos_s: f64) {
+        self.playhead.set_paused_pos(pos_s);
+    }
+
+    pub fn step_playhead(&mut self, frame_time_us: i64, audio_pos_s: f64, base_speed: f64) -> f64 {
+        self.playhead.step(frame_time_us, audio_pos_s, base_speed)
+    }
+
+    pub fn cached_beat_grid(&self) -> Option<&BeatGrid> {
+        self.cached_beat_grid.as_ref().map(|(_, _, g)| g)
+    }
+
+    pub fn beat_grid(&mut self, duration_s: f64) -> Option<&BeatGrid> {
+        let score = self.score.as_ref()?;
+        if self.timed_slots.is_empty() {
+            return None;
+        }
+        let sig = self.view_sig.as_deref().unwrap_or("");
+        let dur_bits = duration_s.to_bits();
+        let cache_hit = self
+            .cached_beat_grid
+            .as_ref()
+            .is_some_and(|(s, d, _)| s == sig && *d == dur_bits);
+        if !cache_hit {
+            let grid = metronome::build_beat_grid_from_tabs(
+                score,
+                &self.timed_slots,
+                self.part_idx,
+                duration_s,
+            );
+            self.cached_beat_grid = Some((sig.to_string(), dur_bits, grid));
+        }
+        self.cached_beat_grid.as_ref().map(|(_, _, g)| g)
+    }
+
+    pub fn plan_load(&self, force_reload: bool, next_key: &TabsScoreKey) -> TabsLoadAction {
+        plan_song_tabs_load(
+            force_reload,
+            self.score.is_some(),
+            self.score_key.as_ref(),
+            next_key,
+        )
+    }
+
+    pub fn clear(
+        &mut self,
+        cached_key: Option<TabsScoreKey>,
+        status: Option<String>,
+    ) -> TabsUpdatePlan {
+        self.score = None;
+        self.score_key = cached_key;
+        self.base_slots.clear();
+        self.timed_slots.clear();
+        self.part_idx = 0;
+        self.view_sig = None;
+        self.cached_beat_grid = None;
+        self.loop_pick = TabLoopPick::Idle;
+        self.status_message = status;
+        TabsUpdatePlan {
+            refresh_play_canvas_data: true,
+            refresh_record_canvas: true,
+            refresh_metronome_beats: true,
+            refresh_tab_loop_widgets: true,
+            refresh_status: true,
+            ..TabsUpdatePlan::default()
+        }
+    }
+
+    pub fn load_for_song(
+        &mut self,
+        req: TabsLoadRequest<'_>,
+        sync_loop_player: bool,
+    ) -> TabsUpdatePlan {
+        let Some(tab_path) = req.tab_path else {
+            return self.clear(None, Some(String::new()));
+        };
+        let next_key = TabsScoreKey {
+            song_slug: req.song_slug.to_string(),
+            path: tab_path.clone(),
+            mtime_secs: req.mtime_secs,
+        };
+        match self.plan_load(req.force_reload, &next_key) {
+            TabsLoadAction::Skip => TabsUpdatePlan::default(),
+            TabsLoadAction::RecomputeSlots => {
+                if let Some(ref score) = self.score {
+                    self.part_idx = resolve_preferred_part_idx(
+                        &score.parts,
+                        req.preset_part_pref,
+                        req.tabs_cfg.default_part,
+                    );
+                }
+                self.recompute_timings(req.tabs_cfg, req.duration_s, sync_loop_player)
+            }
+            TabsLoadAction::ParseFile => {
+                if !tab_path.is_file() {
+                    let msg = format!("Missing local Tabs: {}", tab_path.display());
+                    return self.clear(Some(next_key), Some(msg));
+                }
+                match gp_parser::parse_tab_file(&tab_path) {
+                    Ok(score) => {
+                        let base_slots = gp_parser::build_playback_slots(&score);
+                        let part_idx = resolve_preferred_part_idx(
+                            &score.parts,
+                            req.preset_part_pref,
+                            req.tabs_cfg.default_part,
+                        );
+                        self.score = Some(score);
+                        self.score_key = Some(next_key);
+                        self.base_slots = base_slots;
+                        self.part_idx = part_idx;
+                        self.view_sig = None;
+                        self.cached_beat_grid = None;
+                        self.status_message = Some(String::new());
+                        let mut plan =
+                            self.recompute_timings(req.tabs_cfg, req.duration_s, sync_loop_player);
+                        plan.refresh_status = true;
+                        plan
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to read Tabs: {e}");
+                        self.clear(Some(next_key), Some(msg))
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn recompute_timings(
+        &mut self,
+        tabs_cfg: &TabsCfg,
+        duration_s: f64,
+        sync_loop_player: bool,
+    ) -> TabsUpdatePlan {
+        let Some(ref score) = self.score else {
+            self.timed_slots.clear();
+            self.view_sig = None;
+            self.cached_beat_grid = None;
+            return TabsUpdatePlan::default();
+        };
+        let p_idx = self.part_idx.min(score.parts.len().saturating_sub(1));
+        self.part_idx = p_idx;
+        let sig = format!(
+            "{:?}|{}|{:.2}|{}|{:?}",
+            self.score_key, p_idx, tabs_cfg.offset, tabs_cfg.unroll_repeats, tabs_cfg.sync_anchors
+        );
+        if self.view_sig.as_deref() == Some(sig.as_str()) && !self.timed_slots.is_empty() {
+            let _ = self.beat_grid(duration_s);
+            return TabsUpdatePlan {
+                refresh_play_canvas_pos: true,
+                refresh_tab_loop_widgets: true,
+                ..TabsUpdatePlan::default()
+            };
+        }
+        let slots = gp_parser::compute_slot_timings(
+            &self.base_slots,
+            &tabs_cfg.sync_anchors,
+            tabs_cfg.offset,
+        );
+        self.timed_slots = slots;
+        self.view_sig = Some(sig);
+        self.cached_beat_grid = None;
+        let _ = self.beat_grid(duration_s);
+        TabsUpdatePlan {
+            refresh_play_canvas_data: true,
+            refresh_play_canvas_pos: true,
+            refresh_record_canvas: true,
+            refresh_metronome_beats: true,
+            sync_loop_bounds_to_playback: sync_loop_player,
+            refresh_tab_loop_widgets: true,
+            refresh_status: false,
+        }
+    }
+
+    pub fn apply_part_preference(
+        &mut self,
+        preset_part_pref: Option<usize>,
+        default_part: Option<usize>,
+        tabs_cfg: &TabsCfg,
+        duration_s: f64,
+    ) -> TabsUpdatePlan {
+        let Some(ref score) = self.score else {
+            return TabsUpdatePlan::default();
+        };
+        let next = resolve_preferred_part_idx(&score.parts, preset_part_pref, default_part);
+        if next == self.part_idx {
+            return TabsUpdatePlan::default();
+        }
+        self.part_idx = next;
+        self.recompute_timings(tabs_cfg, duration_s, true)
+    }
+
+    pub fn select_part(
+        &mut self,
+        part_idx: usize,
+        tabs_cfg: &TabsCfg,
+        duration_s: f64,
+    ) -> TabsUpdatePlan {
+        let Some(ref score) = self.score else {
+            return TabsUpdatePlan::default();
+        };
+        self.part_idx = part_idx.min(score.parts.len().saturating_sub(1));
+        self.recompute_timings(tabs_cfg, duration_s, true)
+    }
+
+    pub fn toggle_loop_pick(&mut self) -> TabsUpdatePlan {
+        self.loop_pick = match self.loop_pick {
+            TabLoopPick::Idle => TabLoopPick::PickStart,
+            TabLoopPick::PickStart | TabLoopPick::PickEnd { .. } => TabLoopPick::Idle,
+        };
+        TabsUpdatePlan {
+            refresh_tab_loop_widgets: true,
+            ..TabsUpdatePlan::default()
+        }
+    }
+
+    pub fn cancel_loop_pick(&mut self) -> TabsUpdatePlan {
+        if self.loop_pick == TabLoopPick::Idle {
+            return TabsUpdatePlan::default();
+        }
+        self.loop_pick = TabLoopPick::Idle;
+        TabsUpdatePlan {
+            refresh_tab_loop_widgets: true,
+            ..TabsUpdatePlan::default()
+        }
+    }
+
+    pub fn pick_beat(&mut self, pick: BeatPick) -> (TabsUpdatePlan, Option<(f64, f64)>) {
+        match self.loop_pick {
+            TabLoopPick::Idle => (TabsUpdatePlan::default(), None),
+            TabLoopPick::PickStart => {
+                self.loop_pick = TabLoopPick::PickEnd {
+                    bar_num: pick.bar_number,
+                    beat: pick.beat,
+                    start_t: pick.start_t,
+                    end_t: pick.end_t,
+                };
+                (
+                    TabsUpdatePlan {
+                        refresh_tab_loop_widgets: true,
+                        ..TabsUpdatePlan::default()
+                    },
+                    None,
+                )
+            }
+            TabLoopPick::PickEnd {
+                start_t: a_s,
+                end_t: a_e,
+                ..
+            } => {
+                self.loop_pick = TabLoopPick::Idle;
+                let lo = a_s.min(pick.start_t);
+                let hi = a_e.max(pick.end_t);
+                (
+                    TabsUpdatePlan {
+                        refresh_tab_loop_widgets: true,
+                        ..TabsUpdatePlan::default()
+                    },
+                    Some((lo, hi)),
+                )
+            }
+        }
+    }
+
+    pub fn loop_pick_ui_state(&self, has_active_loop: bool) -> TabLoopPickUiState {
+        match self.loop_pick {
+            TabLoopPick::Idle => TabLoopPickUiState {
+                label: "Pick Loop".to_string(),
+                active: has_active_loop,
+                show_clear: has_active_loop,
+                pick_mode: false,
+                pending_range: None,
+            },
+            TabLoopPick::PickStart => TabLoopPickUiState {
+                label: "Pick start beat…".to_string(),
+                active: true,
+                show_clear: false,
+                pick_mode: true,
+                pending_range: None,
+            },
+            TabLoopPick::PickEnd {
+                bar_num,
+                beat,
+                start_t,
+                end_t,
+            } => TabLoopPickUiState {
+                label: format!("Bar {bar_num}.{beat} → pick end…"),
+                active: true,
+                show_clear: false,
+                pick_mode: true,
+                pending_range: Some((start_t, end_t)),
+            },
+        }
+    }
+
+    pub fn record_window_slice(&self, start_s: f64, end_s: f64) -> Option<RecordTabSlice> {
+        let part = self.active_part()?.clone();
+        let slots = slice_slots_for_window(&self.timed_slots, start_s, end_s);
+        if slots.is_empty() {
+            return None;
+        }
+        Some(RecordTabSlice { part, slots })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gp_parser::SyncAnchor;
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn tmp_path(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "fretline-tabs-session-{}-{nanos}-{name}",
+            std::process::id()
+        ))
+    }
+
+    fn write_minimal_gp_fixture(path: &std::path::Path) {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<GPIF>
+  <MasterTrack>
+    <Tracks>0 1</Tracks>
+    <Automations>
+      <Automation><Type>Tempo</Type><Bar>0</Bar><Value>120 2</Value></Automation>
+    </Automations>
+  </MasterTrack>
+  <MasterBars>
+    <MasterBar><Time>4/4</Time><Bars>0 2</Bars></MasterBar>
+    <MasterBar><Time>4/4</Time><Bars>1 3</Bars></MasterBar>
+  </MasterBars>
+  <Tracks>
+    <Track id="0">
+      <Name>Lead Guitar</Name>
+      <Staves><Staff><Properties><Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property></Properties></Staff></Staves>
+    </Track>
+    <Track id="1">
+      <Name>Bass</Name>
+      <Staves><Staff><Properties><Property name="Tuning"><Pitches>28 33 38 43</Pitches></Property></Properties></Staff></Staves>
+    </Track>
+  </Tracks>
+  <Bars>
+    <Bar id="0"><Voices>0 -1 -1 -1</Voices></Bar>
+    <Bar id="1"><Voices>1 -1 -1 -1</Voices></Bar>
+    <Bar id="2"><Voices>2 -1 -1 -1</Voices></Bar>
+    <Bar id="3"><Voices>3 -1 -1 -1</Voices></Bar>
+  </Bars>
+  <Voices>
+    <Voice id="0"><Beats>0</Beats></Voice>
+    <Voice id="1"><Beats>0</Beats></Voice>
+    <Voice id="2"><Beats>0</Beats></Voice>
+    <Voice id="3"><Beats>0</Beats></Voice>
+  </Voices>
+  <Beats>
+    <Beat id="0"><Rhythm ref="0"/><Notes></Notes></Beat>
+  </Beats>
+  <Rhythms>
+    <Rhythm id="0"><NoteValue>Whole</NoteValue></Rhythm>
+  </Rhythms>
+  <Notes></Notes>
+</GPIF>"#;
+        let file = File::create(path).expect("create gp zip");
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("Content/score.gpif", opts)
+            .expect("start gpif");
+        zip.write_all(xml.as_bytes()).expect("write gpif");
+        zip.finish().expect("finish zip");
+    }
+
+    fn mk_part(index: usize, name: &str) -> TabPart {
+        TabPart {
+            index,
+            name: name.to_string(),
+            is_percussion: false,
+            is_fretted: true,
+            string_count: 4,
+            tuning_midi: vec![43, 38, 33, 28],
+            tuning_labels: vec![
+                "G".to_string(),
+                "D".to_string(),
+                "A".to_string(),
+                "E".to_string(),
+            ],
+            measures: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn canonical_part_resolution_order_and_clamping() {
+        let parts = vec![
+            mk_part(0, "Vocals"),
+            mk_part(1, "Lead Guitar"),
+            mk_part(2, "Bass Guitar"),
+        ];
+        // preset_pref > default_part > bass heuristic > 0
+        assert_eq!(resolve_preferred_part_idx(&parts, Some(0), Some(1)), 0);
+        assert_eq!(resolve_preferred_part_idx(&parts, None, Some(1)), 1);
+        assert_eq!(resolve_preferred_part_idx(&parts, None, None), 2);
+        // Out-of-range clamps cleanly.
+        assert_eq!(resolve_preferred_part_idx(&parts, Some(99), None), 2);
+        assert_eq!(resolve_preferred_part_idx(&parts, None, Some(99)), 2);
+        // No bass part falls back to index 0.
+        let no_bass = vec![mk_part(0, "Keys"), mk_part(1, "Drums")];
+        assert_eq!(resolve_preferred_part_idx(&no_bass, None, None), 0);
+        assert_eq!(resolve_preferred_part_idx(&[], Some(3), Some(2)), 0);
+    }
+
+    #[test]
+    fn load_plan_caching_negative_cache_and_mtime_invalidation() {
+        let k1 = TabsScoreKey {
+            song_slug: "s1".to_string(),
+            path: PathBuf::from("/tmp/a.gp"),
+            mtime_secs: Some(10),
+        };
+        let k2 = TabsScoreKey {
+            song_slug: "s1".to_string(),
+            path: PathBuf::from("/tmp/a.gp"),
+            mtime_secs: Some(11),
+        };
+        assert_eq!(
+            plan_song_tabs_load(false, false, None, &k1),
+            TabsLoadAction::ParseFile
+        );
+        assert_eq!(
+            plan_song_tabs_load(false, true, Some(&k1), &k1),
+            TabsLoadAction::RecomputeSlots
+        );
+        assert_eq!(
+            plan_song_tabs_load(false, false, Some(&k1), &k1),
+            TabsLoadAction::Skip
+        );
+        assert_eq!(
+            plan_song_tabs_load(true, true, Some(&k1), &k1),
+            TabsLoadAction::ParseFile
+        );
+        assert_eq!(
+            plan_song_tabs_load(false, false, Some(&k1), &k2),
+            TabsLoadAction::ParseFile
+        );
+
+        let gp_path = tmp_path("mini.gp");
+        write_minimal_gp_fixture(&gp_path);
+        let mut sess = TabsSession::new();
+        let mut cfg = TabsCfg {
+            file: "mini.gp".to_string(),
+            songsterr_url: String::new(),
+            default_part: None,
+            offset: 0.0,
+            unroll_repeats: false,
+            sync_anchors: Vec::new(),
+        };
+        let p1 = sess.load_for_song(
+            TabsLoadRequest {
+                song_slug: "mini",
+                tab_path: Some(gp_path.clone()),
+                mtime_secs: Some(100),
+                tabs_cfg: &cfg,
+                preset_part_pref: None,
+                force_reload: false,
+                duration_s: 10.0,
+            },
+            true,
+        );
+        assert!(p1.refresh_play_canvas_data);
+        assert!(p1.refresh_metronome_beats);
+        assert!(p1.sync_loop_bounds_to_playback);
+        // Bass heuristic picked index 1.
+        assert_eq!(sess.part_idx(), 1);
+        assert!(sess.cached_beat_grid().is_some());
+
+        // Same key with no config change hits cached BeatGrid without full data refresh.
+        let p2 = sess.load_for_song(
+            TabsLoadRequest {
+                song_slug: "mini",
+                tab_path: Some(gp_path.clone()),
+                mtime_secs: Some(100),
+                tabs_cfg: &cfg,
+                preset_part_pref: None,
+                force_reload: false,
+                duration_s: 10.0,
+            },
+            true,
+        );
+        assert!(!p2.refresh_play_canvas_data);
+        assert!(p2.refresh_play_canvas_pos);
+
+        // Sync Anchor shift invalidates cache and refreshes grid + sync plan.
+        let orig_start = sess.cached_beat_grid().unwrap().steps[0].start_s;
+        cfg.sync_anchors.push(SyncAnchor {
+            bar: 1,
+            pass: 1,
+            time: 1.5,
+        });
+        let p3 = sess.recompute_timings(&cfg, 10.0, true);
+        assert!(p3.refresh_play_canvas_data);
+        assert!(p3.refresh_record_canvas);
+        assert!(p3.refresh_metronome_beats);
+        assert!(p3.sync_loop_bounds_to_playback);
+        let shifted_start = sess.timed_slots()[0].start_time;
+        assert!((shifted_start - 1.5).abs() < 1e-4);
+        assert!((shifted_start - orig_start).abs() > 0.5);
+
+        // Missing file caches negative result and clears score.
+        let missing = tmp_path("does-not-exist.gp");
+        let p4 = sess.load_for_song(
+            TabsLoadRequest {
+                song_slug: "miss",
+                tab_path: Some(missing.clone()),
+                mtime_secs: None,
+                tabs_cfg: &cfg,
+                preset_part_pref: None,
+                force_reload: false,
+                duration_s: 10.0,
+            },
+            true,
+        );
+        assert!(!sess.has_score());
+        assert!(p4.refresh_status);
+        assert!(sess.status_message().unwrap_or("").contains("Missing"));
+        let p5 = sess.load_for_song(
+            TabsLoadRequest {
+                song_slug: "miss",
+                tab_path: Some(missing),
+                mtime_secs: None,
+                tabs_cfg: &cfg,
+                preset_part_pref: None,
+                force_reload: false,
+                duration_s: 10.0,
+            },
+            true,
+        );
+        assert_eq!(p5, TabsUpdatePlan::default());
+
+        let _ = fs::remove_file(&gp_path);
+    }
+
+    #[test]
+    fn tab_loop_pick_state_machine_normalizes_reverse_and_same_beat_picks() {
+        let mut sess = TabsSession::new();
+        assert_eq!(sess.loop_pick(), TabLoopPick::Idle);
+        let ui_idle = sess.loop_pick_ui_state(false);
+        assert_eq!(ui_idle.label, "Pick Loop");
+        assert!(!ui_idle.pick_mode);
+
+        let _ = sess.toggle_loop_pick();
+        assert_eq!(sess.loop_pick(), TabLoopPick::PickStart);
+        assert!(sess.loop_pick_ui_state(false).pick_mode);
+
+        let beat_a = BeatPick {
+            bar_number: 4,
+            pass_num: 1,
+            beat: 3,
+            beats_in_bar: 4,
+            start_t: 10.0,
+            end_t: 10.5,
+        };
+        let beat_b = BeatPick {
+            bar_number: 2,
+            pass_num: 1,
+            beat: 1,
+            beats_in_bar: 4,
+            start_t: 4.0,
+            end_t: 4.5,
+        };
+        let (_, r1) = sess.pick_beat(beat_a);
+        assert!(r1.is_none());
+        assert_eq!(
+            sess.loop_pick_ui_state(false).pending_range,
+            Some((10.0, 10.5))
+        );
+
+        // Clicking an earlier beat normalizes (lo, hi).
+        let (_, r2) = sess.pick_beat(beat_b);
+        assert_eq!(r2, Some((4.0, 10.5)));
+        assert_eq!(sess.loop_pick(), TabLoopPick::Idle);
+
+        // Cancel returns to Idle cleanly.
+        let _ = sess.toggle_loop_pick();
+        assert!(sess.cancel_loop_pick().refresh_tab_loop_widgets);
+        assert_eq!(sess.loop_pick(), TabLoopPick::Idle);
+    }
+
+    #[test]
+    fn record_playhead_mapping_and_pll_smoothing_converge_and_snap() {
+        assert!((map_record_playhead(12.0, 0.5, 2.0) - 12.0).abs() < 1e-9);
+        assert!((map_record_playhead(12.0, 3.5, 2.0) - 13.5).abs() < 1e-9);
+
+        let mut pll = TabPlayheadSmoother::default();
+        pll.snap(10.0, 1.0);
+        // First frame primes frame clock with dt = 0.
+        let p0 = pll.step(1_000_000, 10.01, 1.0);
+        assert!((p0 - 10.0).abs() < 1e-6);
+        // Error beyond snap threshold snaps immediately.
+        let ps = pll.step(1_016_000, 11.0, 1.0);
+        assert!((ps - 11.0).abs() < 1e-6);
+        // Small error slews smoothly toward target.
+        let p1 = pll.step(1_032_000, 11.08, 1.0);
+        assert!(p1 > 11.0 && p1 < 11.08);
+
+        assert!((clamp_playhead_pos(25.0, 60.0, Some((10.0, 20.0)), false) - 19.995).abs() < 1e-6);
+        assert!((clamp_playhead_pos(5.0, 60.0, Some((10.0, 20.0)), true) - 5.0).abs() < 1e-6);
+    }
+}

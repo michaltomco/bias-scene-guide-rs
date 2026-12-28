@@ -927,7 +927,7 @@ pub(super) fn refresh_recall_btn(a: &App) {
     }
     let snap = a.recall.engine.ui_snapshot();
     btn.set_label(&format_recall_pill_label(snap.status, snap.duration_s));
-    btn.set_sensitive(!a.rec_engine.is_running());
+    btn.set_sensitive(!a.rec_running());
 
     btn.remove_css_class("recall-pill-open");
     btn.remove_css_class("recall-pill-paused");
@@ -1225,7 +1225,7 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
 
 pub(super) fn on_recall_close(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
-    a.recall.stop_audition();
+    let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
     a.recall.cancel_clear_timer();
     a.recall.snapshot = None;
 }
@@ -1295,7 +1295,7 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
     let was_playing = {
         let mut a = app.borrow_mut();
         if a.recall.audition.is_playing() {
-            a.recall.stop_audition();
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
             true
         } else {
             false
@@ -1306,8 +1306,9 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
         return;
     }
 
-    // Auto-pause competing audio streams before starting audition.
-    let err = {
+    // Arbitrate exclusively through PlaybackCoordinator (stops Mpv, Count-In,
+    // metronome, Practice, Recording, and Lick preview).
+    let (follow, err) = {
         let mut a = app.borrow_mut();
         let has_frames = a
             .recall
@@ -1317,28 +1318,20 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
         if !has_frames {
             return;
         }
-        if a.player.snapshot().playing {
-            a.player.pause();
-            a.cur_playing = false;
-        }
-        a.play_metro.stop();
-        cancel_loop_count_in(&mut a);
-        a.rec_preview.stop();
-        a.licks.stop_preview();
-        if is_practice_reviewing(&a)
-            && let Some(ref mut eng) = a.practice_engine
-        {
-            let _ = eng.stop_review();
-        }
+        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition);
 
-        let Some(ref mut snap) = a.recall.snapshot else {
-            return;
-        };
-        if snap.playhead_s >= snap.trim_end_s - 0.05 || snap.playhead_s < snap.trim_start_s {
+        if let Some(ref mut snap) = a.recall.snapshot
+            && (snap.playhead_s >= snap.trim_end_s - 0.05 || snap.playhead_s < snap.trim_start_s)
+        {
             snap.playhead_s = snap.trim_start_s;
         }
-        start_audition_from_snapshot(&mut a)
+        let err = start_audition_from_snapshot(&mut a);
+        if err.is_some() {
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::RecallAuditionEnded);
+        }
+        (follow, err)
     };
+    run_playback_followups(app, follow);
     if let Some(msg) = err {
         eprintln!("recall audition failed: {msg}");
         set_recall_toast(app, format!("Audition failed: {msg}"), true);
@@ -1598,7 +1591,7 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                 }
             }
             RecallAuditionEvent::Finished { seq } => {
-                {
+                let follow = {
                     let mut a = app.borrow_mut();
                     a.recall.audition.clear_if_finished(seq);
                     if a.recall.audition_active_seq == Some(seq) {
@@ -1607,18 +1600,22 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                             snap.playhead_s = snap.trim_start_s;
                         }
                     }
-                }
+                    dispatch_playback_borrowed(&mut a, PlaybackIntent::RecallAuditionEnded).1
+                };
+                run_playback_followups(app, follow);
                 refresh_recall_ui(&app.borrow());
             }
             RecallAuditionEvent::Error { seq, message } => {
                 eprintln!("recall audition error: {message}");
-                {
+                let follow = {
                     let mut a = app.borrow_mut();
                     a.recall.audition.clear_if_finished(seq);
                     if a.recall.audition_active_seq == Some(seq) {
                         a.recall.audition_active_seq = None;
                     }
-                }
+                    dispatch_playback_borrowed(&mut a, PlaybackIntent::RecallAuditionEnded).1
+                };
+                run_playback_followups(app, follow);
                 set_recall_toast(app, format!("Audition error: {message}"), true);
             }
         },

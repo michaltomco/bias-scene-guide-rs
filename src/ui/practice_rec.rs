@@ -9,8 +9,8 @@ use crate::practice_groove::{
     compute_beat_viewport,
 };
 use crate::practice_rec::{
-    BIAS_UNAVAILABLE_BANNER, CaptureConfig, EngineState, FileBackingSourceFactory,
-    LockedPlaybackSettings, PassSummary, PracticeEvent, PracticeRecEngine, PracticeScope, SoloMode,
+    BIAS_UNAVAILABLE_BANNER, CaptureConfig, EngineState, LockedPlaybackSettings, PassSummary,
+    PracticeEvent, PracticeRecEngine, PracticeScope, SoloMode,
 };
 
 pub(super) const AUTO_LATENCY_TOOLTIP: &str =
@@ -228,7 +228,7 @@ pub(super) fn create_practice_engine_with_hub(
     tracks: BTreeMap<String, PathBuf>,
     audio_settings: Arc<AudioMixSettings>,
 ) -> PracticeRecEngine {
-    let factory = Arc::new(FileBackingSourceFactory::new(tracks));
+    let factory = Arc::new(crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks));
     PracticeRecEngine::new(hub, io, factory, audio_settings)
 }
 
@@ -257,7 +257,9 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
     let tracks = current_song_tracks_map(a);
     if let Some(ref eng) = a.practice_engine {
         let _ = eng.on_song_switch(slug);
-        eng.update_tracks(Arc::new(FileBackingSourceFactory::new(tracks)));
+        eng.update_tracks(Arc::new(
+            crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks),
+        ));
         a.practice_engine_slug = slug.to_string();
         return;
     }
@@ -293,23 +295,19 @@ pub(super) fn is_practice_reviewing(a: &App) -> bool {
         .is_some_and(|e| e.snapshot().is_reviewing())
 }
 
-pub(super) fn app_practice_locked_speed(a: &App) -> Option<f64> {
-    a.practice_engine.as_ref().and_then(|e| e.locked_speed())
-}
-
 fn current_practice_beat_times(a: &App) -> Vec<f64> {
     let grid = current_beat_grid(a);
     grid.steps.iter().map(|s| s.start_s).collect()
 }
 
 fn resolve_active_practice_scope(a: &App) -> PracticeScope {
-    let dur = if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
-    if a.loop_enabled
-        && let Some((la, lb)) = a.loop_range
+    if a.pb().loop_enabled
+        && let Some((la, lb)) = a.pb().loop_range
         && lb > la + 0.1
     {
         return PracticeScope::Loop {
@@ -318,7 +316,7 @@ fn resolve_active_practice_scope(a: &App) -> PracticeScope {
             label: format!("Loop {}–{}", fmt_time(la), fmt_time(lb)),
         };
     }
-    let start_s = crate::practice_rec::resolve_full_song_start_s(a.cur_pos, dur);
+    let start_s = crate::practice_rec::resolve_full_song_start_s(a.pb().position_s, dur);
     PracticeScope::FullSong {
         start_s,
         end_s: dur.max(start_s),
@@ -394,14 +392,24 @@ pub(super) fn handle_practice_events(app: &Rc<RefCell<App>>, events: &[PracticeE
     if let Some(ref msg) = eff.error_msg {
         eprintln!("practice engine error: {msg}");
     }
+    let mut ended_follow = PlaybackFollowUps::default();
+    let capture_stopped = events
+        .iter()
+        .any(|e| matches!(e, PracticeEvent::CaptureStopped { .. }));
+    let review_ended = events
+        .iter()
+        .any(|e| matches!(e, PracticeEvent::ReviewEnded));
     if eff.latest_playhead_s.is_some()
         || eff.count_in_text.is_some()
         || eff.banner_override.is_some()
         || eff.error_msg.is_some()
+        || capture_stopped
+        || review_ended
     {
         let mut a = app.borrow_mut();
         if let Some(pos_s) = eff.latest_playhead_s {
-            a.cur_pos = pos_s;
+            a.playback_coord
+                .handle(PlaybackIntent::UpdatePracticePlayhead { pos_s });
             snap_tab_clock(&mut a, Some(pos_s));
         }
         if let Some(ci) = eff.count_in_text {
@@ -413,7 +421,15 @@ pub(super) fn handle_practice_events(app: &Rc<RefCell<App>>, events: &[PracticeE
         if let Some(err) = eff.error_msg {
             a.practice_error_msg = Some(err);
         }
+        if capture_stopped {
+            ended_follow =
+                dispatch_playback_borrowed(&mut a, PlaybackIntent::PracticeCaptureEnded).1;
+        } else if review_ended {
+            ended_follow =
+                dispatch_playback_borrowed(&mut a, PlaybackIntent::PracticeReviewEnded).1;
+        }
     }
+    run_playback_followups(app, ended_follow);
     if eff.trigger_auto_switch {
         maybe_auto_switch(app, true);
     }
@@ -464,29 +480,30 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             return;
         };
         let slug = song.slug.clone();
-        let dur = if a.cur_dur > 0.0 {
-            a.cur_dur
+        let dur = if a.pb().duration_s > 0.0 {
+            a.pb().duration_s
         } else {
             song.duration
         };
         let scope = resolve_active_practice_scope(&a);
-        let speed = crate::playback_coordinator::effective_speed(a.loop_enabled, a.loop_speed);
+        let speed =
+            crate::playback_coordinator::effective_speed(a.pb().loop_enabled, a.pb().loop_speed);
         let transpose = a.player.transpose();
-        let mix_mode = a.cur_mode.clone();
+        let mix_mode = a.pb().mix_mode.clone();
         let latency_offset_ms = a.practice_latency_ms;
         let beat_times_song_s = current_practice_beat_times(&a);
         let (count_in_frames, count_in_beat_frames) = compute_practice_count_in_frames(
-            a.loop_count_in,
+            a.pb().loop_count_in,
             &beat_times_song_s,
             speed,
             crate::audio_io::SAMPLE_RATE,
         );
-        let silent_count_in = a.loop_silent_count_in;
+        let silent_count_in = a.pb().loop_silent_count_in;
         let cfg = CaptureConfig {
             song_slug: slug,
             song_duration_s: dur,
             scope,
-            playhead_s: a.cur_pos,
+            playhead_s: a.pb().position_s,
             locked: LockedPlaybackSettings::clamped(speed, transpose),
             mix_mode,
             latency_offset_ms,
@@ -494,7 +511,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             count_in_frames,
             count_in_beat_frames,
             silent_count_in,
-            metronome_enabled: a.metronome_enabled,
+            metronome_enabled: a.pb().metronome_enabled,
         };
         let (plan, _) = dispatch_playback_borrowed(
             &mut a,
@@ -516,6 +533,8 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
                 Err(err) => {
                     eprintln!("practice capture failed: {err}");
                     a.practice_banner_override = Some(BIAS_UNAVAILABLE_BANNER.to_string());
+                    let _ =
+                        dispatch_playback_borrowed(&mut a, PlaybackIntent::PracticeCaptureEnded);
                 }
             }
         }
@@ -536,7 +555,7 @@ pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
         return;
     }
     ensure_practice_engine_tracks(&mut a);
-    let mix_mode = a.cur_mode.clone();
+    let mix_mode = a.pb().mix_mode.clone();
     let cur_snap = a.practice_engine.as_ref().map(|e| e.snapshot());
     let cur_state = cur_snap
         .as_ref()
@@ -563,6 +582,7 @@ pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
                 && let Err(err) = eng.start_review(&mix_mode)
             {
                 eprintln!("practice review start failed: {err}");
+                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::PracticeReviewEnded);
             }
             refresh_practice_ui(&a);
             refresh_player_widgets(&a);
@@ -595,8 +615,11 @@ pub(super) fn clear_practice_passes(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         a.practice_count_in_text = None;
         a.practice_error_msg = None;
+        let _ = dispatch_playback_borrowed(
+            &mut a,
+            PlaybackIntent::StopPracticeReview { resume_mpv: false },
+        );
         if let Some(ref eng) = a.practice_engine {
-            let _ = eng.stop_review();
             eng.clear_passes();
         }
         refresh_practice_ui(&a);
@@ -1245,7 +1268,11 @@ pub(super) fn refresh_practice_ui(a: &App) {
 
     // Header chips
     if let Some(ref sc) = a.practice_scope_chip {
-        let loop_r = if a.loop_enabled { a.loop_range } else { None };
+        let loop_r = if a.pb().loop_enabled {
+            a.pb().loop_range
+        } else {
+            None
+        };
         sc.set_text(&format_scope_chip(selected_pass.map(|p| &p.scope), loop_r));
     }
     if let Some(ref sum) = a.practice_summary_lbl {
@@ -1332,7 +1359,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
         }
     }
     if let Some(ref lbl) = a.practice_ab_mix_lbl {
-        lbl.set_text(crate::song_catalog::track_title(&a.cur_mode));
+        lbl.set_text(crate::song_catalog::track_title(&a.pb().mix_mode));
     }
     if let Some(ref sc) = a.practice_ab_scale {
         let target = mixer.ab_balance as f64;

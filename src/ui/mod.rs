@@ -34,9 +34,10 @@ use tuner_view::*;
 pub use run::run;
 
 use crate::RecordLaunchRequest;
+use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
 use crate::bias_library::{self, BiasLibrary};
-use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabScore};
+use crate::gp_parser::SyncAnchor;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
@@ -44,19 +45,25 @@ use crate::metronome::{self, PlayMetronome};
 use crate::midi::{SwitchTarget, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
-    AudioOwner, LoopSpec, PlaybackCoordinator, PlaybackEffect, PlaybackIntent, PlaybackPlan,
-    PlaybackState, SongSnapshot, SpeedChangeSource,
+    LoopSpec, PlaybackCoordinator, PlaybackEffect, PlaybackIntent, PlaybackPlan, PlaybackState,
+    SongSnapshot, SpeedChangeSource,
 };
 use crate::prefs;
-use crate::rec_audio::{self, PreparedSlotLayout, WaveformPeaks};
-use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
-use crate::rec_store::{self, RecordingLoop, RecordingSession};
+use crate::rec_audio;
+use crate::rec_controller::{
+    OpenSongRecordingRequest, RecordingController, RecordingControllerEvent,
+};
+use crate::rec_store::{self, RecordingLoop};
 use crate::setup_session::{ActiveSetup, SetupPlan, SetupSession};
 use crate::song_catalog::{
     self, ALL_TRACK_MODES, Marker, SUPPORTED_TAB_EXTS, SavedLoop, SongCatalog, SongInfo,
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
 use crate::tab_view::{BeatPick, TabCanvas};
+use crate::tabs_session::{
+    TabsLoadRequest, TabsScoreKey, TabsSession, TabsUpdatePlan, clamp_playhead_pos,
+    map_record_playhead,
+};
 use crate::toolbar_dropdowns::{
     DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, HOVER_CLOSE_DELAY_MS,
     ToolbarDropdown, ToolbarDropdownManager, compute_floating_dropdown_pos,
@@ -250,31 +257,6 @@ fn reorder_preset_set_members(members: &mut [String], idx: usize, delta: isize) 
     true
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TabsLoadAction {
-    Skip,
-    RecomputeSlots,
-    ParseFile,
-}
-
-type RawBackingCache = BTreeMap<(String, String), (Arc<Vec<f32>>, WaveformPeaks)>;
-
-fn plan_song_tabs_load(
-    force_reload: bool,
-    has_score: bool,
-    cached_key: Option<&(String, PathBuf, Option<u64>)>,
-    next_key: &(String, PathBuf, Option<u64>),
-) -> TabsLoadAction {
-    if !force_reload && cached_key == Some(next_key) {
-        return if has_score {
-            TabsLoadAction::RecomputeSlots
-        } else {
-            TabsLoadAction::Skip
-        };
-    }
-    TabsLoadAction::ParseFile
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct TimelineLoopBrackets {
     inactive: Vec<(f64, f64)>,
@@ -320,18 +302,6 @@ struct LayoutKey {
     tracks: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum TabLoopPick {
-    Idle,
-    PickStart,
-    PickEnd {
-        bar_num: i32,
-        beat: usize,
-        start_t: f64,
-        end_t: f64,
-    },
-}
-
 pub struct App {
     win: Window,
     main_loop: glib::MainLoop,
@@ -346,10 +316,7 @@ pub struct App {
     launch_bias_on_start: bool,
     mix_inst: String,
 
-    cur_pos: f64,
-    cur_dur: f64,
-    cur_playing: bool,
-    cur_mode: String,
+    drag_preview_pos: Option<f64>,
     hover_x: Option<f64>,
     dragging: bool,
     drag_start_x: f64,
@@ -365,31 +332,16 @@ pub struct App {
     width_save_timer: Option<SourceId>,
     dropdowns: ToolbarDropdownManager,
     dropdown_hover_timers: [Option<SourceId>; ToolbarDropdown::COUNT],
-    loop_enabled: bool,
-    loop_speed: f64,
     syncing_loop_speed: Cell<bool>,
-    loop_count_in: bool,
-    loop_silent_count_in: bool,
-    loop_range: Option<(f64, f64)>,
     saved_loops: Vec<SavedLoop>,
-    selected_loop_id: Option<String>,
     editing_loop_id: Option<String>,
     editing_loop_entry: Option<Entry>,
-    last_loop_check_pos: Option<f64>,
     count_in_timer: Option<SourceId>,
     tabs_open: bool,
     tabs_settings_open: bool,
     tab_parts_open: bool,
 
-    tab_score: Option<TabScore>,
-    tab_score_key: Option<(String, PathBuf, Option<u64>)>,
-    tab_base_slots: Vec<PlaybackSlot>,
-    tab_slots: Vec<PlaybackSlot>,
-    tab_part_idx: usize,
-    tab_view_sig: Option<String>,
-    tab_smooth_pos: f64,
-    tab_smooth_frame_us: i64,
-    tab_clock_rate: f64,
+    tabs_session: TabsSession,
     anim_active: bool,
     tick_id: Option<SourceId>,
 
@@ -519,40 +471,24 @@ pub struct App {
     tab_offset_entry: Option<Entry>,
     tab_anchors_box: Option<gtk4::Box>,
     tab_status_lbl: Option<Label>,
-    tab_loop_pick: TabLoopPick,
     tab_loop_btn: Option<Button>,
     tab_loop_clear_btn: Option<Button>,
 
     // Recording state
     rec_input_port: String,
     rec_input_port_shared: Arc<Mutex<String>>,
-    metronome_enabled: bool,
     metronome_volume: i32,
     metronome_sound: rec_audio::MetronomeSound,
     play_metro: PlayMetronome,
     audio_settings: Arc<AudioMixSettings>,
-    rec_open: bool,
-    rec_engine: LoopRecorderEngine,
-    rec_preview: PreviewPlayer,
-    rec_live: LiveMixParams,
-    rec_emit: Option<Arc<dyn Fn(RecEngineEvent) + Send + Sync>>,
+    rec_controller: RecordingController,
     rec_explicit_dir: Option<PathBuf>,
-    rec_session: Option<RecordingSession>,
-    rec_slot_idx: usize,
-    rec_layout: Option<Arc<PreparedSlotLayout>>,
-    rec_raw_backing_cache: RawBackingCache,
-    rec_decode_gen: u64,
     rec_tabs_visible: bool,
-    rec_mix_backing_preview: bool,
-    rec_status_text: String,
-    rec_failed_saves: usize,
-    rec_last_save_error: Option<String>,
     rec_play_pos_s: Option<f64>,
     rec_play_pos_mono: Option<Instant>,
     rec_play_total_s: f64,
     rec_play_mode: WaveformPlayMode,
     rec_anim_active: bool,
-    rec_di_peak_dbfs: f64,
     syncing_rec_controls: bool,
     rec_tab_parts_open: bool,
 
@@ -865,10 +801,24 @@ fn refresh_scene_btns(a: &App) {
 }
 
 impl App {
+    pub(super) fn pb(&self) -> &PlaybackState {
+        self.playback_coord.state()
+    }
+
+    pub(super) fn display_pos(&self) -> f64 {
+        self.drag_preview_pos.unwrap_or(self.pb().position_s)
+    }
+
+    pub(super) fn rec_open(&self) -> bool {
+        self.pb().rec_drawer_open
+    }
+
+    fn rec_running(&self) -> bool {
+        self.rec_controller.snapshot().is_capturing
+    }
+
     fn active_rec_loop(&self) -> Option<RecordingLoop> {
-        self.rec_session
-            .as_ref()
-            .and_then(|s| s.loop_at(self.rec_slot_idx))
+        self.rec_controller.snapshot().selected_loop
     }
 
     fn active_member_count(&self) -> usize {
@@ -921,41 +871,32 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             None
         };
         if reload_song_opt.is_none() {
+            let marker_times = a.setup_session.markers().iter().map(|m| m.time).collect();
+            a.playback_coord.handle(PlaybackIntent::UpdateSceneMarkers {
+                times: marker_times,
+            });
             if plan.rebuild_edit_rows {
                 a.edit_picker_row = None;
             }
             if let Some(ref ab) = a.auto_btn {
                 ab.set_sensitive(plan.auto_btn_sensitive);
             }
-            if let Some(pi) = plan.preferred_tab_part {
-                if let Some(ref sc) = a.tab_score
-                    && pi < sc.parts.len()
-                    && a.tab_part_idx != pi
-                {
-                    a.tab_part_idx = pi;
-                    recompute_tab_slots(&mut a);
-                }
-            } else if plan.clear_tab_part_to_default {
-                let default_pi = a.tab_score.as_ref().map(|score| {
-                    a.setup_session
-                        .song()
-                        .and_then(|s| s.tabs.default_part)
-                        .or_else(|| {
-                            score
-                                .parts
-                                .iter()
-                                .find(|p| p.name.to_ascii_lowercase().contains("bass"))
-                                .map(|p| p.index)
-                        })
-                        .unwrap_or(0)
-                        .min(score.parts.len().saturating_sub(1))
-                });
-                if let Some(pi) = default_pi
-                    && a.tab_part_idx != pi
-                {
-                    a.tab_part_idx = pi;
-                    recompute_tab_slots(&mut a);
-                }
+            if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
+                && let Some(song) = a.setup_session.song().cloned()
+            {
+                let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                let dur = if a.pb().duration_s > 0.0 {
+                    a.pb().duration_s
+                } else {
+                    song.duration
+                };
+                let tabs_plan = a.tabs_session.apply_part_preference(
+                    plan.preferred_tab_part,
+                    song.tabs.default_part,
+                    &tcfg,
+                    dur,
+                );
+                execute_tabs_plan(&mut a, tabs_plan);
             }
             if plan.refresh_edit_set_bar {
                 refresh_edit_set_bar(&a);
@@ -1140,7 +1081,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             card_w,
             card_h,
             a.tabs_open,
-            a.rec_open,
+            a.rec_open(),
             a.timeline.clone(),
             a.tab_canvas.as_ref().map(|t| t.widget()),
             a.rec_tab_canvas.as_ref().map(|t| t.widget()),
@@ -1226,8 +1167,8 @@ fn save_current_prefs(a: &App) {
             metronome_volume: a.metronome_volume,
             launch_bias_on_start: a.launch_bias_on_start,
             metronome_sound: a.metronome_sound,
-            loop_count_in: a.loop_count_in,
-            loop_silent_count_in: a.loop_silent_count_in,
+            loop_count_in: a.pb().loop_count_in,
+            loop_silent_count_in: a.pb().loop_silent_count_in,
             practice_latency_ms: a.practice_latency_ms,
             routine_cue_chime: persisted.routine_cue_chime,
             last_routine_id: persisted.last_routine_id,
@@ -1387,8 +1328,8 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
         if a.licks.in_lick_mode() {
             return;
         }
-        let pos = a.cur_pos;
-        let playing = a.cur_playing;
+        let pos = a.pb().position_s;
+        let playing = a.pb().playing;
         a.run_setup_transition(|ss, cat| ss.on_playhead_tick(cat, pos, playing, force))
     };
     if let Some(target) = plan.midi_switch {
@@ -1398,37 +1339,31 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
 }
 
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
-    a.tab_smooth_pos = pos.unwrap_or(a.cur_pos);
-    a.tab_smooth_frame_us = 0;
-    a.tab_clock_rate = a.player.speed();
+    let target = pos.unwrap_or(a.pb().position_s);
+    let speed = a.player.speed();
+    a.tabs_session.snap_playhead(target, speed);
 }
 
 fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
     let Some(ref tc) = a.tab_canvas else {
         return;
     };
-    if !a.tabs_open || a.tab_score.is_none() {
+    if !a.tabs_open || !a.tabs_session.has_score() {
         return;
     }
-    let mut pos = if interpolated {
-        a.tab_smooth_pos
+    let raw_pos = if interpolated {
+        a.tabs_session.smooth_pos()
     } else {
-        a.cur_pos
+        a.display_pos()
     };
     let in_preroll =
         a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
-    if let (Some((la, lb)), false) = (a.loop_range, in_preroll) {
-        pos = pos.clamp(la, (lb - 0.005).max(la));
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
-        let dur = if a.cur_dur > 0.0 {
-            a.cur_dur
-        } else {
-            a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-        };
-        if dur > 0.0 {
-            pos = pos.clamp(0.0, dur);
-        }
-    }
+        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+    };
+    let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
     tc.set_state(pos);
 }
 
@@ -1437,9 +1372,9 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         if a.anim_active
             || !a.tabs_open
-            || !a.cur_playing
+            || !a.pb().playing
             || !a.win.is_visible()
-            || a.tab_score.is_none()
+            || !a.tabs_session.has_score()
         {
             return;
         }
@@ -1452,63 +1387,34 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             let mut a = app_c.borrow_mut();
             if !a.anim_active
                 || !a.tabs_open
-                || !a.cur_playing
+                || !a.pb().playing
                 || !a.win.is_visible()
-                || a.tab_score.is_none()
+                || !a.tabs_session.has_score()
             {
                 a.anim_active = false;
-                a.tab_smooth_frame_us = 0;
-                a.tab_clock_rate = 1.0;
+                a.tabs_session.reset_playhead_clock();
                 return ControlFlow::Break;
             }
-            let ft_us = fc.frame_time();
-            let dt = if a.tab_smooth_frame_us > 0 {
-                ((ft_us - a.tab_smooth_frame_us) as f64 / 1_000_000.0).clamp(0.0, 0.05)
-            } else {
-                0.0
-            };
-            a.tab_smooth_frame_us = ft_us;
             let snap = a.player.snapshot();
             if !snap.playing {
                 a.anim_active = false;
-                a.tab_smooth_frame_us = 0;
-                a.tab_clock_rate = 1.0;
+                a.tabs_session.reset_playhead_clock();
                 return ControlFlow::Break;
             }
             let base_speed = crate::mpv::clamp_speed(snap.speed);
-            let audio_pos = snap.extrapolated_pos();
-            let err = audio_pos - a.tab_smooth_pos;
-            if err.abs() > 0.22 * base_speed.max(0.5) {
-                a.tab_smooth_pos = audio_pos;
-                a.tab_clock_rate = base_speed;
-            } else {
-                let target_rate = if err.abs() <= 0.018 {
-                    base_speed
-                } else {
-                    (base_speed + 0.35 * (err - 0.018f64.copysign(err)))
-                        .clamp(base_speed * 0.97, base_speed * 1.03)
-                };
-                a.tab_clock_rate += 0.08 * (target_rate - a.tab_clock_rate);
-                a.tab_smooth_pos += dt * a.tab_clock_rate;
-            }
-            let mut pos = a.tab_smooth_pos;
-            let lr = a.loop_range;
+            let raw_pos =
+                a.tabs_session
+                    .step_playhead(fc.frame_time(), snap.extrapolated_pos(), base_speed);
             let in_preroll =
                 a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
-            if let (Some((la, lb)), false) = (lr, in_preroll) {
-                pos = pos.clamp(la, (lb - 0.005).max(la));
+            let dur = if snap.duration > 0.0 {
+                snap.duration
+            } else if a.pb().duration_s > 0.0 {
+                a.pb().duration_s
             } else {
-                let dur = if snap.duration > 0.0 {
-                    snap.duration
-                } else if a.cur_dur > 0.0 {
-                    a.cur_dur
-                } else {
-                    a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-                };
-                if dur > 0.0 {
-                    pos = pos.clamp(0.0, dur);
-                }
-            }
+                a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+            };
+            let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
             if let Some(ref tc) = a.tab_canvas {
                 tc.set_state(pos);
             }
@@ -1535,8 +1441,8 @@ fn update_hover_pill(a: &App) {
         return;
     }
     let min_dur = if a.licks.in_lick_mode() { 0.1 } else { 1.0 };
-    let dur = (if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = (if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         a.setup_session
             .song()
@@ -1582,13 +1488,13 @@ fn refresh_player_widgets(a: &App) {
     let Some(song) = a.setup_session.song() else {
         return;
     };
-    let dur = if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         song.duration
     };
     if let Some(ref pb) = a.play_btn {
-        if a.cur_playing {
+        if a.pb().playing {
             pb.add_css_class("playing");
         } else {
             pb.remove_css_class("playing");
@@ -1599,7 +1505,7 @@ fn refresh_player_widgets(a: &App) {
     }
     for (mk, btn) in &a.mode_btns {
         btn.set_sensitive(song.tracks.contains_key(mk));
-        if &a.cur_mode == mk {
+        if &a.pb().mix_mode == mk {
             btn.add_css_class("seg-on");
         } else {
             btn.remove_css_class("seg-on");
@@ -1625,7 +1531,7 @@ fn refresh_player_widgets(a: &App) {
         ai.queue_draw();
     }
     if let Some(ref tc) = a.time_cur {
-        tc.set_text(&fmt_time(a.cur_pos));
+        tc.set_text(&fmt_time(a.display_pos()));
     }
     if let Some(ref tt) = a.time_tot {
         tt.set_text(&fmt_time(dur));
@@ -1634,7 +1540,7 @@ fn refresh_player_widgets(a: &App) {
         tl.queue_draw();
     }
     update_hover_pill(a);
-    if !(a.cur_playing && a.anim_active) {
+    if !(a.pb().playing && a.anim_active) {
         refresh_tab_canvas_pos(a, false);
     }
 }
@@ -1740,7 +1646,7 @@ fn render_song_info(
                     .map(|(k, v)| (k.clone(), PathBuf::from(v)))
                     .collect();
                 eng.update_tracks(Arc::new(
-                    crate::practice_rec::FileBackingSourceFactory::new(tracks_map),
+                    crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks_map),
                 ));
             }
             if slug_changed {
@@ -1758,14 +1664,7 @@ fn render_song_info(
             set_edit_error(&a, None);
             let loops_changed = a.saved_loops != song.loops;
             if loops_changed {
-                a.last_loop_check_pos = None;
                 a.saved_loops = song.loops.clone();
-                if let Some(ref sid) = a.selected_loop_id.clone()
-                    && !a.saved_loops.iter().any(|x| &x.id == sid)
-                {
-                    cancel_loop_count_in(&mut a);
-                    a.selected_loop_id = None;
-                }
             }
             if bank_changed {
                 let def_inst = song.default_inst.clone();
@@ -1778,13 +1677,22 @@ fn render_song_info(
             if let Some(ref ab) = a.auto_btn {
                 ab.set_sensitive(!a.setup_session.markers().is_empty());
             }
-            let prev_tab_sig = a.tab_view_sig.clone();
-            let had_tab_score = a.tab_score.is_some();
+            let prev_tab_sig = a.tabs_session.view_sig().map(|s| s.to_string());
+            let had_tab_score = a.tabs_session.has_score();
             ensure_tabs_for_saved_loops(&mut a);
-            let tabs_changed =
-                a.tab_view_sig != prev_tab_sig || a.tab_score.is_some() != had_tab_score;
-            if loops_changed || (tabs_changed && a.loop_enabled && a.selected_loop_id.is_some()) {
-                sync_active_loop_to_player(&mut a, false);
+            let tabs_changed = a.tabs_session.view_sig() != prev_tab_sig.as_deref()
+                || a.tabs_session.has_score() != had_tab_score;
+            if loops_changed
+                || (tabs_changed && a.pb().loop_enabled && a.pb().selected_loop_id.is_some())
+            {
+                let loops = resolved_loop_specs(&a);
+                let _ = dispatch_playback_borrowed(
+                    &mut a,
+                    PlaybackIntent::SyncLoops {
+                        loops,
+                        seek_to_start: false,
+                    },
+                );
             } else {
                 refresh_player_widgets(&a);
             }
@@ -1805,23 +1713,22 @@ fn render_song_info(
             rebuild_loop_rows(app);
         }
         if tabs_op {
-            let pref = {
-                let a = app.borrow();
-                let slug = a
-                    .setup_session
-                    .song()
-                    .map(|s| s.slug.as_str())
-                    .unwrap_or("");
-                a.active_tab_part_key()
-                    .and_then(|k| a.catalog.preferred_tabs_part(slug, &k))
-            };
-            if let Some(pi) = pref {
+            {
                 let mut a = app.borrow_mut();
-                if let Some(ref sc) = a.tab_score
-                    && pi < sc.parts.len()
-                {
-                    a.tab_part_idx = pi;
-                    recompute_tab_slots(&mut a);
+                if let Some(song) = a.setup_session.song().cloned() {
+                    let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                    let pref = a
+                        .active_tab_part_key()
+                        .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k));
+                    let dur = if a.pb().duration_s > 0.0 {
+                        a.pb().duration_s
+                    } else {
+                        song.duration
+                    };
+                    let tabs_plan =
+                        a.tabs_session
+                            .apply_part_preference(pref, tcfg.default_part, &tcfg, dur);
+                    execute_tabs_plan(&mut a, tabs_plan);
                 }
             }
             refresh_tabs_widgets(app);
@@ -1859,31 +1766,15 @@ fn render_song_info(
         if let Some(ref tc) = a.tab_canvas {
             tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         }
-        a.loop_enabled = false;
-        a.loop_speed = crate::mpv::DEFAULT_SPEED;
-        a.player.set_speed(crate::mpv::DEFAULT_SPEED);
-        a.loop_range = None;
         a.saved_loops = song.loops.clone();
-        a.selected_loop_id = None;
-        a.last_loop_check_pos = None;
         a.tabs_open = false;
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
-        a.tab_loop_pick = TabLoopPick::Idle;
         clear_song_tabs_state(&mut a, None);
-        a.rec_open = false;
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
-        a.rec_preview.stop();
-        a.rec_session = None;
+        a.rec_controller.close_session();
         a.rec_explicit_dir = None;
-        a.rec_slot_idx = 0;
-        a.rec_layout = None;
-        a.rec_raw_backing_cache.clear();
-        a.rec_decode_gen = a.rec_decode_gen.wrapping_add(1);
-        a.rec_status_text = "Ready".to_string();
-        a.rec_failed_saves = 0;
-        a.rec_last_save_error = None;
         a.play_metro.stop();
         a.tuner_engine.stop();
         restore_bias_mute_after_tuner(&mut a);
@@ -2325,6 +2216,7 @@ fn render_song_info(
 
 #[cfg(test)]
 fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metronome::BeatGrid {
+    use crate::gp_parser::{PlaybackSlot, TabScore};
     let mut measures = Vec::new();
     let mut slots = Vec::new();
     for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
@@ -2443,63 +2335,6 @@ mod tests {
             resolve_timeline_loop_brackets(true, &loops, Some("l1"), Some(&shifted_grid));
         assert_eq!(on_shifted.active, Some((1.5, 9.5)));
         assert_eq!(on_shifted.inactive, vec![(16.0, 24.0)]);
-    }
-
-    #[test]
-    fn test_plan_song_tabs_load_cache_and_retry_behavior() {
-        let key_v1 = (
-            "schism".to_string(),
-            PathBuf::from("/tmp/schism.gp5"),
-            Some(100),
-        );
-        let key_v2 = (
-            "schism".to_string(),
-            PathBuf::from("/tmp/schism.gp5"),
-            Some(200),
-        );
-        let other_song = (
-            "lateralus".to_string(),
-            PathBuf::from("/tmp/lat.gp5"),
-            Some(100),
-        );
-
-        // First access before opening Tabs -> parse file
-        assert_eq!(
-            plan_song_tabs_load(false, false, None, &key_v1),
-            TabsLoadAction::ParseFile
-        );
-
-        // Cached valid score for same (slug, path, mtime) -> recompute slots only
-        assert_eq!(
-            plan_song_tabs_load(false, true, Some(&key_v1), &key_v1),
-            TabsLoadAction::RecomputeSlots
-        );
-
-        // Cached failed/missing attempt for same (slug, path, mtime) -> skip retrying
-        assert_eq!(
-            plan_song_tabs_load(false, false, Some(&key_v1), &key_v1),
-            TabsLoadAction::Skip
-        );
-
-        // Force reload retries even when failed attempt was cached
-        assert_eq!(
-            plan_song_tabs_load(true, false, Some(&key_v1), &key_v1),
-            TabsLoadAction::ParseFile
-        );
-
-        // Changed mtime or Song slug -> parse again
-        assert_eq!(
-            plan_song_tabs_load(false, true, Some(&key_v1), &key_v2),
-            TabsLoadAction::ParseFile
-        );
-        assert_eq!(
-            plan_song_tabs_load(false, false, Some(&key_v1), &key_v2),
-            TabsLoadAction::ParseFile
-        );
-        assert_eq!(
-            plan_song_tabs_load(false, true, Some(&key_v1), &other_song),
-            TabsLoadAction::ParseFile
-        );
     }
 
     #[test]

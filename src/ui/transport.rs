@@ -7,164 +7,17 @@ pub(super) struct PlaybackFollowUps {
     pub(super) ensure_tab_anim: bool,
     pub(super) maybe_auto_switch_force: Option<bool>,
     pub(super) rebuild_practice_pills: bool,
+    pub(super) rebuild_lick_rows: bool,
+    pub(super) refresh_recall_ui: bool,
     pub(super) start_rec_preview: bool,
     pub(super) start_rec_capture: bool,
-}
-
-fn current_audio_owner(a: &App) -> AudioOwner {
-    if a.rec_engine.is_running() {
-        AudioOwner::RecordingCapture
-    } else if a.rec_preview.playing_id().is_some() {
-        AudioOwner::RecordingPreview
-    } else if is_practice_capturing(a) {
-        AudioOwner::PracticeCapture
-    } else if is_practice_reviewing(a) {
-        let paused = a
-            .practice_engine
-            .as_ref()
-            .map(|e| e.snapshot().is_review_paused())
-            .unwrap_or(false);
-        AudioOwner::PracticeReview { paused }
-    } else if let Some(mode) = a.play_metro.active_count_in_mode() {
-        AudioOwner::LoopCountIn { mode }
-    } else if a.cur_playing {
-        AudioOwner::Mpv
-    } else {
-        AudioOwner::Idle
-    }
-}
-
-pub(super) fn snapshot_playback_state_from_app(a: &App) -> PlaybackState {
-    if a.licks.in_lick_mode() {
-        let duration_s = if a.cur_dur > 0.0 {
-            a.cur_dur
-        } else {
-            a.licks
-                .active_lick
-                .as_ref()
-                .map(|l| l.duration_s.max(0.1))
-                .unwrap_or(0.1)
-        };
-        return PlaybackState {
-            owner: current_audio_owner(a),
-            song_slug: a
-                .licks
-                .active_lick
-                .as_ref()
-                .map(|l| format!("lick:{}", l.id)),
-            duration_s,
-            available_mixes: vec!["full".to_string()],
-            scene_marker_times: Vec::new(),
-            position_s: a.cur_pos,
-            playing: a.cur_playing,
-            mix_mode: "full".to_string(),
-            volume: a.player.volume(),
-            muted: a.player.muted(),
-            transpose: a.player.transpose(),
-            metronome_enabled: a.metronome_enabled,
-            loop_enabled: a.licks.ephemeral_loop.is_some(),
-            selected_loop_id: None,
-            loop_range: a.licks.ephemeral_loop,
-            loop_speed: a.loop_speed,
-            loop_count_in: a.loop_count_in,
-            loop_silent_count_in: a.loop_silent_count_in,
-            locked_speed: app_practice_locked_speed(a),
-            last_loop_check_pos: None,
-            rec_drawer_open: false,
-            lick_mode: true,
-            loops: Vec::new(),
-        };
-    }
-    let tab_grid = if a.loop_enabled && !a.saved_loops.is_empty() {
-        current_tab_beat_grid(a)
-    } else {
-        None
-    };
-    let loops = a
-        .saved_loops
-        .iter()
-        .map(|l| {
-            let (start_s, end_s) = metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref());
-            LoopSpec {
-                id: l.id.clone(),
-                start_s,
-                end_s,
-            }
-        })
-        .collect();
-    let available_mixes = a
-        .setup_session
-        .song()
-        .as_ref()
-        .map(|s| {
-            ALL_TRACK_MODES
-                .iter()
-                .filter(|m| s.tracks.contains_key(**m))
-                .map(|m| (*m).to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let duration_s = if a.cur_dur > 0.0 {
-        a.cur_dur
-    } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-    };
-    PlaybackState {
-        owner: current_audio_owner(a),
-        song_slug: a.setup_session.song().map(|s| s.slug.clone()),
-        duration_s,
-        available_mixes,
-        scene_marker_times: a.setup_session.markers().iter().map(|m| m.time).collect(),
-        position_s: a.cur_pos,
-        playing: a.cur_playing,
-        mix_mode: a.cur_mode.clone(),
-        volume: a.player.volume(),
-        muted: a.player.muted(),
-        transpose: a.player.transpose(),
-        metronome_enabled: a.metronome_enabled,
-        loop_enabled: a.loop_enabled,
-        selected_loop_id: a.selected_loop_id.clone(),
-        loop_range: a.loop_range,
-        loop_speed: a.loop_speed,
-        loop_count_in: a.loop_count_in,
-        loop_silent_count_in: a.loop_silent_count_in,
-        locked_speed: app_practice_locked_speed(a),
-        last_loop_check_pos: a.last_loop_check_pos,
-        rec_drawer_open: a.rec_open,
-        lick_mode: false,
-        loops,
-    }
-}
-
-pub(super) fn sync_playback_coord_from_app(a: &mut App) {
-    let state = snapshot_playback_state_from_app(a);
-    a.playback_coord.sync_external_state(state);
-}
-
-fn sync_app_mirror_from_coord(a: &mut App) {
-    let st = a.playback_coord.state().clone();
-    a.cur_pos = st.position_s;
-    a.cur_playing = st.playing;
-    a.cur_mode = st.mix_mode;
-    a.loop_enabled = st.loop_enabled;
-    a.selected_loop_id = st.selected_loop_id;
-    a.loop_range = st.loop_range;
-    a.loop_speed = st.loop_speed;
-    a.loop_count_in = st.loop_count_in;
-    a.loop_silent_count_in = st.loop_silent_count_in;
-    a.last_loop_check_pos = st.last_loop_check_pos;
-    a.metronome_enabled = st.metronome_enabled;
-    a.rec_open = st.rec_drawer_open;
-    if st.lick_mode {
-        a.licks.ephemeral_loop = st.loop_range;
-    }
+    pub(super) close_rec_drawer: bool,
 }
 
 pub(super) fn execute_playback_plan_borrowed(
     a: &mut App,
     plan: &PlaybackPlan,
 ) -> PlaybackFollowUps {
-    sync_app_mirror_from_coord(a);
     let mut follow = PlaybackFollowUps::default();
     let mut refresh_transport = false;
     let mut refresh_loop = false;
@@ -174,22 +27,18 @@ pub(super) fn execute_playback_plan_borrowed(
     for effect in &plan.effects {
         match effect {
             PlaybackEffect::MpvPlay => {
-                a.recall.stop_audition();
                 a.player.resume();
-                let p = a.cur_pos;
+                let p = a.pb().position_s;
                 snap_tab_clock(a, Some(p));
             }
             PlaybackEffect::MpvPause => {
                 a.player.pause();
             }
             PlaybackEffect::MpvPauseAt { pos_s } => {
-                a.cur_pos = *pos_s;
-                a.cur_playing = false;
                 snap_tab_clock(a, Some(*pos_s));
                 a.player.pause_at(*pos_s);
             }
             PlaybackEffect::MpvSeek { pos_s } => {
-                a.cur_pos = *pos_s;
                 snap_tab_clock(a, Some(*pos_s));
                 a.player.seek(*pos_s);
             }
@@ -199,7 +48,6 @@ pub(super) fn execute_playback_plan_borrowed(
                 seek,
             } => {
                 if *seek {
-                    a.cur_pos = *start_s;
                     snap_tab_clock(a, Some(*start_s));
                 }
                 a.player.set_ab_loop(*start_s, *end_s, false, *seek);
@@ -211,7 +59,6 @@ pub(super) fn execute_playback_plan_borrowed(
                 if mix_mode != "full" {
                     a.mix_inst = mix_mode.strip_prefix("no_").unwrap_or(mix_mode).to_string();
                 }
-                a.cur_mode = mix_mode.clone();
                 a.player.set_mode(mix_mode);
             }
             PlaybackEffect::MpvSetVolume { volume } => {
@@ -293,25 +140,31 @@ pub(super) fn execute_playback_plan_borrowed(
                 a.audio_settings.set_master_muted(*muted);
             }
             PlaybackEffect::SetRecLiveMetronome { enabled } => {
-                a.rec_live
-                    .riff_click_enabled
-                    .store(*enabled, Ordering::Relaxed);
+                a.rec_controller.set_riff_click_enabled(*enabled);
                 a.play_metro.set_enabled(*enabled);
             }
             PlaybackEffect::StartRecordingPreview => {
                 follow.start_rec_preview = true;
             }
             PlaybackEffect::StopRecordingPreview => {
-                a.rec_preview.stop();
+                a.rec_controller.stop_preview();
             }
             PlaybackEffect::StartRecordingCapture => {
                 follow.start_rec_capture = true;
             }
             PlaybackEffect::StopRecordingCapture => {
-                a.rec_engine.stop();
+                a.rec_controller.stop_capture();
             }
             PlaybackEffect::CloseRecordingDrawer => {
-                a.rec_open = false;
+                follow.close_rec_drawer = true;
+            }
+            PlaybackEffect::StopLickPreview => {
+                a.licks.stop_preview();
+                follow.rebuild_lick_rows = true;
+            }
+            PlaybackEffect::StopRecallAudition => {
+                a.recall.stop_audition();
+                follow.refresh_recall_ui = true;
             }
             PlaybackEffect::RefreshTransportUi => {
                 refresh_transport = true;
@@ -367,6 +220,26 @@ pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFol
     if follow.rebuild_practice_pills {
         rebuild_practice_pass_pills(app);
     }
+    if follow.rebuild_lick_rows {
+        rebuild_lick_rows(app);
+    }
+    if follow.refresh_recall_ui {
+        refresh_recall_ui(&app.borrow());
+    }
+    if follow.close_rec_drawer {
+        let mut a = app.borrow_mut();
+        a.rec_anim_active = false;
+        a.rec_tab_parts_open = false;
+        if let Some(ref d) = a.rec_drawer {
+            d.set_visible(false);
+        }
+        if let Some(ref pb) = a.rec_tab_parts_box {
+            pb.set_visible(false);
+        }
+        refresh_rec_btn(&a);
+        drop(a);
+        update_window_geometry(app);
+    }
     if follow.start_rec_capture {
         start_rec_capture_live(app);
         return;
@@ -394,7 +267,6 @@ pub(super) fn dispatch_playback_borrowed(
     a: &mut App,
     intent: PlaybackIntent,
 ) -> (PlaybackPlan, PlaybackFollowUps) {
-    sync_playback_coord_from_app(a);
     let plan = a.playback_coord.handle(intent);
     let follow = execute_playback_plan_borrowed(a, &plan);
     (plan, follow)
@@ -412,8 +284,8 @@ pub(super) fn dispatch_playback(app: &Rc<RefCell<App>>, intent: PlaybackIntent) 
 pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: bool) {
     let follow = {
         let mut a = app.borrow_mut();
-        if !a.rec_engine.is_running() {
-            a.rec_preview.stop();
+        if !a.rec_running() {
+            a.rec_controller.stop_preview();
         }
         let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
         if reset_tab_follow && let Some(ref tc) = a.tab_canvas {
@@ -684,7 +556,7 @@ pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones });
     let refresh_parts = {
         let a = app.borrow();
-        a.tab_parts_open && a.tab_score.is_some()
+        a.tab_parts_open && a.tabs_session.has_score()
     };
     if refresh_parts {
         refresh_tabs_widgets(app);
@@ -757,15 +629,9 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
                 refresh_player_widgets(&a);
                 return ControlFlow::Continue;
             }
-            let was_playing = a.cur_playing;
+            let was_playing = a.pb().playing;
             let ci_mode = a.play_metro.active_count_in_mode();
             let snap = a.player.snapshot();
-            if snap.duration > 0.0 {
-                a.cur_dur = snap.duration;
-            }
-            if ci_mode != Some(metronome::LoopCountInMode::Silent) {
-                a.cur_mode = snap.mode.clone();
-            }
             let (_, follow) = dispatch_playback_borrowed(
                 &mut a,
                 PlaybackIntent::PollTick {
@@ -779,7 +645,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
                 if snap.playing && !was_playing {
                     snap_tab_clock(&mut a, Some(snap.pos));
                 } else if !snap.playing {
-                    a.tab_smooth_pos = snap.pos;
+                    a.tabs_session.set_paused_playhead(snap.pos);
                 }
             }
             follow
@@ -795,28 +661,25 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn resolve_fallback_bpm(a: &App) -> f64 {
-    let Some(song) = a.setup_session.song() else {
-        return 120.0;
-    };
-    let song_dir = a
-        .rec_explicit_dir
-        .clone()
-        .unwrap_or_else(|| crate::util::playalong_dir_path().join(&song.slug));
-    rec_store::resolve_fallback_bpm(a.rec_session.as_ref(), &song.slug, &song_dir).unwrap_or(120.0)
+    let snap = a.rec_controller.snapshot();
+    if snap.slug.is_some() && snap.fallback_bpm > 0.0 {
+        return snap.fallback_bpm;
+    }
+    120.0
 }
 
 pub(super) fn refresh_play_metronome_beats(a: &App) {
-    let dur = if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         a.setup_session.song().map(|s| s.duration).unwrap_or(180.0)
     };
     let fb_bpm = resolve_fallback_bpm(a);
-    let has_tabs = a.tab_score.is_some() && !a.tab_slots.is_empty();
+    let has_tabs = a.tabs_session.has_score() && !a.tabs_session.timed_slots().is_empty();
     let base_beats = metronome::build_beat_schedule(
-        a.tab_score.as_ref(),
-        &a.tab_slots,
-        a.tab_part_idx,
+        a.tabs_session.score(),
+        a.tabs_session.timed_slots(),
+        a.tabs_session.part_idx(),
         fb_bpm,
         dur,
     );
@@ -825,7 +688,7 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
         .song()
         .map(|s| s.slug.clone())
         .unwrap_or_default();
-    let tab_sig = a.tab_view_sig.clone().unwrap_or_default();
+    let tab_sig = a.tabs_session.view_sig().unwrap_or_default();
     let cache_key = format!("{}|{}|{}", slug, has_tabs, tab_sig);
     let audio_path = a.setup_session.song().and_then(|s| {
         s.tracks
@@ -837,13 +700,8 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
         .update_song_schedule(cache_key, base_beats, has_tabs, audio_path);
 }
 
-pub(super) fn sync_play_metronome(a: &App) {
-    let rec_busy = a.rec_engine.is_running() || a.rec_preview.playing_id().is_some();
-    a.play_metro.sync_playback(a.cur_playing, rec_busy);
-}
-
 pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
-    let on = a.metronome_enabled;
+    let on = a.pb().metronome_enabled;
     if let Some(ref mb) = a.metro_btn {
         if on {
             mb.add_css_class("metro-on");
@@ -884,10 +742,7 @@ pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::M
         let mut a = app.borrow_mut();
         a.metronome_sound = sound;
         a.audio_settings.set_metronome_sound(sound);
-        if let Some(ref layout) = a.rec_layout {
-            let updated = Arc::new(rec_audio::rebuild_slot_overlays(layout, sound));
-            a.rec_layout = Some(updated);
-        }
+        a.rec_controller.set_metronome_sound(sound);
         refresh_metro_dropdown_widgets(&a);
         a.metronome_volume
     };
@@ -899,17 +754,14 @@ pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
     let follow = {
         let mut a = app.borrow_mut();
         let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::ToggleMetronome);
-        let on = a.metronome_enabled;
-        if on && a.tab_score.is_none() {
+        let on = a.pb().metronome_enabled;
+        if on && !a.tabs_session.has_score() {
             load_song_tabs_state(&mut a, false);
         }
         refresh_play_metronome_beats(&a);
         if let Some(ref wf) = a.rec_waveform {
-            wf.set_flags(
-                on,
-                a.rec_live.count_in_enabled.load(Ordering::Relaxed),
-                a.rec_engine.is_running(),
-            );
+            let snap = a.rec_controller.snapshot();
+            wf.set_flags(on, snap.count_in_enabled, snap.is_capturing);
         }
         refresh_metro_dropdown_widgets(&a);
         follow

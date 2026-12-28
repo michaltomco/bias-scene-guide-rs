@@ -299,6 +299,7 @@ impl StemRunner {
                 Ok(())
             });
         }
+        crate::util::configure_parent_death_sigterm(&mut cmd);
 
         let mut child = cmd
             .spawn()

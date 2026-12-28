@@ -8,13 +8,13 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let Some(song) = a.setup_session.song() else {
         return;
     };
-    let dur = (if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = (if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         song.duration
     })
     .max(1.0);
-    let pos = a.cur_pos.clamp(0.0, dur);
+    let pos = a.display_pos().clamp(0.0, dur);
     let track_w = (width - 2.0 * TIMELINE_PAD).max(1.0);
     let play_x = TIMELINE_PAD + (pos / dur) * track_w;
 
@@ -70,7 +70,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
             let _ = cr.stroke();
         }
     }
-    let tab_grid = if a.loop_enabled
+    let tab_grid = if a.pb().loop_enabled
         && a.saved_loops
             .iter()
             .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
@@ -80,9 +80,9 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         None
     };
     let brackets = resolve_timeline_loop_brackets(
-        a.loop_enabled,
+        a.pb().loop_enabled,
         &a.saved_loops,
-        a.selected_loop_id.as_deref(),
+        a.pb().selected_loop_id.as_deref(),
         tab_grid.as_ref(),
     );
     for (la, lb) in brackets.inactive {
@@ -116,14 +116,14 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
             let _ = cr.stroke();
         }
     }
-    if a.rec_open
+    if a.rec_open()
         && let Some(slot) = a.active_rec_loop()
         && let (Some(ss), Some(se)) = (slot.song_start_s, slot.end_s())
     {
         let rx0 = TIMELINE_PAD + (ss.clamp(0.0, dur) / dur) * track_w;
         let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
         if rx1 > rx0 {
-            let is_live = a.rec_engine.is_running();
+            let is_live = a.rec_running();
             let col = if is_live {
                 (0.92, 0.34, 0.32)
             } else {
@@ -170,8 +170,8 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
 pub(super) fn x_to_time(a: &App, area: &DrawingArea, x: f64) -> f64 {
     let w = (area.width() as f64).max(1.0);
     let min_dur = if a.licks.in_lick_mode() { 0.1 } else { 1.0 };
-    let dur = (if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = (if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         a.setup_session
             .song()

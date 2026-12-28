@@ -53,15 +53,7 @@ const MIN_MEASURE_W: f64 = 148.0;
 const LOOP_TOL: f64 = 0.02;
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BeatPick {
-    pub bar_number: i32,
-    pub pass_num: i32,
-    pub beat: usize,
-    pub beats_in_bar: usize,
-    pub start_t: f64,
-    pub end_t: f64,
-}
+pub use crate::tabs_session::BeatPick;
 
 #[derive(Clone, Copy)]
 struct CellBox {

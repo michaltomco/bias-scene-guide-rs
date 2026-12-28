@@ -2,8 +2,9 @@
 //! single-clock 48 kHz stereo `BackingSource` seam, and live A/B review mixer.
 //!
 //! Domain, DSP, and session state logic contain zero `gtk4`, `libc`, or direct
-//! `std::process::Command` usage; `ffmpeg` is isolated behind `FfmpegBackingSource`.
+//! `std::process::Command` usage (enforced by `scripts/check-guardrails`).
 
+use crate::audio_codec::{WaveformPeaks, compute_waveform_peaks};
 use crate::audio_io::{
     AudioPlayback, BiasPortStatus, PlaybackProfile, PlaybackStream, WetAudioHub, WetEvent,
     WetSubscription,
@@ -11,7 +12,8 @@ use crate::audio_io::{
 use crate::audio_settings::AudioMixSettings;
 use crate::practice_groove::{GrooveAnalysis, analyze_groove_stereo};
 use crate::prefs::clamp_practice_latency_ms;
-use crate::rec_audio::{MetronomeSound, WaveformPeaks, make_click};
+use crate::rec_audio::{MetronomeSound, make_click};
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::fs::{self, File};
@@ -414,51 +416,6 @@ impl PassAudio {
     }
 }
 
-pub fn compute_waveform_peaks_f32(stereo_interleaved: &[f32], bins: usize) -> WaveformPeaks {
-    let frames = stereo_interleaved.len() / CHANNELS;
-    if frames == 0 || bins == 0 {
-        return WaveformPeaks {
-            peaks: vec![0.0; bins],
-            rms: vec![0.0; bins],
-        };
-    }
-    let mut peaks = vec![0.0f32; bins];
-    let mut rms = vec![0.0f32; bins];
-    let mut max_pk = 1e-6f32;
-    for b in 0..bins {
-        let f0 = (b * frames) / bins;
-        let f1 = (((b + 1) * frames) / bins).max(f0 + 1).min(frames);
-        let mut pk = 0.0f32;
-        let mut sum_sq = 0.0f64;
-        let mut n = 0usize;
-        for f in f0..f1 {
-            let l = stereo_interleaved[f * 2];
-            let r = stereo_interleaved[f * 2 + 1];
-            let mono = 0.5 * (l + r);
-            let mag = l.abs().max(r.abs());
-            if mag > pk {
-                pk = mag;
-            }
-            sum_sq += (mono as f64) * (mono as f64);
-            n += 1;
-        }
-        peaks[b] = pk;
-        rms[b] = if n > 0 {
-            (sum_sq / n as f64).sqrt() as f32
-        } else {
-            0.0
-        };
-        if pk > max_pk {
-            max_pk = pk;
-        }
-    }
-    for b in 0..bins {
-        peaks[b] = (peaks[b] / max_pk).clamp(0.0, 1.0);
-        rms[b] = (rms[b] / max_pk).clamp(0.0, 1.0);
-    }
-    WaveformPeaks { peaks, rms }
-}
-
 // ---------------------------------------------------------------------------
 // Rolling 3-pass store (ephemeral per active Song)
 // ---------------------------------------------------------------------------
@@ -494,7 +451,7 @@ impl PracticePass {
         let audio = PassAudio::from_stereo_f32_in_dir(stereo_f32, temp_dir)?;
         let frames = audio.frames();
         let duration_s = audio.duration_s();
-        let peaks = compute_waveform_peaks_f32(stereo_f32, DEFAULT_WAVEFORM_BINS);
+        let peaks = compute_waveform_peaks(stereo_f32, DEFAULT_WAVEFORM_BINS);
         let groove = analyze_groove_stereo(
             stereo_f32,
             beat_times_song_s,
@@ -768,198 +725,6 @@ impl BackingSourceFactory for FakeBackingSourceFactory {
     }
 }
 
-/// Chunk-streaming FLAC `BackingSource` for unity playback (`Speed == 100%`, `Transpose == 0`).
-pub struct ClaxonBackingSource {
-    path: PathBuf,
-    base_start_frame: u64,
-    end_frame: u64,
-    cursor_frame: usize,
-    channels: usize,
-    scale: f32,
-    reader: claxon::FlacReader<File>,
-    pending: Vec<f32>,
-    pending_pos: usize,
-    abs_frame: u64,
-}
-
-impl ClaxonBackingSource {
-    pub fn open(path: &Path, start_s: f64, duration_s: f64) -> Result<Self, String> {
-        let reader = claxon::FlacReader::open(path)
-            .map_err(|e| format!("open FLAC {}: {e}", path.display()))?;
-        let info = reader.streaminfo();
-        if info.sample_rate != SAMPLE_RATE {
-            return Err(format!(
-                "Expected {} Hz FLAC, got {} Hz in {}",
-                SAMPLE_RATE,
-                info.sample_rate,
-                path.display()
-            ));
-        }
-        let channels = info.channels as usize;
-        if channels != 1 && channels != 2 {
-            return Err(format!(
-                "Unsupported channel count {} in {}",
-                channels,
-                path.display()
-            ));
-        }
-        if info.bits_per_sample != 16 && info.bits_per_sample != 24 {
-            return Err(format!(
-                "Unsupported bit depth {} in {}",
-                info.bits_per_sample,
-                path.display()
-            ));
-        }
-        let scale = 1.0f32 / (1i64 << (info.bits_per_sample - 1)) as f32;
-        let base_start_frame = (start_s.max(0.0) * SAMPLE_RATE as f64).round() as u64;
-        let span_frames = (duration_s.max(0.0) * SAMPLE_RATE as f64).round() as u64;
-        let end_frame = if span_frames > 0 {
-            base_start_frame.saturating_add(span_frames)
-        } else {
-            info.samples.unwrap_or(u64::MAX)
-        };
-        Ok(Self {
-            path: path.to_path_buf(),
-            base_start_frame,
-            end_frame,
-            cursor_frame: 0,
-            channels,
-            scale,
-            reader,
-            pending: Vec::new(),
-            pending_pos: 0,
-            abs_frame: 0,
-        })
-    }
-
-    fn refill(&mut self, target_abs_frame: u64) -> Result<bool, String> {
-        self.pending.clear();
-        self.pending_pos = 0;
-        if self.abs_frame >= self.end_frame {
-            return Ok(false);
-        }
-        let mut buf = Vec::new();
-        loop {
-            let mut blocks = self.reader.blocks();
-            match blocks.read_next_or_eof(buf) {
-                Ok(Some(block)) => {
-                    let b_len = block.duration() as u64;
-                    let b_end = self.abs_frame + b_len;
-                    if b_end > target_abs_frame && self.abs_frame < self.end_frame {
-                        let s0 = target_abs_frame.saturating_sub(self.abs_frame) as usize;
-                        let s1 = (self.end_frame - self.abs_frame).min(b_len) as usize;
-                        if self.channels == 1 {
-                            let c0 = block.channel(0);
-                            for &s in &c0[s0..s1] {
-                                let v = (s as f32 * self.scale).clamp(-1.0, 1.0);
-                                self.pending.push(v);
-                                self.pending.push(v);
-                            }
-                        } else {
-                            let c0 = block.channel(0);
-                            let c1 = block.channel(1);
-                            for i in s0..s1 {
-                                self.pending
-                                    .push((c0[i] as f32 * self.scale).clamp(-1.0, 1.0));
-                                self.pending
-                                    .push((c1[i] as f32 * self.scale).clamp(-1.0, 1.0));
-                            }
-                        }
-                        self.abs_frame = b_end;
-                        return Ok(!self.pending.is_empty());
-                    }
-                    self.abs_frame = b_end;
-                    buf = block.into_buffer();
-                    if self.abs_frame >= self.end_frame {
-                        return Ok(false);
-                    }
-                }
-                Ok(None) => return Ok(false),
-                Err(e) => return Err(format!("decode FLAC {}: {e}", self.path.display())),
-            }
-        }
-    }
-}
-
-impl BackingSource for ClaxonBackingSource {
-    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
-        let want_frames = out.len() / CHANNELS;
-        let mut written = 0usize;
-        while written < want_frames {
-            let avail_frames = (self.pending.len() - self.pending_pos) / CHANNELS;
-            if avail_frames == 0 {
-                let target = self
-                    .base_start_frame
-                    .saturating_add(self.cursor_frame.saturating_add(written) as u64);
-                if !self.refill(target)? {
-                    break;
-                }
-                continue;
-            }
-            let take = avail_frames.min(want_frames - written);
-            let dst0 = written * CHANNELS;
-            let src0 = self.pending_pos;
-            out[dst0..dst0 + take * CHANNELS]
-                .copy_from_slice(&self.pending[src0..src0 + take * CHANNELS]);
-            self.pending_pos += take * CHANNELS;
-            written += take;
-        }
-        self.cursor_frame += written;
-        Ok(written)
-    }
-
-    fn seek_frame(&mut self, frame: usize) -> Result<(), String> {
-        let reader = claxon::FlacReader::open(&self.path)
-            .map_err(|e| format!("reopen FLAC {}: {e}", self.path.display()))?;
-        self.reader = reader;
-        self.pending.clear();
-        self.pending_pos = 0;
-        self.abs_frame = 0;
-        self.cursor_frame = frame;
-        Ok(())
-    }
-
-    fn current_frame(&self) -> usize {
-        self.cursor_frame
-    }
-}
-
-/// Real file-backed factory selecting `ClaxonBackingSource` at unity speed/transpose
-/// and `FfmpegBackingSource` (`rubberband`) whenever speed or transpose is modified.
-pub struct FileBackingSourceFactory {
-    tracks: BTreeMap<String, PathBuf>,
-}
-
-impl FileBackingSourceFactory {
-    pub fn new(tracks: BTreeMap<String, PathBuf>) -> Self {
-        Self { tracks }
-    }
-}
-
-impl BackingSourceFactory for FileBackingSourceFactory {
-    fn open(
-        &self,
-        mix_mode: &str,
-        start_s: f64,
-        duration_s: f64,
-        locked: LockedPlaybackSettings,
-    ) -> Result<Box<dyn BackingSource>, String> {
-        let path = self
-            .tracks
-            .get(mix_mode)
-            .ok_or_else(|| format!("Audio Mix FLAC not found for mode '{mix_mode}'"))?;
-        if locked.is_unity() {
-            Ok(Box::new(ClaxonBackingSource::open(
-                path, start_s, duration_s,
-            )?))
-        } else {
-            Ok(Box::new(FfmpegBackingSource::open(
-                path, start_s, duration_s, locked,
-            )?))
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Practice Session state machine (capture lifecycle, BIAS drop recovery, review)
 // ---------------------------------------------------------------------------
@@ -1137,6 +902,7 @@ impl PracticeSession {
     }
 
     /// Hook for Speed Ramp: returns the locked playback speed during capture.
+    #[allow(dead_code)] // Retained for headless test assertions after #115 coordinator cutover.
     pub fn locked_speed(&self) -> Option<f64> {
         self.active_capture.as_ref().map(|c| c.config.locked.speed)
     }
@@ -1883,6 +1649,8 @@ pub struct PracticeSnapshot {
     pub review_mix_mode: Option<String>,
     #[allow(dead_code)] // Retained until #102 removes legacy helpers.
     pub speed_lock_active: bool,
+    #[allow(dead_code)]
+    // Retained for parity with PracticeSession tests after #115 coordinator cutover.
     pub locked_speed: Option<f64>,
     #[allow(dead_code)]
     pub bias_banner: Option<String>,
@@ -2996,6 +2764,7 @@ impl PracticeRecEngine {
         self.snapshot().speed_lock_active
     }
 
+    #[allow(dead_code)] // Retained for headless test assertions after #115 coordinator cutover.
     pub fn locked_speed(&self) -> Option<f64> {
         self.snapshot().locked_speed
     }
@@ -3200,152 +2969,6 @@ impl PracticeRecEngine {
             }
             let _ = join.join();
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Isolated ffmpeg adapter for speed/transpose-scaled BackingSource
-// ---------------------------------------------------------------------------
-
-pub struct FfmpegBackingSource {
-    path: PathBuf,
-    start_s: f64,
-    duration_s: f64,
-    locked: LockedPlaybackSettings,
-    child: Option<std::process::Child>,
-    stdout: Option<std::process::ChildStdout>,
-    cursor_frame: usize,
-    raw_buf: Vec<u8>,
-}
-
-impl FfmpegBackingSource {
-    pub fn open(
-        path: &Path,
-        start_s: f64,
-        duration_s: f64,
-        locked: LockedPlaybackSettings,
-    ) -> Result<Self, String> {
-        let mut src = Self {
-            path: path.to_path_buf(),
-            start_s: start_s.max(0.0),
-            duration_s: duration_s.max(0.0),
-            locked: LockedPlaybackSettings::clamped(locked.speed, locked.transpose),
-            child: None,
-            stdout: None,
-            cursor_frame: 0,
-            raw_buf: Vec::new(),
-        };
-        src.spawn_from_offset(0)?;
-        Ok(src)
-    }
-
-    fn spawn_from_offset(&mut self, offset_frame: usize) -> Result<(), String> {
-        self.stop_child();
-        let wall_offset_s = offset_frame as f64 / SAMPLE_RATE as f64;
-        let song_offset_s = self.start_s + wall_offset_s * self.locked.speed;
-        let rem_song_s = if self.duration_s > 0.0 {
-            (self.duration_s - wall_offset_s * self.locked.speed).max(0.0)
-        } else {
-            0.0
-        };
-        let pitch = 2.0f64.powf(self.locked.transpose as f64 / 12.0);
-        let filter = format!(
-            "rubberband=tempo={:.6}:pitch={:.6}",
-            self.locked.speed, pitch
-        );
-
-        let mut cmd = std::process::Command::new("ffmpeg");
-        cmd.args(["-hide_banner", "-loglevel", "error"]);
-        if song_offset_s > 0.0 {
-            cmd.args(["-ss", &format!("{song_offset_s:.6}")]);
-        }
-        if rem_song_s > 0.0 {
-            cmd.args(["-t", &format!("{rem_song_s:.6}")]);
-        }
-        cmd.arg("-i")
-            .arg(&self.path)
-            .args([
-                "-af",
-                &filter,
-                "-f",
-                "f32le",
-                "-ac",
-                "2",
-                "-ar",
-                &SAMPLE_RATE.to_string(),
-                "pipe:1",
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("spawn ffmpeg rubberband: {e}"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "ffmpeg stdout unavailable".to_string())?;
-        self.child = Some(child);
-        self.stdout = Some(stdout);
-        self.cursor_frame = offset_frame;
-        Ok(())
-    }
-
-    fn stop_child(&mut self) {
-        self.stdout = None;
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-impl BackingSource for FfmpegBackingSource {
-    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
-        let Some(stdout) = self.stdout.as_mut() else {
-            return Ok(0);
-        };
-        let want_bytes = (out.len() / CHANNELS) * CHANNELS * 4;
-        if want_bytes == 0 {
-            return Ok(0);
-        }
-        self.raw_buf.resize(want_bytes, 0);
-        let mut total_read = 0usize;
-        while total_read < want_bytes {
-            match stdout.read(&mut self.raw_buf[total_read..]) {
-                Ok(0) => break,
-                Ok(n) => total_read += n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(format!("read ffmpeg stdout: {e}")),
-            }
-        }
-        let frames = total_read / (CHANNELS * 4);
-        for (i, sample) in out.iter_mut().enumerate().take(frames * CHANNELS) {
-            let b = i * 4;
-            *sample = f32::from_le_bytes([
-                self.raw_buf[b],
-                self.raw_buf[b + 1],
-                self.raw_buf[b + 2],
-                self.raw_buf[b + 3],
-            ]);
-        }
-        self.cursor_frame += frames;
-        Ok(frames)
-    }
-
-    fn seek_frame(&mut self, frame: usize) -> Result<(), String> {
-        self.spawn_from_offset(frame)
-    }
-
-    fn current_frame(&self) -> usize {
-        self.cursor_frame
-    }
-}
-
-impl Drop for FfmpegBackingSource {
-    fn drop(&mut self) {
-        self.stop_child();
     }
 }
 

@@ -1,29 +1,15 @@
 use super::*;
 
 pub(super) fn current_tab_beat_grid(a: &App) -> Option<metronome::BeatGrid> {
-    let dur = if a.cur_dur > 0.0 {
-        a.cur_dur
-    } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-    };
-    if let (Some(score), false) = (a.tab_score.as_ref(), a.tab_slots.is_empty()) {
-        Some(metronome::build_beat_grid_from_tabs(
-            score,
-            &a.tab_slots,
-            a.tab_part_idx,
-            dur,
-        ))
-    } else {
-        None
-    }
+    a.tabs_session.cached_beat_grid().cloned()
 }
 
 pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
     if let Some(grid) = current_tab_beat_grid(a) {
         return grid;
     }
-    let dur = if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
@@ -38,14 +24,14 @@ pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
 }
 
 pub(super) fn selected_saved_loop(a: &App) -> Option<&SavedLoop> {
-    let id = a.selected_loop_id.as_deref()?;
+    let id = a.pb().selected_loop_id.as_deref()?;
     a.saved_loops.iter().find(|l| l.id == id)
 }
 
 pub(super) fn update_loop_controls(a: &App) {
     let in_lick = a.licks.in_lick_mode();
-    let dur = if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else if in_lick {
         a.licks
             .active_lick
@@ -80,7 +66,7 @@ pub(super) fn update_loop_controls(a: &App) {
     }
 
     if in_lick {
-        let ab = a.licks.ephemeral_loop;
+        let ab = a.pb().loop_range;
         let has_ab = ab.is_some();
         let mark_a = a.licks.ephemeral_loop_draft.mark_a;
         let (start_v, end_v) = ab.unwrap_or((mark_a.unwrap_or(0.0), dur));
@@ -154,7 +140,7 @@ pub(super) fn update_loop_controls(a: &App) {
         b.set_sensitive(has_sel);
     }
     if let Some(ref pb) = a.loop_power_btn {
-        if a.loop_enabled {
+        if a.pb().loop_enabled {
             pb.add_css_class("power-on");
         } else {
             pb.remove_css_class("power-on");
@@ -171,9 +157,9 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
     let in_lick = a.licks.in_lick_mode();
     let (min_s, max_s) =
         crate::playback_coordinator::PlaybackCoordinator::speed_bounds_for_mode(in_lick);
-    let clamped = crate::playback_coordinator::clamp_speed_for_mode(a.loop_speed, in_lick);
+    let clamped = crate::playback_coordinator::clamp_speed_for_mode(a.pb().loop_speed, in_lick);
     let pct = (clamped * 100.0).round();
-    let speed_active = a.loop_enabled || in_lick;
+    let speed_active = a.pb().loop_enabled || in_lick;
     if let Some(ref row) = a.loop_speed_row {
         if speed_active {
             row.remove_css_class("dim");
@@ -210,19 +196,19 @@ pub(super) fn set_loop_speed_with_source(
 
 pub(super) fn refresh_loop_count_in_btns(a: &App) {
     if let Some(ref b) = a.loop_count_in_btn {
-        if a.loop_count_in {
+        if a.pb().loop_count_in {
             b.add_css_class("loop-toggle-on");
         } else {
             b.remove_css_class("loop-toggle-on");
         }
     }
     if let Some(ref b) = a.loop_silent_count_in_btn {
-        if a.loop_silent_count_in {
+        if a.pb().loop_silent_count_in {
             b.add_css_class("loop-toggle-on");
         } else {
             b.remove_css_class("loop-toggle-on");
         }
-        if a.loop_count_in {
+        if a.pb().loop_count_in {
             b.remove_css_class("dim");
         } else {
             b.add_css_class("dim");
@@ -266,10 +252,7 @@ pub(super) fn stop_count_in_ui_timer(a: &mut App) {
 pub(super) fn cancel_loop_count_in(a: &mut App) {
     let cancelled = a.play_metro.cancel_count_in();
     stop_count_in_ui_timer(a);
-    if let Some(mode) = cancelled {
-        if mode == metronome::LoopCountInMode::Silent {
-            a.cur_playing = a.player.snapshot().playing;
-        }
+    if cancelled.is_some() {
         refresh_count_in_badge(a);
     }
 }
@@ -321,25 +304,22 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
         } else {
             (loop_start_s, None)
         };
-        if let Some(bounds) = fresh_bounds {
-            a.loop_range = Some(bounds);
-        }
-        // Seed check_pos at loop start so short loops that reach lb on the
-        // first poll tick after Count-In still wrap instead of latching past lb.
-        a.last_loop_check_pos = Some(fresh_start_s);
         let grid = current_beat_grid(&a);
-        let plan = metronome::plan_loop_count_in(&grid, fresh_start_s, a.loop_silent_count_in);
+        let plan = metronome::plan_loop_count_in(&grid, fresh_start_s, a.pb().loop_silent_count_in);
         let mode = plan.mode;
         a.player.clear_ab_loop(false);
-        a.cur_playing = true;
-        if mode == metronome::LoopCountInMode::PreRoll {
-            a.cur_pos = plan.pre_roll_start_s;
-            snap_tab_clock(&mut a, Some(plan.pre_roll_start_s));
+        let start_pos = if mode == metronome::LoopCountInMode::PreRoll {
+            plan.pre_roll_start_s
         } else {
-            a.cur_pos = plan.loop_start_s;
-            snap_tab_clock(&mut a, Some(plan.loop_start_s));
             a.anim_active = false;
-        }
+            plan.loop_start_s
+        };
+        a.playback_coord
+            .handle(PlaybackIntent::UpdateCountInPosition {
+                pos_s: start_pos,
+                loop_range: fresh_bounds,
+            });
+        snap_tab_clock(&mut a, Some(start_pos));
         a.play_metro.start_loop_count_in(plan);
         refresh_count_in_badge(&a);
         refresh_player_widgets(&a);
@@ -371,7 +351,7 @@ pub(super) fn toggle_loop_silent_count_in(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn refresh_loop_btn(a: &App) {
-    let active = a.loop_enabled;
+    let active = a.pb().loop_enabled;
     if let Some(ref lb) = a.loop_btn {
         if active {
             lb.add_css_class("loop-on");
@@ -389,73 +369,23 @@ pub(super) fn refresh_loop_btn(a: &App) {
     }
 }
 
-pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
-    if a.licks.in_lick_mode() {
-        if let Some((la, lb)) = a.licks.ephemeral_loop
-            && a.loop_enabled
-        {
-            a.loop_range = Some((la, lb));
-            if seek_to_start {
-                a.last_loop_check_pos = None;
-                a.cur_pos = la;
-            }
-            a.player.set_ab_loop(la, lb, false, seek_to_start);
-        } else {
-            a.loop_range = None;
-            a.last_loop_check_pos = None;
-            a.player.clear_ab_loop(true);
-        }
-        a.player
-            .set_speed(crate::playback_coordinator::effective_speed_in_mode(
-                true,
-                a.loop_enabled,
-                a.loop_speed,
-            ));
-        update_loop_controls(a);
-        refresh_loop_btn(a);
-        refresh_tab_loop_widgets(a);
-        refresh_player_widgets(a);
-        return;
-    }
-    if !a.loop_enabled {
-        a.loop_range = None;
-        a.last_loop_check_pos = None;
-        a.player.clear_ab_loop(false);
-    } else if let Some(l) = selected_saved_loop(a).cloned() {
-        ensure_song_tabs_loaded(a);
-        let tab_grid = current_tab_beat_grid(a);
-        let (la, lb) = metronome::resolve_saved_loop_bounds(&l, tab_grid.as_ref());
-        a.loop_range = Some((la, lb));
-        if seek_to_start {
-            a.last_loop_check_pos = None;
-            a.cur_pos = la;
-            snap_tab_clock(a, Some(la));
-        }
-        if a.loop_count_in {
-            // When Count-In is ON, loop wraps are driven by the Count-In scheduler
-            // rather than silent mpv A-B wrap.
-            a.player.clear_ab_loop(false);
-            if seek_to_start {
-                a.player.seek(la);
-            }
-        } else {
-            a.player.set_ab_loop(la, lb, false, seek_to_start);
-        }
+pub(super) fn resolved_loop_specs(a: &App) -> Vec<LoopSpec> {
+    let tab_grid = if has_coord_saved_loops(&a.saved_loops) {
+        current_tab_beat_grid(a)
     } else {
-        a.loop_range = None;
-        a.last_loop_check_pos = None;
-        a.player.clear_ab_loop(true);
-    }
-    a.player
-        .set_speed(crate::playback_coordinator::effective_speed_in_mode(
-            false,
-            a.loop_enabled,
-            a.loop_speed,
-        ));
-    update_loop_controls(a);
-    refresh_loop_btn(a);
-    refresh_tab_loop_widgets(a);
-    refresh_player_widgets(a);
+        None
+    };
+    a.saved_loops
+        .iter()
+        .map(|l| {
+            let (start_s, end_s) = metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref());
+            LoopSpec {
+                id: l.id.clone(),
+                start_s,
+                end_s,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn deselect_active_loop(app: &Rc<RefCell<App>>) {
@@ -508,7 +438,7 @@ pub(super) fn add_loop_from_range(
                     seek,
                 },
             );
-            a.licks.ephemeral_loop_draft.mark_a = a.licks.ephemeral_loop.map(|(la, _)| la);
+            a.licks.ephemeral_loop_draft.mark_a = a.pb().loop_range.map(|(la, _)| la);
             (plan.rejected_reason.is_none(), None)
         } else {
             let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
@@ -582,7 +512,7 @@ pub(super) fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
         if grid.is_empty() {
             return;
         }
-        let Some(s_step) = grid.snap_start(a.cur_pos) else {
+        let Some(s_step) = grid.snap_start(a.pb().position_s) else {
             return;
         };
         let bar_len = s_step.beats_in_bar.max(1);
@@ -737,15 +667,14 @@ pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
                     a.editing_loop_id = None;
                     a.editing_loop_entry = None;
                 }
-                if a.selected_loop_id.as_deref() == Some(loop_id) {
-                    cancel_loop_count_in(&mut a);
-                    a.last_loop_check_pos = None;
-                    a.selected_loop_id = None;
-                    sync_active_loop_to_player(&mut a, false);
-                } else {
-                    sync_tab_loops(&a);
-                    refresh_player_widgets(&a);
-                }
+                let _ = dispatch_playback_borrowed(
+                    &mut a,
+                    PlaybackIntent::DeleteLoop {
+                        loop_id: loop_id.to_string(),
+                    },
+                );
+                sync_tab_loops(&a);
+                refresh_player_widgets(&a);
                 true
             }
             Err(e) => {
@@ -777,56 +706,38 @@ pub(super) fn sync_tab_loops(a: &App) {
             .map(|l| metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref()))
             .collect();
         let active_idx = a
+            .pb()
             .selected_loop_id
             .as_deref()
             .and_then(|sid| a.saved_loops.iter().position(|l| l.id == sid));
-        tc.set_loops(loops, active_idx, a.loop_enabled);
+        tc.set_loops(loops, active_idx, a.pb().loop_enabled);
     }
 }
 
 pub(super) fn refresh_tab_loop_widgets(a: &App) {
-    let (btn_lbl, active, clear_vis, pick_active, pending) = match a.tab_loop_pick {
-        TabLoopPick::Idle => (
-            "Pick Loop".to_string(),
-            a.loop_range.is_some(),
-            a.loop_range.is_some(),
-            false,
-            None,
-        ),
-        TabLoopPick::PickStart => ("Pick start beat…".to_string(), true, false, true, None),
-        TabLoopPick::PickEnd {
-            bar_num,
-            beat,
-            start_t,
-            end_t,
-        } => (
-            format!("Bar {}.{} → pick end…", bar_num, beat),
-            true,
-            false,
-            true,
-            Some((start_t, end_t)),
-        ),
-    };
+    let ui = a
+        .tabs_session
+        .loop_pick_ui_state(a.pb().loop_range.is_some());
     if let Some(ref b) = a.tab_loop_btn {
-        b.set_label(&btn_lbl);
-        if active {
+        b.set_label(&ui.label);
+        if ui.active {
             b.add_css_class("tab-on");
         } else {
             b.remove_css_class("tab-on");
         }
     }
     if let Some(ref cb) = a.tab_loop_clear_btn {
-        cb.set_visible(clear_vis);
+        cb.set_visible(ui.show_clear);
     }
     sync_tab_loops(a);
     if let Some(ref tc) = a.tab_canvas {
-        tc.set_bar_pick_mode(pick_active, pending);
+        tc.set_bar_pick_mode(ui.pick_mode, ui.pending_range);
     }
 }
 
 pub(super) fn cancel_tab_loop_pick(a: &mut App) {
-    if a.tab_loop_pick != TabLoopPick::Idle {
-        a.tab_loop_pick = TabLoopPick::Idle;
+    let plan = a.tabs_session.cancel_loop_pick();
+    if plan.refresh_tab_loop_widgets {
         refresh_tab_loop_widgets(a);
     }
 }
@@ -834,29 +745,11 @@ pub(super) fn cancel_tab_loop_pick(a: &mut App) {
 pub(super) fn handle_tab_beat_pick(app: &Rc<RefCell<App>>, pick: BeatPick) {
     let range_to_apply = {
         let mut a = app.borrow_mut();
-        match a.tab_loop_pick {
-            TabLoopPick::Idle => None,
-            TabLoopPick::PickStart => {
-                a.tab_loop_pick = TabLoopPick::PickEnd {
-                    bar_num: pick.bar_number,
-                    beat: pick.beat,
-                    start_t: pick.start_t,
-                    end_t: pick.end_t,
-                };
-                refresh_tab_loop_widgets(&a);
-                None
-            }
-            TabLoopPick::PickEnd {
-                start_t: a_s,
-                end_t: a_e,
-                ..
-            } => {
-                a.tab_loop_pick = TabLoopPick::Idle;
-                let (lo, hi) = (a_s.min(pick.start_t), a_e.max(pick.end_t));
-                refresh_tab_loop_widgets(&a);
-                Some((lo, hi))
-            }
+        let (plan, range) = a.tabs_session.pick_beat(pick);
+        if plan.refresh_tab_loop_widgets {
+            refresh_tab_loop_widgets(&a);
         }
+        range
     };
     if let Some((s, e)) = range_to_apply {
         add_loop_from_range(app, s, e, true, None);
@@ -892,8 +785,8 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             return;
         };
         ensure_tabs_for_saved_loops(&mut a);
-        let d = if a.cur_dur > 0.0 {
-            a.cur_dur
+        let d = if a.pb().duration_s > 0.0 {
+            a.pb().duration_s
         } else {
             a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
         };
@@ -907,8 +800,8 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             a.loop_scene_box.clone(),
             a.loop_scene_row.clone(),
             a.saved_loops.clone(),
-            a.selected_loop_id.clone(),
-            a.loop_enabled,
+            a.pb().selected_loop_id.clone(),
+            a.pb().loop_enabled,
             a.editing_loop_id.clone(),
             a.setup_session.markers().to_vec(),
             d,
@@ -1090,12 +983,12 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_power_icon.set_valign(Align::Center);
     let app_lpi = app.clone();
     loop_power_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().loop_enabled);
+        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().pb().loop_enabled);
     });
     loop_power_btn.set_child(Some(&loop_power_icon));
     let app_lpc = app.clone();
     loop_power_btn.connect_clicked(move |_| {
-        let next = !app_lpc.borrow().loop_enabled;
+        let next = !app_lpc.borrow().pb().loop_enabled;
         set_looper_enabled(&app_lpc, next);
     });
     lh_row.append(&loop_power_btn);
@@ -1133,7 +1026,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     sp_minus.set_focus_on_click(false);
     let app_spm = app.clone();
     sp_minus.connect_clicked(move |_| {
-        let next = app_spm.borrow().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
+        let next = app_spm.borrow().pb().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
         set_loop_speed_with_source(&app_spm, next, SpeedChangeSource::StepButton);
     });
     let loop_speed_scale = Scale::with_range(
@@ -1147,7 +1040,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_speed_scale.set_valign(Align::Center);
     loop_speed_scale.set_draw_value(false);
     loop_speed_scale.set_focusable(false);
-    loop_speed_scale.set_value(app.borrow().loop_speed * 100.0);
+    loop_speed_scale.set_value(app.borrow().pb().loop_speed * 100.0);
     let app_sps = app.clone();
     loop_speed_scale.connect_value_changed(move |sc| {
         let pct = (sc.value() / LOOP_SPEED_STEP_PCT).round() * LOOP_SPEED_STEP_PCT;
@@ -1176,7 +1069,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     sp_plus.set_focus_on_click(false);
     let app_spp = app.clone();
     sp_plus.connect_clicked(move |_| {
-        let next = app_spp.borrow().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
+        let next = app_spp.borrow().pb().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
         set_loop_speed_with_source(&app_spp, next, SpeedChangeSource::StepButton);
     });
     let loop_speed_reset_btn = Button::with_label("100%");
@@ -1272,8 +1165,8 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
             app.clone(),
             |a| {
                 a.dropdowns.is_open(ToolbarDropdown::Looper)
-                    && (a.selected_loop_id.is_some()
-                        || (a.licks.in_lick_mode() && a.licks.ephemeral_loop.is_some()))
+                    && (a.pb().selected_loop_id.is_some()
+                        || (a.licks.in_lick_mode() && a.pb().loop_range.is_some()))
             },
         );
     }

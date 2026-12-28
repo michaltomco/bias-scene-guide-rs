@@ -7,15 +7,19 @@ TARGET_ROOT="${1:-$DEFAULT_ROOT}"
 # Explicit, extensible list of pure-domain modules forbidden from depending on
 # GTK4, raw libc, or direct OS command spawning.
 PURE_DOMAIN_MODULES=(
+  "src/audio_codec.rs"
   "src/audio_settings.rs"
   "src/lick_library.rs"
   "src/playback_coordinator.rs"
   "src/practice_groove.rs"
+  "src/practice_rec.rs"
   "src/practice_routine.rs"
   "src/prefs.rs"
+  "src/rec_controller.rs"
   "src/recall_buffer.rs"
   "src/repertoire.rs"
   "src/setup_session.rs"
+  "src/tabs_session.rs"
   "src/toolbar_dropdowns.rs"
 )
 
@@ -335,6 +339,42 @@ def check_outer_clippy_allows(repo_root: pathlib.Path, out_errors: list[str]) ->
                 )
 
 
+DETACHED_SPAWN_FILES = {
+    "src/hypr.rs",
+    "src/ui/tabs_drawer.rs",
+}
+
+SPAWN_CALL_RE = re.compile(r"\.\s*spawn\s*\(\s*\)")
+CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+
+def check_spawn_parent_death(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        if rel in DETACHED_SPAWN_FILES:
+            continue
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        cfg_test = CFG_TEST_RE.search(masked)
+        prod_src = masked[: cfg_test.start()] if cfg_test else masked
+        first_spawn = SPAWN_CALL_RE.search(prod_src)
+        if not first_spawn:
+            continue
+        if (
+            "PR_SET_PDEATHSIG" in prod_src
+            or "configure_parent_death_sigterm" in prod_src
+        ):
+            continue
+        line_no = prod_src.count("\n", 0, first_spawn.start()) + 1
+        out_errors.append(
+            f"{rel}:{line_no}: subprocess .spawn() missing PR_SET_PDEATHSIG cleanup "
+            f"(call crate::util::configure_parent_death_sigterm(&mut cmd) or add to DETACHED_SPAWN_FILES)"
+        )
+
+
 errors = []
 
 for rel in modules:
@@ -355,6 +395,7 @@ for rel in modules:
 
 check_inner_clippy_allows(root, errors)
 check_outer_clippy_allows(root, errors)
+check_spawn_parent_death(root, errors)
 check_doc_pointers(root, errors)
 
 if errors:

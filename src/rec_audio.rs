@@ -1,11 +1,11 @@
+use crate::audio_codec;
 use crate::gp_parser::PlaybackSlot;
 use std::f32::consts::PI;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
-pub const SR: u32 = 48_000;
-pub const REC_CHUNK_FRAMES: usize = 768; // 16 ms at 48 kHz
+pub const SR: u32 = audio_codec::SAMPLE_RATE;
+pub const REC_CHUNK_FRAMES: usize = audio_codec::STREAM_CHUNK_FRAMES; // 16 ms at 48 kHz
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TakeStats {
@@ -13,12 +13,6 @@ pub struct TakeStats {
     pub peak_dbfs: f64,
     pub act_rms_dbfs: f64,
     pub clips: usize,
-}
-
-#[derive(Clone, Debug)]
-pub struct WaveformPeaks {
-    pub peaks: Vec<f32>,
-    pub rms: Vec<f32>,
 }
 
 #[allow(dead_code)]
@@ -57,224 +51,6 @@ pub fn slice_slots_for_window(
             c
         })
         .collect()
-}
-
-pub fn load_flac_window_stereo_f32(
-    path: &Path,
-    start_s: f64,
-    duration_s: f64,
-) -> Result<Vec<f32>, String> {
-    let mut reader = claxon::FlacReader::open(path)
-        .map_err(|e| format!("open FLAC {}: {}", path.display(), e))?;
-    let info = reader.streaminfo();
-    if info.sample_rate != SR {
-        return Err(format!(
-            "Expected {} Hz FLAC, got {} Hz in {}",
-            SR,
-            info.sample_rate,
-            path.display()
-        ));
-    }
-    let ch = info.channels as usize;
-    if ch != 1 && ch != 2 {
-        return Err(format!(
-            "Unsupported channel count {} in {}",
-            ch,
-            path.display()
-        ));
-    }
-    let bps = info.bits_per_sample;
-    if bps != 16 && bps != 24 {
-        return Err(format!(
-            "Unsupported bit depth {} in {}",
-            bps,
-            path.display()
-        ));
-    }
-    let scale = 1.0f32 / (1i64 << (bps - 1)) as f32;
-    let start_frame = (start_s.max(0.0) * SR as f64).round() as u64;
-    let target_frames = (duration_s.max(0.5) * SR as f64).round() as usize;
-    let end_frame = start_frame + target_frames as u64;
-
-    let mut out = Vec::with_capacity(target_frames * 2);
-    let mut blocks = reader.blocks();
-    let mut buf = Vec::new();
-    let mut cur_frame: u64 = 0;
-
-    loop {
-        match blocks.read_next_or_eof(buf) {
-            Ok(Some(block)) => {
-                let b_len = block.duration() as u64;
-                let b_end = cur_frame + b_len;
-                if b_end > start_frame && cur_frame < end_frame {
-                    let s0 = start_frame.saturating_sub(cur_frame) as usize;
-                    let s1 = (end_frame - cur_frame).min(b_len) as usize;
-                    if ch == 1 {
-                        let c0 = block.channel(0);
-                        for &sample in &c0[s0..s1] {
-                            let v = (sample as f32 * scale).clamp(-1.0, 1.0);
-                            out.push(v);
-                            out.push(v);
-                        }
-                    } else {
-                        let c0 = block.channel(0);
-                        let c1 = block.channel(1);
-                        for i in s0..s1 {
-                            out.push((c0[i] as f32 * scale).clamp(-1.0, 1.0));
-                            out.push((c1[i] as f32 * scale).clamp(-1.0, 1.0));
-                        }
-                    }
-                }
-                cur_frame = b_end;
-                buf = block.into_buffer();
-                if cur_frame >= end_frame {
-                    break;
-                }
-            }
-            Ok(None) => break,
-            Err(e) => return Err(format!("decode FLAC {}: {}", path.display(), e)),
-        }
-    }
-    if out.is_empty() {
-        return Err(format!(
-            "No audio frames decoded from {} at {:.2}s",
-            path.display(),
-            start_s
-        ));
-    }
-    Ok(out)
-}
-
-struct WavFmt {
-    audio_format: u16,
-    channels: u16,
-    sample_rate: u32,
-    bits_per_sample: u16,
-    data_offset: usize,
-    data_size: usize,
-}
-
-fn parse_wav_header(bytes: &[u8], path: &Path) -> Result<WavFmt, String> {
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(format!("Invalid WAV header in {}", path.display()));
-    }
-    let mut pos = 12usize;
-    let mut fmt: Option<(u16, u16, u32, u16)> = None;
-    let mut data_info: Option<(usize, usize)> = None;
-    while pos + 8 <= bytes.len() {
-        let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([
-            bytes[pos + 4],
-            bytes[pos + 5],
-            bytes[pos + 6],
-            bytes[pos + 7],
-        ]) as usize;
-        let payload = pos + 8;
-        if payload > bytes.len() {
-            break;
-        }
-        let avail = size.min(bytes.len() - payload);
-        if id == b"fmt " && avail >= 16 {
-            let af = u16::from_le_bytes([bytes[payload], bytes[payload + 1]]);
-            let ch = u16::from_le_bytes([bytes[payload + 2], bytes[payload + 3]]);
-            let sr = u32::from_le_bytes([
-                bytes[payload + 4],
-                bytes[payload + 5],
-                bytes[payload + 6],
-                bytes[payload + 7],
-            ]);
-            let bps = u16::from_le_bytes([bytes[payload + 14], bytes[payload + 15]]);
-            fmt = Some((af, ch, sr, bps));
-        } else if id == b"data" {
-            data_info = Some((payload, avail));
-        }
-        let step = size + (size & 1);
-        pos = payload.saturating_add(step);
-    }
-    let (audio_format, channels, sample_rate, bits_per_sample) =
-        fmt.ok_or_else(|| format!("Missing fmt chunk in {}", path.display()))?;
-    let (data_offset, data_size) =
-        data_info.ok_or_else(|| format!("Missing data chunk in {}", path.display()))?;
-    Ok(WavFmt {
-        audio_format,
-        channels,
-        sample_rate,
-        bits_per_sample,
-        data_offset,
-        data_size,
-    })
-}
-
-pub fn probe_wav_duration(path: &Path) -> Result<f64, String> {
-    let bytes = fs::read(path).map_err(|e| format!("read WAV {}: {}", path.display(), e))?;
-    let hdr = parse_wav_header(&bytes, path)?;
-    let frame_bytes = (hdr.channels as usize) * ((hdr.bits_per_sample as usize) / 8);
-    if frame_bytes == 0 || hdr.sample_rate == 0 {
-        return Err(format!("Invalid WAV format in {}", path.display()));
-    }
-    Ok((hdr.data_size / frame_bytes) as f64 / hdr.sample_rate as f64)
-}
-
-pub fn load_wav_stereo_f32(path: &Path) -> Result<Vec<f32>, String> {
-    let bytes = fs::read(path).map_err(|e| format!("read WAV {}: {}", path.display(), e))?;
-    let hdr = parse_wav_header(&bytes, path)?;
-    if hdr.sample_rate != SR {
-        return Err(format!(
-            "Expected {} Hz WAV, got {} Hz in {}",
-            SR,
-            hdr.sample_rate,
-            path.display()
-        ));
-    }
-    let ch = hdr.channels as usize;
-    if ch == 0 {
-        return Err(format!("Zero channels in {}", path.display()));
-    }
-    let bps = hdr.bits_per_sample;
-    let sw = (bps / 8) as usize;
-    if sw == 0 {
-        return Err(format!("Invalid sample width in {}", path.display()));
-    }
-    let frame_bytes = ch * sw;
-    let data = &bytes[hdr.data_offset..hdr.data_offset + hdr.data_size];
-    let n_frames = data.len() / frame_bytes;
-    let mut out = Vec::with_capacity(n_frames * 2);
-
-    let decode_sample = |s: &[u8]| -> Result<f32, String> {
-        match (hdr.audio_format, bps) {
-            (1, 16) => Ok(i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0),
-            (1, 24) => {
-                let raw = (s[0] as i32) | ((s[1] as i32) << 8) | ((s[2] as i32) << 16);
-                let signed = if raw & 0x80_0000 != 0 {
-                    raw | !0xff_ffff
-                } else {
-                    raw
-                };
-                Ok(signed as f32 / 8_388_608.0)
-            }
-            (1, 32) => Ok(i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0),
-            (3, 32) => Ok(f32::from_le_bytes([s[0], s[1], s[2], s[3]]).clamp(-1.0, 1.0)),
-            (af, b) => Err(format!(
-                "Unsupported WAV format={} bits={} in {}",
-                af,
-                b,
-                path.display()
-            )),
-        }
-    };
-
-    for f in 0..n_frames {
-        let base = f * frame_bytes;
-        let l = decode_sample(&data[base..base + sw])?;
-        let r = if ch >= 2 {
-            decode_sample(&data[base + sw..base + 2 * sw])?
-        } else {
-            l
-        };
-        out.push(l);
-        out.push(r);
-    }
-    Ok(out)
 }
 
 pub fn load_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
@@ -374,36 +150,8 @@ pub fn save_mono_f32_and_wav(
     fs::rename(&tmp_f32, f32_path).map_err(|e| format!("rename {}: {}", f32_path.display(), e))?;
 
     let tmp_wav = wav_path.with_extension("wav.tmp");
-    {
-        let data_bytes = (mono.len() * 2) as u32;
-        let riff_size = 36u32.saturating_add(data_bytes);
-        let mut f = fs::File::create(&tmp_wav)
-            .map_err(|e| format!("create {}: {}", tmp_wav.display(), e))?;
-        let mut hdr = [0u8; 44];
-        hdr[0..4].copy_from_slice(b"RIFF");
-        hdr[4..8].copy_from_slice(&riff_size.to_le_bytes());
-        hdr[8..12].copy_from_slice(b"WAVE");
-        hdr[12..16].copy_from_slice(b"fmt ");
-        hdr[16..20].copy_from_slice(&16u32.to_le_bytes());
-        hdr[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
-        hdr[22..24].copy_from_slice(&1u16.to_le_bytes()); // mono
-        hdr[24..28].copy_from_slice(&SR.to_le_bytes());
-        hdr[28..32].copy_from_slice(&(SR * 2).to_le_bytes());
-        hdr[32..34].copy_from_slice(&2u16.to_le_bytes());
-        hdr[34..36].copy_from_slice(&16u16.to_le_bytes());
-        hdr[36..40].copy_from_slice(b"data");
-        hdr[40..44].copy_from_slice(&data_bytes.to_le_bytes());
-        f.write_all(&hdr)
-            .map_err(|e| format!("write wav hdr: {}", e))?;
-
-        let mut pcm = Vec::with_capacity(mono.len() * 2);
-        for &s in mono {
-            let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-            pcm.extend_from_slice(&v.to_le_bytes());
-        }
-        f.write_all(&pcm)
-            .map_err(|e| format!("write wav data: {}", e))?;
-    }
+    let wav_bytes = audio_codec::encode_wav_mono_f32(mono, SR);
+    fs::write(&tmp_wav, &wav_bytes).map_err(|e| format!("write {}: {}", tmp_wav.display(), e))?;
     fs::rename(&tmp_wav, wav_path).map_err(|e| format!("rename {}: {}", wav_path.display(), e))?;
 
     Ok(compute_take_stats(mono))
@@ -719,46 +467,6 @@ pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
     };
     scale_to_peak(&mut out, target_peak);
     out
-}
-
-pub fn compute_waveform_bins(stereo_interleaved: &[f32], bins: usize) -> WaveformPeaks {
-    let n_frames = stereo_interleaved.len() / 2;
-    let bins = bins.max(1);
-    let mut peaks = vec![0.0f32; bins];
-    let mut rms = vec![0.0f32; bins];
-    if n_frames == 0 {
-        return WaveformPeaks { peaks, rms };
-    }
-    let mut max_pk = 0.0f32;
-    for b in 0..bins {
-        let i0 = (b * n_frames) / bins;
-        let i1 = (((b + 1) * n_frames) / bins).max(i0 + 1).min(n_frames);
-        let mut pk = 0.0f32;
-        let mut sq = 0.0f32;
-        for f in i0..i1 {
-            let m = 0.5 * (stereo_interleaved[f * 2] + stereo_interleaved[f * 2 + 1]);
-            let a = m.abs();
-            if a > pk {
-                pk = a;
-            }
-            sq += m * m;
-        }
-        peaks[b] = pk;
-        rms[b] = (sq / (i1 - i0) as f32).sqrt();
-        if pk > max_pk {
-            max_pk = pk;
-        }
-    }
-    if max_pk > 1e-6 {
-        let inv = 1.0 / max_pk;
-        for p in &mut peaks {
-            *p *= inv;
-        }
-        for r in &mut rms {
-            *r *= inv;
-        }
-    }
-    WaveformPeaks { peaks, rms }
 }
 
 pub fn render_click_overlays(
@@ -1118,7 +826,7 @@ mod tests {
 
         let loaded_f32 = load_mono_f32(&f32_p).expect("load f32");
         assert_eq!(loaded_f32.len(), mono.len());
-        let loaded_wav = load_wav_stereo_f32(&wav_p).expect("load wav");
+        let loaded_wav = audio_codec::decode_wav_stereo_f32(&wav_p).expect("load wav");
         assert_eq!(loaded_wav.len(), mono.len() * 2);
         assert!((loaded_wav[1000 * 2] - mono[1000]).abs() < 1e-3);
         let _ = fs::remove_dir_all(&dir);
@@ -1182,16 +890,5 @@ mod tests {
         assert_eq!(sliced[0].bar_number, 2);
         assert_eq!(sliced[1].slot_idx, 1);
         assert_eq!(sliced[1].bar_number, 3);
-    }
-
-    #[test]
-    fn test_real_flac_window_decode() {
-        let p = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/full.flac");
-        if p.is_file() {
-            let win = load_flac_window_stereo_f32(p, 48.225, 2.0).expect("decode flac window");
-            assert_eq!(win.len(), SR as usize * 2 * 2);
-            let pk = win.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-            assert!(pk > 0.01);
-        }
     }
 }

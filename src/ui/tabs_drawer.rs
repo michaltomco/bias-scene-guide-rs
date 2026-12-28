@@ -1,47 +1,70 @@
 use super::*;
 
+pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
+    if plan.refresh_status {
+        let msg = a.tabs_session.status_message().unwrap_or("").to_string();
+        set_tab_status(a, &msg);
+    }
+    if plan.refresh_play_canvas_data {
+        let unroll = a
+            .setup_session
+            .song()
+            .map(|s| a.catalog.song_tabs_cfg(&s.slug).unroll_repeats)
+            .unwrap_or(false);
+        if let Some(ref tc) = a.tab_canvas {
+            let part = a.tabs_session.active_part().cloned();
+            let slots = a.tabs_session.timed_slots().to_vec();
+            tc.set_data(part, slots, unroll);
+            tc.set_state(a.pb().position_s);
+        }
+    } else if plan.refresh_play_canvas_pos
+        && let Some(ref tc) = a.tab_canvas
+    {
+        tc.set_state(a.pb().position_s);
+    }
+    if plan.sync_loop_bounds_to_playback && a.pb().selected_loop_id.is_some() {
+        let loops = resolved_loop_specs(a);
+        let (_, follow) = dispatch_playback_borrowed(
+            a,
+            PlaybackIntent::SyncLoops {
+                loops,
+                seek_to_start: false,
+            },
+        );
+        if let Some(force) = follow.maybe_auto_switch_force {
+            let _ = force;
+        }
+    } else if plan.refresh_tab_loop_widgets {
+        refresh_tab_loop_widgets(a);
+    }
+    if plan.refresh_metronome_beats {
+        refresh_play_metronome_beats(a);
+    }
+    if plan.refresh_record_canvas && a.rec_open() {
+        refresh_rec_tabs_borrowed(a);
+    }
+}
+
 pub(super) fn recompute_tab_slots(a: &mut App) {
     recompute_tab_slots_inner(a, true);
 }
 
 pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
     let Some(song) = a.setup_session.song().cloned() else {
-        a.tab_slots.clear();
-        a.tab_view_sig = None;
-        return;
-    };
-    let Some(ref score) = a.tab_score.clone() else {
-        a.tab_slots.clear();
-        a.tab_view_sig = None;
+        let plan = a.tabs_session.clear(None, None);
+        execute_tabs_plan(a, plan);
         return;
     };
     let tcfg = a.catalog.song_tabs_cfg(&song.slug);
-    let p_idx = a.tab_part_idx.min(score.parts.len().saturating_sub(1));
-    a.tab_part_idx = p_idx;
-    let sig = format!(
-        "{:?}|{}|{:.2}|{}|{:?}",
-        a.tab_score_key, p_idx, tcfg.offset, tcfg.unroll_repeats, tcfg.sync_anchors
-    );
-    if a.tab_view_sig.as_deref() == Some(sig.as_str()) && !a.tab_slots.is_empty() {
-        sync_tab_loops(a);
-        if let Some(ref tc) = a.tab_canvas {
-            tc.set_state(a.cur_pos);
-        }
-        return;
-    }
-    let slots = gp_parser::compute_slot_timings(&a.tab_base_slots, &tcfg.sync_anchors, tcfg.offset);
-    a.tab_slots = slots.clone();
-    a.tab_view_sig = Some(sig);
-    if let (Some(tc), Some(part)) = (&a.tab_canvas, score.parts.get(p_idx)) {
-        tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
-        tc.set_state(a.cur_pos);
-    }
-    if sync_loop_player && a.selected_loop_id.is_some() {
-        sync_active_loop_to_player(a, false);
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
-        sync_tab_loops(a);
-    }
-    refresh_play_metronome_beats(a);
+        song.duration
+    };
+    let plan = a
+        .tabs_session
+        .recompute_timings(&tcfg, dur, sync_loop_player);
+    execute_tabs_plan(a, plan);
 }
 
 pub(super) fn set_tab_status(a: &App, msg: &str) {
@@ -52,30 +75,37 @@ pub(super) fn set_tab_status(a: &App, msg: &str) {
 }
 
 pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
-    let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+    let Some(song) = a.setup_session.song().cloned() else {
         return false;
     };
+    let slug = song.slug.clone();
     let tk_opt = a.active_tab_part_key();
     match a
         .catalog
         .select_tabs_part(&slug, tk_opt.as_deref(), part_idx)
     {
         Ok(()) => {
-            a.tab_part_idx = part_idx;
             set_tab_status(a, "");
             if tk_opt.is_none()
                 && let Some(sm) = a.setup_session.song_mut()
             {
                 sm.tabs.default_part = Some(part_idx);
             }
-            recompute_tab_slots(a);
+            let tcfg = a.catalog.song_tabs_cfg(&slug);
+            let dur = if a.pb().duration_s > 0.0 {
+                a.pb().duration_s
+            } else {
+                song.duration
+            };
+            let plan = a.tabs_session.select_part(part_idx, &tcfg, dur);
+            execute_tabs_plan(a, plan);
             true
         }
         Err(e) => {
             eprintln!("failed to save Tabs Part for '{}': {e}", slug);
             let msg = format!("Failed to save Part: {e}");
             set_tab_status(a, &msg);
-            if a.rec_open {
+            if a.rec_open() {
                 set_rec_status(a, msg);
             }
             false
@@ -91,73 +121,45 @@ pub(super) fn ensure_song_tabs_loaded(a: &mut App) {
     load_song_tabs_state_inner(a, false, false);
 }
 
-pub(super) fn clear_song_tabs_state(a: &mut App, key: Option<(String, PathBuf, Option<u64>)>) {
-    a.tab_score = None;
-    a.tab_score_key = key;
-    a.tab_base_slots.clear();
-    a.tab_slots.clear();
-    a.tab_view_sig = None;
+pub(super) fn clear_song_tabs_state(a: &mut App, key: Option<TabsScoreKey>) {
+    let _ = a.tabs_session.clear(key, None);
 }
 
 pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
     let Some(song) = a.setup_session.song().cloned() else {
-        clear_song_tabs_state(a, None);
+        let plan = a.tabs_session.clear(None, None);
+        execute_tabs_plan(a, plan);
         return;
     };
     let tcfg = a.catalog.song_tabs_cfg(&song.slug);
-    if tcfg.file.is_empty() {
-        clear_song_tabs_state(a, None);
-        set_tab_status(a, "");
-        return;
-    }
-    let tab_path = a.catalog.tab_file_path(&tcfg.file);
-    let key = (song.slug.clone(), tab_path.clone(), mtime_secs(&tab_path));
-    match plan_song_tabs_load(
-        force_reload,
-        a.tab_score.is_some(),
-        a.tab_score_key.as_ref(),
-        &key,
-    ) {
-        TabsLoadAction::Skip => return,
-        TabsLoadAction::RecomputeSlots => {
-            recompute_tab_slots_inner(a, sync_loop_player);
-            return;
-        }
-        TabsLoadAction::ParseFile => {}
-    }
-    if !tab_path.is_file() {
-        clear_song_tabs_state(a, Some(key));
-        set_tab_status(a, &format!("Missing local Tabs: {}", tcfg.file));
-        return;
-    }
-    match gp_parser::parse_tab_file(&tab_path) {
-        Ok(score) => {
-            let slots = gp_parser::build_playback_slots(&score);
-            let pref = a
-                .active_tab_part_key()
-                .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k))
-                .or(tcfg.default_part)
-                .or_else(|| {
-                    score
-                        .parts
-                        .iter()
-                        .find(|p| p.name.to_ascii_lowercase().contains("bass"))
-                        .map(|p| p.index)
-                })
-                .unwrap_or(0);
-            a.tab_part_idx = pref.min(score.parts.len().saturating_sub(1));
-            a.tab_score = Some(score);
-            a.tab_score_key = Some(key);
-            a.tab_base_slots = slots;
-            a.tab_view_sig = None;
-            set_tab_status(a, "");
-            recompute_tab_slots_inner(a, sync_loop_player);
-        }
-        Err(e) => {
-            clear_song_tabs_state(a, Some(key));
-            set_tab_status(a, &format!("Failed to read Tabs: {}", e));
-        }
-    }
+    let (tab_path, mtime) = if tcfg.file.is_empty() {
+        (None, None)
+    } else {
+        let p = a.catalog.tab_file_path(&tcfg.file);
+        let m = mtime_secs(&p);
+        (Some(p), m)
+    };
+    let preset_part_pref = a
+        .active_tab_part_key()
+        .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k));
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
+    } else {
+        song.duration
+    };
+    let plan = a.tabs_session.load_for_song(
+        TabsLoadRequest {
+            song_slug: &song.slug,
+            tab_path,
+            mtime_secs: mtime,
+            tabs_cfg: &tcfg,
+            preset_part_pref,
+            force_reload,
+            duration_s: dur,
+        },
+        sync_loop_player,
+    );
+    execute_tabs_plan(a, plan);
 }
 
 pub(super) fn refresh_tab_follow_btn(a: &App) {
@@ -187,7 +189,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             .as_ref()
             .map(|s| a.catalog.song_tabs_cfg(&s.slug))
             .unwrap_or_default();
-        let loaded = a.tab_score.is_some();
+        let loaded = a.tabs_session.has_score();
         if let Some(ref sb) = a.tab_setup_box {
             sb.set_visible(!loaded);
         }
@@ -206,9 +208,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             } else {
                 pb.remove_css_class("tab-on");
             }
-            if let Some(ref sc) = a.tab_score
-                && let Some(pt) = sc.parts.get(a.tab_part_idx)
-            {
+            if let Some(pt) = a.tabs_session.active_part() {
                 pb.set_label(&format!(
                     "{}. {} {}",
                     pt.index + 1,
@@ -268,8 +268,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         refresh_tab_follow_btn(&a);
         (
             loaded,
-            a.tab_score.clone(),
-            a.tab_part_idx,
+            a.tabs_session.score().cloned(),
+            a.tabs_session.part_idx(),
             a.tab_parts_open,
             a.tabs_settings_open,
             tcfg,
@@ -299,9 +299,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 .build();
             row.append(&nm);
             if pt.is_fretted && !pt.tuning_labels.is_empty() {
-                let labels = gp_parser::transpose_tuning_labels(pt, transpose);
+                let labels = crate::gp_parser::transpose_tuning_labels(pt, transpose);
                 let meta = Label::builder()
-                    .label(gp_parser::format_tuning_short(&labels))
+                    .label(crate::gp_parser::format_tuning_short(&labels))
                     .build();
                 meta.add_css_class("tab-part-meta");
                 row.append(&meta);
@@ -447,10 +447,10 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
 
 pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
-        if app.borrow().rec_engine.is_running() {
+        if app.borrow().rec_running() {
             return;
         }
-        if app.borrow().rec_open {
+        if app.borrow().rec_open() {
             set_rec_open(app, false);
         }
         if app.borrow().songs_open {
@@ -695,12 +695,8 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let app_tlb = app.clone();
     tab_loop_btn.connect_clicked(move |_| {
         let mut a = app_tlb.borrow_mut();
-        if a.tab_loop_pick == TabLoopPick::Idle {
-            a.tab_loop_pick = TabLoopPick::PickStart;
-        } else {
-            a.tab_loop_pick = TabLoopPick::Idle;
-        }
-        refresh_tab_loop_widgets(&a);
+        let plan = a.tabs_session.toggle_loop_pick();
+        execute_tabs_plan(&mut a, plan);
     });
     tab_toolbar.append(&tab_loop_btn);
 
@@ -978,7 +974,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             if let (Some(slug), Some(sl)) =
                 (a.setup_session.song().map(|s| s.slug.clone()), slot_opt)
             {
-                let cur_t = (a.cur_pos * 100.0).round() / 100.0;
+                let cur_t = (a.pb().position_s * 100.0).round() / 100.0;
                 match a.catalog.upsert_sync_anchor(
                     &slug,
                     SyncAnchor {
