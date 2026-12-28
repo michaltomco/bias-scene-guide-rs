@@ -139,22 +139,20 @@ pub(super) fn execute_playback_plan_borrowed(
                 a.audio_settings.set_master_muted(*muted);
             }
             PlaybackEffect::SetRecLiveMetronome { enabled } => {
-                a.rec_live
-                    .riff_click_enabled
-                    .store(*enabled, Ordering::Relaxed);
+                a.rec_controller.set_riff_click_enabled(*enabled);
                 a.play_metro.set_enabled(*enabled);
             }
             PlaybackEffect::StartRecordingPreview => {
                 follow.start_rec_preview = true;
             }
             PlaybackEffect::StopRecordingPreview => {
-                a.rec_preview.stop();
+                a.rec_controller.stop_preview();
             }
             PlaybackEffect::StartRecordingCapture => {
                 follow.start_rec_capture = true;
             }
             PlaybackEffect::StopRecordingCapture => {
-                a.rec_engine.stop();
+                a.rec_controller.stop_capture();
             }
             PlaybackEffect::CloseRecordingDrawer => {}
             PlaybackEffect::StopLickPreview => {
@@ -269,8 +267,8 @@ pub(super) fn dispatch_playback(app: &Rc<RefCell<App>>, intent: PlaybackIntent) 
 pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: bool) {
     let follow = {
         let mut a = app.borrow_mut();
-        if !a.rec_engine.is_running() {
-            a.rec_preview.stop();
+        if !a.rec_running() {
+            a.rec_controller.stop_preview();
         }
         let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
         if reset_tab_follow && let Some(ref tc) = a.tab_canvas {
@@ -646,14 +644,11 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn resolve_fallback_bpm(a: &App) -> f64 {
-    let Some(song) = a.setup_session.song() else {
-        return 120.0;
-    };
-    let song_dir = a
-        .rec_explicit_dir
-        .clone()
-        .unwrap_or_else(|| crate::util::playalong_dir_path().join(&song.slug));
-    rec_store::resolve_fallback_bpm(a.rec_session.as_ref(), &song.slug, &song_dir).unwrap_or(120.0)
+    let snap = a.rec_controller.snapshot();
+    if snap.slug.is_some() && snap.fallback_bpm > 0.0 {
+        return snap.fallback_bpm;
+    }
+    120.0
 }
 
 pub(super) fn refresh_play_metronome_beats(a: &App) {
@@ -730,10 +725,7 @@ pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::M
         let mut a = app.borrow_mut();
         a.metronome_sound = sound;
         a.audio_settings.set_metronome_sound(sound);
-        if let Some(ref layout) = a.rec_layout {
-            let updated = Arc::new(rec_audio::rebuild_slot_overlays(layout, sound));
-            a.rec_layout = Some(updated);
-        }
+        a.rec_controller.set_metronome_sound(sound);
         refresh_metro_dropdown_widgets(&a);
         a.metronome_volume
     };
@@ -751,11 +743,8 @@ pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
         }
         refresh_play_metronome_beats(&a);
         if let Some(ref wf) = a.rec_waveform {
-            wf.set_flags(
-                on,
-                a.rec_live.count_in_enabled.load(Ordering::Relaxed),
-                a.rec_engine.is_running(),
-            );
+            let snap = a.rec_controller.snapshot();
+            wf.set_flags(on, snap.count_in_enabled, snap.is_capturing);
         }
         refresh_metro_dropdown_widgets(&a);
         follow

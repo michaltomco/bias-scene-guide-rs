@@ -123,7 +123,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         let rx0 = TIMELINE_PAD + (ss.clamp(0.0, dur) / dur) * track_w;
         let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
         if rx1 > rx0 {
-            let is_live = a.rec_engine.is_running();
+            let is_live = a.rec_running();
             let col = if is_live {
                 (0.92, 0.34, 0.32)
             } else {

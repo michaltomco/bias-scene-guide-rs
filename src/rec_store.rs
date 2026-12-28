@@ -1718,6 +1718,7 @@ impl RecordingSession {
 /// Returns the lowest-numbered valid loop's BPM from `session` only when its
 /// Song slug matches `slug`; otherwise reads the lowest-numbered valid loop
 /// from `<song_dir>/metronome.json`.
+#[cfg(test)]
 pub fn resolve_fallback_bpm(
     session: Option<&RecordingSession>,
     slug: &str,

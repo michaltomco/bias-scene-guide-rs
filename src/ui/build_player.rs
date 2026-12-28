@@ -992,7 +992,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         "rec-btn",
         Box::new(move |cr, w, h| {
             let a = app_ri.borrow();
-            icons::draw_record_icon(cr, w, h, a.rec_open(), a.rec_engine.is_running());
+            icons::draw_record_icon(cr, w, h, a.rec_open(), a.rec_running());
         }),
         Box::new(move || {
             let op = !app_rc.borrow().rec_open();

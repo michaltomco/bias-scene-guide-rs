@@ -27,7 +27,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         false,
     ));
     audio_settings.set_metronome_sound(prefs.metronome_sound);
-    let init_live = LiveMixParams::new(Arc::new(Vec::new()), audio_settings.clone());
     let init_metro = PlayMetronome::new(player.clone(), audio_settings.clone());
 
     let practice_audio_io = Arc::new(crate::audio_io::PipeWireAudioIo::new());
@@ -255,28 +254,15 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         play_metro: init_metro,
-        audio_settings,
-        rec_engine: LoopRecorderEngine::new(),
-        rec_preview: PreviewPlayer::new(),
-        rec_live: init_live,
-        rec_emit: None,
+        audio_settings: audio_settings.clone(),
+        rec_controller: RecordingController::new(audio_settings.clone(), None),
         rec_explicit_dir: None,
-        rec_session: None,
-        rec_slot_idx: 0,
-        rec_layout: None,
-        rec_raw_backing_cache: BTreeMap::new(),
-        rec_decode_gen: 0,
         rec_tabs_visible: true,
-        rec_mix_backing_preview: true,
-        rec_status_text: "Ready".to_string(),
-        rec_failed_saves: 0,
-        rec_last_save_error: None,
         rec_play_pos_s: None,
         rec_play_pos_mono: None,
         rec_play_total_s: 1.0,
         rec_play_mode: WaveformPlayMode::Idle,
         rec_anim_active: false,
-        rec_di_peak_dbfs: -99.0,
         syncing_rec_controls: false,
         rec_tab_parts_open: false,
         rec_btn: None,
@@ -527,7 +513,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     a.songs_open,
                     a.tabs_open,
                     a.rec_open(),
-                    a.rec_engine.is_running(),
+                    a.rec_running(),
                 )
             };
             if a_snap.0 {
@@ -623,12 +609,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 toggle_rec_record(&app_k);
                 return glib::Propagation::Stop;
             }
-            let slot_count = app_k
-                .borrow()
-                .rec_session
-                .as_ref()
-                .map(|s| s.loops().len())
-                .unwrap_or(0);
+            let slot_count = app_k.borrow().rec_controller.snapshot().loops.len();
             if let Some(idx) = rec_hotkey_to_slot_idx(k, slot_count) {
                 select_rec_slot(&app_k, idx);
                 return glib::Propagation::Stop;
@@ -758,7 +739,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     });
 
     // Recording engine event drain -> instant GTK main-thread wakeup via idle_add_once
-    let (rtx, rrx) = std::sync::mpsc::channel::<RecEngineEvent>();
+    let (rtx, rrx) = std::sync::mpsc::channel::<RecordingControllerEvent>();
     let r_pending = Arc::new(AtomicBool::new(false));
     let app_r = app.clone();
     let r_pending_d = r_pending.clone();
@@ -771,7 +752,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     REC_DRAIN.with(|s| *s.borrow_mut() = Some(r_drain));
     let r_pending_tx = r_pending;
     let rtx_m = Arc::new(std::sync::Mutex::new(rtx));
-    let rec_emit: Arc<dyn Fn(RecEngineEvent) + Send + Sync> = Arc::new(move |ev| {
+    let rec_emit: Arc<dyn Fn(RecordingControllerEvent) + Send + Sync> = Arc::new(move |ev| {
         if let Ok(g) = rtx_m.lock() {
             let _ = g.send(ev);
         }
@@ -784,7 +765,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             });
         }
     });
-    app.borrow_mut().rec_emit = Some(rec_emit);
+    app.borrow()
+        .rec_controller
+        .set_event_callback(Some(rec_emit));
 
     // Lick quick-preview event drain -> instant GTK main-thread wakeup via idle_add_once
     let (ltx, lrx) = std::sync::mpsc::channel::<crate::lick_library::LickPreviewEvent>();

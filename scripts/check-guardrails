@@ -15,6 +15,7 @@ PURE_DOMAIN_MODULES=(
   "src/practice_rec.rs"
   "src/practice_routine.rs"
   "src/prefs.rs"
+  "src/rec_controller.rs"
   "src/recall_buffer.rs"
   "src/repertoire.rs"
   "src/setup_session.rs"

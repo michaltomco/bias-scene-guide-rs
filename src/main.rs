@@ -18,6 +18,7 @@ mod practice_rec;
 mod practice_routine;
 mod prefs;
 mod rec_audio;
+mod rec_controller;
 mod rec_engine;
 mod rec_store;
 mod recall_buffer;

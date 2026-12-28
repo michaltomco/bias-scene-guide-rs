@@ -133,7 +133,7 @@ pub(super) fn dropdown_context(a: &App) -> DropdownContext {
     DropdownContext {
         external_modal_open: a.songs_open || a.app_settings_open,
         rec_open: a.rec_open(),
-        rec_running: a.rec_engine.is_running(),
+        rec_running: a.rec_running(),
         focused_or_editing_dropdown,
     }
 }

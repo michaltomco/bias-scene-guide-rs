@@ -444,7 +444,7 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
 
 pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
-        if app.borrow().rec_engine.is_running() {
+        if app.borrow().rec_running() {
             return;
         }
         if app.borrow().rec_open() {

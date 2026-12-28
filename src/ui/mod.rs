@@ -49,9 +49,11 @@ use crate::playback_coordinator::{
     SongSnapshot, SpeedChangeSource,
 };
 use crate::prefs;
-use crate::rec_audio::{self, PreparedSlotLayout};
-use crate::rec_engine::{LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent};
-use crate::rec_store::{self, RecordingLoop, RecordingSession};
+use crate::rec_audio;
+use crate::rec_controller::{
+    OpenSongRecordingRequest, RecordingController, RecordingControllerEvent,
+};
+use crate::rec_store::{self, RecordingLoop};
 use crate::setup_session::{ActiveSetup, SetupPlan, SetupSession};
 use crate::song_catalog::{
     self, ALL_TRACK_MODES, Marker, SUPPORTED_TAB_EXTS, SavedLoop, SongCatalog, SongInfo,
@@ -254,8 +256,6 @@ fn reorder_preset_set_members(members: &mut [String], idx: usize, delta: isize) 
     members.swap(idx, target as usize);
     true
 }
-
-type RawBackingCache = BTreeMap<(String, String), (Arc<Vec<f32>>, WaveformPeaks)>;
 
 #[derive(Clone, Debug, PartialEq)]
 struct TimelineLoopBrackets {
@@ -481,27 +481,14 @@ pub struct App {
     metronome_sound: rec_audio::MetronomeSound,
     play_metro: PlayMetronome,
     audio_settings: Arc<AudioMixSettings>,
-    rec_engine: LoopRecorderEngine,
-    rec_preview: PreviewPlayer,
-    rec_live: LiveMixParams,
-    rec_emit: Option<Arc<dyn Fn(RecEngineEvent) + Send + Sync>>,
+    rec_controller: RecordingController,
     rec_explicit_dir: Option<PathBuf>,
-    rec_session: Option<RecordingSession>,
-    rec_slot_idx: usize,
-    rec_layout: Option<Arc<PreparedSlotLayout>>,
-    rec_raw_backing_cache: RawBackingCache,
-    rec_decode_gen: u64,
     rec_tabs_visible: bool,
-    rec_mix_backing_preview: bool,
-    rec_status_text: String,
-    rec_failed_saves: usize,
-    rec_last_save_error: Option<String>,
     rec_play_pos_s: Option<f64>,
     rec_play_pos_mono: Option<Instant>,
     rec_play_total_s: f64,
     rec_play_mode: WaveformPlayMode,
     rec_anim_active: bool,
-    rec_di_peak_dbfs: f64,
     syncing_rec_controls: bool,
     rec_tab_parts_open: bool,
 
@@ -826,10 +813,12 @@ impl App {
         self.pb().rec_drawer_open
     }
 
+    fn rec_running(&self) -> bool {
+        self.rec_controller.snapshot().is_capturing
+    }
+
     fn active_rec_loop(&self) -> Option<RecordingLoop> {
-        self.rec_session
-            .as_ref()
-            .and_then(|s| s.loop_at(self.rec_slot_idx))
+        self.rec_controller.snapshot().selected_loop
     }
 
     fn active_member_count(&self) -> usize {
@@ -1784,16 +1773,8 @@ fn render_song_info(
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
-        a.rec_preview.stop();
-        a.rec_session = None;
+        a.rec_controller.close_session();
         a.rec_explicit_dir = None;
-        a.rec_slot_idx = 0;
-        a.rec_layout = None;
-        a.rec_raw_backing_cache.clear();
-        a.rec_decode_gen = a.rec_decode_gen.wrapping_add(1);
-        a.rec_status_text = "Ready".to_string();
-        a.rec_failed_saves = 0;
-        a.rec_last_save_error = None;
         a.play_metro.stop();
         a.tuner_engine.stop();
         restore_bias_mute_after_tuner(&mut a);

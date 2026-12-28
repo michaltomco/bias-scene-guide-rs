@@ -129,39 +129,45 @@ impl FfmpegPcmStream {
         self.pending_pos = 0;
 
         let mut raw = vec![0u8; STREAM_CHUNK_FRAMES * 2 * 4];
-        let n = {
-            let Some(ref mut stdout) = self.stdout else {
-                self.eof = true;
-                return Ok(());
+        loop {
+            let n = {
+                let Some(ref mut stdout) = self.stdout else {
+                    self.eof = true;
+                    return Ok(());
+                };
+                loop {
+                    match stdout.read(&mut raw) {
+                        Ok(n) => break n,
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(format!("ffmpeg read error: {e}")),
+                    }
+                }
             };
-            loop {
-                match stdout.read(&mut raw) {
-                    Ok(n) => break n,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(format!("ffmpeg read error: {e}")),
+
+            if n == 0 {
+                self.eof = true;
+                self.finish_child_and_check_status()?;
+                return Ok(());
+            }
+
+            // Preserve any partial 8-byte stereo frame tail across read boundaries.
+            let mut combined = std::mem::take(&mut self.byte_tail);
+            combined.extend_from_slice(&raw[..n]);
+            let full_bytes = (combined.len() / 8) * 8;
+            if full_bytes > 0 {
+                self.pending.reserve(full_bytes / 4);
+                for chunk in combined[..full_bytes].as_chunks::<4>().0 {
+                    self.pending
+                        .push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                 }
             }
-        };
-
-        if n == 0 {
-            self.eof = true;
-            self.finish_child_and_check_status()?;
-            return Ok(());
+            if full_bytes < combined.len() {
+                self.byte_tail = combined[full_bytes..].to_vec();
+            }
+            if !self.pending.is_empty() {
+                return Ok(());
+            }
         }
-
-        // Preserve any partial 8-byte stereo frame tail across read boundaries.
-        let mut combined = std::mem::take(&mut self.byte_tail);
-        combined.extend_from_slice(&raw[..n]);
-        let full_bytes = (combined.len() / 8) * 8;
-        self.pending.reserve(full_bytes / 4);
-        for chunk in combined[..full_bytes].as_chunks::<4>().0 {
-            self.pending
-                .push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-        }
-        if full_bytes < combined.len() {
-            self.byte_tail = combined[full_bytes..].to_vec();
-        }
-        Ok(())
     }
 
     pub fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {

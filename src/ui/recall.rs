@@ -927,7 +927,7 @@ pub(super) fn refresh_recall_btn(a: &App) {
     }
     let snap = a.recall.engine.ui_snapshot();
     btn.set_label(&format_recall_pill_label(snap.status, snap.duration_s));
-    btn.set_sensitive(!a.rec_engine.is_running());
+    btn.set_sensitive(!a.rec_running());
 
     btn.remove_css_class("recall-pill-open");
     btn.remove_css_class("recall-pill-paused");

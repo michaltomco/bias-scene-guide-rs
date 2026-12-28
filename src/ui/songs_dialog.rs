@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
-    if open && app.borrow().rec_engine.is_running() {
+    if open && app.borrow().rec_running() {
         return;
     }
     if open {
