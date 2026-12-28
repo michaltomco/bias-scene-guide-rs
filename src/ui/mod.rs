@@ -97,6 +97,7 @@ thread_local! {
     static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static STEM_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static TUNER_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    static PRACTICE_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
 }
 
 const TIMELINE_PAD: f64 = 5.5;
@@ -739,7 +740,7 @@ pub struct App {
     practice_wet_hub: crate::audio_io::WetAudioHub,
     practice_engine: Option<crate::practice_rec::PracticeRecEngine>,
     practice_engine_slug: String,
-    practice_poll_timer: Option<SourceId>,
+    practice_emit: Option<crate::practice_rec::PracticeEventCallback>,
     practice_banner_override: Option<String>,
     practice_count_in_text: Option<String>,
     practice_error_msg: Option<String>,
@@ -1980,7 +1981,11 @@ fn render_song_info(
     };
     let same_layout = !force_rebuild && app.borrow().layout.as_ref() == Some(&lkey);
     if !same_layout {
-        stop_practice_for_song_switch(&mut app.borrow_mut(), &song.slug);
+        let cleared =
+            stop_practice_for_song_switch(&mut app.borrow_mut(), &song.slug, &song.tracks);
+        if cleared {
+            rebuild_practice_pass_pills(app);
+        }
     }
     if same_layout {
         let (songs_op, edit_op, loop_op, tabs_op) = {
