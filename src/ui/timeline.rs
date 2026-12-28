@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
-    let Some(ref song) = a.song else {
+    let Some(song) = a.setup_session.song() else {
         return;
     };
     let dur = (if a.cur_dur > 0.0 {
@@ -15,9 +15,14 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let play_x = TIMELINE_PAD + (pos / dur) * track_w;
 
     let mut spans = Vec::new();
-    for (i, m) in a.markers.iter().enumerate() {
+    for (i, m) in a.setup_session.markers().iter().enumerate() {
         let s0 = if i == 0 { 0.0 } else { m.time.max(0.0) };
-        let s1 = a.markers.get(i + 1).map(|nm| nm.time).unwrap_or(dur);
+        let s1 = a
+            .setup_session
+            .markers()
+            .get(i + 1)
+            .map(|nm| nm.time)
+            .unwrap_or(dur);
         if s1 > s0 {
             spans.push((s0, s1.min(dur), m.scene));
         }
@@ -51,7 +56,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let _ = cr.restore();
     let _ = cr.restore();
 
-    for (idx, m) in a.markers.iter().enumerate() {
+    for (idx, m) in a.setup_session.markers().iter().enumerate() {
         if idx > 0 {
             let tx = TIMELINE_PAD + (m.time.clamp(0.0, dur) / dur) * track_w;
             cr.set_source_rgba(0.08, 0.09, 0.12, 0.88);
@@ -163,7 +168,7 @@ pub(super) fn x_to_time(a: &App, area: &DrawingArea, x: f64) -> f64 {
     let dur = (if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.song.as_ref().map(|s| s.duration).unwrap_or(1.0)
+        a.setup_session.song().map(|s| s.duration).unwrap_or(1.0)
     })
     .max(1.0);
     let tw = (w - 2.0 * TIMELINE_PAD).max(1.0);

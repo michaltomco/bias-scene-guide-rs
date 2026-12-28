@@ -208,6 +208,10 @@ impl SetupSession {
         self.song.as_ref()
     }
 
+    pub fn song_mut(&mut self) -> Option<&mut SongInfo> {
+        self.song.as_mut()
+    }
+
     pub fn active_setup(&self) -> &ActiveSetup {
         &self.active_setup
     }
@@ -244,17 +248,33 @@ impl SetupSession {
         self.playing
     }
 
-    /// Synchronizes runtime playback and BIAS window state from legacy UI
-    /// fields prior to executing a transition (removed when `#98` finishes
-    /// migrating all callers onto `SetupSession`).
-    pub fn sync_runtime_context(&mut self, playhead_pos: f64, playing: bool, bias_running: bool) {
-        self.playhead_pos = playhead_pos;
-        self.playing = playing;
-        self.bias_running = bias_running;
-    }
-
     pub fn scene_capacity(&self) -> i32 {
         self.active_setup.scene_capacity()
+    }
+
+    pub fn active_member_count(&self) -> usize {
+        self.active_setup
+            .preset_set()
+            .map(|s| {
+                s.member_uuids
+                    .len()
+                    .clamp(1, song_catalog::MAX_PRESET_SET_MEMBERS)
+            })
+            .unwrap_or(1)
+    }
+
+    pub fn prefs_identity(&self) -> (String, String, String) {
+        let last_song = self
+            .song
+            .as_ref()
+            .map(|s| s.slug.clone())
+            .unwrap_or_default();
+        let (last_preset_uuid, last_preset_set_id) = match &self.active_setup {
+            ActiveSetup::NoPreset => (String::new(), String::new()),
+            ActiveSetup::StandalonePreset { uuid, .. } => (uuid.clone(), String::new()),
+            ActiveSetup::PresetSet { set, .. } => (String::new(), set.id.clone()),
+        };
+        (last_song, last_preset_uuid, last_preset_set_id)
     }
 
     pub fn active_tab_part_key(&self) -> Option<&str> {
@@ -1873,15 +1893,15 @@ mod tests {
     }
 
     #[test]
-    fn sync_runtime_context_feeds_standalone_preset_selection_and_deduplicates_midi() {
-        let fx = TempFixture::new("sync_runtime_context");
+    fn playhead_tick_and_bias_state_feed_standalone_preset_selection_and_deduplicate_midi() {
+        let fx = TempFixture::new("playhead_bias_standalone");
         let mut session = SetupSession::new(true);
         let p_none = session.select_no_preset(&fx.catalog, &fx.presets, "pneuma");
         assert!(p_none.clear_tab_part_to_default);
         assert_eq!(p_none.midi_switch, None);
 
-        // Simulate legacy UI having moved playhead to 35.0s (Scene 3) while playing and BIAS running.
-        session.sync_runtime_context(35.0, true, true);
+        let _ = session.on_playhead_tick(&fx.catalog, 35.0, true, false);
+        let _ = session.on_bias_state_changed(true, |_| 4);
         assert_eq!(session.playhead_pos(), 35.0);
         assert!(session.playing());
         assert!(session.bias_running());
@@ -1901,6 +1921,11 @@ mod tests {
         assert_eq!(plan.preferred_tab_part, Some(2));
         assert!(!plan.clear_tab_part_to_default);
         assert_eq!(session.active_scene(), Some(3));
+        assert_eq!(session.active_member_count(), 1);
+        assert_eq!(
+            session.prefs_identity(),
+            ("pneuma".into(), "u_bass_1".into(), String::new())
+        );
         assert!(plan.prefs_patch.is_some());
     }
 }

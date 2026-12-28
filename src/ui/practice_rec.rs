@@ -312,7 +312,8 @@ pub(super) fn create_practice_engine_with_hub(
 }
 
 fn current_song_tracks_map(a: &App) -> BTreeMap<String, PathBuf> {
-    a.song
+    a.setup_session
+        .song()
         .as_ref()
         .map(|s| {
             s.tracks
@@ -324,7 +325,11 @@ fn current_song_tracks_map(a: &App) -> BTreeMap<String, PathBuf> {
 }
 
 pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
-    let slug = a.song.as_ref().map(|s| s.slug.as_str()).unwrap_or("");
+    let slug = a
+        .setup_session
+        .song()
+        .map(|s| s.slug.as_str())
+        .unwrap_or("");
     if a.practice_engine_slug == slug && a.practice_engine.is_some() {
         return;
     }
@@ -390,7 +395,7 @@ fn resolve_active_practice_scope(a: &App) -> PracticeScope {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
     if a.loop_enabled
         && let Some((la, lb)) = a.loop_range
@@ -546,7 +551,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         a.practice_count_in_text = None;
         a.practice_error_msg = None;
         ensure_practice_engine_tracks(&mut a);
-        let Some(ref song) = a.song else {
+        let Some(song) = a.setup_session.song() else {
             return;
         };
         let slug = song.slug.clone();
