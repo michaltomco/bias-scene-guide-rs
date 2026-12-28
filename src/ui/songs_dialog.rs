@@ -1,47 +1,7 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SongsDialogTab {
-    #[default]
-    Catalog,
-    Playlists,
-}
-
 pub(super) fn refresh_songs_dialog_tabs(a: &App) {
-    let pl_count = a.routines.playlist_store.all().len();
-    if let Some(ref btn) = a.songs_tab_catalog_btn {
-        if a.songs_tab == SongsDialogTab::Catalog {
-            btn.add_css_class("seg-on");
-        } else {
-            btn.remove_css_class("seg-on");
-        }
-    }
-    if let Some(ref btn) = a.songs_tab_playlists_btn {
-        btn.set_label(&format!("Playlists ({pl_count})"));
-        if a.songs_tab == SongsDialogTab::Playlists {
-            btn.add_css_class("seg-on");
-        } else {
-            btn.remove_css_class("seg-on");
-        }
-    }
-    if let Some(ref pane) = a.songs_catalog_pane {
-        pane.set_visible(a.songs_tab == SongsDialogTab::Catalog);
-    }
-    if let Some(ref pane) = a.playlists_tab.root {
-        pane.set_visible(a.songs_tab == SongsDialogTab::Playlists);
-    }
-}
-
-pub(super) fn set_songs_dialog_tab(app: &Rc<RefCell<App>>, tab: SongsDialogTab) {
-    {
-        let mut a = app.borrow_mut();
-        a.songs_tab = tab;
-        refresh_songs_dialog_tabs(&a);
-    }
-    match tab {
-        SongsDialogTab::Catalog => rebuild_songs_rows(app),
-        SongsDialogTab::Playlists => rebuild_playlists_tab(app),
-    }
+    sync_songs_dialog_tab_visibility(a);
 }
 
 pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
@@ -55,37 +15,24 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         close_tab_popups(app);
         let tab = app.borrow().songs_tab;
-        refresh_songs_dialog_tabs(&app.borrow());
+        sync_songs_dialog_tab_visibility(&app.borrow());
         match tab {
             SongsDialogTab::Catalog => rebuild_songs_rows(app),
+            SongsDialogTab::Parts => rebuild_parts_rows(app),
             SongsDialogTab::Playlists => rebuild_playlists_tab(app),
         }
     } else {
-        app.borrow_mut().songs_expand = None;
+        let mut a = app.borrow_mut();
+        a.songs_expand = None;
+        a.repertoire.on_overlay_closed();
     }
     let mut a = app.borrow_mut();
     a.songs_open = open;
-    let extra_h = (if a
-        .songs_link_box
-        .as_ref()
-        .map(|b| b.is_visible())
-        .unwrap_or(false)
-    {
-        38
-    } else {
-        0
-    }) + 36;
     if open {
         refresh_songs_add_btn(&a);
+        reposition_songs_drawer(&a);
     }
-    if let (Some(drawer), Some(scroll), Some(btn)) = (
-        a.songs_drawer.clone(),
-        a.songs_scroll.clone(),
-        a.songs_btn.clone(),
-    ) {
-        if open {
-            position_card_popup(&a, &drawer, &scroll, &btn, extra_h);
-        }
+    if let Some(drawer) = a.songs_drawer.clone() {
         drawer.set_visible(open);
     }
     if let Some(ref btn) = a.songs_btn {
