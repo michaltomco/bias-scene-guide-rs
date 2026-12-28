@@ -303,3 +303,38 @@ out="$(run_expect_fail "multi-lint inner clippy allow" "$CHECK_GUARDRAILS" "$cli
 assert_contains "$out" "src/lib.rs:1:" "multi-lint inner clippy allow"
 assert_contains "$out" "clippy::all" "multi-lint inner clippy allow"
 echo "PASS: multi-lint inner clippy-allow negative fixture"
+
+# Test 6: Headless test runner detection via scripts/check --print-test-cmd
+test_cmd_out="$(env -u WAYLAND_DISPLAY DISPLAY=":0" PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
+  || fail "DISPLAY-present test runner check failed"
+if [[ "$test_cmd_out" != "cargo test" ]]; then
+  fail "DISPLAY-present test runner check: expected 'cargo test', got '$test_cmd_out'"
+fi
+echo "PASS: test runner runs cargo test directly when DISPLAY is set"
+
+test_cmd_out="$(env -u DISPLAY WAYLAND_DISPLAY="wayland-0" PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
+  || fail "WAYLAND_DISPLAY-present test runner check failed"
+if [[ "$test_cmd_out" != "cargo test" ]]; then
+  fail "WAYLAND_DISPLAY-present test runner check: expected 'cargo test', got '$test_cmd_out'"
+fi
+echo "PASS: test runner runs cargo test directly when WAYLAND_DISPLAY is set"
+
+xvfb_bin="$TMPDIR_ROOT/xvfb-bin"
+mkdir -p "$xvfb_bin"
+cat >"$xvfb_bin/xvfb-run" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$xvfb_bin/xvfb-run"
+
+test_cmd_out="$(env -u DISPLAY -u WAYLAND_DISPLAY PATH="$xvfb_bin:$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
+  || fail "headless with xvfb-run test runner check failed"
+if [[ "$test_cmd_out" != "xvfb-run -a cargo test" ]]; then
+  fail "headless with xvfb-run test runner check: expected 'xvfb-run -a cargo test', got '$test_cmd_out'"
+fi
+echo "PASS: test runner wraps cargo test with xvfb-run -a when headless"
+
+out="$(run_expect_fail "headless without xvfb-run" env -u DISPLAY -u WAYLAND_DISPLAY PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)"
+assert_contains "$out" "xvfb-run" "headless without xvfb-run"
+assert_contains "$out" "xorg-server-xvfb" "headless without xvfb-run"
+echo "PASS: test runner fails fast with actionable error when headless without xvfb-run"
