@@ -132,8 +132,12 @@ A short, standalone captured audio phrase stored in its own lightweight library 
 _Avoid_: Riff, clip, idea, snippet
 
 **Practice Routine**:
-An ordered queue of practice items (**Songs**, **Loops**, and **Licks**) with optional per-item time targets, serving as both a structured practice session and a timerless play-through setlist.
-_Avoid_: Setlist, playlist, drill list, schedule
+An ordered queue of practice items (**Songs**, **Loops**, and **Licks**) with optional per-item time targets, serving as both a structured practice session and a timerless play-through setlist, distinct from a **Playlist**.
+_Avoid_: Setlist, drill list, schedule
+
+**Playlist**:
+An ordered list of **Songs** for continuous back-to-back playback with automatic **Song**-end advance and BIAS FX 2 **Preset** switching, distinct from a **Practice Routine**.
+_Avoid_: Queue, song list, setlist, mixtape
 
 **Repertoire**:
 The catalog-wide readiness view across **Songs** and their **Loops**, surfacing rolled-up **Mastery State**, best clean speed, and practice recency across the **Song Catalog**.
