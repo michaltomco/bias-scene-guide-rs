@@ -318,7 +318,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tuner_ref_lbl: None,
         playback_coord: PlaybackCoordinator::new(),
         practice_latency_ms: prefs.practice_latency_ms,
-        practice_audio_io,
+        practice_audio_io: practice_audio_io.clone(),
         practice_wet_hub,
         practice_engine: None,
         practice_engine_slug: String::new(),
@@ -350,6 +350,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         practice_ab_scale: None,
         practice_lat_val_lbl: None,
         practice_auto_lat_btn: None,
+        licks: LickModeState::new(practice_audio_io.clone()),
     }));
 
     // Click-away dismissal for floating overlays & Entry focus
@@ -464,6 +465,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         let shift = state.contains(ModifierType::SHIFT_MASK);
         let k = keyval.to_lower();
         if k == Key::Escape {
+            if app_k.borrow().licks.preview.active_lick_id().is_some() {
+                app_k.borrow_mut().licks.stop_preview();
+                rebuild_lick_rows(&app_k);
+                return glib::Propagation::Stop;
+            }
             if app_k.borrow().tab_loop_pick != TabLoopPick::Idle {
                 cancel_tab_loop_pick(&mut app_k.borrow_mut());
                 return glib::Propagation::Stop;
@@ -708,6 +714,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         {
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
+            a.licks.stop_preview();
+            a.licks.cancel_delete_timer();
             a.play_metro.stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
@@ -755,6 +763,36 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
     app.borrow_mut().rec_emit = Some(rec_emit);
+
+    // Lick quick-preview event drain -> instant GTK main-thread wakeup via idle_add_once
+    let (ltx, lrx) = std::sync::mpsc::channel::<crate::lick_library::LickPreviewEvent>();
+    let l_pending = Arc::new(AtomicBool::new(false));
+    let app_l = app.clone();
+    let l_pending_d = l_pending.clone();
+    let l_drain: Rc<dyn Fn()> = Rc::new(move || {
+        l_pending_d.store(false, Ordering::Release);
+        while let Ok(ev) = lrx.try_recv() {
+            handle_lick_preview_event(&app_l, ev);
+        }
+    });
+    LICK_PREVIEW_DRAIN.with(|s| *s.borrow_mut() = Some(l_drain));
+    let l_pending_tx = l_pending;
+    let ltx_m = Arc::new(std::sync::Mutex::new(ltx));
+    let lick_emit: Arc<dyn Fn(crate::lick_library::LickPreviewEvent) + Send + Sync> =
+        Arc::new(move |ev| {
+            if let Ok(g) = ltx_m.lock() {
+                let _ = g.send(ev);
+            }
+            if !l_pending_tx.swap(true, Ordering::AcqRel) {
+                glib::idle_add_once(|| {
+                    let cb = LICK_PREVIEW_DRAIN.with(|s| s.borrow().clone());
+                    if let Some(f) = cb {
+                        f();
+                    }
+                });
+            }
+        });
+    app.borrow_mut().licks.preview_emit = Some(lick_emit);
 
     // Stem separator event drain -> instant GTK main-thread wakeup via idle_add_once
     let (stx, srx) = std::sync::mpsc::channel::<StemEvent>();

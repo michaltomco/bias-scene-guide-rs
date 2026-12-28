@@ -79,10 +79,11 @@ pub enum ToolbarDropdown {
     Edit,
     Looper,
     Practice,
+    PracticeHub,
 }
 
 impl ToolbarDropdown {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
 
     pub const ALL: &'static [ToolbarDropdown] = &[
         ToolbarDropdown::Sound,
@@ -93,6 +94,7 @@ impl ToolbarDropdown {
         ToolbarDropdown::Edit,
         ToolbarDropdown::Looper,
         ToolbarDropdown::Practice,
+        ToolbarDropdown::PracticeHub,
     ];
 
     pub const fn index(self) -> usize {
@@ -105,6 +107,7 @@ impl ToolbarDropdown {
             ToolbarDropdown::Edit => 5,
             ToolbarDropdown::Looper => 6,
             ToolbarDropdown::Practice => 7,
+            ToolbarDropdown::PracticeHub => 8,
         }
     }
 
@@ -184,6 +187,16 @@ impl ToolbarDropdown {
             ToolbarDropdownSpec {
                 align: DropdownAlign::End,
                 width: 430,
+                scroll_bounds: None,
+                focus_protected: true,
+                closes_rec_on_click: true,
+                blocks_hover_when_rec_open: true,
+                blocked_while_recording: true,
+            },
+            // PracticeHub (header `☰ Practice ▾` popover: Routines | Licks)
+            ToolbarDropdownSpec {
+                align: DropdownAlign::End,
+                width: 440,
                 scroll_bounds: None,
                 focus_protected: true,
                 closes_rec_on_click: true,
@@ -455,7 +468,7 @@ mod tests {
 
     #[test]
     fn descriptor_table_matches_alignment_and_policy_spec() {
-        assert_eq!(ToolbarDropdown::COUNT, 8);
+        assert_eq!(ToolbarDropdown::COUNT, 9);
         assert_eq!(ToolbarDropdown::ALL.len(), ToolbarDropdown::COUNT);
         for (i, &dd) in ToolbarDropdown::ALL.iter().enumerate() {
             assert_eq!(dd.index(), i);
@@ -551,6 +564,18 @@ mod tests {
                 ToolbarDropdownSpec {
                     align: DropdownAlign::End,
                     width: 430,
+                    scroll_bounds: None,
+                    focus_protected: true,
+                    closes_rec_on_click: true,
+                    blocks_hover_when_rec_open: true,
+                    blocked_while_recording: true,
+                },
+            ),
+            (
+                ToolbarDropdown::PracticeHub,
+                ToolbarDropdownSpec {
+                    align: DropdownAlign::End,
+                    width: 440,
                     scroll_bounds: None,
                     focus_protected: true,
                     closes_rec_on_click: true,

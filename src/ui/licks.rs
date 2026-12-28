@@ -1,0 +1,1569 @@
+//! Lick Library (`☰ Practice ▾` Variant B popover: `Routines | Licks`) and
+//! `MpvPlayer` Lick Mode UI.
+
+use super::*;
+use crate::audio_io::AudioPlayback;
+use crate::lick_audio::DefaultLickAudioDecoder;
+use crate::lick_library::{
+    Lick, LickAudioDecoder, LickCatalog, LickFilter, LickInstrument, LickMetadataPatch,
+    LickPreviewController, LickPreviewEvent, LickReturnContext, LickSort, ReconcileReport,
+    SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags, delete_lick, enter_lick_mode_context,
+    filter_and_sort_licks, import_local_lick, import_unindexed_files, load_lick_catalog,
+    parse_tags_csv, reconcile_licks_dir, toggle_lick_favorite, update_lick_metadata,
+};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub(super) const SONG_ONLY_TOOLTIP: &str = "Return to Song to use";
+const DELETE_CONFIRM_TIMEOUT_MS: u64 = 3_000;
+
+thread_local! {
+    pub(super) static LICK_PREVIEW_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+}
+
+pub(super) type LickPreviewEmit = Arc<dyn Fn(LickPreviewEvent) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LickHubTab {
+    Routines,
+    #[default]
+    Licks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SongOnlyActionGate {
+    pub enabled: bool,
+    pub tooltip: Option<&'static str>,
+}
+
+pub(super) fn song_only_action_gate(in_lick_mode: bool) -> SongOnlyActionGate {
+    if in_lick_mode {
+        SongOnlyActionGate {
+            enabled: false,
+            tooltip: Some(SONG_ONLY_TOOLTIP),
+        }
+    } else {
+        SongOnlyActionGate {
+            enabled: true,
+            tooltip: None,
+        }
+    }
+}
+
+pub(super) struct LickModeState {
+    pub(super) licks_dir: PathBuf,
+    pub(super) licks_json_path: PathBuf,
+    pub(super) catalog: LickCatalog,
+    pub(super) reconcile: ReconcileReport,
+    pub(super) filter: LickFilter,
+    pub(super) sort: LickSort,
+    pub(super) tab: LickHubTab,
+    pub(super) expanded_edit_id: Option<String>,
+    pub(super) confirm_delete_id: Option<String>,
+    pub(super) confirm_delete_timer: Option<SourceId>,
+    pub(super) error_msg: Option<String>,
+    pub(super) decoder: Arc<dyn LickAudioDecoder>,
+    pub(super) preview: LickPreviewController,
+    pub(super) preview_emit: Option<LickPreviewEmit>,
+    pub(super) active_lick: Option<Lick>,
+    pub(super) return_context: Option<LickReturnContext>,
+    pub(super) saved_song_mode_before_lick: Option<String>,
+    pub(super) ephemeral_loop: Option<(f64, f64)>,
+    // Header & popover widgets
+    pub(super) hub_btn: Option<Button>,
+    pub(super) hub_drawer: Option<gtk4::Box>,
+    pub(super) tab_routines_btn: Option<Button>,
+    pub(super) tab_licks_btn: Option<Button>,
+    pub(super) routines_pane: Option<gtk4::Box>,
+    pub(super) licks_pane: Option<gtk4::Box>,
+    pub(super) search_entry: Option<Entry>,
+    pub(super) fav_chip_btn: Option<Button>,
+    pub(super) sort_btn: Option<Button>,
+    pub(super) inst_all_btn: Option<Button>,
+    pub(super) inst_bass_btn: Option<Button>,
+    pub(super) inst_guitar_btn: Option<Button>,
+    pub(super) tag_chips_box: Option<gtk4::Box>,
+    pub(super) unindexed_banner: Option<gtk4::Box>,
+    pub(super) unindexed_lbl: Option<Label>,
+    pub(super) error_lbl: Option<Label>,
+    pub(super) rows_box: Option<gtk4::Box>,
+    // Player chrome widgets swapped during Lick Mode
+    pub(super) header_lick_box: Option<gtk4::Box>,
+    pub(super) header_lick_title: Option<Label>,
+    pub(super) header_return_btn: Option<Button>,
+    pub(super) mix_bar: Option<gtk4::Box>,
+    pub(super) info_strip: Option<gtk4::Box>,
+}
+
+impl LickModeState {
+    pub(super) fn new(playback: Arc<dyn AudioPlayback>) -> Self {
+        let licks_dir = crate::util::licks_dir_path();
+        let licks_json_path = crate::util::licks_file_path();
+        let decoder: Arc<dyn LickAudioDecoder> = Arc::new(DefaultLickAudioDecoder);
+        let (catalog, error_msg) = match load_lick_catalog(&licks_json_path) {
+            Ok(c) => (c, None),
+            Err(e) => {
+                eprintln!("lick_library: {e}");
+                (LickCatalog::default(), Some(e))
+            }
+        };
+        let reconcile = reconcile_licks_dir(&licks_dir, &catalog);
+        Self {
+            licks_dir,
+            licks_json_path,
+            catalog,
+            reconcile,
+            filter: LickFilter::default(),
+            sort: LickSort::default(),
+            tab: LickHubTab::Licks,
+            expanded_edit_id: None,
+            confirm_delete_id: None,
+            confirm_delete_timer: None,
+            error_msg,
+            preview: LickPreviewController::new(decoder.clone(), playback),
+            decoder,
+            preview_emit: None,
+            active_lick: None,
+            return_context: None,
+            saved_song_mode_before_lick: None,
+            ephemeral_loop: None,
+            hub_btn: None,
+            hub_drawer: None,
+            tab_routines_btn: None,
+            tab_licks_btn: None,
+            routines_pane: None,
+            licks_pane: None,
+            search_entry: None,
+            fav_chip_btn: None,
+            sort_btn: None,
+            inst_all_btn: None,
+            inst_bass_btn: None,
+            inst_guitar_btn: None,
+            tag_chips_box: None,
+            unindexed_banner: None,
+            unindexed_lbl: None,
+            error_lbl: None,
+            rows_box: None,
+            header_lick_box: None,
+            header_lick_title: None,
+            header_return_btn: None,
+            mix_bar: None,
+            info_strip: None,
+        }
+    }
+
+    pub(super) fn in_lick_mode(&self) -> bool {
+        self.active_lick.is_some()
+    }
+
+    pub(super) fn stop_preview(&mut self) {
+        self.preview.stop();
+    }
+
+    pub(super) fn cancel_delete_timer(&mut self) {
+        if let Some(tid) = self.confirm_delete_timer.take() {
+            tid.remove();
+        }
+        self.confirm_delete_id = None;
+    }
+
+    pub(super) fn reload_from_disk(&mut self) {
+        match load_lick_catalog(&self.licks_json_path) {
+            Ok(c) => {
+                self.catalog = c;
+                self.error_msg = None;
+            }
+            Err(e) => {
+                eprintln!("lick_library: {e}");
+                self.error_msg = Some(e);
+            }
+        }
+        self.reconcile = reconcile_licks_dir(&self.licks_dir, &self.catalog);
+    }
+
+    pub(super) fn set_error(&mut self, msg: Option<String>) {
+        if let Some(ref m) = msg {
+            eprintln!("lick_library: {m}");
+        }
+        self.error_msg = msg;
+        if let Some(ref lbl) = self.error_lbl {
+            if let Some(ref m) = self.error_msg {
+                lbl.set_text(m);
+                lbl.set_visible(true);
+            } else {
+                lbl.set_text("");
+                lbl.set_visible(false);
+            }
+        }
+    }
+}
+
+pub(super) fn refresh_practice_hub_btn(a: &App) {
+    let Some(ref btn) = a.licks.hub_btn else {
+        return;
+    };
+    if a.dropdowns.is_open(ToolbarDropdown::PracticeHub) {
+        btn.add_css_class("practice-hub-open");
+    } else {
+        btn.remove_css_class("practice-hub-open");
+    }
+}
+
+pub(super) fn build_practice_hub_btn(app: &Rc<RefCell<App>>) -> Button {
+    let btn = Button::with_label("☰ Practice ▾");
+    btn.add_css_class("practice-hub-btn");
+    btn.set_valign(Align::Center);
+    btn.set_focusable(false);
+    btn.set_focus_on_click(false);
+    btn.set_tooltip_text(Some("Practice Routines & Lick Library"));
+    let app_c = app.clone();
+    btn.connect_clicked(move |_| {
+        click_toggle_toolbar_dropdown(&app_c, ToolbarDropdown::PracticeHub);
+    });
+    btn
+}
+
+pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Button) -> gtk4::Box {
+    let drawer = gtk4::Box::new(Orientation::Vertical, 8);
+    drawer.add_css_class("practice-hub-drawer");
+    drawer.set_visible(false);
+
+    // Top header: segmented strip [Routines | Licks] + × close button
+    let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
+    let seg = gtk4::Box::new(Orientation::Horizontal, 2);
+    seg.add_css_class("seg-group");
+    seg.set_hexpand(true);
+
+    let tab_routines = Button::with_label("Routines");
+    tab_routines.add_css_class("seg-btn");
+    tab_routines.add_css_class("lick-tab-btn");
+    tab_routines.set_hexpand(true);
+    tab_routines.set_focusable(false);
+    tab_routines.set_focus_on_click(false);
+
+    let tab_licks = Button::with_label("Licks");
+    tab_licks.add_css_class("seg-btn");
+    tab_licks.add_css_class("lick-tab-btn");
+    tab_licks.add_css_class("seg-on");
+    tab_licks.set_hexpand(true);
+    tab_licks.set_focusable(false);
+    tab_licks.set_focus_on_click(false);
+
+    seg.append(&tab_routines);
+    seg.append(&tab_licks);
+
+    let close_btn = Button::with_label("×");
+    close_btn.add_css_class("edit-del");
+    close_btn.set_focusable(false);
+    close_btn.set_focus_on_click(false);
+    close_btn.set_tooltip_text(Some("Close"));
+    let app_cl = app.clone();
+    close_btn.connect_clicked(move |_| {
+        set_toolbar_dropdown_open(&app_cl, ToolbarDropdown::PracticeHub, false);
+    });
+    hdr.append(&seg);
+    hdr.append(&close_btn);
+    drawer.append(&hdr);
+
+    // Routines empty-state placeholder pane
+    let routines_pane = gtk4::Box::new(Orientation::Vertical, 6);
+    routines_pane.add_css_class("lick-empty-box");
+    routines_pane.set_visible(false);
+    let r_title = Label::builder()
+        .label("Practice Routines")
+        .xalign(0.5)
+        .build();
+    r_title.add_css_class("song-row-title");
+    let r_sub = Label::builder()
+        .label("Structured practice routines & setlists are coming soon.")
+        .xalign(0.5)
+        .wrap(true)
+        .build();
+    r_sub.add_css_class("preset-hint");
+    routines_pane.append(&r_title);
+    routines_pane.append(&r_sub);
+    drawer.append(&routines_pane);
+
+    // Licks pane
+    let licks_pane = gtk4::Box::new(Orientation::Vertical, 6);
+
+    // Top row: Search + ★ favorites + Sort toggle + [+] local file import
+    let top_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let search = Entry::new();
+    search.set_placeholder_text(Some("Search title, key, tag, preset..."));
+    search.add_css_class("lick-search");
+    search.set_hexpand(true);
+    let app_s = app.clone();
+    search.connect_changed(move |ent| {
+        app_s.borrow_mut().licks.filter.search = ent.text().to_string();
+        rebuild_lick_rows(&app_s);
+    });
+
+    let fav_btn = Button::with_label("★");
+    fav_btn.add_css_class("lick-chip");
+    fav_btn.set_focusable(false);
+    fav_btn.set_focus_on_click(false);
+    fav_btn.set_tooltip_text(Some("Show favorites only"));
+    let app_f = app.clone();
+    fav_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_f.borrow_mut();
+            a.licks.filter.favorites_only = !a.licks.filter.favorites_only;
+        }
+        rebuild_lick_rows(&app_f);
+    });
+
+    let sort_btn = Button::with_label("Newest");
+    sort_btn.add_css_class("lick-chip");
+    sort_btn.set_focusable(false);
+    sort_btn.set_focus_on_click(false);
+    sort_btn.set_tooltip_text(Some("Cycle sort order (Newest / Title / BPM)"));
+    let app_so = app.clone();
+    sort_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_so.borrow_mut();
+            a.licks.sort = a.licks.sort.next();
+        }
+        rebuild_lick_rows(&app_so);
+    });
+
+    let add_btn = Button::with_label("+");
+    add_btn.add_css_class("lick-add-btn");
+    add_btn.set_focusable(false);
+    add_btn.set_focus_on_click(false);
+    add_btn.set_tooltip_text(Some("Import audio file as Lick"));
+    let app_im = app.clone();
+    add_btn.connect_clicked(move |_| open_import_lick_dialog(&app_im));
+
+    top_row.append(&search);
+    top_row.append(&fav_btn);
+    top_row.append(&sort_btn);
+    top_row.append(&add_btn);
+    licks_pane.append(&top_row);
+
+    // Filter row: All | Bass | Guitar + scrollable #tag chips
+    let filter_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let inst_all = Button::with_label("All");
+    let inst_bass = Button::with_label("Bass");
+    let inst_guitar = Button::with_label("Guitar");
+    for (btn, target) in [
+        (&inst_all, None),
+        (&inst_bass, Some(LickInstrument::Bass)),
+        (&inst_guitar, Some(LickInstrument::Guitar)),
+    ] {
+        btn.add_css_class("lick-chip");
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        let app_i = app.clone();
+        btn.connect_clicked(move |_| {
+            app_i.borrow_mut().licks.filter.instrument = target;
+            rebuild_lick_rows(&app_i);
+        });
+        filter_row.append(btn);
+    }
+
+    let tag_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Automatic)
+        .vscrollbar_policy(PolicyType::Never)
+        .hexpand(true)
+        .build();
+    let tag_chips_box = gtk4::Box::new(Orientation::Horizontal, 3);
+    tag_scroll.set_child(Some(&tag_chips_box));
+    filter_row.append(&tag_scroll);
+    licks_pane.append(&filter_row);
+
+    // Conditional unindexed files banner
+    let unindexed_banner = gtk4::Box::new(Orientation::Horizontal, 6);
+    unindexed_banner.add_css_class("lick-banner");
+    unindexed_banner.set_visible(false);
+    let unindexed_lbl = Label::builder().label("").xalign(0.0).hexpand(true).build();
+    unindexed_lbl.add_css_class("lick-banner-lbl");
+    let import_unindexed_btn = Button::with_label("Import");
+    import_unindexed_btn.add_css_class("lick-banner-btn");
+    import_unindexed_btn.set_focusable(false);
+    import_unindexed_btn.set_focus_on_click(false);
+    let app_ui = app.clone();
+    import_unindexed_btn.connect_clicked(move |_| {
+        let res = {
+            let mut a = app_ui.borrow_mut();
+            let files = a.licks.reconcile.unindexed_files.clone();
+            let dir = a.licks.licks_dir.clone();
+            let json = a.licks.licks_json_path.clone();
+            let dec = a.licks.decoder.clone();
+            let r = import_unindexed_files(&dir, &json, &mut a.licks.catalog, &files, dec.as_ref());
+            if r.is_ok() {
+                a.licks.reconcile = reconcile_licks_dir(&dir, &a.licks.catalog);
+                a.licks.set_error(None);
+            }
+            r
+        };
+        if let Err(e) = res {
+            app_ui.borrow_mut().licks.set_error(Some(e));
+        }
+        rebuild_lick_rows(&app_ui);
+    });
+    unindexed_banner.append(&unindexed_lbl);
+    unindexed_banner.append(&import_unindexed_btn);
+    licks_pane.append(&unindexed_banner);
+
+    // Inline error label
+    let error_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
+    error_lbl.add_css_class("pset-err-lbl");
+    error_lbl.set_visible(false);
+    licks_pane.append(&error_lbl);
+
+    // Scrollable Lick rows container
+    let rows_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .max_content_height(380)
+        .propagate_natural_height(true)
+        .build();
+    let rows_box = gtk4::Box::new(Orientation::Vertical, 5);
+    rows_scroll.set_child(Some(&rows_box));
+    licks_pane.append(&rows_scroll);
+    drawer.append(&licks_pane);
+
+    // Tab switching
+    let app_tr = app.clone();
+    tab_routines.connect_clicked(move |_| {
+        {
+            let mut a = app_tr.borrow_mut();
+            a.licks.stop_preview();
+            a.licks.tab = LickHubTab::Routines;
+        }
+        sync_practice_hub_tabs(&app_tr.borrow());
+    });
+    let app_tl = app.clone();
+    tab_licks.connect_clicked(move |_| {
+        app_tl.borrow_mut().licks.tab = LickHubTab::Licks;
+        sync_practice_hub_tabs(&app_tl.borrow());
+        rebuild_lick_rows(&app_tl);
+    });
+
+    {
+        let mut a = app.borrow_mut();
+        a.licks.tab_routines_btn = Some(tab_routines);
+        a.licks.tab_licks_btn = Some(tab_licks);
+        a.licks.routines_pane = Some(routines_pane);
+        a.licks.licks_pane = Some(licks_pane);
+        a.licks.search_entry = Some(search);
+        a.licks.fav_chip_btn = Some(fav_btn);
+        a.licks.sort_btn = Some(sort_btn);
+        a.licks.inst_all_btn = Some(inst_all);
+        a.licks.inst_bass_btn = Some(inst_bass);
+        a.licks.inst_guitar_btn = Some(inst_guitar);
+        a.licks.tag_chips_box = Some(tag_chips_box);
+        a.licks.unindexed_banner = Some(unindexed_banner);
+        a.licks.unindexed_lbl = Some(unindexed_lbl);
+        a.licks.error_lbl = Some(error_lbl);
+        a.licks.rows_box = Some(rows_box);
+    }
+
+    drawer
+}
+
+fn sync_practice_hub_tabs(a: &App) {
+    let is_licks = a.licks.tab == LickHubTab::Licks;
+    if let Some(ref b) = a.licks.tab_routines_btn {
+        if !is_licks {
+            b.add_css_class("seg-on");
+        } else {
+            b.remove_css_class("seg-on");
+        }
+    }
+    if let Some(ref b) = a.licks.tab_licks_btn {
+        if is_licks {
+            b.add_css_class("seg-on");
+        } else {
+            b.remove_css_class("seg-on");
+        }
+    }
+    if let Some(ref p) = a.licks.routines_pane {
+        p.set_visible(!is_licks);
+    }
+    if let Some(ref p) = a.licks.licks_pane {
+        p.set_visible(is_licks);
+    }
+}
+
+pub(super) fn on_practice_hub_open(app: &Rc<RefCell<App>>) {
+    {
+        let mut a = app.borrow_mut();
+        a.licks.reload_from_disk();
+        sync_practice_hub_tabs(&a);
+    }
+    rebuild_lick_rows(app);
+}
+
+pub(super) fn on_practice_hub_close(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    a.licks.stop_preview();
+    a.licks.cancel_delete_timer();
+}
+
+pub(super) fn handle_lick_preview_event(app: &Rc<RefCell<App>>, ev: LickPreviewEvent) {
+    match ev {
+        LickPreviewEvent::Finished { seq, .. } => {
+            app.borrow_mut().licks.preview.clear_if_finished(seq);
+        }
+        LickPreviewEvent::Error { seq, message, .. } => {
+            let mut a = app.borrow_mut();
+            a.licks.preview.clear_if_finished(seq);
+            a.licks
+                .set_error(Some(format!("Preview failed: {message}")));
+        }
+    }
+    rebuild_lick_rows(app);
+}
+
+fn open_import_lick_dialog(app: &Rc<RefCell<App>>) {
+    let win = app.borrow().win.clone();
+    let filter = gtk4::FileFilter::new();
+    filter.set_name(Some("Audio files (flac, wav, mp3, ogg, m4a, opus)"));
+    for ext in SUPPORTED_AUDIO_EXTENSIONS {
+        filter.add_pattern(&format!("*.{ext}"));
+        filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
+    }
+    let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+    filters.append(&filter);
+    let dialog = gtk4::FileDialog::builder()
+        .title("Import Audio File as Lick")
+        .filters(&filters)
+        .default_filter(&filter)
+        .build();
+    let app_d = app.clone();
+    dialog.open(Some(&win), gtk4::gio::Cancellable::NONE, move |res| {
+        let Ok(file) = res else {
+            return;
+        };
+        let Some(src_path) = file.path() else {
+            return;
+        };
+        let result = {
+            let mut a = app_d.borrow_mut();
+            let dir = a.licks.licks_dir.clone();
+            let json = a.licks.licks_json_path.clone();
+            let dec = a.licks.decoder.clone();
+            let r = import_local_lick(&dir, &json, &mut a.licks.catalog, &src_path, dec.as_ref());
+            if r.is_ok() {
+                a.licks.reconcile = reconcile_licks_dir(&dir, &a.licks.catalog);
+                a.licks.set_error(None);
+            }
+            r
+        };
+        match result {
+            Ok(lick) => {
+                app_d.borrow_mut().licks.expanded_edit_id = Some(lick.id);
+                rebuild_lick_rows(&app_d);
+            }
+            Err(e) => {
+                app_d.borrow_mut().licks.set_error(Some(e));
+            }
+        }
+    });
+}
+
+fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
+    let was_same = {
+        let mut a = app.borrow_mut();
+        if a.licks.preview.active_lick_id() == Some(lick.id.as_str()) {
+            a.licks.stop_preview();
+            true
+        } else {
+            false
+        }
+    };
+    if was_same {
+        rebuild_lick_rows(app);
+        return;
+    }
+
+    // Starting preview auto-pauses active MpvPlayer playback without unloading Song or switching BIAS Preset.
+    let err = {
+        let mut a = app.borrow_mut();
+        if a.player.snapshot().playing {
+            a.player.pause();
+            a.cur_playing = false;
+        }
+        let path = a.licks.licks_dir.join(&lick.file);
+        let emit = a.licks.preview_emit.clone();
+        let res = a.licks.preview.start(lick.id.clone(), path, move |ev| {
+            if let Some(ref e) = emit {
+                e(ev);
+            }
+        });
+        if res.is_ok() {
+            a.licks.set_error(None);
+        }
+        res.err()
+    };
+    if let Some(e) = err {
+        app.borrow_mut()
+            .licks
+            .set_error(Some(format!("Preview failed: {e}")));
+    }
+    rebuild_lick_rows(app);
+}
+
+fn start_delete_confirm(app: &Rc<RefCell<App>>, lick_id: String) {
+    let already_armed = {
+        let a = app.borrow();
+        a.licks.confirm_delete_id.as_deref() == Some(lick_id.as_str())
+    };
+    if already_armed {
+        let res = {
+            let mut a = app.borrow_mut();
+            a.licks.cancel_delete_timer();
+            if a.licks.preview.active_lick_id() == Some(lick_id.as_str()) {
+                a.licks.stop_preview();
+            }
+            let dir = a.licks.licks_dir.clone();
+            let json = a.licks.licks_json_path.clone();
+            let r = delete_lick(&dir, &json, &mut a.licks.catalog, &lick_id);
+            if r.is_ok() {
+                a.licks.reconcile = reconcile_licks_dir(&dir, &a.licks.catalog);
+                if a.licks.expanded_edit_id.as_deref() == Some(lick_id.as_str()) {
+                    a.licks.expanded_edit_id = None;
+                }
+                a.licks.set_error(None);
+            }
+            r
+        };
+        if let Err(e) = res {
+            app.borrow_mut().licks.set_error(Some(e));
+        }
+        rebuild_lick_rows(app);
+        return;
+    }
+
+    {
+        let mut a = app.borrow_mut();
+        a.licks.cancel_delete_timer();
+        a.licks.confirm_delete_id = Some(lick_id.clone());
+        let app_t = app.clone();
+        let lid_t = lick_id;
+        let tid = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(DELETE_CONFIRM_TIMEOUT_MS),
+            move || {
+                {
+                    let mut a = app_t.borrow_mut();
+                    a.licks.confirm_delete_timer = None;
+                    if a.licks.confirm_delete_id.as_deref() == Some(lid_t.as_str()) {
+                        a.licks.confirm_delete_id = None;
+                    }
+                }
+                rebuild_lick_rows(&app_t);
+            },
+        );
+        a.licks.confirm_delete_timer = Some(tid);
+    }
+    rebuild_lick_rows(app);
+}
+
+pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
+    let (
+        views,
+        all_tags,
+        active_preview_id,
+        expanded_id,
+        confirm_del_id,
+        fav_on,
+        sort_lbl,
+        inst,
+        unindexed_count,
+        err_msg,
+        song_titles,
+    ) = {
+        let a = app.borrow();
+        let mut song_titles = std::collections::HashMap::new();
+        for s in a.catalog.list_repertoire_songs() {
+            song_titles.insert(s.slug, s.title);
+        }
+        let views = filter_and_sort_licks(
+            &a.licks.catalog,
+            &a.licks.reconcile.missing_ids,
+            &a.licks.filter,
+            a.licks.sort,
+            &song_titles,
+        );
+        let tags = collect_catalog_tags(&a.licks.catalog);
+        (
+            views,
+            tags,
+            a.licks.preview.active_lick_id().map(|s| s.to_string()),
+            a.licks.expanded_edit_id.clone(),
+            a.licks.confirm_delete_id.clone(),
+            a.licks.filter.favorites_only,
+            a.licks.sort.label(),
+            a.licks.filter.instrument,
+            a.licks.reconcile.unindexed_files.len(),
+            a.licks.error_msg.clone(),
+            song_titles,
+        )
+    };
+
+    // Refresh filter chips & banners
+    let (rows_box, tag_chips_box) = {
+        let a = app.borrow();
+        if let Some(ref b) = a.licks.fav_chip_btn {
+            if fav_on {
+                b.add_css_class("lick-chip-on");
+            } else {
+                b.remove_css_class("lick-chip-on");
+            }
+        }
+        if let Some(ref b) = a.licks.sort_btn {
+            b.set_label(sort_lbl);
+        }
+        for (btn, target) in [
+            (&a.licks.inst_all_btn, None),
+            (&a.licks.inst_bass_btn, Some(LickInstrument::Bass)),
+            (&a.licks.inst_guitar_btn, Some(LickInstrument::Guitar)),
+        ] {
+            if let Some(b) = btn {
+                if inst == target {
+                    b.add_css_class("lick-chip-on");
+                } else {
+                    b.remove_css_class("lick-chip-on");
+                }
+            }
+        }
+        if let (Some(banner), Some(lbl)) = (&a.licks.unindexed_banner, &a.licks.unindexed_lbl) {
+            if unindexed_count > 0 {
+                lbl.set_text(&format!(
+                    "{unindexed_count} unindexed file(s) in licks/ — Import"
+                ));
+                banner.set_visible(true);
+            } else {
+                banner.set_visible(false);
+            }
+        }
+        if let Some(ref lbl) = a.licks.error_lbl {
+            if let Some(m) = err_msg.as_deref() {
+                lbl.set_text(m);
+                lbl.set_visible(true);
+            } else {
+                lbl.set_visible(false);
+            }
+        }
+        (a.licks.rows_box.clone(), a.licks.tag_chips_box.clone())
+    };
+
+    if let Some(tbox) = tag_chips_box {
+        clear_box(&tbox);
+        let active_tag = app.borrow().licks.filter.tag.clone();
+        for tag in all_tags {
+            let b = Button::with_label(&format!("#{tag}"));
+            b.add_css_class("lick-chip");
+            if active_tag.as_deref() == Some(tag.as_str()) {
+                b.add_css_class("lick-chip-on");
+            }
+            b.set_focusable(false);
+            b.set_focus_on_click(false);
+            let app_t = app.clone();
+            let t_s = tag.clone();
+            b.connect_clicked(move |_| {
+                {
+                    let mut a = app_t.borrow_mut();
+                    if a.licks.filter.tag.as_deref() == Some(t_s.as_str()) {
+                        a.licks.filter.tag = None;
+                    } else {
+                        a.licks.filter.tag = Some(t_s.clone());
+                    }
+                }
+                rebuild_lick_rows(&app_t);
+            });
+            tbox.append(&b);
+        }
+    }
+
+    let Some(rows_box) = rows_box else {
+        return;
+    };
+    clear_box(&rows_box);
+
+    if views.is_empty() {
+        let empty = Label::builder()
+            .label("No licks match. Click + to import an audio file.")
+            .xalign(0.5)
+            .wrap(true)
+            .build();
+        empty.add_css_class("lick-empty-lbl");
+        rows_box.append(&empty);
+        return;
+    }
+
+    for view in views {
+        let lick = view.lick;
+        let missing = view.missing_file;
+        let is_previewing = active_preview_id.as_deref() == Some(lick.id.as_str());
+        let is_editing = expanded_id.as_deref() == Some(lick.id.as_str());
+        let is_confirm_del = confirm_del_id.as_deref() == Some(lick.id.as_str());
+
+        let card = gtk4::Box::new(Orientation::Vertical, 4);
+        card.add_css_class("lick-row");
+
+        // Header line: Title + icon actions
+        let hdr = gtk4::Box::new(Orientation::Horizontal, 4);
+        let title_btn = Button::with_label(&lick.title);
+        title_btn.add_css_class("lick-title-btn");
+        title_btn.set_hexpand(true);
+        title_btn.set_focusable(false);
+        title_btn.set_focus_on_click(false);
+        if let Some(ch) = title_btn.child().and_then(|c| c.downcast::<Label>().ok()) {
+            ch.set_xalign(0.0);
+            ch.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        }
+        let app_tb = app.clone();
+        let lid_tb = lick.id.clone();
+        title_btn.connect_clicked(move |_| {
+            {
+                let mut a = app_tb.borrow_mut();
+                if a.licks.expanded_edit_id.as_deref() == Some(lid_tb.as_str()) {
+                    a.licks.expanded_edit_id = None;
+                } else {
+                    a.licks.expanded_edit_id = Some(lid_tb.clone());
+                }
+            }
+            rebuild_lick_rows(&app_tb);
+        });
+        hdr.append(&title_btn);
+
+        let fav_btn = Button::with_label(if lick.favorite { "★" } else { "☆" });
+        fav_btn.add_css_class("lick-icon-btn");
+        if lick.favorite {
+            fav_btn.add_css_class("lick-fav-on");
+        }
+        fav_btn.set_focusable(false);
+        fav_btn.set_focus_on_click(false);
+        fav_btn.set_tooltip_text(Some("Toggle favorite"));
+        let app_fv = app.clone();
+        let lid_fv = lick.id.clone();
+        fav_btn.connect_clicked(move |_| {
+            let res = {
+                let mut a = app_fv.borrow_mut();
+                let json = a.licks.licks_json_path.clone();
+                toggle_lick_favorite(&json, &mut a.licks.catalog, &lid_fv)
+            };
+            if let Err(e) = res {
+                app_fv.borrow_mut().licks.set_error(Some(e));
+            }
+            rebuild_lick_rows(&app_fv);
+        });
+        hdr.append(&fav_btn);
+
+        let prev_btn = Button::with_label(if is_previewing { "■" } else { "▶" });
+        prev_btn.add_css_class("lick-icon-btn");
+        if is_previewing {
+            prev_btn.add_css_class("lick-prev-on");
+        }
+        prev_btn.set_sensitive(!missing);
+        prev_btn.set_focusable(false);
+        prev_btn.set_focus_on_click(false);
+        prev_btn.set_tooltip_text(Some(if missing {
+            "Audio file missing"
+        } else if is_previewing {
+            "Stop preview"
+        } else {
+            "Quick preview (1×)"
+        }));
+        let app_pv = app.clone();
+        let lick_pv = lick.clone();
+        prev_btn.connect_clicked(move |_| toggle_preview_lick(&app_pv, &lick_pv));
+        hdr.append(&prev_btn);
+
+        let load_btn = Button::with_label("⏶");
+        load_btn.add_css_class("lick-icon-btn");
+        load_btn.set_sensitive(!missing);
+        load_btn.set_focusable(false);
+        load_btn.set_focus_on_click(false);
+        load_btn.set_tooltip_text(Some(if missing {
+            "Audio file missing"
+        } else {
+            "Load in Player (Lick Mode)"
+        }));
+        let app_ld = app.clone();
+        let lick_ld = lick.clone();
+        load_btn.connect_clicked(move |_| enter_lick_mode(&app_ld, &lick_ld));
+        hdr.append(&load_btn);
+
+        let edit_btn = Button::with_label("✎");
+        edit_btn.add_css_class("lick-icon-btn");
+        if is_editing {
+            edit_btn.add_css_class("lick-chip-on");
+        }
+        edit_btn.set_focusable(false);
+        edit_btn.set_focus_on_click(false);
+        edit_btn.set_tooltip_text(Some("Edit metadata"));
+        let app_ed = app.clone();
+        let lid_ed = lick.id.clone();
+        edit_btn.connect_clicked(move |_| {
+            {
+                let mut a = app_ed.borrow_mut();
+                if a.licks.expanded_edit_id.as_deref() == Some(lid_ed.as_str()) {
+                    a.licks.expanded_edit_id = None;
+                } else {
+                    a.licks.expanded_edit_id = Some(lid_ed.clone());
+                }
+            }
+            rebuild_lick_rows(&app_ed);
+        });
+        hdr.append(&edit_btn);
+
+        let del_btn = Button::with_label(if is_confirm_del { "Delete?" } else { "×" });
+        del_btn.add_css_class(if is_confirm_del {
+            "lick-del-confirm"
+        } else {
+            "edit-del"
+        });
+        del_btn.set_focusable(false);
+        del_btn.set_focus_on_click(false);
+        del_btn.set_tooltip_text(Some(if is_confirm_del {
+            "Click again to permanently delete"
+        } else {
+            "Delete Lick"
+        }));
+        let app_dl = app.clone();
+        let lid_dl = lick.id.clone();
+        del_btn.connect_clicked(move |_| start_delete_confirm(&app_dl, lid_dl.clone()));
+        hdr.append(&del_btn);
+
+        card.append(&hdr);
+
+        // Meta line
+        let meta = gtk4::Box::new(Orientation::Horizontal, 4);
+        meta.add_css_class("lick-meta");
+        if let Some(inst) = lick.instrument {
+            let b = Label::builder().label(inst.label()).build();
+            b.add_css_class("song-pill");
+            meta.append(&b);
+        }
+        if missing {
+            let b = Label::builder().label("Missing file").build();
+            b.add_css_class("lick-badge-missing");
+            meta.append(&b);
+        } else {
+            let b = Label::builder()
+                .label(format!("{:.1}s", lick.duration_s))
+                .build();
+            b.add_css_class("song-row-dur");
+            meta.append(&b);
+        }
+        if let Some(ref t) = lick.tuning {
+            let l = Label::builder().label(t).build();
+            l.add_css_class("song-pill");
+            meta.append(&l);
+        }
+        if let Some(ref k) = lick.key {
+            let l = Label::builder().label(k).build();
+            l.add_css_class("song-pill");
+            meta.append(&l);
+        }
+        if let Some(bpm) = lick.bpm {
+            let l = Label::builder().label(format!("{bpm} BPM")).build();
+            l.add_css_class("song-pill");
+            meta.append(&l);
+        }
+        if let Some(ref pn) = lick.preset_name {
+            let l = Label::builder().label(pn).build();
+            l.add_css_class("lick-badge-preset");
+            meta.append(&l);
+        }
+        for tag in &lick.tags {
+            let l = Label::builder().label(format!("#{tag}")).build();
+            l.add_css_class("lick-tag-lbl");
+            meta.append(&l);
+        }
+        card.append(&meta);
+
+        // Inline accordion edit panel
+        if is_editing {
+            card.append(&build_inline_editor(app, &lick, &song_titles));
+        }
+
+        rows_box.append(&card);
+    }
+}
+
+fn build_inline_editor(
+    app: &Rc<RefCell<App>>,
+    lick: &Lick,
+    song_titles: &std::collections::HashMap<String, String>,
+) -> gtk4::Box {
+    let ed = gtk4::Box::new(Orientation::Vertical, 5);
+    ed.add_css_class("lick-editor");
+
+    let title_ent = Entry::builder()
+        .text(&lick.title)
+        .placeholder_text("Title")
+        .build();
+    title_ent.add_css_class("lick-edit-entry");
+    ed.append(&title_ent);
+
+    let inst_state = Rc::new(Cell::new(lick.instrument));
+    let inst_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let i_none = Button::with_label("Unset");
+    let i_bass = Button::with_label("Bass");
+    let i_guitar = Button::with_label("Guitar");
+    let i_buttons = vec![
+        (None, i_none.clone()),
+        (Some(LickInstrument::Bass), i_bass.clone()),
+        (Some(LickInstrument::Guitar), i_guitar.clone()),
+    ];
+    for (val, b) in &i_buttons {
+        b.add_css_class("lick-chip");
+        if *val == lick.instrument {
+            b.add_css_class("lick-chip-on");
+        }
+        b.set_focusable(false);
+        b.set_focus_on_click(false);
+        let st_c = inst_state.clone();
+        let all_b = i_buttons.clone();
+        let v = *val;
+        b.connect_clicked(move |_| {
+            st_c.set(v);
+            for (bv, bb) in &all_b {
+                if *bv == v {
+                    bb.add_css_class("lick-chip-on");
+                } else {
+                    bb.remove_css_class("lick-chip-on");
+                }
+            }
+        });
+        inst_row.append(b);
+    }
+    ed.append(&inst_row);
+
+    let meta_grid = gtk4::Box::new(Orientation::Horizontal, 4);
+    let tuning_ent = Entry::builder()
+        .text(lick.tuning.as_deref().unwrap_or(""))
+        .placeholder_text("Tuning")
+        .hexpand(true)
+        .build();
+    tuning_ent.add_css_class("lick-edit-entry");
+    let key_ent = Entry::builder()
+        .text(lick.key.as_deref().unwrap_or(""))
+        .placeholder_text("Key")
+        .width_chars(6)
+        .build();
+    key_ent.add_css_class("lick-edit-entry");
+    let bpm_ent = Entry::builder()
+        .text(lick.bpm.map(|b| b.to_string()).unwrap_or_default())
+        .placeholder_text("BPM")
+        .width_chars(5)
+        .build();
+    bpm_ent.add_css_class("lick-edit-entry");
+    meta_grid.append(&tuning_ent);
+    meta_grid.append(&key_ent);
+    meta_grid.append(&bpm_ent);
+    ed.append(&meta_grid);
+
+    let tags_ent = Entry::builder()
+        .text(lick.tags.join(", "))
+        .placeholder_text("Tags (comma separated)")
+        .build();
+    tags_ent.add_css_class("lick-edit-entry");
+    ed.append(&tags_ent);
+
+    let notes_ent = Entry::builder()
+        .text(&lick.notes)
+        .placeholder_text("Notes")
+        .build();
+    notes_ent.add_css_class("lick-edit-entry");
+    ed.append(&notes_ent);
+
+    // Preset & Song link chips
+    let preset_state = Rc::new(RefCell::new((
+        lick.preset_uuid.clone(),
+        lick.preset_name.clone(),
+    )));
+    let song_state = Rc::new(RefCell::new(lick.song_slug.clone()));
+
+    let links_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let preset_lbl = Label::builder()
+        .label(
+            lick.preset_name
+                .as_deref()
+                .map(|n| format!("Preset: {n}"))
+                .unwrap_or_else(|| "Preset: none".to_string()),
+        )
+        .xalign(0.0)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .hexpand(true)
+        .build();
+    preset_lbl.add_css_class("preset-hint");
+    let link_preset_btn = Button::with_label("Link current");
+    link_preset_btn.add_css_class("lick-chip");
+    link_preset_btn.set_focusable(false);
+    link_preset_btn.set_focus_on_click(false);
+    let app_lp = app.clone();
+    let ps_lp = preset_state.clone();
+    let pl_lp = preset_lbl.clone();
+    link_preset_btn.connect_clicked(move |_| {
+        let cur = {
+            let a = app_lp.borrow();
+            match a.setup_session.active_setup() {
+                ActiveSetup::StandalonePreset { uuid, name, .. } => {
+                    Some((uuid.clone(), name.clone()))
+                }
+                ActiveSetup::PresetSet { set: ps, .. } => ps
+                    .member_uuids
+                    .first()
+                    .map(|u| (u.clone(), ps.label.clone())),
+                ActiveSetup::NoPreset => None,
+            }
+        };
+        if let Some((u, n)) = cur {
+            pl_lp.set_text(&format!("Preset: {n}"));
+            *ps_lp.borrow_mut() = (Some(u), Some(n));
+        }
+    });
+    let clear_preset_btn = Button::with_label("×");
+    clear_preset_btn.add_css_class("edit-del");
+    clear_preset_btn.set_focusable(false);
+    clear_preset_btn.set_focus_on_click(false);
+    let ps_cp = preset_state.clone();
+    let pl_cp = preset_lbl.clone();
+    clear_preset_btn.connect_clicked(move |_| {
+        *ps_cp.borrow_mut() = (None, None);
+        pl_cp.set_text("Preset: none");
+    });
+    links_row.append(&preset_lbl);
+    links_row.append(&link_preset_btn);
+    links_row.append(&clear_preset_btn);
+    ed.append(&links_row);
+
+    let song_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let song_lbl = Label::builder()
+        .label(
+            lick.song_slug
+                .as_deref()
+                .map(|slug| {
+                    let title = song_titles.get(slug).map(String::as_str).unwrap_or(slug);
+                    format!("Song: {title}")
+                })
+                .unwrap_or_else(|| "Song: none".to_string()),
+        )
+        .xalign(0.0)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .hexpand(true)
+        .build();
+    song_lbl.add_css_class("preset-hint");
+    let link_song_btn = Button::with_label("Link current");
+    link_song_btn.add_css_class("lick-chip");
+    link_song_btn.set_focusable(false);
+    link_song_btn.set_focus_on_click(false);
+    let app_ls = app.clone();
+    let ss_ls = song_state.clone();
+    let sl_ls = song_lbl.clone();
+    link_song_btn.connect_clicked(move |_| {
+        let cur = {
+            let a = app_ls.borrow();
+            a.setup_session
+                .song()
+                .map(|s| (s.slug.clone(), s.title.clone()))
+        };
+        if let Some((slug, title)) = cur {
+            sl_ls.set_text(&format!("Song: {title}"));
+            *ss_ls.borrow_mut() = Some(slug);
+        }
+    });
+    let clear_song_btn = Button::with_label("×");
+    clear_song_btn.add_css_class("edit-del");
+    clear_song_btn.set_focusable(false);
+    clear_song_btn.set_focus_on_click(false);
+    let ss_cs = song_state.clone();
+    let sl_cs = song_lbl.clone();
+    clear_song_btn.connect_clicked(move |_| {
+        *ss_cs.borrow_mut() = None;
+        sl_cs.set_text("Song: none");
+    });
+    song_row.append(&song_lbl);
+    song_row.append(&link_song_btn);
+    song_row.append(&clear_song_btn);
+    ed.append(&song_row);
+
+    // Save / Cancel row
+    let actions = gtk4::Box::new(Orientation::Horizontal, 6);
+    actions.set_halign(Align::End);
+    let cancel_btn = Button::with_label("Cancel");
+    cancel_btn.add_css_class("lick-chip");
+    cancel_btn.set_focusable(false);
+    cancel_btn.set_focus_on_click(false);
+    let app_cn = app.clone();
+    cancel_btn.connect_clicked(move |_| {
+        app_cn.borrow_mut().licks.expanded_edit_id = None;
+        rebuild_lick_rows(&app_cn);
+    });
+
+    let save_btn = Button::with_label("Save");
+    save_btn.add_css_class("lick-save-btn");
+    save_btn.set_focusable(false);
+    save_btn.set_focus_on_click(false);
+    let app_sv = app.clone();
+    let lid_sv = lick.id.clone();
+    let fav_sv = lick.favorite;
+    save_btn.connect_clicked(move |_| {
+        let bpm = bpm_ent.text().trim().parse::<u16>().ok().filter(|&b| b > 0);
+        let (pu, pn) = preset_state.borrow().clone();
+        let patch = LickMetadataPatch {
+            title: title_ent.text().to_string(),
+            instrument: inst_state.get(),
+            tuning: Some(tuning_ent.text().to_string()),
+            key: Some(key_ent.text().to_string()),
+            bpm,
+            tags: parse_tags_csv(&tags_ent.text()),
+            notes: notes_ent.text().to_string(),
+            favorite: fav_sv,
+            preset_uuid: pu,
+            preset_name: pn,
+            song_slug: song_state.borrow().clone(),
+        };
+        let res = {
+            let mut a = app_sv.borrow_mut();
+            let json = a.licks.licks_json_path.clone();
+            let r = update_lick_metadata(&json, &mut a.licks.catalog, &lid_sv, patch);
+            if let Ok(ref updated) = r {
+                a.licks.expanded_edit_id = None;
+                a.licks.set_error(None);
+                if a.licks
+                    .active_lick
+                    .as_ref()
+                    .is_some_and(|l| l.id == updated.id)
+                {
+                    a.licks.active_lick = Some(updated.clone());
+                }
+            }
+            r
+        };
+        if let Err(e) = res {
+            app_sv.borrow_mut().licks.set_error(Some(e));
+        } else {
+            apply_lick_mode_chrome(&app_sv.borrow());
+        }
+        rebuild_lick_rows(&app_sv);
+    });
+    actions.append(&cancel_btn);
+    actions.append(&save_btn);
+    ed.append(&actions);
+    ed
+}
+
+pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
+    let audio_path = {
+        let a = app.borrow();
+        a.licks.licks_dir.join(&lick.file)
+    };
+    if !audio_path.is_file() {
+        app.borrow_mut()
+            .licks
+            .set_error(Some(format!("Missing audio file: {}", lick.file)));
+        rebuild_lick_rows(app);
+        return;
+    }
+
+    // Close PracticeHub popover & stop any active preview.
+    set_toolbar_dropdown_open(app, ToolbarDropdown::PracticeHub, false);
+
+    let midi_to_send = {
+        let mut a = app.borrow_mut();
+        a.licks.stop_preview();
+
+        // Capture return context ONLY when transitioning Song -> Lick.
+        let current_song_ctx = a.setup_session.song().map(|s| {
+            let (preset_uuid, preset_set_id) = match a.setup_session.active_setup() {
+                ActiveSetup::StandalonePreset { uuid, .. } => (Some(uuid.clone()), None),
+                ActiveSetup::PresetSet { set: ps, .. } => (None, Some(ps.id.clone())),
+                ActiveSetup::NoPreset => (None, None),
+            };
+            LickReturnContext {
+                song_slug: s.slug.clone(),
+                song_title: s.title.clone(),
+                playhead_s: a.cur_pos,
+                preset_uuid,
+                preset_set_id,
+            }
+        });
+        let existing = a.licks.return_context.take();
+        a.licks.return_context = enter_lick_mode_context(existing, current_song_ctx);
+
+        if a.licks.active_lick.is_none() {
+            a.licks.saved_song_mode_before_lick = Some(a.cur_mode.clone());
+        }
+        a.licks.active_lick = Some(lick.clone());
+
+        // Clear persisted song loops view state & use ephemeral session-only A-B loop with full-Lick repeat default.
+        a.saved_loops.clear();
+        a.selected_loop_id = None;
+        a.loop_enabled = false;
+        a.licks.ephemeral_loop = None;
+
+        // Load single audio file into MpvPlayer with full-Lick repeat enabled by default.
+        let mut tracks = BTreeMap::new();
+        tracks.insert("full".to_string(), audio_path.to_string_lossy().to_string());
+        let dur = lick.duration_s.max(0.1);
+        a.player
+            .load_song(&format!("lick:{}", lick.id), tracks, dur);
+        a.player.clear_ab_loop(true);
+        a.cur_dur = dur;
+        a.cur_pos = 0.0;
+        a.cur_playing = false;
+        a.cur_mode = "full".to_string();
+
+        // Switch BIAS Preset if linked & present in library, skipping redundant MIDI send.
+        let already_active_uuid = match a.setup_session.active_setup() {
+            ActiveSetup::StandalonePreset { uuid, .. } => Some(uuid.as_str()),
+            _ => None,
+        };
+        if let Some(ref target_uuid) = lick.preset_uuid
+            && already_active_uuid != Some(target_uuid.as_str())
+        {
+            let all = BiasLibrary::global().list_presets();
+            all.iter()
+                .find(|p| p.uuid == *target_uuid)
+                .map(|preset| SwitchTarget {
+                    preset_uuid: preset.uuid.clone(),
+                    local_scene: Some(1),
+                })
+        } else {
+            None
+        }
+    };
+
+    if let Some(target) = midi_to_send {
+        send_target(target);
+    }
+
+    let a = app.borrow();
+    apply_lick_mode_chrome(&a);
+    refresh_player_widgets(&a);
+}
+
+pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
+    let ctx = {
+        let mut a = app.borrow_mut();
+        a.licks.stop_preview();
+        a.licks.active_lick = None;
+        a.licks.return_context.take()
+    };
+    let Some(ctx) = ctx else {
+        apply_lick_mode_chrome(&app.borrow());
+        return;
+    };
+
+    let plan = {
+        let mut a = app.borrow_mut();
+        let all_presets = BiasLibrary::global().list_presets();
+        a.run_setup_transition(|session, catalog| {
+            if let Some(ref set_id) = ctx.preset_set_id
+                && let Some(ps) = catalog
+                    .list_playable_songs(&all_presets)
+                    .into_iter()
+                    .find(|s| s.slug == ctx.song_slug)
+                    .and_then(|s| s.preset_sets.into_iter().find(|p| p.id == *set_id))
+            {
+                let member0_bank = ps
+                    .member_uuids
+                    .first()
+                    .and_then(|u| all_presets.iter().find(|p| p.uuid == *u))
+                    .map(|p| p.bank.clone())
+                    .unwrap_or_default();
+                return session.select_preset_set(
+                    catalog,
+                    &all_presets,
+                    &ctx.song_slug,
+                    ps,
+                    member0_bank,
+                    |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
+                );
+            }
+            if let Some(ref pu) = ctx.preset_uuid
+                && let Some(preset) = all_presets.iter().find(|p| p.uuid == *pu).cloned()
+            {
+                return session.select_standalone_preset(
+                    catalog,
+                    &all_presets,
+                    &ctx.song_slug,
+                    preset,
+                    |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
+                );
+            }
+            session.select_no_preset(catalog, &all_presets, &ctx.song_slug)
+        })
+    };
+    if plan.song_loaded.is_some() {
+        execute_setup_plan(app, plan);
+    }
+    {
+        let a = app.borrow();
+        a.player.pause();
+        a.player.seek(ctx.playhead_s.max(0.0));
+        apply_lick_mode_chrome(&a);
+    }
+    app.borrow_mut().cur_pos = ctx.playhead_s.max(0.0);
+    app.borrow_mut().cur_playing = false;
+    refresh_player_widgets(&app.borrow());
+}
+
+/// Clear Lick Mode when user selects a Song from `[Song Title ▾]`.
+pub(super) fn clear_lick_mode_state(a: &mut App) {
+    a.licks.stop_preview();
+    a.licks.active_lick = None;
+    a.licks.return_context = None;
+    a.licks.saved_song_mode_before_lick = None;
+    apply_lick_mode_chrome(a);
+}
+
+pub(super) fn apply_lick_mode_chrome(a: &App) {
+    let in_lick = a.licks.in_lick_mode();
+    let gate = song_only_action_gate(in_lick);
+
+    // Header center: swap [Song Title ▾] with [LICK badge + title + ← <Song>]
+    if let Some(ref sb) = a.songs_btn {
+        sb.set_visible(!in_lick);
+    }
+    if let Some(ref lbox) = a.licks.header_lick_box {
+        lbox.set_visible(in_lick);
+    }
+    if let Some(ref lick) = a.licks.active_lick {
+        if let Some(ref lbl) = a.licks.header_lick_title {
+            lbl.set_text(&lick.title);
+        }
+        if let Some(ref rbtn) = a.licks.header_return_btn {
+            if let Some(ref ctx) = a.licks.return_context {
+                rbtn.set_label(&format!("← {}", ctx.song_title));
+                rbtn.set_visible(true);
+            } else {
+                rbtn.set_visible(false);
+            }
+        }
+    }
+
+    // Audio Mix bar <-> single-track Lick info strip
+    if let Some(ref mix) = a.licks.mix_bar {
+        mix.set_visible(!in_lick);
+    }
+    if let Some(ref strip) = a.licks.info_strip {
+        clear_box(strip);
+        if let Some(ref lick) = a.licks.active_lick {
+            if let Some(ref pn) = lick.preset_name {
+                let p = Label::builder().label(pn).build();
+                p.add_css_class("lick-badge-preset");
+                strip.append(&p);
+            }
+            let dur = Label::builder()
+                .label(format!("{:.1}s", lick.duration_s))
+                .build();
+            dur.add_css_class("song-row-dur");
+            strip.append(&dur);
+            if let Some(ref k) = lick.key {
+                let l = Label::builder().label(k).build();
+                l.add_css_class("song-pill");
+                strip.append(&l);
+            }
+            if let Some(bpm) = lick.bpm {
+                let l = Label::builder().label(format!("{bpm} BPM")).build();
+                l.add_css_class("song-pill");
+                strip.append(&l);
+            }
+            strip.set_visible(true);
+        } else {
+            strip.set_visible(false);
+        }
+    }
+
+    // Song-only actions gated with tooltip "Return to Song to use"
+    for btn in [
+        &a.tabs_btn,
+        &a.edit_btn,
+        &a.rec_btn,
+        &a.practice_rec_btn,
+        &a.practice_btn,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        btn.set_sensitive(gate.enabled);
+        if in_lick {
+            btn.set_tooltip_text(gate.tooltip);
+        }
+    }
+}
+
+pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
+    let dur = a.cur_dur.max(0.1);
+    let pos = a.cur_pos.clamp(0.0, dur);
+    let track_w = (width - 2.0 * TIMELINE_PAD).max(1.0);
+    let play_x = TIMELINE_PAD + (pos / dur) * track_w;
+
+    let _ = cr.save();
+    icons::rounded_rect(cr, TIMELINE_PAD, BAR_Y, track_w, BAR_H, BAR_H / 2.0);
+    cr.clip();
+    // Unplayed base track
+    cr.set_source_rgba(0.92, 0.62, 0.14, 0.28);
+    cr.rectangle(TIMELINE_PAD, BAR_Y, track_w, BAR_H);
+    let _ = cr.fill();
+    // Played portion
+    cr.set_source_rgba(0.92, 0.62, 0.14, 0.96);
+    cr.rectangle(TIMELINE_PAD, BAR_Y, (play_x - TIMELINE_PAD).max(0.0), BAR_H);
+    let _ = cr.fill();
+    let _ = cr.restore();
+
+    // Ephemeral session-only A-B loop bracket
+    if let Some((la, lb)) = a.licks.ephemeral_loop
+        && lb > la
+    {
+        let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
+        let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
+        icons::rounded_rect(
+            cr,
+            lx0,
+            BAR_Y - 1.0,
+            (lx1 - lx0).max(3.0),
+            BAR_H + 2.0,
+            (BAR_H + 2.0) / 2.0,
+        );
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+        cr.set_line_width(1.8);
+        let _ = cr.stroke();
+    }
+
+    // Playhead cap
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+    cr.arc(play_x, BAR_Y + BAR_H / 2.0, 5.5, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn song_only_action_gating_in_lick_mode() {
+        let in_song = song_only_action_gate(false);
+        assert!(in_song.enabled);
+        assert_eq!(in_song.tooltip, None);
+
+        let in_lick = song_only_action_gate(true);
+        assert!(!in_lick.enabled);
+        assert_eq!(in_lick.tooltip, Some("Return to Song to use"));
+    }
+
+    #[test]
+    fn lick_return_context_preserved_song_to_lick_to_lick() {
+        let song_ctx = LickReturnContext {
+            song_slug: "lateralus".to_string(),
+            song_title: "Lateralus".to_string(),
+            playhead_s: 123.4,
+            preset_uuid: Some("pu-1".to_string()),
+            preset_set_id: None,
+        };
+        let after_first_lick = enter_lick_mode_context(None, Some(song_ctx.clone()));
+        let after_second_lick = enter_lick_mode_context(after_first_lick, None);
+        assert_eq!(after_second_lick, Some(song_ctx));
+    }
+}

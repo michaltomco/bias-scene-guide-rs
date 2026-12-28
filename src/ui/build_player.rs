@@ -76,6 +76,18 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     }
     panel.append(&seg);
 
+    // Compact single-track Lick info strip (replaces Audio Mix bar while in Lick Mode)
+    let lick_info_strip = gtk4::Box::new(Orientation::Horizontal, 6);
+    lick_info_strip.add_css_class("lick-info-strip");
+    lick_info_strip.set_halign(Align::Center);
+    lick_info_strip.set_visible(false);
+    panel.append(&lick_info_strip);
+    {
+        let mut a = app.borrow_mut();
+        a.licks.mix_bar = Some(seg.clone());
+        a.licks.info_strip = Some(lick_info_strip);
+    }
+
     // Row 2: Interactive Cairo timeline
     let timeline = DrawingArea::new();
     timeline.set_content_height(22);

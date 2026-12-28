@@ -31,6 +31,14 @@ pub fn playalong_dir_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/playalong")
 }
 
+pub fn licks_dir_path() -> PathBuf {
+    home_dir().join("Documents/BIAS-FX2/licks")
+}
+
+pub fn licks_file_path() -> PathBuf {
+    licks_dir_path().join("licks.json")
+}
+
 #[allow(dead_code)] // Consumed by Practice Routine UI wiring in follow-up ticket #110.
 pub fn routines_file_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/routines.json")
