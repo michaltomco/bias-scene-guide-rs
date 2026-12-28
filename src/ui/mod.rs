@@ -1259,6 +1259,7 @@ fn flush_prefs_save(app: &Rc<RefCell<App>>) {
 
 fn save_current_prefs(a: &App) {
     let state_file = state_file_path();
+    let persisted = prefs::load_prefs(&state_file);
     let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
     if let Err(e) = prefs::save_prefs(
         &state_file,
@@ -1276,6 +1277,8 @@ fn save_current_prefs(a: &App) {
             loop_count_in: a.loop_count_in,
             loop_silent_count_in: a.loop_silent_count_in,
             practice_latency_ms: a.practice_latency_ms,
+            routine_cue_chime: persisted.routine_cue_chime,
+            last_routine_id: persisted.last_routine_id,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -2887,6 +2890,7 @@ mod tests {
             mode: "full".to_string(),
             speed,
             pos_mono: Some(base_mono),
+            eof_seq: 0,
         };
         assert!((mk(false, 0.75).extrapolated_pos() - 5.0).abs() < 1e-9);
         let d_half = mk(true, 0.5).extrapolated_pos() - 5.0;

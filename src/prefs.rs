@@ -44,6 +44,8 @@ pub struct UserPrefs {
     pub loop_count_in: bool,
     pub loop_silent_count_in: bool,
     pub practice_latency_ms: i32,
+    pub routine_cue_chime: bool,
+    pub last_routine_id: String,
 }
 
 impl UserPrefs {
@@ -85,6 +87,8 @@ impl Default for UserPrefs {
             loop_count_in: false,
             loop_silent_count_in: false,
             practice_latency_ms: DEFAULT_PRACTICE_LATENCY_MS,
+            routine_cue_chime: true,
+            last_routine_id: String::new(),
         }
     }
 }
@@ -157,6 +161,15 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_i64())
         .map(|v| clamp_practice_latency_ms(v as i32))
         .unwrap_or(DEFAULT_PRACTICE_LATENCY_MS);
+    let routine_cue_chime = raw
+        .get("routine_cue_chime")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let last_routine_id = raw
+        .get("last_routine_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     UserPrefs {
         auto_switch,
         card_width,
@@ -171,6 +184,8 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         loop_count_in,
         loop_silent_count_in,
         practice_latency_ms,
+        routine_cue_chime,
+        last_routine_id,
     }
 }
 
@@ -195,6 +210,8 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "loop_count_in": prefs.loop_count_in,
             "loop_silent_count_in": prefs.loop_silent_count_in,
             "practice_latency_ms": pl,
+            "routine_cue_chime": prefs.routine_cue_chime,
+            "last_routine_id": prefs.last_routine_id,
         }),
     )
 }
@@ -490,6 +507,47 @@ mod tests {
         // Once manually reset to 0, Auto may update it again (with clamping)
         assert!(p.apply_auto_practice_latency(150));
         assert_eq!(p.practice_latency_ms, 100);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_routine_prefs_defaults_legacy_and_roundtrip() {
+        let dir = mk_temp_dir("routine_prefs");
+        let state_file = dir.join("state.json");
+
+        assert!(UserPrefs::default().routine_cue_chime);
+        assert_eq!(UserPrefs::default().last_routine_id, "");
+
+        // Missing file defaults cleanly
+        let missing = load_prefs(&state_file);
+        assert!(missing.routine_cue_chime);
+        assert_eq!(missing.last_routine_id, "");
+
+        // Legacy state.json missing both keys preserves backward compatibility
+        fs::write(&state_file, r#"{"auto_switch":true,"last_song":"pneuma"}"#).unwrap();
+        let legacy = load_prefs(&state_file);
+        assert!(legacy.auto_switch);
+        assert_eq!(legacy.last_song, "pneuma");
+        assert!(legacy.routine_cue_chime);
+        assert_eq!(legacy.last_routine_id, "");
+
+        // Explicit values round-trip
+        let prefs = UserPrefs {
+            routine_cue_chime: false,
+            last_routine_id: "routine-42".to_string(),
+            ..UserPrefs::default()
+        };
+        save_prefs(&state_file, &prefs).unwrap();
+        let reloaded = load_prefs(&state_file);
+        assert!(!reloaded.routine_cue_chime);
+        assert_eq!(reloaded.last_routine_id, "routine-42");
+
+        // JSON keys match exact spec
+        let raw_json: Value =
+            serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(raw_json["routine_cue_chime"], false);
+        assert_eq!(raw_json["last_routine_id"], "routine-42");
 
         let _ = fs::remove_dir_all(&dir);
     }
