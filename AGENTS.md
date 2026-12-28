@@ -18,7 +18,7 @@ For code review and standards audits, read `CODING_STANDARDS.md` (review-only ju
 
 ## Development
 
-- **Checks**: Run `./scripts/check` before pushing (fresh clones: `git config core.hooksPath .githooks`).
+- **Checks**: Use `./scripts/check --check` for fast typechecks, `./scripts/check --test <filter>` for targeted TDD runs, and `./scripts/check` (or `--fix-fmt`) before pushing (fresh clones: `git config core.hooksPath .githooks`).
 - **`src/ui/` layout**: Split into cohesive submodules under `src/ui/`; inspect the directory directly rather than caching filenames here.
 
 ## UI rules

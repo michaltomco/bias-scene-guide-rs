@@ -49,9 +49,29 @@ if [[ "${1:-}" == "--print-test-cmd" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "--check" ]]; then
+  exec cargo check --all-targets
+fi
+
+if [[ "${1:-}" == "--test" ]]; then
+  shift
+  resolve_test_cmd
+  exec "${TEST_CMD[@]}" "$@"
+fi
+
+FIX_FMT=0
+if [[ "${1:-}" == "--fix-fmt" ]]; then
+  FIX_FMT=1
+  shift
+fi
+
 resolve_test_cmd
 
-cargo fmt --check
+if [[ "$FIX_FMT" == "1" ]]; then
+  cargo fmt
+else
+  cargo fmt --check
+fi
 ./scripts/check-guardrails
 cargo clippy --all-targets -- -D warnings
 ./scripts/test-guardrails

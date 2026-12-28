@@ -10,22 +10,11 @@ use crate::audio_codec::{
 };
 use crate::lick_library::{LickAudioDecoder, PcmChunkReader};
 use crate::practice_rec::{BackingSource, BackingSourceFactory, LockedPlaybackSettings};
+use crate::util::configure_parent_death_sigterm;
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
-
-fn configure_parent_death_sigterm(cmd: &mut Command) {
-    #[cfg(target_os = "linux")]
-    // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is async-signal-safe and takes no pointers.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-}
 
 fn path_ext_lower(path: &Path) -> String {
     path.extension()

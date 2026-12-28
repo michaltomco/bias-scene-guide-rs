@@ -73,6 +73,19 @@ pub fn ctl_sock_path() -> PathBuf {
     runtime_dir().join("fretline-ctl.sock")
 }
 
+/// Configure a child process to receive `SIGTERM` if the parent process exits on Linux.
+pub fn configure_parent_death_sigterm(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is async-signal-safe and takes no pointers.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+}
+
 pub fn mtime_secs(p: &Path) -> Option<u64> {
     fs::metadata(p)
         .ok()
