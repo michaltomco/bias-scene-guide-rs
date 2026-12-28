@@ -2,7 +2,6 @@ use crate::song_catalog::{MasteryState, RepertoireSongSource};
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(dead_code)]
 pub enum RepertoireStatus {
     NotStarted,
     InProgress,
@@ -10,7 +9,6 @@ pub enum RepertoireStatus {
     NoLoops,
 }
 
-#[allow(dead_code)]
 impl RepertoireStatus {
     pub fn label(self) -> &'static str {
         match self {
@@ -23,7 +21,6 @@ impl RepertoireStatus {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[allow(dead_code)]
 pub enum RepertoireFilter {
     #[default]
     All,
@@ -60,7 +57,6 @@ impl RepertoireSort {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)]
 pub struct RepertoireLoopRow {
     pub id: String,
     pub label: String,
@@ -73,7 +69,6 @@ pub struct RepertoireLoopRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)]
 pub struct RepertoireSongRow {
     pub slug: String,
     pub title: String,
@@ -90,14 +85,12 @@ pub struct RepertoireSongRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum RepertoireQueueSeed {
     Song { song_slug: String },
     Loop { song_slug: String, loop_id: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct RepertoireViewState {
     pub filter: RepertoireFilter,
     pub sort: RepertoireSort,
@@ -105,7 +98,6 @@ pub struct RepertoireViewState {
     pub pinned_expanded_slug: Option<String>,
 }
 
-#[allow(dead_code)]
 impl RepertoireViewState {
     pub fn toggle_expand(&mut self, slug: &str) {
         self.pinned_expanded_slug = None;
@@ -223,7 +215,6 @@ fn cmp_rows(a: &RepertoireSongRow, b: &RepertoireSongRow, sort: RepertoireSort) 
     }
 }
 
-#[allow(dead_code)]
 pub fn rollup_song(source: &RepertoireSongSource) -> RepertoireSongRow {
     if source.loops.is_empty() {
         return RepertoireSongRow {
@@ -340,7 +331,6 @@ pub fn rollup_song(source: &RepertoireSongSource) -> RepertoireSongRow {
     }
 }
 
-#[allow(dead_code)]
 pub fn project_repertoire(
     sources: &[RepertoireSongSource],
     view_state: &RepertoireViewState,
@@ -363,14 +353,12 @@ pub fn project_repertoire(
     rows
 }
 
-#[allow(dead_code)]
 pub fn seed_for_song(slug: &str) -> RepertoireQueueSeed {
     RepertoireQueueSeed::Song {
         song_slug: slug.to_string(),
     }
 }
 
-#[allow(dead_code)]
 pub fn seed_for_loop(slug: &str, loop_id: &str) -> RepertoireQueueSeed {
     RepertoireQueueSeed::Loop {
         song_slug: slug.to_string(),
@@ -378,7 +366,6 @@ pub fn seed_for_loop(slug: &str, loop_id: &str) -> RepertoireQueueSeed {
     }
 }
 
-#[allow(dead_code)]
 pub fn build_quick_queue_seeds(rows: &[RepertoireSongRow]) -> Vec<RepertoireQueueSeed> {
     rows.iter()
         .filter(|row| !row.pinned_by_expansion)

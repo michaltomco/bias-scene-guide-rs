@@ -75,7 +75,13 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         dragging: false,
         drag_start_x: 0.0,
         songs_open: false,
+        songs_tab: SongsDialogTab::default(),
         songs_expand: None,
+        repertoire: crate::repertoire::RepertoireViewState {
+            sort: prefs.repertoire_sort,
+            ..Default::default()
+        },
+        repertoire_ui: RepertoireUiWidgets::default(),
         nudge_timer: None,
         card_width: init_card_w,
         card_height: init_card_h,

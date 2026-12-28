@@ -10,33 +10,24 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
             set_app_settings_open(app, false);
         }
         close_tab_popups(app);
-        rebuild_songs_rows(app);
+        let tab = app.borrow().songs_tab;
+        sync_songs_dialog_tab_visibility(&app.borrow());
+        match tab {
+            SongsDialogTab::Catalog => rebuild_songs_rows(app),
+            SongsDialogTab::Parts => rebuild_parts_rows(app),
+        }
     } else {
-        app.borrow_mut().songs_expand = None;
+        let mut a = app.borrow_mut();
+        a.songs_expand = None;
+        a.repertoire.on_overlay_closed();
     }
     let mut a = app.borrow_mut();
     a.songs_open = open;
-    let extra_h = (if a
-        .songs_link_box
-        .as_ref()
-        .map(|b| b.is_visible())
-        .unwrap_or(false)
-    {
-        38
-    } else {
-        0
-    }) + 36;
     if open {
         refresh_songs_add_btn(&a);
+        reposition_songs_drawer(&a);
     }
-    if let (Some(drawer), Some(scroll), Some(btn)) = (
-        a.songs_drawer.clone(),
-        a.songs_scroll.clone(),
-        a.songs_btn.clone(),
-    ) {
-        if open {
-            position_card_popup(&a, &drawer, &scroll, &btn, extra_h);
-        }
+    if let Some(drawer) = a.songs_drawer.clone() {
         drawer.set_visible(open);
     }
     if let Some(ref btn) = a.songs_btn {
