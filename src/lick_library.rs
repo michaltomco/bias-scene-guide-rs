@@ -3,6 +3,7 @@
 //! Zero `gtk4`, `cairo`, `libc`, or `std::process::Command` dependencies.
 
 use crate::audio_io::{AudioPlayback, CHUNK_FRAMES, PlaybackProfile};
+use crate::recall_buffer::{CHANNELS, RecallExportFormat, SAMPLE_RATE, export_recall_slice};
 use crate::util::{atomic_write_json, read_json_optional};
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
@@ -529,6 +530,45 @@ pub fn parse_tags_csv(input: &str) -> Vec<String> {
     normalize_tags(input.split(','))
 }
 
+/// Build the default Lick title pre-filled in the Recall Buffer **Save as Lick** rail.
+pub fn default_recall_lick_title(
+    song_title: Option<&str>,
+    preset_name: Option<&str>,
+    local_ts: &str,
+) -> String {
+    let song = song_title.map(str::trim).filter(|s| !s.is_empty());
+    let preset = preset_name.map(str::trim).filter(|s| !s.is_empty());
+    let ts = local_ts.trim();
+    match (song, preset) {
+        (Some(s), Some(p)) if !s.eq_ignore_ascii_case(p) => format!("{s} — {p}"),
+        (Some(s), _) | (None, Some(s)) => {
+            if !ts.is_empty() {
+                format!("{s} — {ts}")
+            } else {
+                s.to_string()
+            }
+        }
+        (None, None) => {
+            if !ts.is_empty() {
+                format!("Recall {ts}")
+            } else {
+                "Untitled Lick".to_string()
+            }
+        }
+    }
+}
+
+/// Resolve the default Lick instrument from active Preset, then active Song, else Bass.
+pub fn default_recall_lick_instrument(
+    preset_inst: Option<&str>,
+    song_inst: Option<&str>,
+) -> LickInstrument {
+    preset_inst
+        .and_then(LickInstrument::from_str_lossy)
+        .or_else(|| song_inst.and_then(LickInstrument::from_str_lossy))
+        .unwrap_or(LickInstrument::Bass)
+}
+
 fn opt_non_empty(s: Option<String>) -> Option<String> {
     s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
@@ -862,6 +902,145 @@ pub fn import_local_lick(
     }
     *catalog = next_catalog;
     Ok(lick)
+}
+
+/// Input payload for saving a trimmed **Recall Buffer** slice as a lossless FLAC **Lick**.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveRecallLickRequest {
+    pub title: String,
+    pub instrument: LickInstrument,
+    pub tags: Vec<String>,
+    pub preset_uuid: Option<String>,
+    pub preset_name: Option<String>,
+    pub song_slug: Option<String>,
+    pub song_title: Option<String>,
+    pub local_ts: String,
+}
+
+/// Encode a trimmed **Recall Buffer** slice as 48 kHz 16-bit stereo FLAC (with `5 ms`
+/// raised-cosine de-click fades) into `licks_dir`, then load the latest `licks.json` from
+/// disk immediately before appending and atomically persisting so concurrent edits during
+/// FLAC encoding are not overwritten. Always writes FLAC regardless of
+/// `UserPrefs.recall_export_format`. Rolls back the `.flac` file if loading or saving
+/// `licks.json` fails.
+pub fn save_recall_slice_as_lick(
+    licks_dir: &Path,
+    licks_json_path: &Path,
+    samples_i16: &[i16],
+    req: &SaveRecallLickRequest,
+) -> Result<Lick, String> {
+    save_recall_slice_as_lick_with_id(
+        licks_dir,
+        licks_json_path,
+        samples_i16,
+        req,
+        generate_lick_id(),
+    )
+}
+
+fn save_recall_slice_as_lick_with_id(
+    licks_dir: &Path,
+    licks_json_path: &Path,
+    samples_i16: &[i16],
+    req: &SaveRecallLickRequest,
+    id: String,
+) -> Result<Lick, String> {
+    let frame_count = samples_i16.len() / CHANNELS;
+    if frame_count == 0 {
+        return Err("Cannot save an empty Recall Buffer slice as a Lick.".to_string());
+    }
+    let aligned = &samples_i16[..frame_count * CHANNELS];
+    let (title, preset_uuid, preset_name, song_slug) = normalize_recall_lick_request(req);
+
+    fs::create_dir_all(licks_dir)
+        .map_err(|e| format!("Failed to create licks dir {}: {e}", licks_dir.display()))?;
+
+    let pre_existing: HashSet<String> = fs::read_dir(licks_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect();
+    let file_name = sanitize_lick_filename(licks_dir, &id, &title, "flac", &pre_existing)?;
+    let dest = licks_dir.join(&file_name);
+
+    // Encode outside the catalog read-modify-write window.
+    export_recall_slice(aligned, &dest, RecallExportFormat::Flac)?;
+
+    let lick = Lick {
+        id,
+        title,
+        file: file_name,
+        duration_s: frame_count as f64 / SAMPLE_RATE as f64,
+        created_at: now_iso8601_utc(),
+        instrument: Some(req.instrument),
+        tuning: None,
+        key: None,
+        bpm: None,
+        tags: normalize_tags(&req.tags),
+        notes: String::new(),
+        favorite: false,
+        preset_uuid,
+        preset_name,
+        song_slug,
+    };
+
+    let persist_res = load_lick_catalog(licks_json_path).and_then(|mut catalog| {
+        catalog.licks.push(lick.clone());
+        save_lick_catalog(licks_json_path, &catalog)
+    });
+    if let Err(e) = persist_res {
+        if let Err(rm_err) = fs::remove_file(&dest)
+            && rm_err.kind() != ErrorKind::NotFound
+        {
+            eprintln!(
+                "lick_library: failed to rollback saved recall FLAC {}: {rm_err}",
+                dest.display()
+            );
+        }
+        return Err(e);
+    }
+    Ok(lick)
+}
+
+fn normalize_recall_lick_request(
+    req: &SaveRecallLickRequest,
+) -> (String, Option<String>, Option<String>, Option<String>) {
+    let preset_uuid = opt_non_empty(req.preset_uuid.clone());
+    let preset_name = if preset_uuid.is_some() {
+        opt_non_empty(req.preset_name.clone())
+    } else {
+        None
+    };
+    let song_slug = opt_non_empty(req.song_slug.clone());
+    let song_title_for_default = if song_slug.is_some() {
+        opt_non_empty(req.song_title.clone())
+    } else {
+        None
+    };
+
+    let trimmed_title = req.title.trim();
+    let title = if !trimmed_title.is_empty() {
+        trimmed_title.to_string()
+    } else {
+        default_recall_lick_title(
+            song_title_for_default.as_deref(),
+            preset_name.as_deref(),
+            &req.local_ts,
+        )
+    };
+    (title, preset_uuid, preset_name, song_slug)
+}
+
+/// Deterministically undo a freshly saved **Recall Buffer** **Lick**: removes the entry
+/// from `licks.json` atomically first, then removes its `.flac` audio file.
+pub fn undo_saved_lick(
+    licks_dir: &Path,
+    licks_json_path: &Path,
+    catalog: &mut LickCatalog,
+    id: &str,
+) -> Result<Lick, String> {
+    delete_lick(licks_dir, licks_json_path, catalog, id)
 }
 
 /// Update metadata fields atomically in `licks.json` without rewriting the audio file.
@@ -1820,5 +1999,291 @@ mod tests {
         assert_eq!(normalize_lick_ephemeral_loop(2.0, 2.02, 10.0), None);
         assert_eq!(normalize_lick_ephemeral_loop(f64::NAN, 4.0, 10.0), None);
         assert_eq!(draft.set_b(6.02, 10.0, None), LickAbCommand::NoOp);
+    }
+
+    #[test]
+    fn default_recall_lick_title_and_instrument_prefill_matrix() {
+        // (Song + Preset) distinct names
+        assert_eq!(
+            default_recall_lick_title(Some("Schism"), Some("Wal Bridge"), "2026-12-28_1300"),
+            "Schism — Wal Bridge"
+        );
+        // (Song == Preset, case-insensitive)
+        assert_eq!(
+            default_recall_lick_title(Some("Schism"), Some("schism"), "2026-12-28_1300"),
+            "Schism — 2026-12-28_1300"
+        );
+        assert_eq!(
+            default_recall_lick_title(Some("Schism"), Some("SCHISM"), "   "),
+            "Schism"
+        );
+        // (Song only)
+        assert_eq!(
+            default_recall_lick_title(Some("Pneuma"), None, "2026-12-28_1300"),
+            "Pneuma — 2026-12-28_1300"
+        );
+        assert_eq!(
+            default_recall_lick_title(Some("Pneuma"), Some("  "), ""),
+            "Pneuma"
+        );
+        // (Preset only)
+        assert_eq!(
+            default_recall_lick_title(None, Some("Modern Bass"), "2026-12-28_1300"),
+            "Modern Bass — 2026-12-28_1300"
+        );
+        assert_eq!(
+            default_recall_lick_title(Some("  "), Some("Modern Bass"), ""),
+            "Modern Bass"
+        );
+        // (Neither)
+        assert_eq!(
+            default_recall_lick_title(None, None, "2026-12-28_1300"),
+            "Recall 2026-12-28_1300"
+        );
+        assert_eq!(
+            default_recall_lick_title(Some(""), Some("  "), "   "),
+            "Untitled Lick"
+        );
+
+        // Instrument priority: preset > song > default Bass
+        assert_eq!(
+            default_recall_lick_instrument(Some("guitar"), Some("bass")),
+            LickInstrument::Guitar
+        );
+        assert_eq!(
+            default_recall_lick_instrument(Some("Bass"), Some("guitar")),
+            LickInstrument::Bass
+        );
+        assert_eq!(
+            default_recall_lick_instrument(None, Some("Guitar")),
+            LickInstrument::Guitar
+        );
+        assert_eq!(
+            default_recall_lick_instrument(Some("vocals"), Some("drums")),
+            LickInstrument::Bass
+        );
+        assert_eq!(
+            default_recall_lick_instrument(None, None),
+            LickInstrument::Bass
+        );
+    }
+
+    fn stereo_sine_i16(frames: usize, freq_l: f32, freq_r: f32, amp: f32) -> Vec<i16> {
+        let mut out = Vec::with_capacity(frames * crate::recall_buffer::CHANNELS);
+        for i in 0..frames {
+            let t = i as f32 / crate::recall_buffer::SAMPLE_RATE as f32;
+            // Offset phase slightly so endpoints are non-zero before fading.
+            let l = ((2.0 * std::f32::consts::PI * freq_l * t) + 0.5).sin() * amp;
+            let r = ((2.0 * std::f32::consts::PI * freq_r * t) + 0.8).sin() * amp;
+            out.push(crate::recall_buffer::f32_to_i16(l));
+            out.push(crate::recall_buffer::f32_to_i16(r));
+        }
+        out
+    }
+
+    #[test]
+    fn save_recall_slice_as_lick_writes_faded_flac_metadata_and_links() {
+        let dir = temp_dir("recall-save");
+        let licks_dir = dir.join("licks");
+        let json_path = licks_dir.join("licks.json");
+
+        let frames = crate::recall_buffer::SAMPLE_RATE as usize; // 1.0 s stereo
+        let raw = stereo_sine_i16(frames, 110.0, 220.0, 0.5);
+        assert_ne!(raw[0], 0);
+        assert_ne!(raw[1], 0);
+
+        // Empty slice fails cleanly without creating files.
+        let empty_req = SaveRecallLickRequest {
+            title: "Empty".to_string(),
+            instrument: LickInstrument::Bass,
+            tags: vec![],
+            preset_uuid: None,
+            preset_name: None,
+            song_slug: None,
+            song_title: None,
+            local_ts: "2026-12-28_1300".to_string(),
+        };
+        assert!(save_recall_slice_as_lick(&licks_dir, &json_path, &[], &empty_req).is_err());
+        assert!(!json_path.exists());
+
+        // Attached Preset + Song, special title chars, unnormalized tags.
+        let req = SaveRecallLickRequest {
+            title: "Schism — Wal #1!".to_string(),
+            instrument: LickInstrument::Bass,
+            tags: vec![
+                "  Odd-Meter ".to_string(),
+                "#Recall".to_string(),
+                "odd-meter".to_string(),
+            ],
+            preset_uuid: Some("pu-wal".to_string()),
+            preset_name: Some("Wal Bridge".to_string()),
+            song_slug: Some("schism".to_string()),
+            song_title: Some("Schism".to_string()),
+            local_ts: "2026-12-28_1300".to_string(),
+        };
+        let lick = save_recall_slice_as_lick(&licks_dir, &json_path, &raw, &req).unwrap();
+        assert!(lick.file.ends_with("-schism-wal-1.flac"));
+        assert!((lick.duration_s - 1.0).abs() < 1e-6);
+        assert_eq!(lick.created_at.len(), 20);
+        assert!(lick.created_at.ends_with('Z'));
+        assert_eq!(lick.instrument, Some(LickInstrument::Bass));
+        assert_eq!(lick.tags, vec!["odd-meter", "recall"]);
+        assert_eq!(lick.preset_uuid.as_deref(), Some("pu-wal"));
+        assert_eq!(lick.preset_name.as_deref(), Some("Wal Bridge"));
+        assert_eq!(lick.song_slug.as_deref(), Some("schism"));
+
+        // Verify bit-exact 48 kHz 16-bit stereo FLAC round-trip with 5 ms raised-cosine fade.
+        let mut expected = raw.clone();
+        crate::recall_buffer::apply_raised_cosine_fade(
+            &mut expected,
+            crate::recall_buffer::FADE_FRAMES,
+        );
+        let dest = licks_dir.join(&lick.file);
+        let mut reader = claxon::FlacReader::open(&dest).expect("claxon decode");
+        let info = reader.streaminfo();
+        assert_eq!(info.sample_rate, crate::recall_buffer::SAMPLE_RATE);
+        assert_eq!(info.channels, 2);
+        assert_eq!(info.bits_per_sample, 16);
+        assert_eq!(info.samples, Some(frames as u64));
+
+        let mut decoded = Vec::with_capacity(frames * crate::recall_buffer::CHANNELS);
+        let mut block_reader = reader.blocks();
+        let mut scratch = Vec::new();
+        while let Some(block) = block_reader.read_next_or_eof(scratch).expect("flac block") {
+            for f in 0..block.duration() {
+                decoded.push(block.sample(0, f) as i16);
+                decoded.push(block.sample(1, f) as i16);
+            }
+            scratch = block.into_buffer();
+        }
+        assert_eq!(decoded, expected);
+
+        // Catalog persisted on disk contains the saved lick.
+        let reloaded = load_lick_catalog(&json_path).unwrap();
+        assert_eq!(reloaded.licks, vec![lick]);
+
+        // Blank title with detached preset/song uses timestamp default and clears links.
+        let req_blank = SaveRecallLickRequest {
+            title: "   ".to_string(),
+            instrument: LickInstrument::Guitar,
+            tags: vec![],
+            preset_uuid: None,
+            preset_name: Some("Ignored Without UUID".to_string()),
+            song_slug: None,
+            song_title: Some("Ignored Without Slug".to_string()),
+            local_ts: "2026-12-28_1305".to_string(),
+        };
+        let lick2 = save_recall_slice_as_lick(&licks_dir, &json_path, &raw, &req_blank).unwrap();
+        assert_eq!(lick2.title, "Recall 2026-12-28_1305");
+        assert_eq!(lick2.instrument, Some(LickInstrument::Guitar));
+        assert_eq!(lick2.preset_uuid, None);
+        assert_eq!(lick2.preset_name, None);
+        assert_eq!(lick2.song_slug, None);
+
+        // Collision suffixing with deterministic colliding ID.
+        let c1 = save_recall_slice_as_lick_with_id(
+            &licks_dir,
+            &json_path,
+            &raw,
+            &req,
+            "same-id".to_string(),
+        )
+        .unwrap();
+        let c2 = save_recall_slice_as_lick_with_id(
+            &licks_dir,
+            &json_path,
+            &raw,
+            &req,
+            "same-id".to_string(),
+        )
+        .unwrap();
+        let c3 = save_recall_slice_as_lick_with_id(
+            &licks_dir,
+            &json_path,
+            &raw,
+            &req,
+            "same-id".to_string(),
+        )
+        .unwrap();
+        assert_eq!(c1.file, "same-id-schism-wal-1.flac");
+        assert_eq!(c2.file, "same-id-schism-wal-1-2.flac");
+        assert_eq!(c3.file, "same-id-schism-wal-1-3.flac");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_recall_slice_as_lick_rolls_back_flac_on_json_write_failure() {
+        let dir = temp_dir("recall-rollback");
+        let licks_dir = dir.join("licks");
+        fs::create_dir_all(&licks_dir).unwrap();
+        let bad_json = dir.join("dir_not_file");
+        fs::create_dir_all(&bad_json).unwrap();
+        let raw = stereo_sine_i16(2048, 220.0, 440.0, 0.4);
+        let req = SaveRecallLickRequest {
+            title: "Rollback Me".to_string(),
+            instrument: LickInstrument::Bass,
+            tags: vec!["test".to_string()],
+            preset_uuid: None,
+            preset_name: None,
+            song_slug: None,
+            song_title: None,
+            local_ts: "2026-12-28_1310".to_string(),
+        };
+
+        assert!(save_recall_slice_as_lick(&licks_dir, &bad_json, &raw, &req).is_err());
+        let flac_count = fs::read_dir(&licks_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("flac"))
+            .count();
+        assert_eq!(
+            flac_count, 0,
+            "written FLAC must be rolled back on JSON failure"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_saved_lick_removes_entry_and_flac_and_aborts_on_json_error() {
+        let dir = temp_dir("recall-undo");
+        let licks_dir = dir.join("licks");
+        let json_path = licks_dir.join("licks.json");
+        let bad_json = dir.join("dir_not_file");
+        fs::create_dir_all(&bad_json).unwrap();
+        let raw = stereo_sine_i16(2048, 220.0, 440.0, 0.4);
+        let req = SaveRecallLickRequest {
+            title: "Undo Me".to_string(),
+            instrument: LickInstrument::Bass,
+            tags: vec![],
+            preset_uuid: None,
+            preset_name: None,
+            song_slug: None,
+            song_title: None,
+            local_ts: "2026-12-28_1315".to_string(),
+        };
+
+        let saved = save_recall_slice_as_lick(&licks_dir, &json_path, &raw, &req).unwrap();
+        let mut cat = load_lick_catalog(&json_path).unwrap();
+        let audio_path = licks_dir.join(&saved.file);
+        assert!(audio_path.is_file());
+
+        // Abort before removing FLAC if licks.json write fails.
+        assert!(undo_saved_lick(&licks_dir, &bad_json, &mut cat, &saved.id).is_err());
+        assert!(audio_path.is_file());
+        assert_eq!(cat.licks.len(), 1);
+
+        // Clean undo removes entry from licks.json and deletes the .flac file.
+        let removed = undo_saved_lick(&licks_dir, &json_path, &mut cat, &saved.id).unwrap();
+        assert_eq!(removed.id, saved.id);
+        assert!(cat.licks.is_empty());
+        assert!(!audio_path.exists());
+        assert!(load_lick_catalog(&json_path).unwrap().licks.is_empty());
+
+        // Repeating undo with the same ID returns an error.
+        assert!(undo_saved_lick(&licks_dir, &json_path, &mut cat, &saved.id).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
