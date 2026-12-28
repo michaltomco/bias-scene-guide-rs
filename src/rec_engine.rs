@@ -1,17 +1,13 @@
+use crate::audio_io::{
+    AudioCapture, AudioPlayback, CaptureEvent, CaptureSource, PipeWireAudioIo, PlaybackProfile,
+};
 use crate::audio_settings::AudioMixSettings;
 use crate::rec_audio::{MetronomeSound, PreparedSlotLayout, REC_CHUNK_FRAMES, SR, WaveformPeaks};
 use crate::rec_store::{RecordingLoop, RecordingSession, TakeRecord};
-use std::io::{Read, Write};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-
-pub fn find_di_input_port(override_port: &str) -> Result<String, String> {
-    use crate::audio_io::{PipeWireAudioIo, PipeWireGraph};
-    PipeWireAudioIo::new().find_di_input_port(override_port)
-}
 
 #[derive(Clone)]
 pub struct LiveMixParams {
@@ -220,14 +216,10 @@ impl LiveClickOverlays {
     }
 }
 
-fn terminate_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 #[derive(Clone)]
 pub struct PreviewPlayer {
     state: Arc<Mutex<PreviewState>>,
+    playback: Arc<dyn AudioPlayback>,
 }
 
 struct PreviewState {
@@ -237,11 +229,16 @@ struct PreviewState {
 
 impl PreviewPlayer {
     pub fn new() -> Self {
+        Self::with_audio_io(Arc::new(PipeWireAudioIo::new()))
+    }
+
+    pub fn with_audio_io(playback: Arc<dyn AudioPlayback>) -> Self {
         Self {
             state: Arc::new(Mutex::new(PreviewState {
                 stop_evt: None,
                 playing_id: None,
             })),
+            playback,
         }
     }
 
@@ -275,37 +272,21 @@ impl PreviewPlayer {
             st.playing_id = Some(item_id.clone());
         }
         let state_ref = self.state.clone();
+        let playback = self.playback.clone();
         thread::spawn(move || {
-            let node = format!("bias_loop_prev_{}", std::process::id());
-            let mut proc = match Command::new("pw-cat")
-                .args([
-                    "--playback",
-                    "--raw",
-                    "--format=f32",
-                    &format!("--rate={}", SR),
-                    "--channels=2",
-                    "--latency=20ms",
-                    "-P",
-                    &format!("node.name={}", node),
-                    "-",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(_) => {
-                    clear_playing_id(&state_ref, &item_id);
-                    emit(RecEngineEvent::PreviewDone { item_id });
-                    return;
-                }
-            };
+            let mut stream =
+                match playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        clear_playing_id(&state_ref, &item_id);
+                        emit(RecEngineEvent::PreviewDone { item_id });
+                        return;
+                    }
+                };
 
-            let mut stdin = proc.stdin.take();
             let total_frames = layout.total_frames;
             let mut pos = 0usize;
-            let mut byte_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 8);
+            let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
             let mut last_ui = Instant::now() - Duration::from_secs(1);
             let mut live_clicks = LiveClickOverlays::new(&layout);
 
@@ -318,7 +299,7 @@ impl PreviewPlayer {
                 let (ci_ov, rf_ov) = live_clicks.resolve(&layout, live.settings.metronome_sound());
                 let end = (pos + REC_CHUNK_FRAMES).min(total_frames);
 
-                byte_buf.clear();
+                pcm_buf.clear();
                 for f in pos..end {
                     let o = f * 2;
                     let (mut l, mut r) = if o + 1 < backing.len() {
@@ -334,15 +315,11 @@ impl PreviewPlayer {
                         l += rf_ov[o] * click_gain;
                         r += rf_ov[o + 1] * click_gain;
                     }
-                    byte_buf.extend_from_slice(&l.clamp(-0.98, 0.98).to_le_bytes());
-                    byte_buf.extend_from_slice(&r.clamp(-0.98, 0.98).to_le_bytes());
+                    pcm_buf.push(l.clamp(-0.98, 0.98));
+                    pcm_buf.push(r.clamp(-0.98, 0.98));
                 }
 
-                if let Some(ref mut s) = stdin {
-                    if s.write_all(&byte_buf).is_err() {
-                        break;
-                    }
-                } else {
+                if stream.write_frames(&pcm_buf).is_err() {
                     break;
                 }
 
@@ -356,12 +333,7 @@ impl PreviewPlayer {
                 }
                 pos = end;
             }
-            drop(stdin);
-            if stop_flag.load(Ordering::Acquire) {
-                terminate_child(&mut proc);
-            } else {
-                let _ = proc.wait();
-            }
+            stream.stop();
             clear_playing_id(&state_ref, &item_id);
             emit(RecEngineEvent::PreviewDone { item_id });
         });
@@ -386,37 +358,21 @@ impl PreviewPlayer {
             st.playing_id = Some(item_id.clone());
         }
         let state_ref = self.state.clone();
+        let playback = self.playback.clone();
         thread::spawn(move || {
-            let node = format!("bias_loop_prev_{}", std::process::id());
-            let mut proc = match Command::new("pw-cat")
-                .args([
-                    "--playback",
-                    "--raw",
-                    "--format=f32",
-                    &format!("--rate={}", SR),
-                    "--channels=2",
-                    "--latency=20ms",
-                    "-P",
-                    &format!("node.name={}", node),
-                    "-",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(_) => {
-                    clear_playing_id(&state_ref, &item_id);
-                    emit(RecEngineEvent::PreviewDone { item_id });
-                    return;
-                }
-            };
+            let mut stream =
+                match playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        clear_playing_id(&state_ref, &item_id);
+                        emit(RecEngineEvent::PreviewDone { item_id });
+                        return;
+                    }
+                };
 
-            let mut stdin = proc.stdin.take();
             let n = take_mono.len();
             let mut pos = 0usize;
-            let mut byte_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 8);
+            let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
             let mut last_ui = Instant::now() - Duration::from_secs(1);
 
             while pos < n && !stop_flag.load(Ordering::Acquire) {
@@ -428,7 +384,7 @@ impl PreviewPlayer {
                 let vol = live.settings.effective_volume() * 0.55;
                 let end = (pos + REC_CHUNK_FRAMES).min(n);
 
-                byte_buf.clear();
+                pcm_buf.clear();
                 for i in pos..end {
                     let boosted = (take_mono[i] * 2.8).tanh() * 0.90;
                     let (mut l, mut r) = (boosted, boosted);
@@ -439,15 +395,11 @@ impl PreviewPlayer {
                             r += bk[b_idx + 1] * vol;
                         }
                     }
-                    byte_buf.extend_from_slice(&l.clamp(-0.98, 0.98).to_le_bytes());
-                    byte_buf.extend_from_slice(&r.clamp(-0.98, 0.98).to_le_bytes());
+                    pcm_buf.push(l.clamp(-0.98, 0.98));
+                    pcm_buf.push(r.clamp(-0.98, 0.98));
                 }
 
-                if let Some(ref mut s) = stdin {
-                    if s.write_all(&byte_buf).is_err() {
-                        break;
-                    }
-                } else {
+                if stream.write_frames(&pcm_buf).is_err() {
                     break;
                 }
 
@@ -461,12 +413,7 @@ impl PreviewPlayer {
                 }
                 pos = end;
             }
-            drop(stdin);
-            if stop_flag.load(Ordering::Acquire) {
-                terminate_child(&mut proc);
-            } else {
-                let _ = proc.wait();
-            }
+            stream.stop();
             clear_playing_id(&state_ref, &item_id);
             emit(RecEngineEvent::PreviewDone { item_id });
         });
@@ -481,17 +428,30 @@ fn clear_playing_id(state: &Arc<Mutex<PreviewState>>, item_id: &str) {
     }
 }
 
+type StopHandle = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone)]
 pub struct LoopRecorderEngine {
     running: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
+    active_capture_stop: Arc<Mutex<Option<StopHandle>>>,
+    capture: Arc<dyn AudioCapture>,
+    playback: Arc<dyn AudioPlayback>,
 }
 
 impl LoopRecorderEngine {
     pub fn new() -> Self {
+        let io = Arc::new(PipeWireAudioIo::new());
+        Self::with_audio_io(io.clone(), io)
+    }
+
+    pub fn with_audio_io(capture: Arc<dyn AudioCapture>, playback: Arc<dyn AudioPlayback>) -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            active_capture_stop: Arc::new(Mutex::new(None)),
+            capture,
+            playback,
         }
     }
 
@@ -501,6 +461,9 @@ impl LoopRecorderEngine {
 
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::Release);
+        if let Some(cancel) = self.active_capture_stop.lock().unwrap().take() {
+            cancel();
+        }
     }
 
     pub fn start(
@@ -518,13 +481,14 @@ impl LoopRecorderEngine {
         self.stop_flag.store(false, Ordering::Release);
         let running = self.running.clone();
         let stop_flag = self.stop_flag.clone();
+        let active_capture_stop = self.active_capture_stop.clone();
+        let capture = self.capture.clone();
+        let playback = self.playback.clone();
 
         thread::spawn(move || {
             let slot_key = recording_loop.key.clone();
             let mut error_msg: Option<String> = None;
-            let mut linked: Option<(String, String)> = None;
-            let mut rec_proc: Option<Child> = None;
-            let mut play_proc: Option<Child> = None;
+            let mut cap_stream = None;
 
             // Dedicated disk-saver thread so disk I/O never pauses capture reads
             let (save_tx, save_rx) = mpsc::channel::<(String, Vec<f32>, f64)>();
@@ -540,104 +504,35 @@ impl LoopRecorderEngine {
             });
 
             let res: Result<(), String> = (|| {
-                let di_port = find_di_input_port(&override_port)?;
-                let pid = std::process::id();
-                let rec_node = format!("bias_loop_rec_{}", pid);
-                let play_node = format!("bias_loop_play_{}", pid);
+                let mut cs = capture
+                    .open_capture(CaptureSource::DryDiMono { override_port }, REC_CHUNK_FRAMES)?;
+                let cancel = cs.stop_handle();
+                if stop_flag.load(Ordering::Acquire) {
+                    cs.stop();
+                    return Ok(());
+                }
+                *active_capture_stop.lock().unwrap() = Some(cancel);
 
-                let mut rp = Command::new("pw-cat")
-                    .args([
-                        "--record",
-                        "--raw",
-                        "--format=f32",
-                        &format!("--rate={}", SR),
-                        "--channels=1",
-                        "--latency=20ms",
-                        "-P",
-                        &format!(
-                            "node.name={} stream.capture.sink=false node.autoconnect=false",
-                            rec_node
-                        ),
-                        "-",
-                    ])
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("failed to spawn pw-cat --record: {}", e))?;
-
-                let mut rec_stdout = rp
-                    .stdout
-                    .take()
-                    .ok_or_else(|| "pw-cat --record stdout unavailable".to_string())?;
-                rec_proc = Some(rp);
-
-                let mut in_port: Option<String> = None;
-                let prefix = format!("{}:", rec_node);
-                for _ in 0..80 {
-                    if stop_flag.load(Ordering::Acquire) {
+                // Wait for the first delivered capture chunk before starting playback so
+                // backing playback stays aligned with capture start, and keep that chunk.
+                let first_frames = match cs.next_event() {
+                    CaptureEvent::Frames(frames) => frames,
+                    CaptureEvent::PortLost(reason) => {
+                        cs.stop();
+                        return Err(reason);
+                    }
+                    CaptureEvent::Eof => {
+                        cs.stop();
                         return Ok(());
                     }
-                    if let Ok(out) = Command::new("pw-link").arg("-i").output() {
-                        let text = String::from_utf8_lossy(&out.stdout);
-                        if let Some(m) = text
-                            .lines()
-                            .map(|l| l.trim())
-                            .find(|p| p.starts_with(&prefix))
-                        {
-                            in_port = Some(m.to_string());
-                            break;
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                if stop_flag.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                let in_port = in_port.ok_or_else(|| {
-                    "Timed out waiting for PipeWire DI recorder port.".to_string()
-                })?;
-
-                let link_status = Command::new("pw-link")
-                    .args([&di_port, &in_port])
-                    .status()
-                    .map_err(|e| format!("failed to run pw-link: {}", e))?;
-                if !link_status.success() {
-                    return Err(format!("pw-link {} {} failed", di_port, in_port));
-                }
-                linked = Some((di_port.clone(), in_port.clone()));
-
-                let mut first = [0u8; 4096];
-                match rec_stdout.read(&mut first) {
-                    Ok(0) | Err(_) => return Ok(()),
-                    Ok(_) => {}
-                }
+                };
+                cap_stream = Some(cs);
                 if stop_flag.load(Ordering::Acquire) {
                     return Ok(());
                 }
 
-                let mut pp = Command::new("pw-cat")
-                    .args([
-                        "--playback",
-                        "--raw",
-                        "--format=f32",
-                        &format!("--rate={}", SR),
-                        "--channels=2",
-                        "--latency=20ms",
-                        "-P",
-                        &format!("node.name={}", play_node),
-                        "-",
-                    ])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("failed to spawn pw-cat --playback: {}", e))?;
-
-                let mut play_stdin = pp
-                    .stdin
-                    .take()
-                    .ok_or_else(|| "pw-cat --playback stdin unavailable".to_string())?;
-                play_proc = Some(pp);
+                let mut play_stream =
+                    playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard)?;
 
                 emit(RecEngineEvent::RecordingStarted {
                     slot_key: slot_key.clone(),
@@ -651,7 +546,7 @@ impl LoopRecorderEngine {
                 let play_handle = thread::spawn(move || {
                     let total_frames = layout_play.total_frames.max(1);
                     let mut pos = 0usize;
-                    let mut byte_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 8);
+                    let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
                     let mut live_clicks = LiveClickOverlays::new(&layout_play);
                     while !stop_play.load(Ordering::Acquire) {
                         let backing = live_play.get_backing();
@@ -662,7 +557,7 @@ impl LoopRecorderEngine {
                         let (ci_ov, rf_ov) =
                             live_clicks.resolve(&layout_play, live_play.settings.metronome_sound());
 
-                        byte_buf.clear();
+                        pcm_buf.clear();
                         let mut written = 0usize;
                         while written < REC_CHUNK_FRAMES {
                             let avail = total_frames - pos;
@@ -682,56 +577,49 @@ impl LoopRecorderEngine {
                                     l += rf_ov[o] * click_gain;
                                     r += rf_ov[o + 1] * click_gain;
                                 }
-                                byte_buf.extend_from_slice(&l.clamp(-0.98, 0.98).to_le_bytes());
-                                byte_buf.extend_from_slice(&r.clamp(-0.98, 0.98).to_le_bytes());
+                                pcm_buf.push(l.clamp(-0.98, 0.98));
+                                pcm_buf.push(r.clamp(-0.98, 0.98));
                             }
                             pos = (pos + take) % total_frames;
                             written += take;
                         }
-                        if play_stdin.write_all(&byte_buf).is_err() {
+                        if play_stream.write_frames(&pcm_buf).is_err() {
                             break;
                         }
                     }
-                    drop(play_stdin);
+                    play_stream.stop();
                 });
 
                 let total_frames = layout.total_frames;
                 let entry_frame = layout.entry_frame.min(total_frames.saturating_sub(1));
-                let mut read_buf = vec![0u8; REC_CHUNK_FRAMES * 4];
-                let mut leftover = Vec::<u8>::with_capacity(4);
                 let mut loop_buf = Vec::<f32>::with_capacity(total_frames + REC_CHUNK_FRAMES);
                 let mut loop_num = 1usize;
                 let mut last_ui = Instant::now() - Duration::from_secs(1);
+                let mut pending_first: Option<Arc<[f32]>> = Some(first_frames);
 
+                let stream_ref = cap_stream.as_mut().unwrap();
                 while !stop_flag.load(Ordering::Acquire) {
-                    let n = match rec_stdout.read(&mut read_buf) {
-                        Ok(0) => break,
-                        Ok(n) => n,
-                        Err(_) => break,
+                    let samples = if let Some(first) = pending_first.take() {
+                        first
+                    } else {
+                        match stream_ref.next_event() {
+                            CaptureEvent::Frames(frames) => frames,
+                            CaptureEvent::PortLost(reason) => {
+                                error_msg = Some(reason);
+                                break;
+                            }
+                            CaptureEvent::Eof => break,
+                        }
                     };
-                    leftover.extend_from_slice(&read_buf[..n]);
-                    let usable = (leftover.len() / 4) * 4;
-                    if usable == 0 {
+                    if samples.is_empty() {
                         continue;
                     }
-                    let mut samples = Vec::with_capacity(usable / 4);
-                    let mut i = 0usize;
-                    while i < usable {
-                        samples.push(f32::from_le_bytes([
-                            leftover[i],
-                            leftover[i + 1],
-                            leftover[i + 2],
-                            leftover[i + 3],
-                        ]));
-                        i += 4;
-                    }
-                    leftover.drain(..usable);
 
                     if last_ui.elapsed() >= Duration::from_millis(45) {
                         last_ui = Instant::now();
                         let mut pk = 0.0f64;
                         let mut sq = 0.0f64;
-                        for &s in &samples {
+                        for &s in samples.iter() {
                             let d = s as f64;
                             let a = d.abs();
                             if a > pk {
@@ -739,11 +627,7 @@ impl LoopRecorderEngine {
                             }
                             sq += d * d;
                         }
-                        let rms = if !samples.is_empty() {
-                            (sq / samples.len() as f64 + 1e-12).sqrt()
-                        } else {
-                            1e-12
-                        };
+                        let rms = (sq / samples.len() as f64 + 1e-12).sqrt();
                         emit(RecEngineEvent::RecordingProgress {
                             loop_num,
                             pos_s: loop_buf.len() as f64 / SR as f64,
@@ -768,9 +652,6 @@ impl LoopRecorderEngine {
                 }
 
                 stop_flag.store(true, Ordering::Release);
-                if let Some(ref mut pp) = play_proc {
-                    terminate_child(pp);
-                }
                 let _ = play_handle.join();
                 Ok(())
             })();
@@ -779,15 +660,10 @@ impl LoopRecorderEngine {
                 error_msg = Some(e);
             }
 
-            // Always unlink PipeWire port and clean up child processes
-            if let Some((src, dst)) = linked.take() {
-                let _ = Command::new("pw-link").args(["-d", &src, &dst]).status();
-            }
-            if let Some(ref mut pp) = play_proc {
-                terminate_child(pp);
-            }
-            if let Some(ref mut rp) = rec_proc {
-                terminate_child(rp);
+            // Always tear down capture stream and clear stop handle.
+            *active_capture_stop.lock().unwrap() = None;
+            if let Some(mut cs) = cap_stream.take() {
+                cs.stop();
             }
 
             // Ensure all completed takes are persisted before emitting RecordingStopped
@@ -817,6 +693,405 @@ impl LoopRecorderEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_io::FakeAudioIo;
+    use crate::rec_store::RecordingSeedInput;
+    use crate::song_catalog::Marker;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicUsize;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "fretline_rec_engine_{}_{}_{}",
+                label,
+                std::process::id(),
+                id
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_layout(total_frames: usize, entry_frame: usize) -> Arc<PreparedSlotLayout> {
+        Arc::new(PreparedSlotLayout {
+            prefix_frames: entry_frame,
+            total_frames,
+            entry_frame,
+            entry_s: entry_frame as f64 / SR as f64,
+            orig_entry_s: 0.5,
+            prefix_s: entry_frame as f64 / SR as f64,
+            total_s: total_frames as f64 / SR as f64,
+            riff_frames: total_frames - entry_frame,
+            riff_s: (total_frames - entry_frame) as f64 / SR as f64,
+            bpm: 120.0,
+            beat_s: 0.5,
+            countin_overlay: vec![0.0; total_frames * 2],
+            riff_overlay: vec![0.0; total_frames * 2],
+            countin_times: Vec::new(),
+            riff_beat_times: Vec::new(),
+            sound: MetronomeSound::Woodblock,
+        })
+    }
+
+    fn read_f32_le_file(path: &str) -> Vec<f32> {
+        let bytes = std::fs::read(path).expect("read take f32 file");
+        assert_eq!(bytes.len() % 4, 0, "f32 file length must be multiple of 4");
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_le_bytes(c))
+            .collect()
+    }
+
+    #[test]
+    fn loop_recorder_count_in_alignment_loop_wrap_take_saving_and_teardown() {
+        let tmp = TempDirGuard::new("loop_wrap");
+        let session = RecordingSession::open(RecordingSeedInput {
+            slug: "rec-engine-test".to_string(),
+            duration_s: 10.0,
+            markers: vec![Marker {
+                time: 0.0,
+                scene: 1,
+                label: "Verse".to_string(),
+            }],
+            tab_slots: Vec::new(),
+            loop_range: None,
+            max_scenes: Some(4),
+            explicit_dir: Some(tmp.path().to_path_buf()),
+        })
+        .expect("open recording session");
+        let recording_loop = session
+            .get_loop("scene_01")
+            .expect("scene_01 loop must exist");
+
+        let entry_frame = REC_CHUNK_FRAMES * 2;
+        let total_frames = REC_CHUNK_FRAMES * 6;
+        let take_len = total_frames - entry_frame;
+        let layout = test_layout(total_frames, entry_frame);
+
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        // Push 2 full loops + 1 partial chunk with distinct Count-In and Take sentinels.
+        let mut loop1 = vec![-0.5f32; entry_frame];
+        loop1.extend(std::iter::repeat_n(0.25f32, take_len));
+        let mut loop2 = vec![-0.75f32; entry_frame];
+        loop2.extend(std::iter::repeat_n(0.50f32, take_len));
+        let partial = vec![0.90f32; REC_CHUNK_FRAMES];
+
+        for chunk in loop1
+            .chunks(REC_CHUNK_FRAMES)
+            .chain(loop2.chunks(REC_CHUNK_FRAMES))
+            .chain(partial.chunks(REC_CHUNK_FRAMES))
+        {
+            fake.push_frames(chunk.to_vec());
+        }
+        fake.push_eof();
+
+        let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
+        let live = LiveMixParams::new(Arc::new(vec![0.1; total_frames * 2]), settings);
+        live.count_in_enabled.store(false, Ordering::Relaxed);
+        live.riff_click_enabled.store(false, Ordering::Relaxed);
+
+        let engine = LoopRecorderEngine::with_audio_io(fake.clone(), fake.clone());
+        let (tx, rx) = mpsc::channel();
+        engine.start(
+            recording_loop,
+            layout,
+            live,
+            session,
+            "override:capture_MONO".to_string(),
+            move |ev| {
+                let _ = tx.send(ev);
+            },
+        );
+
+        let mut started = false;
+        let mut saved_takes = Vec::new();
+        let mut stopped = None;
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(5)) {
+            match ev {
+                RecEngineEvent::RecordingStarted { .. } => started = true,
+                RecEngineEvent::TakeSaved {
+                    take,
+                    count_in_session,
+                    ..
+                } => saved_takes.push((count_in_session, take)),
+                RecEngineEvent::RecordingStopped {
+                    saved,
+                    failed,
+                    error,
+                    ..
+                } => {
+                    stopped = Some((saved, failed, error));
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(started, "RecordingStarted must be emitted");
+        assert_eq!(stopped, Some((2, 0, None)));
+        assert_eq!(saved_takes.len(), 2, "partial loop 3 must not be saved");
+        assert!(!engine.is_running());
+
+        assert_eq!(fake.open_capture_count(), 1);
+        assert_eq!(
+            fake.opened_sources(),
+            vec![CaptureSource::DryDiMono {
+                override_port: "override:capture_MONO".to_string(),
+            }]
+        );
+        assert_eq!(fake.open_playback_count(), 1);
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::Standard]
+        );
+        assert!(fake.stop_count() >= 1, "capture stream must be stopped");
+
+        // Verify Count-In stripping, Recording Start alignment, and exact on-disk Take files.
+        let (c1, t1) = &saved_takes[0];
+        let (c2, t2) = &saved_takes[1];
+        assert_eq!((*c1, *c2), (1, 2));
+        assert!(Path::new(&t1.wav_path).exists());
+        assert!(Path::new(&t2.wav_path).exists());
+
+        let s1 = read_f32_le_file(&t1.f32_path);
+        let s2 = read_f32_le_file(&t2.f32_path);
+        assert_eq!(s1.len(), take_len);
+        assert_eq!(s2.len(), take_len);
+        assert!(
+            s1.iter().all(|&v| (v - 0.25).abs() < 1e-6),
+            "take 1 must contain only post-entry samples"
+        );
+        assert!(
+            s2.iter().all(|&v| (v - 0.50).abs() < 1e-6),
+            "take 2 must wrap cleanly on sample boundary"
+        );
+    }
+
+    #[test]
+    fn loop_recorder_stop_unblocks_and_tears_down_cleanly() {
+        let tmp = TempDirGuard::new("loop_stop");
+        let session = RecordingSession::open(RecordingSeedInput {
+            slug: "rec-stop-test".to_string(),
+            duration_s: 10.0,
+            markers: vec![Marker {
+                time: 0.0,
+                scene: 1,
+                label: "Verse".to_string(),
+            }],
+            tab_slots: Vec::new(),
+            loop_range: None,
+            max_scenes: Some(4),
+            explicit_dir: Some(tmp.path().to_path_buf()),
+        })
+        .expect("open recording session");
+        let recording_loop = session.get_loop("scene_01").expect("scene_01 loop");
+
+        let total_frames = REC_CHUNK_FRAMES * 6;
+        let layout = test_layout(total_frames, REC_CHUNK_FRAMES * 2);
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        fake.push_frames(vec![0.1f32; REC_CHUNK_FRAMES]);
+
+        let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
+        let live = LiveMixParams::new(Arc::new(vec![0.0; total_frames * 2]), settings);
+
+        let engine = LoopRecorderEngine::with_audio_io(fake.clone(), fake.clone());
+        let (tx, rx) = mpsc::channel();
+        engine.start(
+            recording_loop,
+            layout,
+            live,
+            session,
+            String::new(),
+            move |ev| {
+                let _ = tx.send(ev);
+            },
+        );
+
+        let mut got_started = false;
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(2)) {
+            if matches!(ev, RecEngineEvent::RecordingStarted { .. }) {
+                got_started = true;
+                break;
+            }
+        }
+        assert!(got_started, "expected RecordingStarted before stopping");
+
+        engine.stop();
+
+        let mut stopped = None;
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(2)) {
+            if let RecEngineEvent::RecordingStopped {
+                saved,
+                failed,
+                error,
+                ..
+            } = ev
+            {
+                stopped = Some((saved, failed, error));
+                break;
+            }
+        }
+        assert_eq!(stopped, Some((0, 0, None)));
+        assert!(!engine.is_running());
+        assert!(fake.stop_count() >= 1);
+    }
+
+    #[test]
+    fn preview_player_backing_live_mix_swap_and_cancellation() {
+        let total_frames = REC_CHUNK_FRAMES * 4;
+        let layout = test_layout(total_frames, REC_CHUNK_FRAMES);
+
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        let preview = PreviewPlayer::with_audio_io(fake.clone());
+        let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
+        let live = LiveMixParams::new(Arc::new(vec![0.2f32; total_frames * 2]), settings);
+        live.count_in_enabled.store(false, Ordering::Relaxed);
+        live.riff_click_enabled.store(false, Ordering::Relaxed);
+
+        let (tx, rx) = mpsc::channel();
+        let live_swap = live.clone();
+        let swapped = Arc::new(AtomicBool::new(false));
+        let swapped_cb = swapped.clone();
+        preview.play_backing_live("prev_1".to_string(), layout.clone(), live, move |ev| {
+            if matches!(ev, RecEngineEvent::PreviewProgress { .. })
+                && !swapped_cb.swap(true, Ordering::AcqRel)
+            {
+                live_swap.set_backing(Arc::new(vec![0.6f32; total_frames * 2]));
+            }
+            let _ = tx.send(ev);
+        });
+
+        let mut done = false;
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(2)) {
+            if matches!(ev, RecEngineEvent::PreviewDone { ref item_id } if item_id == "prev_1") {
+                done = true;
+                break;
+            }
+        }
+        assert!(done, "expected PreviewDone for prev_1");
+        assert!(swapped.load(Ordering::Acquire));
+        assert!(preview.playing_id().is_none());
+        assert_eq!(fake.open_playback_count(), 1);
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::Standard]
+        );
+
+        let out = fake.playback_frames();
+        assert_eq!(out.len(), total_frames * 2);
+        let first_chunk = &out[..REC_CHUNK_FRAMES * 2];
+        let rest_chunks = &out[REC_CHUNK_FRAMES * 2..];
+        assert!(first_chunk.iter().all(|&s| (s - 0.2).abs() < 1e-5));
+        assert!(rest_chunks.iter().all(|&s| (s - 0.6).abs() < 1e-5));
+
+        // Clean cancellation mid-stream.
+        let long_frames = REC_CHUNK_FRAMES * 20;
+        let long_layout = test_layout(long_frames, REC_CHUNK_FRAMES);
+        let cancel_fake = Arc::new(FakeAudioIo::ready_bias());
+        let cancel_preview = PreviewPlayer::with_audio_io(cancel_fake.clone());
+        let cancel_settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
+        let cancel_live =
+            LiveMixParams::new(Arc::new(vec![0.3f32; long_frames * 2]), cancel_settings);
+        let preview_stop = cancel_preview.clone();
+        let (ctx, crx) = mpsc::channel();
+        cancel_preview.play_backing_live(
+            "prev_cancel".to_string(),
+            long_layout,
+            cancel_live,
+            move |ev| {
+                if matches!(ev, RecEngineEvent::PreviewProgress { .. }) {
+                    preview_stop.stop();
+                }
+                let _ = ctx.send(ev);
+            },
+        );
+
+        let mut cancel_done = false;
+        while let Ok(ev) = crx.recv_timeout(Duration::from_secs(2)) {
+            if matches!(ev, RecEngineEvent::PreviewDone { ref item_id } if item_id == "prev_cancel")
+            {
+                cancel_done = true;
+                break;
+            }
+        }
+        assert!(cancel_done, "expected PreviewDone after stop()");
+        assert!(cancel_preview.playing_id().is_none());
+        assert!(
+            cancel_fake.playback_frames().len() < long_frames * 2,
+            "cancelled preview must stop before writing the full layout"
+        );
+    }
+
+    #[test]
+    fn preview_player_take_live_mix_swap_and_cancellation() {
+        let total_frames = REC_CHUNK_FRAMES * 4;
+        let take_mono = Arc::new(vec![0.0f32; total_frames]);
+
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        let preview = PreviewPlayer::with_audio_io(fake.clone());
+        let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
+        let live = LiveMixParams::new(Arc::new(vec![0.2f32; total_frames * 2]), settings);
+
+        let (tx, rx) = mpsc::channel();
+        let live_swap = live.clone();
+        let swapped = Arc::new(AtomicBool::new(false));
+        let swapped_cb = swapped.clone();
+        preview.play_take_live(
+            "take_prev".to_string(),
+            take_mono,
+            0,
+            true,
+            live,
+            total_frames as f64 / SR as f64,
+            move |ev| {
+                if matches!(ev, RecEngineEvent::PreviewProgress { .. })
+                    && !swapped_cb.swap(true, Ordering::AcqRel)
+                {
+                    live_swap.set_backing(Arc::new(vec![0.8f32; total_frames * 2]));
+                }
+                let _ = tx.send(ev);
+            },
+        );
+
+        let mut done = false;
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(2)) {
+            if matches!(ev, RecEngineEvent::PreviewDone { ref item_id } if item_id == "take_prev") {
+                done = true;
+                break;
+            }
+        }
+        assert!(done);
+        assert!(swapped.load(Ordering::Acquire));
+        assert!(preview.playing_id().is_none());
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::Standard]
+        );
+
+        let out = fake.playback_frames();
+        assert_eq!(out.len(), total_frames * 2);
+        let first_chunk = &out[..REC_CHUNK_FRAMES * 2];
+        let rest_chunks = &out[REC_CHUNK_FRAMES * 2..];
+        assert!(first_chunk.iter().all(|&s| (s - 0.2 * 0.55).abs() < 1e-5));
+        assert!(rest_chunks.iter().all(|&s| (s - 0.8 * 0.55).abs() < 1e-5));
+    }
 
     #[test]
     fn test_live_click_overlays_switches_sound_in_place() {

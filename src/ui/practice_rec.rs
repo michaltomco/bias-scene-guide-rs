@@ -10,15 +10,13 @@ use crate::practice_groove::{
 };
 use crate::practice_rec::{
     BIAS_UNAVAILABLE_BANNER, CaptureConfig, EngineState, FileBackingSourceFactory,
-    LockedPlaybackSettings, PracticeEvent, PracticePass, PracticeRecEngine, PracticeScope,
-    SoloMode,
+    LockedPlaybackSettings, PassSummary, PracticeEvent, PracticeRecEngine, PracticeScope, SoloMode,
 };
 
 pub(super) const AUTO_LATENCY_TOOLTIP: &str =
     "Aligns median onset to BeatGrid — calibrate on a steady pass";
 const PRACTICE_POLL_MS: u64 = 16;
 const LOLLIPOP_MAX_MS: f64 = 50.0;
-const PRACTICE_REVIEW_CHUNK_FRAMES: usize = crate::audio_io::CHUNK_FRAMES;
 
 // ---------------------------------------------------------------------------
 // Pure routing, hand-off, speed-lock, and display helpers (unit-tested)
@@ -327,11 +325,13 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
     if a.practice_engine_slug == slug && a.practice_engine.is_some() {
         return;
     }
-    if let Some(mut eng) = a.practice_engine.take() {
-        let _ = eng.stop_review();
-        let _ = eng.stop_capture();
-    }
     let tracks = current_song_tracks_map(a);
+    if let Some(ref eng) = a.practice_engine {
+        let _ = eng.on_song_switch(slug);
+        eng.update_tracks(Arc::new(FileBackingSourceFactory::new(tracks)));
+        a.practice_engine_slug = slug.to_string();
+        return;
+    }
     let eng = create_practice_engine_with_hub(
         a.practice_wet_hub.clone(),
         a.practice_audio_io.clone(),
@@ -352,27 +352,21 @@ fn is_practice_bias_ready(a: &App) -> bool {
 }
 
 pub(super) fn is_practice_capturing(a: &App) -> bool {
-    a.practice_engine.as_ref().is_some_and(|e| {
-        matches!(
-            e.session().state(),
-            EngineState::CountIn { .. } | EngineState::Capturing { .. }
-        )
-    })
+    a.practice_engine
+        .as_ref()
+        .is_some_and(|e| e.snapshot().is_capturing())
 }
 
 pub(super) fn is_practice_reviewing(a: &App) -> bool {
     a.practice_engine
         .as_ref()
-        .is_some_and(|e| matches!(e.session().state(), EngineState::Reviewing { .. }))
+        .is_some_and(|e| e.snapshot().is_reviewing())
 }
 
 pub(super) fn is_practice_review_paused(a: &App) -> bool {
-    a.practice_engine.as_ref().is_some_and(|e| {
-        matches!(
-            e.session().state(),
-            EngineState::Reviewing { paused: true, .. }
-        )
-    })
+    a.practice_engine
+        .as_ref()
+        .is_some_and(|e| e.snapshot().is_review_paused())
 }
 
 pub(super) fn app_practice_speed_lock_active(a: &App) -> bool {
@@ -433,26 +427,11 @@ fn start_practice_poll_timer(app: &Rc<RefCell<App>>) {
         move || {
             let events = {
                 let mut a = app_t.borrow_mut();
-                let Some(ref mut eng) = a.practice_engine else {
+                let Some(ref eng) = a.practice_engine else {
                     a.practice_poll_timer = None;
                     return ControlFlow::Break;
                 };
-                if matches!(
-                    eng.session().state(),
-                    EngineState::CountIn { .. } | EngineState::Capturing { .. }
-                ) {
-                    eng.drain_wet_events()
-                } else if matches!(
-                    eng.session().state(),
-                    EngineState::Reviewing { paused: false, .. }
-                ) {
-                    match eng.step_review(PRACTICE_REVIEW_CHUNK_FRAMES) {
-                        Ok(evs) => evs,
-                        Err(e) => vec![PracticeEvent::Error(e)],
-                    }
-                } else {
-                    Vec::new()
-                }
+                eng.drain_events()
             };
 
             let mut need_refresh = false;
@@ -661,29 +640,28 @@ pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
         }
         ensure_practice_engine_tracks(&mut a);
         let mix_mode = a.cur_mode.clone();
-        let cur_state = a
-            .practice_engine
+        let cur_snap = a.practice_engine.as_ref().map(|e| e.snapshot());
+        let cur_state = cur_snap
             .as_ref()
-            .map(|e| e.session().state().clone())
+            .map(|s| s.state.clone())
             .unwrap_or(EngineState::Idle);
         match cur_state {
             EngineState::Reviewing { paused: false, .. } => {
-                if let Some(ref mut eng) = a.practice_engine {
-                    let _ = eng.session_mut().set_review_paused(true);
+                if let Some(ref eng) = a.practice_engine {
+                    let _ = eng.set_review_paused(true);
                 }
                 stop_practice_poll_timer(&mut a);
             }
             EngineState::Reviewing { paused: true, .. } => {
-                if let Some(ref mut eng) = a.practice_engine {
-                    let _ = eng.session_mut().set_review_paused(false);
+                if let Some(ref eng) = a.practice_engine {
+                    let _ = eng.set_review_paused(false);
                 }
                 need_poll = true;
             }
             _ => {
-                let has_selected = a
-                    .practice_engine
+                let has_selected = cur_snap
                     .as_ref()
-                    .is_some_and(|e| e.session().store().selected().is_some());
+                    .is_some_and(|s| s.selected_pass().is_some());
                 if !has_selected {
                     return;
                 }
@@ -691,7 +669,7 @@ pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
                 a.cur_playing = false;
                 a.anim_active = false;
                 sync_play_metronome(&a);
-                if let Some(ref mut eng) = a.practice_engine {
+                if let Some(ref eng) = a.practice_engine {
                     if let Err(err) = eng.start_review(&mix_mode) {
                         eprintln!("practice review start failed: {err}");
                     } else {
@@ -773,9 +751,9 @@ pub(super) fn handle_practice_mix_change(a: &mut App, mix_mode: &str) {
 }
 
 pub(super) fn select_practice_pass(app: &Rc<RefCell<App>>, pass_id: u64) {
-    let mut a = app.borrow_mut();
-    if let Some(ref mut eng) = a.practice_engine {
-        let _ = eng.session_mut().store_mut().select_by_id(pass_id);
+    let a = app.borrow();
+    if let Some(ref eng) = a.practice_engine {
+        let _ = eng.select_pass(pass_id);
     }
     refresh_practice_ui(&a);
 }
@@ -786,9 +764,9 @@ pub(super) fn clear_practice_passes(app: &Rc<RefCell<App>>) {
         stop_practice_poll_timer(&mut a);
         a.practice_count_in_text = None;
         a.practice_error_msg = None;
-        if let Some(ref mut eng) = a.practice_engine {
+        if let Some(ref eng) = a.practice_engine {
             let _ = eng.stop_review();
-            eng.session_mut().clear_passes();
+            eng.clear_passes();
         }
         refresh_practice_ui(&a);
     }
@@ -796,29 +774,29 @@ pub(super) fn clear_practice_passes(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn set_practice_solo(app: &Rc<RefCell<App>>, mode: SoloMode) {
-    let mut a = app.borrow_mut();
-    if let Some(ref mut eng) = a.practice_engine {
-        eng.session_mut().mixer_mut().set_solo_mode(mode);
+    let a = app.borrow();
+    if let Some(ref eng) = a.practice_engine {
+        eng.set_solo_mode(mode);
     }
     refresh_practice_ui(&a);
 }
 
 pub(super) fn toggle_practice_mute_rec(app: &Rc<RefCell<App>>) {
-    let mut a = app.borrow_mut();
-    if let Some(ref mut eng) = a.practice_engine {
-        let next = !eng.session().mixer().mute_rec;
-        eng.session_mut().mixer_mut().set_mute_rec(next);
+    let a = app.borrow();
+    if let Some(ref eng) = a.practice_engine {
+        let next = !eng.snapshot().mixer.mute_rec;
+        eng.set_mute_rec(next);
     }
     refresh_practice_ui(&a);
 }
 
 pub(super) fn set_practice_ab_balance(app: &Rc<RefCell<App>>, val: u8) {
-    let mut a = app.borrow_mut();
+    let a = app.borrow();
     if a.syncing_practice_ui.get() {
         return;
     }
-    if let Some(ref mut eng) = a.practice_engine {
-        eng.session_mut().mixer_mut().set_ab_balance(val);
+    if let Some(ref eng) = a.practice_engine {
+        eng.set_ab_balance(val);
     }
     refresh_practice_ui(&a);
 }
@@ -828,10 +806,10 @@ pub(super) fn step_practice_latency(app: &Rc<RefCell<App>>, delta: i32) {
     let next = prefs::clamp_practice_latency_ms(a.practice_latency_ms + delta);
     a.practice_latency_ms = next;
     let beats = current_practice_beat_times(&a);
-    if let Some(ref mut eng) = a.practice_engine
-        && let Some(pass) = eng.session_mut().store_mut().selected_mut()
+    if let Some(ref eng) = a.practice_engine
+        && let Err(err) = eng.set_latency_offset_ms(next, beats)
     {
-        let _ = pass.set_latency_offset_ms(next, &beats);
+        eprintln!("practice latency update failed: {err}");
     }
     save_current_prefs(&a);
     refresh_practice_ui(&a);
@@ -840,12 +818,10 @@ pub(super) fn step_practice_latency(app: &Rc<RefCell<App>>, delta: i32) {
 pub(super) fn apply_practice_auto_latency(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
     let beats = current_practice_beat_times(&a);
-    let detected = a.practice_engine.as_mut().and_then(|eng| {
-        eng.session_mut()
-            .store_mut()
-            .selected_mut()
-            .and_then(|pass| pass.auto_align_latency(&beats).ok().flatten())
-    });
+    let detected = a
+        .practice_engine
+        .as_ref()
+        .and_then(|eng| eng.auto_align_latency(beats).ok().flatten());
     if let Some(ms) = detected
         && let Some(next) = prefs::auto_apply_practice_latency(a.practice_latency_ms, ms)
     {
@@ -857,7 +833,7 @@ pub(super) fn apply_practice_auto_latency(app: &Rc<RefCell<App>>) {
 
 fn scrub_practice_to_fraction(app: &Rc<RefCell<App>>, frac: f64, windowed: bool) {
     let frac = frac.clamp(0.0, 1.0);
-    let mut a = app.borrow_mut();
+    let a = app.borrow();
     let target_frac = if windowed {
         selected_pass_viewport(&a)
             .map(|(_, vp, _)| viewport_frac_to_full_frac(frac, &vp))
@@ -865,17 +841,18 @@ fn scrub_practice_to_fraction(app: &Rc<RefCell<App>>, frac: f64, windowed: bool)
     } else {
         frac
     };
-    let Some(ref mut eng) = a.practice_engine else {
+    let Some(ref eng) = a.practice_engine else {
         return;
     };
-    let Some(total_frames) = eng.session().store().selected().map(|p| p.audio.frames()) else {
+    let snap = eng.snapshot();
+    let Some(total_frames) = snap.selected_pass().map(|p| p.frames) else {
         return;
     };
     if total_frames == 0 {
         return;
     }
     let frame = ((total_frames as f64) * target_frac).round() as usize;
-    let _ = eng.session_mut().seek_review(frame.min(total_frames));
+    let _ = eng.seek_review(frame.min(total_frames));
     refresh_practice_ui(&a);
 }
 
@@ -883,18 +860,12 @@ fn scrub_practice_to_fraction(app: &Rc<RefCell<App>>, frac: f64, windowed: bool)
 // Variant D Cairo drawing: BeatGrid waveform, Lollipop plot, overview strip
 // ---------------------------------------------------------------------------
 
-fn active_pass_playhead_frac(a: &App) -> Option<f64> {
-    let eng = a.practice_engine.as_ref()?;
-    let pass = eng.session().store().selected()?;
-    let total = pass.audio.frames().max(1);
-    let frame = eng.session().review_cursor_frame().unwrap_or(0);
-    Some((frame as f64 / total as f64).clamp(0.0, 1.0))
-}
-
-fn selected_pass_viewport(a: &App) -> Option<(&PracticePass, GrooveViewport, f64)> {
-    let eng = a.practice_engine.as_ref()?;
-    let pass = eng.session().store().selected()?;
-    let playhead_frac = active_pass_playhead_frac(a).unwrap_or(0.0);
+fn selected_pass_viewport(a: &App) -> Option<(PassSummary, GrooveViewport, f64)> {
+    let snap = a.practice_engine.as_ref()?.snapshot();
+    let pass = snap.selected_pass()?.clone();
+    let total = pass.frames.max(1);
+    let frame = snap.review_cursor_frame.unwrap_or(0);
+    let playhead_frac = (frame as f64 / total as f64).clamp(0.0, 1.0);
     let total_beats = pass.groove.offsets.len();
     let vp = compute_beat_viewport(total_beats, playhead_frac * total_beats as f64);
     Some((pass, vp, playhead_frac))
@@ -1378,11 +1349,9 @@ pub(super) fn refresh_practice_toolbar_btn(a: &App) {
         return;
     };
     let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Practice);
-    let capturing = is_practice_capturing(a);
-    let has_passes = a
-        .practice_engine
-        .as_ref()
-        .is_some_and(|e| !e.session().store().is_empty());
+    let snap = a.practice_engine.as_ref().map(|e| e.snapshot());
+    let capturing = snap.as_ref().is_some_and(|s| s.is_capturing());
+    let has_passes = snap.as_ref().is_some_and(|s| s.has_passes());
     btn.remove_css_class("pinned");
     btn.remove_css_class("live");
     btn.remove_css_class("has-rec");
@@ -1396,18 +1365,13 @@ pub(super) fn refresh_practice_toolbar_btn(a: &App) {
 }
 
 pub(super) fn refresh_practice_ui(a: &App) {
-    let capturing = is_practice_capturing(a);
-    let reviewing = is_practice_reviewing(a);
-    let rev_paused = is_practice_review_paused(a);
+    let snap = a.practice_engine.as_ref().map(|e| e.snapshot());
+    let capturing = snap.as_ref().is_some_and(|s| s.is_capturing());
+    let reviewing = snap.as_ref().is_some_and(|s| s.is_reviewing());
+    let rev_paused = snap.as_ref().is_some_and(|s| s.is_review_paused());
     let bias_running = is_practice_bias_ready(a);
-    let has_passes = a
-        .practice_engine
-        .as_ref()
-        .is_some_and(|e| !e.session().store().is_empty());
-    let selected_pass = a
-        .practice_engine
-        .as_ref()
-        .and_then(|e| e.session().store().selected());
+    let has_passes = snap.as_ref().is_some_and(|s| s.has_passes());
+    let selected_pass = snap.as_ref().and_then(|s| s.selected_pass());
 
     // Center transport Rec button
     if let Some(ref btn) = a.practice_rec_btn {
@@ -1513,11 +1477,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
         }
     }
 
-    let mixer = a
-        .practice_engine
-        .as_ref()
-        .map(|e| *e.session().mixer())
-        .unwrap_or_default();
+    let mixer = snap.as_ref().map(|s| s.mixer).unwrap_or_default();
     for (b_opt, mode) in [
         (&a.practice_solo_mix_btn, SoloMode::Mix),
         (&a.practice_solo_both_btn, SoloMode::Both),
@@ -1570,22 +1530,12 @@ pub(super) fn rebuild_practice_pass_pills(app: &Rc<RefCell<App>>) {
         let Some(ref box_w) = a.practice_pass_pills_box else {
             return;
         };
-        let list: Vec<(u64, String)> = a
-            .practice_engine
+        let snap = a.practice_engine.as_ref().map(|e| e.snapshot());
+        let list: Vec<(u64, String)> = snap
             .as_ref()
-            .map(|e| {
-                e.session()
-                    .store()
-                    .passes()
-                    .iter()
-                    .map(|p| (p.id, p.label.clone()))
-                    .collect()
-            })
+            .map(|s| s.passes.iter().map(|p| (p.id, p.label.clone())).collect())
             .unwrap_or_default();
-        let sel = a
-            .practice_engine
-            .as_ref()
-            .and_then(|e| e.session().store().selected_id());
+        let sel = snap.as_ref().and_then(|s| s.selected_pass_id);
         (Some(box_w.clone()), list, sel)
     };
     let Some(pills_box) = pills_box_opt else {
