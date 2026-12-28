@@ -4,7 +4,12 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let Some(ref song) = a.song else {
         return;
     };
-    let dur = (if a.cur_dur > 0.0 { a.cur_dur } else { song.duration }).max(1.0);
+    let dur = (if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        song.duration
+    })
+    .max(1.0);
     let pos = a.cur_pos.clamp(0.0, dur);
     let track_w = (width - 2.0 * TIMELINE_PAD).max(1.0);
     let play_x = TIMELINE_PAD + (pos / dur) * track_w;
@@ -87,7 +92,14 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;
         let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
         if lx1 > lx0 {
-            icons::rounded_rect(cr, lx0, BAR_Y - 1.0, (lx1 - lx0).max(3.0), BAR_H + 2.0, (BAR_H + 2.0) / 2.0);
+            icons::rounded_rect(
+                cr,
+                lx0,
+                BAR_Y - 1.0,
+                (lx1 - lx0).max(3.0),
+                BAR_H + 2.0,
+                (BAR_H + 2.0) / 2.0,
+            );
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
             let _ = cr.fill_preserve();
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
@@ -97,28 +109,42 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     }
     if a.rec_open
         && let Some(slot) = a.active_rec_loop()
-            && let (Some(ss), Some(se)) = (slot.song_start_s, slot.end_s()) {
-                let rx0 = TIMELINE_PAD + (ss.clamp(0.0, dur) / dur) * track_w;
-                let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
-                if rx1 > rx0 {
-                    let is_live = a.rec_engine.is_running();
-                    let col = if is_live { (0.92, 0.34, 0.32) } else { scene_color(slot.target_scene) };
-                    icons::rounded_rect(cr, rx0, BAR_Y - 1.5, (rx1 - rx0).max(3.0), BAR_H + 3.0, (BAR_H + 3.0) / 2.0);
-                    cr.set_source_rgba(col.0, col.1, col.2, 0.22);
-                    let _ = cr.fill_preserve();
-                    cr.set_source_rgba(col.0, col.1, col.2, 0.95);
-                    cr.set_line_width(1.6);
-                    let _ = cr.stroke();
-                }
-            }
-    if let Some(hx) = a.hover_x
-        && hx >= TIMELINE_PAD && hx <= width - TIMELINE_PAD {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
-            cr.set_line_width(1.0);
-            cr.move_to(hx, BAR_Y - 3.0);
-            cr.line_to(hx, BAR_Y + BAR_H + 3.0);
+        && let (Some(ss), Some(se)) = (slot.song_start_s, slot.end_s())
+    {
+        let rx0 = TIMELINE_PAD + (ss.clamp(0.0, dur) / dur) * track_w;
+        let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
+        if rx1 > rx0 {
+            let is_live = a.rec_engine.is_running();
+            let col = if is_live {
+                (0.92, 0.34, 0.32)
+            } else {
+                scene_color(slot.target_scene)
+            };
+            icons::rounded_rect(
+                cr,
+                rx0,
+                BAR_Y - 1.5,
+                (rx1 - rx0).max(3.0),
+                BAR_H + 3.0,
+                (BAR_H + 3.0) / 2.0,
+            );
+            cr.set_source_rgba(col.0, col.1, col.2, 0.22);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(col.0, col.1, col.2, 0.95);
+            cr.set_line_width(1.6);
             let _ = cr.stroke();
         }
+    }
+    if let Some(hx) = a.hover_x
+        && hx >= TIMELINE_PAD
+        && hx <= width - TIMELINE_PAD
+    {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
+        cr.set_line_width(1.0);
+        cr.move_to(hx, BAR_Y - 3.0);
+        cr.line_to(hx, BAR_Y + BAR_H + 3.0);
+        let _ = cr.stroke();
+    }
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
     cr.set_line_width(2.0);
     cr.move_to(play_x, BAR_Y - 3.0);
@@ -143,4 +169,3 @@ pub(super) fn x_to_time(a: &App, area: &DrawingArea, x: f64) -> f64 {
     let tw = (w - 2.0 * TIMELINE_PAD).max(1.0);
     ((x - TIMELINE_PAD) / tw).clamp(0.0, 1.0) * dur
 }
-

@@ -1,8 +1,10 @@
 use crate::gp_parser::PlaybackSlot;
-use crate::rec_audio::{detect_entry_and_bpm, load_wav_stereo_f32, probe_wav_duration, save_mono_f32_and_wav};
+use crate::rec_audio::{
+    detect_entry_and_bpm, load_wav_stereo_f32, probe_wav_duration, save_mono_f32_and_wav,
+};
 use crate::song_catalog::MAX_SCENES;
 use crate::util::{atomic_write_json, playalong_dir_path};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,12 +48,13 @@ fn parse_wav_num_and_name(stem: &str, fallback_idx: i32) -> (i32, String) {
     if digits > 0 && digits < bytes.len() {
         let sep = bytes[digits];
         if (sep == b'_' || sep == b'-' || sep == b' ')
-            && let Ok(num) = stem[..digits].parse::<i32>() {
-                let rest = stem[digits + 1..].trim_start_matches(['_', '-', ' ']);
-                if !rest.is_empty() {
-                    return (num, title_case_words(rest));
-                }
+            && let Ok(num) = stem[..digits].parse::<i32>()
+        {
+            let rest = stem[digits + 1..].trim_start_matches(['_', '-', ' ']);
+            if !rest.is_empty() {
+                return (num, title_case_words(rest));
             }
+        }
     }
     (fallback_idx, title_case_words(stem))
 }
@@ -131,7 +134,8 @@ fn clear_main_fields(entry: &mut serde_json::Map<String, Value>) {
 }
 
 fn parse_loop_num(key: &str) -> Option<i32> {
-    key.strip_prefix("scene_").and_then(|s| s.parse::<i32>().ok())
+    key.strip_prefix("scene_")
+        .and_then(|s| s.parse::<i32>().ok())
 }
 
 fn is_valid_loop_key(loop_key: &str) -> bool {
@@ -359,8 +363,8 @@ fn read_json_object_optional(path: &Path) -> Result<Option<Value>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read {}: {}", path.display(), e)),
     };
-    let val: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("parse {}: {}", path.display(), e))?;
+    let val: Value =
+        serde_json::from_str(&text).map_err(|e| format!("parse {}: {}", path.display(), e))?;
     if !val.is_object() {
         return Err(format!("invalid {}: expected JSON object", path.display()));
     }
@@ -448,12 +452,13 @@ impl RecordingSession {
             }
         }
         if let Some(scenes) = manifest_data.get("scenes")
-            && !scenes.is_object() {
-                return Err(format!(
-                    "invalid {}: expected JSON object for scenes",
-                    manifest_path.display()
-                ));
-            }
+            && !scenes.is_object()
+        {
+            return Err(format!(
+                "invalid {}: expected JSON object for scenes",
+                manifest_path.display()
+            ));
+        }
 
         let wav_by_key = discover_legacy_wavs(&song_dir);
         let metro_obj = metro_data.as_object().unwrap();
@@ -504,10 +509,7 @@ impl RecordingSession {
                         .get("default_entry_s")
                         .and_then(|v| v.as_f64())
                         .unwrap_or(e);
-                    let db = m
-                        .get("default_bpm")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(b);
+                    let db = m.get("default_bpm").and_then(|v| v.as_f64()).unwrap_or(b);
                     let ci = m
                         .get("count_in_beats")
                         .and_then(|v| v.as_u64())
@@ -654,12 +656,14 @@ impl RecordingSession {
                     .map(|n| n as i32)
                     .filter(|&n| (1..=MAX_SCENES).contains(&n))
                     .unwrap_or_else(|| num.clamp(1, MAX_SCENES));
-                let g = grouped.entry(target_sc).or_insert_with(|| TargetSceneLoopGroup {
-                    target_scene: target_sc,
-                    loop_keys: Vec::new(),
-                    main_takes: Vec::new(),
-                    skipped: true,
-                });
+                let g = grouped
+                    .entry(target_sc)
+                    .or_insert_with(|| TargetSceneLoopGroup {
+                        target_scene: target_sc,
+                        loop_keys: Vec::new(),
+                        main_takes: Vec::new(),
+                        skipped: true,
+                    });
                 g.loop_keys.push(key.clone());
                 if let Some(main_take) = eo.get("main_take").and_then(|x| x.as_str()) {
                     let main_f32 = eo
@@ -780,8 +784,7 @@ impl RecordingSession {
         prev_loops: Vec<RecordingLoop>,
         dirty_keys: &[String],
     ) -> Result<(), String> {
-        let bootstrap_all =
-            prev_loops.iter().any(|l| !l.persisted) || !inner.metro_path.exists();
+        let bootstrap_all = prev_loops.iter().any(|l| !l.persisted) || !inner.metro_path.exists();
         let keys_to_write: Vec<String> = if bootstrap_all {
             inner.loops.iter().map(|l| l.key.clone()).collect()
         } else {
@@ -885,7 +888,10 @@ impl RecordingSession {
                 new_end_s.max(s + 1.0)
             };
             let d = (e - s).max(1.0);
-            let same = lp.song_start_s.map(|x| (x - s).abs() < 0.005).unwrap_or(false)
+            let same = lp
+                .song_start_s
+                .map(|x| (x - s).abs() < 0.005)
+                .unwrap_or(false)
                 && (lp.duration_s - d).abs() < 0.005;
             if same {
                 return false;
@@ -1082,15 +1088,21 @@ impl RecordingSession {
 
     fn remove_file_logged(path: &Path) {
         if let Err(e) = fs::remove_file(path)
-            && e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("Failed to remove {}: {}", path.display(), e);
-            }
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("Failed to remove {}: {}", path.display(), e);
+        }
     }
 
     fn stage_file_copy_to(src: &Path, tmp: &Path) -> Result<PathBuf, String> {
         if let Err(e) = fs::copy(src, tmp) {
             Self::remove_file_logged(tmp);
-            return Err(format!("copy {} -> {}: {}", src.display(), tmp.display(), e));
+            return Err(format!(
+                "copy {} -> {}: {}",
+                src.display(),
+                tmp.display(),
+                e
+            ));
         }
         Ok(tmp.to_path_buf())
     }
@@ -1217,10 +1229,7 @@ impl RecordingSession {
                                 .unwrap_or("")
                                 .to_string(),
                             duration: o.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                            peak_dbfs: o
-                                .get("peak_dbfs")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(-99.0),
+                            peak_dbfs: o.get("peak_dbfs").and_then(|v| v.as_f64()).unwrap_or(-99.0),
                             act_rms_dbfs: o
                                 .get("act_rms_dbfs")
                                 .and_then(|v| v.as_f64())
@@ -1276,9 +1285,7 @@ impl RecordingSession {
                 .get("main_wav")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
-            main_backing_offset_s: eo
-                .get("main_backing_offset_s")
-                .and_then(|v| v.as_f64()),
+            main_backing_offset_s: eo.get("main_backing_offset_s").and_then(|v| v.as_f64()),
         }
     }
 
@@ -1333,10 +1340,11 @@ impl RecordingSession {
             }
             rename_err = Some(format!("rename {}: {}", main_f32.display(), e));
         } else if let Some(tw) = tmp_wav
-            && let Err(e) = fs::rename(tw, main_wav) {
-                Self::remove_file_logged(tw);
-                rename_err = Some(format!("rename {}: {}", main_wav.display(), e));
-            }
+            && let Err(e) = fs::rename(tw, main_wav)
+        {
+            Self::remove_file_logged(tw);
+            rename_err = Some(format!("rename {}: {}", main_wav.display(), e));
+        }
         if let Some(e) = rename_err {
             inner.manifest_data = prev_manifest;
             if let Err(rb_err) = Self::save_manifest_locked(inner) {
@@ -1361,7 +1369,17 @@ impl RecordingSession {
         }
 
         // Lock #1: validate loop_key, reserve next take number, compute paths (no disk I/O).
-        let (next_num, take_id, scene_dir, f32_path, wav_path, main_f32, main_wav, tmp_f32, tmp_wav) = {
+        let (
+            next_num,
+            take_id,
+            scene_dir,
+            f32_path,
+            wav_path,
+            main_f32,
+            main_wav,
+            tmp_f32,
+            tmp_wav,
+        ) = {
             let mut inner = self.inner.lock().unwrap();
             if !inner.loops.iter().any(|l| l.key == loop_key) {
                 return Err(format!("unknown Recording Loop: {}", loop_key));
@@ -1376,10 +1394,11 @@ impl RecordingSession {
             {
                 for t in arr {
                     if let Some(id) = t.get("id").and_then(|v| v.as_str())
-                        && let Some(n) = id.strip_prefix("take_").and_then(|s| s.parse::<i32>().ok())
-                        {
-                            max_n = max_n.max(n);
-                        }
+                        && let Some(n) =
+                            id.strip_prefix("take_").and_then(|s| s.parse::<i32>().ok())
+                    {
+                        max_n = max_n.max(n);
+                    }
                 }
             }
             if let Some(in_flight) = inner.in_flight_takes.get(loop_key) {
@@ -1401,7 +1420,10 @@ impl RecordingSession {
             let main_wav = scene_dir.join("main.wav");
             let tmp_f32 = scene_dir.join(format!("main.{}.f32.tmp", take_id));
             let tmp_wav = scene_dir.join(format!("main.{}.wav.tmp", take_id));
-            (next_num, take_id, scene_dir, f32_path, wav_path, main_f32, main_wav, tmp_f32, tmp_wav)
+            (
+                next_num, take_id, scene_dir, f32_path, wav_path, main_f32, main_wav, tmp_f32,
+                tmp_wav,
+            )
         };
         let mut reservation = TakeReservationGuard {
             inner: self.inner.clone(),
@@ -1703,9 +1725,10 @@ pub fn resolve_fallback_bpm(
     song_dir: &Path,
 ) -> Option<f64> {
     if let Some(sess) = session
-        && sess.slug() == slug {
-            return sess.fallback_bpm();
-        }
+        && sess.slug() == slug
+    {
+        return sess.fallback_bpm();
+    }
     let metro_path = song_dir.join("metronome.json");
     let val = match read_json_object_optional(&metro_path) {
         Ok(Some(v)) => v,
@@ -1723,9 +1746,10 @@ pub fn resolve_fallback_bpm(
     entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     for (_, _, v) in entries {
         if let Some(bpm) = v.get("bpm").and_then(|x| x.as_f64())
-            && is_valid_fallback_bpm(bpm) {
-                return Some(bpm);
-            }
+            && is_valid_fallback_bpm(bpm)
+        {
+            return Some(bpm);
+        }
     }
     None
 }
@@ -1747,10 +1771,10 @@ mod tests {
             end_time: e,
         };
         let bars = vec![
-            mk(0, 10.0, 12.0, 4.0),       // 120.0 BPM
-            mk(1, 12.0, 13.81, 4.0),      // 132.596... -> 132.6 BPM
-            mk(2, 14.0, 22.0, 4.0),       // 30.0 BPM (out of 40..=240 range)
-            mk(3, 22.0, 22.04, 4.0),      // nominal_duration <= 0.05
+            mk(0, 10.0, 12.0, 4.0),  // 120.0 BPM
+            mk(1, 12.0, 13.81, 4.0), // 132.596... -> 132.6 BPM
+            mk(2, 14.0, 22.0, 4.0),  // 30.0 BPM (out of 40..=240 range)
+            mk(3, 22.0, 22.04, 4.0), // nominal_duration <= 0.05
         ];
         assert_eq!(estimate_bpm_from_tab_slots(&bars, 10.5), Some(120.0));
         assert_eq!(estimate_bpm_from_tab_slots(&bars, 0.0), Some(120.0));
@@ -1789,7 +1813,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("bias_{}_{}_{}", name, std::process::id(), nanos));
+        let dir =
+            std::env::temp_dir().join(format!("bias_{}_{}_{}", name, std::process::id(), nanos));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -1918,7 +1943,10 @@ mod tests {
         })
         .expect("capped open should succeed");
         assert_eq!(capped.loops().len(), 8);
-        assert_eq!(next_available_loop_num(&capped.loops(), MAX_SCENES), Some(9));
+        assert_eq!(
+            next_available_loop_num(&capped.loops(), MAX_SCENES),
+            Some(9)
+        );
 
         // loop_range fallback when markers empty
         let ranged = RecordingSession::open(RecordingSeedInput {
@@ -2006,7 +2034,11 @@ mod tests {
         })
         .expect("legacy 4-scene open should succeed");
         let legacy_loops = legacy_sess.loops();
-        assert_eq!(legacy_loops.len(), 4, "persisted legacy loops must never be dropped");
+        assert_eq!(
+            legacy_loops.len(),
+            4,
+            "persisted legacy loops must never be dropped"
+        );
         for (i, lp) in legacy_loops.iter().enumerate() {
             assert_eq!(lp.num, (i + 1) as i32);
             assert_eq!(lp.target_scene, (i + 1) as i32);
@@ -2036,7 +2068,9 @@ mod tests {
         // Corrupt metronome.json syntax
         let bad_metro = "{ not valid json";
         fs::write(&metro, bad_metro).unwrap();
-        let err = RecordingSession::open(seed()).err().expect("corrupt metronome.json must fail");
+        let err = RecordingSession::open(seed())
+            .err()
+            .expect("corrupt metronome.json must fail");
         assert!(err.contains("metronome.json"), "unexpected err: {err}");
         assert_eq!(fs::read_to_string(&metro).unwrap(), bad_metro);
 
@@ -2046,10 +2080,16 @@ mod tests {
         assert_eq!(fs::read_to_string(&metro).unwrap(), "[1, 2, 3]");
 
         // Valid metronome.json + corrupt takes/manifest.json syntax
-        fs::write(&metro, r#"{"scene_01":{"name":"Intro","entry_s":1.0,"bpm":120.0,"duration_s":10.0}}"#).unwrap();
+        fs::write(
+            &metro,
+            r#"{"scene_01":{"name":"Intro","entry_s":1.0,"bpm":120.0,"duration_s":10.0}}"#,
+        )
+        .unwrap();
         let bad_manifest = "{\"scenes\": [";
         fs::write(&manifest, bad_manifest).unwrap();
-        let err = RecordingSession::open(seed()).err().expect("corrupt manifest.json must fail");
+        let err = RecordingSession::open(seed())
+            .err()
+            .expect("corrupt manifest.json must fail");
         assert!(err.contains("manifest.json"), "unexpected err: {err}");
         assert_eq!(fs::read_to_string(&manifest).unwrap(), bad_manifest);
 
@@ -2111,7 +2151,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&metro).unwrap(), bad_loop);
 
         // Valid metronome.json + non-object "scenes" in takes/manifest.json
-        let good_metro = r#"{"scene_01":{"name":"Intro","entry_s":1.0,"bpm":120.0,"duration_s":10.0}}"#;
+        let good_metro =
+            r#"{"scene_01":{"name":"Intro","entry_s":1.0,"bpm":120.0,"duration_s":10.0}}"#;
         fs::write(&metro, good_metro).unwrap();
         let bad_scenes = r#"{"scenes": "bad"}"#;
         fs::write(&manifest, bad_scenes).unwrap();
@@ -2146,7 +2187,10 @@ mod tests {
             let sess = RecordingSession::open(seed_four_markers(&dir)).unwrap();
             assert!(!dir.exists());
             assert!(sess.update_window("scene_02", 25.0, 45.0, 200.0).unwrap());
-            assert!(!dir.join("takes/manifest.json").exists(), "must not create manifest.json");
+            assert!(
+                !dir.join("takes/manifest.json").exists(),
+                "must not create manifest.json"
+            );
             let reopened = RecordingSession::open(seed_four_markers(&dir)).unwrap();
             let loops = reopened.loops();
             assert_eq!(loops.len(), 4);
@@ -2154,11 +2198,20 @@ mod tests {
             assert_eq!(loops[1].song_start_s, Some(25.0));
             assert_eq!(loops[1].duration_s, 20.0);
             // Clamping window within song duration and entry within duration - 0.5
-            assert!(reopened.update_window("scene_02", 25.0, 25.2, 200.0).unwrap());
+            assert!(
+                reopened
+                    .update_window("scene_02", 25.0, 25.2, 200.0)
+                    .unwrap()
+            );
             let l2 = reopened.get_loop("scene_02").unwrap();
             assert_eq!(l2.duration_s, 1.0);
             assert!(l2.recording_start_s <= 0.5 + 1e-6);
-            assert!(!reopened.update_window("scene_02", 25.0, 26.0, 200.0).unwrap(), "same window is no-op");
+            assert!(
+                !reopened
+                    .update_window("scene_02", 25.0, 26.0, 200.0)
+                    .unwrap(),
+                "same window is no-op"
+            );
             let _ = fs::remove_dir_all(&dir);
         }
 
@@ -2173,7 +2226,10 @@ mod tests {
             let reopened = RecordingSession::open(seed_four_markers(&dir)).unwrap();
             assert_eq!(reopened.loops().len(), 4);
             assert!(reopened.loops().iter().all(|l| l.persisted));
-            assert_eq!(reopened.get_loop("scene_01").unwrap().recording_start_s, clamped.recording_start_s);
+            assert_eq!(
+                reopened.get_loop("scene_01").unwrap().recording_start_s,
+                clamped.recording_start_s
+            );
             assert!(sess.set_recording_start("scene_01", f64::NAN).is_err());
             let _ = fs::remove_dir_all(&dir);
         }
@@ -2274,10 +2330,16 @@ mod tests {
                     "custom_loop_key": 42
                 }
             });
-            fs::write(dir.join("metronome.json"), serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+            fs::write(
+                dir.join("metronome.json"),
+                serde_json::to_string_pretty(&raw).unwrap(),
+            )
+            .unwrap();
             let sess = RecordingSession::open(seed_four_markers(&dir)).unwrap();
             let _ = sess.set_bpm("scene_01", 125.0).unwrap();
-            let disk: Value = serde_json::from_str(&fs::read_to_string(dir.join("metronome.json")).unwrap()).unwrap();
+            let disk: Value =
+                serde_json::from_str(&fs::read_to_string(dir.join("metronome.json")).unwrap())
+                    .unwrap();
             assert_eq!(disk["custom_top"], json!({"hello": "world"}));
             assert_eq!(disk["scene_01"]["custom_loop_key"], 42);
             assert_eq!(disk["scene_01"]["bpm"], 125.0);
@@ -2304,7 +2366,11 @@ mod tests {
             fs::create_dir_all(dir.join("metronome.json")).unwrap();
 
             assert!(sess.set_bpm("scene_01", 150.0).is_err());
-            assert_eq!(sess.loops(), orig_loops, "set_bpm must roll back memory on primary failure");
+            assert_eq!(
+                sess.loops(),
+                orig_loops,
+                "set_bpm must roll back memory on primary failure"
+            );
 
             assert!(sess.set_recording_start("scene_01", 4.0).is_err());
             assert_eq!(sess.loops(), orig_loops);
@@ -2342,11 +2408,15 @@ mod tests {
             fs::remove_file(&manifest_path).unwrap();
             fs::create_dir(&manifest_path).unwrap();
 
-            let err = sess.set_bpm("scene_01", 142.0).expect_err("mirror failure must return Err");
+            let err = sess
+                .set_bpm("scene_01", 142.0)
+                .expect_err("mirror failure must return Err");
             assert!(err.contains("manifest.json"), "unexpected err: {err}");
 
             // Primary metronome.json and in-memory loop state stay committed (with siblings bootstrapped)
-            let metro_disk: Value = serde_json::from_str(&fs::read_to_string(dir.join("metronome.json")).unwrap()).unwrap();
+            let metro_disk: Value =
+                serde_json::from_str(&fs::read_to_string(dir.join("metronome.json")).unwrap())
+                    .unwrap();
             assert_eq!(metro_disk["scene_01"]["bpm"], 142.0);
             assert!(metro_disk.get("scene_02").is_some());
             assert!(metro_disk.get("scene_03").is_some());
@@ -2357,8 +2427,10 @@ mod tests {
             // Restore writable stale manifest.json and verify ensure_persisted() auto-heals it
             fs::remove_dir(&manifest_path).unwrap();
             fs::write(&manifest_path, stale_manifest).unwrap();
-            sess.ensure_persisted().expect("auto-heal ensure_persisted should succeed");
-            let healed: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+            sess.ensure_persisted()
+                .expect("auto-heal ensure_persisted should succeed");
+            let healed: Value =
+                serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
             assert_eq!(healed["scenes"]["scene_01"]["bpm"], 142.0);
 
             // Also verify reopen auto-heals from committed metronome.json when manifest.json is stale
@@ -2366,7 +2438,8 @@ mod tests {
             let reopened = RecordingSession::open(seed_four_markers(&dir)).unwrap();
             assert_eq!(reopened.get_loop("scene_01").unwrap().bpm, 142.0);
             reopened.ensure_persisted().unwrap();
-            let healed2: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+            let healed2: Value =
+                serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
             assert_eq!(healed2["scenes"]["scene_01"]["bpm"], 142.0);
 
             let _ = fs::remove_dir_all(&dir);
@@ -2382,9 +2455,15 @@ mod tests {
         assert!(sess.loop_takes("scene_01").skipped);
         assert!(sess.loop_takes("scene_02").skipped);
 
-        let t1 = sess.add_take("scene_02", &vec![0.1f32; 4800], 1.25).unwrap();
-        let t2 = sess.add_take("scene_02", &vec![0.2f32; 4800], 2.50).unwrap();
-        let t4 = sess.add_take("scene_04", &vec![0.3f32; 4800], 0.75).unwrap();
+        let t1 = sess
+            .add_take("scene_02", &vec![0.1f32; 4800], 1.25)
+            .unwrap();
+        let t2 = sess
+            .add_take("scene_02", &vec![0.2f32; 4800], 2.50)
+            .unwrap();
+        let t4 = sess
+            .add_take("scene_04", &vec![0.3f32; 4800], 0.75)
+            .unwrap();
 
         let s2 = sess.loop_takes("scene_02");
         assert!(!s2.skipped);
@@ -2404,16 +2483,36 @@ mod tests {
 
         // Verify exact reamp.py on-disk JSON schema
         let manifest_path = dir.join("takes/manifest.json");
-        let disk: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let disk: Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
         assert_eq!(disk["scenes"]["scene_01"]["skipped"], true);
         assert_eq!(disk["scenes"]["scene_02"]["skipped"], false);
         assert_eq!(disk["scenes"]["scene_02"]["main_take"], t1.id);
         assert_eq!(disk["scenes"]["scene_02"]["main_backing_offset_s"], 1.25);
-        assert!(disk["scenes"]["scene_02"]["main_f32"].as_str().unwrap().ends_with("scene_02/main.f32"));
-        assert!(disk["scenes"]["scene_02"]["main_wav"].as_str().unwrap().ends_with("scene_02/main.wav"));
-        assert_eq!(disk["target_scenes"]["2"]["slots"], json!(["scene_02", "scene_04"]));
-        assert_eq!(disk["target_scenes"]["2"]["main_takes"][0]["slot"], "scene_02");
-        assert_eq!(disk["target_scenes"]["2"]["main_takes"][1]["slot"], "scene_04");
+        assert!(
+            disk["scenes"]["scene_02"]["main_f32"]
+                .as_str()
+                .unwrap()
+                .ends_with("scene_02/main.f32")
+        );
+        assert!(
+            disk["scenes"]["scene_02"]["main_wav"]
+                .as_str()
+                .unwrap()
+                .ends_with("scene_02/main.wav")
+        );
+        assert_eq!(
+            disk["target_scenes"]["2"]["slots"],
+            json!(["scene_02", "scene_04"])
+        );
+        assert_eq!(
+            disk["target_scenes"]["2"]["main_takes"][0]["slot"],
+            "scene_02"
+        );
+        assert_eq!(
+            disk["target_scenes"]["2"]["main_takes"][1]["slot"],
+            "scene_04"
+        );
         assert_eq!(disk["target_scenes"]["2"]["skipped"], false);
         assert_eq!(disk["target_scenes"]["1"]["skipped"], true);
 
@@ -2439,14 +2538,21 @@ mod tests {
         assert_eq!(s2.main_backing_offset_s, None);
         assert!(!dir.join("takes/scene_02/main.f32").exists());
         assert!(!dir.join("takes/scene_02/main.wav").exists());
-        let disk_after: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let disk_after: Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
         assert_eq!(disk_after["scenes"]["scene_02"]["main_take"], Value::Null);
         assert_eq!(disk_after["scenes"]["scene_02"]["main_f32"], Value::Null);
         assert_eq!(disk_after["scenes"]["scene_02"]["main_wav"], Value::Null);
-        assert_eq!(disk_after["scenes"]["scene_02"]["main_backing_offset_s"], Value::Null);
+        assert_eq!(
+            disk_after["scenes"]["scene_02"]["main_backing_offset_s"],
+            Value::Null
+        );
         assert_eq!(disk_after["scenes"]["scene_02"]["skipped"], true);
         let groups_after = sess.target_scene_groups();
-        assert!(!groups_after[&2].skipped, "group 2 stays active while scene_04 still has a take");
+        assert!(
+            !groups_after[&2].skipped,
+            "group 2 stays active while scene_04 still has a take"
+        );
         assert_eq!(groups_after[&2].main_takes.len(), 1);
         assert_eq!(groups_after[&2].main_takes[0].loop_key, "scene_04");
 
@@ -2461,17 +2567,26 @@ mod tests {
         assert_eq!(s4.main_wav, None);
         assert_eq!(s4.main_backing_offset_s, None);
         reopened.ensure_persisted().unwrap();
-        let pruned_disk: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
-        assert_eq!(pruned_disk["scenes"]["scene_04"]["main_backing_offset_s"], Value::Null);
+        let pruned_disk: Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(
+            pruned_disk["scenes"]["scene_04"]["main_backing_offset_s"],
+            Value::Null
+        );
         assert_eq!(pruned_disk["scenes"]["scene_04"]["skipped"], true);
 
         // Manifest write failure during delete_take rolls back in-memory state and preserves take file
-        let t5 = reopened.add_take("scene_01", &vec![0.1f32; 4800], 0.5).unwrap();
+        let t5 = reopened
+            .add_take("scene_01", &vec![0.1f32; 4800], 0.5)
+            .unwrap();
         fs::remove_file(&manifest_path).unwrap();
         fs::create_dir(&manifest_path).unwrap();
         assert!(reopened.delete_take("scene_01", &t5.id).is_err());
         assert_eq!(reopened.loop_takes("scene_01").takes.len(), 1);
-        assert!(Path::new(&t5.f32_path).is_file(), "take file must not be deleted if manifest save failed");
+        assert!(
+            Path::new(&t5.f32_path).is_file(),
+            "take file must not be deleted if manifest save failed"
+        );
         assert!(reopened.set_main_take("scene_01", &t5.id).is_err());
 
         let _ = fs::remove_dir_all(&dir);
@@ -2488,7 +2603,10 @@ mod tests {
 
         let t1 = sess.add_take("scene_01", &vec![0.1f32; 4800], 0.5).unwrap();
         let t2 = sess.add_take("scene_01", &vec![0.4f32; 4800], 1.0).unwrap();
-        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert_eq!(
+            sess.loop_takes("scene_01").main_take.as_deref(),
+            Some(t2.id.as_str())
+        );
 
         let orig_main_f32 = fs::read(&main_f32).unwrap();
         let orig_main_wav = fs::read(&main_wav).unwrap();
@@ -2502,18 +2620,40 @@ mod tests {
 
         // 1. set_main_take to t1 fails -> main.{f32,wav} must stay at t2 bytes, no .tmp left
         assert!(sess.set_main_take("scene_01", &t1.id).is_err());
-        assert_eq!(fs::read(&main_f32).unwrap(), orig_main_f32, "set_main_take must not clobber main.f32 on manifest failure");
-        assert_eq!(fs::read(&main_wav).unwrap(), orig_main_wav, "set_main_take must not clobber main.wav on manifest failure");
-        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert_eq!(
+            fs::read(&main_f32).unwrap(),
+            orig_main_f32,
+            "set_main_take must not clobber main.f32 on manifest failure"
+        );
+        assert_eq!(
+            fs::read(&main_wav).unwrap(),
+            orig_main_wav,
+            "set_main_take must not clobber main.wav on manifest failure"
+        );
+        assert_eq!(
+            sess.loop_takes("scene_01").main_take.as_deref(),
+            Some(t2.id.as_str())
+        );
         assert!(!scene_dir.join("main.f32.tmp").exists());
         assert!(!scene_dir.join("main.wav.tmp").exists());
 
         // 2. add_take fails -> main.{f32,wav} must stay at t2 bytes, new take files removed, no .tmp left
         assert!(sess.add_take("scene_01", &vec![0.7f32; 4800], 1.5).is_err());
-        assert_eq!(fs::read(&main_f32).unwrap(), orig_main_f32, "add_take must not clobber main.f32 on manifest failure");
-        assert_eq!(fs::read(&main_wav).unwrap(), orig_main_wav, "add_take must not clobber main.wav on manifest failure");
+        assert_eq!(
+            fs::read(&main_f32).unwrap(),
+            orig_main_f32,
+            "add_take must not clobber main.f32 on manifest failure"
+        );
+        assert_eq!(
+            fs::read(&main_wav).unwrap(),
+            orig_main_wav,
+            "add_take must not clobber main.wav on manifest failure"
+        );
         assert_eq!(sess.loop_takes("scene_01").takes.len(), 2);
-        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert_eq!(
+            sess.loop_takes("scene_01").main_take.as_deref(),
+            Some(t2.id.as_str())
+        );
         assert!(!scene_dir.join("take_003.f32").exists());
         assert!(!scene_dir.join("take_003.wav").exists());
         assert!(!scene_dir.join("main.f32.tmp").exists());
@@ -2521,10 +2661,21 @@ mod tests {
 
         // 3. delete_take on current main (t2, with fallback t1) fails -> main.{f32,wav} must stay at t2 bytes, t2 preserved
         assert!(sess.delete_take("scene_01", &t2.id).is_err());
-        assert_eq!(fs::read(&main_f32).unwrap(), orig_main_f32, "delete_take must not clobber main.f32 on manifest failure");
-        assert_eq!(fs::read(&main_wav).unwrap(), orig_main_wav, "delete_take must not clobber main.wav on manifest failure");
+        assert_eq!(
+            fs::read(&main_f32).unwrap(),
+            orig_main_f32,
+            "delete_take must not clobber main.f32 on manifest failure"
+        );
+        assert_eq!(
+            fs::read(&main_wav).unwrap(),
+            orig_main_wav,
+            "delete_take must not clobber main.wav on manifest failure"
+        );
         assert_eq!(sess.loop_takes("scene_01").takes.len(), 2);
-        assert_eq!(sess.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert_eq!(
+            sess.loop_takes("scene_01").main_take.as_deref(),
+            Some(t2.id.as_str())
+        );
         assert!(Path::new(&t2.f32_path).is_file());
         assert!(!scene_dir.join("main.f32.tmp").exists());
         assert!(!scene_dir.join("main.wav.tmp").exists());
@@ -2533,7 +2684,10 @@ mod tests {
         fs::remove_dir(&manifest_path).unwrap();
         fs::write(&manifest_path, orig_manifest).unwrap();
         let reopened = RecordingSession::open(seed_four_markers(&dir)).unwrap();
-        assert_eq!(reopened.loop_takes("scene_01").main_take.as_deref(), Some(t2.id.as_str()));
+        assert_eq!(
+            reopened.loop_takes("scene_01").main_take.as_deref(),
+            Some(t2.id.as_str())
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2570,16 +2724,17 @@ mod tests {
             "scene_10": {"name": "Late", "bpm": 98.0},
             "scene_03": {"name": "Chorus", "bpm": 124.5}
         });
-        fs::write(dir_b.join("metronome.json"), serde_json::to_string_pretty(&b_json).unwrap()).unwrap();
+        fs::write(
+            dir_b.join("metronome.json"),
+            serde_json::to_string_pretty(&b_json).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             resolve_fallback_bpm(Some(&sess_a), "song-b", &dir_b),
             Some(124.5),
             "must ignore stale song-a session and skip invalid scene_02, picking numeric lowest valid scene_03"
         );
-        assert_eq!(
-            resolve_fallback_bpm(None, "song-b", &dir_b),
-            Some(124.5)
-        );
+        assert_eq!(resolve_fallback_bpm(None, "song-b", &dir_b), Some(124.5));
 
         // Missing or corrupt metronome.json returns None
         assert_eq!(resolve_fallback_bpm(None, "song-c", &dir_c), None);

@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(dead_code)] // Legacy helper retained for #98 edit drawer migration.
 pub(super) fn set_timeline_inst(app: &Rc<RefCell<App>>, inst: &str) {
     if !TIMELINE_INST_KEYS.contains(&inst) {
         return;
@@ -51,14 +52,15 @@ pub(super) fn refresh_edit_btn(a: &App) {
 }
 
 pub(super) fn refresh_edit_set_bar(a: &App) {
-    let (has_set, has_override, diverged) = match (a.song.as_ref(), a.active_preset_set_for_timeline()) {
-        (Some(song), Some(set)) => (
-            true,
-            set.timeline_override.is_some(),
-            song_catalog::preset_set_has_divergence(set, &song.timelines),
-        ),
-        _ => (false, false, false),
-    };
+    let (has_set, has_override, diverged) =
+        match (a.song.as_ref(), a.active_preset_set_for_timeline()) {
+            (Some(song), Some(set)) => (
+                true,
+                set.timeline_override.is_some(),
+                song_catalog::preset_set_has_divergence(set, &song.timelines),
+            ),
+            _ => (false, false, false),
+        };
     let (show_reset, show_promote) = edit_set_actions_visibility(has_set, diverged);
     if let Some(ref bar) = a.edit_set_bar {
         bar.set_visible(show_reset);
@@ -72,15 +74,21 @@ pub(super) fn refresh_edit_set_bar(a: &App) {
     }
 }
 
-pub(super) fn sync_active_set_override_in_app(a: &mut App, set_id: &str, new_override: Option<Vec<Marker>>) {
+pub(super) fn sync_active_set_override_in_app(
+    a: &mut App,
+    set_id: &str,
+    new_override: Option<Vec<Marker>>,
+) {
     if let Some(ref mut active) = a.active_preset_set
-        && active.id == set_id {
-            active.timeline_override = new_override.clone();
-        }
+        && active.id == set_id
+    {
+        active.timeline_override = new_override.clone();
+    }
     if let Some(ref mut song) = a.song
-        && let Some(entry) = song.preset_sets.iter_mut().find(|s| s.id == set_id) {
-            entry.timeline_override = new_override;
-        }
+        && let Some(entry) = song.preset_sets.iter_mut().find(|s| s.id == set_id)
+    {
+        entry.timeline_override = new_override;
+    }
 }
 
 pub(super) fn set_edit_error(a: &App, msg: Option<&str>) {
@@ -118,10 +126,16 @@ pub(super) fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
                     ab.set_sensitive(!default_markers.is_empty());
                 }
                 refresh_edit_set_bar(&a);
-                (Some(default_markers), a.dropdowns.is_open(ToolbarDropdown::Edit))
+                (
+                    Some(default_markers),
+                    a.dropdowns.is_open(ToolbarDropdown::Edit),
+                )
             }
             Err(e) => {
-                eprintln!("failed to reset Preset Set '{}' timeline for '{}': {e}", set.id, slug);
+                eprintln!(
+                    "failed to reset Preset Set '{}' timeline for '{}': {e}",
+                    set.id, slug
+                );
                 set_edit_error(&a, Some(&format!("Failed to reset timeline: {e}")));
                 (None, a.dropdowns.is_open(ToolbarDropdown::Edit))
             }
@@ -166,7 +180,10 @@ pub(super) fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
                 (Some(promoted), a.dropdowns.is_open(ToolbarDropdown::Edit))
             }
             Err(e) => {
-                eprintln!("failed to promote Preset Set '{}' timeline to Song '{}' default: {e}", set.id, slug);
+                eprintln!(
+                    "failed to promote Preset Set '{}' timeline to Song '{}' default: {e}",
+                    set.id, slug
+                );
                 set_edit_error(&a, Some(&format!("Failed to save Song default: {e}")));
                 (None, a.dropdowns.is_open(ToolbarDropdown::Edit))
             }
@@ -245,7 +262,9 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
         let cap = a.active_scene_capacity();
-        if a.edit_picker_row.map(|r| r >= a.markers.len()).unwrap_or(false)
+        if a.edit_picker_row
+            .map(|r| r >= a.markers.len())
+            .unwrap_or(false)
             || edit_scene_picker_mode(cap) != EditScenePickerMode::GridBadge
         {
             a.edit_picker_row = None;
@@ -262,7 +281,11 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     };
     clear_box(&rows_box);
     if markers.is_empty() {
-        let empty = Label::builder().label("No scene switches yet").xalign(0.5).hexpand(true).build();
+        let empty = Label::builder()
+            .label("No scene switches yet")
+            .xalign(0.5)
+            .hexpand(true)
+            .build();
         empty.add_css_class("edit-empty");
         rows_box.append(&empty);
         return;
@@ -270,7 +293,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     let picker_mode = edit_scene_picker_mode(cap);
     for (idx, m) in markers.iter().enumerate() {
         let row = gtk4::Box::new(Orientation::Horizontal, 5);
-        let ord = Label::builder().label(format!("{}.", idx + 1)).xalign(1.0).build();
+        let ord = Label::builder()
+            .label(format!("{}.", idx + 1))
+            .xalign(1.0)
+            .build();
         ord.add_css_class("edit-ord");
         ord.set_size_request(20, -1);
         sgs.0.add_widget(&ord);
@@ -326,7 +352,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 }
                 badge.set_focusable(false);
                 badge.set_focus_on_click(false);
-                badge.set_tooltip_text(Some(&format!("Scene {} — click to choose (1–{})", sc_cur, cap)));
+                badge.set_tooltip_text(Some(&format!(
+                    "Scene {} — click to choose (1–{})",
+                    sc_cur, cap
+                )));
                 let inner = gtk4::Box::new(Orientation::Horizontal, 2);
                 inner.set_halign(Align::Center);
                 inner.set_valign(Align::Center);
@@ -394,7 +423,8 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 if idx >= ms.len() {
                     return;
                 }
-                let nt = (ms[idx].time - LOOP_NUDGE).clamp(0.0, if dur > 0.0 { dur } else { 36000.0 });
+                let nt =
+                    (ms[idx].time - LOOP_NUDGE).clamp(0.0, if dur > 0.0 { dur } else { 36000.0 });
                 let nt = (nt * 100.0).round() / 100.0;
                 ms[idx].time = nt;
                 entry_m.set_text(&fmt_time_cs(nt));
@@ -412,7 +442,8 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 if idx >= ms.len() {
                     return;
                 }
-                let nt = (ms[idx].time + LOOP_NUDGE).clamp(0.0, if dur > 0.0 { dur } else { 36000.0 });
+                let nt =
+                    (ms[idx].time + LOOP_NUDGE).clamp(0.0, if dur > 0.0 { dur } else { 36000.0 });
                 let nt = (nt * 100.0).round() / 100.0;
                 ms[idx].time = nt;
                 entry_p.set_text(&fmt_time_cs(nt));
@@ -537,4 +568,3 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         }
     }
 }
-

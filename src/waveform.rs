@@ -1,5 +1,7 @@
 use crate::rec_audio::WaveformPeaks;
-use gtk4::cairo::{Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, SurfaceType};
+use gtk4::cairo::{
+    Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, SurfaceType,
+};
 use gtk4::prelude::*;
 use gtk4::{DrawingArea, GestureDrag};
 use std::cell::RefCell;
@@ -317,7 +319,11 @@ impl WaveformInner {
 
         // Count-In beat lines + numbers
         if self.count_in_enabled {
-            cr.select_font_face("sans-serif", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+            cr.select_font_face(
+                "sans-serif",
+                gtk4::cairo::FontSlant::Normal,
+                gtk4::cairo::FontWeight::Bold,
+            );
             cr.set_font_size(9.5);
             for (i, &ts) in self.countin_times.iter().enumerate() {
                 let cx = (ts / total) * w;

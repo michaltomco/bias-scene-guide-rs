@@ -48,7 +48,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         icon.set_draw_func(move |_da, cr, w, h| {
             let a = app_i.borrow();
             let active = a.cur_mode == mk_s;
-            let en = a.mode_btns.get(&mk_s).map(|bt| bt.is_sensitive()).unwrap_or(true);
+            let en = a
+                .mode_btns
+                .get(&mk_s)
+                .map(|bt| bt.is_sensitive())
+                .unwrap_or(true);
             icons::draw_mix_icon(cr, w as f64, h as f64, &mk_s, active, en);
         });
         b.set_child(Some(&icon));
@@ -59,19 +63,12 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             if !has_t {
                 return;
             }
-            let rec_op = {
-                let mut a = app_m.borrow_mut();
-                if mk_m != "full" {
-                    a.mix_inst = mk_m.strip_prefix("no_").unwrap_or(&mk_m).to_string();
-                }
-                a.player.set_mode(&mk_m);
-                a.cur_mode = mk_m.clone();
-                refresh_player_widgets(&a);
-                a.rec_open
-            };
-            if rec_op {
-                request_rec_mix_decode(&app_m, &mk_m, false);
-            }
+            let _ = dispatch_playback(
+                &app_m,
+                PlaybackIntent::SetAudioMix {
+                    mix_mode: mk_m.clone(),
+                },
+            );
         });
         seg.append(&b);
         mode_btns.insert(mk.to_string(), b);
@@ -103,7 +100,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             return;
         }
         let x = a.drag_start_x + ox;
-        a.hover_x = Some(x.clamp(TIMELINE_PAD, (tl_du.width() as f64 - TIMELINE_PAD).max(TIMELINE_PAD)));
+        a.hover_x = Some(x.clamp(
+            TIMELINE_PAD,
+            (tl_du.width() as f64 - TIMELINE_PAD).max(TIMELINE_PAD),
+        ));
         a.cur_pos = x_to_time(&a, &tl_du, x);
         refresh_player_widgets(&a);
     });
@@ -121,23 +121,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             x_to_time(&a, &tl_de, ex)
         };
-        {
-            let mut a = app_de.borrow_mut();
-            cancel_loop_count_in(&mut a);
-            a.last_loop_check_pos = None;
-            if !a.rec_engine.is_running() {
-                a.rec_preview.stop();
-            }
-            a.cur_pos = target;
-            snap_tab_clock(&mut a, Some(target));
-            a.player.seek(target);
-            if let Some(ref tc) = a.tab_canvas {
-                tc.set_auto_follow(true);
-                refresh_tab_follow_btn(&a);
-            }
-            refresh_player_widgets(&a);
-        }
-        maybe_auto_switch(&app_de, true);
+        seek_to(&app_de, target, true);
     });
     let app_dc = app.clone();
     drag.connect_cancel(move |_g, _s| {
@@ -169,7 +153,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     count_in_lbl.add_css_class("count-in-badge");
     count_in_lbl.set_valign(Align::Center);
     count_in_lbl.set_visible(false);
-    let time_tot = Label::builder().label(fmt_time(song.duration)).xalign(1.0).build();
+    let time_tot = Label::builder()
+        .label(fmt_time(song.duration))
+        .xalign(1.0)
+        .build();
     time_tot.add_css_class("tcode");
     meta.set_start_widget(Some(&time_cur));
     meta.set_center_widget(Some(&count_in_lbl));
@@ -206,7 +193,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     vol_btn.set_child(Some(&vol_icon));
     let app_vc = app.clone();
-    vol_btn.connect_clicked(move |_| click_toggle_toolbar_dropdown(&app_vc, ToolbarDropdown::Sound));
+    vol_btn
+        .connect_clicked(move |_| click_toggle_toolbar_dropdown(&app_vc, ToolbarDropdown::Sound));
     let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_vs = app.clone();
     vol_sc.connect_scroll(move |_c, _dx, dy| {
@@ -249,7 +237,14 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_pmi = app.clone();
     sound_play_mute_icon.set_draw_func(move |_da, cr, w, h| {
         let a = app_pmi.borrow();
-        icons::draw_vol_icon(cr, w as f64, h as f64, a.player.volume(), a.player.muted(), false);
+        icons::draw_vol_icon(
+            cr,
+            w as f64,
+            h as f64,
+            a.player.volume(),
+            a.player.muted(),
+            false,
+        );
     });
     sound_play_mute_btn.set_child(Some(&sound_play_mute_icon));
     let app_pmc = app.clone();
@@ -270,15 +265,15 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let (app_vv, vp_c) = (app.clone(), vol_pct.clone());
     vol_scale.connect_value_changed(move |sc| {
         let v = sc.value();
-        let a = app_vv.borrow();
-        a.player.set_volume(v);
-        a.audio_settings.set_master_volume((v / 100.0) as f32);
-        vp_c.set_text(&format!("{}%", v.round() as i32));
-        if a.player.muted() && v > 0.5 {
-            a.player.set_mute(false);
-            a.audio_settings.set_master_muted(false);
+        let should_unmute = {
+            let mut a = app_vv.borrow_mut();
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::SetVolume { volume: v });
+            vp_c.set_text(&format!("{}%", v.round() as i32));
+            a.player.muted() && v > 0.5
+        };
+        if should_unmute {
+            let _ = dispatch_playback(&app_vv, PlaybackIntent::ToggleMute);
         }
-        refresh_playback_vol_widgets(&a);
     });
     vol_box.append(&sound_play_mute_btn);
     vol_box.append(&vol_scale);
@@ -303,7 +298,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             cr,
             w as f64,
             h as f64,
-            app_tri.borrow().dropdowns.is_pinned(ToolbarDropdown::Transpose),
+            app_tri
+                .borrow()
+                .dropdowns
+                .is_pinned(ToolbarDropdown::Transpose),
         );
     });
     transpose_btn.set_child(Some(&transpose_icon));
@@ -341,7 +339,12 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let transpose_drawer = gtk4::Box::new(Orientation::Vertical, 0);
     transpose_drawer.add_css_class("transpose-drawer");
     transpose_drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Transpose, &transpose_btn, &transpose_drawer);
+    wire_toolbar_dropdown_motion(
+        app,
+        ToolbarDropdown::Transpose,
+        &transpose_btn,
+        &transpose_drawer,
+    );
     let trd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_trds = app.clone();
     trd_sc.connect_scroll(move |_c, _dx, dy| {
@@ -760,9 +763,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     tuner_btn.set_child(Some(&tuner_icon));
     let app_tc = app.clone();
-    tuner_btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_tc, ToolbarDropdown::Tuner)
-    });
+    tuner_btn
+        .connect_clicked(move |_| click_toggle_toolbar_dropdown(&app_tc, ToolbarDropdown::Tuner));
     left_ctrls.append(&tuner_btn);
 
     // Floating Tuner dropdown (attached to card_overlay in render_song_info)
@@ -837,86 +839,130 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     mid_ctrls.set_halign(Align::Center);
 
     type DrawBtnFn = Box<dyn Fn(&Context, f64, f64)>;
-    let make_btn = |cls: &str, draw_fn: DrawBtnFn, on_click: Box<dyn Fn()>| -> (Button, DrawingArea) {
-        let b = Button::new();
-        b.add_css_class(cls);
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        let ic = DrawingArea::new();
-        ic.set_content_width(18);
-        ic.set_content_height(16);
-        ic.set_halign(Align::Center);
-        ic.set_valign(Align::Center);
-        ic.set_draw_func(move |_da, cr, w, h| draw_fn(cr, w as f64, h as f64));
-        b.set_child(Some(&ic));
-        b.connect_clicked(move |_| on_click());
-        (b, ic)
-    };
+    let make_btn =
+        |cls: &str, draw_fn: DrawBtnFn, on_click: Box<dyn Fn()>| -> (Button, DrawingArea) {
+            let b = Button::new();
+            b.add_css_class(cls);
+            b.set_focusable(false);
+            b.set_focus_on_click(false);
+            let ic = DrawingArea::new();
+            ic.set_content_width(18);
+            ic.set_content_height(16);
+            ic.set_halign(Align::Center);
+            ic.set_valign(Align::Center);
+            ic.set_draw_func(move |_da, cr, w, h| draw_fn(cr, w as f64, h as f64));
+            b.set_child(Some(&ic));
+            b.connect_clicked(move |_| on_click());
+            (b, ic)
+        };
 
     let app_prev = app.clone();
-    let (prev_btn, _) = make_btn("step-btn", Box::new(|cr, w, h| icons::draw_step_icon(cr, w, h, -1)), Box::new(move || jump_marker(&app_prev, -1)));
+    let (prev_btn, _) = make_btn(
+        "step-btn",
+        Box::new(|cr, w, h| icons::draw_step_icon(cr, w, h, -1)),
+        Box::new(move || jump_marker(&app_prev, -1)),
+    );
     let app_rew = app.clone();
-    let (rew_btn, _) = make_btn("step-btn", Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, -1)), Box::new(move || seek_by(&app_rew, -SEEK_STEP)));
+    let (rew_btn, _) = make_btn(
+        "step-btn",
+        Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, -1)),
+        Box::new(move || seek_by(&app_rew, -SEEK_STEP)),
+    );
     let app_pi = app.clone();
     let app_pc = app.clone();
-    let (play_btn, play_icon) = make_btn("play-btn", Box::new(move |cr, w, h| icons::draw_play_icon(cr, w, h, app_pi.borrow().cur_playing)), Box::new(move || toggle_play(&app_pc)));
+    let (play_btn, play_icon) = make_btn(
+        "play-btn",
+        Box::new(move |cr, w, h| icons::draw_play_icon(cr, w, h, app_pi.borrow().cur_playing)),
+        Box::new(move || toggle_play(&app_pc)),
+    );
     let practice_rec_btn = build_practice_rec_btn(app);
     let app_fwd = app.clone();
-    let (fwd_btn, _) = make_btn("step-btn", Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, 1)), Box::new(move || seek_by(&app_fwd, SEEK_STEP)));
+    let (fwd_btn, _) = make_btn(
+        "step-btn",
+        Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, 1)),
+        Box::new(move || seek_by(&app_fwd, SEEK_STEP)),
+    );
     let app_next = app.clone();
-    let (next_btn, _) = make_btn("step-btn", Box::new(|cr, w, h| icons::draw_step_icon(cr, w, h, 1)), Box::new(move || jump_marker(&app_next, 1)));
-    for b in [&prev_btn, &rew_btn, &play_btn, &practice_rec_btn, &fwd_btn, &next_btn] {
+    let (next_btn, _) = make_btn(
+        "step-btn",
+        Box::new(|cr, w, h| icons::draw_step_icon(cr, w, h, 1)),
+        Box::new(move || jump_marker(&app_next, 1)),
+    );
+    for b in [
+        &prev_btn,
+        &rew_btn,
+        &play_btn,
+        &practice_rec_btn,
+        &fwd_btn,
+        &next_btn,
+    ] {
         mid_ctrls.append(b);
     }
 
     let right_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     let app_ei = app.clone();
     let app_ec = app.clone();
-    let (edit_btn, edit_icon) = make_btn("edit-btn", Box::new(move |cr, w, h| {
-        let (col, pinned) = {
-            let a = app_ei.borrow();
-            let c = if a.bias_state != BiasWinState::Stopped {
-                let cap = a.active_scene_capacity();
-                a.active_scene
-                    .filter(|&sc| (1..=cap).contains(&sc))
-                    .map(scene_color)
-            } else {
-                None
+    let (edit_btn, edit_icon) = make_btn(
+        "edit-btn",
+        Box::new(move |cr, w, h| {
+            let (col, pinned) = {
+                let a = app_ei.borrow();
+                let c = if a.bias_state != BiasWinState::Stopped {
+                    let cap = a.active_scene_capacity();
+                    a.active_scene
+                        .filter(|&sc| (1..=cap).contains(&sc))
+                        .map(scene_color)
+                } else {
+                    None
+                };
+                (c, a.dropdowns.is_pinned(ToolbarDropdown::Edit))
             };
-            (c, a.dropdowns.is_pinned(ToolbarDropdown::Edit))
-        };
-        icons::draw_edit_icon(cr, w, h, col, pinned);
-    }), Box::new(move || {
-        click_toggle_toolbar_dropdown(&app_ec, ToolbarDropdown::Edit);
-    }));
+            icons::draw_edit_icon(cr, w, h, col, pinned);
+        }),
+        Box::new(move || {
+            click_toggle_toolbar_dropdown(&app_ec, ToolbarDropdown::Edit);
+        }),
+    );
     let app_li = app.clone();
     let app_lc = app.clone();
-    let (loop_btn, loop_icon) = make_btn("loop-btn", Box::new(move |cr, w, h| {
-        let a = app_li.borrow();
-        icons::draw_loop_icon(
-            cr,
-            w,
-            h,
-            a.loop_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Looper),
-        );
-    }), Box::new(move || {
-        click_toggle_toolbar_dropdown(&app_lc, ToolbarDropdown::Looper);
-    }));
+    let (loop_btn, loop_icon) = make_btn(
+        "loop-btn",
+        Box::new(move |cr, w, h| {
+            let a = app_li.borrow();
+            icons::draw_loop_icon(
+                cr,
+                w,
+                h,
+                a.loop_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Looper),
+            );
+        }),
+        Box::new(move || {
+            click_toggle_toolbar_dropdown(&app_lc, ToolbarDropdown::Looper);
+        }),
+    );
     let app_ti = app.clone();
     let app_tc = app.clone();
-    let (tabs_btn, tabs_icon) = make_btn("tabs-btn", Box::new(move |cr, w, h| icons::draw_tabs_icon(cr, w, h, app_ti.borrow().tabs_open)), Box::new(move || {
-        let op = !app_tc.borrow().tabs_open;
-        set_tabs_open(&app_tc, op);
-    }));
+    let (tabs_btn, tabs_icon) = make_btn(
+        "tabs-btn",
+        Box::new(move |cr, w, h| icons::draw_tabs_icon(cr, w, h, app_ti.borrow().tabs_open)),
+        Box::new(move || {
+            let op = !app_tc.borrow().tabs_open;
+            set_tabs_open(&app_tc, op);
+        }),
+    );
     let app_ri = app.clone();
     let app_rc = app.clone();
-    let (rec_btn, rec_icon) = make_btn("rec-btn", Box::new(move |cr, w, h| {
-        let a = app_ri.borrow();
-        icons::draw_record_icon(cr, w, h, a.rec_open, a.rec_engine.is_running());
-    }), Box::new(move || {
-        let op = !app_rc.borrow().rec_open;
-        set_rec_open(&app_rc, op);
-    }));
+    let (rec_btn, rec_icon) = make_btn(
+        "rec-btn",
+        Box::new(move |cr, w, h| {
+            let a = app_ri.borrow();
+            icons::draw_record_icon(cr, w, h, a.rec_open, a.rec_engine.is_running());
+        }),
+        Box::new(move || {
+            let op = !app_rc.borrow().rec_open;
+            set_rec_open(&app_rc, op);
+        }),
+    );
     let practice_btn = build_practice_toolbar_btn(app);
     let practice_drawer = build_practice_drawer(app, &practice_btn);
     right_ctrls.append(&edit_btn);
@@ -969,7 +1015,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     edit_reset_btn.add_css_class("edit-set-action");
     edit_reset_btn.set_focusable(false);
     edit_reset_btn.set_focus_on_click(false);
-    edit_reset_btn.set_tooltip_text(Some("Discard this Preset Set's timeline override and restore the Song default"));
+    edit_reset_btn.set_tooltip_text(Some(
+        "Discard this Preset Set's timeline override and restore the Song default",
+    ));
     let app_rst = app.clone();
     edit_reset_btn.connect_clicked(move |_| {
         reset_active_set_timeline(&app_rst);
@@ -979,7 +1027,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     edit_promote_btn.set_focusable(false);
     edit_promote_btn.set_focus_on_click(false);
     edit_promote_btn.set_visible(false);
-    edit_promote_btn.set_tooltip_text(Some("Promote this Preset Set's timeline to become the Song's official default"));
+    edit_promote_btn.set_tooltip_text(Some(
+        "Promote this Preset Set's timeline to become the Song's official default",
+    ));
     let app_prm = app.clone();
     edit_promote_btn.connect_clicked(move |_| {
         promote_active_set_timeline(&app_prm);
@@ -1010,7 +1060,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     s_h.set_size_request(90, -1);
     sg_sc.add_widget(&s_h);
     ehdr.append(&s_h);
-    let t_h = Label::builder().label("TIME").xalign(0.5).hexpand(true).build();
+    let t_h = Label::builder()
+        .label("TIME")
+        .xalign(0.5)
+        .hexpand(true)
+        .build();
     t_h.add_css_class("edit-hdr");
     ehdr.append(&t_h);
     let dsp = gtk4::Box::new(Orientation::Horizontal, 0);
@@ -1076,7 +1130,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     su_oi.set_content_width(16);
     su_oi.set_content_height(16);
     let so_c = setup_open_btn.clone();
-    su_oi.set_draw_func(move |_da, cr, w, h| icons::draw_extlink_icon(cr, w as f64, h as f64, so_c.is_sensitive()));
+    su_oi.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_extlink_icon(cr, w as f64, h as f64, so_c.is_sensitive())
+    });
     setup_open_btn.set_child(Some(&su_oi));
     let app_so = app.clone();
     setup_open_btn.connect_clicked(move |_| {
@@ -1166,7 +1222,12 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tab_follow_icon.set_content_height(16);
     let app_fi = app.clone();
     tab_follow_icon.set_draw_func(move |_da, cr, w, h| {
-        let det = app_fi.borrow().tab_canvas.as_ref().map(|tc| !tc.get_auto_follow()).unwrap_or(false);
+        let det = app_fi
+            .borrow()
+            .tab_canvas
+            .as_ref()
+            .map(|tc| !tc.get_auto_follow())
+            .unwrap_or(false);
         icons::draw_follow_icon(cr, w as f64, h as f64, det);
     });
     tab_follow_btn.set_child(Some(&tab_follow_icon));
@@ -1188,7 +1249,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tou_i.set_content_width(16);
     tou_i.set_content_height(16);
     let tou_c = tab_open_url_btn.clone();
-    tou_i.set_draw_func(move |_da, cr, w, h| icons::draw_extlink_icon(cr, w as f64, h as f64, tou_c.is_sensitive()));
+    tou_i.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_extlink_icon(cr, w as f64, h as f64, tou_c.is_sensitive())
+    });
     tab_open_url_btn.set_child(Some(&tou_i));
     let app_ou = app.clone();
     tab_open_url_btn.connect_clicked(move |_| {
@@ -1342,7 +1405,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         refresh_tabs_widgets(&app_un);
     });
     sr_b.append(&tab_unroll_btn);
-    let off_lbl = Label::builder().label("OFFSET").xalign(1.0).hexpand(true).build();
+    let off_lbl = Label::builder()
+        .label("OFFSET")
+        .xalign(1.0)
+        .hexpand(true)
+        .build();
     off_lbl.add_css_class("edit-hdr");
     sr_b.append(&off_lbl);
     let off_minus = Button::with_label("−");
@@ -1363,16 +1430,30 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     off_plus.set_focusable(false);
     off_plus.set_focus_on_click(false);
     let app_om = app.clone();
-    attach_hold_repeat(&off_minus, Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)), app.clone(), |a| a.tabs_open && a.tabs_settings_open);
+    attach_hold_repeat(
+        &off_minus,
+        Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)),
+        app.clone(),
+        |a| a.tabs_open && a.tabs_settings_open,
+    );
     let app_op = app.clone();
-    attach_hold_repeat(&off_plus, Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)), app.clone(), |a| a.tabs_open && a.tabs_settings_open);
+    attach_hold_repeat(
+        &off_plus,
+        Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)),
+        app.clone(),
+        |a| a.tabs_open && a.tabs_settings_open,
+    );
     sr_b.append(&off_minus);
     sr_b.append(&tab_offset_entry);
     sr_b.append(&off_plus);
     tab_settings_box.append(&sr_b);
 
     let anc_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let anc_l = Label::builder().label("SYNC ANCHORS").xalign(0.0).hexpand(true).build();
+    let anc_l = Label::builder()
+        .label("SYNC ANCHORS")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     anc_l.add_css_class("edit-hdr");
     anc_hdr.append(&anc_l);
     let anc_add = Button::with_label("+");
@@ -1434,22 +1515,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let tab_canvas = TabCanvas::new(
         move |target| {
             {
-                let mut a = app_ts.borrow_mut();
-                cancel_loop_count_in(&mut a);
-                a.last_loop_check_pos = None;
+                let a = app_ts.borrow();
                 RootExt::set_focus(&a.win, None::<&Widget>);
-                let dur = if a.cur_dur > 0.0 {
-                    a.cur_dur
-                } else {
-                    a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
-                };
-                let t = target.clamp(0.0, if dur > 0.0 { (dur - 0.1).max(0.0) } else { target });
-                a.cur_pos = t;
-                snap_tab_clock(&mut a, Some(t));
-                a.player.seek(t);
-                refresh_player_widgets(&a);
             }
-            maybe_auto_switch(&app_ts, true);
+            seek_to(&app_ts, target, false);
         },
         move |_f| {
             if let Ok(a) = app_tf.try_borrow() {
@@ -1490,7 +1559,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Looper, &loop_btn, &loop_drawer);
 
     let lh_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let l_hdr = Label::builder().label("LOOPER").xalign(0.0).hexpand(true).build();
+    let l_hdr = Label::builder()
+        .label("LOOPER")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     l_hdr.add_css_class("loop-hdr");
     lh_row.append(&l_hdr);
 
@@ -1549,7 +1622,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_spm = app.clone();
     sp_minus.connect_clicked(move |_| {
         let next = app_spm.borrow().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
-        set_loop_speed(&app_spm, next);
+        set_loop_speed_with_source(&app_spm, next, SpeedChangeSource::StepButton);
     });
     let loop_speed_scale = Scale::with_range(
         Orientation::Horizontal,
@@ -1573,10 +1646,16 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         if a.syncing_loop_speed.get() {
             return;
         }
-        a.loop_speed = snapped;
-        let eff = effective_playback_speed(a.loop_enabled, a.loop_speed);
-        a.player.set_speed(eff);
-        refresh_loop_speed_widgets(&a);
+        let (plan, _) = dispatch_playback_borrowed(
+            &mut a,
+            PlaybackIntent::SetLoopSpeed {
+                speed: snapped,
+                source: SpeedChangeSource::Slider,
+            },
+        );
+        if plan.speed_locked {
+            refresh_loop_speed_widgets(&a);
+        }
     });
     let sp_plus = Button::with_label("+");
     sp_plus.add_css_class("loop-nudge");
@@ -1585,7 +1664,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_spp = app.clone();
     sp_plus.connect_clicked(move |_| {
         let next = app_spp.borrow().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
-        set_loop_speed(&app_spp, next);
+        set_loop_speed_with_source(&app_spp, next, SpeedChangeSource::StepButton);
     });
     let loop_speed_reset_btn = Button::with_label("100%");
     loop_speed_reset_btn.add_css_class("loop-speed-val");
@@ -1593,7 +1672,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     loop_speed_reset_btn.set_focus_on_click(false);
     let app_spr = app.clone();
     loop_speed_reset_btn.connect_clicked(move |_| {
-        set_loop_speed(&app_spr, crate::mpv::DEFAULT_SPEED);
+        set_loop_speed_with_source(
+            &app_spr,
+            crate::mpv::DEFAULT_SPEED,
+            SpeedChangeSource::Reset,
+        );
     });
     loop_speed_row.append(&sp_minus);
     loop_speed_row.append(&loop_speed_scale);
@@ -1612,7 +1695,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     am.add_css_class("loop-nudge");
     am.set_focusable(false);
     am.set_focus_on_click(false);
-    let loop_start_lbl = Label::builder().label("0:00.00").xalign(0.5).hexpand(true).build();
+    let loop_start_lbl = Label::builder()
+        .label("0:00.00")
+        .xalign(0.5)
+        .hexpand(true)
+        .build();
     loop_start_lbl.add_css_class("loop-time-val");
     let ap = Button::with_label("+");
     ap.add_css_class("loop-nudge");
@@ -1637,7 +1724,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     bm.add_css_class("loop-nudge");
     bm.set_focusable(false);
     bm.set_focus_on_click(false);
-    let loop_end_lbl = Label::builder().label("0:00.00").xalign(0.5).hexpand(true).build();
+    let loop_end_lbl = Label::builder()
+        .label("0:00.00")
+        .xalign(0.5)
+        .hexpand(true)
+        .build();
     loop_end_lbl.add_css_class("loop-time-val");
     let bp = Button::with_label("+");
     bp.add_css_class("loop-nudge");
@@ -1759,10 +1850,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             dz_drop.remove_css_class("rec-drop-active");
             dz_drop.set_visible(false);
             if let Ok(src_idx_i32) = value.get::<i32>()
-                && src_idx_i32 >= 0 {
-                    ungroup_rec_slot(&app_dz, src_idx_i32 as usize);
-                    return true;
-                }
+                && src_idx_i32 >= 0
+            {
+                ungroup_rec_slot(&app_dz, src_idx_i32 as usize);
+                return true;
+            }
             false
         });
         rec_slot_drop_zone.add_controller(dz_dt);
@@ -1840,7 +1932,12 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         if app_rse.borrow().syncing_rec_controls {
             return;
         }
-        let max_d = app_rse.borrow().song.as_ref().map(|s| s.duration).unwrap_or(36000.0);
+        let max_d = app_rse
+            .borrow()
+            .song
+            .as_ref()
+            .map(|s| s.duration)
+            .unwrap_or(36000.0);
         if let Some(new_s) = parse_time(&e.text(), max_d) {
             let cur_e = {
                 let a = app_rse.borrow();
@@ -1856,7 +1953,12 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         if app_ree.borrow().syncing_rec_controls {
             return;
         }
-        let max_d = app_ree.borrow().song.as_ref().map(|s| s.duration).unwrap_or(36000.0);
+        let max_d = app_ree
+            .borrow()
+            .song
+            .as_ref()
+            .map(|s| s.duration)
+            .unwrap_or(36000.0);
         if let Some(new_e) = parse_time(&e.text(), max_d) {
             let cur_s = {
                 let a = app_ree.borrow();
@@ -1904,7 +2006,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let rec_tabs_box = gtk4::Box::new(Orientation::Vertical, 4);
     rec_tabs_box.set_visible(false);
     let rec_tabs_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let rt_lbl = Label::builder().label("RECORDING TABS").xalign(0.0).hexpand(true).build();
+    let rt_lbl = Label::builder()
+        .label("RECORDING TABS")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     rt_lbl.add_css_class("edit-hdr");
     let rec_tab_part_btn = Button::with_label("Part ▾");
     rec_tab_part_btn.add_css_class("tab-part-btn");
@@ -2033,7 +2139,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let a = app_rci.borrow();
         a.rec_live.count_in_enabled.store(on, Ordering::Relaxed);
         if let Some(ref wf) = a.rec_waveform {
-            wf.set_flags(a.rec_live.riff_click_enabled.load(Ordering::Relaxed), on, a.rec_engine.is_running());
+            wf.set_flags(
+                a.rec_live.riff_click_enabled.load(Ordering::Relaxed),
+                on,
+                a.rec_engine.is_running(),
+            );
         }
     });
     rec_ctrl_row.append(&rec_countin_chk);
@@ -2151,7 +2261,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     rec_drawer.append(&rec_ctrl_row);
 
     let rec_status_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let rec_status_lbl = Label::builder().label("Ready").xalign(0.0).hexpand(true).build();
+    let rec_status_lbl = Label::builder()
+        .label("Ready")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     rec_status_lbl.add_css_class("rec-status-lbl");
     let rec_meter = ProgressBar::new();
     rec_meter.add_css_class("rec-meter");
@@ -2167,7 +2281,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     // Band 4: Takes list (fills remaining bottom area)
     let takes_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let tk_lbl = Label::builder().label("TAKES").xalign(0.0).hexpand(true).build();
+    let tk_lbl = Label::builder()
+        .label("TAKES")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     tk_lbl.add_css_class("edit-hdr");
     let rec_mix_prev_chk = CheckButton::with_label("Mix backing in preview");
     rec_mix_prev_chk.add_css_class("rec-toggle-chk");
@@ -2356,4 +2474,3 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     ensure_timer(app);
     player_overlay
 }
-

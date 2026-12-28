@@ -4,7 +4,7 @@
 //! dependencies.
 
 use crate::rec_audio::MetronomeSound;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// Convert a metronome volume percentage (`0.0..=100.0`) into linear click gain.
 pub fn pct_to_click_gain(pct: f32) -> f32 {

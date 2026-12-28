@@ -85,6 +85,7 @@ pub trait AudioCapture: Send + Sync {
 
 pub trait PlaybackStream: Send {
     fn write_frames(&mut self, interleaved_stereo: &[f32]) -> Result<(), String>;
+    fn finish(&mut self);
     fn stop(&mut self);
 }
 
@@ -229,6 +230,9 @@ struct WetHubInner {
     next_id: u64,
     subscribers: Vec<(u64, mpsc::Sender<WetEvent>)>,
     status: BiasPortStatus,
+    status_epoch: u64,
+    probe_in_flight: bool,
+    probe_requested_again: bool,
     worker_running: bool,
     worker_stop: Option<Arc<AtomicBool>>,
     active_stream_stop: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -252,20 +256,58 @@ impl WetAudioHub {
         chunk_frames: usize,
         poll_interval: Duration,
     ) -> Self {
-        let initial_status = capture.probe_bias_ports();
-        Self {
+        let hub = Self {
             capture,
             chunk_frames: chunk_frames.max(1),
             poll_interval,
             inner: Arc::new(Mutex::new(WetHubInner {
                 next_id: 1,
                 subscribers: Vec::new(),
-                status: initial_status,
+                status: BiasPortStatus::Unavailable,
+                status_epoch: 0,
+                probe_in_flight: false,
+                probe_requested_again: false,
                 worker_running: false,
                 worker_stop: None,
                 active_stream_stop: None,
             })),
-        }
+        };
+        hub.spawn_probe_async();
+        hub
+    }
+
+    fn spawn_probe_async(&self) {
+        let start_epoch = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.probe_in_flight {
+                inner.probe_requested_again = true;
+                return;
+            }
+            inner.probe_in_flight = true;
+            inner.probe_requested_again = false;
+            inner.status_epoch
+        };
+        let capture = self.capture.clone();
+        let inner_ref = self.inner.clone();
+        thread::spawn(move || {
+            let mut epoch = start_epoch;
+            loop {
+                let latest = capture.probe_bias_ports();
+                let mut inner = inner_ref.lock().unwrap();
+                if inner.status_epoch == epoch && inner.status != latest {
+                    inner.status = latest.clone();
+                    inner.status_epoch = inner.status_epoch.saturating_add(1);
+                    broadcast_event(&mut inner.subscribers, WetEvent::StatusChanged(latest));
+                }
+                if inner.probe_requested_again {
+                    inner.probe_requested_again = false;
+                    epoch = inner.status_epoch;
+                    continue;
+                }
+                inner.probe_in_flight = false;
+                break;
+            }
+        });
     }
 
     pub fn subscriber_count(&self) -> usize {
@@ -277,13 +319,8 @@ impl WetAudioHub {
     }
 
     pub fn refresh_bias_status(&self) -> BiasPortStatus {
-        let latest = self.capture.probe_bias_ports();
-        let mut inner = self.inner.lock().unwrap();
-        if inner.status != latest {
-            inner.status = latest.clone();
-            broadcast_event(&mut inner.subscribers, WetEvent::StatusChanged(latest.clone()));
-        }
-        latest
+        self.spawn_probe_async();
+        self.inner.lock().unwrap().status.clone()
     }
 
     pub fn subscribe(&self) -> Result<WetSubscription, String> {
@@ -300,6 +337,7 @@ impl WetAudioHub {
             if !inner.worker_running {
                 let status = self.capture.probe_bias_ports();
                 inner.status = status.clone();
+                inner.status_epoch = inner.status_epoch.saturating_add(1);
                 if matches!(status, BiasPortStatus::Unavailable) {
                     inner.subscribers.retain(|(sid, _)| *sid != id);
                     return Err("BIAS FX 2 output ports (out_1/out_2) unavailable".to_string());
@@ -384,6 +422,7 @@ impl WetAudioHub {
                             let mut inner = inner_ref.lock().unwrap();
                             inner.active_stream_stop = None;
                             inner.status = BiasPortStatus::Unavailable;
+                            inner.status_epoch = inner.status_epoch.saturating_add(1);
                             broadcast_event(&mut inner.subscribers, WetEvent::PortLost(reason));
                             broadcast_event(
                                 &mut inner.subscribers,
@@ -403,6 +442,7 @@ impl WetAudioHub {
                             inner.active_stream_stop = None;
                             if matches!(status, BiasPortStatus::Unavailable) {
                                 inner.status = BiasPortStatus::Unavailable;
+                                inner.status_epoch = inner.status_epoch.saturating_add(1);
                                 broadcast_event(
                                     &mut inner.subscribers,
                                     WetEvent::PortLost("BIAS FX 2 stream ended".to_string()),
@@ -443,6 +483,7 @@ impl WetAudioHub {
                                 }
                                 inner.active_stream_stop = Some(cancel);
                                 inner.status = status.clone();
+                                inner.status_epoch = inner.status_epoch.saturating_add(1);
                                 broadcast_event(
                                     &mut inner.subscribers,
                                     WetEvent::StatusChanged(status),
@@ -462,11 +503,12 @@ impl WetAudioHub {
             }
             let mut inner = inner_ref.lock().unwrap();
             if let Some(ref f) = inner.worker_stop
-                && Arc::ptr_eq(f, &stop_flag) {
-                    inner.worker_running = false;
-                    inner.worker_stop = None;
-                    inner.active_stream_stop = None;
-                }
+                && Arc::ptr_eq(f, &stop_flag)
+            {
+                inner.worker_running = false;
+                inner.worker_stop = None;
+                inner.active_stream_stop = None;
+            }
         });
     }
 }
@@ -533,6 +575,8 @@ struct FakeState {
     playback_frames: Vec<f32>,
     active_stream_stops: u64,
     open_playback_count: usize,
+    playback_finish_count: u64,
+    playback_stop_count: u64,
     opened_playback_profiles: Vec<PlaybackProfile>,
     output_ports: Vec<String>,
     input_ports: Vec<String>,
@@ -561,6 +605,8 @@ impl FakeAudioIo {
                 playback_frames: Vec::new(),
                 active_stream_stops: 0,
                 open_playback_count: 0,
+                playback_finish_count: 0,
+                playback_stop_count: 0,
                 opened_playback_profiles: Vec::new(),
                 output_ports,
                 input_ports: Vec::new(),
@@ -593,7 +639,8 @@ impl FakeAudioIo {
         st.output_ports
             .retain(|p| !is_bias_out1(p) && !is_bias_out2(p));
         let ev = CaptureEvent::PortLost(reason);
-        st.active_capture_txs.retain(|tx| tx.send(ev.clone()).is_ok());
+        st.active_capture_txs
+            .retain(|tx| tx.send(ev.clone()).is_ok());
     }
 
     pub fn simulate_reconnect(&self, out_1: impl Into<String>, out_2: impl Into<String>) {
@@ -635,6 +682,14 @@ impl FakeAudioIo {
         self.state.lock().unwrap().opened_playback_profiles.clone()
     }
 
+    pub fn playback_finish_count(&self) -> u64 {
+        self.state.lock().unwrap().playback_finish_count
+    }
+
+    pub fn playback_stop_count(&self) -> u64 {
+        self.state.lock().unwrap().playback_stop_count
+    }
+
     pub fn stop_count(&self) -> u64 {
         self.state.lock().unwrap().active_stream_stops
     }
@@ -652,7 +707,8 @@ impl FakeAudioIo {
         if st.active_capture_txs.is_empty() {
             st.pending_events.push(ev);
         } else {
-            st.active_capture_txs.retain(|tx| tx.send(ev.clone()).is_ok());
+            st.active_capture_txs
+                .retain(|tx| tx.send(ev.clone()).is_ok());
         }
     }
 }
@@ -758,8 +814,18 @@ impl PlaybackStream for FakePlaybackStream {
         Ok(())
     }
 
+    fn finish(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            self.state.lock().unwrap().playback_finish_count += 1;
+        }
+    }
+
     fn stop(&mut self) {
-        self.stopped = true;
+        if !self.stopped {
+            self.stopped = true;
+            self.state.lock().unwrap().playback_stop_count += 1;
+        }
     }
 }
 
@@ -1159,6 +1225,14 @@ impl PlaybackStream for PipeWirePlaybackStream {
             .map_err(|e| format!("pw-cat playback write failed: {}", e))
     }
 
+    fn finish(&mut self) {
+        self.stopped = true;
+        self.stdin = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.wait();
+        }
+    }
+
     fn stop(&mut self) {
         self.stopped = true;
         self.stdin = None;
@@ -1319,11 +1393,8 @@ mod tests {
     #[test]
     fn wet_hub_reports_port_loss_without_dry_di_fallback_and_reconnects() {
         let fake = Arc::new(FakeAudioIo::ready_bias());
-        let hub = WetAudioHub::with_poll_interval(
-            fake.clone(),
-            CHUNK_FRAMES,
-            Duration::from_millis(20),
-        );
+        let hub =
+            WetAudioHub::with_poll_interval(fake.clone(), CHUNK_FRAMES, Duration::from_millis(20));
 
         let sub = hub.subscribe().expect("subscribe");
         fake.simulate_port_loss("BIAS FX 2 exited");
@@ -1335,14 +1406,18 @@ mod tests {
         let ev_unavail = sub
             .recv_timeout(Duration::from_secs(1))
             .expect("status unavailable event");
-        assert_eq!(ev_unavail, WetEvent::StatusChanged(BiasPortStatus::Unavailable));
+        assert_eq!(
+            ev_unavail,
+            WetEvent::StatusChanged(BiasPortStatus::Unavailable)
+        );
         assert_eq!(hub.bias_port_status(), BiasPortStatus::Unavailable);
 
         // Must never have opened a DryDiMono fallback stream.
-        assert!(fake
-            .opened_sources()
-            .iter()
-            .all(|s| matches!(s, CaptureSource::WetBiasStereo)));
+        assert!(
+            fake.opened_sources()
+                .iter()
+                .all(|s| matches!(s, CaptureSource::WetBiasStereo))
+        );
 
         // Simulate BIAS FX 2 coming back online.
         fake.simulate_reconnect("BIAS FX 2_x64:out_1", "BIAS FX 2_x64:out_2");
@@ -1386,7 +1461,10 @@ mod tests {
             .expect("write frames");
         pb.stop();
         assert_eq!(fake.open_playback_count(), 1);
-        assert_eq!(fake.opened_playback_profiles(), vec![PlaybackProfile::Standard]);
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::Standard]
+        );
         assert_eq!(fake.playback_frames(), vec![0.1, -0.1, 0.2, -0.2]);
         assert!(pb.write_frames(&[0.3, 0.3]).is_err());
     }
@@ -1396,10 +1474,7 @@ mod tests {
         assert_eq!(PlaybackProfile::Standard.latency_arg(), "--latency=16ms");
         assert_eq!(PlaybackProfile::Standard.pipe_size_bytes(), None);
         assert_eq!(PlaybackProfile::LowLatency.latency_arg(), "--latency=10ms");
-        assert_eq!(
-            PlaybackProfile::LowLatency.pipe_size_bytes(),
-            Some(4096)
-        );
+        assert_eq!(PlaybackProfile::LowLatency.pipe_size_bytes(), Some(4096));
 
         let fake = FakeAudioIo::ready_bias();
         let _s1 = fake
@@ -1414,10 +1489,8 @@ mod tests {
         );
     }
 
-    const TEST_MIC1: &str =
-        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic1__source:capture_MONO";
-    const TEST_MIC2: &str =
-        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic2__source:capture_MONO";
+    const TEST_MIC1: &str = "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic1__source:capture_MONO";
+    const TEST_MIC2: &str = "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic2__source:capture_MONO";
     const TEST_BIAS_IN: &str = "BIAS FX 2_x64:in_1";
     const TEST_BIAS_OUT1: &str = "BIAS FX 2_x64:out_1";
     const TEST_BIAS_OUT2: &str = "BIAS FX 2_x64:out_2";
@@ -1512,6 +1585,100 @@ mod tests {
     }
 
     #[test]
+    fn wet_hub_probes_bias_status_asynchronously_without_blocking() {
+        struct GatedProbeAudioIo {
+            status: Arc<Mutex<BiasPortStatus>>,
+            probe_started: mpsc::Sender<()>,
+            release_rx: Arc<Mutex<mpsc::Receiver<()>>>,
+        }
+
+        impl AudioCapture for GatedProbeAudioIo {
+            fn open_capture(
+                &self,
+                _source: CaptureSource,
+                _chunk_frames: usize,
+            ) -> Result<Box<dyn CaptureStream>, String> {
+                Err("unused".to_string())
+            }
+
+            fn probe_bias_ports(&self) -> BiasPortStatus {
+                let _ = self.probe_started.send(());
+                let _ = self.release_rx.lock().unwrap().recv();
+                self.status.lock().unwrap().clone()
+            }
+        }
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let status = Arc::new(Mutex::new(BiasPortStatus::Ready {
+            out_1: TEST_BIAS_OUT1.to_string(),
+            out_2: TEST_BIAS_OUT2.to_string(),
+        }));
+        let gated = Arc::new(GatedProbeAudioIo {
+            status: status.clone(),
+            probe_started: started_tx,
+            release_rx: Arc::new(Mutex::new(release_rx)),
+        });
+
+        // Construction must not block on probe_bias_ports().
+        let hub = WetAudioHub::new(gated, CHUNK_FRAMES);
+        assert_eq!(hub.bias_port_status(), BiasPortStatus::Unavailable);
+        started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("background probe started on construction");
+
+        // refresh_bias_status() must return cached state immediately without blocking.
+        assert_eq!(hub.refresh_bias_status(), BiasPortStatus::Unavailable);
+
+        // Release the initial probe and wait for async status update.
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let expected_ready = BiasPortStatus::Ready {
+            out_1: TEST_BIAS_OUT1.to_string(),
+            out_2: TEST_BIAS_OUT2.to_string(),
+        };
+        while std::time::Instant::now() < deadline {
+            if hub.bias_port_status() == expected_ready {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(hub.bias_port_status(), expected_ready);
+
+        // Flip underlying status to Unavailable; refresh returns cached Ready immediately,
+        // then updates asynchronously once the probe finishes.
+        *status.lock().unwrap() = BiasPortStatus::Unavailable;
+        assert_eq!(hub.refresh_bias_status(), expected_ready);
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if hub.bias_port_status() == BiasPortStatus::Unavailable {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(hub.bias_port_status(), BiasPortStatus::Unavailable);
+    }
+
+    #[test]
+    fn parse_pw_links_handles_both_directions() {
+        let sample = format!(
+            "{TEST_MIC1}\n  |-> {TEST_BIAS_IN}\nalsa_output.spk:playback_FL\n  |<- {TEST_BIAS_OUT1}\n  |<- Fretline:output_FL\n"
+        );
+        let links = parse_pw_links(&sample);
+        assert!(links.contains(&(TEST_MIC1.to_string(), TEST_BIAS_IN.to_string())));
+        assert!(links.contains(&(
+            TEST_BIAS_OUT1.to_string(),
+            "alsa_output.spk:playback_FL".to_string()
+        )));
+        assert!(links.contains(&(
+            "Fretline:output_FL".to_string(),
+            "alsa_output.spk:playback_FL".to_string()
+        )));
+        assert_eq!(links.len(), 3);
+    }
+
+    #[test]
     fn fake_audio_io_graph_connect_disconnect_and_list() {
         let fake = FakeAudioIo::ready_bias();
         fake.set_output_ports(vec![
@@ -1522,7 +1689,10 @@ mod tests {
         fake.set_input_ports(vec![TEST_BIAS_IN.to_string()]);
 
         assert_eq!(fake.list_output_ports().unwrap().len(), 3);
-        assert_eq!(fake.list_input_ports().unwrap(), vec![TEST_BIAS_IN.to_string()]);
+        assert_eq!(
+            fake.list_input_ports().unwrap(),
+            vec![TEST_BIAS_IN.to_string()]
+        );
         assert!(fake.list_links().unwrap().is_empty());
 
         fake.connect_link(TEST_MIC1, TEST_BIAS_IN).unwrap();

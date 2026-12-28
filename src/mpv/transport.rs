@@ -1,7 +1,7 @@
 use super::clamp_speed;
 use super::transpose_af_spec;
 use super::worker::{MpvSpawnConfig, MpvTransport};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -172,7 +172,9 @@ impl MpvTransport for UnixSocketMpvTransport {
         }
         for _ in 0..40 {
             if self.sock_path.exists()
-                && self.send(&json!(["get_property", "mpv-version"]), 200).is_some()
+                && self
+                    .send(&json!(["get_property", "mpv-version"]), 200)
+                    .is_some()
             {
                 self.startup_timeout_logged = false;
                 return true;
@@ -194,10 +196,7 @@ impl MpvTransport for UnixSocketMpvTransport {
     fn send(&mut self, command: &Value, timeout_ms: u64) -> Option<Value> {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let req_id = self.alloc_request_id();
-        let payload = format!(
-            "{}\n",
-            json!({ "command": command, "request_id": req_id })
-        );
+        let payload = format!("{}\n", json!({ "command": command, "request_id": req_id }));
         for attempt in 0..2 {
             match self.send_once(payload.as_bytes(), req_id, deadline) {
                 Ok(Some(v)) => {
@@ -214,10 +213,7 @@ impl MpvTransport for UnixSocketMpvTransport {
                         continue;
                     }
                     if self.is_alive() && !self.disconnect_logged {
-                        eprintln!(
-                            "mpv: IPC disconnect on {}: {err}",
-                            self.sock_path.display()
-                        );
+                        eprintln!("mpv: IPC disconnect on {}: {err}", self.sock_path.display());
                         self.disconnect_logged = true;
                     }
                     return None;
@@ -252,7 +248,6 @@ impl MpvTransport for UnixSocketMpvTransport {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -489,7 +484,6 @@ mod tests {
         srv.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 
     #[test]
     fn test_unix_transport_shutdown_unspawned_preserves_existing_socket() {

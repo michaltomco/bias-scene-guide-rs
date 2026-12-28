@@ -202,3 +202,104 @@ if [[ "$wrapper_out" != "<unset>" ]]; then
   fail "absent sccache test: expected '<unset>', got '$wrapper_out'"
 fi
 echo "PASS: RUSTC_WRAPPER stays <unset> when sccache absent"
+
+# Test 5: Inner Clippy-allow guardrail positive & negative fixtures
+clippy_ok_repo="$TMPDIR_ROOT/clippy-allow-ok"
+make_valid_repo "$clippy_ok_repo"
+mkdir -p "$clippy_ok_repo/src/ui"
+cat >"$clippy_ok_repo/src/main.rs" <<'EOF'
+#![allow(dead_code)]
+//! Doc comment mentioning #![allow(clippy::too_many_arguments)]
+/// Outer doc comment mentioning #![allow(clippy::needless_return)]
+// Line comment mentioning #![allow(clippy::all)]
+/* Block comment mentioning
+   #![allow(clippy::complexity)]
+   /* nested #![allow(clippy::style)] */
+*/
+#[allow(clippy::too_many_arguments)]
+pub fn ok_outer_allow() {
+    let _s = "#![allow(clippy::too_many_arguments)]";
+    let _b = b"#![allow(clippy::too_many_arguments)]";
+    let _c = c"#![allow(clippy::too_many_arguments)]";
+    let _r = r"#![allow(clippy::too_many_arguments)]";
+    let _rh = r#"
+        #![allow(clippy::too_many_arguments)]
+    "#;
+    let _br = br#"#![allow(clippy::too_many_arguments)]"#;
+    let _cr = cr#"#![allow(clippy::too_many_arguments)]"#;
+    let _ch = '"';
+    let _bch = b'"';
+    let _esc = '\'';
+}
+EOF
+cat >"$clippy_ok_repo/src/ui/nested.rs" <<'EOF'
+#![allow(dead_code, reason = "clippy::too_many_arguments")]
+#[allow(dead_code, clippy::needless_return)]
+pub fn nested_ok() {}
+EOF
+clippy_ok_out="$("$CHECK_GUARDRAILS" "$clippy_ok_repo" 2>&1)" \
+  || fail "inner clippy-allow positive fixture failed: $clippy_ok_out"
+echo "PASS: inner clippy-allow positive fixtures"
+
+clippy_top_repo="$TMPDIR_ROOT/clippy-allow-top"
+make_valid_repo "$clippy_top_repo"
+cat >"$clippy_top_repo/src/main.rs" <<'EOF'
+#![allow(clippy::too_many_arguments)]
+fn main() {}
+EOF
+out="$(run_expect_fail "top-level inner clippy allow" "$CHECK_GUARDRAILS" "$clippy_top_repo")"
+assert_contains "$out" "src/main.rs:1:" "top-level inner clippy allow"
+assert_contains "$out" "clippy::too_many_arguments" "top-level inner clippy allow"
+echo "PASS: top-level single-lint inner clippy-allow negative fixture"
+
+clippy_nested_repo="$TMPDIR_ROOT/clippy-allow-nested"
+make_valid_repo "$clippy_nested_repo"
+mkdir -p "$clippy_nested_repo/src/ui"
+cat >"$clippy_nested_repo/src/ui/nested.rs" <<'EOF'
+// leading comment
+let _ = r#"line 1
+line 2"#;
+#![allow(clippy::needless_return)]
+EOF
+out="$(run_expect_fail "nested inner clippy allow" "$CHECK_GUARDRAILS" "$clippy_nested_repo")"
+assert_contains "$out" "src/ui/nested.rs:4:" "nested inner clippy allow"
+assert_contains "$out" "clippy::needless_return" "nested inner clippy allow"
+echo "PASS: nested inner clippy-allow negative fixture (with exact line number after multiline raw string)"
+
+clippy_spaced_repo="$TMPDIR_ROOT/clippy-allow-spaced"
+make_valid_repo "$clippy_spaced_repo"
+cat >"$clippy_spaced_repo/src/lib.rs" <<'EOF'
+# ! [ allow ( clippy :: style ) ]
+pub fn f() {}
+EOF
+out="$(run_expect_fail "spaced inner clippy allow" "$CHECK_GUARDRAILS" "$clippy_spaced_repo")"
+assert_contains "$out" "src/lib.rs:1:" "spaced inner clippy allow"
+assert_contains "$out" "clippy" "spaced inner clippy allow"
+echo "PASS: spaced inner clippy-allow negative fixture"
+
+clippy_multiline_repo="$TMPDIR_ROOT/clippy-allow-multiline"
+make_valid_repo "$clippy_multiline_repo"
+cat >"$clippy_multiline_repo/src/lib.rs" <<'EOF'
+#![
+    allow(
+        dead_code,
+        clippy::too_many_arguments,
+    )
+]
+pub fn f() {}
+EOF
+out="$(run_expect_fail "multiline multi-lint inner clippy allow" "$CHECK_GUARDRAILS" "$clippy_multiline_repo")"
+assert_contains "$out" "src/lib.rs:1:" "multiline multi-lint inner clippy allow"
+assert_contains "$out" "clippy::too_many_arguments" "multiline multi-lint inner clippy allow"
+echo "PASS: multiline multi-lint inner clippy-allow negative fixture"
+
+clippy_multilint_repo="$TMPDIR_ROOT/clippy-allow-multilint"
+make_valid_repo "$clippy_multilint_repo"
+cat >"$clippy_multilint_repo/src/lib.rs" <<'EOF'
+#![allow(dead_code, clippy::all)]
+pub fn f() {}
+EOF
+out="$(run_expect_fail "multi-lint inner clippy allow" "$CHECK_GUARDRAILS" "$clippy_multilint_repo")"
+assert_contains "$out" "src/lib.rs:1:" "multi-lint inner clippy allow"
+assert_contains "$out" "clippy::all" "multi-lint inner clippy allow"
+echo "PASS: multi-lint inner clippy-allow negative fixture"

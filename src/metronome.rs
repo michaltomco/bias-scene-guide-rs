@@ -1,22 +1,19 @@
+use crate::audio_io::{AudioPlayback, PipeWireAudioIo, PlaybackProfile};
+use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
-use crate::rec_audio::{make_click, MetronomeSound, SR};
-use crate::audio_settings::{pct_to_click_gain, AudioMixSettings};
+use crate::rec_audio::{MetronomeSound, SR, make_click};
 use crate::song_catalog::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 const METRO_CHUNK_FRAMES: usize = 240; // 5 ms at 48 kHz
-const LOOKAHEAD_S: f64 = 0.015; // matches pw-cat --latency=10ms + tiny pipe
+const LOOKAHEAD_S: f64 = 0.015; // matches audio_io LowLatency (--latency=10ms + tiny pipe)
 const ENV_HOP: usize = 480; // 10 ms onset envelope hop at 48 kHz
-const PIPE_SZ_BYTES: libc::c_int = 4096; // 10.67 ms max stereo f32 pipe buffer
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeatEvent {
@@ -107,7 +104,8 @@ impl BeatGrid {
             self.steps.len() - 1
         } else {
             let prev = idx - 1;
-            if (target - self.steps[prev].start_s).abs() <= (self.steps[idx].start_s - target).abs() {
+            if (target - self.steps[prev].start_s).abs() <= (self.steps[idx].start_s - target).abs()
+            {
                 prev
             } else {
                 idx
@@ -194,47 +192,48 @@ pub fn build_beat_grid_from_tabs(
     let mut last_end = 0.0f64;
 
     if let Some(first) = tab_slots.first()
-        && first.start_time > 0.05 {
-            let first_dur = (first.end_time - first.start_time).max(0.1);
-            let (tn, td) = part
-                .and_then(|p| p.measures.get(first.measure_idx))
-                .map(|m| (m.time_num, m.time_den))
-                .unwrap_or((4, 4));
-            let bpb = metric_beats_per_bar(tn, td, first.beat_quarters);
-            let beat_s = first_dur / bpb as f64;
-            if beat_s >= 0.15 {
-                let mut intro_starts = Vec::new();
-                let mut k = 1usize;
-                loop {
-                    let t = first.start_time - k as f64 * beat_s;
-                    if t < -0.001 {
-                        break;
-                    }
-                    intro_starts.push(t.max(0.0));
-                    k += 1;
+        && first.start_time > 0.05
+    {
+        let first_dur = (first.end_time - first.start_time).max(0.1);
+        let (tn, td) = part
+            .and_then(|p| p.measures.get(first.measure_idx))
+            .map(|m| (m.time_num, m.time_den))
+            .unwrap_or((4, 4));
+        let bpb = metric_beats_per_bar(tn, td, first.beat_quarters);
+        let beat_s = first_dur / bpb as f64;
+        if beat_s >= 0.15 {
+            let mut intro_starts = Vec::new();
+            let mut k = 1usize;
+            loop {
+                let t = first.start_time - k as f64 * beat_s;
+                if t < -0.001 {
+                    break;
                 }
-                intro_starts.reverse();
-                let total_intro = intro_starts.len();
-                for (i, st) in intro_starts.into_iter().enumerate() {
-                    let en = if i + 1 < total_intro {
-                        first.start_time - (total_intro - i - 1) as f64 * beat_s
-                    } else {
-                        first.start_time
-                    };
-                    if en > st + 0.02 {
-                        steps.push(BeatGridStep {
-                            index: steps.len(),
-                            start_s: st,
-                            end_s: en,
-                            bar: None,
-                            pass: None,
-                            beat: (i % bpb) + 1,
-                            beats_in_bar: bpb,
-                        });
-                    }
+                intro_starts.push(t.max(0.0));
+                k += 1;
+            }
+            intro_starts.reverse();
+            let total_intro = intro_starts.len();
+            for (i, st) in intro_starts.into_iter().enumerate() {
+                let en = if i + 1 < total_intro {
+                    first.start_time - (total_intro - i - 1) as f64 * beat_s
+                } else {
+                    first.start_time
+                };
+                if en > st + 0.02 {
+                    steps.push(BeatGridStep {
+                        index: steps.len(),
+                        start_s: st,
+                        end_s: en,
+                        bar: None,
+                        pass: None,
+                        beat: (i % bpb) + 1,
+                        beats_in_bar: bpb,
+                    });
                 }
             }
         }
+    }
 
     for slot in tab_slots {
         let dur = slot.end_time - slot.start_time;
@@ -350,9 +349,10 @@ pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatG
 /// timestamps otherwise.
 pub fn resolve_saved_loop_bounds(l: &SavedLoop, grid: Option<&BeatGrid>) -> (f64, f64) {
     if let (Some(g), Some(sc), Some(ec)) = (grid, l.start_coord.as_ref(), l.end_coord.as_ref())
-        && let Some((s, e)) = g.snap_coord_range(sc, ec) {
-            return (s.start_s, e.end_s);
-        }
+        && let Some((s, e)) = g.snap_coord_range(sc, ec)
+    {
+        return (s.start_s, e.end_s);
+    }
     (l.start_s, l.end_s)
 }
 
@@ -535,61 +535,62 @@ pub fn build_beat_schedule(
     duration_s: f64,
 ) -> Vec<BeatEvent> {
     if let Some(score) = tab_score
-        && !tab_slots.is_empty() {
-            let part = score.parts.get(part_idx).or_else(|| score.parts.first());
-            let mut beats = Vec::with_capacity(tab_slots.len() * 4);
+        && !tab_slots.is_empty()
+    {
+        let part = score.parts.get(part_idx).or_else(|| score.parts.first());
+        let mut beats = Vec::with_capacity(tab_slots.len() * 4);
 
-            // Extrapolate intro beats backward before bar 1 if bar 1 starts after 0.05s
-            let first = &tab_slots[0];
-            if first.start_time > 0.05 {
-                let first_dur = (first.end_time - first.start_time).max(0.1);
-                let (tn, td) = part
-                    .and_then(|p| p.measures.get(first.measure_idx))
-                    .map(|m| (m.time_num, m.time_den))
-                    .unwrap_or((4, 4));
-                let bpb = beats_per_bar(tn, td, first.beat_quarters);
-                let beat_s = first_dur / bpb as f64;
-                if beat_s >= 0.15 {
-                    let mut intro = Vec::new();
-                    let mut k: usize = 1;
-                    loop {
-                        let t = first.start_time - k as f64 * beat_s;
-                        if t < -0.001 {
-                            break;
-                        }
-                        let accent = k.is_multiple_of(bpb);
-                        intro.push(BeatEvent {
-                            time_s: t.max(0.0),
-                            accent,
-                        });
-                        k += 1;
+        // Extrapolate intro beats backward before bar 1 if bar 1 starts after 0.05s
+        let first = &tab_slots[0];
+        if first.start_time > 0.05 {
+            let first_dur = (first.end_time - first.start_time).max(0.1);
+            let (tn, td) = part
+                .and_then(|p| p.measures.get(first.measure_idx))
+                .map(|m| (m.time_num, m.time_den))
+                .unwrap_or((4, 4));
+            let bpb = beats_per_bar(tn, td, first.beat_quarters);
+            let beat_s = first_dur / bpb as f64;
+            if beat_s >= 0.15 {
+                let mut intro = Vec::new();
+                let mut k: usize = 1;
+                loop {
+                    let t = first.start_time - k as f64 * beat_s;
+                    if t < -0.001 {
+                        break;
                     }
-                    intro.reverse();
-                    beats.extend(intro);
-                }
-            }
-
-            for slot in tab_slots {
-                let dur = slot.end_time - slot.start_time;
-                if dur <= 0.05 {
-                    continue;
-                }
-                let (tn, td) = part
-                    .and_then(|p| p.measures.get(slot.measure_idx))
-                    .map(|m| (m.time_num, m.time_den))
-                    .unwrap_or((4, 4));
-                let bpb = beats_per_bar(tn, td, slot.beat_quarters);
-                let step = dur / bpb as f64;
-                for b in 0..bpb {
-                    beats.push(BeatEvent {
-                        time_s: slot.start_time + b as f64 * step,
-                        accent: b == 0,
+                    let accent = k.is_multiple_of(bpb);
+                    intro.push(BeatEvent {
+                        time_s: t.max(0.0),
+                        accent,
                     });
+                    k += 1;
                 }
+                intro.reverse();
+                beats.extend(intro);
             }
-            beats.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
-            return beats;
         }
+
+        for slot in tab_slots {
+            let dur = slot.end_time - slot.start_time;
+            if dur <= 0.05 {
+                continue;
+            }
+            let (tn, td) = part
+                .and_then(|p| p.measures.get(slot.measure_idx))
+                .map(|m| (m.time_num, m.time_den))
+                .unwrap_or((4, 4));
+            let bpb = beats_per_bar(tn, td, slot.beat_quarters);
+            let step = dur / bpb as f64;
+            for b in 0..bpb {
+                beats.push(BeatEvent {
+                    time_s: slot.start_time + b as f64 * step,
+                    accent: b == 0,
+                });
+            }
+        }
+        beats.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        return beats;
+    }
 
     let bpm = fallback_bpm.clamp(40.0, 240.0);
     let beat_s = 60.0 / bpm;
@@ -622,7 +623,12 @@ pub fn compute_onset_envelope_from_flac(path: &Path) -> Result<(Vec<f32>, f64), 
     let ch = info.channels as usize;
     let bps = info.bits_per_sample;
     if ch == 0 || (bps != 16 && bps != 24) {
-        return Err(format!("Unsupported FLAC format ch={} bps={} in {}", ch, bps, path.display()));
+        return Err(format!(
+            "Unsupported FLAC format ch={} bps={} in {}",
+            ch,
+            bps,
+            path.display()
+        ));
     }
     let scale = 1.0f32 / (1i64 << (bps - 1)) as f32;
 
@@ -718,7 +724,11 @@ fn env_peak_near(env: &[f32], hop_s: f64, t: f64, half_win_s: f64) -> f32 {
 /// Refine tab-derived beats against the real drum-stem onset envelope:
 /// 1. Detect half-time notation (e.g. 75 BPM tab on a 150 BPM rock beat) and insert midpoint beats.
 /// 2. Snap global phase offset within ±45 ms (2 ms steps) to lock straight onto real drum transients.
-pub fn refine_tab_beats_with_drums(mut beats: Vec<BeatEvent>, env: &[f32], hop_s: f64) -> Vec<BeatEvent> {
+pub fn refine_tab_beats_with_drums(
+    mut beats: Vec<BeatEvent>,
+    env: &[f32],
+    hop_s: f64,
+) -> Vec<BeatEvent> {
     if beats.len() < 4 || env.len() < 50 {
         return beats;
     }
@@ -745,7 +755,10 @@ pub fn refine_tab_beats_with_drums(mut beats: Vec<BeatEvent>, env: &[f32], hop_s
                     pairs += 1;
                 }
             }
-            if pairs > 0 && on_sum > 1e-4 && (mid_sum / pairs as f64) >= 0.45 * (on_sum / pairs as f64) {
+            if pairs > 0
+                && on_sum > 1e-4
+                && (mid_sum / pairs as f64) >= 0.45 * (on_sum / pairs as f64)
+            {
                 let mut expanded = Vec::with_capacity(beats.len() * 2);
                 for (i, &b) in beats.iter().enumerate() {
                     expanded.push(b);
@@ -957,6 +970,7 @@ struct MetroState {
 pub struct PlayMetronome {
     player: MpvPlayer,
     audio_settings: Arc<AudioMixSettings>,
+    audio_io: Arc<dyn AudioPlayback>,
     state: Arc<Mutex<MetroState>>,
 }
 
@@ -967,35 +981,20 @@ struct ClickVoice {
     pos: isize,
 }
 
-fn spawn_pw_cat_playback(node_name: &str) -> std::io::Result<Child> {
-    Command::new("pw-cat")
-        .args([
-            "--playback",
-            "--raw",
-            "--format=f32",
-            &format!("--rate={}", SR),
-            "--channels=2",
-            "--latency=10ms",
-            "-P",
-            &format!("node.name={}", node_name),
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-}
-
-fn terminate_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 impl PlayMetronome {
     pub fn new(player: MpvPlayer, audio_settings: Arc<AudioMixSettings>) -> Self {
+        Self::with_audio_io(player, audio_settings, Arc::new(PipeWireAudioIo::new()))
+    }
+
+    pub fn with_audio_io(
+        player: MpvPlayer,
+        audio_settings: Arc<AudioMixSettings>,
+        audio_io: Arc<dyn AudioPlayback>,
+    ) -> Self {
         Self {
             player,
             audio_settings,
+            audio_io,
             state: Arc::new(Mutex::new(MetroState {
                 enabled: false,
                 beats: Arc::new(Vec::new()),
@@ -1127,7 +1126,11 @@ impl PlayMetronome {
                 refine_tab_beats_with_drums(base_beats, &env, hop_s)
             } else {
                 let tracked = track_beats_from_onset_envelope(&env, hop_s);
-                if tracked.is_empty() { base_beats } else { tracked }
+                if tracked.is_empty() {
+                    base_beats
+                } else {
+                    tracked
+                }
             };
             let arc = Arc::new(refined);
             let mut st = state_ref.lock().unwrap();
@@ -1175,43 +1178,38 @@ impl PlayMetronome {
 
         let player = self.player.clone();
         let audio_settings = self.audio_settings.clone();
+        let audio_io = self.audio_io.clone();
         let state_ref = self.state.clone();
 
         thread::spawn(move || {
-            let node = format!("fretline_metro_{}", std::process::id());
-            let mut proc = match spawn_pw_cat_playback(&node) {
-                Ok(c) => c,
-                Err(_) => {
-                    // Ensure Silent Count-In doesn't strand mpv paused if pw-cat fails to spawn
-                    let resume_fallback = {
-                        let mut st = state_ref.lock().unwrap();
-                        if st
-                            .count_in
-                            .as_ref()
-                            .map(|c| c.plan.mode == LoopCountInMode::Silent)
-                            .unwrap_or(false)
-                        {
-                            st.count_in = None;
-                            st.count_in_gen = st.count_in_gen.wrapping_add(1);
-                            true
-                        } else {
-                            false
+            let mut stream =
+                match audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        eprintln!("[metronome] failed to open playback stream: {err}");
+                        // Ensure Silent Count-In doesn't strand mpv paused if playback fails to open
+                        let resume_fallback = {
+                            let mut st = state_ref.lock().unwrap();
+                            if st
+                                .count_in
+                                .as_ref()
+                                .map(|c| c.plan.mode == LoopCountInMode::Silent)
+                                .unwrap_or(false)
+                            {
+                                st.count_in = None;
+                                st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if resume_fallback {
+                            player.resume();
                         }
-                    };
-                    if resume_fallback {
-                        player.resume();
+                        clear_metro_running(&state_ref, &stop_flag);
+                        return;
                     }
-                    clear_metro_running(&state_ref, &stop_flag);
-                    return;
-                }
-            };
-
-            let mut stdin = proc.stdin.take();
-            if let Some(ref s) = stdin {
-                unsafe {
-                    libc::fcntl(s.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_SZ_BYTES);
-                }
-            }
+                };
 
             let click_bank: Vec<(Vec<f32>, Vec<f32>)> = MetronomeSound::ALL
                 .iter()
@@ -1221,7 +1219,7 @@ impl PlayMetronome {
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
             let mut seen_ci_gen: Option<u64> = None;
-            let mut byte_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 8);
+            let mut sample_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 2);
             let chunk_s = METRO_CHUNK_FRAMES as f64 / SR as f64;
 
             while !stop_flag.load(Ordering::Acquire) {
@@ -1264,13 +1262,9 @@ impl PlayMetronome {
                             &click_bank,
                             &mut voices,
                             audio_settings.effective_click_gain(),
-                            &mut byte_buf,
+                            &mut sample_buf,
                         );
-                        if let Some(ref mut s) = stdin {
-                            if s.write_all(&byte_buf).is_err() {
-                                break;
-                            }
-                        } else {
+                        if stream.write_frames(&sample_buf).is_err() {
                             break;
                         }
 
@@ -1279,15 +1273,16 @@ impl PlayMetronome {
                         {
                             let mut st = state_ref.lock().unwrap();
                             if let Some(ref mut ci) = st.count_in
-                                && ci.gen_id == ci_gen {
-                                    ci.silent_elapsed_s = win_end;
-                                    if win_end >= ci.plan.total_dur_s {
-                                        st.count_in = None;
-                                        st.count_in_gen = st.count_in_gen.wrapping_add(1);
-                                        finished = true;
-                                        keep_running = st.enabled;
-                                    }
+                                && ci.gen_id == ci_gen
+                            {
+                                ci.silent_elapsed_s = win_end;
+                                if win_end >= ci.plan.total_dur_s {
+                                    st.count_in = None;
+                                    st.count_in_gen = st.count_in_gen.wrapping_add(1);
+                                    finished = true;
+                                    keep_running = st.enabled;
                                 }
+                            }
                         }
                         if finished {
                             player.resume();
@@ -1358,13 +1353,9 @@ impl PlayMetronome {
                         &click_bank,
                         &mut voices,
                         audio_settings.effective_click_gain(),
-                        &mut byte_buf,
+                        &mut sample_buf,
                     );
-                    if let Some(ref mut s) = stdin {
-                        if s.write_all(&byte_buf).is_err() {
-                            break;
-                        }
-                    } else {
+                    if stream.write_frames(&sample_buf).is_err() {
                         break;
                     }
                     continue;
@@ -1372,8 +1363,7 @@ impl PlayMetronome {
 
                 // Continuous Play metronome mode (no active Count-In)
                 seen_ci_gen = None;
-                let Some(active_beats) =
-                    select_active_click_beats(cont_enabled, &cont_beats, None)
+                let Some(active_beats) = select_active_click_beats(cont_enabled, &cont_beats, None)
                 else {
                     break;
                 };
@@ -1408,20 +1398,15 @@ impl PlayMetronome {
                     &click_bank,
                     &mut voices,
                     audio_settings.effective_click_gain(),
-                    &mut byte_buf,
+                    &mut sample_buf,
                 );
 
-                if let Some(ref mut s) = stdin {
-                    if s.write_all(&byte_buf).is_err() {
-                        break;
-                    }
-                } else {
+                if stream.write_frames(&sample_buf).is_err() {
                     break;
                 }
             }
 
-            drop(stdin);
-            terminate_child(&mut proc);
+            stream.stop();
             clear_metro_running(&state_ref, &stop_flag);
         });
     }
@@ -1444,13 +1429,14 @@ fn advance_pll_window(
         *clock_rate = base_speed;
         let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
         if let Some(b) = beats.get(lo_idx)
-            && b.time_s <= target_pos + 0.008 {
-                voices.push(ClickVoice {
-                    sound_idx: cur_sound_idx,
-                    accent: b.accent,
-                    pos: 0,
-                });
-            }
+            && b.time_s <= target_pos + 0.008
+        {
+            voices.push(ClickVoice {
+                sound_idx: cur_sound_idx,
+                accent: b.accent,
+                pos: 0,
+            });
+        }
         (target_pos, target_pos + chunk_s * base_speed)
     } else {
         let sp = stream_pos.unwrap();
@@ -1495,9 +1481,9 @@ fn render_metro_chunk(
     click_bank: &[(Vec<f32>, Vec<f32>)],
     voices: &mut Vec<ClickVoice>,
     click_gain: f32,
-    byte_buf: &mut Vec<u8>,
+    sample_buf: &mut Vec<f32>,
 ) {
-    byte_buf.clear();
+    sample_buf.clear();
     for _frame in 0..METRO_CHUNK_FRAMES {
         let mut sum = 0.0f32;
         for v in voices.iter_mut() {
@@ -1511,13 +1497,16 @@ fn render_metro_chunk(
             v.pos += 1;
         }
         let sample = sum.clamp(-0.98, 0.98);
-        let bytes = sample.to_le_bytes();
-        byte_buf.extend_from_slice(&bytes);
-        byte_buf.extend_from_slice(&bytes);
+        sample_buf.push(sample);
+        sample_buf.push(sample);
     }
     voices.retain(|v| {
         let (hi_click, lo_click) = &click_bank[v.sound_idx];
-        let len = if v.accent { hi_click.len() } else { lo_click.len() } as isize;
+        let len = if v.accent {
+            hi_click.len()
+        } else {
+            lo_click.len()
+        } as isize;
         v.pos < len
     });
 }
@@ -1529,34 +1518,48 @@ fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
     }
 }
 
-/// Play a single non-blocking accented preview click via `pw-cat` at `volume_pct` (0–100%).
+/// Play a single non-blocking accented preview click via the default PipeWire low-latency
+/// playback adapter at `volume_pct` (0–100%).
 /// Uses its own PipeWire stream so ongoing `mpv` playback is never interrupted.
 pub fn play_click_preview(sound: MetronomeSound, volume_pct: f32) {
+    play_click_preview_with(sound, volume_pct, Arc::new(PipeWireAudioIo::new()));
+}
+
+/// Play a single non-blocking accented preview click via the injected `AudioPlayback` adapter
+/// using `PlaybackProfile::LowLatency`.
+pub fn play_click_preview_with(
+    sound: MetronomeSound,
+    volume_pct: f32,
+    audio_io: Arc<dyn AudioPlayback>,
+) {
     let click_gain = pct_to_click_gain(volume_pct);
     if click_gain <= 0.0 {
         return;
     }
     thread::spawn(move || {
-        let node = format!("fretline_metro_preview_{}", std::process::id());
-        let Ok(mut proc) = spawn_pw_cat_playback(&node) else {
-            return;
-        };
+        let mut stream =
+            match audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("[metronome] failed to open click preview stream: {err}");
+                    return;
+                }
+            };
 
         let click = make_click(sound, true, 0.68);
         let tail_frames = (0.025 * SR as f32) as usize;
-        let mut buf = Vec::with_capacity((click.len() + tail_frames) * 8);
+        let mut buf = Vec::with_capacity((click.len() + tail_frames) * 2);
         for &s in &click {
-            let v = (s * click_gain).clamp(-0.98, 0.98).to_le_bytes();
-            buf.extend_from_slice(&v);
-            buf.extend_from_slice(&v);
+            let v = (s * click_gain).clamp(-0.98, 0.98);
+            buf.push(v);
+            buf.push(v);
         }
-        buf.resize(buf.len() + tail_frames * 8, 0);
+        buf.resize(buf.len() + tail_frames * 2, 0.0);
 
-        if let Some(mut stdin) = proc.stdin.take() {
-            let _ = stdin.write_all(&buf);
-            let _ = stdin.flush();
+        if let Err(err) = stream.write_frames(&buf) {
+            eprintln!("[metronome] failed to write click preview frames: {err}");
         }
-        let _ = proc.wait();
+        stream.finish();
     });
 }
 
@@ -1640,15 +1643,16 @@ mod tests {
 
     #[test]
     fn test_pipe_sz_shrink() {
+        let pipe_sz = crate::audio_io::LOW_LATENCY_PIPE_SZ_BYTES;
         let mut fds: [libc::c_int; 2] = [0; 2];
         let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
         assert_eq!(rc, 0);
-        let new_sz = unsafe { libc::fcntl(fds[1], libc::F_SETPIPE_SZ, PIPE_SZ_BYTES) };
+        let new_sz = unsafe { libc::fcntl(fds[1], libc::F_SETPIPE_SZ, pipe_sz) };
         unsafe {
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
-        assert!(new_sz >= PIPE_SZ_BYTES, "F_SETPIPE_SZ returned {}", new_sz);
+        assert!(new_sz >= pipe_sz, "F_SETPIPE_SZ returned {}", new_sz);
     }
 
     #[test]
@@ -1667,10 +1671,18 @@ mod tests {
         }
         let beats = track_beats_from_onset_envelope(&env, hop_s);
         assert!(beats.len() >= 35, "got {} beats", beats.len());
-        let mut dts: Vec<f64> = beats.windows(2).map(|w| w[1].time_s - w[0].time_s).collect();
+        let mut dts: Vec<f64> = beats
+            .windows(2)
+            .map(|w| w[1].time_s - w[0].time_s)
+            .collect();
         dts.sort_by(|a, b| a.total_cmp(b));
         let med = dts[dts.len() / 2];
-        assert!((med - period_s).abs() < 0.015, "med={} expected={}", med, period_s);
+        assert!(
+            (med - period_s).abs() < 0.015,
+            "med={} expected={}",
+            med,
+            period_s
+        );
     }
 
     #[test]
@@ -1682,14 +1694,28 @@ mod tests {
             let score = gp_parser::parse_tab_file(mm_tab).expect("tab mm");
             let base = gp_parser::build_playback_slots(&score);
             let anchors = vec![
-                crate::gp_parser::SyncAnchor { bar: 1, pass: 1, time: 12.63 },
-                crate::gp_parser::SyncAnchor { bar: 53, pass: 1, time: 179.03 },
+                crate::gp_parser::SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 12.63,
+                },
+                crate::gp_parser::SyncAnchor {
+                    bar: 53,
+                    pass: 1,
+                    time: 179.03,
+                },
             ];
             let timed = gp_parser::compute_slot_timings(&base, &anchors, 0.0);
             let raw_beats = build_beat_schedule(Some(&score), &timed, 3, 150.0, 210.0);
             let refined = refine_tab_beats_with_drums(raw_beats, &env, hop_s);
-            let mid_beats: Vec<_> = refined.iter().filter(|b| b.time_s >= 47.0 && b.time_s <= 59.0).collect();
-            let mut dts: Vec<f64> = mid_beats.windows(2).map(|w| w[1].time_s - w[0].time_s).collect();
+            let mid_beats: Vec<_> = refined
+                .iter()
+                .filter(|b| b.time_s >= 47.0 && b.time_s <= 59.0)
+                .collect();
+            let mut dts: Vec<f64> = mid_beats
+                .windows(2)
+                .map(|w| w[1].time_s - w[0].time_s)
+                .collect();
             dts.sort_by(|a, b| a.total_cmp(b));
             let med = dts[dts.len() / 2];
             // Expect auto double-time from 0.80s (75 BPM) to 0.40s (150 BPM)!
@@ -1704,7 +1730,9 @@ mod tests {
         }
     }
 
-    fn mk_mixed_meter_score(bar_defs: &[(i32, i32, i32, f64, f64)]) -> (TabScore, Vec<PlaybackSlot>) {
+    fn mk_mixed_meter_score(
+        bar_defs: &[(i32, i32, i32, f64, f64)],
+    ) -> (TabScore, Vec<PlaybackSlot>) {
         let mut measures = Vec::new();
         let mut slots = Vec::new();
         for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
@@ -1796,8 +1824,16 @@ mod tests {
         // Single whole bar Bar 13
         let (s1, e1) = grid
             .snap_coord_range(
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 1 },
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 4 },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 1,
+                },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 4,
+                },
             )
             .unwrap();
         assert_eq!(format_default_loop_label(s1, e1), "Bar 13");
@@ -1805,8 +1841,16 @@ mod tests {
         // Sub-bar across bars (even when supplied reversed)
         let (sr, er) = grid
             .snap_coord_range(
-                &crate::song_catalog::LoopCoord { bar: 15, pass: 1, beat: 2 },
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 3 },
+                &crate::song_catalog::LoopCoord {
+                    bar: 15,
+                    pass: 1,
+                    beat: 2,
+                },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 3,
+                },
             )
             .unwrap();
         assert!((sr.start_s - 25.0).abs() < 1e-6);
@@ -1816,8 +1860,16 @@ mod tests {
         // Single beat Bar 13.2
         let (sb, eb) = grid
             .snap_coord_range(
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 2 },
-                &crate::song_catalog::LoopCoord { bar: 13, pass: 1, beat: 2 },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 2,
+                },
+                &crate::song_catalog::LoopCoord {
+                    bar: 13,
+                    pass: 1,
+                    beat: 2,
+                },
             )
             .unwrap();
         assert!((sb.start_s - 24.5).abs() < 1e-6);
@@ -1827,10 +1879,7 @@ mod tests {
 
     #[test]
     fn test_beat_grid_step_start_end_clamping() {
-        let (score, slots) = mk_mixed_meter_score(&[
-            (1, 4, 4, 0.0, 2.0),
-            (2, 5, 8, 2.0, 3.25),
-        ]);
+        let (score, slots) = mk_mixed_meter_score(&[(1, 4, 4, 0.0, 2.0), (2, 5, 8, 2.0, 3.25)]);
         let grid = build_beat_grid_from_tabs(&score, &slots, 0, 3.25);
 
         // Start at Bar 1 beat 4 (1.5s), End at Bar 2 beat 1 (2.25s)
@@ -1858,12 +1907,30 @@ mod tests {
     #[test]
     fn test_beat_grid_drum_onset_fallback() {
         let beats = vec![
-            BeatEvent { time_s: 0.0, accent: true },
-            BeatEvent { time_s: 0.5, accent: false },
-            BeatEvent { time_s: 1.0, accent: false },
-            BeatEvent { time_s: 1.5, accent: false },
-            BeatEvent { time_s: 2.0, accent: true },
-            BeatEvent { time_s: 2.5, accent: false },
+            BeatEvent {
+                time_s: 0.0,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 0.5,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 1.0,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 1.5,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 2.0,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 2.5,
+                accent: false,
+            },
         ];
         let grid = build_beat_grid_from_beats(&beats, 3.0);
         assert!(!grid.has_tabs);
@@ -1883,10 +1950,10 @@ mod tests {
     #[test]
     fn test_plan_loop_count_in_audio_silent_and_zero_fallback() {
         let (score, slots) = mk_mixed_meter_score(&[
-            (1, 4, 4, 0.0, 2.0),   // 4 beats @ 0.5s (bar dur 2.0s)
-            (2, 4, 4, 2.0, 4.0),   // 4 beats @ 0.5s (bar dur 2.0s)
-            (3, 7, 4, 4.0, 7.5),   // 7 beats @ 0.5s (bar dur 3.5s)
-            (4, 5, 8, 7.5, 8.75),  // 5 beats @ 0.25s (bar dur 1.25s)
+            (1, 4, 4, 0.0, 2.0),    // 4 beats @ 0.5s (bar dur 2.0s)
+            (2, 4, 4, 2.0, 4.0),    // 4 beats @ 0.5s (bar dur 2.0s)
+            (3, 7, 4, 4.0, 7.5),    // 7 beats @ 0.5s (bar dur 3.5s)
+            (4, 5, 8, 7.5, 8.75),   // 5 beats @ 0.25s (bar dur 1.25s)
             (5, 6, 8, 8.75, 10.25), // 6 beats @ 0.25s (bar dur 1.5s)
         ]);
         let grid = build_beat_grid_from_tabs(&score, &slots, 0, 10.25);
@@ -1992,10 +2059,19 @@ mod tests {
 
     #[test]
     fn test_select_active_click_beats_count_in_always_fires_and_no_double_click() {
-        let continuous = vec![BeatEvent { time_s: 2.0, accent: true }];
+        let continuous = vec![BeatEvent {
+            time_s: 2.0,
+            accent: true,
+        }];
         let count_in = vec![
-            BeatEvent { time_s: 0.0, accent: true },
-            BeatEvent { time_s: 0.5, accent: false },
+            BeatEvent {
+                time_s: 0.0,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 0.5,
+                accent: false,
+            },
         ];
 
         // Continuous OFF, no Count-In -> silent
@@ -2031,8 +2107,16 @@ mod tests {
             label: "Bar 2".to_string(),
             start_s: 2.0,
             end_s: 4.0,
-            start_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 1 }),
-            end_coord: Some(LoopCoord { bar: 2, pass: 1, beat: 4 }),
+            start_coord: Some(LoopCoord {
+                bar: 2,
+                pass: 1,
+                beat: 1,
+            }),
+            end_coord: Some(LoopCoord {
+                bar: 2,
+                pass: 1,
+                beat: 4,
+            }),
         };
         assert_eq!(
             resolve_saved_loop_bounds(&with_coords, Some(&grid_shifted)),
@@ -2060,8 +2144,16 @@ mod tests {
             label: "Missing".to_string(),
             start_s: 8.0,
             end_s: 10.0,
-            start_coord: Some(LoopCoord { bar: 99, pass: 1, beat: 1 }),
-            end_coord: Some(LoopCoord { bar: 100, pass: 1, beat: 4 }),
+            start_coord: Some(LoopCoord {
+                bar: 99,
+                pass: 1,
+                beat: 1,
+            }),
+            end_coord: Some(LoopCoord {
+                bar: 100,
+                pass: 1,
+                beat: 4,
+            }),
         };
         assert_eq!(
             resolve_saved_loop_bounds(&missing_bar, Some(&grid_shifted)),
@@ -2076,16 +2168,258 @@ mod tests {
         for speed in [0.5, 1.5] {
             let mut sp = None;
             let mut rate = 1.0;
-            let (s0, e0) = advance_pll_window(10.0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
+            let (s0, e0) = advance_pll_window(
+                10.0,
+                chunk_s,
+                speed,
+                &mut sp,
+                &mut rate,
+                &mut voices,
+                &[],
+                0,
+            );
             assert!((s0 - 10.0).abs() < 1e-9);
             assert!(((e0 - s0) - chunk_s * speed).abs() < 1e-9);
             assert!((rate - speed).abs() < 1e-9);
 
             // Follow-up chunk stays locked smoothly around `speed` without resetting
-            let (s1, e1) = advance_pll_window(e0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
+            let (s1, e1) =
+                advance_pll_window(e0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
             assert!((s1 - e0).abs() < 1e-9);
             assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);
             assert!((rate - speed).abs() < 1e-4);
         }
+    }
+
+    fn wait_until(timeout: std::time::Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if cond() {
+                return true;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cond()
+    }
+
+    fn peak_abs_range(stereo: &[f32], start_frame: usize, end_frame: usize) -> f32 {
+        let lo = (start_frame * 2).min(stereo.len());
+        let hi = (end_frame * 2).min(stereo.len());
+        stereo[lo..hi]
+            .iter()
+            .fold(0.0f32, |acc, &s| acc.max(s.abs()))
+    }
+
+    #[test]
+    fn play_metronome_continuous_aligns_clicks_with_low_latency_and_stops_cleanly() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let player = MpvPlayer::new();
+        let settings = Arc::new(AudioMixSettings::new(1.0, 50.0, false));
+        let metro = PlayMetronome::with_audio_io(player.clone(), settings, fake.clone());
+
+        // Use a periodic beat grid so wall-clock thread startup jitter under parallel CPU load
+        // never skips the only beat in the schedule.
+        let beats: Vec<BeatEvent> = (0..100)
+            .map(|i| BeatEvent {
+                time_s: i as f64 * 0.05,
+                accent: i % 4 == 0,
+            })
+            .collect();
+        metro.update_song_schedule("test_cont".to_string(), beats, false, None);
+        metro.set_enabled(true);
+        player.play_from(0.0);
+        metro.sync_playback(true, false);
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                let frames = fake.playback_frames();
+                frames.len() >= METRO_CHUNK_FRAMES * 2
+                    && peak_abs_range(&frames, 0, frames.len() / 2) > 0.05
+            }),
+            "expected continuous metronome to emit aligned click frames, got len={} peak={}",
+            fake.playback_frames().len(),
+            {
+                let frames = fake.playback_frames();
+                peak_abs_range(&frames, 0, frames.len() / 2)
+            }
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+
+        // Stop cleanly and confirm no further frames are emitted after teardown.
+        metro.stop();
+        thread::sleep(std::time::Duration::from_millis(25));
+        let len_after_stop = fake.playback_frames().len();
+        thread::sleep(std::time::Duration::from_millis(25));
+        assert_eq!(
+            fake.playback_frames().len(),
+            len_after_stop,
+            "playback frames continued growing after stop()"
+        );
+
+        // Re-syncing after stop opens a fresh LowLatency playback stream.
+        metro.sync_playback(true, false);
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.open_playback_count() == 2
+            }),
+            "expected sync_playback after stop() to reopen stream"
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency, PlaybackProfile::LowLatency]
+        );
+        metro.stop();
+        player.stop_and_close();
+    }
+
+    #[test]
+    fn play_metronome_silent_count_in_emits_clicks_and_finishes_cleanly() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let player = MpvPlayer::new();
+        let settings = Arc::new(AudioMixSettings::new(1.0, 50.0, false));
+        let metro = PlayMetronome::with_audio_io(player.clone(), settings, fake.clone());
+
+        // Continuous metronome is OFF; Silent Count-In must still emit clicks.
+        metro.set_enabled(false);
+        let plan = LoopCountInPlan {
+            mode: LoopCountInMode::Silent,
+            auto_fallback_silent: false,
+            loop_start_s: 4.0,
+            pre_roll_start_s: 4.0,
+            beat_count: 2,
+            beat_dur_s: 0.025,
+            total_dur_s: 0.050,
+            beats: vec![
+                BeatEvent {
+                    time_s: 0.0,
+                    accent: true,
+                },
+                BeatEvent {
+                    time_s: 0.025,
+                    accent: false,
+                },
+            ],
+        };
+        metro.start_loop_count_in(plan);
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                !metro.is_count_in_active()
+            }),
+            "expected silent count-in to complete"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+        let stereo = fake.playback_frames();
+        let total_frames = stereo.len() / 2;
+        assert!(
+            (2400..=2640).contains(&total_frames),
+            "expected ~2400 frames (50 ms at 48 kHz), got {total_frames}"
+        );
+        assert!(
+            peak_abs_range(&stereo, 0, METRO_CHUNK_FRAMES) > 0.05,
+            "expected beat 1 accent click near frame 0"
+        );
+        let beat2_frame = (0.025 * SR as f64) as usize; // 1200
+        assert!(
+            peak_abs_range(&stereo, beat2_frame, beat2_frame + METRO_CHUNK_FRAMES) > 0.05,
+            "expected beat 2 click near frame {beat2_frame}"
+        );
+        player.stop_and_close();
+    }
+
+    #[test]
+    fn play_metronome_preroll_count_in_emits_clicks_with_continuous_off() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let player = MpvPlayer::new();
+        let settings = Arc::new(AudioMixSettings::new(1.0, 50.0, false));
+        let metro = PlayMetronome::with_audio_io(player.clone(), settings, fake.clone());
+
+        metro.set_enabled(false);
+        let plan = LoopCountInPlan {
+            mode: LoopCountInMode::PreRoll,
+            auto_fallback_silent: false,
+            loop_start_s: 1.06,
+            pre_roll_start_s: 1.0,
+            beat_count: 2,
+            beat_dur_s: 0.03,
+            total_dur_s: 0.06,
+            beats: vec![
+                BeatEvent {
+                    time_s: 1.0 + LOOKAHEAD_S,
+                    accent: true,
+                },
+                BeatEvent {
+                    time_s: 1.045,
+                    accent: false,
+                },
+            ],
+        };
+        metro.start_loop_count_in(plan);
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                !metro.is_count_in_active()
+            }),
+            "expected pre-roll count-in to complete"
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+        let stereo = fake.playback_frames();
+        assert!(
+            peak_abs_range(&stereo, 0, stereo.len() / 2) > 0.05,
+            "expected pre-roll count-in to emit audible click energy"
+        );
+        // After PreRoll completes with continuous metronome OFF, worker stops cleanly.
+        thread::sleep(std::time::Duration::from_millis(20));
+        let len_after_finish = fake.playback_frames().len();
+        thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(fake.playback_frames().len(), len_after_finish);
+        player.stop_and_close();
+    }
+
+    #[test]
+    fn play_click_preview_with_uses_low_latency_and_respects_zero_volume() {
+        let fake = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+
+        play_click_preview_with(MetronomeSound::Woodblock, 0.0, fake.clone());
+        thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(fake.open_playback_count(), 0);
+        assert!(fake.playback_frames().is_empty());
+
+        play_click_preview_with(MetronomeSound::Woodblock, 60.0, fake.clone());
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                !fake.playback_frames().is_empty()
+            }),
+            "expected click preview to emit stereo PCM frames"
+        );
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::LowLatency]
+        );
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.playback_finish_count() == 1
+            }),
+            "expected click preview to drain via finish(), got finish={} stop={}",
+            fake.playback_finish_count(),
+            fake.playback_stop_count()
+        );
+        assert_eq!(fake.playback_stop_count(), 0);
+        let stereo = fake.playback_frames();
+        let total_frames = stereo.len() / 2;
+        assert!(peak_abs_range(&stereo, 0, total_frames) > 0.05);
+        assert_eq!(stereo[stereo.len() - 1], 0.0);
+        assert_eq!(stereo[stereo.len() - 2], 0.0);
     }
 }

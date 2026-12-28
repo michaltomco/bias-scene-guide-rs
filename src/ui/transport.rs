@@ -1,168 +1,424 @@
 use super::*;
 
-pub(super) fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
-    {
-        let a = app.borrow();
-        if a.rec_engine.is_running() {
-            drop(a);
-            toggle_rec_record(app);
-            return;
-        }
-        a.rec_preview.stop();
+#[derive(Default)]
+pub(super) struct PlaybackFollowUps {
+    pub(super) start_count_in_at: Option<f64>,
+    pub(super) rec_mix_decode: Option<String>,
+    pub(super) ensure_tab_anim: bool,
+    pub(super) maybe_auto_switch_force: Option<bool>,
+    pub(super) toggle_practice_capture: bool,
+    pub(super) toggle_rec_preview: bool,
+    pub(super) stop_rec_preview: bool,
+    pub(super) toggle_rec_capture: bool,
+    pub(super) stop_rec_capture: bool,
+}
+
+fn current_audio_owner(a: &App) -> AudioOwner {
+    if a.rec_engine.is_running() {
+        AudioOwner::RecordingCapture
+    } else if a.rec_preview.playing_id().is_some() {
+        AudioOwner::RecordingPreview
+    } else if is_practice_capturing(a) {
+        AudioOwner::PracticeCapture
+    } else if is_practice_reviewing(a) {
+        let paused = a
+            .practice_engine
+            .as_ref()
+            .map(|e| e.snapshot().is_review_paused())
+            .unwrap_or(false);
+        AudioOwner::PracticeReview { paused }
+    } else if let Some(mode) = a.play_metro.active_count_in_mode() {
+        AudioOwner::LoopCountIn { mode }
+    } else if a.cur_playing {
+        AudioOwner::Mpv
+    } else {
+        AudioOwner::Idle
     }
-    let start_ci_at = {
-        let mut a = app.borrow_mut();
-        if a.play_metro.is_count_in_active() {
-            cancel_loop_count_in(&mut a);
-            a.last_loop_check_pos = None;
-            a.player.pause();
-            a.cur_playing = false;
-            a.anim_active = false;
-            refresh_player_widgets(&a);
-            sync_play_metronome(&a);
-            return;
-        }
-        if !a.cur_playing && a.loop_enabled && a.loop_count_in {
-            if let Some((la, _lb)) = a.loop_range {
-                Some(la)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+}
+
+pub(super) fn snapshot_playback_state_from_app(a: &App) -> PlaybackState {
+    let tab_grid = if a.loop_enabled && !a.saved_loops.is_empty() {
+        current_tab_beat_grid(a)
+    } else {
+        None
     };
-    if let Some(la) = start_ci_at {
+    let loops = a
+        .saved_loops
+        .iter()
+        .map(|l| {
+            let (start_s, end_s) = metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref());
+            LoopSpec {
+                id: l.id.clone(),
+                start_s,
+                end_s,
+            }
+        })
+        .collect();
+    let available_mixes = a
+        .song
+        .as_ref()
+        .map(|s| {
+            ALL_TRACK_MODES
+                .iter()
+                .filter(|m| s.tracks.contains_key(**m))
+                .map(|m| (*m).to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let duration_s = if a.cur_dur > 0.0 {
+        a.cur_dur
+    } else {
+        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+    };
+    PlaybackState {
+        owner: current_audio_owner(a),
+        song_slug: a.song.as_ref().map(|s| s.slug.clone()),
+        duration_s,
+        available_mixes,
+        scene_marker_times: a.markers.iter().map(|m| m.time).collect(),
+        position_s: a.cur_pos,
+        playing: a.cur_playing,
+        mix_mode: a.cur_mode.clone(),
+        volume: a.player.volume(),
+        muted: a.player.muted(),
+        transpose: a.player.transpose(),
+        metronome_enabled: a.metronome_enabled,
+        loop_enabled: a.loop_enabled,
+        selected_loop_id: a.selected_loop_id.clone(),
+        loop_range: a.loop_range,
+        loop_speed: a.loop_speed,
+        loop_count_in: a.loop_count_in,
+        loop_silent_count_in: a.loop_silent_count_in,
+        locked_speed: app_practice_locked_speed(a),
+        last_loop_check_pos: a.last_loop_check_pos,
+        rec_drawer_open: a.rec_open,
+        loops,
+    }
+}
+
+pub(super) fn sync_playback_coord_from_app(a: &mut App) {
+    let state = snapshot_playback_state_from_app(a);
+    a.playback_coord.sync_external_state(state);
+}
+
+fn sync_app_mirror_from_coord(a: &mut App) {
+    let st = a.playback_coord.state().clone();
+    a.cur_pos = st.position_s;
+    a.cur_playing = st.playing;
+    a.cur_mode = st.mix_mode;
+    a.loop_enabled = st.loop_enabled;
+    a.selected_loop_id = st.selected_loop_id;
+    a.loop_range = st.loop_range;
+    a.loop_speed = st.loop_speed;
+    a.loop_count_in = st.loop_count_in;
+    a.loop_silent_count_in = st.loop_silent_count_in;
+    a.last_loop_check_pos = st.last_loop_check_pos;
+    a.metronome_enabled = st.metronome_enabled;
+}
+
+pub(super) fn execute_playback_plan_borrowed(
+    a: &mut App,
+    plan: &PlaybackPlan,
+) -> PlaybackFollowUps {
+    sync_app_mirror_from_coord(a);
+    let mut follow = PlaybackFollowUps::default();
+    let mut refresh_transport = false;
+    let mut refresh_loop = false;
+    let mut refresh_practice = false;
+
+    for effect in &plan.effects {
+        match effect {
+            PlaybackEffect::MpvPlay => {
+                a.player.resume();
+                let p = a.cur_pos;
+                snap_tab_clock(a, Some(p));
+            }
+            PlaybackEffect::MpvPause => {
+                a.player.pause();
+            }
+            PlaybackEffect::MpvSeek { pos_s } => {
+                a.cur_pos = *pos_s;
+                snap_tab_clock(a, Some(*pos_s));
+                a.player.seek(*pos_s);
+            }
+            PlaybackEffect::MpvSetAbLoop {
+                start_s,
+                end_s,
+                seek,
+            } => {
+                if *seek {
+                    a.cur_pos = *start_s;
+                    snap_tab_clock(a, Some(*start_s));
+                }
+                a.player.set_ab_loop(*start_s, *end_s, false, *seek);
+            }
+            PlaybackEffect::MpvClearAbLoop { resume_if_paused } => {
+                a.player.clear_ab_loop(*resume_if_paused);
+            }
+            PlaybackEffect::MpvSetMix { mix_mode } => {
+                if mix_mode != "full" {
+                    a.mix_inst = mix_mode.strip_prefix("no_").unwrap_or(mix_mode).to_string();
+                }
+                a.cur_mode = mix_mode.clone();
+                a.player.set_mode(mix_mode);
+            }
+            PlaybackEffect::MpvSetVolume { volume } => {
+                a.player.set_volume(*volume);
+                a.audio_settings.set_master_volume((*volume / 100.0) as f32);
+            }
+            PlaybackEffect::MpvSetMute { muted } => {
+                a.player.set_mute(*muted);
+                a.audio_settings.set_master_muted(*muted);
+            }
+            PlaybackEffect::MpvSetSpeed { speed } => {
+                a.player.set_speed(*speed);
+            }
+            PlaybackEffect::MpvSetTranspose { semitones } => {
+                a.player.set_transpose(*semitones);
+                if let Some(ref tc) = a.tab_canvas {
+                    tc.set_transpose(*semitones);
+                }
+            }
+            PlaybackEffect::StartLoopCountIn {
+                loop_start_s,
+                silent: _,
+            } => {
+                follow.start_count_in_at = Some(*loop_start_s);
+            }
+            PlaybackEffect::CancelLoopCountIn => {
+                cancel_loop_count_in(a);
+            }
+            PlaybackEffect::SyncPlayMetronome {
+                mpv_playing,
+                suppressed,
+            } => {
+                a.play_metro.sync_playback(*mpv_playing, *suppressed);
+            }
+            PlaybackEffect::StopPracticeCapture => {
+                follow.toggle_practice_capture = true;
+            }
+            PlaybackEffect::PausePracticeReview => {
+                if let Some(ref eng) = a.practice_engine {
+                    let _ = eng.set_review_paused(true);
+                }
+            }
+            PlaybackEffect::ResumePracticeReview => {
+                if let Some(ref eng) = a.practice_engine {
+                    let _ = eng.set_review_paused(false);
+                }
+            }
+            PlaybackEffect::StopPracticeReview => {
+                if let Some(tid) = a.practice_poll_timer.take() {
+                    tid.remove();
+                }
+                if let Some(ref mut eng) = a.practice_engine {
+                    let _ = eng.stop_review();
+                }
+            }
+            PlaybackEffect::SetPracticeMix { mix_mode } => {
+                handle_practice_mix_change(a, mix_mode);
+            }
+            PlaybackEffect::SetPracticeVolume { volume } => {
+                a.audio_settings.set_master_volume((*volume / 100.0) as f32);
+            }
+            PlaybackEffect::SetPracticeMute { muted } => {
+                a.audio_settings.set_master_muted(*muted);
+            }
+            PlaybackEffect::SetRecLiveMix { mix_mode } => {
+                follow.rec_mix_decode = Some(mix_mode.clone());
+            }
+            PlaybackEffect::SetRecLiveVolume { volume } => {
+                a.audio_settings.set_master_volume((*volume / 100.0) as f32);
+            }
+            PlaybackEffect::SetRecLiveMute { muted } => {
+                a.audio_settings.set_master_muted(*muted);
+            }
+            PlaybackEffect::SetRecLiveMetronome { enabled } => {
+                a.rec_live
+                    .riff_click_enabled
+                    .store(*enabled, Ordering::Relaxed);
+                a.play_metro.set_enabled(*enabled);
+            }
+            PlaybackEffect::StartRecordingPreview => {
+                follow.toggle_rec_preview = true;
+            }
+            PlaybackEffect::StopRecordingPreview => {
+                follow.stop_rec_preview = true;
+            }
+            PlaybackEffect::StartRecordingCapture => {
+                follow.toggle_rec_capture = true;
+            }
+            PlaybackEffect::StopRecordingCapture => {
+                follow.stop_rec_capture = true;
+            }
+            PlaybackEffect::RefreshTransportUi => {
+                refresh_transport = true;
+            }
+            PlaybackEffect::RefreshLoopUi => {
+                refresh_loop = true;
+            }
+            PlaybackEffect::RefreshPracticeUi => {
+                refresh_practice = true;
+            }
+            PlaybackEffect::MaybeAutoSwitchScene { force } => {
+                let prev = follow.maybe_auto_switch_force.unwrap_or(false);
+                follow.maybe_auto_switch_force = Some(prev || *force);
+            }
+            PlaybackEffect::EnsureTabAnim => {
+                follow.ensure_tab_anim = true;
+            }
+            PlaybackEffect::StopTabAnim => {
+                a.anim_active = false;
+            }
+            PlaybackEffect::StartPracticeCapture { .. }
+            | PlaybackEffect::StartPracticeReview { .. }
+            | PlaybackEffect::ClearPracticePasses
+            | PlaybackEffect::CloseRecordingDrawer
+            | PlaybackEffect::RefreshRecordingUi => {}
+        }
+    }
+
+    if refresh_loop {
+        update_loop_controls(a);
+        refresh_loop_speed_widgets(a);
+        refresh_loop_btn(a);
+        refresh_loop_count_in_btns(a);
+        refresh_tab_loop_widgets(a);
+    }
+    if refresh_practice {
+        refresh_practice_ui(a);
+    }
+    if refresh_transport {
+        refresh_count_in_badge(a);
+        refresh_player_widgets(a);
+        refresh_playback_vol_widgets(a);
+        refresh_transpose_widgets(a);
+    }
+
+    follow
+}
+
+pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFollowUps) {
+    if follow.toggle_rec_capture || follow.stop_rec_capture {
+        toggle_rec_record(app);
+        return;
+    }
+    if follow.toggle_practice_capture {
+        toggle_practice_capture(app);
+        return;
+    }
+    if follow.toggle_rec_preview {
+        toggle_rec_backing(app);
+        return;
+    }
+    if follow.stop_rec_preview {
+        app.borrow().rec_preview.stop();
+    }
+    if let Some(mix_mode) = follow.rec_mix_decode {
+        request_rec_mix_decode(app, &mix_mode, false);
+    }
+    if let Some(la) = follow.start_count_in_at {
         start_loop_count_in(app, la);
         return;
     }
-    let playing = {
-        let mut a = app.borrow_mut();
-        a.last_loop_check_pos = None;
-        a.player.toggle_play();
-        let snap = a.player.snapshot();
-        a.cur_playing = snap.playing;
-        a.cur_pos = snap.pos;
-        if a.cur_playing {
-            let p = a.cur_pos;
-            snap_tab_clock(&mut a, Some(p));
-        } else {
-            a.anim_active = false;
-        }
-        refresh_player_widgets(&a);
-        sync_play_metronome(&a);
-        a.cur_playing
-    };
-    if playing {
-        ensure_tab_anim(app);
-        maybe_auto_switch(app, true);
+    if let Some(force) = follow.maybe_auto_switch_force {
+        maybe_auto_switch(app, force);
     }
+    if follow.ensure_tab_anim {
+        ensure_tab_anim(app);
+    }
+}
+
+pub(super) fn dispatch_playback_borrowed(
+    a: &mut App,
+    intent: PlaybackIntent,
+) -> (PlaybackPlan, PlaybackFollowUps) {
+    sync_playback_coord_from_app(a);
+    let plan = a.playback_coord.handle(intent);
+    let follow = execute_playback_plan_borrowed(a, &plan);
+    (plan, follow)
+}
+
+pub(super) fn dispatch_playback(app: &Rc<RefCell<App>>, intent: PlaybackIntent) -> PlaybackPlan {
+    let (plan, follow) = {
+        let mut a = app.borrow_mut();
+        dispatch_playback_borrowed(&mut a, intent)
+    };
+    run_playback_followups(app, follow);
+    plan
+}
+
+pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: bool) {
+    let follow = {
+        let mut a = app.borrow_mut();
+        if !a.rec_engine.is_running() {
+            a.rec_preview.stop();
+        }
+        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
+        if reset_tab_follow && let Some(ref tc) = a.tab_canvas {
+            tc.set_auto_follow(true);
+            refresh_tab_follow_btn(&a);
+        }
+        follow
+    };
+    run_playback_followups(app, follow);
+}
+
+#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
+pub(super) fn toggle_full_song_play(app: &Rc<RefCell<App>>) {
+    let _ = dispatch_playback(app, PlaybackIntent::ToggleFullSongPlay);
 }
 
 pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
-    let handoff = {
-        let a = app.borrow();
-        if a.rec_engine.is_running() {
-            drop(a);
-            toggle_rec_record(app);
-            return;
-        }
-        if a.rec_open {
-            drop(a);
-            toggle_rec_backing(app);
-            return;
-        }
-        play_space_handoff(
-            is_practice_capturing(&a),
-            is_practice_reviewing(&a),
-            a.dropdowns.is_open(ToolbarDropdown::Practice),
-        )
-    };
-    match handoff {
-        PlaySpaceAction::StopCapture => toggle_practice_capture(app),
-        PlaySpaceAction::ToggleReviewPause => toggle_practice_review(app),
-        PlaySpaceAction::StopReviewAndResumeMpv => stop_practice_review_and_resume_mpv(app),
-        PlaySpaceAction::NormalTogglePlay => toggle_full_song_play(app),
-    }
+    let practice_popover_open = app.borrow().dropdowns.is_open(ToolbarDropdown::Practice);
+    let _ = dispatch_playback(
+        app,
+        PlaybackIntent::TogglePlay {
+            practice_popover_open,
+        },
+    );
 }
 
 pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
-    let target = {
+    let follow = {
         let mut a = app.borrow_mut();
-        cancel_loop_count_in(&mut a);
-        a.last_loop_check_pos = None;
-        let dur = if a.cur_dur > 0.0 {
-            a.cur_dur
-        } else {
-            a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
-        };
-        let t = (a.cur_pos + delta).clamp(0.0, if dur > 0.0 { (dur - 0.1).max(0.0) } else { 36000.0 });
-        a.cur_pos = t;
-        snap_tab_clock(&mut a, Some(t));
-        a.player.seek(t);
+        let (_, follow) =
+            dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekBy { delta_s: delta });
         if let Some(ref tc) = a.tab_canvas {
             tc.set_auto_follow(true);
             refresh_tab_follow_btn(&a);
         }
-        refresh_player_widgets(&a);
-        t
+        follow
     };
-    let _ = target;
-    maybe_auto_switch(app, true);
+    run_playback_followups(app, follow);
 }
 
 pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
-    let target_opt = {
-        let a = app.borrow();
-        let pos = a.cur_pos;
-        let grace = if a.cur_playing { 2.0 } else { 0.5 };
-        if a.markers.is_empty() {
-            if let Some((la, lb)) = a.loop_range {
-                Some(if delta > 0 { lb } else { la })
-            } else {
-                None
-            }
-        } else if delta > 0 {
-            a.markers.iter().find(|m| m.time > pos + 0.25).map(|m| m.time)
-        } else {
-            let mut prev = None;
-            for m in &a.markers {
-                if m.time < pos - grace {
-                    prev = Some(m.time);
-                } else {
-                    break;
-                }
-            }
-            Some(prev.unwrap_or(a.markers[0].time))
+    let follow = {
+        let mut a = app.borrow_mut();
+        let (_, follow) =
+            dispatch_playback_borrowed(&mut a, PlaybackIntent::JumpSceneMarker { delta });
+        if let Some(ref tc) = a.tab_canvas {
+            tc.set_auto_follow(true);
+            refresh_tab_follow_btn(&a);
         }
+        follow
     };
-    if let Some(t) = target_opt {
-        {
-            let mut a = app.borrow_mut();
-            cancel_loop_count_in(&mut a);
-            a.last_loop_check_pos = None;
-            a.cur_pos = t;
-            snap_tab_clock(&mut a, Some(t));
-            a.player.seek(t);
-            if let Some(ref tc) = a.tab_canvas {
-                tc.set_auto_follow(true);
-                refresh_tab_follow_btn(&a);
-            }
-            refresh_player_widgets(&a);
-        }
-        maybe_auto_switch(app, true);
-    }
+    run_playback_followups(app, follow);
 }
 
 pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
-    let (scale_opt, new_v, player) = {
+    let (scale_opt, new_v) = {
         let a = app.borrow();
-        (a.vol_scale.clone(), (a.player.volume() + delta).round().clamp(0.0, 100.0), a.player.clone())
+        (
+            a.vol_scale.clone(),
+            (a.player.volume() + delta).round().clamp(0.0, 100.0),
+        )
     };
     if let Some(sc) = scale_opt {
         sc.set_value(new_v);
     } else {
-        player.set_volume(new_v);
+        let _ = dispatch_playback(app, PlaybackIntent::SetVolume { volume: new_v });
     }
 }
 
@@ -215,7 +471,6 @@ pub(super) fn refresh_instrument_vol_widgets(a: &mut App) {
         ic.queue_draw();
     }
 }
-
 
 pub(super) fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
     match st {
@@ -297,7 +552,9 @@ pub(super) fn adjust_instrument_volume(app: &Rc<RefCell<App>>, delta: f64) {
         a.inst_audio.request_refresh();
         return;
     }
-    let new_v = (a.inst_vol_pct + delta).round().clamp(0.0, MAX_INSTRUMENT_PCT);
+    let new_v = (a.inst_vol_pct + delta)
+        .round()
+        .clamp(0.0, MAX_INSTRUMENT_PCT);
     a.inst_vol_pct = new_v;
     if a.inst_vol_muted && new_v > 0.5 {
         a.inst_vol_muted = false;
@@ -323,7 +580,10 @@ pub(super) fn format_transpose_semitones(semitones: i32) -> String {
 }
 
 pub(super) fn parse_transpose_input(s: &str) -> Option<i32> {
-    s.trim().parse::<i32>().ok().map(crate::mpv::clamp_transpose)
+    s.trim()
+        .parse::<i32>()
+        .ok()
+        .map(crate::mpv::clamp_transpose)
 }
 
 pub(super) fn refresh_transpose_btn_style(a: &App) {
@@ -362,14 +622,9 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
 }
 
 pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
-    let clamped = crate::mpv::clamp_transpose(semitones);
+    let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones });
     let refresh_parts = {
         let a = app.borrow();
-        a.player.set_transpose(clamped);
-        if let Some(ref tc) = a.tab_canvas {
-            tc.set_transpose(clamped);
-        }
-        refresh_transpose_widgets(&a);
         a.tab_parts_open && a.tab_score.is_some()
     };
     if refresh_parts {
@@ -404,41 +659,11 @@ pub(super) fn refresh_sound_btn_style(a: &App) {
 }
 
 pub(super) fn toggle_mute(app: &Rc<RefCell<App>>) {
-    let a = app.borrow();
-    let muted = a.player.toggle_mute();
-    a.audio_settings.set_master_muted(muted);
-    refresh_playback_vol_widgets(&a);
+    let _ = dispatch_playback(app, PlaybackIntent::ToggleMute);
 }
 
 pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
-    let (nxt_opt, rec_open) = {
-        let mut a = app.borrow_mut();
-        let Some(ref s) = a.song else {
-            return;
-        };
-        let avail: Vec<&str> = ALL_TRACK_MODES
-            .iter()
-            .copied()
-            .filter(|m| s.tracks.contains_key(*m))
-            .collect();
-        if avail.len() <= 1 {
-            return;
-        }
-        let idx = avail.iter().position(|m| *m == a.cur_mode.as_str()).unwrap_or(0) as i32;
-        let nxt = avail[(idx + delta).rem_euclid(avail.len() as i32) as usize];
-        if nxt != "full" {
-            a.mix_inst = nxt.strip_prefix("no_").unwrap_or(nxt).to_string();
-        }
-        a.player.set_mode(nxt);
-        a.cur_mode = nxt.to_string();
-        handle_practice_mix_change(&mut a, nxt);
-        refresh_player_widgets(&a);
-        (Some(nxt.to_string()), a.rec_open)
-    };
-    if rec_open
-        && let Some(nxt) = nxt_opt {
-            request_rec_mix_decode(app, &nxt, false);
-        }
+    let _ = dispatch_playback(app, PlaybackIntent::CycleAudioMix { delta });
 }
 
 pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {
@@ -466,7 +691,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
     }
     let app_c = app.clone();
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        let (playing, open_tabs, wrap_to) = {
+        let follow = {
             let mut a = app_c.borrow_mut();
             if a.song.is_none() {
                 a.tick_id = None;
@@ -476,81 +701,38 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
                 refresh_player_widgets(&a);
                 return ControlFlow::Continue;
             }
-            if let Some(ci_mode) = a.play_metro.active_count_in_mode() {
-                a.last_loop_check_pos =
-                    armed_loop_check_pos(a.loop_enabled, a.loop_count_in, a.loop_range);
-                a.cur_playing = true;
-                if ci_mode == metronome::LoopCountInMode::PreRoll {
-                    let snap = a.player.snapshot();
-                    a.cur_pos = snap.pos;
-                    if snap.duration > 0.0 {
-                        a.cur_dur = snap.duration;
-                    }
-                    a.cur_mode = snap.mode.clone();
-                } else if let Some((la, _)) = a.loop_range {
-                    a.cur_pos = la;
-                }
-                refresh_count_in_badge(&a);
-                refresh_player_widgets(&a);
-                return ControlFlow::Continue;
-            }
             let was_playing = a.cur_playing;
+            let ci_mode = a.play_metro.active_count_in_mode();
             let snap = a.player.snapshot();
-            a.cur_playing = snap.playing;
-            a.cur_pos = snap.pos;
             if snap.duration > 0.0 {
                 a.cur_dur = snap.duration;
             }
-            a.cur_mode = snap.mode.clone();
-            let wrap_to = if a.loop_enabled && a.loop_count_in && !a.rec_open {
-                if let Some((la, lb)) = a.loop_range {
-                    let audio_now = snap.extrapolated_pos();
-                    let prev_pos = a.last_loop_check_pos;
-                    if should_wrap_loop_count_in(
-                        prev_pos,
-                        audio_now,
-                        snap.pos,
-                        snap.playing,
-                        was_playing,
-                        la,
-                        lb,
-                    ) {
-                        a.last_loop_check_pos = None;
-                        Some(la)
-                    } else {
-                        a.last_loop_check_pos = if snap.playing { Some(audio_now) } else { None };
-                        None
-                    }
-                } else {
-                    a.last_loop_check_pos = None;
-                    None
-                }
-            } else {
-                a.last_loop_check_pos = None;
-                None
-            };
-            if wrap_to.is_none() {
+            if ci_mode != Some(metronome::LoopCountInMode::Silent) {
+                a.cur_mode = snap.mode.clone();
+            }
+            let (_, follow) = dispatch_playback_borrowed(
+                &mut a,
+                PlaybackIntent::PollTick {
+                    pos_s: snap.pos,
+                    extrapolated_pos_s: snap.extrapolated_pos(),
+                    duration_s: snap.duration,
+                    mpv_playing: snap.playing,
+                },
+            );
+            if ci_mode.is_none() && follow.start_count_in_at.is_none() {
                 if snap.playing && !was_playing {
                     snap_tab_clock(&mut a, Some(snap.pos));
                 } else if !snap.playing {
                     a.tab_smooth_pos = snap.pos;
                 }
-                refresh_count_in_badge(&a);
-                refresh_player_widgets(&a);
-                sync_play_metronome(&a);
             }
-            (snap.playing, a.tabs_open, wrap_to)
+            follow
         };
-        if let Some(la) = wrap_to {
-            start_loop_count_in(&app_c, la);
-            return ControlFlow::Continue;
+        let mut adjusted_follow = follow;
+        if adjusted_follow.ensure_tab_anim && !app_c.borrow().tabs_open {
+            adjusted_follow.ensure_tab_anim = false;
         }
-        maybe_auto_switch(&app_c, false);
-        if playing && open_tabs {
-            ensure_tab_anim(&app_c);
-        } else if !playing {
-            app_c.borrow_mut().anim_active = false;
-        }
+        run_playback_followups(&app_c, adjusted_follow);
         ControlFlow::Continue
     });
     app.borrow_mut().tick_id = Some(tid);
@@ -637,7 +819,6 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
     }
 }
 
-
 pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {
     let vol = {
         let mut a = app.borrow_mut();
@@ -655,30 +836,30 @@ pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::M
 }
 
 pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
-    let mut a = app.borrow_mut();
-    a.metronome_enabled = !a.metronome_enabled;
-    let on = a.metronome_enabled;
-    a.rec_live.riff_click_enabled.store(on, Ordering::Relaxed);
-    a.play_metro.set_enabled(on);
-    if on && a.tab_score.is_none() {
-        load_song_tabs_state(&mut a, false);
-    }
-    refresh_play_metronome_beats(&a);
-    if let Some(ref wf) = a.rec_waveform {
-        wf.set_flags(
-            on,
-            a.rec_live.count_in_enabled.load(Ordering::Relaxed),
-            a.rec_engine.is_running(),
-        );
-    }
-    refresh_metro_dropdown_widgets(&a);
-    sync_play_metronome(&a);
+    let follow = {
+        let mut a = app.borrow_mut();
+        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::ToggleMetronome);
+        let on = a.metronome_enabled;
+        if on && a.tab_score.is_none() {
+            load_song_tabs_state(&mut a, false);
+        }
+        refresh_play_metronome_beats(&a);
+        if let Some(ref wf) = a.rec_waveform {
+            wf.set_flags(
+                on,
+                a.rec_live.count_in_enabled.load(Ordering::Relaxed),
+                a.rec_engine.is_running(),
+            );
+        }
+        refresh_metro_dropdown_widgets(&a);
+        follow
+    };
+    run_playback_followups(app, follow);
 }
 
 // =========================================================================
 // Record drawer helpers (merged BIAS Loop Recorder)
 // =========================================================================
-
 
 #[cfg(test)]
 mod tests {
@@ -719,5 +900,4 @@ mod tests {
         assert_eq!(parse_transpose_input("2 semitones"), None);
         assert_eq!(parse_transpose_input("999999999999"), None);
     }
-
 }

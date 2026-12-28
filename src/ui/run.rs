@@ -54,6 +54,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         main_loop: main_loop.clone(),
         player,
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
+        setup_session: SetupSession::new(auto_switch),
         layout: None,
         size: (init_card_w, init_card_h),
         preset_uuid: String::new(),
@@ -328,6 +329,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tuner_drawer: None,
         tuner_canvas: None,
         tuner_ref_lbl: None,
+        playback_coord: PlaybackCoordinator::new(),
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io,
         practice_wet_hub,
@@ -368,7 +370,16 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     wc.set_propagation_phase(PropagationPhase::Capture);
     let app_wc = app.clone();
     wc.connect_pressed(move |_g, _n, x, y| {
-        let (picked, close_songs, close_app_set, close_dd, close_set, close_parts, close_rec_parts, unfocus) = {
+        let (
+            picked,
+            close_songs,
+            close_app_set,
+            close_dd,
+            close_set,
+            close_parts,
+            close_rec_parts,
+            unfocus,
+        ) = {
             let a = app_wc.borrow();
             let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
             let p_ref = picked.as_ref();
@@ -377,7 +388,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 && !is_descendant(p_ref, a.songs_drawer.as_ref().map(|w| w.upcast_ref()));
             let cas = a.app_settings_open
                 && !is_descendant(p_ref, a.app_settings_btn.as_ref().map(|w| w.upcast_ref()))
-                && !is_descendant(p_ref, a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()));
+                && !is_descendant(
+                    p_ref,
+                    a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()),
+                );
             let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
             let ct = a.tabs_settings_open
                 && !is_descendant(p_ref, a.tab_settings_btn.as_ref().map(|w| w.upcast_ref()))
@@ -390,12 +404,17 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
             let mut uf = false;
             if let Some(fw) = RootExt::focus(&a.win)
-                && (fw.is::<Text>() || fw.is::<Entry>()) {
-                    let fe = if fw.is::<Text>() { fw.parent().unwrap_or_else(|| fw.clone()) } else { fw.clone() };
-                    if !is_descendant(p_ref, Some(&fe)) && !is_descendant(p_ref, Some(&fw)) {
-                        uf = true;
-                    }
+                && (fw.is::<Text>() || fw.is::<Entry>())
+            {
+                let fe = if fw.is::<Text>() {
+                    fw.parent().unwrap_or_else(|| fw.clone())
+                } else {
+                    fw.clone()
+                };
+                if !is_descendant(p_ref, Some(&fe)) && !is_descendant(p_ref, Some(&fw)) {
+                    uf = true;
                 }
+            }
             (picked, cs, cas, cdd, ct, cp, crp, uf)
         };
         let _ = picked;
@@ -443,7 +462,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     kc.connect_key_pressed(move |_c, keyval, _code, state| {
         let (has_song, is_editable_focus) = {
             let a = app_k.borrow();
-            let ed = RootExt::focus(&a.win).map(|fw| fw.is_mapped() && (fw.is::<Text>() || fw.is::<Entry>())).unwrap_or(false);
+            let ed = RootExt::focus(&a.win)
+                .map(|fw| fw.is_mapped() && (fw.is::<Text>() || fw.is::<Entry>()))
+                .unwrap_or(false);
             (a.song.is_some(), ed)
         };
         if !has_song {
@@ -487,7 +508,17 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             }
             let a_snap = {
                 let a = app_k.borrow();
-                (a.tab_parts_open, a.tabs_settings_open, a.rec_tab_parts_open, a.app_settings_open, a.dropdowns.first_open(), a.songs_open, a.tabs_open, a.rec_open, a.rec_engine.is_running())
+                (
+                    a.tab_parts_open,
+                    a.tabs_settings_open,
+                    a.rec_tab_parts_open,
+                    a.app_settings_open,
+                    a.dropdowns.first_open(),
+                    a.songs_open,
+                    a.tabs_open,
+                    a.rec_open,
+                    a.rec_engine.is_running(),
+                )
             };
             if a_snap.0 {
                 app_k.borrow_mut().tab_parts_open = false;
@@ -504,20 +535,44 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 refresh_rec_tabs(&app_k);
                 return glib::Propagation::Stop;
             }
-            if a_snap.3 { set_app_settings_open(&app_k, false); return glib::Propagation::Stop; }
-            if let Some(dd) = a_snap.4 { set_toolbar_dropdown_open(&app_k, dd, false); return glib::Propagation::Stop; }
-            if a_snap.5 { set_songs_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.6 { set_tabs_open(&app_k, false); return glib::Propagation::Stop; }
-            if a_snap.7 && !a_snap.8 { set_rec_open(&app_k, false); return glib::Propagation::Stop; }
+            if a_snap.3 {
+                set_app_settings_open(&app_k, false);
+                return glib::Propagation::Stop;
+            }
+            if let Some(dd) = a_snap.4 {
+                set_toolbar_dropdown_open(&app_k, dd, false);
+                return glib::Propagation::Stop;
+            }
+            if a_snap.5 {
+                set_songs_open(&app_k, false);
+                return glib::Propagation::Stop;
+            }
+            if a_snap.6 {
+                set_tabs_open(&app_k, false);
+                return glib::Propagation::Stop;
+            }
+            if a_snap.7 && !a_snap.8 {
+                set_rec_open(&app_k, false);
+                return glib::Propagation::Stop;
+            }
         }
         if is_editable_focus {
             return glib::Propagation::Proceed;
         }
         if alt {
             match k {
-                Key::h | Key::Left | Key::KP_Left => { cycle_mode(&app_k, -1); return glib::Propagation::Stop; }
-                Key::l | Key::Right | Key::KP_Right => { cycle_mode(&app_k, 1); return glib::Propagation::Stop; }
-                Key::m => { toggle_auto(&app_k); return glib::Propagation::Stop; }
+                Key::h | Key::Left | Key::KP_Left => {
+                    cycle_mode(&app_k, -1);
+                    return glib::Propagation::Stop;
+                }
+                Key::l | Key::Right | Key::KP_Right => {
+                    cycle_mode(&app_k, 1);
+                    return glib::Propagation::Stop;
+                }
+                Key::m => {
+                    toggle_auto(&app_k);
+                    return glib::Propagation::Stop;
+                }
                 Key::Up | Key::KP_Up | Key::k => {
                     adjust_transpose(&app_k, 1);
                     return glib::Propagation::Stop;
@@ -535,8 +590,14 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
         if shift {
             match k {
-                Key::h | Key::Left | Key::KP_Left => { jump_marker(&app_k, -1); return glib::Propagation::Stop; }
-                Key::l | Key::Right | Key::KP_Right => { jump_marker(&app_k, 1); return glib::Propagation::Stop; }
+                Key::h | Key::Left | Key::KP_Left => {
+                    jump_marker(&app_k, -1);
+                    return glib::Propagation::Stop;
+                }
+                Key::l | Key::Right | Key::KP_Right => {
+                    jump_marker(&app_k, 1);
+                    return glib::Propagation::Stop;
+                }
                 _ => {}
             }
         }
@@ -570,28 +631,58 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             }
         }
         match k {
-            Key::space | Key::KP_Space => { toggle_play(&app_k); glib::Propagation::Stop }
-            Key::Left | Key::KP_Left | Key::h => { seek_by(&app_k, -SEEK_STEP); glib::Propagation::Stop }
-            Key::Right | Key::KP_Right | Key::l => { seek_by(&app_k, SEEK_STEP); glib::Propagation::Stop }
-            Key::Up | Key::KP_Up | Key::k => { adjust_volume(&app_k, VOL_STEP); glib::Propagation::Stop }
-            Key::Down | Key::KP_Down | Key::j => { adjust_volume(&app_k, -VOL_STEP); glib::Propagation::Stop }
-            Key::m => { toggle_mute(&app_k); glib::Propagation::Stop }
+            Key::space | Key::KP_Space => {
+                toggle_play(&app_k);
+                glib::Propagation::Stop
+            }
+            Key::Left | Key::KP_Left | Key::h => {
+                seek_by(&app_k, -SEEK_STEP);
+                glib::Propagation::Stop
+            }
+            Key::Right | Key::KP_Right | Key::l => {
+                seek_by(&app_k, SEEK_STEP);
+                glib::Propagation::Stop
+            }
+            Key::Up | Key::KP_Up | Key::k => {
+                adjust_volume(&app_k, VOL_STEP);
+                glib::Propagation::Stop
+            }
+            Key::Down | Key::KP_Down | Key::j => {
+                adjust_volume(&app_k, -VOL_STEP);
+                glib::Propagation::Stop
+            }
+            Key::m => {
+                toggle_mute(&app_k);
+                glib::Propagation::Stop
+            }
             Key::r => {
                 if !rec_open_now {
                     set_rec_open(&app_k, true);
                 }
                 glib::Propagation::Stop
             }
-            Key::t => { let op = !app_k.borrow().tabs_open; set_tabs_open(&app_k, op); glib::Propagation::Stop }
+            Key::t => {
+                let op = !app_k.borrow().tabs_open;
+                set_tabs_open(&app_k, op);
+                glib::Propagation::Stop
+            }
             Key::u => {
                 click_toggle_toolbar_dropdown(&app_k, ToolbarDropdown::Tuner);
                 glib::Propagation::Stop
             }
-            Key::s => { let op = !app_k.borrow().songs_open; set_songs_open(&app_k, op); glib::Propagation::Stop }
+            Key::s => {
+                let op = !app_k.borrow().songs_open;
+                set_songs_open(&app_k, op);
+                glib::Propagation::Stop
+            }
             Key::p => {
                 let (so, exp, cur_sl) = {
                     let a = app_k.borrow();
-                    (a.songs_open, a.songs_expand.is_some(), a.song.as_ref().map(|s| s.slug.clone()))
+                    (
+                        a.songs_open,
+                        a.songs_expand.is_some(),
+                        a.song.as_ref().map(|s| s.slug.clone()),
+                    )
                 };
                 if so && exp {
                     set_songs_open(&app_k, false);
@@ -643,9 +734,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
                 && let InstrumentAudioState::Available { id, .. } =
                     crate::instrument_audio::query_bias_audio()
-                {
-                    let _ = crate::instrument_audio::set_stream_mute(id, false);
-                }
+            {
+                let _ = crate::instrument_audio::set_stream_mute(id, false);
+            }
             a.stem_runner.cancel();
             if let Some(ref d) = a.stem_dialog {
                 d.win.set_visible(false);
@@ -732,7 +823,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 return;
             }
             match u {
-                TunerUpdate::Reading { pitch, active, level } => {
+                TunerUpdate::Reading {
+                    pitch,
+                    active,
+                    level,
+                } => {
                     a.tuner_pitch = pitch;
                     a.tuner_active = active;
                     a.tuner_level = level;
@@ -854,10 +949,12 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 }
                 BiasWatchMsg::Scene(sc) => {
                     if a.bias_state != BiasWinState::Stopped
-                        && let Some(mapped) = map_footswitch_scene(sc, a.active_preset_set.is_some()) {
-                            a.active_scene = Some(mapped);
-                            refresh_scene_btns(&a);
-                        }
+                        && let Some(mapped) =
+                            map_footswitch_scene(sc, a.active_preset_set.is_some())
+                    {
+                        a.active_scene = Some(mapped);
+                        refresh_scene_btns(&a);
+                    }
                 }
             }
         }
@@ -896,7 +993,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         let tx_launch = tx;
         let pending_launch = pending;
         std::thread::spawn(move || {
-            if hypr::query_bias_state() == BiasWinState::Stopped && !bias_library::is_bias_process_running() {
+            if hypr::query_bias_state() == BiasWinState::Stopped
+                && !bias_library::is_bias_process_running()
+            {
                 let _ = tx_launch.send(BiasWatchMsg::Launching);
                 if !pending_launch.swap(true, Ordering::AcqRel) {
                     glib::idle_add_once(|| {
@@ -912,70 +1011,21 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     }
 
     // Immediately load last played song (or first playable song) and show window.
-    let init_song_opt = {
+    let startup_plan = {
         let mut a = app.borrow_mut();
         let all_p = BiasLibrary::global().list_presets();
-        let list = a.catalog.list_playable_songs(&all_p);
-        let target_slug = if !a.last_song.is_empty() && list.iter().any(|s| s.slug == a.last_song) {
-            Some(a.last_song.clone())
-        } else {
-            list.first().map(|s| s.slug.clone())
-        };
-        target_slug.and_then(|slug| {
-            let mut restored_inst = "bass";
-            let song_sets = list
-                .iter()
-                .find(|s| s.slug == slug)
-                .map(|s| (s.linked.clone(), s.preset_sets.clone()));
-            let mut restored_set = false;
-            if !a.last_preset_set_id.is_empty()
-                && let Some((ref linked, ref sets)) = song_sets
-                    && let Some(pset) = sets.iter().find(|s| s.id == a.last_preset_set_id) {
-                        let member0_uuid = pset.member_uuids.first().cloned().unwrap_or_default();
-                        let member0_bank = linked
-                            .get(&pset.instrument)
-                            .iter()
-                            .find(|p| p.uuid == member0_uuid)
-                            .map(|p| p.bank.clone())
-                            .unwrap_or_else(|| {
-                                if pset.instrument == "guitar" {
-                                    "AI Guitar".to_string()
-                                } else {
-                                    "AI Bass".to_string()
-                                }
-                            });
-                        a.active_preset_set = Some(pset.clone());
-                        a.preset_uuid = member0_uuid;
-                        a.preset_name = pset.label.clone();
-                        a.preset_bank = member0_bank;
-                        a.active_preset_linked_slug = slug.clone();
-                        restored_inst = if pset.instrument == "guitar" {
-                            "guitar"
-                        } else {
-                            "bass"
-                        };
-                        restored_set = true;
-                    }
-            if !restored_set && !a.last_preset_uuid.is_empty()
-                && let Some(p) = all_p.iter().find(|p| p.uuid == a.last_preset_uuid) {
-                    let linked_slugs = a.catalog.song_ids_for_preset(&p.name, &p.uuid, &p.bank);
-                    if linked_slugs.iter().any(|s| s == &slug) {
-                        a.preset_uuid = p.uuid.clone();
-                        a.preset_name = p.name.clone();
-                        a.preset_bank = p.bank.clone();
-                        a.active_preset_linked_slug = slug.clone();
-                        restored_inst = song_catalog::infer_instrument_from_bank(&p.bank);
-                    }
-                }
-            if a.bias_state != BiasWinState::Stopped {
-                a.active_scene = Some(a.resolve_active_bias_scene());
-            }
-            a.manual_slug = Some(slug.clone());
-            a.catalog.load_song_by_slug(&slug, &all_p, restored_inst)
-        })
+        let plan = a.run_setup_transition(|session, catalog| {
+            session.restore_from_prefs(catalog, &all_p, &prefs, |uuid| {
+                BiasLibrary::global().resolve_bias_scene(uuid)
+            })
+        });
+        if let Some(ref song) = plan.song_loaded {
+            a.manual_slug = Some(song.slug.clone());
+        }
+        plan
     };
-    if let Some(song) = init_song_opt {
-        render_song_info(&app, song, true, false, false);
+    if startup_plan.song_loaded.is_some() {
+        execute_setup_plan(&app, startup_plan);
     }
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);

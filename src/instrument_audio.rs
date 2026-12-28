@@ -207,13 +207,15 @@ impl InstrumentAudioWorker {
                     }
                     if let Some(id) = known_id {
                         if let Some(muted) = set_mute
-                            && set_stream_mute(id, muted).is_err() {
-                                refresh = true;
-                            }
+                            && set_stream_mute(id, muted).is_err()
+                        {
+                            refresh = true;
+                        }
                         if let Some(pct) = set_vol
-                            && set_stream_volume(id, pct).is_err() {
-                                refresh = true;
-                            }
+                            && set_stream_volume(id, pct).is_err()
+                        {
+                            refresh = true;
+                        }
                     }
                 }
 
@@ -293,7 +295,10 @@ Settings
 
     #[test]
     fn finds_bias_stream_id_in_audio_streams_section() {
-        assert_eq!(find_stream_id(SAMPLE_WPCTL_STATUS, BIAS_STREAM_NAME), Some(126));
+        assert_eq!(
+            find_stream_id(SAMPLE_WPCTL_STATUS, BIAS_STREAM_NAME),
+            Some(126)
+        );
     }
 
     #[test]
@@ -324,27 +329,45 @@ Video
     fn parses_and_clamps_wpctl_volume_and_mute_state() {
         assert_eq!(
             parse_volume("Volume: 1.00\n"),
-            Some(InstrumentVolume { percent: 100.0, muted: false })
+            Some(InstrumentVolume {
+                percent: 100.0,
+                muted: false
+            })
         );
         assert_eq!(
             parse_volume("Volume: 1.25"),
-            Some(InstrumentVolume { percent: 125.0, muted: false })
+            Some(InstrumentVolume {
+                percent: 125.0,
+                muted: false
+            })
         );
         assert_eq!(
             parse_volume("Volume: 1.50"),
-            Some(InstrumentVolume { percent: 150.0, muted: false })
+            Some(InstrumentVolume {
+                percent: 150.0,
+                muted: false
+            })
         );
         assert_eq!(
             parse_volume("Volume: 2.10"),
-            Some(InstrumentVolume { percent: 150.0, muted: false })
+            Some(InstrumentVolume {
+                percent: 150.0,
+                muted: false
+            })
         );
         assert_eq!(
             parse_volume("Volume: -0.25"),
-            Some(InstrumentVolume { percent: 0.0, muted: false })
+            Some(InstrumentVolume {
+                percent: 0.0,
+                muted: false
+            })
         );
         assert_eq!(
             parse_volume("Volume: 0.55 [MUTED]\n"),
-            Some(InstrumentVolume { percent: 55.0, muted: true })
+            Some(InstrumentVolume {
+                percent: 55.0,
+                muted: true
+            })
         );
         assert_eq!(parse_volume(""), None);
         assert_eq!(parse_volume("Node not found"), None);
@@ -357,7 +380,10 @@ Video
             parse_instrument_state(SAMPLE_WPCTL_STATUS, Some("Volume: 1.25 [MUTED]\n")),
             InstrumentAudioState::Available {
                 id: 126,
-                volume: InstrumentVolume { percent: 125.0, muted: true },
+                volume: InstrumentVolume {
+                    percent: 125.0,
+                    muted: true
+                },
             }
         );
         assert_eq!(

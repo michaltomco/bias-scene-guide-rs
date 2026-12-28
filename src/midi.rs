@@ -111,9 +111,10 @@ impl MidiSwitcher {
 
                 let emit_scene = |sc: i32| {
                     if let Some(cc) = cc_w().get(&sc).copied()
-                        && still_current() {
-                            sink_w(MidiMessage::SceneCC { scene: sc, cc });
-                        }
+                        && still_current()
+                    {
+                        sink_w(MidiMessage::SceneCC { scene: sc, cc });
+                    }
                 };
 
                 match cmd {
@@ -127,23 +128,26 @@ impl MidiSwitcher {
                             last_preset.as_deref() == Some(target.preset_uuid.as_str());
                         if same_preset {
                             if wait_remaining(&mut settle_deadline)
-                                && let Some(sc) = target.local_scene {
-                                    emit_scene(sc);
-                                }
-                        } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied()
-                            && still_current() {
-                                sink_w(MidiMessage::ProgramChange(pc));
-                                last_preset = Some(target.preset_uuid.clone());
-                                {
-                                    let mut st = sh.lock.lock().unwrap();
-                                    st.last_dispatched_preset = last_preset.clone();
-                                }
-                                settle_deadline = Some(Instant::now() + settle_delay);
-                                if wait_remaining(&mut settle_deadline)
-                                    && let Some(sc) = target.local_scene {
-                                        emit_scene(sc);
-                                    }
+                                && let Some(sc) = target.local_scene
+                            {
+                                emit_scene(sc);
                             }
+                        } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied()
+                            && still_current()
+                        {
+                            sink_w(MidiMessage::ProgramChange(pc));
+                            last_preset = Some(target.preset_uuid.clone());
+                            {
+                                let mut st = sh.lock.lock().unwrap();
+                                st.last_dispatched_preset = last_preset.clone();
+                            }
+                            settle_deadline = Some(Instant::now() + settle_delay);
+                            if wait_remaining(&mut settle_deadline)
+                                && let Some(sc) = target.local_scene
+                            {
+                                emit_scene(sc);
+                            }
+                        }
                     }
                 }
 
@@ -238,26 +242,22 @@ pub fn send_scene_midi(scene_num: i32) {
     MidiSwitcher::global().send_scene(scene_num);
 }
 
-pub fn send_preset_midi(preset_uuid: &str) -> bool {
-    if preset_uuid.is_empty() {
-        return false;
-    }
-    MidiSwitcher::global().switch_to(SwitchTarget {
-        preset_uuid: preset_uuid.to_string(),
-        local_scene: None,
-    })
-}
-
 pub fn parse_aseqdump_cc_line(line: &str) -> Option<(u8, u8)> {
     if !line.contains("Control change") {
         return None;
     }
     let ctrl_idx = line.find("controller ")?;
     let ctrl_rest = &line[ctrl_idx + "controller ".len()..];
-    let ctrl_digits: String = ctrl_rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let ctrl_digits: String = ctrl_rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     let val_idx = line.find("value ")?;
     let val_rest = &line[val_idx + "value ".len()..];
-    let val_digits: String = val_rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let val_digits: String = val_rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     let ctrl = ctrl_digits.parse::<u8>().ok()?;
     let val = val_digits.parse::<u8>().ok()?;
     Some((ctrl, val))
@@ -294,40 +294,44 @@ fn find_footswitch_port() -> Option<String> {
 }
 
 pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
-    std::thread::spawn(move || loop {
-        let Some(port) = find_footswitch_port() else {
-            std::thread::sleep(Duration::from_secs(3));
-            continue;
-        };
-        let mut cmd = Command::new("/usr/bin/aseqdump");
-        cmd.args(["-p", &port])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-        let Ok(mut child) = cmd.spawn() else {
-            std::thread::sleep(Duration::from_secs(3));
-            continue;
-        };
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some((cc, val)) = parse_aseqdump_cc_line(&line)
-                    && val > 0 {
+    std::thread::spawn(move || {
+        loop {
+            let Some(port) = find_footswitch_port() else {
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            };
+            let mut cmd = Command::new("/usr/bin/aseqdump");
+            cmd.args(["-p", &port])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                });
+            }
+            let Ok(mut child) = cmd.spawn() else {
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            };
+            if let Some(stdout) = child.stdout.take() {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Some((cc, val)) = parse_aseqdump_cc_line(&line)
+                        && val > 0
+                    {
                         let map = BiasLibrary::global().load_scene_cc_map();
-                        if let Some((&sc, _)) = map.iter().find(|&(_, &mapped_cc)| mapped_cc == cc) {
+                        if let Some((&sc, _)) = map.iter().find(|&(_, &mapped_cc)| mapped_cc == cc)
+                        {
                             on_scene(sc);
                         }
                     }
+                }
             }
+            let _ = child.wait();
+            std::thread::sleep(Duration::from_secs(3));
         }
-        let _ = child.wait();
-        std::thread::sleep(Duration::from_secs(3));
     });
 }
 
@@ -356,10 +360,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use std::time::Instant;
 
-        let pc_map = HashMap::from([
-            ("p1".to_string(), 10u8),
-            ("p2".to_string(), 11u8),
-        ]);
+        let pc_map = HashMap::from([("p1".to_string(), 10u8), ("p2".to_string(), 11u8)]);
         let cc_map = HashMap::from([(1, 0u8), (2, 1u8), (3, 2u8), (4, 3u8)]);
         let events: Arc<Mutex<Vec<(Instant, MidiMessage)>>> = Arc::new(Mutex::new(Vec::new()));
         let events_sink = events.clone();
@@ -425,7 +426,11 @@ mod tests {
         switcher.flush();
         {
             let log = events.lock().unwrap();
-            assert_eq!(log.len(), 2, "stale CC for scene 1 must be cancelled: {log:?}");
+            assert_eq!(
+                log.len(),
+                2,
+                "stale CC for scene 1 must be cancelled: {log:?}"
+            );
             assert_eq!(log[0].1, MidiMessage::ProgramChange(11));
             assert_eq!(log[1].1, MidiMessage::SceneCC { scene: 3, cc: 2 });
             assert!(
@@ -442,7 +447,10 @@ mod tests {
         });
         assert!(!ok_missing);
         switcher.flush();
-        assert!(events.lock().unwrap().is_empty(), "missing PC must emit nothing");
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "missing PC must emit nothing"
+        );
 
         // 5. Missing PC during settle of p1 cancels stale CC of p1 without corrupting active preset (still p1)
         events.lock().unwrap().clear();
@@ -458,7 +466,11 @@ mod tests {
         switcher.flush();
         {
             let log = events.lock().unwrap();
-            assert_eq!(log.len(), 1, "only p1 PC may have gone out, never stale or wrong CC: {log:?}");
+            assert_eq!(
+                log.len(),
+                1,
+                "only p1 PC may have gone out, never stale or wrong CC: {log:?}"
+            );
             assert_eq!(log[0].1, MidiMessage::ProgramChange(10));
         }
 
