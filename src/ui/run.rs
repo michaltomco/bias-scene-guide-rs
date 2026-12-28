@@ -54,30 +54,19 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         main_loop: main_loop.clone(),
         player,
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
-        setup_session: SetupSession::new(auto_switch),
+        setup_session: {
+            let mut ss = SetupSession::new(auto_switch);
+            let _ = ss.on_bias_state_changed(init_bias_state != BiasWinState::Stopped, |uuid| {
+                BiasLibrary::global().resolve_bias_scene(uuid)
+            });
+            ss
+        },
         layout: None,
         size: (init_card_w, init_card_h),
-        preset_uuid: String::new(),
-        preset_name: String::new(),
-        preset_bank: String::new(),
-        active_preset_set: None,
-        active_preset_linked_slug: String::new(),
-        manual_slug: None,
-        last_song: prefs.last_song.clone(),
-        last_preset_uuid: prefs.last_preset_uuid.clone(),
-        last_preset_set_id: prefs.last_preset_set_id.clone(),
         bias_state: init_bias_state,
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
-        active_scene: if init_bias_state != BiasWinState::Stopped {
-            Some(BiasLibrary::global().resolve_bias_scene(&prefs.last_preset_uuid))
-        } else {
-            None
-        },
-        song: None,
-        timeline_inst: "bass".to_string(),
         mix_inst: "bass".to_string(),
-        markers: Vec::new(),
         cur_pos: 0.0,
         cur_dur: 0.0,
         cur_playing: false,
@@ -85,8 +74,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         hover_x: None,
         dragging: false,
         drag_start_x: 0.0,
-        auto_switch,
-        auto_last_key: None,
         songs_open: false,
         songs_expand: None,
         nudge_timer: None,
@@ -335,7 +322,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         practice_wet_hub,
         practice_engine: None,
         practice_engine_slug: String::new(),
-        practice_poll_timer: None,
+        practice_emit: None,
         practice_banner_override: None,
         practice_count_in_text: None,
         practice_error_msg: None,
@@ -465,7 +452,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             let ed = RootExt::focus(&a.win)
                 .map(|fw| fw.is_mapped() && (fw.is::<Text>() || fw.is::<Entry>()))
                 .unwrap_or(false);
-            (a.song.is_some(), ed)
+            (a.setup_session.song().is_some(), ed)
         };
         if !has_song {
             return glib::Propagation::Proceed;
@@ -681,7 +668,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     (
                         a.songs_open,
                         a.songs_expand.is_some(),
-                        a.song.as_ref().map(|s| s.slug.clone()),
+                        a.setup_session.song().map(|s| s.slug.clone()),
                     )
                 };
                 if so && exp {
@@ -725,9 +712,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             if let Some(ref mut eng) = a.practice_engine {
                 let _ = eng.stop_capture();
                 let _ = eng.stop_review();
-            }
-            if let Some(tid) = a.practice_poll_timer.take() {
-                tid.remove();
             }
             a.play_metro.stop();
             a.tuner_engine.stop();
@@ -863,6 +847,37 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     });
     app.borrow_mut().tuner_emit = Some(tuner_emit);
 
+    // Practice Recording engine event drain -> coalesced GTK main-thread wakeup via idle_add_once
+    let (ptx, prx) = std::sync::mpsc::channel::<crate::practice_rec::PracticeEvent>();
+    let p_pending = Arc::new(AtomicBool::new(false));
+    let app_p = app.clone();
+    let p_pending_d = p_pending.clone();
+    let p_drain: Rc<dyn Fn()> = Rc::new(move || {
+        p_pending_d.store(false, Ordering::Release);
+        let mut batch = Vec::new();
+        while let Ok(ev) = prx.try_recv() {
+            batch.push(ev);
+        }
+        handle_practice_events(&app_p, &batch);
+    });
+    PRACTICE_DRAIN.with(|s| *s.borrow_mut() = Some(p_drain));
+    let p_pending_tx = p_pending;
+    let ptx_m = Arc::new(std::sync::Mutex::new(ptx));
+    let practice_emit: crate::practice_rec::PracticeEventCallback = Arc::new(move |ev| {
+        if let Ok(g) = ptx_m.lock() {
+            let _ = g.send(ev);
+        }
+        if !p_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = PRACTICE_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+    app.borrow_mut().practice_emit = Some(practice_emit);
+
     // Single-instance control Unix socket IPC (--record forwarding)
     let (itx, irx) = std::sync::mpsc::channel::<RecordLaunchRequest>();
     let i_pending = Arc::new(AtomicBool::new(false));
@@ -919,11 +934,12 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
             match msg {
                 BiasWatchMsg::State(st) => {
                     a.bias_state = st;
-                    if st != BiasWinState::Stopped {
+                    let running = st != BiasWinState::Stopped;
+                    let _ = a.setup_session.on_bias_state_changed(running, |uuid| {
+                        BiasLibrary::global().resolve_bias_scene(uuid)
+                    });
+                    if running {
                         a.bias_launching = false;
-                        if a.active_scene.is_none() {
-                            a.active_scene = Some(a.resolve_active_bias_scene());
-                        }
                         if matches!(
                             a.practice_wet_hub.refresh_bias_status(),
                             crate::audio_io::BiasPortStatus::Ready { .. }
@@ -931,7 +947,6 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                             a.practice_banner_override = None;
                         }
                     } else {
-                        a.active_scene = None;
                         a.inst_available = false;
                         let _ = a.practice_wet_hub.refresh_bias_status();
                         refresh_instrument_vol_widgets(&mut a);
@@ -948,11 +963,8 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     }
                 }
                 BiasWatchMsg::Scene(sc) => {
-                    if a.bias_state != BiasWinState::Stopped
-                        && let Some(mapped) =
-                            map_footswitch_scene(sc, a.active_preset_set.is_some())
-                    {
-                        a.active_scene = Some(mapped);
+                    let plan = a.setup_session.on_footswitch_scene(sc);
+                    if plan.refresh_scene_buttons {
                         refresh_scene_btns(&a);
                     }
                 }
@@ -1014,15 +1026,11 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     let startup_plan = {
         let mut a = app.borrow_mut();
         let all_p = BiasLibrary::global().list_presets();
-        let plan = a.run_setup_transition(|session, catalog| {
+        a.run_setup_transition(|session, catalog| {
             session.restore_from_prefs(catalog, &all_p, &prefs, |uuid| {
                 BiasLibrary::global().resolve_bias_scene(uuid)
             })
-        });
-        if let Some(ref song) = plan.song_loaded {
-            a.manual_slug = Some(song.slug.clone());
-        }
-        plan
+        })
     };
     if startup_plan.song_loaded.is_some() {
         execute_setup_plan(&app, startup_plan);

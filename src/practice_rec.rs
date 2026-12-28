@@ -2874,6 +2874,7 @@ pub struct PracticeRecEngine {
     #[cfg(test)]
     audio_settings: Arc<AudioMixSettings>,
     cmd_tx: mpsc::Sender<WorkerCommand>,
+    #[cfg(test)]
     event_rx: mpsc::Receiver<PracticeEvent>,
     event_cb: Arc<Mutex<Option<PracticeEventCallback>>>,
     snapshot: Arc<RwLock<PracticeSnapshot>>,
@@ -2914,7 +2915,10 @@ impl PracticeRecEngine {
         session.mixer_mut().master_muted = audio_settings.is_master_muted();
         let initial_snapshot = Arc::new(RwLock::new(PracticeSnapshot::from_session(&session)));
         let (cmd_tx, cmd_rx) = mpsc::channel();
+        #[cfg(test)]
         let (event_tx, event_rx) = mpsc::channel();
+        #[cfg(not(test))]
+        let (event_tx, _event_rx) = mpsc::channel();
         let event_cb: Arc<Mutex<Option<PracticeEventCallback>>> = Arc::new(Mutex::new(None));
 
         let worker = PracticeWorker {
@@ -2942,6 +2946,7 @@ impl PracticeRecEngine {
             #[cfg(test)]
             audio_settings,
             cmd_tx,
+            #[cfg(test)]
             event_rx,
             event_cb,
             snapshot: initial_snapshot,
@@ -2966,13 +2971,13 @@ impl PracticeRecEngine {
             .clone()
     }
 
-    #[allow(dead_code)]
     pub fn set_event_callback(&self, cb: Option<PracticeEventCallback>) {
         if let Ok(mut guard) = self.event_cb.lock() {
             *guard = cb;
         }
     }
 
+    #[cfg(test)]
     pub fn drain_events(&self) -> Vec<PracticeEvent> {
         let mut out = Vec::new();
         while let Ok(ev) = self.event_rx.try_recv() {

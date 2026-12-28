@@ -5,7 +5,7 @@ pub(super) fn recompute_tab_slots(a: &mut App) {
 }
 
 pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
-    let Some(ref song) = a.song.clone() else {
+    let Some(song) = a.setup_session.song().cloned() else {
         a.tab_slots.clear();
         a.tab_view_sig = None;
         return;
@@ -52,7 +52,7 @@ pub(super) fn set_tab_status(a: &App, msg: &str) {
 }
 
 pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
-    let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+    let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
         return false;
     };
     let tk_opt = a.active_tab_part_key();
@@ -64,7 +64,7 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
             a.tab_part_idx = part_idx;
             set_tab_status(a, "");
             if tk_opt.is_none()
-                && let Some(ref mut sm) = a.song
+                && let Some(sm) = a.setup_session.song_mut()
             {
                 sm.tabs.default_part = Some(part_idx);
             }
@@ -100,7 +100,7 @@ pub(super) fn clear_song_tabs_state(a: &mut App, key: Option<(String, PathBuf, O
 }
 
 pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
-    let Some(ref song) = a.song.clone() else {
+    let Some(song) = a.setup_session.song().cloned() else {
         clear_song_tabs_state(a, None);
         return;
     };
@@ -182,7 +182,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
     let (loaded, score_opt, part_idx, parts_open, settings_open, tcfg, parts_list_opt, transpose) = {
         let a = app.borrow();
         let tcfg = a
-            .song
+            .setup_session
+            .song()
             .as_ref()
             .map(|s| a.catalog.song_tabs_cfg(&s.slug))
             .unwrap_or_default();
@@ -363,10 +364,10 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                     del.connect_clicked(move |_| {
                         {
                             let mut a = app_d.borrow_mut();
-                            if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+                            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
                                 match a.catalog.remove_sync_anchor(&slug, anc_bar, anc_pass) {
                                     Ok(updated) => {
-                                        if let Some(ref mut sm) = a.song {
+                                        if let Some(sm) = a.setup_session.song_mut() {
                                             sm.tabs = updated;
                                         }
                                         set_tab_status(&a, "");
@@ -416,10 +417,10 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
         {
             let err_opt = {
                 let mut a = app_c.borrow_mut();
-                if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+                if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
                     match a.catalog.import_song_tab_file(&slug, &path) {
                         Ok(updated) => {
-                            if let Some(ref mut sm) = a.song {
+                            if let Some(sm) = a.setup_session.song_mut() {
                                 sm.tabs = updated;
                             }
                             set_tab_status(&a, "");
@@ -515,7 +516,7 @@ pub(super) fn commit_tab_url(app: &Rc<RefCell<App>>, text: &str) {
     let url = text.trim().to_string();
     let refresh = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         let cur = a.catalog.song_tabs_cfg(&slug);
@@ -524,7 +525,7 @@ pub(super) fn commit_tab_url(app: &Rc<RefCell<App>>, text: &str) {
         } else {
             match a.catalog.update_tabs_songsterr_url(&slug, &url) {
                 Ok(updated) => {
-                    if let Some(ref mut sm) = a.song {
+                    if let Some(sm) = a.setup_session.song_mut() {
                         sm.tabs = updated;
                     }
                     set_tab_status(&a, "");
@@ -548,7 +549,7 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
     };
     {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         let cur = a.catalog.song_tabs_cfg(&slug);
@@ -557,7 +558,7 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
         }
         match a.catalog.update_tabs_offset(&slug, off) {
             Ok(updated) => {
-                if let Some(ref mut sm) = a.song {
+                if let Some(sm) = a.setup_session.song_mut() {
                     sm.tabs = updated;
                 }
                 set_tab_status(&a, "");
@@ -575,14 +576,14 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
 pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
     let shown_off = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         let cur = a.catalog.song_tabs_cfg(&slug);
         let off = ((cur.offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0;
         match a.catalog.update_tabs_offset(&slug, off) {
             Ok(updated) => {
-                if let Some(ref mut sm) = a.song {
+                if let Some(sm) = a.setup_session.song_mut() {
                     sm.tabs = updated.clone();
                 }
                 set_tab_status(&a, "");

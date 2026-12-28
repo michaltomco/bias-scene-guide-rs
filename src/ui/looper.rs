@@ -4,7 +4,7 @@ pub(super) fn current_tab_beat_grid(a: &App) -> Option<metronome::BeatGrid> {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
     if let (Some(score), false) = (a.tab_score.as_ref(), a.tab_slots.is_empty()) {
         Some(metronome::build_beat_grid_from_tabs(
@@ -25,7 +25,7 @@ pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
     let beats = a.play_metro.current_beats();
     let grid = metronome::build_beat_grid_from_beats(&beats, dur);
@@ -46,7 +46,7 @@ pub(super) fn update_loop_controls(a: &App) {
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
     let sel = selected_saved_loop(a);
     let has_sel = sel.is_some();
@@ -378,7 +378,7 @@ pub(super) fn add_loop_from_range(
 ) {
     let (added, start_ci_at) = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         ensure_song_tabs_loaded(&mut a);
@@ -404,7 +404,7 @@ pub(super) fn add_loop_from_range(
         };
         match a.catalog.add_song_loop(&slug, item) {
             Ok(saved) => {
-                if let Some(ref mut sm) = a.song {
+                if let Some(sm) = a.setup_session.song_mut() {
                     sm.loops = saved.clone();
                 }
                 let added_spec = saved.last().map(|l| LoopSpec {
@@ -491,7 +491,7 @@ pub(super) fn compute_nudged_loop(
 pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isize) {
     let updated = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         let Some(cur) = selected_saved_loop(&a).cloned() else {
@@ -506,7 +506,7 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
         let new_end_s = next.end_s;
         match a.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
-                if let Some(ref mut sm) = a.song {
+                if let Some(sm) = a.setup_session.song_mut() {
                     sm.loops = saved.clone();
                 }
                 a.saved_loops = saved;
@@ -540,7 +540,7 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
             clear_edit = true;
             true
         } else if let (Some(slug), Some(mut item)) = (
-            a.song.as_ref().map(|s| s.slug.clone()),
+            a.setup_session.song().map(|s| s.slug.clone()),
             a.saved_loops.iter().find(|l| l.id == loop_id).cloned(),
         ) {
             if item.label == trimmed {
@@ -551,7 +551,7 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
                 match a.catalog.update_song_loop(&slug, item) {
                     Ok(saved) => {
                         clear_edit = true;
-                        if let Some(ref mut sm) = a.song {
+                        if let Some(sm) = a.setup_session.song_mut() {
                             sm.loops = saved.clone();
                         }
                         a.saved_loops = saved;
@@ -582,12 +582,12 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
 pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
     let deleted = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         match a.catalog.delete_song_loop(&slug, loop_id) {
             Ok(saved) => {
-                if let Some(ref mut sm) = a.song {
+                if let Some(sm) = a.setup_session.song_mut() {
                     sm.loops = saved.clone();
                 }
                 a.saved_loops = saved;
@@ -748,7 +748,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
         let d = if a.cur_dur > 0.0 {
             a.cur_dur
         } else {
-            a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
+            a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
         };
         let tg = if has_coord_saved_loops(&a.saved_loops) {
             current_tab_beat_grid(&a)
@@ -763,7 +763,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             a.selected_loop_id.clone(),
             a.loop_enabled,
             a.editing_loop_id.clone(),
-            a.markers.clone(),
+            a.setup_session.markers().to_vec(),
             d,
             tg,
         )
