@@ -2486,8 +2486,11 @@ impl PracticeWorker {
         &mut self,
         mut config: CaptureConfig,
     ) -> Result<Vec<PracticeEvent>, String> {
-        let _ = self.finish_capture(CaptureStopReason::UserStopped, true);
-        let _ = self.stop_review_internal();
+        let mut stop_evs = self.finish_capture(CaptureStopReason::UserStopped, true);
+        stop_evs.extend(self.stop_review_internal());
+        if !stop_evs.is_empty() {
+            self.emit_all(&stop_evs);
+        }
 
         let sub = match self.wet_hub.subscribe() {
             Ok(s) => s,
@@ -2623,8 +2626,11 @@ impl PracticeWorker {
                 let _ = reply.send(evs);
             }
             WorkerCommand::StartReview { mix_mode, reply } => {
-                let _ = self.finish_capture(CaptureStopReason::UserStopped, true);
-                let _ = self.stop_review_internal();
+                let mut stop_evs = self.finish_capture(CaptureStopReason::UserStopped, true);
+                stop_evs.extend(self.stop_review_internal());
+                if !stop_evs.is_empty() {
+                    self.emit_all(&stop_evs);
+                }
                 let res = (|| {
                     let stream = self
                         .playback
@@ -4417,6 +4423,90 @@ mod tests {
         // Verify no leftover temp files in temp dir.
         let remaining = fs::read_dir(&dir).unwrap().count();
         assert_eq!(remaining, 0, "expected zero leftover temp pass files");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn implicit_stop_on_start_capture_and_start_review_emits_teardown_events() {
+        let dir = mk_temp_dir("implicit-stop-events");
+        let fake_io = Arc::new(FakeAudioIo::ready_bias());
+        let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
+        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let loop_frames = SAMPLE_RATE as usize * 2; // 2.0 s loop so 1.016 s is strictly partial
+        factory.insert_mix("no_bass", burst_stereo(loop_frames, 0.4));
+
+        let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
+        let mut engine =
+            PracticeRecEngine::with_temp_dir(hub, fake_io.clone(), factory, settings, dir.clone());
+
+        let observed = Arc::new(std::sync::Mutex::new(Vec::<PracticeEvent>::new()));
+        let obs_cb = observed.clone();
+        engine.set_event_callback(Some(Arc::new(move |ev| {
+            obs_cb.lock().unwrap().push(ev);
+        })));
+
+        // 1. Start capture, push partial frames (>= MIN_SAVED_PASS_FRAMES), then start review
+        //    without explicit stop. Implicit capture teardown must emit CaptureStopped /
+        //    PassCompleted events (not drop them).
+        let cfg = loop_config("song-1", 2.0, 4.0);
+        engine.start_capture(cfg.clone()).unwrap();
+        let partial_frames = MIN_SAVED_PASS_FRAMES + CHUNK_FRAMES;
+        let wet_chunk = vec![0.3f32; partial_frames * CHANNELS];
+        fake_io.push_frames(wet_chunk);
+        for _ in 0..100 {
+            if observed.lock().unwrap().iter().any(|e| {
+                matches!(
+                    e,
+                    PracticeEvent::Playhead { pass_frame, .. } if *pass_frame >= MIN_SAVED_PASS_FRAMES
+                )
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            observed.lock().unwrap().iter().any(|e| {
+                matches!(
+                    e,
+                    PracticeEvent::Playhead { pass_frame, .. } if *pass_frame >= MIN_SAVED_PASS_FRAMES
+                )
+            }),
+            "expected capture worker to process >= MIN_SAVED_PASS_FRAMES before implicit stop"
+        );
+        observed.lock().unwrap().clear();
+
+        engine.start_review("no_bass").unwrap();
+        {
+            let evs = observed.lock().unwrap();
+            assert!(
+                evs.iter()
+                    .any(|e| matches!(e, PracticeEvent::CaptureStopped { .. })),
+                "expected CaptureStopped event on implicit stop from start_review, got {evs:?}"
+            );
+            assert!(
+                evs.iter()
+                    .any(|e| matches!(e, PracticeEvent::PassCompleted { .. })),
+                "expected PassCompleted event on implicit stop from start_review, got {evs:?}"
+            );
+        }
+        assert!(engine.snapshot().is_reviewing());
+
+        // 2. Now start capture while review is active without explicit stop_review.
+        //    Implicit review teardown must emit ReviewEnded / StateChanged(Idle) (not drop it).
+        observed.lock().unwrap().clear();
+        engine.start_capture(cfg).unwrap();
+        {
+            let evs = observed.lock().unwrap();
+            assert!(
+                evs.iter().any(|e| matches!(e, PracticeEvent::ReviewEnded))
+                    || evs
+                        .iter()
+                        .any(|e| matches!(e, PracticeEvent::StateChanged(EngineState::Idle))),
+                "expected review teardown event on implicit stop from start_capture, got {evs:?}"
+            );
+        }
+
+        engine.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
 }
