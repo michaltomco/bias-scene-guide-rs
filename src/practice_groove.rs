@@ -7,8 +7,7 @@ pub use crate::prefs::clamp_practice_latency_ms;
 
 pub const GROOVE_SAMPLE_RATE: u32 = 48_000;
 pub const GROOVE_HOP_FRAMES: usize = 96; // 2 ms @ 48 kHz
-pub const GROOVE_HOP_MS: f64 =
-    (GROOVE_HOP_FRAMES as f64 * 1000.0) / GROOVE_SAMPLE_RATE as f64;
+pub const GROOVE_HOP_MS: f64 = (GROOVE_HOP_FRAMES as f64 * 1000.0) / GROOVE_SAMPLE_RATE as f64;
 
 pub const POCKET_BEAT_MS: f64 = 8.0;
 pub const POCKET_VERDICT_AVG_MS: f64 = 6.0;
@@ -67,7 +66,9 @@ pub struct GrooveViewport {
 /// Convert interleaved stereo PCM into a mono sum (`0.5 * (L + R)`).
 pub fn mono_sum_stereo_interleaved(stereo: &[f32]) -> Vec<f32> {
     stereo
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|lr| 0.5 * (lr[0] + lr[1]))
         .collect()
 }
@@ -151,12 +152,13 @@ pub fn detect_onsets_ms_mono(mono_48k: &[f32]) -> Vec<f64> {
         }
 
         if let Some(last) = peaks.last_mut()
-            && i - last.0 < MIN_ONSET_GAP_HOPS {
-                if v > last.1 {
-                    *last = (i, v);
-                }
-                continue;
+            && i - last.0 < MIN_ONSET_GAP_HOPS
+        {
+            if v > last.1 {
+                *last = (i, v);
             }
+            continue;
+        }
         peaks.push((i, v));
     }
 
@@ -539,7 +541,11 @@ mod tests {
                 * ((TAU * 196.0 * t).sin() + (TAU * 246.94 * t).sin() + (TAU * 293.66 * t).sin());
         }
         let detected = detect_onsets_ms_mono(&chord);
-        assert_eq!(detected.len(), 1, "expected only initial chord onset, got {detected:?}");
+        assert_eq!(
+            detected.len(),
+            1,
+            "expected only initial chord onset, got {detected:?}"
+        );
         assert!((detected[0] - attack_ms).abs() <= 2.0);
 
         // Stereo mono-sum detection: signal only on Right channel
@@ -615,9 +621,15 @@ mod tests {
         assert_eq!(compute_auto_latency_ms(&[]), None);
         assert_eq!(compute_auto_latency_ms(&[f64::NAN, f64::INFINITY]), None);
         // Odd count with extreme outlier
-        assert_eq!(compute_auto_latency_ms(&[18.0, 20.0, 22.0, 19.0, 99.0]), Some(20));
+        assert_eq!(
+            compute_auto_latency_ms(&[18.0, 20.0, 22.0, 19.0, 99.0]),
+            Some(20)
+        );
         // Even count: median of [-12, -10, -6, 100] is -8
-        assert_eq!(compute_auto_latency_ms(&[-12.0, -10.0, -6.0, 100.0]), Some(-8));
+        assert_eq!(
+            compute_auto_latency_ms(&[-12.0, -10.0, -6.0, 100.0]),
+            Some(-8)
+        );
         // Clamped to -100..=+100
         assert_eq!(compute_auto_latency_ms(&[140.0, 155.0]), Some(100));
         assert_eq!(compute_auto_latency_ms(&[-140.0, -155.0]), Some(-100));
@@ -646,7 +658,10 @@ mod tests {
         // Pass verdict rules: |avg_ms| <= 6 AND >= 65% in pocket
         assert_eq!(compute_verdict(0.0, 100.0, 0), None);
         assert_eq!(compute_verdict(6.0, 65.0, 20), Some(GrooveStatus::InPocket));
-        assert_eq!(compute_verdict(-6.0, 65.0, 20), Some(GrooveStatus::InPocket));
+        assert_eq!(
+            compute_verdict(-6.0, 65.0, 20),
+            Some(GrooveStatus::InPocket)
+        );
         // Failing percentage threshold (64.9% < 65%) falls back to sign of avg_ms
         assert_eq!(compute_verdict(2.0, 64.9, 20), Some(GrooveStatus::Dragging));
         assert_eq!(compute_verdict(-2.0, 64.9, 20), Some(GrooveStatus::Rushing));
@@ -698,10 +713,22 @@ mod tests {
     #[test]
     fn analyzes_stereo_capture_against_beat_grid() {
         let beats = [
-            crate::metronome::BeatEvent { time_s: 0.5, accent: true },
-            crate::metronome::BeatEvent { time_s: 1.0, accent: false },
-            crate::metronome::BeatEvent { time_s: 1.5, accent: false },
-            crate::metronome::BeatEvent { time_s: 2.0, accent: false },
+            crate::metronome::BeatEvent {
+                time_s: 0.5,
+                accent: true,
+            },
+            crate::metronome::BeatEvent {
+                time_s: 1.0,
+                accent: false,
+            },
+            crate::metronome::BeatEvent {
+                time_s: 1.5,
+                accent: false,
+            },
+            crate::metronome::BeatEvent {
+                time_s: 2.0,
+                accent: false,
+            },
         ];
         let grid = crate::metronome::build_beat_grid_from_beats(&beats, 2.5);
         let total_frames = GROOVE_SAMPLE_RATE as usize * 3;

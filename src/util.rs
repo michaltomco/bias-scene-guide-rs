@@ -83,11 +83,7 @@ pub fn parse_time(text: &str, max_dur: f64) -> Option<f64> {
     if !val.is_finite() || val < 0.0 {
         return None;
     }
-    let clamped = if max_dur > 0.0 {
-        val.min(max_dur)
-    } else {
-        val
-    };
+    let clamped = if max_dur > 0.0 { val.min(max_dur) } else { val };
     Some((clamped * 100.0).round() / 100.0)
 }
 

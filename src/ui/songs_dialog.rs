@@ -16,7 +16,12 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
     }
     let mut a = app.borrow_mut();
     a.songs_open = open;
-    let extra_h = (if a.songs_link_box.as_ref().map(|b| b.is_visible()).unwrap_or(false) {
+    let extra_h = (if a
+        .songs_link_box
+        .as_ref()
+        .map(|b| b.is_visible())
+        .unwrap_or(false)
+    {
         38
     } else {
         0
@@ -24,7 +29,11 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
         refresh_songs_add_btn(&a);
     }
-    if let (Some(drawer), Some(scroll), Some(btn)) = (a.songs_drawer.clone(), a.songs_scroll.clone(), a.songs_btn.clone()) {
+    if let (Some(drawer), Some(scroll), Some(btn)) = (
+        a.songs_drawer.clone(),
+        a.songs_scroll.clone(),
+        a.songs_btn.clone(),
+    ) {
         if open {
             position_card_popup(&a, &drawer, &scroll, &btn, extra_h);
         }
@@ -110,7 +119,9 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             dl.add_css_class("song-row-dur");
             row.append(&dl);
         }
-        let ch = Label::builder().label(if expanded { "▴" } else { "▾" }).build();
+        let ch = Label::builder()
+            .label(if expanded { "▴" } else { "▾" })
+            .build();
         ch.add_css_class("song-row-dur");
         row.append(&ch);
         btn.set_child(Some(&row));
@@ -132,7 +143,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         if expanded {
             let sub = gtk4::Box::new(Orientation::Vertical, 3);
             sub.add_css_class("song-presets-sub");
-            let err_lbl = Label::builder().xalign(0.0).wrap(true).visible(false).build();
+            let err_lbl = Label::builder()
+                .xalign(0.0)
+                .wrap(true)
+                .visible(false)
+                .build();
             err_lbl.add_css_class("pset-err-lbl");
 
             for set_row in &item.preset_sets {
@@ -154,7 +169,10 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                 ir.append(&il);
                 let cap_pill = Label::builder()
-                    .label(format!("{} · {}", set_row.instrument_label, set_row.scene_count))
+                    .label(format!(
+                        "{} · {}",
+                        set_row.instrument_label, set_row.scene_count
+                    ))
                     .build();
                 cap_pill.add_css_class("song-pill");
                 ir.append(&cap_pill);
@@ -223,10 +241,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         if let Some(pi) = pref {
                             let mut a = app_p.borrow_mut();
                             if let Some(ref sc) = a.tab_score
-                                && pi < sc.parts.len() {
-                                    a.tab_part_idx = pi;
-                                    recompute_tab_slots(&mut a);
-                                }
+                                && pi < sc.parts.len()
+                            {
+                                a.tab_part_idx = pi;
+                                recompute_tab_slots(&mut a);
+                            }
                         }
                         if app_p.borrow().tabs_open {
                             refresh_tabs_widgets(&app_p);
@@ -235,7 +254,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     } else {
                         let info_opt = {
                             let a = app_p.borrow();
-                            a.catalog.load_song_by_slug(&sl_p, &BiasLibrary::global().list_presets(), &ik)
+                            a.catalog.load_song_by_slug(
+                                &sl_p,
+                                &BiasLibrary::global().list_presets(),
+                                &ik,
+                            )
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
@@ -252,7 +275,8 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     {
                         let mut a = app_p.borrow_mut();
                         if a.bias_state != BiasWinState::Stopped {
-                            a.active_scene = Some(BiasLibrary::global().resolve_bias_scene(&member0_uuid));
+                            a.active_scene =
+                                Some(BiasLibrary::global().resolve_bias_scene(&member0_uuid));
                             refresh_scene_btns(&a);
                         }
                     }
@@ -364,7 +388,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     } else {
                         let info_opt = {
                             let a = app_p.borrow();
-                            a.catalog.load_song_by_slug(&sl_p, &BiasLibrary::global().list_presets(), &ik)
+                            a.catalog.load_song_by_slug(
+                                &sl_p,
+                                &BiasLibrary::global().list_presets(),
+                                &ik,
+                            )
                         };
                         if let Some(info) = info_opt {
                             render_song_info(&app_p, info, true, true, false);
@@ -528,7 +556,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                         None
                     } else {
                         let ti = a.timeline_inst.clone();
-                        a.catalog.load_song_by_slug(&sl_n, &BiasLibrary::global().list_presets(), &ti)
+                        a.catalog.load_song_by_slug(
+                            &sl_n,
+                            &BiasLibrary::global().list_presets(),
+                            &ti,
+                        )
                     };
                     (same, info)
                 };
@@ -610,7 +642,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         lb.add_css_class("song-link-btn");
         lb.set_focusable(false);
         lb.set_focus_on_click(false);
-        let link_err_lbl = Label::builder().xalign(0.0).wrap(true).visible(false).build();
+        let link_err_lbl = Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .visible(false)
+            .build();
         link_err_lbl.add_css_class("pset-err-lbl");
         let app_l = app.clone();
         let pu = ca.preset_uuid;
@@ -683,7 +719,11 @@ pub(super) fn sync_app_after_preset_set_change(
 
         let mut next_inst = None;
         if let Some(del_id) = deleted_id {
-            let active_match = a.active_preset_set.as_ref().map(|s| s.id == del_id).unwrap_or(false);
+            let active_match = a
+                .active_preset_set
+                .as_ref()
+                .map(|s| s.id == del_id)
+                .unwrap_or(false);
             let pref_match = a.last_preset_set_id == del_id;
             if active_match {
                 a.active_preset_set = None;
@@ -709,28 +749,33 @@ pub(super) fn sync_app_after_preset_set_change(
             }
         }
         if let Some(upd_id) = updated_id {
-            let active_match = a.active_preset_set.as_ref().map(|s| s.id == upd_id).unwrap_or(false);
+            let active_match = a
+                .active_preset_set
+                .as_ref()
+                .map(|s| s.id == upd_id)
+                .unwrap_or(false);
             if active_match
-                && let Some(new_set) = fresh_sets.iter().find(|s| s.id == upd_id).cloned() {
-                    a.preset_name = new_set.label.clone();
-                    if !new_set.member_uuids.iter().any(|u| u == &a.preset_uuid) {
-                        a.preset_uuid = new_set.member_uuids.first().cloned().unwrap_or_default();
-                    }
-                    let cap = new_set.scene_count();
-                    a.active_scene = a.active_scene.map(|sc| sc.clamp(1, cap));
-                    if new_set.instrument != a.timeline_inst {
-                        next_inst = Some(new_set.instrument.clone());
-                    }
-                    a.active_preset_set = Some(new_set);
-                    a.edit_picker_row = None;
-                    let markers = a.active_timeline_markers();
-                    a.markers = markers.clone();
-                    if let Some(ref ab) = a.auto_btn {
-                        ab.set_sensitive(!markers.is_empty());
-                    }
-                    refresh_edit_set_bar(&a);
-                    a.auto_last_key = None;
+                && let Some(new_set) = fresh_sets.iter().find(|s| s.id == upd_id).cloned()
+            {
+                a.preset_name = new_set.label.clone();
+                if !new_set.member_uuids.iter().any(|u| u == &a.preset_uuid) {
+                    a.preset_uuid = new_set.member_uuids.first().cloned().unwrap_or_default();
                 }
+                let cap = new_set.scene_count();
+                a.active_scene = a.active_scene.map(|sc| sc.clamp(1, cap));
+                if new_set.instrument != a.timeline_inst {
+                    next_inst = Some(new_set.instrument.clone());
+                }
+                a.active_preset_set = Some(new_set);
+                a.edit_picker_row = None;
+                let markers = a.active_timeline_markers();
+                a.markers = markers.clone();
+                if let Some(ref ab) = a.auto_btn {
+                    ab.set_sensitive(!markers.is_empty());
+                }
+                refresh_edit_set_bar(&a);
+                a.auto_last_key = None;
+            }
         }
         next_inst
     };
@@ -840,7 +885,10 @@ pub(super) fn open_preset_set_dialog(
             }
         })
         .unwrap_or(default_inst);
-    let init_label = edit_set.as_ref().map(|s| s.label.clone()).unwrap_or_default();
+    let init_label = edit_set
+        .as_ref()
+        .map(|s| s.label.clone())
+        .unwrap_or_default();
     let init_members = edit_set
         .as_ref()
         .map(|s| s.member_uuids.clone())
@@ -982,7 +1030,11 @@ pub(super) fn open_preset_set_dialog(
     root.append(&inst_row);
 
     let sel_hdr_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let sel_hdr = Label::builder().label("SELECTED PRESETS (2–4)").xalign(0.0).hexpand(true).build();
+    let sel_hdr = Label::builder()
+        .label("SELECTED PRESETS (2–4)")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     sel_hdr.add_css_class("loop-hdr");
     let sel_count_lbl = Label::builder().label("").xalign(1.0).build();
     sel_count_lbl.add_css_class("song-row-dur");
@@ -994,7 +1046,11 @@ pub(super) fn open_preset_set_dialog(
     root.append(&sel_box);
 
     let avail_hdr_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let avail_hdr = Label::builder().label("AVAILABLE PRESETS").xalign(0.0).hexpand(true).build();
+    let avail_hdr = Label::builder()
+        .label("AVAILABLE PRESETS")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
     avail_hdr.add_css_class("loop-hdr");
     let show_all_chk = CheckButton::with_label("Show all presets");
     show_all_chk.set_focusable(false);
@@ -1065,8 +1121,9 @@ pub(super) fn open_preset_set_dialog(
         Rc::new(move || {
             let n = state_c.borrow().members.len();
             let valid_name = !name_entry_c.text().trim().is_empty();
-            let valid_count =
-                (song_catalog::MIN_PRESET_SET_MEMBERS..=song_catalog::MAX_PRESET_SET_MEMBERS).contains(&n);
+            let valid_count = (song_catalog::MIN_PRESET_SET_MEMBERS
+                ..=song_catalog::MAX_PRESET_SET_MEMBERS)
+                .contains(&n);
             save_btn_c.set_sensitive(valid_name && valid_count);
         })
     };
@@ -1142,7 +1199,9 @@ pub(super) fn open_preset_set_dialog(
 
                     let display = preset_by_uuid_c
                         .get(uuid)
-                        .map(|p| song_catalog::preset_short_label(&p.name, &song_title_c, &prefixes_c))
+                        .map(|p| {
+                            song_catalog::preset_short_label(&p.name, &song_title_c, &prefixes_c)
+                        })
                         .unwrap_or_else(|| format!("Missing ({uuid})"));
                     let nl = Label::builder()
                         .label(&display)
@@ -1503,12 +1562,7 @@ pub(super) fn open_preset_set_dialog(
             };
             match res {
                 Ok(saved) => {
-                    sync_app_after_preset_set_change(
-                        &app_sv,
-                        &slug_sv,
-                        None,
-                        Some(&saved.id),
-                    );
+                    sync_app_after_preset_set_change(&app_sv, &slug_sv, None, Some(&saved.id));
                     dwin_sv.close();
                 }
                 Err(e) => {
@@ -1540,10 +1594,10 @@ pub(super) fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
             a.active_preset_linked_slug = slug.to_string();
         }
         save_current_prefs(&a);
-        a.catalog.load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
+        a.catalog
+            .load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
     };
     if let Some(info) = info_opt {
         render_song_info(app, info, false, false, true);
     }
 }
-

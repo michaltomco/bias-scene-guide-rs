@@ -281,7 +281,10 @@ impl WetAudioHub {
         let mut inner = self.inner.lock().unwrap();
         if inner.status != latest {
             inner.status = latest.clone();
-            broadcast_event(&mut inner.subscribers, WetEvent::StatusChanged(latest.clone()));
+            broadcast_event(
+                &mut inner.subscribers,
+                WetEvent::StatusChanged(latest.clone()),
+            );
         }
         latest
     }
@@ -462,11 +465,12 @@ impl WetAudioHub {
             }
             let mut inner = inner_ref.lock().unwrap();
             if let Some(ref f) = inner.worker_stop
-                && Arc::ptr_eq(f, &stop_flag) {
-                    inner.worker_running = false;
-                    inner.worker_stop = None;
-                    inner.active_stream_stop = None;
-                }
+                && Arc::ptr_eq(f, &stop_flag)
+            {
+                inner.worker_running = false;
+                inner.worker_stop = None;
+                inner.active_stream_stop = None;
+            }
         });
     }
 }
@@ -593,7 +597,8 @@ impl FakeAudioIo {
         st.output_ports
             .retain(|p| !is_bias_out1(p) && !is_bias_out2(p));
         let ev = CaptureEvent::PortLost(reason);
-        st.active_capture_txs.retain(|tx| tx.send(ev.clone()).is_ok());
+        st.active_capture_txs
+            .retain(|tx| tx.send(ev.clone()).is_ok());
     }
 
     pub fn simulate_reconnect(&self, out_1: impl Into<String>, out_2: impl Into<String>) {
@@ -652,7 +657,8 @@ impl FakeAudioIo {
         if st.active_capture_txs.is_empty() {
             st.pending_events.push(ev);
         } else {
-            st.active_capture_txs.retain(|tx| tx.send(ev.clone()).is_ok());
+            st.active_capture_txs
+                .retain(|tx| tx.send(ev.clone()).is_ok());
         }
     }
 }
@@ -1319,11 +1325,8 @@ mod tests {
     #[test]
     fn wet_hub_reports_port_loss_without_dry_di_fallback_and_reconnects() {
         let fake = Arc::new(FakeAudioIo::ready_bias());
-        let hub = WetAudioHub::with_poll_interval(
-            fake.clone(),
-            CHUNK_FRAMES,
-            Duration::from_millis(20),
-        );
+        let hub =
+            WetAudioHub::with_poll_interval(fake.clone(), CHUNK_FRAMES, Duration::from_millis(20));
 
         let sub = hub.subscribe().expect("subscribe");
         fake.simulate_port_loss("BIAS FX 2 exited");
@@ -1335,14 +1338,18 @@ mod tests {
         let ev_unavail = sub
             .recv_timeout(Duration::from_secs(1))
             .expect("status unavailable event");
-        assert_eq!(ev_unavail, WetEvent::StatusChanged(BiasPortStatus::Unavailable));
+        assert_eq!(
+            ev_unavail,
+            WetEvent::StatusChanged(BiasPortStatus::Unavailable)
+        );
         assert_eq!(hub.bias_port_status(), BiasPortStatus::Unavailable);
 
         // Must never have opened a DryDiMono fallback stream.
-        assert!(fake
-            .opened_sources()
-            .iter()
-            .all(|s| matches!(s, CaptureSource::WetBiasStereo)));
+        assert!(
+            fake.opened_sources()
+                .iter()
+                .all(|s| matches!(s, CaptureSource::WetBiasStereo))
+        );
 
         // Simulate BIAS FX 2 coming back online.
         fake.simulate_reconnect("BIAS FX 2_x64:out_1", "BIAS FX 2_x64:out_2");
@@ -1386,7 +1393,10 @@ mod tests {
             .expect("write frames");
         pb.stop();
         assert_eq!(fake.open_playback_count(), 1);
-        assert_eq!(fake.opened_playback_profiles(), vec![PlaybackProfile::Standard]);
+        assert_eq!(
+            fake.opened_playback_profiles(),
+            vec![PlaybackProfile::Standard]
+        );
         assert_eq!(fake.playback_frames(), vec![0.1, -0.1, 0.2, -0.2]);
         assert!(pb.write_frames(&[0.3, 0.3]).is_err());
     }
@@ -1396,10 +1406,7 @@ mod tests {
         assert_eq!(PlaybackProfile::Standard.latency_arg(), "--latency=16ms");
         assert_eq!(PlaybackProfile::Standard.pipe_size_bytes(), None);
         assert_eq!(PlaybackProfile::LowLatency.latency_arg(), "--latency=10ms");
-        assert_eq!(
-            PlaybackProfile::LowLatency.pipe_size_bytes(),
-            Some(4096)
-        );
+        assert_eq!(PlaybackProfile::LowLatency.pipe_size_bytes(), Some(4096));
 
         let fake = FakeAudioIo::ready_bias();
         let _s1 = fake
@@ -1414,10 +1421,8 @@ mod tests {
         );
     }
 
-    const TEST_MIC1: &str =
-        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic1__source:capture_MONO";
-    const TEST_MIC2: &str =
-        "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic2__source:capture_MONO";
+    const TEST_MIC1: &str = "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic1__source:capture_MONO";
+    const TEST_MIC2: &str = "alsa_input.usb-Focusrite_Scarlett_2i2_USB_Y85270C03320FE-00.HiFi__Mic2__source:capture_MONO";
     const TEST_BIAS_IN: &str = "BIAS FX 2_x64:in_1";
     const TEST_BIAS_OUT1: &str = "BIAS FX 2_x64:out_1";
     const TEST_BIAS_OUT2: &str = "BIAS FX 2_x64:out_2";
@@ -1522,7 +1527,10 @@ mod tests {
         fake.set_input_ports(vec![TEST_BIAS_IN.to_string()]);
 
         assert_eq!(fake.list_output_ports().unwrap().len(), 3);
-        assert_eq!(fake.list_input_ports().unwrap(), vec![TEST_BIAS_IN.to_string()]);
+        assert_eq!(
+            fake.list_input_ports().unwrap(),
+            vec![TEST_BIAS_IN.to_string()]
+        );
         assert!(fake.list_links().unwrap().is_empty());
 
         fake.connect_link(TEST_MIC1, TEST_BIAS_IN).unwrap();

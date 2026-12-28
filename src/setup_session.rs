@@ -9,9 +9,7 @@ use crate::gp_parser::PlaybackSlot;
 use crate::midi::SwitchTarget;
 use crate::prefs::UserPrefs;
 use crate::rec_store::RecordingSeedInput;
-use crate::song_catalog::{
-    self, Marker, PresetSet, SongCatalog, SongInfo, TIMELINE_INST_KEYS,
-};
+use crate::song_catalog::{self, Marker, PresetSet, SongCatalog, SongInfo, TIMELINE_INST_KEYS};
 use std::path::PathBuf;
 
 pub type AutoSwitchKey = (String, i32, i32);
@@ -604,13 +602,13 @@ impl SetupSession {
     ) -> SetupPlan {
         self.auto_switch = prefs.auto_switch;
         let list = catalog.list_playable_songs(all_presets);
-        let Some(target_slug) = (if !prefs.last_song.is_empty()
-            && list.iter().any(|s| s.slug == prefs.last_song)
-        {
-            Some(prefs.last_song.clone())
-        } else {
-            list.first().map(|s| s.slug.clone())
-        }) else {
+        let Some(target_slug) =
+            (if !prefs.last_song.is_empty() && list.iter().any(|s| s.slug == prefs.last_song) {
+                Some(prefs.last_song.clone())
+            } else {
+                list.first().map(|s| s.slug.clone())
+            })
+        else {
             return SetupPlan::default();
         };
 
@@ -646,7 +644,9 @@ impl SetupSession {
 
         if matches!(next_setup, ActiveSetup::NoPreset)
             && !prefs.last_preset_uuid.is_empty()
-            && let Some(p) = all_presets.iter().find(|p| p.uuid == prefs.last_preset_uuid)
+            && let Some(p) = all_presets
+                .iter()
+                .find(|p| p.uuid == prefs.last_preset_uuid)
         {
             let linked_slugs = catalog.song_ids_for_preset(&p.name, &p.uuid, &p.bank);
             if linked_slugs.iter().any(|s| s == &target_slug) {
@@ -1062,7 +1062,9 @@ impl SetupSession {
     /// Physical footswitch notification (v1: single-Preset 1..=4 only; ignored
     /// while a Preset Set is active per ADR 0005).
     pub fn on_footswitch_scene(&mut self, local_scene: i32) -> SetupPlan {
-        if !self.bias_running || self.active_setup.is_preset_set() || !(1..=4).contains(&local_scene)
+        if !self.bias_running
+            || self.active_setup.is_preset_set()
+            || !(1..=4).contains(&local_scene)
         {
             return SetupPlan::default();
         }
@@ -1395,8 +1397,16 @@ mod tests {
             .find(|s| s.id == manual_rec.id)
             .unwrap();
         let custom_markers = vec![
-            Marker { time: 0.0, scene: 5, label: "Scene 5".into() },
-            Marker { time: 10.0, scene: 7, label: "Scene 7".into() },
+            Marker {
+                time: 0.0,
+                scene: 5,
+                label: "Scene 5".into(),
+            },
+            Marker {
+                time: 10.0,
+                scene: 7,
+                label: "Scene 7".into(),
+            },
         ];
         fx.catalog
             .save_preset_set_timeline("pneuma", &manual_set, &custom_markers)
@@ -1459,7 +1469,10 @@ mod tests {
         assert_eq!(s_restore.active_setup(), s_interactive.active_setup());
         assert_eq!(s_restore.markers(), s_interactive.markers());
         assert_eq!(s_restore.active_scene(), s_interactive.active_scene());
-        assert_eq!(p_restore.preferred_tab_part, p_interactive.preferred_tab_part);
+        assert_eq!(
+            p_restore.preferred_tab_part,
+            p_interactive.preferred_tab_part
+        );
         assert_eq!(p_restore.midi_switch, p_interactive.midi_switch);
         assert_eq!(p_restore.will_auto_switch, p_interactive.will_auto_switch);
         assert_eq!(p_restore.prefs_patch, None);
@@ -1556,14 +1569,12 @@ mod tests {
         assert_eq!(*session.active_setup(), ActiveSetup::NoPreset);
         assert_eq!(session.active_scene(), None);
         assert!(p_del.rebuild_scene_semaphore);
-        assert_eq!(
-            p_del.prefs_patch.as_ref().unwrap().last_preset_set_id,
-            ""
-        );
+        assert_eq!(p_del.prefs_patch.as_ref().unwrap().last_preset_set_id, "");
 
         // Activate standalone Preset and unlink it -> auto_btn_connected becomes false.
         let gtr = fx.presets[2].clone();
-        let p_gtr = session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", gtr, |_| 1);
+        let p_gtr =
+            session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", gtr, |_| 1);
         assert!(p_gtr.auto_btn_connected);
         fx.catalog
             .unlink_preset_from_song("u_gtr_1", "pneuma")
@@ -1617,8 +1628,16 @@ mod tests {
 
         // Edit markers on active Preset Set -> creates override.
         let edited = vec![
-            Marker { time: 0.0, scene: 2, label: "Scene 2".into() },
-            Marker { time: 15.0, scene: 5, label: "Scene 5".into() },
+            Marker {
+                time: 0.0,
+                scene: 2,
+                label: "Scene 2".into(),
+            },
+            Marker {
+                time: 15.0,
+                scene: 5,
+                label: "Scene 5".into(),
+            },
         ];
         let p_edit = session.edit_markers(&mut fx.catalog, edited.clone());
         assert_eq!(session.markers(), edited.as_slice());
@@ -1635,8 +1654,16 @@ mod tests {
 
         // Edit again and promote to Song default.
         let promoted_markers = vec![
-            Marker { time: 0.0, scene: 1, label: "Scene 1".into() },
-            Marker { time: 10.0, scene: 4, label: "Scene 4".into() },
+            Marker {
+                time: 0.0,
+                scene: 1,
+                label: "Scene 1".into(),
+            },
+            Marker {
+                time: 10.0,
+                scene: 4,
+                label: "Scene 4".into(),
+            },
         ];
         let _ = session.edit_markers(&mut fx.catalog, promoted_markers.clone());
         let p_promote = session.promote_active_set_timeline(&mut fx.catalog);
@@ -1717,8 +1744,13 @@ mod tests {
         let mut session = SetupSession::new(false);
 
         let schism_bass = fx.presets[3].clone();
-        let p_off =
-            session.select_standalone_preset(&fx.catalog, &fx.presets, "schism", schism_bass, |_| 1);
+        let p_off = session.select_standalone_preset(
+            &fx.catalog,
+            &fx.presets,
+            "schism",
+            schism_bass,
+            |_| 1,
+        );
         assert!(!p_off.will_auto_switch);
 
         // Turn Auto-Switch on -> post-transition will_auto_switch becomes true.
@@ -1788,8 +1820,16 @@ mod tests {
             .find(|s| s.id == manual_rec.id)
             .unwrap();
         let override_markers = vec![
-            Marker { time: 0.0, scene: 1, label: "Scene 1".into() },
-            Marker { time: 8.0, scene: 6, label: "Scene 6".into() },
+            Marker {
+                time: 0.0,
+                scene: 1,
+                label: "Scene 1".into(),
+            },
+            Marker {
+                time: 8.0,
+                scene: 6,
+                label: "Scene 6".into(),
+            },
         ];
         fx.catalog
             .save_preset_set_timeline("pneuma", &manual, &override_markers)

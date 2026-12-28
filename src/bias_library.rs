@@ -141,9 +141,10 @@ pub fn parse_midi_program_changes(raw_midi: &Value) -> HashMap<String, u8> {
         for act in arr {
             if act.get("behavior").and_then(|v| v.as_str()) == Some("preset.goto")
                 && let Some(pid) = act.get("preset_id").and_then(|v| v.as_str())
-                    && !pid.is_empty() {
-                        out.insert(pid.to_string(), pc as u8);
-                    }
+                && !pid.is_empty()
+            {
+                out.insert(pid.to_string(), pc as u8);
+            }
         }
     }
     out
@@ -182,10 +183,11 @@ fn parse_scene_cc_map(raw_midi: &Value) -> HashMap<i32, u8> {
         for act in arr {
             if let Some(s) = act.as_str()
                 && let Some(num_s) = s.strip_prefix("switch.scene")
-                    && let Ok(sc) = num_s.parse::<i32>()
-                        && (1..=4).contains(&sc) {
-                            cc_map.insert(sc, cc as u8);
-                        }
+                && let Ok(sc) = num_s.parse::<i32>()
+                && (1..=4).contains(&sc)
+            {
+                cc_map.insert(sc, cc as u8);
+            }
         }
     }
     cc_map
@@ -234,7 +236,8 @@ pub fn extract_latest_edited_scene_slot(text: &str) -> Option<i32> {
     let mut search = text;
     while let Some(pos) = search.find(needle) {
         let after = &search[pos + needle.len()..];
-        let trimmed = after.trim_start_matches(|c: char| c == '\\' || c == '"' || c.is_whitespace());
+        let trimmed =
+            after.trim_start_matches(|c: char| c == '\\' || c == '"' || c.is_whitespace());
         if let Some(after_colon) = trimmed.strip_prefix(':') {
             let num_start = after_colon.trim_start();
             let digits: String = num_start
@@ -242,9 +245,10 @@ pub fn extract_latest_edited_scene_slot(text: &str) -> Option<i32> {
                 .take_while(|c| c.is_ascii_digit())
                 .collect();
             if let Ok(slot) = digits.parse::<i32>()
-                && (0..=3).contains(&slot) {
-                    return Some(slot + 1);
-                }
+                && (0..=3).contains(&slot)
+            {
+                return Some(slot + 1);
+            }
         }
         search = after;
     }
@@ -337,16 +341,21 @@ impl BiasLibrary {
         bank_folder: &str,
         bank_name: &str,
     ) -> Result<Option<Vec<PresetInfo>>, String> {
-        let pf = self.global_presets_dir.join(bank_folder).join("preset.json");
+        let pf = self
+            .global_presets_dir
+            .join(bank_folder)
+            .join("preset.json");
         let Some(pval) = read_json_optional(&pf, "BIAS preset file")? else {
             return Ok(None);
         };
-        parse_live_presets(&pval, bank_name).map(Some).ok_or_else(|| {
-            format!(
-                "BIAS preset file {} is missing LivePresets array",
-                pf.display()
-            )
-        })
+        parse_live_presets(&pval, bank_name)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "BIAS preset file {} is missing LivePresets array",
+                    pf.display()
+                )
+            })
     }
 
     pub fn list_banks(&self) -> Vec<BankInfo> {
@@ -432,7 +441,10 @@ impl BiasLibrary {
             let Some(mut bank) = parse_bank_entry(b) else {
                 continue;
             };
-            let pf = self.global_presets_dir.join(&bank.folder).join("preset.json");
+            let pf = self
+                .global_presets_dir
+                .join(&bank.folder)
+                .join("preset.json");
 
             match file_fingerprint_state(&pf) {
                 Ok(None) => {
@@ -535,9 +547,10 @@ impl BiasLibrary {
 
         if let Ok(guard) = cache.lock()
             && let Some((ref cached_fp, ref val)) = *guard
-                && *cached_fp == fp {
-                    return val.clone();
-                }
+            && *cached_fp == fp
+        {
+            return val.clone();
+        }
 
         let Some(file_fp) = fp else {
             let val = default_val();
@@ -1232,7 +1245,10 @@ mod tests {
         assert_eq!(lib.resolve_bias_scene("u-oob"), 3);
 
         // Corrupt BIAS_FX2.settings falls back to 1
-        dir.write_file("BIAS_FX2.settings", r#"<VALUE name="filterState" val="bad"/>"#);
+        dir.write_file(
+            "BIAS_FX2.settings",
+            r#"<VALUE name="filterState" val="bad"/>"#,
+        );
         assert_eq!(lib.resolve_bias_scene("missing-uuid"), 1);
         // Valid data.json still wins even when BIAS_FX2.settings is corrupt
         assert_eq!(lib.resolve_bias_scene("u1"), 4);
@@ -1253,7 +1269,10 @@ mod tests {
         assert!(err.contains("bank.json"), "got: {err}");
 
         // Valid JSON missing LiveBanks array returns Err
-        dir.write_file("GlobalPresets/bank.json", &json!({ "Favorites": [] }).to_string());
+        dir.write_file(
+            "GlobalPresets/bank.json",
+            &json!({ "Favorites": [] }).to_string(),
+        );
         let err = lib.read_bank_file().unwrap_err();
         assert!(err.contains("LiveBanks"), "got: {err}");
 
@@ -1271,7 +1290,11 @@ mod tests {
         );
         let bank_file = lib.read_bank_file().unwrap().expect("bank file present");
         assert_eq!(
-            bank_file.raw.get("Favorites").and_then(|v| v.as_array()).map(|a| a.len()),
+            bank_file
+                .raw
+                .get("Favorites")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
             Some(1)
         );
         assert_eq!(bank_file.banks.len(), 2);

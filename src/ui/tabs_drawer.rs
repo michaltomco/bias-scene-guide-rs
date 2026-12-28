@@ -56,14 +56,18 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
         return false;
     };
     let tk_opt = a.active_tab_part_key();
-    match a.catalog.select_tabs_part(&slug, tk_opt.as_deref(), part_idx) {
+    match a
+        .catalog
+        .select_tabs_part(&slug, tk_opt.as_deref(), part_idx)
+    {
         Ok(()) => {
             a.tab_part_idx = part_idx;
             set_tab_status(a, "");
             if tk_opt.is_none()
-                && let Some(ref mut sm) = a.song {
-                    sm.tabs.default_part = Some(part_idx);
-                }
+                && let Some(ref mut sm) = a.song
+            {
+                sm.tabs.default_part = Some(part_idx);
+            }
             recompute_tab_slots(a);
             true
         }
@@ -133,7 +137,13 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
                 .active_tab_part_key()
                 .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k))
                 .or(tcfg.default_part)
-                .or_else(|| score.parts.iter().find(|p| p.name.to_ascii_lowercase().contains("bass")).map(|p| p.index))
+                .or_else(|| {
+                    score
+                        .parts
+                        .iter()
+                        .find(|p| p.name.to_ascii_lowercase().contains("bass"))
+                        .map(|p| p.index)
+                })
                 .unwrap_or(0);
             a.tab_part_idx = pref.min(score.parts.len().saturating_sub(1));
             a.tab_score = Some(score);
@@ -151,7 +161,11 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
 }
 
 pub(super) fn refresh_tab_follow_btn(a: &App) {
-    let detached = a.tab_canvas.as_ref().map(|tc| !tc.get_auto_follow()).unwrap_or(false);
+    let detached = a
+        .tab_canvas
+        .as_ref()
+        .map(|tc| !tc.get_auto_follow())
+        .unwrap_or(false);
     if let Some(ref b) = a.tab_follow_btn {
         if detached {
             b.add_css_class("tab-icon-on");
@@ -192,9 +206,15 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 pb.remove_css_class("tab-on");
             }
             if let Some(ref sc) = a.tab_score
-                && let Some(pt) = sc.parts.get(a.tab_part_idx) {
-                    pb.set_label(&format!("{}. {} {}", pt.index + 1, pt.name, if a.tab_parts_open { "▴" } else { "▾" }));
-                }
+                && let Some(pt) = sc.parts.get(a.tab_part_idx)
+            {
+                pb.set_label(&format!(
+                    "{}. {} {}",
+                    pt.index + 1,
+                    pt.name,
+                    if a.tab_parts_open { "▴" } else { "▾" }
+                ));
+            }
         }
         if let Some(ref ub) = a.tab_unroll_btn {
             if tcfg.unroll_repeats {
@@ -204,17 +224,29 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             }
         }
         if let Some(ref oe) = a.tab_offset_entry
-            && RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(oe.upcast_ref()))).unwrap_or(true) {
-                oe.set_text(&fmt_offset(tcfg.offset));
-            }
+            && RootExt::focus(&a.win)
+                .as_ref()
+                .map(|w| !is_descendant(Some(w), Some(oe.upcast_ref())))
+                .unwrap_or(true)
+        {
+            oe.set_text(&fmt_offset(tcfg.offset));
+        }
         if let Some(ref ue) = a.tab_url_entry
-            && RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(ue.upcast_ref()))).unwrap_or(true) {
-                ue.set_text(&tcfg.songsterr_url);
-            }
+            && RootExt::focus(&a.win)
+                .as_ref()
+                .map(|w| !is_descendant(Some(w), Some(ue.upcast_ref())))
+                .unwrap_or(true)
+        {
+            ue.set_text(&tcfg.songsterr_url);
+        }
         if let Some(ref use_e) = a.tab_url_setup_entry
-            && RootExt::focus(&a.win).as_ref().map(|w| !is_descendant(Some(w), Some(use_e.upcast_ref()))).unwrap_or(true) {
-                use_e.set_text(&tcfg.songsterr_url);
-            }
+            && RootExt::focus(&a.win)
+                .as_ref()
+                .map(|w| !is_descendant(Some(w), Some(use_e.upcast_ref())))
+                .unwrap_or(true)
+        {
+            use_e.set_text(&tcfg.songsterr_url);
+        }
         let has_url = !tcfg.songsterr_url.trim().is_empty();
         if let Some(ref b) = a.tab_open_url_btn {
             b.set_sensitive(has_url);
@@ -245,54 +277,74 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         )
     };
 
-    if loaded && parts_open
-        && let (Some(list), Some(sc)) = (parts_list_opt, score_opt) {
-            clear_box(&list);
-            for pt in &sc.parts {
-                let ib = Button::new();
-                ib.add_css_class("tab-part-item");
-                if pt.index == part_idx {
-                    ib.add_css_class("tab-part-active");
-                }
-                ib.set_focusable(false);
-                ib.set_focus_on_click(false);
-                let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                let nm = Label::builder().label(format!("{}. {}", pt.index + 1, pt.name)).xalign(0.0).hexpand(true).build();
-                row.append(&nm);
-                if pt.is_fretted && !pt.tuning_labels.is_empty() {
-                    let labels = gp_parser::transpose_tuning_labels(pt, transpose);
-                    let meta = Label::builder().label(gp_parser::format_tuning_short(&labels)).build();
-                    meta.add_css_class("tab-part-meta");
-                    row.append(&meta);
-                }
-                ib.set_child(Some(&row));
-                let app_c = app.clone();
-                let pi = pt.index;
-                ib.connect_clicked(move |_| {
-                    {
-                        let mut a = app_c.borrow_mut();
-                        a.tab_parts_open = false;
-                        select_active_tabs_part(&mut a, pi);
-                    }
-                    refresh_tabs_widgets(&app_c);
-                });
-                list.append(&ib);
+    if loaded
+        && parts_open
+        && let (Some(list), Some(sc)) = (parts_list_opt, score_opt)
+    {
+        clear_box(&list);
+        for pt in &sc.parts {
+            let ib = Button::new();
+            ib.add_css_class("tab-part-item");
+            if pt.index == part_idx {
+                ib.add_css_class("tab-part-active");
             }
+            ib.set_focusable(false);
+            ib.set_focus_on_click(false);
+            let row = gtk4::Box::new(Orientation::Horizontal, 6);
+            let nm = Label::builder()
+                .label(format!("{}. {}", pt.index + 1, pt.name))
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            row.append(&nm);
+            if pt.is_fretted && !pt.tuning_labels.is_empty() {
+                let labels = gp_parser::transpose_tuning_labels(pt, transpose);
+                let meta = Label::builder()
+                    .label(gp_parser::format_tuning_short(&labels))
+                    .build();
+                meta.add_css_class("tab-part-meta");
+                row.append(&meta);
+            }
+            ib.set_child(Some(&row));
+            let app_c = app.clone();
+            let pi = pt.index;
+            ib.connect_clicked(move |_| {
+                {
+                    let mut a = app_c.borrow_mut();
+                    a.tab_parts_open = false;
+                    select_active_tabs_part(&mut a, pi);
+                }
+                refresh_tabs_widgets(&app_c);
+            });
+            list.append(&ib);
         }
+    }
 
     if loaded && settings_open {
         let abox_opt = app.borrow().tab_anchors_box.clone();
         if let Some(abox) = abox_opt {
             clear_box(&abox);
             if tcfg.sync_anchors.is_empty() {
-                let empty = Label::builder().label("No sync anchors yet").xalign(0.5).hexpand(true).build();
+                let empty = Label::builder()
+                    .label("No sync anchors yet")
+                    .xalign(0.5)
+                    .hexpand(true)
+                    .build();
                 empty.add_css_class("edit-empty");
                 abox.append(&empty);
             } else {
                 for anc in &tcfg.sync_anchors {
                     let row = gtk4::Box::new(Orientation::Horizontal, 6);
                     let lbl = Label::builder()
-                        .label(format!("Bar {}{}", anc.bar, if anc.pass > 1 { format!(" (pass {})", anc.pass) } else { String::new() }))
+                        .label(format!(
+                            "Bar {}{}",
+                            anc.bar,
+                            if anc.pass > 1 {
+                                format!(" (pass {})", anc.pass)
+                            } else {
+                                String::new()
+                            }
+                        ))
                         .xalign(0.0)
                         .hexpand(true)
                         .build();
@@ -321,8 +373,14 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                                         recompute_tab_slots(&mut a);
                                     }
                                     Err(e) => {
-                                        eprintln!("failed to remove Sync Anchor for '{}': {e}", slug);
-                                        set_tab_status(&a, &format!("Failed to remove Sync Anchor: {e}"));
+                                        eprintln!(
+                                            "failed to remove Sync Anchor for '{}': {e}",
+                                            slug
+                                        );
+                                        set_tab_status(
+                                            &a,
+                                            &format!("Failed to remove Sync Anchor: {e}"),
+                                        );
                                     }
                                 }
                             }
@@ -339,7 +397,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
 
 pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
     let win = app.borrow().win.clone();
-    let dialog = FileDialog::builder().title("Choose Guitar Pro Tabs").build();
+    let dialog = FileDialog::builder()
+        .title("Choose Guitar Pro Tabs")
+        .build();
     let filter = FileFilter::new();
     filter.set_name(Some("Guitar Pro (*.gp, *.gpx, *.gp5, *.gp4, *.gp3)"));
     for ext in SUPPORTED_TAB_EXTS {
@@ -352,34 +412,35 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
     let app_c = app.clone();
     dialog.open(Some(&win), gio::Cancellable::NONE, move |res| {
         if let Ok(file) = res
-            && let Some(path) = file.path() {
-                let err_opt = {
-                    let mut a = app_c.borrow_mut();
-                    if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
-                        match a.catalog.import_song_tab_file(&slug, &path) {
-                            Ok(updated) => {
-                                if let Some(ref mut sm) = a.song {
-                                    sm.tabs = updated;
-                                }
-                                set_tab_status(&a, "");
-                                load_song_tabs_state(&mut a, true);
-                                None
+            && let Some(path) = file.path()
+        {
+            let err_opt = {
+                let mut a = app_c.borrow_mut();
+                if let Some(slug) = a.song.as_ref().map(|s| s.slug.clone()) {
+                    match a.catalog.import_song_tab_file(&slug, &path) {
+                        Ok(updated) => {
+                            if let Some(ref mut sm) = a.song {
+                                sm.tabs = updated;
                             }
-                            Err(e) => {
-                                eprintln!("failed to import tab file for '{}': {e}", slug);
-                                Some(format!("Could not import Tabs: {e}"))
-                            }
+                            set_tab_status(&a, "");
+                            load_song_tabs_state(&mut a, true);
+                            None
                         }
-                    } else {
-                        None
+                        Err(e) => {
+                            eprintln!("failed to import tab file for '{}': {e}", slug);
+                            Some(format!("Could not import Tabs: {e}"))
+                        }
                     }
-                };
-                if let Some(msg) = err_opt {
-                    set_tab_status(&app_c.borrow(), &msg);
+                } else {
+                    None
                 }
-                refresh_tabs_widgets(&app_c);
-                update_window_geometry(&app_c);
+            };
+            if let Some(msg) = err_opt {
+                set_tab_status(&app_c.borrow(), &msg);
             }
+            refresh_tabs_widgets(&app_c);
+            update_window_geometry(&app_c);
+        }
     });
 }
 
@@ -423,9 +484,13 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
             b.set_visible(false);
         }
         if let Some(fw) = RootExt::focus(&a.win)
-            && is_descendant(Some(&fw), a.tabs_drawer.as_ref().map(|d| d.upcast_ref::<Widget>())) {
-                RootExt::set_focus(&a.win, None::<&Widget>);
-            }
+            && is_descendant(
+                Some(&fw),
+                a.tabs_drawer.as_ref().map(|d| d.upcast_ref::<Widget>()),
+            )
+        {
+            RootExt::set_focus(&a.win, None::<&Widget>);
+        }
     }
     {
         let a = app.borrow();
@@ -535,4 +600,3 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
         oe.set_text(&fmt_offset(shown_off));
     }
 }
-

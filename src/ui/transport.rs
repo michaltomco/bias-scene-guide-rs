@@ -96,7 +96,14 @@ pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
         } else {
             a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
         };
-        let t = (a.cur_pos + delta).clamp(0.0, if dur > 0.0 { (dur - 0.1).max(0.0) } else { 36000.0 });
+        let t = (a.cur_pos + delta).clamp(
+            0.0,
+            if dur > 0.0 {
+                (dur - 0.1).max(0.0)
+            } else {
+                36000.0
+            },
+        );
         a.cur_pos = t;
         snap_tab_clock(&mut a, Some(t));
         a.player.seek(t);
@@ -123,7 +130,10 @@ pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
                 None
             }
         } else if delta > 0 {
-            a.markers.iter().find(|m| m.time > pos + 0.25).map(|m| m.time)
+            a.markers
+                .iter()
+                .find(|m| m.time > pos + 0.25)
+                .map(|m| m.time)
         } else {
             let mut prev = None;
             for m in &a.markers {
@@ -157,7 +167,11 @@ pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
 pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
     let (scale_opt, new_v, player) = {
         let a = app.borrow();
-        (a.vol_scale.clone(), (a.player.volume() + delta).round().clamp(0.0, 100.0), a.player.clone())
+        (
+            a.vol_scale.clone(),
+            (a.player.volume() + delta).round().clamp(0.0, 100.0),
+            a.player.clone(),
+        )
     };
     if let Some(sc) = scale_opt {
         sc.set_value(new_v);
@@ -215,7 +229,6 @@ pub(super) fn refresh_instrument_vol_widgets(a: &mut App) {
         ic.queue_draw();
     }
 }
-
 
 pub(super) fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState) {
     match st {
@@ -297,7 +310,9 @@ pub(super) fn adjust_instrument_volume(app: &Rc<RefCell<App>>, delta: f64) {
         a.inst_audio.request_refresh();
         return;
     }
-    let new_v = (a.inst_vol_pct + delta).round().clamp(0.0, MAX_INSTRUMENT_PCT);
+    let new_v = (a.inst_vol_pct + delta)
+        .round()
+        .clamp(0.0, MAX_INSTRUMENT_PCT);
     a.inst_vol_pct = new_v;
     if a.inst_vol_muted && new_v > 0.5 {
         a.inst_vol_muted = false;
@@ -323,7 +338,10 @@ pub(super) fn format_transpose_semitones(semitones: i32) -> String {
 }
 
 pub(super) fn parse_transpose_input(s: &str) -> Option<i32> {
-    s.trim().parse::<i32>().ok().map(crate::mpv::clamp_transpose)
+    s.trim()
+        .parse::<i32>()
+        .ok()
+        .map(crate::mpv::clamp_transpose)
 }
 
 pub(super) fn refresh_transpose_btn_style(a: &App) {
@@ -424,7 +442,10 @@ pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
         if avail.len() <= 1 {
             return;
         }
-        let idx = avail.iter().position(|m| *m == a.cur_mode.as_str()).unwrap_or(0) as i32;
+        let idx = avail
+            .iter()
+            .position(|m| *m == a.cur_mode.as_str())
+            .unwrap_or(0) as i32;
         let nxt = avail[(idx + delta).rem_euclid(avail.len() as i32) as usize];
         if nxt != "full" {
             a.mix_inst = nxt.strip_prefix("no_").unwrap_or(nxt).to_string();
@@ -435,10 +456,9 @@ pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
         refresh_player_widgets(&a);
         (Some(nxt.to_string()), a.rec_open)
     };
-    if rec_open
-        && let Some(nxt) = nxt_opt {
-            request_rec_mix_decode(app, &nxt, false);
-        }
+    if rec_open && let Some(nxt) = nxt_opt {
+        request_rec_mix_decode(app, &nxt, false);
+    }
 }
 
 pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {
@@ -637,7 +657,6 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
     }
 }
 
-
 pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {
     let vol = {
         let mut a = app.borrow_mut();
@@ -679,7 +698,6 @@ pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
 // Record drawer helpers (merged BIAS Loop Recorder)
 // =========================================================================
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,5 +737,4 @@ mod tests {
         assert_eq!(parse_transpose_input("2 semitones"), None);
         assert_eq!(parse_transpose_input("999999999999"), None);
     }
-
 }

@@ -9,16 +9,16 @@ use crate::audio_io::{
     WetSubscription,
 };
 use crate::audio_settings::AudioMixSettings;
-use crate::practice_groove::{analyze_groove_stereo, GrooveAnalysis};
+use crate::practice_groove::{GrooveAnalysis, analyze_groove_stereo};
 use crate::prefs::clamp_practice_latency_ms;
-use crate::rec_audio::{make_click, MetronomeSound, WaveformPeaks};
+use crate::rec_audio::{MetronomeSound, WaveformPeaks, make_click};
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -388,8 +388,8 @@ impl PassAudio {
                 Ok(count)
             }
             PassAudio::TempFile { file, .. } => {
-                let mut f = File::open(file.path())
-                    .map_err(|e| format!("open practice temp file: {e}"))?;
+                let mut f =
+                    File::open(file.path()).map_err(|e| format!("open practice temp file: {e}"))?;
                 let byte_offset = (start_frame * CHANNELS * 2) as u64;
                 f.seek(SeekFrom::Start(byte_offset))
                     .map_err(|e| format!("seek practice temp file: {e}"))?;
@@ -885,9 +885,9 @@ impl BackingSource for ClaxonBackingSource {
         while written < want_frames {
             let avail_frames = (self.pending.len() - self.pending_pos) / CHANNELS;
             if avail_frames == 0 {
-                let target = self.base_start_frame.saturating_add(
-                    self.cursor_frame.saturating_add(written) as u64,
-                );
+                let target = self
+                    .base_start_frame
+                    .saturating_add(self.cursor_frame.saturating_add(written) as u64);
                 if !self.refill(target)? {
                     break;
                 }
@@ -1133,9 +1133,7 @@ impl PracticeSession {
 
     /// Hook for Speed Ramp: returns the locked playback speed during capture.
     pub fn locked_speed(&self) -> Option<f64> {
-        self.active_capture
-            .as_ref()
-            .map(|c| c.config.locked.speed)
+        self.active_capture.as_ref().map(|c| c.config.locked.speed)
     }
 
     #[allow(dead_code)]
@@ -1180,7 +1178,8 @@ impl PracticeSession {
         let mut events = Vec::new();
         self.active_review = None;
         self.store.on_song_switch(&config.song_slug);
-        config.locked = LockedPlaybackSettings::clamped(config.locked.speed, config.locked.transpose);
+        config.locked =
+            LockedPlaybackSettings::clamped(config.locked.speed, config.locked.transpose);
 
         let resolved_scope = match &config.scope {
             PracticeScope::Loop {
@@ -1297,7 +1296,11 @@ impl PracticeSession {
             events.extend(self.finalize_capture(CaptureStopReason::BiasDisconnected, true));
         }
         let msg = BIAS_UNAVAILABLE_BANNER.to_string();
-        if self.state != (EngineState::BiasUnavailable { message: msg.clone() }) {
+        if self.state
+            != (EngineState::BiasUnavailable {
+                message: msg.clone(),
+            })
+        {
             self.state = EngineState::BiasUnavailable {
                 message: msg.clone(),
             };
@@ -1340,7 +1343,9 @@ impl PracticeSession {
             if cap.count_in_remaining == 0 {
                 let start_s = cap.resolved_scope.start_s();
                 events.push(PracticeEvent::CountInComplete);
-                events.push(PracticeEvent::SceneCue { song_pos_s: start_s });
+                events.push(PracticeEvent::SceneCue {
+                    song_pos_s: start_s,
+                });
                 self.state = EngineState::Capturing {
                     scope_is_loop: cap.resolved_scope.is_loop(),
                     pass_index: cap.completed_this_capture,
@@ -1638,8 +1643,8 @@ impl PracticeSession {
             frame: clamped,
             total_frames: rev.total_frames,
         };
-        let song_pos_s = rev.scope.start_s()
-            + (clamped as f64 / SAMPLE_RATE as f64) * rev.locked.speed;
+        let song_pos_s =
+            rev.scope.start_s() + (clamped as f64 / SAMPLE_RATE as f64) * rev.locked.speed;
         Ok(vec![
             PracticeEvent::ReviewFrame {
                 frame: clamped,
@@ -1703,7 +1708,9 @@ impl PracticeSession {
 
         let want = chunk_frames.min(rev.total_frames - rev.cursor_frame);
         rev.scratch_mix.resize(want * CHANNELS, 0.0);
-        let got_mix = rev.backing.read_frames(&mut rev.scratch_mix[..want * CHANNELS])?;
+        let got_mix = rev
+            .backing
+            .read_frames(&mut rev.scratch_mix[..want * CHANNELS])?;
         if got_mix < want {
             for s in &mut rev.scratch_mix[got_mix * CHANNELS..want * CHANNELS] {
                 *s = 0.0;
@@ -1732,8 +1739,8 @@ impl PracticeSession {
         rev.cursor_frame += want;
 
         let mut events = Vec::new();
-        let song_pos_s = rev.scope.start_s()
-            + (rev.cursor_frame as f64 / SAMPLE_RATE as f64) * rev.locked.speed;
+        let song_pos_s =
+            rev.scope.start_s() + (rev.cursor_frame as f64 / SAMPLE_RATE as f64) * rev.locked.speed;
         events.push(PracticeEvent::ReviewFrame {
             frame: rev.cursor_frame,
             total_frames: rev.total_frames,
@@ -1921,7 +1928,8 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
         count_in_next_beat_idx = 1;
     }
 
-    let send_ev = |ev: PracticeEvent| -> bool { p.msg_tx.send(CaptureWorkerMsg::Event(ev)).is_ok() };
+    let send_ev =
+        |ev: PracticeEvent| -> bool { p.msg_tx.send(CaptureWorkerMsg::Event(ev)).is_ok() };
 
     let mut stop_reason = CaptureStopReason::UserStopped;
     let mut allow_partial_salvage = true;
@@ -2019,7 +2027,9 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                     // Continuous backing alignment: NO rewind on non-silent pre-roll exit!
                     if count_in_remaining == 0 {
                         if !send_ev(PracticeEvent::CountInComplete)
-                            || !send_ev(PracticeEvent::SceneCue { song_pos_s: start_s })
+                            || !send_ev(PracticeEvent::SceneCue {
+                                song_pos_s: start_s,
+                            })
                             || !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
                                 scope_is_loop: is_loop,
                                 pass_index: completed_passes,
@@ -2175,13 +2185,13 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
                                 .iter()
                                 .position(|&t| t >= start_s - 1e-6)
                                 .unwrap_or(p.config.beat_times_song_s.len());
-                            if !send_ev(PracticeEvent::SceneCue { song_pos_s: start_s })
-                                || !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
-                                    scope_is_loop: true,
-                                    pass_index: completed_passes,
-                                    frames_captured: 0,
-                                }))
-                            {
+                            if !send_ev(PracticeEvent::SceneCue {
+                                song_pos_s: start_s,
+                            }) || !send_ev(PracticeEvent::StateChanged(EngineState::Capturing {
+                                scope_is_loop: true,
+                                pass_index: completed_passes,
+                                frames_captured: 0,
+                            })) {
                                 allow_partial_salvage = false;
                                 break 'capture;
                             }
@@ -2214,8 +2224,7 @@ fn run_capture_worker(mut p: CaptureWorkerParams) {
         && partial_frames >= MIN_SAVED_PASS_FRAMES
         && (!is_loop || completed_passes == 0);
     if should_salvage {
-        let override_end_s =
-            start_s + (partial_frames as f64 / SAMPLE_RATE as f64) * locked.speed;
+        let override_end_s = start_s + (partial_frames as f64 / SAMPLE_RATE as f64) * locked.speed;
         match build_worker_pass(
             &p.resolved_scope,
             locked,
@@ -2402,16 +2411,19 @@ impl PracticeRecEngine {
         self.session.locked_speed()
     }
 
-    pub fn start_capture(&mut self, mut config: CaptureConfig) -> Result<Vec<PracticeEvent>, String> {
+    pub fn start_capture(
+        &mut self,
+        mut config: CaptureConfig,
+    ) -> Result<Vec<PracticeEvent>, String> {
         let _ = self.stop_capture_worker();
         self.stop_review_stream();
 
         let sub = match self.wet_hub.subscribe() {
             Ok(s) => s,
             Err(_) => {
-                return Ok(self.session.process_wet_event(WetEvent::StatusChanged(
-                    BiasPortStatus::Unavailable,
-                )));
+                return Ok(self
+                    .session
+                    .process_wet_event(WetEvent::StatusChanged(BiasPortStatus::Unavailable)));
             }
         };
 
@@ -2544,7 +2556,9 @@ impl PracticeRecEngine {
             return Ok(Vec::new());
         };
         let events = self.session.step_review(stream.as_mut(), chunk_frames)?;
-        if events.iter().any(|e| matches!(e, PracticeEvent::ReviewEnded))
+        if events
+            .iter()
+            .any(|e| matches!(e, PracticeEvent::ReviewEnded))
             && let Some(mut s) = self.playback_stream.take()
         {
             s.stop();
@@ -2567,9 +2581,7 @@ impl PracticeRecEngine {
                 }
             }
         }
-        if finished
-            && let Some(mut worker) = self.capture_worker.take()
-        {
+        if finished && let Some(mut worker) = self.capture_worker.take() {
             worker.request_stop_and_join();
         }
         out
@@ -2629,7 +2641,10 @@ impl FfmpegBackingSource {
             0.0
         };
         let pitch = 2.0f64.powf(self.locked.transpose as f64 / 12.0);
-        let filter = format!("rubberband=tempo={:.6}:pitch={:.6}", self.locked.speed, pitch);
+        let filter = format!(
+            "rubberband=tempo={:.6}:pitch={:.6}",
+            self.locked.speed, pitch
+        );
 
         let mut cmd = std::process::Command::new("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error"]);
@@ -2733,7 +2748,7 @@ impl Drop for FfmpegBackingSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_io::{FakeAudioIo, CHUNK_FRAMES};
+    use crate::audio_io::{CHUNK_FRAMES, FakeAudioIo};
 
     fn mk_temp_dir(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(
@@ -2827,7 +2842,10 @@ mod tests {
         assert_eq!(short_audio.storage_kind(), PassStorageKind::Ram);
         assert!(short_audio.temp_path().is_none());
         let mut read_buf = Vec::new();
-        assert_eq!(short_audio.read_frames_f32(10, 5, &mut read_buf).unwrap(), 5);
+        assert_eq!(
+            short_audio.read_frames_f32(10, 5, &mut read_buf).unwrap(),
+            5
+        );
         assert_eq!(read_buf.len(), 10);
 
         // > 60 s (61 s = 2,928,000 frames) uses RAII temp PCM file and deletes on drop.
@@ -2848,7 +2866,10 @@ mod tests {
             assert!((slice[0] - 0.125).abs() < 1e-3);
             p
         };
-        assert!(!temp_path.exists(), "temp pass file must be deleted on Drop");
+        assert!(
+            !temp_path.exists(),
+            "temp pass file must be deleted on Drop"
+        );
 
         // Startup stale sweep removes orphaned fretline-practice-pass-*.pcm files only.
         let stale = dir.join(format!("{TEMP_FILE_PREFIX}999-1.pcm"));
@@ -2875,9 +2896,10 @@ mod tests {
         for i in 1..=4 {
             let pcm = burst_stereo(pass_frames, 0.1 * i as f32);
             let evs = session.process_wet_event(WetEvent::Frames(Arc::from(pcm)));
-            assert!(evs
-                .iter()
-                .any(|e| matches!(e, PracticeEvent::PassCompleted { .. })));
+            assert!(
+                evs.iter()
+                    .any(|e| matches!(e, PracticeEvent::PassCompleted { .. }))
+            );
         }
 
         // Only latest 3 passes retained, relabeled Pass 1..Pass 3, monotonic IDs 2, 3, 4.
@@ -2970,9 +2992,13 @@ mod tests {
             (3.0 * SAMPLE_RATE as f64) as usize,
             0.3,
         ))));
-        assert!(evs
-            .iter()
-            .any(|e| matches!(e, PracticeEvent::CaptureStopped { reason: CaptureStopReason::SongEnded, .. })));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            PracticeEvent::CaptureStopped {
+                reason: CaptureStopReason::SongEnded,
+                ..
+            }
+        )));
         assert_eq!(session.store().len(), 1);
         assert_eq!(
             session.store().passes()[0].scope,
@@ -3006,16 +3032,17 @@ mod tests {
         )));
 
         // Reconnect clears banner and returns to Idle.
-        let rec_evs =
-            session.process_wet_event(WetEvent::StatusChanged(BiasPortStatus::Ready {
-                out_1: "BIAS FX 2_x64:out_1".to_string(),
-                out_2: "BIAS FX 2_x64:out_2".to_string(),
-            }));
+        let rec_evs = session.process_wet_event(WetEvent::StatusChanged(BiasPortStatus::Ready {
+            out_1: "BIAS FX 2_x64:out_1".to_string(),
+            out_2: "BIAS FX 2_x64:out_2".to_string(),
+        }));
         assert_eq!(session.state(), &EngineState::Idle);
         assert_eq!(session.bias_banner(), None);
-        assert!(rec_evs
-            .iter()
-            .any(|e| matches!(e, PracticeEvent::BiasStatusBanner { message: None })));
+        assert!(
+            rec_evs
+                .iter()
+                .any(|e| matches!(e, PracticeEvent::BiasStatusBanner { message: None }))
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3034,21 +3061,28 @@ mod tests {
             session.state(),
             EngineState::CountIn { silent: true, .. }
         ));
-        assert!(start_evs
-            .iter()
-            .any(|e| matches!(e, PracticeEvent::CountInTick { beat_index: 0, silent: true, .. })));
+        assert!(start_evs.iter().any(|e| matches!(
+            e,
+            PracticeEvent::CountInTick {
+                beat_index: 0,
+                silent: true,
+                ..
+            }
+        )));
 
         // Feed 1 s count-in + 2 s loop = 3 s total; captured pass must be exactly 2 s.
         let evs = session.process_wet_event(WetEvent::Frames(Arc::from(burst_stereo(
             (3 * SAMPLE_RATE) as usize,
             0.25,
         ))));
-        assert!(evs
-            .iter()
-            .any(|e| matches!(e, PracticeEvent::CountInComplete)));
-        assert!(evs
-            .iter()
-            .any(|e| matches!(e, PracticeEvent::SceneCue { .. })));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, PracticeEvent::CountInComplete))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, PracticeEvent::SceneCue { .. }))
+        );
         assert_eq!(session.store().len(), 1);
         assert!((session.store().passes()[0].duration_s - 2.0).abs() < 0.001);
 
@@ -3086,7 +3120,10 @@ mod tests {
 
         // Start review with Solo Mix and verify output matches no_bass (0.4).
         let review_offset = fake_io.playback_frames().len();
-        engine.session_mut().mixer_mut().set_solo_mode(SoloMode::Mix);
+        engine
+            .session_mut()
+            .mixer_mut()
+            .set_solo_mode(SoloMode::Mix);
         engine.start_review("no_bass").unwrap();
         engine.step_review(16).unwrap();
         assert_eq!(engine.session().review_cursor_frame(), Some(16));
@@ -3170,19 +3207,19 @@ mod tests {
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
         let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
-        engine.start_capture(loop_config("drop-test", 0.0, 2.0)).unwrap();
+        engine
+            .start_capture(loop_config("drop-test", 0.0, 2.0))
+            .unwrap();
         assert!(engine.is_capture_worker_active());
 
         fake_io.simulate_port_loss("BIAS FX 2 disappeared");
         let mut saw_banner = false;
         for _ in 0..50 {
             let evs = engine.drain_wet_events();
-            if evs.iter().any(|e| {
-                matches!(
-                    e,
-                    PracticeEvent::BiasStatusBanner { message: Some(_) }
-                )
-            }) {
+            if evs
+                .iter()
+                .any(|e| matches!(e, PracticeEvent::BiasStatusBanner { message: Some(_) }))
+            {
                 saw_banner = true;
                 break;
             }
@@ -3269,7 +3306,10 @@ mod tests {
         assert_eq!(engine.session().store().len(), 1);
         engine.stop_capture();
 
-        engine.session_mut().mixer_mut().set_solo_mode(SoloMode::Mix);
+        engine
+            .session_mut()
+            .mixer_mut()
+            .set_solo_mode(SoloMode::Mix);
         engine.start_review("no_bass").unwrap();
 
         // Full volume: 0.8 * 1.0 = 0.8
@@ -3327,9 +3367,11 @@ mod tests {
         assert!(played.iter().all(|&s| (s - 0.35).abs() < 1e-5));
 
         let stop_evs = engine.stop_capture();
-        assert!(stop_evs
-            .iter()
-            .any(|e| matches!(e, PracticeEvent::PassCompleted { .. })));
+        assert!(
+            stop_evs
+                .iter()
+                .any(|e| matches!(e, PracticeEvent::PassCompleted { .. }))
+        );
         assert_eq!(engine.session().store().len(), 1);
     }
 
@@ -3377,7 +3419,10 @@ mod tests {
                 .iter()
                 .fold(0.0f32, |acc, &s| acc.max(s.abs()))
         };
-        assert!(peak_in(0, 1024) > 0.05, "expected Count-In beat 0 click energy");
+        assert!(
+            peak_in(0, 1024) > 0.05,
+            "expected Count-In beat 0 click energy"
+        );
         assert!(
             peak_in(ci_beat_frames, 1024) > 0.05,
             "expected Count-In beat 1 click energy"
@@ -3553,7 +3598,9 @@ mod tests {
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
         let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
-        engine.start_capture(loop_config("cap-vol", 4.0, 5.0)).unwrap();
+        engine
+            .start_capture(loop_config("cap-vol", 4.0, 5.0))
+            .unwrap();
 
         let wait_for_len = |target_frames: usize| {
             for _ in 0..100 {

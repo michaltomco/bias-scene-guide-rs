@@ -138,10 +138,8 @@ impl TunerEngine {
                 if stop_flag.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                let mut stream = capture.open_capture(
-                    CaptureSource::DryDiMono { override_port },
-                    HOP_48K,
-                )?;
+                let mut stream =
+                    capture.open_capture(CaptureSource::DryDiMono { override_port }, HOP_48K)?;
                 let cancel = stream.stop_handle();
                 {
                     let mut inner = inner_ref.lock().unwrap();
@@ -222,15 +220,17 @@ impl TunerEngine {
             {
                 let mut inner = inner_ref.lock().unwrap();
                 if let Some(ref f) = inner.stop_flag
-                    && Arc::ptr_eq(f, &stop_flag) {
-                        inner.stop_flag = None;
-                        inner.stream_stop = None;
-                    }
+                    && Arc::ptr_eq(f, &stop_flag)
+                {
+                    inner.stop_flag = None;
+                    inner.stream_stop = None;
+                }
             }
             if let Err(err) = res
-                && !stop_flag.load(Ordering::Acquire) {
-                    emit(TunerUpdate::Error(err));
-                }
+                && !stop_flag.load(Ordering::Acquire)
+            {
+                emit(TunerUpdate::Error(err));
+            }
         });
     }
 }
@@ -274,7 +274,11 @@ impl DiFilter {
     }
 
     fn process_sample(&mut self, sample: f32) -> (f32, f32) {
-        let x = if sample.is_finite() { sample as f64 } else { 0.0 };
+        let x = if sample.is_finite() {
+            sample as f64
+        } else {
+            0.0
+        };
         let dc = x - self.dc_prev_x + 0.9985 * self.dc_prev_y;
         self.dc_prev_x = x;
         self.dc_prev_y = dc;
@@ -452,7 +456,12 @@ impl PitchTracker {
         }
     }
 
-    pub fn update(&mut self, hop_dc: &[f32], yin_est: Option<(f64, f64)>, a4_hz: f64) -> TunerUpdate {
+    pub fn update(
+        &mut self,
+        hop_dc: &[f32],
+        yin_est: Option<(f64, f64)>,
+        a4_hz: f64,
+    ) -> TunerUpdate {
         let mut sq_sum = 0.0f64;
         let mut peak = 0.0f64;
         for &s in hop_dc {
@@ -488,76 +497,81 @@ impl PitchTracker {
         }
 
         if self.gate_open
-            && let Some((freq, _conf)) = yin_est {
-                let raw_midi = 69.0 + 12.0 * (freq / a4_hz.clamp(MIN_A4_HZ, MAX_A4_HZ)).log2();
-                let need_snap = match self.smoothed_midi {
-                    None => true,
-                    Some(cur) => (raw_midi - cur).abs() > 0.45,
-                };
+            && let Some((freq, _conf)) = yin_est
+        {
+            let raw_midi = 69.0 + 12.0 * (freq / a4_hz.clamp(MIN_A4_HZ, MAX_A4_HZ)).log2();
+            let need_snap = match self.smoothed_midi {
+                None => true,
+                Some(cur) => (raw_midi - cur).abs() > 0.45,
+            };
 
-                if need_snap {
-                    if let Some(cand) = self.pending_midi {
-                        if (raw_midi - cand).abs() <= 0.35 {
-                            let snapped = 0.5 * (cand + raw_midi);
-                            self.smoothed_midi = Some(snapped);
-                            self.pending_midi = None;
-                            self.median_ring = [cand, raw_midi, raw_midi];
-                            self.median_len = 3;
-                            self.median_idx = 0;
-                            self.last_freq_hz = Some(midi_to_freq(snapped, a4_hz));
-                            self.frames_since_lock = 0;
-                            return TunerUpdate::Reading {
-                                pitch: self.last_freq_hz.map(|f| freq_to_note(f, a4_hz)),
-                                active: true,
-                                level: self.level,
-                            };
-                        } else {
-                            self.pending_midi = Some(raw_midi);
-                        }
+            if need_snap {
+                if let Some(cand) = self.pending_midi {
+                    if (raw_midi - cand).abs() <= 0.35 {
+                        let snapped = 0.5 * (cand + raw_midi);
+                        self.smoothed_midi = Some(snapped);
+                        self.pending_midi = None;
+                        self.median_ring = [cand, raw_midi, raw_midi];
+                        self.median_len = 3;
+                        self.median_idx = 0;
+                        self.last_freq_hz = Some(midi_to_freq(snapped, a4_hz));
+                        self.frames_since_lock = 0;
+                        return TunerUpdate::Reading {
+                            pitch: self.last_freq_hz.map(|f| freq_to_note(f, a4_hz)),
+                            active: true,
+                            level: self.level,
+                        };
                     } else {
                         self.pending_midi = Some(raw_midi);
                     }
-                    // While waiting for confirmation of a new note, hold previous reading if any
-                    // without clearing the pending candidate we just recorded.
-                    self.frames_since_lock = self.frames_since_lock.saturating_add(1);
-                    let held = if self.frames_since_lock <= HOLD_FRAMES {
-                        self.last_freq_hz.map(|f| freq_to_note(f, a4_hz))
-                    } else {
-                        self.last_freq_hz = None;
-                        self.smoothed_midi = None;
-                        self.median_len = 0;
-                        self.median_idx = 0;
-                        None
-                    };
-                    return TunerUpdate::Reading {
-                        pitch: held,
-                        active: false,
-                        level: self.level,
-                    };
-                }
-
-                // Stable tracking within 45 cents of current note
-                self.pending_midi = None;
-                self.median_ring[self.median_idx] = raw_midi;
-                self.median_idx = (self.median_idx + 1) % 3;
-                self.median_len = (self.median_len + 1).min(3);
-                let med = if self.median_len >= 3 {
-                    median3(self.median_ring[0], self.median_ring[1], self.median_ring[2])
                 } else {
-                    raw_midi
+                    self.pending_midi = Some(raw_midi);
+                }
+                // While waiting for confirmation of a new note, hold previous reading if any
+                // without clearing the pending candidate we just recorded.
+                self.frames_since_lock = self.frames_since_lock.saturating_add(1);
+                let held = if self.frames_since_lock <= HOLD_FRAMES {
+                    self.last_freq_hz.map(|f| freq_to_note(f, a4_hz))
+                } else {
+                    self.last_freq_hz = None;
+                    self.smoothed_midi = None;
+                    self.median_len = 0;
+                    self.median_idx = 0;
+                    None
                 };
-                let cur = self.smoothed_midi.unwrap_or(med);
-                let next = cur + 0.28 * (med - cur);
-                self.smoothed_midi = Some(next);
-                let smoothed_freq = midi_to_freq(next, a4_hz);
-                self.last_freq_hz = Some(smoothed_freq);
-                self.frames_since_lock = 0;
                 return TunerUpdate::Reading {
-                    pitch: Some(freq_to_note(smoothed_freq, a4_hz)),
-                    active: true,
+                    pitch: held,
+                    active: false,
                     level: self.level,
                 };
             }
+
+            // Stable tracking within 45 cents of current note
+            self.pending_midi = None;
+            self.median_ring[self.median_idx] = raw_midi;
+            self.median_idx = (self.median_idx + 1) % 3;
+            self.median_len = (self.median_len + 1).min(3);
+            let med = if self.median_len >= 3 {
+                median3(
+                    self.median_ring[0],
+                    self.median_ring[1],
+                    self.median_ring[2],
+                )
+            } else {
+                raw_midi
+            };
+            let cur = self.smoothed_midi.unwrap_or(med);
+            let next = cur + 0.28 * (med - cur);
+            self.smoothed_midi = Some(next);
+            let smoothed_freq = midi_to_freq(next, a4_hz);
+            self.last_freq_hz = Some(smoothed_freq);
+            self.frames_since_lock = 0;
+            return TunerUpdate::Reading {
+                pitch: Some(freq_to_note(smoothed_freq, a4_hz)),
+                active: true,
+                level: self.level,
+            };
+        }
 
         self.frames_since_lock = self.frames_since_lock.saturating_add(1);
         self.emit_inactive(a4_hz)
@@ -646,7 +660,11 @@ mod tests {
             .collect();
         let (est, _conf) = detect_pitch_yin(&buf, WORK_SR).expect("detect weak-fundamental E1");
         let np = freq_to_note(est, DEFAULT_A4_HZ);
-        assert_eq!(np.midi, 28, "expected E1 (28), got {} ({} Hz)", np.midi, est);
+        assert_eq!(
+            np.midi, 28,
+            "expected E1 (28), got {} ({} Hz)",
+            np.midi, est
+        );
         assert_eq!(np.note_name, "E");
         assert_eq!(np.octave, 1);
         assert!(np.cents.abs() < 1.5, "cents={}", np.cents);
@@ -728,7 +746,11 @@ mod tests {
             let p = pitch.expect("should resume A2");
             assert!(active);
             assert_eq!(p.midi, 45);
-            assert!(p.cents > 0.0 && p.cents < 12.0, "expected smoothed cents, got {}", p.cents);
+            assert!(
+                p.cents > 0.0 && p.cents < 12.0,
+                "expected smoothed cents, got {}",
+                p.cents
+            );
         }
 
         // Close gate with silence; pitch holds for HOLD_FRAMES then clears
