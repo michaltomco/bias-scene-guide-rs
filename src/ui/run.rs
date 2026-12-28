@@ -328,6 +328,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tuner_drawer: None,
         tuner_canvas: None,
         tuner_ref_lbl: None,
+        playback_coord: PlaybackCoordinator::new(),
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io,
         practice_wet_hub,

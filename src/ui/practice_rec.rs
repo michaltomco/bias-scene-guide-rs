@@ -50,6 +50,7 @@ pub(super) fn practice_hotkey_action(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
 pub(super) enum PlaySpaceAction {
     StopCapture,
     ToggleReviewPause,
@@ -58,6 +59,7 @@ pub(super) enum PlaySpaceAction {
 }
 
 /// Transport `▶` / `Space` hand-off rules for Play-mode Practice Recording.
+#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
 pub(super) fn play_space_handoff(
     is_capturing: bool,
     is_reviewing: bool,
@@ -114,11 +116,13 @@ pub(super) fn practice_rec_btn_state(
 }
 
 /// Guard hook for Speed Ramp / speed changes: returns `true` while capturing.
+#[allow(dead_code)] // Retained until #102 removes legacy practice speed-lock helpers.
 pub(super) fn practice_speed_lock_active(is_capturing: bool) -> bool {
     is_capturing
 }
 
 /// When Practice Recording capture is active, keep the locked speed unchanged.
+#[allow(dead_code)] // Retained until #102 removes legacy practice speed-lock helpers.
 pub(super) fn guard_practice_speed_change(
     is_capturing: bool,
     locked_speed: Option<f64>,
@@ -369,6 +373,7 @@ pub(super) fn is_practice_review_paused(a: &App) -> bool {
         .is_some_and(|e| e.snapshot().is_review_paused())
 }
 
+#[allow(dead_code)] // Retained until #102 removes legacy practice speed-lock helpers.
 pub(super) fn app_practice_speed_lock_active(a: &App) -> bool {
     let capturing = is_practice_capturing(a);
     let eng_locked = a
@@ -686,6 +691,7 @@ pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
     }
 }
 
+#[allow(dead_code)] // Retained until #102 removes legacy practice hand-off helpers.
 pub(super) fn stop_practice_review_and_resume_mpv(app: &Rc<RefCell<App>>) {
     {
         let mut a = app.borrow_mut();

@@ -478,6 +478,7 @@ impl MpvPlayer {
         }
     }
 
+    #[allow(dead_code)] // Retained until #102 removes legacy transport helpers.
     pub fn toggle_play(&self) {
         let mut st = self.inner.shared.state.lock().unwrap();
         if !st.ready {
@@ -635,6 +636,7 @@ impl MpvPlayer {
         }
     }
 
+    #[allow(dead_code)] // Retained until #102 removes legacy transport helpers.
     pub fn toggle_mute(&self) -> bool {
         let mut st = self.inner.shared.state.lock().unwrap();
         st.muted = !st.muted;

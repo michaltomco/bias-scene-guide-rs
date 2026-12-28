@@ -63,19 +63,12 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             if !has_t {
                 return;
             }
-            let rec_op = {
-                let mut a = app_m.borrow_mut();
-                if mk_m != "full" {
-                    a.mix_inst = mk_m.strip_prefix("no_").unwrap_or(&mk_m).to_string();
-                }
-                a.player.set_mode(&mk_m);
-                a.cur_mode = mk_m.clone();
-                refresh_player_widgets(&a);
-                a.rec_open
-            };
-            if rec_op {
-                request_rec_mix_decode(&app_m, &mk_m, false);
-            }
+            let _ = dispatch_playback(
+                &app_m,
+                PlaybackIntent::SetAudioMix {
+                    mix_mode: mk_m.clone(),
+                },
+            );
         });
         seg.append(&b);
         mode_btns.insert(mk.to_string(), b);
@@ -128,23 +121,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
             x_to_time(&a, &tl_de, ex)
         };
-        {
-            let mut a = app_de.borrow_mut();
-            cancel_loop_count_in(&mut a);
-            a.last_loop_check_pos = None;
-            if !a.rec_engine.is_running() {
-                a.rec_preview.stop();
-            }
-            a.cur_pos = target;
-            snap_tab_clock(&mut a, Some(target));
-            a.player.seek(target);
-            if let Some(ref tc) = a.tab_canvas {
-                tc.set_auto_follow(true);
-                refresh_tab_follow_btn(&a);
-            }
-            refresh_player_widgets(&a);
-        }
-        maybe_auto_switch(&app_de, true);
+        seek_to(&app_de, target, true);
     });
     let app_dc = app.clone();
     drag.connect_cancel(move |_g, _s| {
@@ -288,15 +265,15 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let (app_vv, vp_c) = (app.clone(), vol_pct.clone());
     vol_scale.connect_value_changed(move |sc| {
         let v = sc.value();
-        let a = app_vv.borrow();
-        a.player.set_volume(v);
-        a.audio_settings.set_master_volume((v / 100.0) as f32);
-        vp_c.set_text(&format!("{}%", v.round() as i32));
-        if a.player.muted() && v > 0.5 {
-            a.player.set_mute(false);
-            a.audio_settings.set_master_muted(false);
+        let should_unmute = {
+            let mut a = app_vv.borrow_mut();
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::SetVolume { volume: v });
+            vp_c.set_text(&format!("{}%", v.round() as i32));
+            a.player.muted() && v > 0.5
+        };
+        if should_unmute {
+            let _ = dispatch_playback(&app_vv, PlaybackIntent::ToggleMute);
         }
-        refresh_playback_vol_widgets(&a);
     });
     vol_box.append(&sound_play_mute_btn);
     vol_box.append(&vol_scale);
@@ -1538,29 +1515,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let tab_canvas = TabCanvas::new(
         move |target| {
             {
-                let mut a = app_ts.borrow_mut();
-                cancel_loop_count_in(&mut a);
-                a.last_loop_check_pos = None;
+                let a = app_ts.borrow();
                 RootExt::set_focus(&a.win, None::<&Widget>);
-                let dur = if a.cur_dur > 0.0 {
-                    a.cur_dur
-                } else {
-                    a.song.as_ref().map(|s| s.duration).unwrap_or(0.0)
-                };
-                let t = target.clamp(
-                    0.0,
-                    if dur > 0.0 {
-                        (dur - 0.1).max(0.0)
-                    } else {
-                        target
-                    },
-                );
-                a.cur_pos = t;
-                snap_tab_clock(&mut a, Some(t));
-                a.player.seek(t);
-                refresh_player_widgets(&a);
             }
-            maybe_auto_switch(&app_ts, true);
+            seek_to(&app_ts, target, false);
         },
         move |_f| {
             if let Ok(a) = app_tf.try_borrow() {
@@ -1664,7 +1622,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_spm = app.clone();
     sp_minus.connect_clicked(move |_| {
         let next = app_spm.borrow().loop_speed - LOOP_SPEED_STEP_PCT / 100.0;
-        set_loop_speed(&app_spm, next);
+        set_loop_speed_with_source(&app_spm, next, SpeedChangeSource::StepButton);
     });
     let loop_speed_scale = Scale::with_range(
         Orientation::Horizontal,
@@ -1688,10 +1646,16 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         if a.syncing_loop_speed.get() {
             return;
         }
-        a.loop_speed = snapped;
-        let eff = effective_playback_speed(a.loop_enabled, a.loop_speed);
-        a.player.set_speed(eff);
-        refresh_loop_speed_widgets(&a);
+        let (plan, _) = dispatch_playback_borrowed(
+            &mut a,
+            PlaybackIntent::SetLoopSpeed {
+                speed: snapped,
+                source: SpeedChangeSource::Slider,
+            },
+        );
+        if plan.speed_locked {
+            refresh_loop_speed_widgets(&a);
+        }
     });
     let sp_plus = Button::with_label("+");
     sp_plus.add_css_class("loop-nudge");
@@ -1700,7 +1664,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_spp = app.clone();
     sp_plus.connect_clicked(move |_| {
         let next = app_spp.borrow().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
-        set_loop_speed(&app_spp, next);
+        set_loop_speed_with_source(&app_spp, next, SpeedChangeSource::StepButton);
     });
     let loop_speed_reset_btn = Button::with_label("100%");
     loop_speed_reset_btn.add_css_class("loop-speed-val");
@@ -1708,7 +1672,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     loop_speed_reset_btn.set_focus_on_click(false);
     let app_spr = app.clone();
     loop_speed_reset_btn.connect_clicked(move |_| {
-        set_loop_speed(&app_spr, crate::mpv::DEFAULT_SPEED);
+        set_loop_speed_with_source(
+            &app_spr,
+            crate::mpv::DEFAULT_SPEED,
+            SpeedChangeSource::Reset,
+        );
     });
     loop_speed_row.append(&sp_minus);
     loop_speed_row.append(&loop_speed_scale);
