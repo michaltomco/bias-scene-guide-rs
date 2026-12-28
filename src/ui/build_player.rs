@@ -81,11 +81,46 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     lick_info_strip.add_css_class("lick-info-strip");
     lick_info_strip.set_halign(Align::Center);
     lick_info_strip.set_visible(false);
+    let lick_info_meta_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    lick_info_meta_box.set_valign(Align::Center);
+    lick_info_strip.append(&lick_info_meta_box);
+
+    let lick_strip_ab_box = gtk4::Box::new(Orientation::Horizontal, 3);
+    lick_strip_ab_box.set_valign(Align::Center);
+    let strip_set_a_btn = Button::with_label("Set A");
+    strip_set_a_btn.add_css_class("lick-chip");
+    strip_set_a_btn.set_focusable(false);
+    strip_set_a_btn.set_focus_on_click(false);
+    let app_ssa = app.clone();
+    strip_set_a_btn.connect_clicked(move |_| lick_set_loop_a(&app_ssa));
+
+    let strip_set_b_btn = Button::with_label("Set B");
+    strip_set_b_btn.add_css_class("lick-chip");
+    strip_set_b_btn.set_focusable(false);
+    strip_set_b_btn.set_focus_on_click(false);
+    let app_ssb = app.clone();
+    strip_set_b_btn.connect_clicked(move |_| lick_set_loop_b(&app_ssb));
+
+    let strip_clear_ab_btn = Button::with_label("Clear");
+    strip_clear_ab_btn.add_css_class("lick-chip");
+    strip_clear_ab_btn.set_focusable(false);
+    strip_clear_ab_btn.set_focus_on_click(false);
+    let app_sca = app.clone();
+    strip_clear_ab_btn.connect_clicked(move |_| lick_clear_loop(&app_sca));
+
+    lick_strip_ab_box.append(&strip_set_a_btn);
+    lick_strip_ab_box.append(&strip_set_b_btn);
+    lick_strip_ab_box.append(&strip_clear_ab_btn);
+    lick_info_strip.append(&lick_strip_ab_box);
     panel.append(&lick_info_strip);
     {
         let mut a = app.borrow_mut();
         a.licks.mix_bar = Some(seg.clone());
         a.licks.info_strip = Some(lick_info_strip);
+        a.licks.info_meta_box = Some(lick_info_meta_box);
+        a.licks.strip_set_a_btn = Some(strip_set_a_btn);
+        a.licks.strip_set_b_btn = Some(strip_set_b_btn);
+        a.licks.strip_clear_ab_btn = Some(strip_clear_ab_btn);
     }
 
     // Row 2: Interactive Cairo timeline
@@ -1662,13 +1697,14 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_sps = app.clone();
     loop_speed_scale.connect_value_changed(move |sc| {
         let pct = (sc.value() / LOOP_SPEED_STEP_PCT).round() * LOOP_SPEED_STEP_PCT;
-        let snapped = crate::mpv::clamp_speed(pct / 100.0);
         let Ok(mut a) = app_sps.try_borrow_mut() else {
             return;
         };
         if a.syncing_loop_speed.get() {
             return;
         }
+        let snapped =
+            crate::playback_coordinator::clamp_speed_for_mode(pct / 100.0, a.licks.in_lick_mode());
         let (plan, _) = dispatch_playback_borrowed(
             &mut a,
             PlaybackIntent::SetLoopSpeed {
@@ -1780,9 +1816,52 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                 nudge_selected_loop(&app_n, is_start, delta_beats);
             }),
             app.clone(),
-            |a| a.dropdowns.is_open(ToolbarDropdown::Looper) && a.selected_loop_id.is_some(),
+            |a| {
+                a.dropdowns.is_open(ToolbarDropdown::Looper)
+                    && (a.selected_loop_id.is_some()
+                        || (a.licks.in_lick_mode() && a.licks.ephemeral_loop.is_some()))
+            },
         );
     }
+
+    // Lick Mode ephemeral session-only A-B loop controls (shown instead of Song Loops in Lick Mode)
+    let looper_lick_ab_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    looper_lick_ab_row.set_homogeneous(true);
+    looper_lick_ab_row.set_visible(false);
+    let looper_set_a_btn = Button::with_label("Set A");
+    looper_set_a_btn.add_css_class("lick-chip");
+    looper_set_a_btn.set_focusable(false);
+    looper_set_a_btn.set_focus_on_click(false);
+    let app_lsa = app.clone();
+    looper_set_a_btn.connect_clicked(move |_| lick_set_loop_a(&app_lsa));
+
+    let looper_set_b_btn = Button::with_label("Set B");
+    looper_set_b_btn.add_css_class("lick-chip");
+    looper_set_b_btn.set_focusable(false);
+    looper_set_b_btn.set_focus_on_click(false);
+    let app_lsb = app.clone();
+    looper_set_b_btn.connect_clicked(move |_| lick_set_loop_b(&app_lsb));
+
+    let looper_clear_ab_btn = Button::with_label("Clear");
+    looper_clear_ab_btn.add_css_class("lick-chip");
+    looper_clear_ab_btn.set_focusable(false);
+    looper_clear_ab_btn.set_focus_on_click(false);
+    let app_lca = app.clone();
+    looper_clear_ab_btn.connect_clicked(move |_| lick_clear_loop(&app_lca));
+
+    looper_lick_ab_row.append(&looper_set_a_btn);
+    looper_lick_ab_row.append(&looper_set_b_btn);
+    looper_lick_ab_row.append(&looper_clear_ab_btn);
+    loop_drawer.append(&looper_lick_ab_row);
+
+    let looper_lick_hint_lbl = Label::builder()
+        .label("Full-Lick repeat (session-only A–B)")
+        .xalign(0.5)
+        .wrap(true)
+        .build();
+    looper_lick_hint_lbl.add_css_class("edit-empty");
+    looper_lick_hint_lbl.set_visible(false);
+    loop_drawer.append(&looper_lick_hint_lbl);
 
     let loop_scroll = ScrolledWindow::new();
     loop_scroll.add_css_class("edit-scroll");
@@ -2413,6 +2492,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.loop_rows_box = Some(loop_rows_box);
         a.loop_power_btn = Some(loop_power_btn);
         a.loop_power_icon = Some(loop_power_icon);
+        a.loop_ci_row = Some(loop_ci_row);
         a.loop_count_in_btn = Some(loop_count_in_btn);
         a.loop_silent_count_in_btn = Some(loop_silent_count_in_btn);
         a.loop_speed_row = Some(loop_speed_row);
@@ -2426,8 +2506,14 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.loop_start_plus_btn = Some(ap);
         a.loop_end_minus_btn = Some(bm);
         a.loop_end_plus_btn = Some(bp);
+        a.loop_add_btn = Some(loop_add_btn);
         a.loop_scene_box = Some(loop_scene_box);
         a.loop_scene_row = Some(loop_scene_row);
+        a.licks.looper_ab_row = Some(looper_lick_ab_row);
+        a.licks.looper_set_a_btn = Some(looper_set_a_btn);
+        a.licks.looper_set_b_btn = Some(looper_set_b_btn);
+        a.licks.looper_clear_ab_btn = Some(looper_clear_ab_btn);
+        a.licks.looper_hint_lbl = Some(looper_lick_hint_lbl);
         a.tabs_btn = Some(tabs_btn);
         a.tabs_icon = Some(tabs_icon);
         a.tabs_drawer = Some(tabs_drawer);

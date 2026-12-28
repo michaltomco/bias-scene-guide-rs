@@ -35,6 +35,46 @@ fn current_audio_owner(a: &App) -> AudioOwner {
 }
 
 pub(super) fn snapshot_playback_state_from_app(a: &App) -> PlaybackState {
+    if a.licks.in_lick_mode() {
+        let duration_s = if a.cur_dur > 0.0 {
+            a.cur_dur
+        } else {
+            a.licks
+                .active_lick
+                .as_ref()
+                .map(|l| l.duration_s.max(0.1))
+                .unwrap_or(0.1)
+        };
+        return PlaybackState {
+            owner: current_audio_owner(a),
+            song_slug: a
+                .licks
+                .active_lick
+                .as_ref()
+                .map(|l| format!("lick:{}", l.id)),
+            duration_s,
+            available_mixes: vec!["full".to_string()],
+            scene_marker_times: Vec::new(),
+            position_s: a.cur_pos,
+            playing: a.cur_playing,
+            mix_mode: "full".to_string(),
+            volume: a.player.volume(),
+            muted: a.player.muted(),
+            transpose: a.player.transpose(),
+            metronome_enabled: a.metronome_enabled,
+            loop_enabled: a.licks.ephemeral_loop.is_some(),
+            selected_loop_id: None,
+            loop_range: a.licks.ephemeral_loop,
+            loop_speed: a.loop_speed,
+            loop_count_in: a.loop_count_in,
+            loop_silent_count_in: a.loop_silent_count_in,
+            locked_speed: app_practice_locked_speed(a),
+            last_loop_check_pos: None,
+            rec_drawer_open: false,
+            lick_mode: true,
+            loops: Vec::new(),
+        };
+    }
     let tab_grid = if a.loop_enabled && !a.saved_loops.is_empty() {
         current_tab_beat_grid(a)
     } else {
@@ -91,6 +131,7 @@ pub(super) fn snapshot_playback_state_from_app(a: &App) -> PlaybackState {
         locked_speed: app_practice_locked_speed(a),
         last_loop_check_pos: a.last_loop_check_pos,
         rec_drawer_open: a.rec_open,
+        lick_mode: false,
         loops,
     }
 }
@@ -114,6 +155,9 @@ fn sync_app_mirror_from_coord(a: &mut App) {
     a.last_loop_check_pos = st.last_loop_check_pos;
     a.metronome_enabled = st.metronome_enabled;
     a.rec_open = st.rec_drawer_open;
+    if st.lick_mode {
+        a.licks.ephemeral_loop = st.loop_range;
+    }
 }
 
 pub(super) fn execute_playback_plan_borrowed(
@@ -136,6 +180,12 @@ pub(super) fn execute_playback_plan_borrowed(
             }
             PlaybackEffect::MpvPause => {
                 a.player.pause();
+            }
+            PlaybackEffect::MpvPauseAt { pos_s } => {
+                a.cur_pos = *pos_s;
+                a.cur_playing = false;
+                snap_tab_clock(a, Some(*pos_s));
+                a.player.pause_at(*pos_s);
             }
             PlaybackEffect::MpvSeek { pos_s } => {
                 a.cur_pos = *pos_s;

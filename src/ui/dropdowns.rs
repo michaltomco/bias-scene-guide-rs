@@ -203,7 +203,9 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
         ToolbarDropdown::Looper => {
             {
                 let mut a = app.borrow_mut();
-                ensure_song_tabs_loaded(&mut a);
+                if !a.licks.in_lick_mode() {
+                    ensure_song_tabs_loaded(&mut a);
+                }
                 update_loop_controls(&a);
             }
             rebuild_loop_rows(app);
@@ -500,14 +502,18 @@ pub(super) fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
             a.edit_scroll.as_ref().map(|s| (s, extra_h, min_h, max_h))
         }
         (ToolbarDropdown::Looper, Some((min_h, max_h))) => {
-            let scene_h = if a.setup_session.markers().is_empty() {
-                -42
+            if a.licks.in_lick_mode() {
+                None
             } else {
-                0
-            };
-            a.loop_scroll
-                .as_ref()
-                .map(|s| (s, LOOPER_DROPDOWN_EXTRA_H + scene_h, min_h, max_h))
+                let scene_h = if a.setup_session.markers().is_empty() {
+                    -42
+                } else {
+                    0
+                };
+                a.loop_scroll
+                    .as_ref()
+                    .map(|s| (s, LOOPER_DROPDOWN_EXTRA_H + scene_h, min_h, max_h))
+            }
         }
         _ => None,
     };

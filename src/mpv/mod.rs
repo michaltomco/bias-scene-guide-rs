@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use self::transport::UnixSocketMpvTransport;
 use self::worker::{MpvTransport, worker_loop};
 
-pub const MIN_SPEED: f64 = 0.5;
+pub const MIN_SPEED: f64 = 0.25;
+pub const SONG_MIN_SPEED: f64 = 0.5;
 pub const MAX_SPEED: f64 = 1.5;
 pub const DEFAULT_SPEED: f64 = 1.0;
 
@@ -681,7 +682,9 @@ mod tests {
     #[test]
     fn test_clamp_speed_bounds_and_non_finite() {
         assert_eq!(clamp_speed(1.0), 1.0);
+        assert_eq!(clamp_speed(0.25), 0.25);
         assert_eq!(clamp_speed(0.2), MIN_SPEED);
+        assert_eq!(clamp_speed(1.5), MAX_SPEED);
         assert_eq!(clamp_speed(2.5), MAX_SPEED);
         assert_eq!(clamp_speed(f64::NAN), DEFAULT_SPEED);
         assert_eq!(clamp_speed(f64::INFINITY), DEFAULT_SPEED);

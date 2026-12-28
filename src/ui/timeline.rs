@@ -169,12 +169,16 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
 
 pub(super) fn x_to_time(a: &App, area: &DrawingArea, x: f64) -> f64 {
     let w = (area.width() as f64).max(1.0);
+    let min_dur = if a.licks.in_lick_mode() { 0.1 } else { 1.0 };
     let dur = (if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(1.0)
+        a.setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(min_dur)
     })
-    .max(1.0);
+    .max(min_dur);
     let tw = (w - 2.0 * TIMELINE_PAD).max(1.0);
     ((x - TIMELINE_PAD) / tw).clamp(0.0, 1.0) * dur
 }

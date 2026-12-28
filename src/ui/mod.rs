@@ -479,6 +479,7 @@ pub struct App {
     loop_rows_box: Option<gtk4::Box>,
     loop_power_btn: Option<Button>,
     loop_power_icon: Option<DrawingArea>,
+    loop_ci_row: Option<gtk4::Box>,
     loop_count_in_btn: Option<Button>,
     loop_silent_count_in_btn: Option<Button>,
     loop_speed_row: Option<gtk4::Box>,
@@ -490,6 +491,7 @@ pub struct App {
     loop_start_plus_btn: Option<Button>,
     loop_end_minus_btn: Option<Button>,
     loop_end_plus_btn: Option<Button>,
+    loop_add_btn: Option<Button>,
     loop_scene_box: Option<gtk4::Box>,
     loop_scene_row: Option<gtk4::Box>,
     tabs_btn: Option<Button>,
@@ -1525,12 +1527,16 @@ fn update_hover_pill(a: &App) {
         }
         return;
     }
+    let min_dur = if a.licks.in_lick_mode() { 0.1 } else { 1.0 };
     let dur = (if a.cur_dur > 0.0 {
         a.cur_dur
     } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(1.0)
+        a.setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(min_dur)
     })
-    .max(1.0);
+    .max(min_dur);
     let track_w = (tl_w - 2.0 * TIMELINE_PAD).max(1.0);
     let t = ((hx - TIMELINE_PAD) / track_w).clamp(0.0, 1.0) * dur;
     let txt = fmt_time(t);

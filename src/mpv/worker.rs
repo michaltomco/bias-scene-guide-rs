@@ -597,6 +597,34 @@ mod tests {
         p.stop_and_close();
     }
 
+    #[test]
+    fn test_speed_quarter_rate_sent_and_preserved_across_ab_loop_changes() {
+        let (p, fake) = make_fake_player();
+        let tracks = BTreeMap::from([("full".to_string(), "/tmp/lick.flac".to_string())]);
+        p.load_song("lick:l1", tracks, 8.0);
+        p.flush();
+
+        p.set_speed(0.25);
+        p.flush();
+        assert_eq!(p.speed(), 0.25);
+
+        p.clear_ab_loop(true);
+        p.flush();
+        assert_eq!(p.speed(), 0.25);
+
+        p.set_ab_loop(1.0, 4.0, false, false);
+        p.flush();
+        assert_eq!(p.speed(), 0.25);
+
+        let cmds = fake.lock().unwrap().commands.clone();
+        assert!(
+            cmds.iter()
+                .any(|c| c == &json!(["set_property", "speed", 0.25])),
+            "expected speed 0.25 IPC command, got {cmds:?}"
+        );
+        p.stop_and_close();
+    }
+
     type EnsureStartedHook =
         Box<dyn FnMut(&dyn Fn(Duration) -> bool, &mut FakeMpvState) -> Option<bool> + Send>;
     type SendHook = Box<dyn FnMut(&Value, &mut FakeMpvState) -> Option<Option<Value>> + Send>;

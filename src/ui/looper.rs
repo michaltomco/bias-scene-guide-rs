@@ -43,11 +43,79 @@ pub(super) fn selected_saved_loop(a: &App) -> Option<&SavedLoop> {
 }
 
 pub(super) fn update_loop_controls(a: &App) {
+    let in_lick = a.licks.in_lick_mode();
     let dur = if a.cur_dur > 0.0 {
         a.cur_dur
+    } else if in_lick {
+        a.licks
+            .active_lick
+            .as_ref()
+            .map(|l| l.duration_s.max(0.1))
+            .unwrap_or(0.1)
     } else {
         a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
     };
+
+    // Toggle Song-only vs Lick Mode Looper sections
+    if let Some(ref w) = a.loop_power_btn {
+        w.set_visible(!in_lick);
+    }
+    if let Some(ref w) = a.loop_ci_row {
+        w.set_visible(!in_lick);
+    }
+    if let Some(ref w) = a.loop_scroll {
+        w.set_visible(!in_lick);
+    }
+    if let Some(ref w) = a.loop_add_btn {
+        w.set_visible(!in_lick);
+    }
+    if in_lick && let Some(ref w) = a.loop_scene_box {
+        w.set_visible(false);
+    }
+    if let Some(ref w) = a.licks.looper_ab_row {
+        w.set_visible(in_lick);
+    }
+    if let Some(ref w) = a.licks.looper_hint_lbl {
+        w.set_visible(in_lick);
+    }
+
+    if in_lick {
+        let ab = a.licks.ephemeral_loop;
+        let has_ab = ab.is_some();
+        let mark_a = a.licks.ephemeral_loop_draft.mark_a;
+        let (start_v, end_v) = ab.unwrap_or((mark_a.unwrap_or(0.0), dur));
+        if let Some(ref la) = a.loop_start_lbl {
+            la.set_text(&fmt_time_cs(start_v));
+            if has_ab || mark_a.is_some() {
+                la.remove_css_class("dim");
+            } else {
+                la.add_css_class("dim");
+            }
+        }
+        if let Some(ref lb) = a.loop_end_lbl {
+            lb.set_text(&fmt_time_cs(end_v));
+            if has_ab {
+                lb.remove_css_class("dim");
+            } else {
+                lb.add_css_class("dim");
+            }
+        }
+        for b in [
+            &a.loop_start_minus_btn,
+            &a.loop_start_plus_btn,
+            &a.loop_end_minus_btn,
+            &a.loop_end_plus_btn,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            b.set_sensitive(has_ab);
+        }
+        refresh_loop_speed_widgets(a);
+        refresh_lick_ab_controls(a);
+        return;
+    }
+
     let sel = selected_saved_loop(a);
     let has_sel = sel.is_some();
     let tab_grid = if sel.is_some_and(|l| l.start_coord.is_some() && l.end_coord.is_some()) {
@@ -100,9 +168,14 @@ pub(super) fn update_loop_controls(a: &App) {
 }
 
 pub(super) fn refresh_loop_speed_widgets(a: &App) {
-    let pct = (crate::mpv::clamp_speed(a.loop_speed) * 100.0).round();
+    let in_lick = a.licks.in_lick_mode();
+    let (min_s, max_s) =
+        crate::playback_coordinator::PlaybackCoordinator::speed_bounds_for_mode(in_lick);
+    let clamped = crate::playback_coordinator::clamp_speed_for_mode(a.loop_speed, in_lick);
+    let pct = (clamped * 100.0).round();
+    let speed_active = a.loop_enabled || in_lick;
     if let Some(ref row) = a.loop_speed_row {
-        if a.loop_enabled {
+        if speed_active {
             row.remove_css_class("dim");
         } else {
             row.add_css_class("dim");
@@ -110,12 +183,13 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
     }
     if let Some(ref sc) = a.loop_speed_scale {
         a.syncing_loop_speed.set(true);
+        sc.set_range(min_s * 100.0, max_s * 100.0);
         sc.set_value(pct);
         a.syncing_loop_speed.set(false);
     }
     if let Some(ref btn) = a.loop_speed_reset_btn {
         btn.set_label(&format!("{}%", pct as i32));
-        if a.loop_enabled && (a.loop_speed - crate::mpv::DEFAULT_SPEED).abs() > 0.001 {
+        if speed_active && (clamped - crate::mpv::DEFAULT_SPEED).abs() > 0.001 {
             btn.add_css_class("speed-active");
         } else {
             btn.remove_css_class("speed-active");
@@ -332,7 +406,8 @@ pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
             a.player.clear_ab_loop(true);
         }
         a.player
-            .set_speed(crate::playback_coordinator::effective_speed(
+            .set_speed(crate::playback_coordinator::effective_speed_in_mode(
+                true,
                 a.loop_enabled,
                 a.loop_speed,
             ));
@@ -384,8 +459,7 @@ pub(super) fn sync_active_loop_to_player(a: &mut App, seek_to_start: bool) {
 
 pub(super) fn deselect_active_loop(app: &Rc<RefCell<App>>) {
     if app.borrow().licks.in_lick_mode() {
-        clear_lick_ephemeral_loop(&mut app.borrow_mut());
-        rebuild_loop_rows(app);
+        lick_clear_loop(app);
         return;
     }
     let _ = dispatch_playback(app, PlaybackIntent::DeselectLoop);
@@ -394,16 +468,11 @@ pub(super) fn deselect_active_loop(app: &Rc<RefCell<App>>) {
 
 pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
     if app.borrow().licks.in_lick_mode() {
-        let mut a = app.borrow_mut();
-        if enabled {
-            if let Some((la, lb)) = a.licks.ephemeral_loop {
-                let _ = set_lick_ephemeral_loop(&mut a, la, lb, false);
-            }
-        } else {
-            clear_lick_ephemeral_loop(&mut a);
+        if !enabled {
+            app.borrow_mut().licks.ephemeral_loop_draft.clear();
         }
-        drop(a);
-        rebuild_loop_rows(app);
+        let _ = dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
+        refresh_lick_ab_controls(&app.borrow());
         return;
     }
     let _ = dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
@@ -430,8 +499,16 @@ pub(super) fn add_loop_from_range(
     let (added, start_ci_at) = {
         let mut a = app.borrow_mut();
         if a.licks.in_lick_mode() {
-            let ok = set_lick_ephemeral_loop(&mut a, raw_start, raw_end, seek);
-            (ok, None)
+            let (plan, _) = dispatch_playback_borrowed(
+                &mut a,
+                PlaybackIntent::SetLickEphemeralLoop {
+                    start_s: raw_start,
+                    end_s: raw_end,
+                    seek,
+                },
+            );
+            a.licks.ephemeral_loop_draft.mark_a = a.licks.ephemeral_loop.map(|(la, _)| la);
+            (plan.rejected_reason.is_none(), None)
         } else {
             let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
                 return;
@@ -545,6 +622,14 @@ pub(super) fn compute_nudged_loop(
 }
 
 pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isize) {
+    if app.borrow().licks.in_lick_mode() {
+        lick_nudge_ephemeral_loop(
+            app,
+            is_start,
+            delta_beats as f64 * crate::lick_library::LICK_EPHEMERAL_NUDGE_S,
+        );
+        return;
+    }
     let updated = {
         let mut a = app.borrow_mut();
         let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
@@ -784,6 +869,11 @@ pub(super) fn ensure_tabs_for_saved_loops(a: &mut App) {
 }
 
 pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
+    if app.borrow().licks.in_lick_mode() {
+        let a = app.borrow();
+        update_loop_controls(&a);
+        return;
+    }
     let (
         rows_box,
         scene_box,

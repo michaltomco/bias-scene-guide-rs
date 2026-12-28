@@ -163,6 +163,203 @@ pub fn enter_lick_mode_context(
     existing.or(current_song)
 }
 
+/// Minimum duration (seconds) for an ephemeral session-only A–B loop in Lick Mode.
+pub const LICK_EPHEMERAL_MIN_SPAN_S: f64 = 0.05;
+
+/// Fixed time-based nudge step (seconds) for Lick Mode ephemeral A–B loop endpoints.
+pub const LICK_EPHEMERAL_NUDGE_S: f64 = 0.10;
+
+/// Tracks the last known BIAS FX 2 Preset UUID across Lick Mode transitions and
+/// whether BIAS FX 2 has diverged from the return Song's setup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LickPresetTracker {
+    tracked_preset_uuid: Option<String>,
+    diverged_from_song: bool,
+}
+
+impl LickPresetTracker {
+    #[cfg(test)]
+    pub fn tracked_preset_uuid(&self) -> Option<&str> {
+        self.tracked_preset_uuid.as_deref()
+    }
+
+    pub fn diverged_from_song(&self) -> bool {
+        self.diverged_from_song
+    }
+
+    pub fn reset(&mut self) {
+        self.tracked_preset_uuid = None;
+        self.diverged_from_song = false;
+    }
+
+    /// Initialize tracking from the Song's standalone Preset (if any) and resolve
+    /// whether entering the target Lick requires a MIDI Preset switch.
+    pub fn enter_from_song(
+        &mut self,
+        song_preset_uuid: Option<&str>,
+        target_lick_preset_uuid: Option<&str>,
+        preset_exists: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.tracked_preset_uuid = song_preset_uuid
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self.diverged_from_song = false;
+        self.switch_lick(target_lick_preset_uuid, preset_exists)
+    }
+
+    /// Resolve whether switching to another Lick requires a MIDI Preset switch.
+    /// Unlinked Licks and missing presets preserve `tracked_preset_uuid` and
+    /// `diverged_from_song` unchanged.
+    pub fn switch_lick(
+        &mut self,
+        target_lick_preset_uuid: Option<&str>,
+        preset_exists: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let target = target_lick_preset_uuid.filter(|s| !s.is_empty())?;
+        if self.tracked_preset_uuid.as_deref() == Some(target) {
+            return None;
+        }
+        if preset_exists(target) {
+            self.tracked_preset_uuid = Some(target.to_string());
+            self.diverged_from_song = true;
+            Some(target.to_string())
+        } else {
+            None
+        }
+    }
+}
+
+/// Normalize an ephemeral A–B loop range for a Lick of duration `dur_s`.
+/// Returns `None` if inputs are non-finite or the clamped span is narrower than 50 ms.
+pub fn normalize_lick_ephemeral_loop(a_s: f64, b_s: f64, dur_s: f64) -> Option<(f64, f64)> {
+    if !a_s.is_finite() || !b_s.is_finite() {
+        return None;
+    }
+    let dur = dur_s.max(0.1);
+    let lo = a_s.min(b_s).clamp(0.0, dur);
+    let hi = a_s.max(b_s).clamp(0.0, dur);
+    if hi - lo + 1e-9 >= LICK_EPHEMERAL_MIN_SPAN_S {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+/// Result of applying a Song-independent A–B control action in Lick Mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LickAbCommand {
+    MarkOnly(f64),
+    SetRange {
+        start_s: f64,
+        end_s: f64,
+        seek: bool,
+    },
+    Clear,
+    NoOp,
+}
+
+/// Tracks the pending `A` marker for Song-independent ephemeral A–B loops in Lick Mode.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LickEphemeralLoopDraft {
+    pub mark_a: Option<f64>,
+}
+
+impl LickEphemeralLoopDraft {
+    pub fn clear(&mut self) {
+        self.mark_a = None;
+    }
+
+    pub fn set_a(
+        &mut self,
+        pos_s: f64,
+        dur_s: f64,
+        active_loop: Option<(f64, f64)>,
+    ) -> LickAbCommand {
+        if !pos_s.is_finite() {
+            return LickAbCommand::NoOp;
+        }
+        let dur = dur_s.max(0.1);
+        let a = pos_s.clamp(0.0, dur);
+        self.mark_a = Some(a);
+        if let Some((_, lb)) = active_loop {
+            if lb - a + 1e-9 >= LICK_EPHEMERAL_MIN_SPAN_S {
+                LickAbCommand::SetRange {
+                    start_s: a,
+                    end_s: lb,
+                    seek: false,
+                }
+            } else {
+                // User placed A at/after existing B to start a new range; clear old
+                // range while preserving `self.mark_a = Some(a)` for the next Set B.
+                LickAbCommand::Clear
+            }
+        } else {
+            LickAbCommand::MarkOnly(a)
+        }
+    }
+
+    pub fn set_b(
+        &mut self,
+        pos_s: f64,
+        dur_s: f64,
+        active_loop: Option<(f64, f64)>,
+    ) -> LickAbCommand {
+        if !pos_s.is_finite() {
+            return LickAbCommand::NoOp;
+        }
+        let a = self
+            .mark_a
+            .or_else(|| active_loop.map(|(la, _)| la))
+            .unwrap_or(0.0);
+        if let Some((lo, hi)) = normalize_lick_ephemeral_loop(a, pos_s, dur_s) {
+            self.mark_a = Some(lo);
+            LickAbCommand::SetRange {
+                start_s: lo,
+                end_s: hi,
+                seek: false,
+            }
+        } else {
+            LickAbCommand::NoOp
+        }
+    }
+
+    pub fn nudge(
+        &mut self,
+        active_loop: Option<(f64, f64)>,
+        is_start: bool,
+        delta_s: f64,
+        dur_s: f64,
+    ) -> LickAbCommand {
+        let Some((la, lb)) = active_loop else {
+            return LickAbCommand::NoOp;
+        };
+        if !delta_s.is_finite() {
+            return LickAbCommand::NoOp;
+        }
+        let dur = dur_s.max(0.1);
+        let (new_a, new_b) = if is_start {
+            let na = (la + delta_s).clamp(0.0, (lb - LICK_EPHEMERAL_MIN_SPAN_S).max(0.0));
+            (na, lb)
+        } else {
+            let nb = (lb + delta_s).clamp((la + LICK_EPHEMERAL_MIN_SPAN_S).min(dur), dur);
+            (la, nb)
+        };
+        if (new_a - la).abs() < 1e-6 && (new_b - lb).abs() < 1e-6 {
+            return LickAbCommand::NoOp;
+        }
+        if let Some((lo, hi)) = normalize_lick_ephemeral_loop(new_a, new_b, dur_s) {
+            self.mark_a = Some(lo);
+            LickAbCommand::SetRange {
+                start_s: lo,
+                end_s: hi,
+                seek: is_start,
+            }
+        } else {
+            LickAbCommand::NoOp
+        }
+    }
+}
+
 pub fn generate_lick_id() -> String {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1485,5 +1682,143 @@ mod tests {
         // Second Lick->Lick switch keeps original return context.
         let second = enter_lick_mode_context(first, None);
         assert_eq!(second.as_ref(), Some(&song_ctx));
+    }
+
+    #[test]
+    fn lick_preset_tracker_preserves_active_preset_across_unlinked_licks() {
+        let known = ["p1", "p2", "p3"];
+        let exists = |u: &str| known.contains(&u);
+
+        let mut tracker = LickPresetTracker::default();
+        // Song(P1) -> Lick A(P1): skips MIDI, not diverged.
+        assert_eq!(
+            tracker.enter_from_song(Some("p1"), Some("p1"), exists),
+            None
+        );
+        assert_eq!(tracker.tracked_preset_uuid(), Some("p1"));
+        assert!(!tracker.diverged_from_song());
+
+        // Song(P1) -> Lick A(P2): sends P2, diverged.
+        assert_eq!(
+            tracker.enter_from_song(Some("p1"), Some("p2"), exists),
+            Some("p2".to_string())
+        );
+        assert_eq!(tracker.tracked_preset_uuid(), Some("p2"));
+        assert!(tracker.diverged_from_song());
+
+        // Lick A(P2) -> unlinked Lick B(None) -> Lick C(P2):
+        // preserves tracked P2 and diverged flag, skips redundant MIDI on C.
+        assert_eq!(tracker.switch_lick(None, exists), None);
+        assert_eq!(tracker.tracked_preset_uuid(), Some("p2"));
+        assert!(tracker.diverged_from_song());
+        assert_eq!(tracker.switch_lick(Some("p2"), exists), None);
+        assert_eq!(tracker.tracked_preset_uuid(), Some("p2"));
+        assert!(tracker.diverged_from_song());
+
+        // Song(P1) -> unlinked Lick B(None) -> Lick C(P1): skips both, stays not diverged.
+        assert_eq!(tracker.enter_from_song(Some("p1"), None, exists), None);
+        assert_eq!(tracker.tracked_preset_uuid(), Some("p1"));
+        assert!(!tracker.diverged_from_song());
+        assert_eq!(tracker.switch_lick(Some("p1"), exists), None);
+        assert!(!tracker.diverged_from_song());
+
+        // Missing preset UUID leaves tracked preset and diverged flag intact.
+        assert_eq!(tracker.switch_lick(Some("missing"), exists), None);
+        assert_eq!(tracker.tracked_preset_uuid(), Some("p1"));
+        assert!(!tracker.diverged_from_song());
+
+        // Song(None / PresetSet) -> Lick A(P2) -> unlinked Lick B(None): sends P2, stays diverged.
+        assert_eq!(
+            tracker.enter_from_song(None, Some("p2"), exists),
+            Some("p2".to_string())
+        );
+        assert_eq!(tracker.switch_lick(None, exists), None);
+        assert_eq!(tracker.tracked_preset_uuid(), Some("p2"));
+        assert!(tracker.diverged_from_song());
+
+        tracker.reset();
+        assert_eq!(tracker.tracked_preset_uuid(), None);
+        assert!(!tracker.diverged_from_song());
+    }
+
+    #[test]
+    fn ephemeral_loop_draft_set_a_set_b_and_nudge_lifecycle() {
+        let mut draft = LickEphemeralLoopDraft::default();
+
+        // Set B without prior Set A ranges from 0.0 to pos.
+        assert_eq!(
+            draft.set_b(3.0, 10.0, None),
+            LickAbCommand::SetRange {
+                start_s: 0.0,
+                end_s: 3.0,
+                seek: false
+            }
+        );
+
+        // Set A marks pending A; Set B before A auto-normalizes.
+        draft.clear();
+        assert_eq!(draft.set_a(5.0, 10.0, None), LickAbCommand::MarkOnly(5.0));
+        assert_eq!(draft.mark_a, Some(5.0));
+        assert_eq!(
+            draft.set_b(2.0, 10.0, None),
+            LickAbCommand::SetRange {
+                start_s: 2.0,
+                end_s: 5.0,
+                seek: false
+            }
+        );
+
+        // Set A with active loop before B updates range.
+        assert_eq!(
+            draft.set_a(3.0, 10.0, Some((2.0, 5.0))),
+            LickAbCommand::SetRange {
+                start_s: 3.0,
+                end_s: 5.0,
+                seek: false
+            }
+        );
+
+        // Set A at/after existing B clears old range while preserving new pending A.
+        assert_eq!(
+            draft.set_a(6.0, 10.0, Some((3.0, 5.0))),
+            LickAbCommand::Clear
+        );
+        assert_eq!(draft.mark_a, Some(6.0));
+        assert_eq!(
+            draft.set_b(8.0, 10.0, None),
+            LickAbCommand::SetRange {
+                start_s: 6.0,
+                end_s: 8.0,
+                seek: false
+            }
+        );
+
+        // Nudge adjusts start/end by fixed time delta and clamps to [0.0, dur] and min span.
+        assert_eq!(
+            draft.nudge(Some((6.0, 8.0)), true, -LICK_EPHEMERAL_NUDGE_S, 10.0),
+            LickAbCommand::SetRange {
+                start_s: 5.9,
+                end_s: 8.0,
+                seek: true
+            }
+        );
+        assert_eq!(
+            draft.nudge(Some((6.0, 6.1)), false, -LICK_EPHEMERAL_NUDGE_S, 10.0),
+            LickAbCommand::SetRange {
+                start_s: 6.0,
+                end_s: 6.05,
+                seek: false
+            }
+        );
+        assert_eq!(
+            draft.nudge(Some((6.0, 6.05)), false, -LICK_EPHEMERAL_NUDGE_S, 10.0),
+            LickAbCommand::NoOp
+        );
+        assert_eq!(draft.nudge(None, true, 0.1, 10.0), LickAbCommand::NoOp);
+
+        // Collapsed and non-finite inputs are rejected.
+        assert_eq!(normalize_lick_ephemeral_loop(2.0, 2.02, 10.0), None);
+        assert_eq!(normalize_lick_ephemeral_loop(f64::NAN, 4.0, 10.0), None);
+        assert_eq!(draft.set_b(6.02, 10.0, None), LickAbCommand::NoOp);
     }
 }

@@ -7,7 +7,7 @@
 use crate::metronome::LoopCountInMode;
 use crate::mpv::{
     DEFAULT_SPEED, DEFAULT_TRANSPOSE, MAX_SPEED, MAX_TRANSPOSE, MIN_SPEED, MIN_TRANSPOSE,
-    clamp_speed, clamp_transpose,
+    SONG_MIN_SPEED, clamp_speed, clamp_transpose,
 };
 use crate::song_catalog::ALL_TRACK_MODES;
 
@@ -186,6 +186,21 @@ pub enum PlaybackIntent {
     SwitchSong {
         song: SongSnapshot,
     },
+    EnterLickMode {
+        lick_id: String,
+        duration_s: f64,
+    },
+    ExitLickMode {
+        song: SongSnapshot,
+        mix_mode: String,
+        position_s: f64,
+    },
+    SetLickEphemeralLoop {
+        start_s: f64,
+        end_s: f64,
+        seek: bool,
+    },
+    ClearLickEphemeralLoop,
     PollTick {
         pos_s: f64,
         extrapolated_pos_s: f64,
@@ -200,6 +215,9 @@ pub enum PlaybackEffect {
     // mpv transport & parameters
     MpvPlay,
     MpvPause,
+    MpvPauseAt {
+        pos_s: f64,
+    },
     MpvSeek {
         pos_s: f64,
     },
@@ -338,6 +356,7 @@ pub struct PlaybackState {
     pub locked_speed: Option<f64>,
     pub last_loop_check_pos: Option<f64>,
     pub rec_drawer_open: bool,
+    pub lick_mode: bool,
     pub loops: Vec<LoopSpec>,
 }
 
@@ -365,6 +384,7 @@ impl Default for PlaybackState {
             locked_speed: None,
             last_loop_check_pos: None,
             rec_drawer_open: false,
+            lick_mode: false,
             loops: Vec::new(),
         }
     }
@@ -383,9 +403,27 @@ fn clamp_volume(volume: f64) -> f64 {
     }
 }
 
-fn snap_loop_speed(speed: f64) -> f64 {
+pub fn clamp_speed_for_mode(speed: f64, lick_mode: bool) -> f64 {
+    if !speed.is_finite() {
+        return DEFAULT_SPEED;
+    }
+    let min_s = if lick_mode { MIN_SPEED } else { SONG_MIN_SPEED };
+    speed.clamp(min_s, MAX_SPEED)
+}
+
+fn snap_speed_for_mode(speed: f64, lick_mode: bool) -> f64 {
     if speed.is_finite() {
-        clamp_speed((speed * 20.0).round() / 20.0)
+        clamp_speed_for_mode((speed * 20.0).round() / 20.0, lick_mode)
+    } else {
+        DEFAULT_SPEED
+    }
+}
+
+pub fn effective_speed_in_mode(lick_mode: bool, loop_enabled: bool, loop_speed: f64) -> f64 {
+    if lick_mode {
+        clamp_speed_for_mode(loop_speed, true)
+    } else if loop_enabled {
+        clamp_speed_for_mode(loop_speed, false)
     } else {
         DEFAULT_SPEED
     }
@@ -458,6 +496,11 @@ impl PlaybackCoordinator {
         (MIN_SPEED, MAX_SPEED)
     }
 
+    pub fn speed_bounds_for_mode(lick_mode: bool) -> (f64, f64) {
+        let min_s = if lick_mode { MIN_SPEED } else { SONG_MIN_SPEED };
+        (min_s, MAX_SPEED)
+    }
+
     pub fn transpose_bounds() -> (i32, i32) {
         (MIN_TRANSPOSE, MAX_TRANSPOSE)
     }
@@ -467,6 +510,29 @@ impl PlaybackCoordinator {
         match intent {
             PlaybackIntent::SwitchSong { song } => {
                 self.handle_switch_song(song, &mut plan);
+            }
+            PlaybackIntent::EnterLickMode {
+                lick_id,
+                duration_s,
+            } => {
+                self.handle_enter_lick_mode(&lick_id, duration_s, &mut plan);
+            }
+            PlaybackIntent::ExitLickMode {
+                song,
+                mix_mode,
+                position_s,
+            } => {
+                self.handle_exit_lick_mode(song, &mix_mode, position_s, &mut plan);
+            }
+            PlaybackIntent::SetLickEphemeralLoop {
+                start_s,
+                end_s,
+                seek,
+            } => {
+                self.handle_set_lick_ephemeral_loop(start_s, end_s, seek, &mut plan);
+            }
+            PlaybackIntent::ClearLickEphemeralLoop => {
+                self.handle_clear_lick_ephemeral_loop(&mut plan);
             }
             PlaybackIntent::SetAudioMix { mix_mode } => {
                 return self.apply_audio_mix(&mix_mode);
@@ -747,6 +813,7 @@ impl PlaybackCoordinator {
             return;
         }
         if !self.state.playing
+            && !self.state.lick_mode
             && self.state.loop_enabled
             && self.state.loop_count_in
             && let Some((la, _)) = self.state.loop_range
@@ -775,7 +842,9 @@ impl PlaybackCoordinator {
                 suppressed: false,
             });
             plan.emit(PlaybackEffect::EnsureTabAnim);
-            plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: true });
+            if !self.state.lick_mode {
+                plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: true });
+            }
         }
     }
 
@@ -795,7 +864,9 @@ impl PlaybackCoordinator {
         self.state.position_s = clamped;
         plan.emit(PlaybackEffect::MpvSeek { pos_s: clamped });
         plan.emit(PlaybackEffect::RefreshTransportUi);
-        plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: true });
+        if !self.state.lick_mode {
+            plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: true });
+        }
     }
 
     fn handle_jump_scene_marker(&mut self, delta: i32, plan: &mut PlaybackPlan) {
@@ -830,20 +901,57 @@ impl PlaybackCoordinator {
     fn handle_set_loop_speed(&mut self, speed: f64, source: SpeedChangeSource) -> PlaybackPlan {
         let snapped = match source {
             SpeedChangeSource::Reset => DEFAULT_SPEED,
-            SpeedChangeSource::Slider | SpeedChangeSource::StepButton => snap_loop_speed(speed),
+            SpeedChangeSource::Slider | SpeedChangeSource::StepButton => {
+                snap_speed_for_mode(speed, self.state.lick_mode)
+            }
         };
         if self.state.owner.is_practice_capturing() {
             return PlaybackPlan::reject(RejectReason::SpeedLockedDuringCapture);
         }
         let mut plan = PlaybackPlan::default();
         self.state.loop_speed = snapped;
-        let eff = effective_speed(self.state.loop_enabled, self.state.loop_speed);
+        let eff = effective_speed_in_mode(
+            self.state.lick_mode,
+            self.state.loop_enabled,
+            self.state.loop_speed,
+        );
         plan.emit(PlaybackEffect::MpvSetSpeed { speed: eff });
         plan.emit(PlaybackEffect::RefreshLoopUi);
         plan
     }
 
     fn sync_active_loop(&mut self, seek_to_start: bool, plan: &mut PlaybackPlan) {
+        if self.state.lick_mode {
+            if self.state.loop_enabled
+                && let Some((la, lb)) = self.state.loop_range
+            {
+                if seek_to_start {
+                    self.state.last_loop_check_pos = None;
+                    self.state.position_s = la;
+                }
+                plan.emit(PlaybackEffect::MpvSetAbLoop {
+                    start_s: la,
+                    end_s: lb,
+                    seek: seek_to_start,
+                });
+            } else {
+                self.state.loop_range = None;
+                self.state.last_loop_check_pos = None;
+                plan.emit(PlaybackEffect::MpvClearAbLoop {
+                    resume_if_paused: true,
+                });
+            }
+            plan.emit(PlaybackEffect::MpvSetSpeed {
+                speed: effective_speed_in_mode(
+                    true,
+                    self.state.loop_enabled,
+                    self.state.loop_speed,
+                ),
+            });
+            plan.emit(PlaybackEffect::RefreshLoopUi);
+            plan.emit(PlaybackEffect::RefreshTransportUi);
+            return;
+        }
         if !self.state.loop_enabled {
             self.state.loop_range = None;
             self.state.last_loop_check_pos = None;
@@ -886,7 +994,7 @@ impl PlaybackCoordinator {
             });
         }
         plan.emit(PlaybackEffect::MpvSetSpeed {
-            speed: effective_speed(self.state.loop_enabled, self.state.loop_speed),
+            speed: effective_speed_in_mode(false, self.state.loop_enabled, self.state.loop_speed),
         });
         plan.emit(PlaybackEffect::RefreshLoopUi);
         plan.emit(PlaybackEffect::RefreshTransportUi);
@@ -919,6 +1027,17 @@ impl PlaybackCoordinator {
     }
 
     fn handle_set_loop_enabled(&mut self, enabled: bool, plan: &mut PlaybackPlan) {
+        if self.state.lick_mode {
+            if enabled {
+                if self.state.loop_range.is_some() {
+                    self.state.loop_enabled = true;
+                    self.sync_active_loop(false, plan);
+                }
+            } else {
+                self.handle_clear_lick_ephemeral_loop(plan);
+            }
+            return;
+        }
         if !enabled {
             self.cancel_count_in(plan);
         }
@@ -957,6 +1076,10 @@ impl PlaybackCoordinator {
     }
 
     fn handle_deselect_loop(&mut self, plan: &mut PlaybackPlan) {
+        if self.state.lick_mode {
+            self.handle_clear_lick_ephemeral_loop(plan);
+            return;
+        }
         self.cancel_count_in(plan);
         self.state.last_loop_check_pos = None;
         self.state.selected_loop_id = None;
@@ -1263,6 +1386,7 @@ impl PlaybackCoordinator {
         });
 
         self.state.owner = AudioOwner::Idle;
+        self.state.lick_mode = false;
         self.state.song_slug = Some(song.slug);
         self.state.duration_s = song.duration_s;
         self.state.available_mixes = song.available_mixes;
@@ -1284,6 +1408,176 @@ impl PlaybackCoordinator {
         {
             self.state.mix_mode = self.state.available_mixes[0].clone();
         }
+        plan.emit(PlaybackEffect::RefreshLoopUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_enter_lick_mode(&mut self, lick_id: &str, duration_s: f64, plan: &mut PlaybackPlan) {
+        let lick_slug = format!("lick:{lick_id}");
+        let slug_changed = self.state.song_slug.as_deref() != Some(lick_slug.as_str());
+        self.cancel_count_in(plan);
+        self.teardown_practice_if_active(plan);
+        if self.state.owner == AudioOwner::RecordingCapture {
+            plan.emit(PlaybackEffect::StopRecordingCapture);
+        } else if self.state.owner == AudioOwner::RecordingPreview {
+            plan.emit(PlaybackEffect::StopRecordingPreview);
+        }
+        if slug_changed {
+            plan.emit(PlaybackEffect::ClearPracticePasses);
+        }
+        plan.emit(PlaybackEffect::MpvPause);
+        plan.emit(PlaybackEffect::StopTabAnim);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        });
+
+        self.state.owner = AudioOwner::Idle;
+        self.state.lick_mode = true;
+        self.state.song_slug = Some(lick_slug);
+        self.state.duration_s = duration_s.max(0.1);
+        self.state.available_mixes = vec!["full".to_string()];
+        self.state.scene_marker_times.clear();
+        self.state.loops.clear();
+        self.state.position_s = 0.0;
+        self.state.playing = false;
+        self.state.mix_mode = "full".to_string();
+        self.state.transpose = DEFAULT_TRANSPOSE;
+        self.state.selected_loop_id = None;
+        self.state.loop_range = None;
+        self.state.loop_enabled = false;
+        self.state.loop_speed = DEFAULT_SPEED;
+        self.state.locked_speed = None;
+        self.state.last_loop_check_pos = None;
+
+        plan.emit(PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: true,
+        });
+        plan.emit(PlaybackEffect::MpvSetSpeed {
+            speed: DEFAULT_SPEED,
+        });
+        plan.emit(PlaybackEffect::RefreshLoopUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_exit_lick_mode(
+        &mut self,
+        song: SongSnapshot,
+        mix_mode: &str,
+        position_s: f64,
+        plan: &mut PlaybackPlan,
+    ) {
+        self.cancel_count_in(plan);
+        self.teardown_practice_if_active(plan);
+        if self.state.owner == AudioOwner::RecordingCapture {
+            plan.emit(PlaybackEffect::StopRecordingCapture);
+        } else if self.state.owner == AudioOwner::RecordingPreview {
+            plan.emit(PlaybackEffect::StopRecordingPreview);
+        }
+        plan.emit(PlaybackEffect::StopTabAnim);
+        plan.emit(PlaybackEffect::SyncPlayMetronome {
+            mpv_playing: false,
+            suppressed: false,
+        });
+
+        let restored_mix = if song.available_mixes.iter().any(|m| m == mix_mode) {
+            mix_mode.to_string()
+        } else if song.available_mixes.iter().any(|m| m == "full") {
+            "full".to_string()
+        } else {
+            song.available_mixes
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "full".to_string())
+        };
+        let clamped_pos = if song.duration_s > 0.0 && position_s.is_finite() {
+            position_s.clamp(0.0, (song.duration_s - 0.1).max(0.0))
+        } else {
+            0.0
+        };
+
+        self.state.owner = AudioOwner::Idle;
+        self.state.lick_mode = false;
+        self.state.song_slug = Some(song.slug);
+        self.state.duration_s = song.duration_s;
+        self.state.available_mixes = song.available_mixes;
+        self.state.scene_marker_times = song.scene_marker_times;
+        self.state.loops = song.loops;
+        self.state.mix_mode = restored_mix.clone();
+        self.state.position_s = clamped_pos;
+        self.state.playing = false;
+        self.state.transpose = DEFAULT_TRANSPOSE;
+        self.state.selected_loop_id = None;
+        self.state.loop_range = None;
+        self.state.loop_enabled = false;
+        self.state.loop_speed = DEFAULT_SPEED;
+        self.state.locked_speed = None;
+        self.state.last_loop_check_pos = None;
+
+        plan.emit(PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: false,
+        });
+        plan.emit(PlaybackEffect::MpvSetSpeed {
+            speed: DEFAULT_SPEED,
+        });
+        plan.emit(PlaybackEffect::MpvSetMix {
+            mix_mode: restored_mix,
+        });
+        plan.emit(PlaybackEffect::MpvPauseAt { pos_s: clamped_pos });
+        plan.emit(PlaybackEffect::RefreshLoopUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_set_lick_ephemeral_loop(
+        &mut self,
+        start_s: f64,
+        end_s: f64,
+        seek: bool,
+        plan: &mut PlaybackPlan,
+    ) {
+        if !self.state.lick_mode {
+            return;
+        }
+        let Some((lo, hi)) = crate::lick_library::normalize_lick_ephemeral_loop(
+            start_s,
+            end_s,
+            self.state.duration_s,
+        ) else {
+            return;
+        };
+        self.state.loop_range = Some((lo, hi));
+        self.state.loop_enabled = true;
+        self.state.selected_loop_id = None;
+        self.state.last_loop_check_pos = None;
+        if seek {
+            self.state.position_s = lo;
+        }
+        plan.emit(PlaybackEffect::MpvSetAbLoop {
+            start_s: lo,
+            end_s: hi,
+            seek,
+        });
+        plan.emit(PlaybackEffect::MpvSetSpeed {
+            speed: effective_speed_in_mode(true, true, self.state.loop_speed),
+        });
+        plan.emit(PlaybackEffect::RefreshLoopUi);
+        plan.emit(PlaybackEffect::RefreshTransportUi);
+    }
+
+    fn handle_clear_lick_ephemeral_loop(&mut self, plan: &mut PlaybackPlan) {
+        if !self.state.lick_mode {
+            return;
+        }
+        self.state.loop_range = None;
+        self.state.loop_enabled = false;
+        self.state.selected_loop_id = None;
+        self.state.last_loop_check_pos = None;
+        plan.emit(PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: true,
+        });
+        plan.emit(PlaybackEffect::MpvSetSpeed {
+            speed: effective_speed_in_mode(true, false, self.state.loop_speed),
+        });
         plan.emit(PlaybackEffect::RefreshLoopUi);
         plan.emit(PlaybackEffect::RefreshTransportUi);
     }
@@ -1330,36 +1624,39 @@ impl PlaybackCoordinator {
             AudioOwner::Idle
         };
 
-        let wrap_to =
-            if self.state.loop_enabled && self.state.loop_count_in && !self.state.rec_drawer_open {
-                if let Some((la, lb)) = self.state.loop_range {
-                    if should_wrap_loop_count_in(
-                        self.state.last_loop_check_pos,
-                        extrapolated_pos_s,
-                        pos_s,
-                        mpv_playing,
-                        was_playing,
-                        la,
-                        lb,
-                    ) {
-                        self.state.last_loop_check_pos = None;
-                        Some(la)
-                    } else {
-                        self.state.last_loop_check_pos = if mpv_playing {
-                            Some(extrapolated_pos_s)
-                        } else {
-                            None
-                        };
-                        None
-                    }
-                } else {
+        let wrap_to = if !self.state.lick_mode
+            && self.state.loop_enabled
+            && self.state.loop_count_in
+            && !self.state.rec_drawer_open
+        {
+            if let Some((la, lb)) = self.state.loop_range {
+                if should_wrap_loop_count_in(
+                    self.state.last_loop_check_pos,
+                    extrapolated_pos_s,
+                    pos_s,
+                    mpv_playing,
+                    was_playing,
+                    la,
+                    lb,
+                ) {
                     self.state.last_loop_check_pos = None;
+                    Some(la)
+                } else {
+                    self.state.last_loop_check_pos = if mpv_playing {
+                        Some(extrapolated_pos_s)
+                    } else {
+                        None
+                    };
                     None
                 }
             } else {
                 self.state.last_loop_check_pos = None;
                 None
-            };
+            }
+        } else {
+            self.state.last_loop_check_pos = None;
+            None
+        };
 
         if let Some(la) = wrap_to {
             self.start_loop_count_in(la, plan);
@@ -1370,7 +1667,9 @@ impl PlaybackCoordinator {
             mpv_playing,
             suppressed: false,
         });
-        plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: false });
+        if !self.state.lick_mode {
+            plan.emit(PlaybackEffect::MaybeAutoSwitchScene { force: false });
+        }
         if mpv_playing {
             plan.emit(PlaybackEffect::EnsureTabAnim);
         } else {
@@ -2055,5 +2354,152 @@ mod tests {
         assert_eq!(effective_speed(true, 1.35), 1.35);
         assert_eq!(effective_speed(true, 0.2), MIN_SPEED);
         assert_eq!(effective_speed(true, 2.5), MAX_SPEED);
+        // Mode-scoped bounds: Song mode clamps at 0.50, Lick Mode allows 0.25..=1.50 even without sub-loop.
+        assert_eq!(effective_speed_in_mode(false, true, 0.25), SONG_MIN_SPEED);
+        assert_eq!(effective_speed_in_mode(false, false, 0.75), 1.0);
+        assert_eq!(effective_speed_in_mode(true, false, 0.25), 0.25);
+        assert_eq!(effective_speed_in_mode(true, true, 1.50), 1.50);
+    }
+
+    #[test]
+    fn lick_mode_speed_adjustments_apply_in_full_lick_and_ephemeral_ab_loop_without_clobbering() {
+        let mut c = loaded_coord();
+        let enter = c.handle(PlaybackIntent::EnterLickMode {
+            lick_id: "l1".to_string(),
+            duration_s: 10.0,
+        });
+        assert!(c.state().lick_mode);
+        assert_eq!(c.state().song_slug.as_deref(), Some("lick:l1"));
+        assert!(enter.effects.contains(&PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: true
+        }));
+
+        // Full-Lick repeat: Slider, StepButton, and Reset update speed and never revert to 1.0.
+        for (speed, source, expected) in [
+            (0.25, SpeedChangeSource::Slider, 0.25),
+            (0.65, SpeedChangeSource::Slider, 0.65),
+            (1.50, SpeedChangeSource::Slider, 1.50),
+            (0.30, SpeedChangeSource::StepButton, 0.30),
+            (1.00, SpeedChangeSource::Reset, 1.00),
+            (0.40, SpeedChangeSource::Slider, 0.40),
+        ] {
+            let p = c.handle(PlaybackIntent::SetLoopSpeed { speed, source });
+            assert_eq!(c.state().loop_speed, expected);
+            assert!(
+                p.effects
+                    .contains(&PlaybackEffect::MpvSetSpeed { speed: expected }),
+                "expected MpvSetSpeed({expected}) for {source:?}, got {:?}",
+                p.effects
+            );
+            assert_eq!(c.state().loop_range, None);
+        }
+
+        // Entering ephemeral A–B loop preserves 0.40× speed.
+        let ab = c.handle(PlaybackIntent::SetLickEphemeralLoop {
+            start_s: 2.0,
+            end_s: 6.0,
+            seek: false,
+        });
+        assert_eq!(c.state().loop_range, Some((2.0, 6.0)));
+        assert!(c.state().loop_enabled);
+        assert!(ab.effects.contains(&PlaybackEffect::MpvSetAbLoop {
+            start_s: 2.0,
+            end_s: 6.0,
+            seek: false
+        }));
+        assert!(
+            ab.effects
+                .contains(&PlaybackEffect::MpvSetSpeed { speed: 0.40 })
+        );
+
+        // Changing speed inside ephemeral A–B loop preserves loop_range.
+        let p_mid = c.handle(PlaybackIntent::SetLoopSpeed {
+            speed: 0.75,
+            source: SpeedChangeSource::Slider,
+        });
+        assert_eq!(c.state().loop_range, Some((2.0, 6.0)));
+        assert!(
+            p_mid
+                .effects
+                .contains(&PlaybackEffect::MpvSetSpeed { speed: 0.75 })
+        );
+
+        // Clearing ephemeral A–B loop restores full-Lick repeat and preserves 0.75× speed.
+        let clr = c.handle(PlaybackIntent::ClearLickEphemeralLoop);
+        assert_eq!(c.state().loop_range, None);
+        assert!(!c.state().loop_enabled);
+        assert!(clr.effects.contains(&PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: true
+        }));
+        assert!(
+            clr.effects
+                .contains(&PlaybackEffect::MpvSetSpeed { speed: 0.75 })
+        );
+    }
+
+    #[test]
+    fn lick_mode_skips_song_count_in_and_auto_switch_and_exit_resyncs_song() {
+        let mut c = loaded_coord();
+        let _ = c.handle(PlaybackIntent::ToggleCountIn);
+        assert!(c.state().loop_count_in);
+
+        let _ = c.handle(PlaybackIntent::EnterLickMode {
+            lick_id: "l2".to_string(),
+            duration_s: 12.0,
+        });
+        let _ = c.handle(PlaybackIntent::SetLickEphemeralLoop {
+            start_s: 1.0,
+            end_s: 5.0,
+            seek: true,
+        });
+
+        let play = c.handle(PlaybackIntent::ToggleFullSongPlay);
+        assert_eq!(c.state().owner, AudioOwner::Mpv);
+        assert!(play.effects.contains(&PlaybackEffect::MpvPlay));
+        assert!(
+            !play
+                .effects
+                .iter()
+                .any(|e| matches!(e, PlaybackEffect::StartLoopCountIn { .. }))
+        );
+        assert!(
+            !play
+                .effects
+                .iter()
+                .any(|e| matches!(e, PlaybackEffect::MaybeAutoSwitchScene { .. }))
+        );
+
+        let return_song = sample_song("pneuma");
+        let exit = c.handle(PlaybackIntent::ExitLickMode {
+            song: return_song.clone(),
+            mix_mode: "no_bass".to_string(),
+            position_s: 42.5,
+        });
+        assert!(!c.state().lick_mode);
+        assert_eq!(c.state().song_slug.as_deref(), Some("pneuma"));
+        assert_eq!(c.state().duration_s, return_song.duration_s);
+        assert_eq!(c.state().available_mixes, return_song.available_mixes);
+        assert_eq!(c.state().scene_marker_times, return_song.scene_marker_times);
+        assert_eq!(c.state().loops, return_song.loops);
+        assert_eq!(c.state().mix_mode, "no_bass");
+        assert_eq!(c.state().position_s, 42.5);
+        assert!(!c.state().playing);
+        assert_eq!(c.state().loop_speed, DEFAULT_SPEED);
+        assert!(exit.effects.contains(&PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: false
+        }));
+        assert!(exit.effects.contains(&PlaybackEffect::MpvSetMix {
+            mix_mode: "no_bass".to_string()
+        }));
+        assert!(
+            exit.effects
+                .contains(&PlaybackEffect::MpvPauseAt { pos_s: 42.5 })
+        );
+        assert!(
+            !exit
+                .effects
+                .iter()
+                .any(|e| matches!(e, PlaybackEffect::MaybeAutoSwitchScene { .. }))
+        );
     }
 }

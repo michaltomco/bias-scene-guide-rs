@@ -91,6 +91,16 @@ impl ActiveSetup {
     }
 }
 
+/// Parameters for restoring a return Song and BIAS FX 2 setup when exiting Lick Mode.
+#[derive(Clone, Debug)]
+pub struct LickExitRequest<'a> {
+    pub song_slug: &'a str,
+    pub preset_uuid: Option<&'a str>,
+    pub preset_set_id: Option<&'a str>,
+    pub playhead_s: f64,
+    pub bias_preset_diverged: bool,
+}
+
 /// Persisted preference updates emitted by `SetupSession` transitions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrefsPatch {
@@ -620,6 +630,183 @@ impl SetupSession {
             true,
             &noop_scene,
         )
+    }
+
+    /// Reload the return Song and restore its BIAS FX 2 setup when exiting Lick Mode.
+    /// Always sets `reload_song_audio_ui = true` and `song_loaded = Some(info)` even
+    /// when `self.song` already holds `req.song_slug`, because Lick Mode replaced the
+    /// live `MpvPlayer` track.
+    pub fn return_from_lick_mode(
+        &mut self,
+        catalog: &SongCatalog,
+        all_presets: &[PresetInfo],
+        req: LickExitRequest<'_>,
+        resolve_bias_scene: impl Fn(&str) -> i32,
+    ) -> SetupPlan {
+        let (next_setup, preferred_inst) = if let Some(set_id) = req.preset_set_id
+            && let Some(ps) = catalog
+                .list_playable_songs(all_presets)
+                .into_iter()
+                .find(|s| s.slug == req.song_slug)
+                .and_then(|s| s.preset_sets.into_iter().find(|p| p.id == set_id))
+        {
+            let member0_bank = ps
+                .member_uuids
+                .first()
+                .and_then(|u| all_presets.iter().find(|p| p.uuid == *u))
+                .map(|p| p.bank.clone())
+                .unwrap_or_else(|| default_bank_for_inst(&ps.instrument));
+            let inst = ps.instrument.clone();
+            (
+                ActiveSetup::PresetSet {
+                    set: ps,
+                    member0_bank,
+                    linked_song_slug: Some(req.song_slug.to_string()),
+                },
+                inst,
+            )
+        } else if let Some(pu) = req.preset_uuid
+            && let Some(preset) = all_presets.iter().find(|p| p.uuid == pu).cloned()
+        {
+            let inst = song_catalog::infer_instrument_from_bank(&preset.bank).to_string();
+            let linked_slugs =
+                catalog.song_ids_for_preset(&preset.name, &preset.uuid, &preset.bank);
+            let linked_song_slug = linked_slugs
+                .iter()
+                .any(|s| s == req.song_slug)
+                .then(|| req.song_slug.to_string());
+            (
+                ActiveSetup::StandalonePreset {
+                    uuid: preset.uuid,
+                    name: preset.name,
+                    bank: preset.bank,
+                    linked_song_slug,
+                },
+                inst,
+            )
+        } else {
+            (ActiveSetup::NoPreset, self.timeline_inst.clone())
+        };
+
+        let Some(info) = catalog.load_song_by_slug(req.song_slug, all_presets, &preferred_inst)
+        else {
+            return SetupPlan::default();
+        };
+        let target_inst = if TIMELINE_INST_KEYS.contains(&preferred_inst.as_str()) {
+            preferred_inst
+        } else {
+            info.default_inst.clone()
+        };
+        let prev_active_scene = self.active_scene;
+        let clamped_pos = if req.playhead_s.is_finite() {
+            req.playhead_s.clamp(0.0, info.duration.max(0.0))
+        } else {
+            0.0
+        };
+
+        self.song = Some(info.clone());
+        self.active_setup = next_setup;
+        self.timeline_inst = target_inst;
+        self.markers = resolve_active_timeline_markers(
+            &info,
+            self.active_setup.preset_set(),
+            &self.timeline_inst,
+        );
+        self.playhead_pos = clamped_pos;
+        self.playing = false;
+        self.auto_last_key = None;
+
+        let connected = self.preset_connected_for_auto(catalog);
+        let will_auto = self.will_auto_switch();
+
+        let midi_switch = if !req.bias_preset_diverged {
+            match &self.active_setup {
+                ActiveSetup::NoPreset => {
+                    self.active_scene = None;
+                }
+                ActiveSetup::StandalonePreset { .. } | ActiveSetup::PresetSet { .. } => {
+                    if let Some(sc) =
+                        prev_active_scene.filter(|&s| (1..=self.scene_capacity()).contains(&s))
+                    {
+                        self.active_scene = Some(sc);
+                    } else if self.bias_running {
+                        self.active_scene =
+                            Some(self.resolve_active_bias_scene(&resolve_bias_scene));
+                    } else {
+                        self.active_scene = None;
+                    }
+                }
+            }
+            None
+        } else {
+            match &self.active_setup {
+                ActiveSetup::NoPreset => {
+                    self.active_scene = None;
+                    None
+                }
+                ActiveSetup::StandalonePreset { .. } | ActiveSetup::PresetSet { .. } => {
+                    if will_auto
+                        && connected
+                        && let Some((idx, sc)) = active_scene_at(&self.markers, self.playhead_pos)
+                        && (1..=self.scene_capacity()).contains(&sc)
+                    {
+                        self.auto_last_key = Some((info.slug.clone(), idx, sc));
+                        self.active_scene = Some(sc);
+                        self.resolve_scene_target(sc)
+                    } else if let Some(sc) =
+                        prev_active_scene.filter(|&s| (1..=self.scene_capacity()).contains(&s))
+                        && let Some(target) = self.resolve_scene_target(sc)
+                    {
+                        self.active_scene = Some(sc);
+                        Some(target)
+                    } else {
+                        let target =
+                            self.active_setup
+                                .primary_preset_uuid()
+                                .map(|uuid| SwitchTarget {
+                                    preset_uuid: uuid.to_string(),
+                                    local_scene: None,
+                                });
+                        self.active_scene = if self.bias_running {
+                            Some(self.resolve_active_bias_scene(&resolve_bias_scene))
+                        } else {
+                            None
+                        };
+                        target
+                    }
+                }
+            }
+        };
+
+        let (preferred_tab_part, clear_tab_part_to_default) = match self.active_setup.tab_part_key()
+        {
+            Some(key) => {
+                let pref = catalog.preferred_tabs_part(req.song_slug, key);
+                (pref, pref.is_none())
+            }
+            None => (None, true),
+        };
+
+        SetupPlan {
+            reload_song_audio_ui: true,
+            song_loaded: Some(info),
+            midi_switch,
+            preferred_tab_part,
+            clear_tab_part_to_default,
+            rebuild_scene_semaphore: true,
+            rebuild_edit_rows: true,
+            rebuild_loop_rows: true,
+            refresh_player_widgets: true,
+            refresh_scene_buttons: true,
+            refresh_edit_set_bar: true,
+            refresh_tabs_widgets: true,
+            auto_btn_sensitive: !self.markers.is_empty(),
+            auto_btn_connected: connected,
+            will_auto_switch: will_auto,
+            reset_auto_last_key: true,
+            prefs_patch: None,
+            edit_error: None,
+        }
     }
 
     pub fn restore_from_prefs(
@@ -1927,5 +2114,139 @@ mod tests {
             ("pneuma".into(), "u_bass_1".into(), String::new())
         );
         assert!(plan.prefs_patch.is_some());
+    }
+
+    #[test]
+    fn return_from_lick_mode_reloads_same_song_and_restores_standalone_preset_only_if_diverged() {
+        let fx = TempFixture::new("return_lick_standalone");
+        let mut session = SetupSession::new(true);
+        let _ = session.on_bias_state_changed(true, |_| 1);
+        let preset = fx.presets[0].clone(); // u_bass_1
+        let _ = session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", preset, |_| 1);
+
+        // Diverged = false: reloads same Song audio/UI, skips redundant MIDI.
+        let plan_same = session.return_from_lick_mode(
+            &fx.catalog,
+            &fx.presets,
+            LickExitRequest {
+                song_slug: "pneuma",
+                preset_uuid: Some("u_bass_1"),
+                preset_set_id: None,
+                playhead_s: 35.0,
+                bias_preset_diverged: false,
+            },
+            |_| 1,
+        );
+        assert!(plan_same.reload_song_audio_ui);
+        assert_eq!(
+            plan_same.song_loaded.as_ref().map(|s| s.slug.as_str()),
+            Some("pneuma")
+        );
+        assert_eq!(plan_same.midi_switch, None);
+        assert_eq!(session.playhead_pos(), 35.0);
+        assert!(!session.playing());
+
+        // Diverged = true: reloads same Song and sends MIDI targeting Auto-Switch Scene at 35.0s.
+        let plan_div = session.return_from_lick_mode(
+            &fx.catalog,
+            &fx.presets,
+            LickExitRequest {
+                song_slug: "pneuma",
+                preset_uuid: Some("u_bass_1"),
+                preset_set_id: None,
+                playhead_s: 35.0,
+                bias_preset_diverged: true,
+            },
+            |_| 1,
+        );
+        assert!(plan_div.reload_song_audio_ui);
+        assert_eq!(
+            plan_div.song_loaded.as_ref().map(|s| s.slug.as_str()),
+            Some("pneuma")
+        );
+        assert_eq!(
+            plan_div.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_bass_1".into(),
+                local_scene: Some(3),
+            })
+        );
+        assert_eq!(session.active_scene(), Some(3));
+    }
+
+    #[test]
+    fn return_from_lick_mode_restores_preset_set_scene_when_diverged_and_skips_when_not() {
+        let mut fx = TempFixture::new("return_lick_pset");
+        let pset_rec = fx
+            .catalog
+            .create_manual_preset_set(
+                "pneuma",
+                "Live Set",
+                "bass",
+                &["u_bass_1".into(), "u_bass_2".into()],
+                &fx.presets,
+            )
+            .expect("create preset set");
+        let pset = fx
+            .catalog
+            .list_playable_songs(&fx.presets)
+            .into_iter()
+            .find(|s| s.slug == "pneuma")
+            .and_then(|s| s.preset_sets.into_iter().find(|p| p.id == pset_rec.id))
+            .expect("playable preset set");
+
+        let mut session = SetupSession::new(false);
+        let _ = session.on_bias_state_changed(true, |_| 1);
+        let _ = session.select_preset_set(
+            &fx.catalog,
+            &fx.presets,
+            "pneuma",
+            pset.clone(),
+            "AI Bass".into(),
+            |_| 1,
+        );
+        // Manually select Scene 6 (member 2, local scene 2).
+        let _ = session.select_scene_manual(6);
+        assert_eq!(session.active_scene(), Some(6));
+
+        // Diverged = false: skips MIDI and keeps Scene 6.
+        let plan_same = session.return_from_lick_mode(
+            &fx.catalog,
+            &fx.presets,
+            LickExitRequest {
+                song_slug: "pneuma",
+                preset_uuid: None,
+                preset_set_id: Some(&pset.id),
+                playhead_s: 12.0,
+                bias_preset_diverged: false,
+            },
+            |_| 1,
+        );
+        assert!(plan_same.reload_song_audio_ui);
+        assert_eq!(plan_same.midi_switch, None);
+        assert_eq!(session.active_scene(), Some(6));
+
+        // Diverged = true: restores member 2 local scene 2 (Scene 6).
+        let plan_div = session.return_from_lick_mode(
+            &fx.catalog,
+            &fx.presets,
+            LickExitRequest {
+                song_slug: "pneuma",
+                preset_uuid: None,
+                preset_set_id: Some(&pset.id),
+                playhead_s: 12.0,
+                bias_preset_diverged: true,
+            },
+            |_| 1,
+        );
+        assert!(plan_div.reload_song_audio_ui);
+        assert_eq!(
+            plan_div.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_bass_2".into(),
+                local_scene: Some(2),
+            })
+        );
+        assert_eq!(session.active_scene(), Some(6));
     }
 }
