@@ -11,6 +11,7 @@ pub(super) struct PlaybackFollowUps {
     pub(super) refresh_recall_ui: bool,
     pub(super) start_rec_preview: bool,
     pub(super) start_rec_capture: bool,
+    pub(super) close_rec_drawer: bool,
 }
 
 pub(super) fn execute_playback_plan_borrowed(
@@ -154,7 +155,9 @@ pub(super) fn execute_playback_plan_borrowed(
             PlaybackEffect::StopRecordingCapture => {
                 a.rec_controller.stop_capture();
             }
-            PlaybackEffect::CloseRecordingDrawer => {}
+            PlaybackEffect::CloseRecordingDrawer => {
+                follow.close_rec_drawer = true;
+            }
             PlaybackEffect::StopLickPreview => {
                 a.licks.stop_preview();
                 follow.rebuild_lick_rows = true;
@@ -222,6 +225,20 @@ pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFol
     }
     if follow.refresh_recall_ui {
         refresh_recall_ui(&app.borrow());
+    }
+    if follow.close_rec_drawer {
+        let mut a = app.borrow_mut();
+        a.rec_anim_active = false;
+        a.rec_tab_parts_open = false;
+        if let Some(ref d) = a.rec_drawer {
+            d.set_visible(false);
+        }
+        if let Some(ref pb) = a.rec_tab_parts_box {
+            pb.set_visible(false);
+        }
+        refresh_rec_btn(&a);
+        drop(a);
+        update_window_geometry(app);
     }
     if follow.start_rec_capture {
         start_rec_capture_live(app);

@@ -223,6 +223,8 @@ enum RecCommand {
     InternalOverlayRebuilt {
         session_gen: u64,
         decode_gen: u64,
+        overlay_gen: u64,
+        cache_key: Option<PreparedCacheKey>,
         layout: Arc<PreparedSlotLayout>,
     },
     InternalTakeLoaded {
@@ -258,6 +260,7 @@ struct ControllerWorker {
     prepared_cache: BTreeMap<PreparedCacheKey, PreparedBundle>,
     session_gen: u64,
     decode_gen: u64,
+    overlay_gen: u64,
     take_preview_gen: u64,
     pending_take_id: Option<String>,
     is_decoding: bool,
@@ -369,9 +372,7 @@ impl ControllerWorker {
             if !preserve_status {
                 self.status_text = "Ready".to_string();
             }
-            let decode_gen = self.decode_gen;
             self.publish_snapshot();
-            let _ = decode_gen;
             self.emit(RecordingControllerEvent::LayoutReady);
             return;
         }
@@ -582,6 +583,7 @@ impl ControllerWorker {
                 self.preview.stop();
                 self.session_gen = self.session_gen.wrapping_add(1);
                 self.decode_gen = self.decode_gen.wrapping_add(1);
+                self.overlay_gen = self.overlay_gen.wrapping_add(1);
                 self.take_preview_gen = self.take_preview_gen.wrapping_add(1);
                 self.pending_take_id = None;
                 self.selected_loop_idx = 0;
@@ -624,6 +626,7 @@ impl ControllerWorker {
                 }
                 self.session_gen = self.session_gen.wrapping_add(1);
                 self.decode_gen = self.decode_gen.wrapping_add(1);
+                self.overlay_gen = self.overlay_gen.wrapping_add(1);
                 self.take_preview_gen = self.take_preview_gen.wrapping_add(1);
                 self.pending_take_id = None;
                 self.session = None;
@@ -686,9 +689,14 @@ impl ControllerWorker {
             }
             RecCommand::SetMetronomeSound { sound } => {
                 self.audio_settings.set_metronome_sound(sound);
+                self.overlay_gen = self.overlay_gen.wrapping_add(1);
                 if let Some(layout) = self.layout.clone() {
                     let session_gen = self.session_gen;
                     let decode_gen = self.decode_gen;
+                    let overlay_gen = self.overlay_gen;
+                    let cache_key = self
+                        .active_loop()
+                        .map(|lp| self.cache_key_for(&lp, &self.active_mix_mode));
                     let tx = self.cmd_tx.clone();
                     thread::Builder::new()
                         .name("fretline-rec-overlay".to_string())
@@ -698,6 +706,8 @@ impl ControllerWorker {
                             let _ = tx.send(RecCommand::InternalOverlayRebuilt {
                                 session_gen,
                                 decode_gen,
+                                overlay_gen,
+                                cache_key,
                                 layout: rebuilt,
                             });
                         })
@@ -1113,24 +1123,20 @@ impl ControllerWorker {
                 bundle,
                 preserve_status,
             } => {
-                if session_gen != self.session_gen {
+                if session_gen != self.session_gen || decode_gen != self.decode_gen {
                     return true;
                 }
-                self.raw_cache
-                    .insert((loop_key.clone(), mix_mode.clone()), raw);
+                self.raw_cache.insert((loop_key, mix_mode), raw);
                 self.prepared_cache.insert(cache_key, bundle.clone());
-                if decode_gen == self.decode_gen {
-                    self.is_decoding = false;
-                    self.live.set_backing(bundle.1);
-                    self.layout = Some(bundle.0);
-                    self.padded_peaks = Some(bundle.2);
-                    if !preserve_status {
-                        self.status_text = "Ready".to_string();
-                    }
-                    self.publish_snapshot();
-                    let _ = decode_gen;
-                    self.emit(RecordingControllerEvent::LayoutReady);
+                self.is_decoding = false;
+                self.live.set_backing(bundle.1);
+                self.layout = Some(bundle.0);
+                self.padded_peaks = Some(bundle.2);
+                if !preserve_status {
+                    self.status_text = "Ready".to_string();
                 }
+                self.publish_snapshot();
+                self.emit(RecordingControllerEvent::LayoutReady);
             }
             RecCommand::InternalDecodeError {
                 session_gen,
@@ -1148,9 +1154,19 @@ impl ControllerWorker {
             RecCommand::InternalOverlayRebuilt {
                 session_gen,
                 decode_gen,
+                overlay_gen,
+                cache_key,
                 layout,
             } => {
-                if session_gen == self.session_gen && decode_gen == self.decode_gen {
+                if session_gen == self.session_gen
+                    && decode_gen == self.decode_gen
+                    && overlay_gen == self.overlay_gen
+                {
+                    if let (Some(ck), Some(peaks)) = (cache_key, self.padded_peaks.clone()) {
+                        let padded = self.live.get_backing();
+                        self.prepared_cache
+                            .insert(ck, (layout.clone(), padded, peaks));
+                    }
                     self.layout = Some(layout);
                     self.publish_snapshot();
                 }
@@ -1264,6 +1280,7 @@ impl RecordingController {
             prepared_cache: BTreeMap::new(),
             session_gen: 0,
             decode_gen: 0,
+            overlay_gen: 0,
             take_preview_gen: 0,
             pending_take_id: None,
             is_decoding: false,

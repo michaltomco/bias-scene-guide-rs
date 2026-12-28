@@ -24,13 +24,16 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
     }
     if plan.sync_loop_bounds_to_playback && a.pb().selected_loop_id.is_some() {
         let loops = resolved_loop_specs(a);
-        let _ = dispatch_playback_borrowed(
+        let (_, follow) = dispatch_playback_borrowed(
             a,
             PlaybackIntent::SyncLoops {
                 loops,
                 seek_to_start: false,
             },
         );
+        if let Some(force) = follow.maybe_auto_switch_force {
+            let _ = force;
+        }
     } else if plan.refresh_tab_loop_widgets {
         refresh_tab_loop_widgets(a);
     }

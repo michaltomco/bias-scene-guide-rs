@@ -875,7 +875,14 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
             let app_u = app.clone();
             let tid_u = take.id.clone();
             use_b.connect_clicked(move |_| {
-                let _ = app_u.borrow().rec_controller.set_main_take(tid_u.clone());
+                if app_u
+                    .borrow()
+                    .rec_controller
+                    .set_main_take(tid_u.clone())
+                    .is_err()
+                {
+                    refresh_rec_controls(&app_u.borrow());
+                }
                 rebuild_rec_slot_pills(&app_u);
                 rebuild_rec_takes(&app_u);
             });
@@ -891,7 +898,14 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         let app_d = app.clone();
         let tid_d = take.id.clone();
         del_b.connect_clicked(move |_| {
-            let _ = app_d.borrow().rec_controller.delete_take(tid_d.clone());
+            if app_d
+                .borrow()
+                .rec_controller
+                .delete_take(tid_d.clone())
+                .is_err()
+            {
+                refresh_rec_controls(&app_d.borrow());
+            }
             rebuild_rec_slot_pills(&app_d);
             rebuild_rec_takes(&app_d);
         });

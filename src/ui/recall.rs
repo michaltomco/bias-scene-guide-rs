@@ -1320,11 +1320,9 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
         }
         let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition);
 
-        let Some(ref mut snap) = a.recall.snapshot else {
-            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::RecallAuditionEnded);
-            return;
-        };
-        if snap.playhead_s >= snap.trim_end_s - 0.05 || snap.playhead_s < snap.trim_start_s {
+        if let Some(ref mut snap) = a.recall.snapshot
+            && (snap.playhead_s >= snap.trim_end_s - 0.05 || snap.playhead_s < snap.trim_start_s)
+        {
             snap.playhead_s = snap.trim_start_s;
         }
         let err = start_audition_from_snapshot(&mut a);

@@ -374,6 +374,13 @@ impl TabsSession {
         match self.plan_load(req.force_reload, &next_key) {
             TabsLoadAction::Skip => TabsUpdatePlan::default(),
             TabsLoadAction::RecomputeSlots => {
+                if let Some(ref score) = self.score {
+                    self.part_idx = resolve_preferred_part_idx(
+                        &score.parts,
+                        req.preset_part_pref,
+                        req.tabs_cfg.default_part,
+                    );
+                }
                 self.recompute_timings(req.tabs_cfg, req.duration_s, sync_loop_player)
             }
             TabsLoadAction::ParseFile => {

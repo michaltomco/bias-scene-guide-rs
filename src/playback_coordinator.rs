@@ -845,7 +845,7 @@ impl PlaybackCoordinator {
         Some(mode)
     }
 
-    /// Central single-engine preemption across all 7 active audio owners.
+    /// Central single-engine preemption across all 8 active audio owners.
     fn stop_active_owner(&mut self, plan: &mut PlaybackPlan, suppress_metro: bool) {
         match self.state.owner {
             AudioOwner::Idle => {}
@@ -1601,9 +1601,6 @@ impl PlaybackCoordinator {
             return PlaybackPlan::reject(RejectReason::NoRecordingLoop);
         }
         let mut plan = PlaybackPlan::default();
-        if self.state.owner == AudioOwner::RecordingPreview {
-            plan.emit(PlaybackEffect::StopRecordingPreview);
-        }
         self.preempt_for_exclusive_engine(&mut plan);
         self.state.owner = AudioOwner::RecordingCapture;
         plan.emit(PlaybackEffect::StartRecordingCapture);
@@ -2463,7 +2460,7 @@ mod tests {
     }
 
     #[test]
-    fn exhaustive_seven_owner_arbitration_matrix() {
+    fn exhaustive_eight_owner_arbitration_matrix() {
         #[derive(Clone, Copy)]
         enum OwnerKind {
             Mpv,
