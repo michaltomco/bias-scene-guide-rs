@@ -576,7 +576,7 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                     }
                 }
                 refresh_songs_add_btn(&a);
-                let reload = ok && !a.rec_engine.is_running() && !a.cur_playing;
+                let reload = ok && !a.rec_engine.is_running() && !a.pb().playing;
                 (a.songs_open && ok, reload)
             };
             if songs_op {

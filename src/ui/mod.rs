@@ -44,8 +44,8 @@ use crate::metronome::{self, PlayMetronome};
 use crate::midi::{SwitchTarget, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
-    AudioOwner, LoopSpec, PlaybackCoordinator, PlaybackEffect, PlaybackIntent, PlaybackPlan,
-    PlaybackState, SongSnapshot, SpeedChangeSource,
+    LoopSpec, PlaybackCoordinator, PlaybackEffect, PlaybackIntent, PlaybackPlan, PlaybackState,
+    SongSnapshot, SpeedChangeSource,
 };
 use crate::prefs;
 use crate::rec_audio::{self, PreparedSlotLayout, WaveformPeaks};
@@ -346,10 +346,7 @@ pub struct App {
     launch_bias_on_start: bool,
     mix_inst: String,
 
-    cur_pos: f64,
-    cur_dur: f64,
-    cur_playing: bool,
-    cur_mode: String,
+    drag_preview_pos: Option<f64>,
     hover_x: Option<f64>,
     dragging: bool,
     drag_start_x: f64,
@@ -365,17 +362,10 @@ pub struct App {
     width_save_timer: Option<SourceId>,
     dropdowns: ToolbarDropdownManager,
     dropdown_hover_timers: [Option<SourceId>; ToolbarDropdown::COUNT],
-    loop_enabled: bool,
-    loop_speed: f64,
     syncing_loop_speed: Cell<bool>,
-    loop_count_in: bool,
-    loop_silent_count_in: bool,
-    loop_range: Option<(f64, f64)>,
     saved_loops: Vec<SavedLoop>,
-    selected_loop_id: Option<String>,
     editing_loop_id: Option<String>,
     editing_loop_entry: Option<Entry>,
-    last_loop_check_pos: Option<f64>,
     count_in_timer: Option<SourceId>,
     tabs_open: bool,
     tabs_settings_open: bool,
@@ -526,12 +516,10 @@ pub struct App {
     // Recording state
     rec_input_port: String,
     rec_input_port_shared: Arc<Mutex<String>>,
-    metronome_enabled: bool,
     metronome_volume: i32,
     metronome_sound: rec_audio::MetronomeSound,
     play_metro: PlayMetronome,
     audio_settings: Arc<AudioMixSettings>,
-    rec_open: bool,
     rec_engine: LoopRecorderEngine,
     rec_preview: PreviewPlayer,
     rec_live: LiveMixParams,
@@ -865,6 +853,18 @@ fn refresh_scene_btns(a: &App) {
 }
 
 impl App {
+    pub(super) fn pb(&self) -> &PlaybackState {
+        self.playback_coord.state()
+    }
+
+    pub(super) fn display_pos(&self) -> f64 {
+        self.drag_preview_pos.unwrap_or(self.pb().position_s)
+    }
+
+    pub(super) fn rec_open(&self) -> bool {
+        self.pb().rec_drawer_open
+    }
+
     fn active_rec_loop(&self) -> Option<RecordingLoop> {
         self.rec_session
             .as_ref()
@@ -921,6 +921,10 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             None
         };
         if reload_song_opt.is_none() {
+            let marker_times = a.setup_session.markers().iter().map(|m| m.time).collect();
+            a.playback_coord.handle(PlaybackIntent::UpdateSceneMarkers {
+                times: marker_times,
+            });
             if plan.rebuild_edit_rows {
                 a.edit_picker_row = None;
             }
@@ -1140,7 +1144,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             card_w,
             card_h,
             a.tabs_open,
-            a.rec_open,
+            a.rec_open(),
             a.timeline.clone(),
             a.tab_canvas.as_ref().map(|t| t.widget()),
             a.rec_tab_canvas.as_ref().map(|t| t.widget()),
@@ -1226,8 +1230,8 @@ fn save_current_prefs(a: &App) {
             metronome_volume: a.metronome_volume,
             launch_bias_on_start: a.launch_bias_on_start,
             metronome_sound: a.metronome_sound,
-            loop_count_in: a.loop_count_in,
-            loop_silent_count_in: a.loop_silent_count_in,
+            loop_count_in: a.pb().loop_count_in,
+            loop_silent_count_in: a.pb().loop_silent_count_in,
             practice_latency_ms: a.practice_latency_ms,
             routine_cue_chime: persisted.routine_cue_chime,
             last_routine_id: persisted.last_routine_id,
@@ -1387,8 +1391,8 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
         if a.licks.in_lick_mode() {
             return;
         }
-        let pos = a.cur_pos;
-        let playing = a.cur_playing;
+        let pos = a.pb().position_s;
+        let playing = a.pb().playing;
         a.run_setup_transition(|ss, cat| ss.on_playhead_tick(cat, pos, playing, force))
     };
     if let Some(target) = plan.midi_switch {
@@ -1398,7 +1402,7 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
 }
 
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
-    a.tab_smooth_pos = pos.unwrap_or(a.cur_pos);
+    a.tab_smooth_pos = pos.unwrap_or(a.pb().position_s);
     a.tab_smooth_frame_us = 0;
     a.tab_clock_rate = a.player.speed();
 }
@@ -1413,15 +1417,15 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
     let mut pos = if interpolated {
         a.tab_smooth_pos
     } else {
-        a.cur_pos
+        a.display_pos()
     };
     let in_preroll =
         a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
-    if let (Some((la, lb)), false) = (a.loop_range, in_preroll) {
+    if let (Some((la, lb)), false) = (a.pb().loop_range, in_preroll) {
         pos = pos.clamp(la, (lb - 0.005).max(la));
     } else {
-        let dur = if a.cur_dur > 0.0 {
-            a.cur_dur
+        let dur = if a.pb().duration_s > 0.0 {
+            a.pb().duration_s
         } else {
             a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
         };
@@ -1437,7 +1441,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         if a.anim_active
             || !a.tabs_open
-            || !a.cur_playing
+            || !a.pb().playing
             || !a.win.is_visible()
             || a.tab_score.is_none()
         {
@@ -1452,7 +1456,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             let mut a = app_c.borrow_mut();
             if !a.anim_active
                 || !a.tabs_open
-                || !a.cur_playing
+                || !a.pb().playing
                 || !a.win.is_visible()
                 || a.tab_score.is_none()
             {
@@ -1492,7 +1496,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 a.tab_smooth_pos += dt * a.tab_clock_rate;
             }
             let mut pos = a.tab_smooth_pos;
-            let lr = a.loop_range;
+            let lr = a.pb().loop_range;
             let in_preroll =
                 a.play_metro.active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
             if let (Some((la, lb)), false) = (lr, in_preroll) {
@@ -1500,8 +1504,8 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             } else {
                 let dur = if snap.duration > 0.0 {
                     snap.duration
-                } else if a.cur_dur > 0.0 {
-                    a.cur_dur
+                } else if a.pb().duration_s > 0.0 {
+                    a.pb().duration_s
                 } else {
                     a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
                 };
@@ -1535,8 +1539,8 @@ fn update_hover_pill(a: &App) {
         return;
     }
     let min_dur = if a.licks.in_lick_mode() { 0.1 } else { 1.0 };
-    let dur = (if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = (if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         a.setup_session
             .song()
@@ -1582,13 +1586,13 @@ fn refresh_player_widgets(a: &App) {
     let Some(song) = a.setup_session.song() else {
         return;
     };
-    let dur = if a.cur_dur > 0.0 {
-        a.cur_dur
+    let dur = if a.pb().duration_s > 0.0 {
+        a.pb().duration_s
     } else {
         song.duration
     };
     if let Some(ref pb) = a.play_btn {
-        if a.cur_playing {
+        if a.pb().playing {
             pb.add_css_class("playing");
         } else {
             pb.remove_css_class("playing");
@@ -1599,7 +1603,7 @@ fn refresh_player_widgets(a: &App) {
     }
     for (mk, btn) in &a.mode_btns {
         btn.set_sensitive(song.tracks.contains_key(mk));
-        if &a.cur_mode == mk {
+        if &a.pb().mix_mode == mk {
             btn.add_css_class("seg-on");
         } else {
             btn.remove_css_class("seg-on");
@@ -1625,7 +1629,7 @@ fn refresh_player_widgets(a: &App) {
         ai.queue_draw();
     }
     if let Some(ref tc) = a.time_cur {
-        tc.set_text(&fmt_time(a.cur_pos));
+        tc.set_text(&fmt_time(a.display_pos()));
     }
     if let Some(ref tt) = a.time_tot {
         tt.set_text(&fmt_time(dur));
@@ -1634,7 +1638,7 @@ fn refresh_player_widgets(a: &App) {
         tl.queue_draw();
     }
     update_hover_pill(a);
-    if !(a.cur_playing && a.anim_active) {
+    if !(a.pb().playing && a.anim_active) {
         refresh_tab_canvas_pos(a, false);
     }
 }
@@ -1758,14 +1762,7 @@ fn render_song_info(
             set_edit_error(&a, None);
             let loops_changed = a.saved_loops != song.loops;
             if loops_changed {
-                a.last_loop_check_pos = None;
                 a.saved_loops = song.loops.clone();
-                if let Some(ref sid) = a.selected_loop_id.clone()
-                    && !a.saved_loops.iter().any(|x| &x.id == sid)
-                {
-                    cancel_loop_count_in(&mut a);
-                    a.selected_loop_id = None;
-                }
             }
             if bank_changed {
                 let def_inst = song.default_inst.clone();
@@ -1783,8 +1780,17 @@ fn render_song_info(
             ensure_tabs_for_saved_loops(&mut a);
             let tabs_changed =
                 a.tab_view_sig != prev_tab_sig || a.tab_score.is_some() != had_tab_score;
-            if loops_changed || (tabs_changed && a.loop_enabled && a.selected_loop_id.is_some()) {
-                sync_active_loop_to_player(&mut a, false);
+            if loops_changed
+                || (tabs_changed && a.pb().loop_enabled && a.pb().selected_loop_id.is_some())
+            {
+                let loops = resolved_loop_specs(&a);
+                let _ = dispatch_playback_borrowed(
+                    &mut a,
+                    PlaybackIntent::SyncLoops {
+                        loops,
+                        seek_to_start: false,
+                    },
+                );
             } else {
                 refresh_player_widgets(&a);
             }
@@ -1859,19 +1865,12 @@ fn render_song_info(
         if let Some(ref tc) = a.tab_canvas {
             tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         }
-        a.loop_enabled = false;
-        a.loop_speed = crate::mpv::DEFAULT_SPEED;
-        a.player.set_speed(crate::mpv::DEFAULT_SPEED);
-        a.loop_range = None;
         a.saved_loops = song.loops.clone();
-        a.selected_loop_id = None;
-        a.last_loop_check_pos = None;
         a.tabs_open = false;
         a.tabs_settings_open = false;
         a.tab_parts_open = false;
         a.tab_loop_pick = TabLoopPick::Idle;
         clear_song_tabs_state(&mut a, None);
-        a.rec_open = false;
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
         a.rec_preview.stop();

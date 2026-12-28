@@ -25,7 +25,7 @@ pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
     if a.tab_view_sig.as_deref() == Some(sig.as_str()) && !a.tab_slots.is_empty() {
         sync_tab_loops(a);
         if let Some(ref tc) = a.tab_canvas {
-            tc.set_state(a.cur_pos);
+            tc.set_state(a.pb().position_s);
         }
         return;
     }
@@ -34,10 +34,17 @@ pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
     a.tab_view_sig = Some(sig);
     if let (Some(tc), Some(part)) = (&a.tab_canvas, score.parts.get(p_idx)) {
         tc.set_data(Some(part.clone()), slots, tcfg.unroll_repeats);
-        tc.set_state(a.cur_pos);
+        tc.set_state(a.pb().position_s);
     }
-    if sync_loop_player && a.selected_loop_id.is_some() {
-        sync_active_loop_to_player(a, false);
+    if sync_loop_player && a.pb().selected_loop_id.is_some() {
+        let loops = resolved_loop_specs(a);
+        let _ = dispatch_playback_borrowed(
+            a,
+            PlaybackIntent::SyncLoops {
+                loops,
+                seek_to_start: false,
+            },
+        );
     } else {
         sync_tab_loops(a);
     }
@@ -75,7 +82,7 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
             eprintln!("failed to save Tabs Part for '{}': {e}", slug);
             let msg = format!("Failed to save Part: {e}");
             set_tab_status(a, &msg);
-            if a.rec_open {
+            if a.rec_open() {
                 set_rec_status(a, msg);
             }
             false
@@ -450,7 +457,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_engine.is_running() {
             return;
         }
-        if app.borrow().rec_open {
+        if app.borrow().rec_open() {
             set_rec_open(app, false);
         }
         if app.borrow().songs_open {
@@ -978,7 +985,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             if let (Some(slug), Some(sl)) =
                 (a.setup_session.song().map(|s| s.slug.clone()), slot_opt)
             {
-                let cur_t = (a.cur_pos * 100.0).round() / 100.0;
+                let cur_t = (a.pb().position_s * 100.0).round() / 100.0;
                 match a.catalog.upsert_sync_anchor(
                     &slug,
                     SyncAnchor {

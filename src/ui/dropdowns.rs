@@ -132,7 +132,7 @@ pub(super) fn dropdown_context(a: &App) -> DropdownContext {
         });
     DropdownContext {
         external_modal_open: a.songs_open || a.app_settings_open,
-        rec_open: a.rec_open,
+        rec_open: a.rec_open(),
         rec_running: a.rec_engine.is_running(),
         focused_or_editing_dropdown,
     }
@@ -281,7 +281,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
     if plan.close_tab_popups {
         close_tab_popups(app);
     }
-    if plan.close_recording && app.borrow().rec_open {
+    if plan.close_recording && app.borrow().rec_open() {
         set_rec_open(app, false);
     }
 

@@ -88,8 +88,8 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         let (Some(rb), Some(sgs)) = (a.edit_rows_box.clone(), a.edit_sgs.clone()) else {
             return;
         };
-        let d = if a.cur_dur > 0.0 {
-            a.cur_dur
+        let d = if a.pb().duration_s > 0.0 {
+            a.pb().duration_s
         } else {
             a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
         };
@@ -519,7 +519,7 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     let app_add = app.clone();
     add_btn.connect_clicked(move |_| {
         let mut ms = app_add.borrow().setup_session.markers().to_vec();
-        let cur = (app_add.borrow().cur_pos * 100.0).round() / 100.0;
+        let cur = (app_add.borrow().pb().position_s * 100.0).round() / 100.0;
         ms.push(Marker {
             time: cur,
             scene: 1,

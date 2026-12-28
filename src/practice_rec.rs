@@ -1137,6 +1137,7 @@ impl PracticeSession {
     }
 
     /// Hook for Speed Ramp: returns the locked playback speed during capture.
+    #[allow(dead_code)] // Retained for headless test assertions after #115 coordinator cutover.
     pub fn locked_speed(&self) -> Option<f64> {
         self.active_capture.as_ref().map(|c| c.config.locked.speed)
     }
@@ -1883,6 +1884,8 @@ pub struct PracticeSnapshot {
     pub review_mix_mode: Option<String>,
     #[allow(dead_code)] // Retained until #102 removes legacy helpers.
     pub speed_lock_active: bool,
+    #[allow(dead_code)]
+    // Retained for parity with PracticeSession tests after #115 coordinator cutover.
     pub locked_speed: Option<f64>,
     #[allow(dead_code)]
     pub bias_banner: Option<String>,
@@ -2996,6 +2999,7 @@ impl PracticeRecEngine {
         self.snapshot().speed_lock_active
     }
 
+    #[allow(dead_code)] // Retained for headless test assertions after #115 coordinator cutover.
     pub fn locked_speed(&self) -> Option<f64> {
         self.snapshot().locked_speed
     }

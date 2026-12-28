@@ -6,10 +6,15 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     {
         let mut a = app.borrow_mut();
         let snap = player.snapshot();
-        a.cur_dur = song.duration;
-        a.cur_pos = snap.pos;
-        a.cur_playing = snap.playing;
-        a.cur_mode = snap.mode;
+        a.playback_coord.handle(PlaybackIntent::SyncPlayerInit {
+            pos_s: snap.pos,
+            duration_s: song.duration,
+            playing: snap.playing,
+            mix_mode: snap.mode,
+            volume: player.volume(),
+            muted: player.muted(),
+            transpose: player.transpose(),
+        });
     }
 
     let panel = gtk4::Box::new(Orientation::Vertical, 6);
@@ -35,7 +40,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         b.set_focusable(false);
         b.set_focus_on_click(false);
         b.set_sensitive(song.tracks.contains_key(mk));
-        if mk == app.borrow().cur_mode {
+        if mk == app.borrow().pb().mix_mode {
             b.add_css_class("seg-on");
         }
         let icon = DrawingArea::new();
@@ -47,7 +52,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let mk_s = mk.to_string();
         icon.set_draw_func(move |_da, cr, w, h| {
             let a = app_i.borrow();
-            let active = a.cur_mode == mk_s;
+            let active = a.pb().mix_mode == mk_s;
             let en = a
                 .mode_btns
                 .get(&mk_s)
@@ -117,7 +122,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let mut a = app_db.borrow_mut();
         a.dragging = true;
         a.drag_start_x = sx;
-        a.cur_pos = x_to_time(&a, &tl_db, sx);
+        a.drag_preview_pos = Some(x_to_time(&a, &tl_db, sx));
         refresh_player_widgets(&a);
     });
     let (app_du, tl_du) = (app.clone(), timeline.clone());
@@ -131,7 +136,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             TIMELINE_PAD,
             (tl_du.width() as f64 - TIMELINE_PAD).max(TIMELINE_PAD),
         ));
-        a.cur_pos = x_to_time(&a, &tl_du, x);
+        a.drag_preview_pos = Some(x_to_time(&a, &tl_du, x));
         refresh_player_widgets(&a);
     });
     let (app_de, tl_de) = (app.clone(), timeline.clone());
@@ -142,6 +147,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                 return;
             }
             a.dragging = false;
+            a.drag_preview_pos = None;
             let ex = a.drag_start_x + ox;
             if ex < 0.0 || ex > tl_de.width() as f64 {
                 a.hover_x = None;
@@ -152,7 +158,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     let app_dc = app.clone();
     drag.connect_cancel(move |_g, _s| {
-        app_dc.borrow_mut().dragging = false;
+        let mut a = app_dc.borrow_mut();
+        a.dragging = false;
+        a.drag_preview_pos = None;
     });
     timeline.add_controller(drag);
 
@@ -617,7 +625,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     let metro_btn = Button::new();
     metro_btn.add_css_class("metro-btn");
-    if app.borrow().metronome_enabled {
+    if app.borrow().pb().metronome_enabled {
         metro_btn.add_css_class("metro-on");
     }
     metro_btn.set_valign(Align::Center);
@@ -635,7 +643,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             cr,
             w as f64,
             h as f64,
-            a.metronome_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
+            a.pb().metronome_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
         );
     });
     metro_btn.set_child(Some(&metro_icon));
@@ -650,7 +658,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_drawer.set_focusable(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Metronome, &metro_btn, &metro_drawer);
 
-    let init_metro_on = app.borrow().metronome_enabled;
+    let init_metro_on = app.borrow().pb().metronome_enabled;
     let init_metro_vol = app.borrow().metronome_volume;
     let metro_vol_row = gtk4::Box::new(Orientation::Horizontal, 6);
     metro_vol_row.add_css_class("sound-row");
@@ -676,7 +684,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             w as f64,
             h as f64,
             a.metronome_volume as f64,
-            !a.metronome_enabled,
+            !a.pb().metronome_enabled,
             false,
         );
     });
@@ -899,7 +907,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let app_pc = app.clone();
     let (play_btn, play_icon) = make_btn(
         "play-btn",
-        Box::new(move |cr, w, h| icons::draw_play_icon(cr, w, h, app_pi.borrow().cur_playing)),
+        Box::new(move |cr, w, h| icons::draw_play_icon(cr, w, h, app_pi.borrow().pb().playing)),
         Box::new(move || toggle_play(&app_pc)),
     );
     let practice_rec_btn = build_practice_rec_btn(app);
@@ -961,7 +969,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
                 cr,
                 w,
                 h,
-                a.loop_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Looper),
+                a.pb().loop_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Looper),
             );
         }),
         Box::new(move || {
@@ -984,10 +992,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         "rec-btn",
         Box::new(move |cr, w, h| {
             let a = app_ri.borrow();
-            icons::draw_record_icon(cr, w, h, a.rec_open, a.rec_engine.is_running());
+            icons::draw_record_icon(cr, w, h, a.rec_open(), a.rec_engine.is_running());
         }),
         Box::new(move || {
-            let op = !app_rc.borrow().rec_open;
+            let op = !app_rc.borrow().rec_open();
             set_rec_open(&app_rc, op);
         }),
     );

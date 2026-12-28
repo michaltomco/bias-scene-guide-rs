@@ -72,7 +72,6 @@ pub(super) struct LickModeState {
     pub(super) return_context: Option<LickReturnContext>,
     pub(super) saved_song_mode_before_lick: Option<String>,
     pub(super) saved_song_only_tooltips: Option<[Option<String>; 5]>,
-    pub(super) ephemeral_loop: Option<(f64, f64)>,
     pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
     // Header & popover widgets
     pub(super) hub_btn: Option<Button>,
@@ -142,7 +141,6 @@ impl LickModeState {
             return_context: None,
             saved_song_mode_before_lick: None,
             saved_song_only_tooltips: None,
-            ephemeral_loop: None,
             ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
             hub_btn: None,
             hub_drawer: None,
@@ -523,23 +521,31 @@ pub(super) fn on_practice_hub_open(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn on_practice_hub_close(app: &Rc<RefCell<App>>) {
-    let mut a = app.borrow_mut();
-    a.licks.stop_preview();
-    a.licks.cancel_delete_timer();
+    let follow = {
+        let mut a = app.borrow_mut();
+        a.licks.stop_preview();
+        a.licks.cancel_delete_timer();
+        dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded).1
+    };
+    run_playback_followups(app, follow);
 }
 
 pub(super) fn handle_lick_preview_event(app: &Rc<RefCell<App>>, ev: LickPreviewEvent) {
-    match ev {
+    let follow = match ev {
         LickPreviewEvent::Finished { seq, .. } => {
-            app.borrow_mut().licks.preview.clear_if_finished(seq);
+            let mut a = app.borrow_mut();
+            a.licks.preview.clear_if_finished(seq);
+            dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded).1
         }
         LickPreviewEvent::Error { seq, message, .. } => {
             let mut a = app.borrow_mut();
             a.licks.preview.clear_if_finished(seq);
             a.licks
                 .set_error(Some(format!("Preview failed: {message}")));
+            dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded).1
         }
-    }
+    };
+    run_playback_followups(app, follow);
     rebuild_lick_rows(app);
 }
 
@@ -594,7 +600,7 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
     let was_same = {
         let mut a = app.borrow_mut();
         if a.licks.preview.active_lick_id() == Some(lick.id.as_str()) {
-            a.licks.stop_preview();
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
             true
         } else {
             false
@@ -605,14 +611,11 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
         return;
     }
 
-    // Starting preview auto-pauses active MpvPlayer playback without unloading Song or switching BIAS Preset.
-    let err = {
+    // Arbitrate exclusively through PlaybackCoordinator (stops Mpv, Count-In,
+    // metronome, Practice, Recording, and Recall audition).
+    let (follow, err) = {
         let mut a = app.borrow_mut();
-        a.recall.stop_audition();
-        if a.player.snapshot().playing {
-            a.player.pause();
-            a.cur_playing = false;
-        }
+        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartLickPreview);
         let path = a.licks.licks_dir.join(&lick.file);
         let emit = a.licks.preview_emit.clone();
         let res = a.licks.preview.start(lick.id.clone(), path, move |ev| {
@@ -622,9 +625,12 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
         });
         if res.is_ok() {
             a.licks.set_error(None);
+        } else {
+            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded);
         }
-        res.err()
+        (follow, res.err())
     };
+    run_playback_followups(app, follow);
     if let Some(e) = err {
         app.borrow_mut()
             .licks
@@ -643,7 +649,7 @@ fn start_delete_confirm(app: &Rc<RefCell<App>>, lick_id: String) {
             let mut a = app.borrow_mut();
             a.licks.cancel_delete_timer();
             if a.licks.preview.active_lick_id() == Some(lick_id.as_str()) {
-                a.licks.stop_preview();
+                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
             }
             let dir = a.licks.licks_dir.clone();
             let json = a.licks.licks_json_path.clone();
@@ -1316,9 +1322,9 @@ pub(super) fn lick_set_loop_a(app: &Rc<RefCell<App>>) {
         if !a.licks.in_lick_mode() {
             return;
         }
-        let pos = a.cur_pos;
-        let dur = a.cur_dur;
-        let active = a.licks.ephemeral_loop;
+        let pos = a.pb().position_s;
+        let dur = a.pb().duration_s;
+        let active = a.pb().loop_range;
         a.licks.ephemeral_loop_draft.set_a(pos, dur, active)
     };
     apply_lick_ab_command(app, cmd);
@@ -1330,9 +1336,9 @@ pub(super) fn lick_set_loop_b(app: &Rc<RefCell<App>>) {
         if !a.licks.in_lick_mode() {
             return;
         }
-        let pos = a.cur_pos;
-        let dur = a.cur_dur;
-        let active = a.licks.ephemeral_loop;
+        let pos = a.pb().position_s;
+        let dur = a.pb().duration_s;
+        let active = a.pb().loop_range;
         a.licks.ephemeral_loop_draft.set_b(pos, dur, active)
     };
     apply_lick_ab_command(app, cmd);
@@ -1356,8 +1362,8 @@ pub(super) fn lick_nudge_ephemeral_loop(app: &Rc<RefCell<App>>, is_start: bool, 
         if !a.licks.in_lick_mode() {
             return;
         }
-        let active = a.licks.ephemeral_loop;
-        let dur = a.cur_dur;
+        let active = a.pb().loop_range;
+        let dur = a.pb().duration_s;
         a.licks
             .ephemeral_loop_draft
             .nudge(active, is_start, delta_s, dur)
@@ -1367,7 +1373,7 @@ pub(super) fn lick_nudge_ephemeral_loop(app: &Rc<RefCell<App>>, is_start: bool, 
 
 pub(super) fn refresh_lick_ab_controls(a: &App) {
     let in_lick = a.licks.in_lick_mode();
-    let has_loop = a.licks.ephemeral_loop.is_some();
+    let has_loop = a.pb().loop_range.is_some();
     let has_mark_a = a.licks.ephemeral_loop_draft.mark_a.is_some();
     let clear_enabled = has_loop || has_mark_a;
 
@@ -1413,7 +1419,7 @@ pub(super) fn refresh_lick_ab_controls(a: &App) {
     }
 
     if let Some(ref lbl) = a.licks.looper_hint_lbl {
-        let text = if let Some((la, lb)) = a.licks.ephemeral_loop {
+        let text = if let Some((la, lb)) = a.pb().loop_range {
             format!(
                 "Session-only A–B: {} – {} ({:.2}s)",
                 fmt_time_cs(la),
@@ -1461,7 +1467,7 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
             LickReturnContext {
                 song_slug: s.slug.clone(),
                 song_title: s.title.clone(),
-                playhead_s: a.cur_pos,
+                playhead_s: a.pb().position_s,
                 preset_uuid,
                 preset_set_id,
             }
@@ -1470,7 +1476,7 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
         a.licks.return_context = enter_lick_mode_context(existing, current_song_ctx);
 
         if !was_in_lick {
-            a.licks.saved_song_mode_before_lick = Some(a.cur_mode.clone());
+            a.licks.saved_song_mode_before_lick = Some(a.pb().mix_mode.clone());
         }
 
         // Route teardown through PlaybackCoordinator so any active Count-In,
@@ -1487,24 +1493,16 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
         );
 
         a.licks.active_lick = Some(lick.clone());
-        a.licks.ephemeral_loop = None;
         a.licks.ephemeral_loop_draft.clear();
 
         // Clear persisted song loops view state & use ephemeral session-only A-B loop with full-Lick repeat default.
         a.saved_loops.clear();
-        a.selected_loop_id = None;
-        a.loop_enabled = false;
-        a.loop_range = None;
 
         // Load single audio file into MpvPlayer with full-Lick repeat enabled by default.
         let mut tracks = BTreeMap::new();
         tracks.insert("full".to_string(), audio_path.to_string_lossy().to_string());
         a.player.load_song(&lick_slug, tracks, dur);
         a.player.clear_ab_loop(true);
-        a.cur_dur = dur;
-        a.cur_pos = 0.0;
-        a.cur_playing = false;
-        a.cur_mode = "full".to_string();
 
         // Track active BIAS FX 2 Preset across unlinked Licks and skip redundant MIDI sends.
         let all = BiasLibrary::global().list_presets();
@@ -1563,7 +1561,6 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         let saved_mode = a.licks.saved_song_mode_before_lick.take();
         let ctx = a.licks.return_context.take();
         a.licks.active_lick = None;
-        a.licks.ephemeral_loop = None;
         a.licks.ephemeral_loop_draft.clear();
         a.licks.preset_tracker.reset();
         (ctx, diverged, saved_mode)
@@ -1663,7 +1660,6 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         a.player
             .load_song(&song.slug, song.tracks.clone(), song.duration);
         a.saved_loops = song.loops.clone();
-        a.cur_dur = song.duration;
         a.editing_loop_id = None;
         a.editing_loop_entry = None;
 
@@ -1702,10 +1698,9 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
 
 /// Clear Lick Mode when user selects a Song from `[Song Title ▾]`.
 pub(super) fn clear_lick_mode_state(a: &mut App) {
-    a.licks.stop_preview();
+    let _ = dispatch_playback_borrowed(a, PlaybackIntent::StopLickPreview);
     a.licks.active_lick = None;
     a.licks.preset_tracker.reset();
-    a.licks.ephemeral_loop = None;
     a.licks.ephemeral_loop_draft.clear();
     a.licks.return_context = None;
     a.licks.saved_song_mode_before_lick = None;
@@ -1827,8 +1822,8 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
 }
 
 pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
-    let dur = a.cur_dur.max(0.1);
-    let pos = a.cur_pos.clamp(0.0, dur);
+    let dur = a.pb().duration_s.max(0.1);
+    let pos = a.display_pos().clamp(0.0, dur);
     let track_w = (width - 2.0 * TIMELINE_PAD).max(1.0);
     let play_x = TIMELINE_PAD + (pos / dur) * track_w;
 
@@ -1846,7 +1841,7 @@ pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
     let _ = cr.restore();
 
     // Ephemeral session-only A-B loop bracket or pending A marker
-    if let Some((la, lb)) = a.licks.ephemeral_loop
+    if let Some((la, lb)) = a.pb().loop_range
         && lb > la
     {
         let lx0 = TIMELINE_PAD + (la.clamp(0.0, dur) / dur) * track_w;

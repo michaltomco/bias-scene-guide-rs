@@ -97,10 +97,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
         mix_inst: "bass".to_string(),
-        cur_pos: 0.0,
-        cur_dur: 0.0,
-        cur_playing: false,
-        cur_mode: "full".to_string(),
+        drag_preview_pos: None,
         hover_x: None,
         dragging: false,
         drag_start_x: 0.0,
@@ -115,17 +112,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         width_save_timer: None,
         dropdowns: ToolbarDropdownManager::default(),
         dropdown_hover_timers: std::array::from_fn(|_| None),
-        loop_enabled: false,
-        loop_speed: crate::mpv::DEFAULT_SPEED,
         syncing_loop_speed: Cell::new(false),
-        loop_count_in: prefs.loop_count_in,
-        loop_silent_count_in: prefs.loop_silent_count_in,
-        loop_range: None,
         saved_loops: Vec::new(),
-        selected_loop_id: None,
         editing_loop_id: None,
         editing_loop_entry: None,
-        last_loop_check_pos: None,
         count_in_timer: None,
         tabs_open: false,
         tabs_settings_open: false,
@@ -271,12 +261,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tab_loop_clear_btn: None,
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared: Arc::new(Mutex::new(prefs.rec_input_port.clone())),
-        metronome_enabled: false,
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         play_metro: init_metro,
         audio_settings,
-        rec_open: false,
         rec_engine: LoopRecorderEngine::new(),
         rec_preview: PreviewPlayer::new(),
         rec_live: init_live,
@@ -348,7 +336,10 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tuner_drawer: None,
         tuner_canvas: None,
         tuner_ref_lbl: None,
-        playback_coord: PlaybackCoordinator::new(),
+        playback_coord: PlaybackCoordinator::with_prefs(
+            prefs.loop_count_in,
+            prefs.loop_silent_count_in,
+        ),
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io: practice_audio_io.clone(),
         practice_wet_hub,
@@ -499,7 +490,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         let k = keyval.to_lower();
         if k == Key::Escape {
             if app_k.borrow().licks.preview.active_lick_id().is_some() {
-                app_k.borrow_mut().licks.stop_preview();
+                let mut a = app_k.borrow_mut();
+                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
+                drop(a);
                 rebuild_lick_rows(&app_k);
                 return glib::Propagation::Stop;
             }
@@ -542,7 +535,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                     a.dropdowns.first_open(),
                     a.songs_open,
                     a.tabs_open,
-                    a.rec_open,
+                    a.rec_open(),
                     a.rec_engine.is_running(),
                 )
             };
@@ -627,7 +620,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
                 _ => {}
             }
         }
-        let rec_open_now = app_k.borrow().rec_open;
+        let rec_open_now = app_k.borrow().rec_open();
         if practice_hotkey_action(k, shift, alt, false, rec_open_now, is_editable_focus)
             == PracticeHotkeyAction::TogglePracticeCapture
         {

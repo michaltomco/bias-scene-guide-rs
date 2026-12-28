@@ -19,7 +19,7 @@ pub(super) fn refresh_rec_btn(a: &App) {
         if is_live {
             b.add_css_class("rec-live");
             b.remove_css_class("rec-on");
-        } else if a.rec_open {
+        } else if a.rec_open() {
             b.add_css_class("rec-on");
             b.remove_css_class("rec-live");
         } else {
@@ -430,7 +430,7 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
         };
         let prev_loops = session.loops();
         let prev_len = prev_loops.len();
-        let start = a.cur_pos.max(0.0);
+        let start = a.pb().position_s.max(0.0);
         let dur = a
             .setup_session
             .song()
@@ -532,7 +532,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
         let has_tab = a.tab_score.is_some();
         let win_opt = lp_opt.and_then(|s| s.song_start_s.map(|ss| (ss, ss + s.duration_s)));
         let has_window = win_opt.is_some();
-        let show_strip = a.rec_open && a.rec_tabs_visible && has_tab && has_window;
+        let show_strip = a.rec_open() && a.rec_tabs_visible && has_tab && has_window;
         let part_opt = a
             .tab_score
             .as_ref()
@@ -773,7 +773,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
         );
         let Some(seed) = a.setup_session.build_recording_seed_input(
             &a.tab_slots,
-            a.loop_range,
+            a.pb().loop_range,
             max_sc,
             a.rec_explicit_dir.clone(),
         ) else {
@@ -793,7 +793,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
                     set_rec_status(&mut a, "Ready");
                 }
                 refresh_rec_controls(&a);
-                (has_loops, a.cur_mode.clone())
+                (has_loops, a.pb().mix_mode.clone())
             }
             Err(e) => {
                 a.rec_session = None;
@@ -813,7 +813,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
                 }
                 report_rec_error(&mut a, "failed to open recording session", &e);
                 refresh_rec_controls(&a);
-                (false, a.cur_mode.clone())
+                (false, a.pb().mix_mode.clone())
             }
         }
     };
@@ -839,7 +839,7 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         let Some(lp) = a.rec_session.as_ref().and_then(|s| s.loop_at(idx)) else {
             return;
         };
-        a.rec_preview.stop();
+        let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecordingPreview);
         a.rec_slot_idx = idx;
         a.rec_layout = None;
         a.rec_play_pos_s = None;
@@ -860,7 +860,7 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         if let Some(ref wf) = a.rec_waveform {
             wf.set_playhead(None, WaveformPlayMode::Idle);
         }
-        (send_sc, a.cur_mode.clone())
+        (send_sc, a.pb().mix_mode.clone())
     };
     if let Some((sc, target_opt)) = send_sc {
         dispatch_scene_midi(sc, target_opt);
@@ -894,9 +894,9 @@ pub(super) fn apply_rec_slot_window(app: &Rc<RefCell<App>>, new_start: f64, new_
                 if let Some(ref tl) = a.timeline {
                     tl.queue_draw();
                 }
-                (true, false, a.cur_mode.clone())
+                (true, false, a.pb().mix_mode.clone())
             }
-            Ok(false) => (false, false, a.cur_mode.clone()),
+            Ok(false) => (false, false, a.pb().mix_mode.clone()),
             Err(e) => {
                 report_rec_error(&mut a, "failed to save recording loop window", &e);
                 let committed = session
@@ -909,7 +909,7 @@ pub(super) fn apply_rec_slot_window(app: &Rc<RefCell<App>>, new_start: f64, new_
                         tl.queue_draw();
                     }
                 }
-                (committed, true, a.cur_mode.clone())
+                (committed, true, a.pb().mix_mode.clone())
             }
         }
     };
@@ -1297,7 +1297,7 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
         let app_c = app.clone();
         widget.add_tick_callback(move |_w, _fc| {
             let mut a = app_c.borrow_mut();
-            let active = a.rec_open
+            let active = a.rec_open()
                 && (a.rec_engine.is_running() || a.rec_preview.playing_id().is_some())
                 && a.win.is_visible();
             if !active {
@@ -1449,7 +1449,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                     stop_msg.push_str(&format!(": {}", save_err));
                 }
                 set_rec_status(&mut a, stop_msg);
-                sync_play_metronome(&a);
+                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingCaptureEnded);
                 refresh_rec_controls(&a);
             }
             rebuild_rec_slot_pills(app);
@@ -1480,7 +1480,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecEngineEvent) {
                         set_rec_status(&mut a, "Ready");
                     }
                 }
-                sync_play_metronome(&a);
+                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingPreviewEnded);
                 refresh_rec_controls(&a);
             }
             rebuild_rec_takes(app);
@@ -1644,9 +1644,12 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
         if let Some(s) = a.setup_session.song() {
             let no_inst = format!("no_{}", a.setup_session.timeline_inst());
             if s.tracks.contains_key(&no_inst) {
-                a.cur_mode = no_inst.clone();
-                a.player.set_mode(&no_inst);
-                refresh_player_widgets(&a);
+                let _ = dispatch_playback_borrowed(
+                    &mut a,
+                    PlaybackIntent::SetAudioMix {
+                        mix_mode: no_inst.clone(),
+                    },
+                );
                 Some(no_inst)
             } else {
                 None
@@ -1815,7 +1818,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
                 apply_rec_slot_window(&app_rn, s, e);
             }),
             app.clone(),
-            |a| a.rec_open && !a.rec_engine.is_running(),
+            |a| a.rec_open() && !a.rec_engine.is_running(),
         );
     }
 
@@ -1974,7 +1977,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
                 let Some(lp) = session.loop_at(idx) else {
                     return;
                 };
-                let cur_mode = a.cur_mode.clone();
+                let cur_mode = a.pb().mix_mode.clone();
                 let prev_start = lp.recording_start_s;
                 let failed = if let Err(e) = session.set_recording_start(&lp.key, orig_entry) {
                     report_rec_error(&mut a, "failed to save recording start", &e);
@@ -2064,7 +2067,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
                     return;
                 };
                 let bpm = sp.value().clamp(50.0, 220.0);
-                let cur_mode = a.cur_mode.clone();
+                let cur_mode = a.pb().mix_mode.clone();
                 let prev_bpm = lp.bpm;
                 match session.set_bpm(&lp.key, bpm) {
                     Ok(_) => {
@@ -2122,7 +2125,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             let Some(lp) = session.loop_at(idx) else {
                 return;
             };
-            let cur_mode = a.cur_mode.clone();
+            let cur_mode = a.pb().mix_mode.clone();
             let prev_bpm = lp.bpm;
             let prev_start = lp.recording_start_s;
             let committed = match session.reset_defaults(&lp.key) {
