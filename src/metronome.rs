@@ -2117,6 +2117,10 @@ mod tests {
                 pass: 1,
                 beat: 4,
             }),
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         assert_eq!(
             resolve_saved_loop_bounds(&with_coords, Some(&grid_shifted)),
@@ -2132,6 +2136,10 @@ mod tests {
             end_s: 3.75,
             start_coord: None,
             end_coord: None,
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         assert_eq!(
             resolve_saved_loop_bounds(&no_coords, Some(&grid_shifted)),
@@ -2154,6 +2162,10 @@ mod tests {
                 pass: 1,
                 beat: 4,
             }),
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         assert_eq!(
             resolve_saved_loop_bounds(&missing_bar, Some(&grid_shifted)),

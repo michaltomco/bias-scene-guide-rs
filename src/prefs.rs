@@ -1,4 +1,5 @@
 use crate::rec_audio::MetronomeSound;
+use crate::repertoire::RepertoireSort;
 use crate::util::atomic_write_json;
 use serde_json::{Value, json};
 use std::fs;
@@ -46,6 +47,7 @@ pub struct UserPrefs {
     pub practice_latency_ms: i32,
     pub routine_cue_chime: bool,
     pub last_routine_id: String,
+    pub repertoire_sort: RepertoireSort,
 }
 
 impl UserPrefs {
@@ -89,6 +91,7 @@ impl Default for UserPrefs {
             practice_latency_ms: DEFAULT_PRACTICE_LATENCY_MS,
             routine_cue_chime: true,
             last_routine_id: String::new(),
+            repertoire_sort: RepertoireSort::Suggested,
         }
     }
 }
@@ -170,6 +173,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let repertoire_sort = raw
+        .get("repertoire_sort")
+        .and_then(|v| v.as_str())
+        .map(RepertoireSort::from_str_lossy)
+        .unwrap_or(RepertoireSort::Suggested);
     UserPrefs {
         auto_switch,
         card_width,
@@ -186,6 +194,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         practice_latency_ms,
         routine_cue_chime,
         last_routine_id,
+        repertoire_sort,
     }
 }
 
@@ -212,6 +221,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "practice_latency_ms": pl,
             "routine_cue_chime": prefs.routine_cue_chime,
             "last_routine_id": prefs.last_routine_id,
+            "repertoire_sort": prefs.repertoire_sort.as_str(),
         }),
     )
 }
@@ -548,6 +558,52 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
         assert_eq!(raw_json["routine_cue_chime"], false);
         assert_eq!(raw_json["last_routine_id"], "routine-42");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_repertoire_sort_pref_roundtrip_default_and_unknown_fallback() {
+        let dir = mk_temp_dir("repertoire_sort");
+        let state_file = dir.join("state.json");
+
+        assert_eq!(
+            UserPrefs::default().repertoire_sort,
+            RepertoireSort::Suggested
+        );
+
+        // Missing file defaults to Suggested
+        assert_eq!(
+            load_prefs(&state_file).repertoire_sort,
+            RepertoireSort::Suggested
+        );
+
+        // Missing key in existing state.json defaults to Suggested
+        fs::write(&state_file, r#"{"auto_switch":true,"card_width":920}"#).unwrap();
+        let legacy = load_prefs(&state_file);
+        assert!(legacy.auto_switch);
+        assert_eq!(legacy.repertoire_sort, RepertoireSort::Suggested);
+
+        // Round-trip all variants
+        for sort in [
+            RepertoireSort::Suggested,
+            RepertoireSort::Weakest,
+            RepertoireSort::Title,
+        ] {
+            let prefs = UserPrefs {
+                repertoire_sort: sort,
+                ..UserPrefs::default()
+            };
+            save_prefs(&state_file, &prefs).unwrap();
+            assert_eq!(load_prefs(&state_file).repertoire_sort, sort);
+        }
+
+        // Unknown string falls back to Suggested
+        fs::write(&state_file, r#"{"repertoire_sort":"mystery_mode"}"#).unwrap();
+        assert_eq!(
+            load_prefs(&state_file).repertoire_sort,
+            RepertoireSort::Suggested
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

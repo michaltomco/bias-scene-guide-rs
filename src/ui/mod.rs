@@ -1279,6 +1279,7 @@ fn save_current_prefs(a: &App) {
             practice_latency_ms: a.practice_latency_ms,
             routine_cue_chime: persisted.routine_cue_chime,
             last_routine_id: persisted.last_routine_id,
+            repertoire_sort: persisted.repertoire_sort,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -2355,6 +2356,10 @@ mod tests {
                     pass: 1,
                     beat: 4,
                 }),
+                mastery: crate::song_catalog::MasteryState::NotStarted,
+                best_clean_speed_pct: None,
+                practice_time_s: 0,
+                last_practiced_at: None,
             },
             SavedLoop {
                 id: "l2".to_string(),
@@ -2363,6 +2368,10 @@ mod tests {
                 end_s: 24.0,
                 start_coord: None,
                 end_coord: None,
+                mastery: crate::song_catalog::MasteryState::NotStarted,
+                best_clean_speed_pct: None,
+                practice_time_s: 0,
+                last_practiced_at: None,
             },
         ];
 
@@ -2481,6 +2490,10 @@ mod tests {
                 pass: 1,
                 beat: 4,
             }),
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         let shifted_grid = mk_test_tabs_grid(
             &[

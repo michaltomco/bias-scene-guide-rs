@@ -106,6 +106,69 @@ pub struct LoopCoord {
     pub beat: usize,
 }
 
+pub const MIN_CLEAN_SPEED_PCT: u16 = 25;
+pub const MAX_CLEAN_SPEED_PCT: u16 = 150;
+
+pub fn clamp_clean_speed_pct(pct: u16) -> u16 {
+    pct.clamp(MIN_CLEAN_SPEED_PCT, MAX_CLEAN_SPEED_PCT)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MasteryState {
+    #[default]
+    NotStarted,
+    InProgress,
+    Learned,
+}
+
+#[allow(dead_code)]
+impl MasteryState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MasteryState::NotStarted => "not_started",
+            MasteryState::InProgress => "in_progress",
+            MasteryState::Learned => "learned",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "learning" | "clean_slow" => MasteryState::InProgress,
+            "learned" | "mastered" => MasteryState::Learned,
+            "not_started" | "new" => MasteryState::NotStarted,
+            _ => MasteryState::NotStarted,
+        }
+    }
+
+    pub fn cycle_next(self) -> Self {
+        match self {
+            MasteryState::NotStarted => MasteryState::InProgress,
+            MasteryState::InProgress => MasteryState::Learned,
+            MasteryState::Learned => MasteryState::NotStarted,
+        }
+    }
+
+    pub fn promote_from_clean(self, speed_pct: u16) -> Self {
+        if speed_pct >= 100 {
+            MasteryState::Learned
+        } else {
+            match self {
+                MasteryState::NotStarted => MasteryState::InProgress,
+                MasteryState::InProgress => MasteryState::InProgress,
+                MasteryState::Learned => MasteryState::Learned,
+            }
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MasteryState::NotStarted => "Not Started",
+            MasteryState::InProgress => "In Progress",
+            MasteryState::Learned => "Learned",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedLoop {
     pub id: String,
@@ -114,6 +177,18 @@ pub struct SavedLoop {
     pub end_s: f64,
     pub start_coord: Option<LoopCoord>,
     pub end_coord: Option<LoopCoord>,
+    pub mastery: MasteryState,
+    pub best_clean_speed_pct: Option<u16>,
+    pub practice_time_s: u64,
+    pub last_practiced_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepertoireSongSource {
+    pub slug: String,
+    pub title: String,
+    pub duration: f64,
+    pub loops: Vec<SavedLoop>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -521,6 +596,75 @@ impl SongCatalog {
         })
     }
 
+    #[allow(dead_code)]
+    pub fn list_repertoire_songs(&self) -> Vec<RepertoireSongSource> {
+        self.with_raw(|raw| {
+            let mut out = Vec::new();
+            let mut seen = HashSet::new();
+            if let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) {
+                for entry in songs {
+                    let slug = entry.get("slug").and_then(|v| v.as_str()).unwrap_or("");
+                    if slug.is_empty() || seen.contains(slug) {
+                        continue;
+                    }
+                    if discover_song_tracks(&self.songs_dir, entry).is_empty() {
+                        continue;
+                    }
+                    seen.insert(slug.to_string());
+                    let title = entry
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(slug)
+                        .to_string();
+                    let duration = entry
+                        .get("duration")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let loops = parse_song_loops(entry);
+                    out.push(RepertoireSongSource {
+                        slug: slug.to_string(),
+                        title,
+                        duration,
+                        loops,
+                    });
+                }
+            }
+            if let Ok(rd) = fs::read_dir(&self.songs_dir) {
+                let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+                children.sort_by_key(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default()
+                });
+                for child in children {
+                    if !child.is_dir() {
+                        continue;
+                    }
+                    let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string())
+                    else {
+                        continue;
+                    };
+                    if seen.contains(&name) {
+                        continue;
+                    }
+                    let synth = json!({ "slug": name });
+                    if discover_song_tracks(&self.songs_dir, &synth).is_empty() {
+                        continue;
+                    }
+                    seen.insert(name.clone());
+                    let title = title_case_slug(&name);
+                    out.push(RepertoireSongSource {
+                        slug: name,
+                        title,
+                        duration: 0.0,
+                        loops: Vec::new(),
+                    });
+                }
+            }
+            out
+        })
+    }
+
     /// Computes the full Song Picker view model in a single locked catalog read.
     pub fn song_picker_projection(
         &self,
@@ -917,14 +1061,14 @@ impl SongCatalog {
         None
     }
 
-    fn mutate<R>(
-        &mut self,
+    fn mutate_locked<R>(
+        &self,
         create_if_missing: bool,
         f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
     ) -> io::Result<R> {
         let target = self.resolved_target();
         let fp = FileFingerprint::of_path(&target);
-        let cache = self.cache.get_mut().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let needs_reload = !cache.loaded || cache.fingerprint != fp;
         let base = if needs_reload {
             if create_if_missing && !target.exists() {
@@ -953,6 +1097,35 @@ impl SongCatalog {
         cache.fingerprint = new_fp;
         cache.loaded = true;
         Ok(result)
+    }
+
+    fn mutate<R>(
+        &mut self,
+        create_if_missing: bool,
+        f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
+    ) -> io::Result<R> {
+        self.mutate_locked(create_if_missing, f)
+    }
+
+    #[allow(dead_code)]
+    pub fn cycle_loop_mastery(&self, slug: &str, loop_id: &str) -> Result<MasteryState, String> {
+        self.mutate_locked(false, |raw| {
+            let entry = find_song_entry_mut(raw, slug)?;
+            let mut loops = parse_song_loops(entry);
+            let Some(slot) = loops.iter_mut().find(|l| l.id == loop_id) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Loop '{loop_id}' not found on song '{slug}'."),
+                ));
+            };
+            let next = slot.mastery.cycle_next();
+            slot.mastery = next;
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("loops".to_string(), serialize_loops(&loops));
+            }
+            Ok((next, true))
+        })
+        .map_err(|e| e.to_string())
     }
 
     pub fn link_preset_to_song(&mut self, preset_uuid: &str, slug: &str) -> io::Result<()> {
@@ -2392,6 +2565,24 @@ fn parse_song_loops(entry: &Value) -> Vec<SavedLoop> {
             .unwrap_or_else(|| format!("Loop {}", out.len() + 1));
         let start_coord = parse_loop_coord(obj.get("start_coord"));
         let end_coord = parse_loop_coord(obj.get("end_coord"));
+        let mastery = obj
+            .get("mastery")
+            .and_then(|v| v.as_str())
+            .map(MasteryState::from_str_lossy)
+            .unwrap_or_default();
+        let best_clean_speed_pct = obj
+            .get("best_clean_speed_pct")
+            .and_then(|v| v.as_u64())
+            .map(|p| clamp_clean_speed_pct(p.min(u16::MAX as u64) as u16));
+        let practice_time_s = obj
+            .get("practice_time_s")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let last_practiced_at = obj
+            .get("last_practiced_at")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         out.push(SavedLoop {
             id,
             label,
@@ -2399,6 +2590,10 @@ fn parse_song_loops(entry: &Value) -> Vec<SavedLoop> {
             end_s: end_s.max(start_s.max(0.0) + 0.01),
             start_coord,
             end_coord,
+            mastery,
+            best_clean_speed_pct,
+            practice_time_s,
+            last_practiced_at,
         });
     }
     out
@@ -2420,6 +2615,23 @@ fn serialize_loops(loops: &[SavedLoop]) -> Value {
                 }
                 if let Some(ec) = serialize_loop_coord(l.end_coord.as_ref()) {
                     m.insert("end_coord".to_string(), ec);
+                }
+                if l.mastery != MasteryState::NotStarted {
+                    m.insert("mastery".to_string(), json!(l.mastery.as_str()));
+                }
+                if let Some(pct) = l.best_clean_speed_pct {
+                    m.insert(
+                        "best_clean_speed_pct".to_string(),
+                        json!(clamp_clean_speed_pct(pct)),
+                    );
+                }
+                if l.practice_time_s > 0 {
+                    m.insert("practice_time_s".to_string(), json!(l.practice_time_s));
+                }
+                if let Some(ref ts) = l.last_practiced_at
+                    && !ts.trim().is_empty()
+                {
+                    m.insert("last_practiced_at".to_string(), json!(ts));
                 }
                 Value::Object(m)
             })
@@ -3108,7 +3320,7 @@ mod tests {
         dir
     }
 
-    fn seed_catalog(dir: &Path) -> (PathBuf, PathBuf) {
+    pub(super) fn seed_catalog(dir: &Path) -> (PathBuf, PathBuf) {
         let songs_dir = dir.join("songs");
         let song_dir = songs_dir.join("schism");
         fs::create_dir_all(&song_dir).unwrap();
@@ -3520,6 +3732,10 @@ mod tests {
                 pass: 1,
                 beat: 4,
             }),
+            mastery: MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         let after_add1 = catalog.add_song_loop("schism", l1).expect("add l1");
         assert_eq!(after_add1.len(), 1);
@@ -3537,6 +3753,10 @@ mod tests {
             end_s: 8.456,
             start_coord: None,
             end_coord: None,
+            mastery: MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
         };
         let after_add2 = catalog.add_song_loop("schism", l2).expect("add l2");
         assert_eq!(after_add2.len(), 2);
@@ -3568,6 +3788,10 @@ mod tests {
                     end_s: 2.0,
                     start_coord: None,
                     end_coord: None,
+                    mastery: MasteryState::NotStarted,
+                    best_clean_speed_pct: None,
+                    practice_time_s: 0,
+                    last_practiced_at: None,
                 },
             )
             .unwrap_err();
@@ -3651,6 +3875,10 @@ mod tests {
                 end_s: 2.0,
                 start_coord: None,
                 end_coord: None,
+                mastery: MasteryState::NotStarted,
+                best_clean_speed_pct: None,
+                practice_time_s: 0,
+                last_practiced_at: None,
             },
         );
         assert!(
@@ -6340,6 +6568,209 @@ mod song_picker_projection_tests {
             },
         );
         assert_eq!(p_set_active.connect_active, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_mastery_state_helpers_aliases_and_json_roundtrip() {
+        assert_eq!(MasteryState::default(), MasteryState::NotStarted);
+        assert_eq!(MasteryState::NotStarted.label(), "Not Started");
+        assert_eq!(MasteryState::InProgress.label(), "In Progress");
+        assert_eq!(MasteryState::Learned.label(), "Learned");
+
+        // cycle_next wraps cleanly
+        assert_eq!(
+            MasteryState::NotStarted.cycle_next(),
+            MasteryState::InProgress
+        );
+        assert_eq!(MasteryState::InProgress.cycle_next(), MasteryState::Learned);
+        assert_eq!(MasteryState::Learned.cycle_next(), MasteryState::NotStarted);
+
+        // promote_from_clean is upward-only
+        assert_eq!(
+            MasteryState::NotStarted.promote_from_clean(80),
+            MasteryState::InProgress
+        );
+        assert_eq!(
+            MasteryState::InProgress.promote_from_clean(60),
+            MasteryState::InProgress
+        );
+        assert_eq!(
+            MasteryState::Learned.promote_from_clean(75),
+            MasteryState::Learned
+        );
+        assert_eq!(
+            MasteryState::NotStarted.promote_from_clean(100),
+            MasteryState::Learned
+        );
+        assert_eq!(
+            MasteryState::InProgress.promote_from_clean(115),
+            MasteryState::Learned
+        );
+
+        // Backward-compatible deserialization aliases & unknown fallback
+        assert_eq!(
+            MasteryState::from_str_lossy("not_started"),
+            MasteryState::NotStarted
+        );
+        assert_eq!(
+            MasteryState::from_str_lossy("new"),
+            MasteryState::NotStarted
+        );
+        assert_eq!(
+            MasteryState::from_str_lossy("in_progress"),
+            MasteryState::InProgress
+        );
+        assert_eq!(
+            MasteryState::from_str_lossy("learning"),
+            MasteryState::InProgress
+        );
+        assert_eq!(
+            MasteryState::from_str_lossy("clean_slow"),
+            MasteryState::InProgress
+        );
+        assert_eq!(
+            MasteryState::from_str_lossy("learned"),
+            MasteryState::Learned
+        );
+        assert_eq!(
+            MasteryState::from_str_lossy("mastered"),
+            MasteryState::Learned
+        );
+        assert_eq!(
+            MasteryState::from_str_lossy("bogus_state"),
+            MasteryState::NotStarted
+        );
+
+        // Default fields are omitted from songs.json, populated fields round-trip, speed clamped 25..=150
+        let dir = mk_temp_dir("mastery_json_roundtrip");
+        let (songs_file, songs_dir) = super::tests::seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        let default_loop = SavedLoop {
+            id: "def".to_string(),
+            label: "Default".to_string(),
+            start_s: 0.0,
+            end_s: 4.0,
+            start_coord: None,
+            end_coord: None,
+            mastery: MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
+        };
+        catalog.add_song_loop("schism", default_loop).unwrap();
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        let raw_def = disk["songs"][0]["loops"][0].as_object().unwrap();
+        assert!(!raw_def.contains_key("mastery"));
+        assert!(!raw_def.contains_key("best_clean_speed_pct"));
+        assert!(!raw_def.contains_key("practice_time_s"));
+        assert!(!raw_def.contains_key("last_practiced_at"));
+
+        let stats_loop = SavedLoop {
+            id: "stats".to_string(),
+            label: "Stats".to_string(),
+            start_s: 5.0,
+            end_s: 9.0,
+            start_coord: None,
+            end_coord: None,
+            mastery: MasteryState::InProgress,
+            best_clean_speed_pct: Some(200),
+            practice_time_s: 42,
+            last_practiced_at: Some("2026-03-04T05:06:07Z".to_string()),
+        };
+        catalog.add_song_loop("schism", stats_loop).unwrap();
+        let loaded = catalog.song_loops("schism");
+        assert_eq!(loaded[1].mastery, MasteryState::InProgress);
+        assert_eq!(loaded[1].best_clean_speed_pct, Some(150));
+        assert_eq!(loaded[1].practice_time_s, 42);
+        assert_eq!(
+            loaded[1].last_practiced_at.as_deref(),
+            Some("2026-03-04T05:06:07Z")
+        );
+
+        // Legacy alias + below-min speed clamp on load from disk
+        let mut on_disk: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        on_disk["songs"][0]["loops"][0]["mastery"] = json!("clean_slow");
+        on_disk["songs"][0]["loops"][0]["best_clean_speed_pct"] = json!(10);
+        on_disk["songs"][0]["loops"][1]["mastery"] = json!("mastered");
+        fs::write(&songs_file, serde_json::to_string_pretty(&on_disk).unwrap()).unwrap();
+
+        let reloaded = catalog.song_loops("schism");
+        assert_eq!(reloaded[0].mastery, MasteryState::InProgress);
+        assert_eq!(reloaded[0].best_clean_speed_pct, Some(25));
+        assert_eq!(reloaded[1].mastery, MasteryState::Learned);
+
+        // update_song_loop preserves mastery/practice fields on rename
+        let mut renamed = reloaded[1].clone();
+        renamed.label = "Renamed Stats".to_string();
+        let after_rename = catalog.update_song_loop("schism", renamed).unwrap();
+        assert_eq!(after_rename[1].label, "Renamed Stats");
+        assert_eq!(after_rename[1].mastery, MasteryState::Learned);
+        assert_eq!(after_rename[1].best_clean_speed_pct, Some(150));
+        assert_eq!(after_rename[1].practice_time_s, 42);
+        assert_eq!(
+            after_rename[1].last_practiced_at.as_deref(),
+            Some("2026-03-04T05:06:07Z")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cycle_loop_mastery_and_list_repertoire_songs_single_pass() {
+        let dir = mk_temp_dir("repertoire_catalog");
+        let (songs_file, songs_dir) = super::tests::seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir.clone());
+        catalog
+            .add_song_loop(
+                "schism",
+                SavedLoop {
+                    id: "verse".to_string(),
+                    label: "Verse".to_string(),
+                    start_s: 2.0,
+                    end_s: 6.0,
+                    start_coord: None,
+                    end_coord: None,
+                    mastery: MasteryState::NotStarted,
+                    best_clean_speed_pct: Some(85),
+                    practice_time_s: 30,
+                    last_practiced_at: Some("2026-04-01T00:00:00Z".to_string()),
+                },
+            )
+            .unwrap();
+
+        // Atomic cycle_loop_mastery takes &self and preserves other fields
+        assert_eq!(
+            catalog.cycle_loop_mastery("schism", "verse").unwrap(),
+            MasteryState::InProgress
+        );
+        assert_eq!(
+            catalog.cycle_loop_mastery("schism", "verse").unwrap(),
+            MasteryState::Learned
+        );
+        let loops_after = catalog.song_loops("schism");
+        assert_eq!(loops_after[0].mastery, MasteryState::Learned);
+        assert_eq!(loops_after[0].best_clean_speed_pct, Some(85));
+        assert_eq!(loops_after[0].practice_time_s, 30);
+        assert_eq!(
+            loops_after[0].last_practiced_at.as_deref(),
+            Some("2026-04-01T00:00:00Z")
+        );
+        assert!(catalog.cycle_loop_mastery("schism", "missing").is_err());
+
+        // Single-pass list_repertoire_songs performs one locked catalog read
+        let before_reads = catalog.read_count();
+        let rep = catalog.list_repertoire_songs();
+        assert_eq!(catalog.read_count(), before_reads + 1);
+        let schism = rep
+            .iter()
+            .find(|s| s.slug == "schism")
+            .expect("schism in repertoire");
+        assert_eq!(schism.loops.len(), 1);
+        assert_eq!(schism.loops[0].mastery, MasteryState::Learned);
 
         let _ = fs::remove_dir_all(&dir);
     }
