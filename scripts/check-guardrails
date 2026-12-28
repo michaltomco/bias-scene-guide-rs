@@ -15,6 +15,11 @@ PURE_DOMAIN_MODULES=(
   "src/toolbar_dropdowns.rs"
 )
 
+if [[ "${1:-}" == "--list-pure-domain-modules" ]]; then
+  printf '%s\n' "${PURE_DOMAIN_MODULES[@]}"
+  exit 0
+fi
+
 if [[ ! -d "$TARGET_ROOT" ]]; then
   echo "error: target root does not exist: $TARGET_ROOT" >&2
   exit 1
