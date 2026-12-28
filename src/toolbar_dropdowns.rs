@@ -20,7 +20,7 @@ pub struct DropdownPos {
     pub max_height: i32,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // pure geometry calculator with explicit anchor and overlay bounds
 pub fn compute_floating_dropdown_pos(
     anchor_x: f64,
     anchor_y: f64,

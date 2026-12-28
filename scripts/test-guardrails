@@ -231,7 +231,7 @@ cat >"$clippy_ok_repo/src/main.rs" <<'EOF'
    #![allow(clippy::complexity)]
    /* nested #![allow(clippy::style)] */
 */
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // valid outer allow with justification
 pub fn ok_outer_allow() {
     let _s = "#![allow(clippy::too_many_arguments)]";
     let _b = b"#![allow(clippy::too_many_arguments)]";
@@ -249,7 +249,7 @@ pub fn ok_outer_allow() {
 EOF
 cat >"$clippy_ok_repo/src/ui/nested.rs" <<'EOF'
 #![allow(dead_code, reason = "clippy::too_many_arguments")]
-#[allow(dead_code, clippy::needless_return)]
+#[allow(dead_code, clippy::needless_return)] // valid outer allow with justification
 pub fn nested_ok() {}
 EOF
 clippy_ok_out="$("$CHECK_GUARDRAILS" "$clippy_ok_repo" 2>&1)" \
@@ -353,3 +353,90 @@ out="$(run_expect_fail "headless without xvfb-run" env -u DISPLAY -u WAYLAND_DIS
 assert_contains "$out" "xvfb-run" "headless without xvfb-run"
 assert_contains "$out" "xorg-server-xvfb" "headless without xvfb-run"
 echo "PASS: test runner fails fast with actionable error when headless without xvfb-run"
+
+# Test 7: Outer Clippy-allow justification guardrail positive & negative fixtures
+outer_ok_repo="$TMPDIR_ROOT/outer-clippy-ok"
+make_valid_repo "$outer_ok_repo"
+cat >"$outer_ok_repo/src/lib.rs" <<'EOF'
+#[allow(dead_code)]
+pub fn non_clippy_ok() {}
+
+#[allow(clippy::too_many_arguments)] // same-line justification
+pub fn same_line_ok() {}
+
+#[allow(clippy::too_many_arguments)] /* same-line block justification */
+pub fn same_line_block_ok() {}
+
+// preceding-line justification
+#[allow(clippy::too_many_arguments)]
+pub fn preceding_line_ok() {}
+
+/* preceding-line block justification */
+#[allow(clippy::too_many_arguments)]
+pub fn preceding_block_ok() {}
+
+#[allow(
+    dead_code,
+    clippy::too_many_arguments,
+)] // multiline same-line trailing justification
+pub fn multiline_ok() {}
+
+// Line comment mentioning #[allow(clippy::all)]
+/* Block comment mentioning #[allow(clippy::style)] */
+pub fn comments_and_strings_ok() {
+    let _s = "#[allow(clippy::too_many_arguments)]";
+    let _r = r#"#[allow(clippy::needless_return)]"#;
+}
+EOF
+outer_ok_out="$("$CHECK_GUARDRAILS" "$outer_ok_repo" 2>&1)" \
+  || fail "outer clippy-allow positive fixture failed: $outer_ok_out"
+echo "PASS: outer clippy-allow positive fixtures"
+
+outer_bare_repo="$TMPDIR_ROOT/outer-clippy-bare"
+make_valid_repo "$outer_bare_repo"
+cat >"$outer_bare_repo/src/lib.rs" <<'EOF'
+#[allow(clippy::too_many_arguments)]
+pub fn missing_comment() {}
+EOF
+out="$(run_expect_fail "uncommented outer clippy allow" "$CHECK_GUARDRAILS" "$outer_bare_repo")"
+assert_contains "$out" "src/lib.rs:1:" "uncommented outer clippy allow"
+assert_contains "$out" "clippy::too_many_arguments" "uncommented outer clippy allow"
+echo "PASS: uncommented outer clippy-allow negative fixture"
+
+outer_doc_repo="$TMPDIR_ROOT/outer-clippy-doc"
+make_valid_repo "$outer_doc_repo"
+cat >"$outer_doc_repo/src/lib.rs" <<'EOF'
+/// Doc comment only, not a justification comment.
+#[allow(clippy::too_many_arguments)]
+pub fn doc_comment_only() {}
+EOF
+out="$(run_expect_fail "doc-comment-only outer clippy allow" "$CHECK_GUARDRAILS" "$outer_doc_repo")"
+assert_contains "$out" "src/lib.rs:2:" "doc-comment-only outer clippy allow"
+assert_contains "$out" "clippy::too_many_arguments" "doc-comment-only outer clippy allow"
+echo "PASS: doc-comment-only outer clippy-allow negative fixture"
+
+outer_empty_comment_repo="$TMPDIR_ROOT/outer-clippy-empty-comment"
+make_valid_repo "$outer_empty_comment_repo"
+cat >"$outer_empty_comment_repo/src/lib.rs" <<'EOF'
+//
+#[allow(clippy::too_many_arguments)]
+pub fn empty_comment() {}
+EOF
+out="$(run_expect_fail "empty-comment outer clippy allow" "$CHECK_GUARDRAILS" "$outer_empty_comment_repo")"
+assert_contains "$out" "src/lib.rs:2:" "empty-comment outer clippy allow"
+assert_contains "$out" "clippy::too_many_arguments" "empty-comment outer clippy allow"
+echo "PASS: empty-comment outer clippy-allow negative fixture"
+
+outer_multiline_repo="$TMPDIR_ROOT/outer-clippy-multiline"
+make_valid_repo "$outer_multiline_repo"
+cat >"$outer_multiline_repo/src/lib.rs" <<'EOF'
+#[allow(
+    dead_code,
+    clippy::too_many_arguments,
+)]
+pub fn multiline_missing() {}
+EOF
+out="$(run_expect_fail "multiline multi-lint outer clippy allow" "$CHECK_GUARDRAILS" "$outer_multiline_repo")"
+assert_contains "$out" "src/lib.rs:1:" "multiline multi-lint outer clippy allow"
+assert_contains "$out" "clippy::too_many_arguments" "multiline multi-lint outer clippy allow"
+echo "PASS: multiline multi-lint outer clippy-allow negative fixture"
