@@ -222,6 +222,7 @@ pub struct SongInfo {
     pub tabs: TabsCfg,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PresetSetEditorContext {
     pub existing_records: Vec<PresetSetRecord>,
@@ -821,6 +822,7 @@ impl SongCatalog {
         })
     }
 
+    #[cfg(test)]
     pub fn copyable_preset_sets(
         &self,
         target_slug: &str,
@@ -844,7 +846,7 @@ impl SongCatalog {
     }
 
     #[cfg(test)]
-    pub fn song_match_prefixes(&self, slug: &str) -> Vec<String> {
+    fn song_match_prefixes(&self, slug: &str) -> Vec<String> {
         self.with_raw(|raw| {
             find_song_entry(raw, slug)
                 .ok()
@@ -864,7 +866,8 @@ impl SongCatalog {
         })
     }
 
-    pub fn preset_set_editor_context(&self, slug: &str) -> PresetSetEditorContext {
+    #[cfg(test)]
+    fn preset_set_editor_context(&self, slug: &str) -> PresetSetEditorContext {
         self.with_raw(|raw| {
             let Ok(entry) = find_song_entry(raw, slug) else {
                 return PresetSetEditorContext::default();
@@ -2422,7 +2425,7 @@ fn serialize_loops(loops: &[SavedLoop]) -> Value {
     )
 }
 
-pub fn extract_preset_model_suffix(
+fn extract_preset_model_suffix(
     preset_name: &str,
     song_title: &str,
     match_prefixes: &[String],
@@ -2783,7 +2786,6 @@ fn normalize_preset_set_inst(inst: &str) -> String {
     }
 }
 
-#[allow(dead_code)] // Wired into Preset Set Editor UI in #96
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetSetEditorCandidate {
     pub preset: PresetInfo,
@@ -2795,12 +2797,11 @@ pub struct PresetSetEditorCandidate {
 }
 
 impl PresetSetEditorCandidate {
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
+    #[cfg(test)]
     pub fn is_shared_across_songs(&self) -> bool {
         !self.shared_other_songs.is_empty()
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn shared_badge(&self) -> Option<String> {
         let count = self.shared_other_songs.len();
         if count == 0 {
@@ -2811,7 +2812,6 @@ impl PresetSetEditorCandidate {
     }
 }
 
-#[allow(dead_code)] // Wired into Preset Set Editor UI in #96
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetSetEditorDraft {
     pub editing_set_id: Option<String>,
@@ -2822,7 +2822,6 @@ pub struct PresetSetEditorDraft {
 }
 
 impl PresetSetEditorDraft {
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn new_create(default_inst: &str) -> Self {
         Self {
             editing_set_id: None,
@@ -2833,7 +2832,6 @@ impl PresetSetEditorDraft {
         }
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn from_preset_set(set: &PresetSet) -> Self {
         Self {
             editing_set_id: Some(set.id.clone()),
@@ -2844,17 +2842,14 @@ impl PresetSetEditorDraft {
         }
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn set_label(&mut self, label: impl Into<String>) {
         self.label = label.into();
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn set_show_all(&mut self, show_all: bool) {
         self.show_all = show_all;
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn set_instrument(&mut self, target_inst: &str, all_presets: &[PresetInfo]) -> bool {
         let normalized = normalize_preset_set_inst(target_inst);
         if self.instrument == normalized {
@@ -2871,7 +2866,6 @@ impl PresetSetEditorDraft {
         true
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn add_member(
         &mut self,
         uuid: &str,
@@ -2898,14 +2892,12 @@ impl PresetSetEditorDraft {
         Ok(())
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn remove_member(&mut self, uuid: &str) -> bool {
         let before = self.members.len();
         self.members.retain(|u| u != uuid);
         self.members.len() != before
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn move_member(&mut self, idx: usize, delta: isize) -> bool {
         if idx >= self.members.len() || delta == 0 {
             return false;
@@ -2918,14 +2910,12 @@ impl PresetSetEditorDraft {
         true
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn apply_copy_source(&mut self, source: &CopyablePresetSet) {
         self.label = source.label.clone();
         self.instrument = normalize_preset_set_inst(&source.instrument);
         self.members = source.member_uuids.clone();
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn validation_error(
         &self,
         claimed_by_other_manual: &HashSet<String>,
@@ -2949,7 +2939,6 @@ impl PresetSetEditorDraft {
         None
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn is_saveable(
         &self,
         claimed_by_other_manual: &HashSet<String>,
@@ -2960,7 +2949,6 @@ impl PresetSetEditorDraft {
     }
 }
 
-#[allow(dead_code)] // Wired into Preset Set Editor UI in #96
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetSetEditorProjection {
     pub song_slug: String,
@@ -2974,7 +2962,6 @@ pub struct PresetSetEditorProjection {
 }
 
 impl PresetSetEditorProjection {
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn eligible_candidates(
         &self,
         draft: &PresetSetEditorDraft,
@@ -3002,7 +2989,6 @@ impl PresetSetEditorProjection {
         out
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn validation_error(
         &self,
         draft: &PresetSetEditorDraft,
@@ -3011,14 +2997,12 @@ impl PresetSetEditorProjection {
         draft.validation_error(&self.claimed_by_other_manual, all_presets)
     }
 
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn is_saveable(&self, draft: &PresetSetEditorDraft, all_presets: &[PresetInfo]) -> bool {
         draft.is_saveable(&self.claimed_by_other_manual, all_presets)
     }
 }
 
 impl SongCatalog {
-    #[allow(dead_code)] // Wired into Preset Set Editor UI in #96
     pub fn preset_set_editor_projection(
         &self,
         slug: &str,
