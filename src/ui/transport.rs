@@ -209,9 +209,6 @@ pub(super) fn execute_playback_plan_borrowed(
                 }
             }
             PlaybackEffect::StopPracticeReview => {
-                if let Some(tid) = a.practice_poll_timer.take() {
-                    tid.remove();
-                }
                 if let Some(ref mut eng) = a.practice_engine {
                     let _ = eng.stop_review();
                 }
