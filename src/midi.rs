@@ -242,16 +242,6 @@ pub fn send_scene_midi(scene_num: i32) {
     MidiSwitcher::global().send_scene(scene_num);
 }
 
-pub fn send_preset_midi(preset_uuid: &str) -> bool {
-    if preset_uuid.is_empty() {
-        return false;
-    }
-    MidiSwitcher::global().switch_to(SwitchTarget {
-        preset_uuid: preset_uuid.to_string(),
-        local_scene: None,
-    })
-}
-
 pub fn parse_aseqdump_cc_line(line: &str) -> Option<(u8, u8)> {
     if !line.contains("Control change") {
         return None;

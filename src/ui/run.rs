@@ -54,6 +54,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         main_loop: main_loop.clone(),
         player,
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
+        setup_session: SetupSession::new(auto_switch),
         layout: None,
         size: (init_card_w, init_card_h),
         preset_uuid: String::new(),
@@ -1009,73 +1010,21 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     }
 
     // Immediately load last played song (or first playable song) and show window.
-    let init_song_opt = {
+    let startup_plan = {
         let mut a = app.borrow_mut();
         let all_p = BiasLibrary::global().list_presets();
-        let list = a.catalog.list_playable_songs(&all_p);
-        let target_slug = if !a.last_song.is_empty() && list.iter().any(|s| s.slug == a.last_song) {
-            Some(a.last_song.clone())
-        } else {
-            list.first().map(|s| s.slug.clone())
-        };
-        target_slug.and_then(|slug| {
-            let mut restored_inst = "bass";
-            let song_sets = list
-                .iter()
-                .find(|s| s.slug == slug)
-                .map(|s| (s.linked.clone(), s.preset_sets.clone()));
-            let mut restored_set = false;
-            if !a.last_preset_set_id.is_empty()
-                && let Some((ref linked, ref sets)) = song_sets
-                && let Some(pset) = sets.iter().find(|s| s.id == a.last_preset_set_id)
-            {
-                let member0_uuid = pset.member_uuids.first().cloned().unwrap_or_default();
-                let member0_bank = linked
-                    .get(&pset.instrument)
-                    .iter()
-                    .find(|p| p.uuid == member0_uuid)
-                    .map(|p| p.bank.clone())
-                    .unwrap_or_else(|| {
-                        if pset.instrument == "guitar" {
-                            "AI Guitar".to_string()
-                        } else {
-                            "AI Bass".to_string()
-                        }
-                    });
-                a.active_preset_set = Some(pset.clone());
-                a.preset_uuid = member0_uuid;
-                a.preset_name = pset.label.clone();
-                a.preset_bank = member0_bank;
-                a.active_preset_linked_slug = slug.clone();
-                restored_inst = if pset.instrument == "guitar" {
-                    "guitar"
-                } else {
-                    "bass"
-                };
-                restored_set = true;
-            }
-            if !restored_set
-                && !a.last_preset_uuid.is_empty()
-                && let Some(p) = all_p.iter().find(|p| p.uuid == a.last_preset_uuid)
-            {
-                let linked_slugs = a.catalog.song_ids_for_preset(&p.name, &p.uuid, &p.bank);
-                if linked_slugs.iter().any(|s| s == &slug) {
-                    a.preset_uuid = p.uuid.clone();
-                    a.preset_name = p.name.clone();
-                    a.preset_bank = p.bank.clone();
-                    a.active_preset_linked_slug = slug.clone();
-                    restored_inst = song_catalog::infer_instrument_from_bank(&p.bank);
-                }
-            }
-            if a.bias_state != BiasWinState::Stopped {
-                a.active_scene = Some(a.resolve_active_bias_scene());
-            }
-            a.manual_slug = Some(slug.clone());
-            a.catalog.load_song_by_slug(&slug, &all_p, restored_inst)
-        })
+        let plan = a.run_setup_transition(|session, catalog| {
+            session.restore_from_prefs(catalog, &all_p, &prefs, |uuid| {
+                BiasLibrary::global().resolve_bias_scene(uuid)
+            })
+        });
+        if let Some(ref song) = plan.song_loaded {
+            a.manual_slug = Some(song.slug.clone());
+        }
+        plan
     };
-    if let Some(song) = init_song_opt {
-        render_song_info(&app, song, true, false, false);
+    if startup_plan.song_loaded.is_some() {
+        execute_setup_plan(&app, startup_plan);
     }
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);
