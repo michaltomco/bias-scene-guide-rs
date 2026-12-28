@@ -480,6 +480,11 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rep-chip.rep-chip-on { background: rgba(234, 158, 36, 0.14); border-color: #ea9e24; color: #f6b84a; }
 .rep-sort-btn { background: #222222; color: #cfcfcf; border: 1px solid #363636; border-radius: 5px; font: 600 10px sans-serif; min-height: 22px; padding: 0 7px; }
 .rep-sort-btn:hover { background: #303030; color: #efefef; border-color: #444444; }
+.rep-quick-btn { background: rgba(234, 158, 36, 0.14); color: #f6b84a; border: 1px solid rgba(234, 158, 36, 0.52); border-radius: 5px; font: 700 10px monospace; min-height: 22px; padding: 0 7px; }
+.rep-quick-btn:hover { background: rgba(234, 158, 36, 0.24); border-color: #f6b84a; }
+.rep-quick-btn:disabled { opacity: 0.45; }
+.rep-add-btn { background: #262626; color: #cfcfcf; border: 1px solid #3a3a3a; border-radius: 4px; font: 700 12px sans-serif; min-width: 24px; min-height: 22px; padding: 0; }
+.rep-add-btn:hover { background: #343434; color: #f6b84a; border-color: rgba(234, 158, 36, 0.55); }
 .rep-error-lbl { font: 600 10px sans-serif; color: #f08a86; background: rgba(235, 87, 82, 0.14); border: 1px solid rgba(235, 87, 82, 0.45); border-radius: 5px; padding: 4px 7px; }
 .rep-song-card { background: #242424; border: 1px solid #323232; border-radius: 6px; padding: 4px 6px; }
 .rep-song-card.rep-song-card-expanded { background: #241e13; border-color: rgba(234, 158, 36, 0.52); }

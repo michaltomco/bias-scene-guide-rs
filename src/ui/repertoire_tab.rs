@@ -1,7 +1,7 @@
 use super::*;
 use crate::repertoire::{
     RepertoireFilter, RepertoireLoopRow, RepertoireQueueSeed, RepertoireSongRow, RepertoireSort,
-    RepertoireStatus, build_quick_queue_seeds, project_repertoire,
+    RepertoireStatus, build_quick_queue_seeds, project_repertoire, seed_for_loop, seed_for_song,
 };
 use crate::song_catalog::MasteryState;
 
@@ -28,6 +28,7 @@ pub(super) struct RepertoireUiWidgets {
     pub(super) parts_rows_box: Option<gtk4::Box>,
     pub(super) filter_btns: Vec<(RepertoireFilter, Button)>,
     pub(super) sort_btn: Option<Button>,
+    pub(super) quick_queue_btn: Option<Button>,
     pub(super) error_lbl: Option<Label>,
 }
 
@@ -65,15 +66,12 @@ pub(super) fn show_song_status_pill(status: RepertoireStatus) -> bool {
     status != RepertoireStatus::Learned
 }
 
-/// Hook point for `#110`'s `⚡ N` quick-queue button.
 /// Returns the number of queued seeds, excluding rows pinned out of the active filter.
-#[allow(dead_code)] // Will be wired directly to the `⚡ N` button once #110 merges.
 pub(super) fn quick_queue_count(rows: &[RepertoireSongRow]) -> usize {
     build_quick_queue_seeds(rows).len()
 }
 
-/// Helper alias kept ready for `#110`'s quick-queue button wiring.
-#[allow(dead_code)] // Will be called by `#110` quick-queue button click handler.
+/// Builds the quick-queue seeds for the visible rows, excluding pinned-out-of-filter rows.
 pub(super) fn quick_queue_seeds(rows: &[RepertoireSongRow]) -> Vec<RepertoireQueueSeed> {
     build_quick_queue_seeds(rows)
 }
@@ -214,18 +212,21 @@ pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Butto
     (strip, catalog_btn, parts_btn, playlists_btn)
 }
 
+pub(super) struct PartsPaneWidgets {
+    pub(super) pane: gtk4::Box,
+    pub(super) scroll: ScrolledWindow,
+    pub(super) rows_box: gtk4::Box,
+    pub(super) filter_btns: Vec<(RepertoireFilter, Button)>,
+    pub(super) sort_btn: Button,
+    pub(super) quick_queue_btn: Button,
+    pub(super) error_lbl: Label,
+}
+
 /// Build the `Parts` (Repertoire overview) pane placed inside `songs_drawer`.
 pub(super) fn build_parts_pane(
     app: &Rc<RefCell<App>>,
     initial_sort: RepertoireSort,
-) -> (
-    gtk4::Box,
-    ScrolledWindow,
-    gtk4::Box,
-    Vec<(RepertoireFilter, Button)>,
-    Button,
-    Label,
-) {
+) -> PartsPaneWidgets {
     let pane = gtk4::Box::new(Orientation::Vertical, 6);
     pane.add_css_class("rep-pane");
     pane.set_visible(false);
@@ -285,9 +286,25 @@ pub(super) fn build_parts_pane(
     });
     controls.append(&sort_btn);
 
-    // Hook point for #110: append the `⚡ N` quick-queue button here when Routine store exists.
-    // Use `quick_queue_count(&rows)` (excludes pinned-out-of-filter rows) and
-    // `quick_queue_seeds(&rows)` on click.
+    let quick_queue_btn = Button::with_label("⚡ 0");
+    quick_queue_btn.add_css_class("rep-quick-btn");
+    quick_queue_btn.set_tooltip_text(Some("Queue filtered items into Practice Routine"));
+    quick_queue_btn.set_focusable(false);
+    quick_queue_btn.set_focus_on_click(false);
+    let app_qq = app.clone();
+    quick_queue_btn.connect_clicked(move |_| {
+        let seeds = {
+            let a = app_qq.borrow();
+            let sources = a.catalog.list_repertoire_songs();
+            let rows = project_repertoire(&sources, &a.repertoire);
+            quick_queue_seeds(&rows)
+        };
+        if !seeds.is_empty() {
+            set_songs_open(&app_qq, false);
+            start_quick_queue_from_repertoire(&app_qq, seeds);
+        }
+    });
+    controls.append(&quick_queue_btn);
 
     pane.append(&controls);
 
@@ -312,7 +329,15 @@ pub(super) fn build_parts_pane(
     scroll.set_child(Some(&rows_box));
     pane.append(&scroll);
 
-    (pane, scroll, rows_box, filter_btns, sort_btn, error_lbl)
+    PartsPaneWidgets {
+        pane,
+        scroll,
+        rows_box,
+        filter_btns,
+        sort_btn,
+        quick_queue_btn,
+        error_lbl,
+    }
 }
 
 pub(super) fn set_songs_dialog_tab(app: &Rc<RefCell<App>>, tab: SongsDialogTab) {
@@ -429,7 +454,7 @@ fn set_parts_error(a: &App, msg: Option<&str>) {
 }
 
 pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, rows, filter, sort, expanded_slug, filter_btns, sort_btn) = {
+    let (rows_box, rows, filter, sort, expanded_slug, filter_btns, sort_btn, quick_queue_btn) = {
         let a = app.borrow();
         let Some(rb) = a.repertoire_ui.parts_rows_box.clone() else {
             return;
@@ -444,6 +469,7 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
             a.repertoire.expanded_slug.clone(),
             a.repertoire_ui.filter_btns.clone(),
             a.repertoire_ui.sort_btn.clone(),
+            a.repertoire_ui.quick_queue_btn.clone(),
         )
     };
 
@@ -456,6 +482,11 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
     }
     if let Some(btn) = sort_btn {
         btn.set_label(repertoire_sort_label(sort));
+    }
+    let qq_count = quick_queue_count(&rows);
+    if let Some(btn) = quick_queue_btn {
+        btn.set_label(&format!("⚡ {qq_count}"));
+        btn.set_sensitive(qq_count > 0);
     }
 
     clear_box(&rows_box);
@@ -530,7 +561,18 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
         let hdr_row = gtk4::Box::new(Orientation::Horizontal, 4);
         hdr_row.set_hexpand(true);
         hdr_row.append(&hdr_btn);
-        // Hook point for #110: Song `+` quick-queue button (`repertoire::seed_for_song(&row.slug)`).
+
+        let song_add_btn = Button::with_label("+");
+        song_add_btn.add_css_class("rep-add-btn");
+        song_add_btn.set_tooltip_text(Some("Add Song to Practice Routine"));
+        song_add_btn.set_focusable(false);
+        song_add_btn.set_focus_on_click(false);
+        let slug_add = row.slug.clone();
+        let app_add = app.clone();
+        song_add_btn.connect_clicked(move |_| {
+            quick_queue_repertoire_seed(&app_add, seed_for_song(&slug_add));
+        });
+        hdr_row.append(&song_add_btn);
 
         card.append(&hdr_row);
 
@@ -643,7 +685,18 @@ fn build_loop_sub_row(
     });
     lrow.append(&play_btn);
 
-    // Hook point for #110: Loop `+` quick-queue button (`repertoire::seed_for_loop(song_slug, &lp.id)`).
+    let loop_add_btn = Button::with_label("+");
+    loop_add_btn.add_css_class("rep-add-btn");
+    loop_add_btn.set_tooltip_text(Some("Add Loop to Practice Routine"));
+    loop_add_btn.set_focusable(false);
+    loop_add_btn.set_focus_on_click(false);
+    let slug_add = song_slug.to_string();
+    let id_add = lp.id.clone();
+    let app_add = app.clone();
+    loop_add_btn.connect_clicked(move |_| {
+        quick_queue_repertoire_seed(&app_add, seed_for_loop(&slug_add, &id_add));
+    });
+    lrow.append(&loop_add_btn);
 
     lrow
 }
@@ -693,8 +746,7 @@ fn load_zero_loop_song(app: &Rc<RefCell<App>>, slug: &str) {
 }
 
 fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64) {
-    // Hook point for #110: call `notify_out_of_band_navigation(app, slug, Some(loop_id))` here
-    // so an active Playlist stops or an active Practice Routine auto-pauses when jumping outside.
+    notify_out_of_band_navigation(app, slug, Some(loop_id));
     set_songs_open(app, false);
 
     let plan = {
@@ -949,5 +1001,242 @@ mod tests {
         assert_eq!(quick_queue_count(&projected), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_queue_seeds_and_single_add_queue_into_routine_store_and_active_session() {
+        use crate::practice_routine::{
+            ActiveSession, AutoPauseReason, PracticeSessionManager, QuickQueueOutcome,
+            ResolvedTarget, RoutineItem, RoutineItemTarget, RoutineStore, RoutineTargetResolver,
+            build_adhoc_routine,
+        };
+
+        struct StubResolver;
+        impl RoutineTargetResolver for StubResolver {
+            fn resolve(
+                &self,
+                target: &RoutineItemTarget,
+                fallback: Option<&str>,
+            ) -> ResolvedTarget {
+                match target {
+                    RoutineItemTarget::Song { song_slug } => ResolvedTarget::Found {
+                        title: fallback.unwrap_or(song_slug).to_string(),
+                        subtitle: String::new(),
+                        duration_s: None,
+                        default_preset_hint: None,
+                    },
+                    RoutineItemTarget::Loop {
+                        song_slug, loop_id, ..
+                    } => ResolvedTarget::Found {
+                        title: fallback
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("{song_slug}/{loop_id}")),
+                        subtitle: String::new(),
+                        duration_s: None,
+                        default_preset_hint: None,
+                    },
+                    RoutineItemTarget::Lick { lick_id } => ResolvedTarget::Found {
+                        title: fallback.unwrap_or(lick_id).to_string(),
+                        subtitle: String::new(),
+                        duration_s: None,
+                        default_preset_hint: None,
+                    },
+                }
+            }
+        }
+
+        let sources = vec![
+            RepertoireSongSource {
+                slug: "song-a".to_string(),
+                title: "Song A".to_string(),
+                duration: 120.0,
+                loops: vec![make_loop(
+                    "weak",
+                    "Solo",
+                    MasteryState::InProgress,
+                    Some(75),
+                )],
+            },
+            RepertoireSongSource {
+                slug: "song-b".to_string(),
+                title: "Song B".to_string(),
+                duration: 90.0,
+                loops: vec![],
+            },
+            RepertoireSongSource {
+                slug: "song-c".to_string(),
+                title: "Song C".to_string(),
+                duration: 150.0,
+                loops: vec![make_loop("v1", "Verse", MasteryState::Learned, Some(100))],
+            },
+        ];
+
+        // Filter to InProgress and pin song-c out of filter via expand + cycle.
+        let mut view = RepertoireViewState::default();
+        view.set_filter(RepertoireFilter::InProgress);
+        view.toggle_expand("song-c");
+        view.on_inline_mastery_cycled("song-c");
+        let projected = project_repertoire(&sources, &view);
+        let seeds = quick_queue_seeds(&projected);
+        assert_eq!(seeds, vec![seed_for_loop("song-a", "weak")]);
+
+        // Start ad-hoc routine from ⚡ N quick-queue seeds.
+        let items: Vec<RoutineItem> = seeds
+            .into_iter()
+            .map(|s| match s {
+                RepertoireQueueSeed::Song { song_slug } => {
+                    RoutineItem::new(RoutineItemTarget::song(song_slug))
+                }
+                RepertoireQueueSeed::Loop { song_slug, loop_id } => {
+                    RoutineItem::new(RoutineItemTarget::loop_target(song_slug, loop_id, false))
+                }
+            })
+            .collect();
+        let adhoc = build_adhoc_routine("Repertoire Queue", items);
+
+        let mut store = RoutineStore::default();
+        let mut mgr = PracticeSessionManager::default();
+
+        // When no session is active, `+` appends to the stored routine.
+        let first_outcome = mgr.quick_queue_item(
+            &mut store,
+            "",
+            match seed_for_song("song-b") {
+                RepertoireQueueSeed::Song { song_slug } => {
+                    RoutineItem::new(RoutineItemTarget::song(song_slug))
+                }
+                _ => unreachable!(),
+            },
+        );
+        let stored_id = match first_outcome {
+            QuickQueueOutcome::AppendedToStoredRoutine { routine_id } => routine_id,
+            other => panic!("expected AppendedToStoredRoutine, got {other:?}"),
+        };
+        assert_eq!(store.get(&stored_id).unwrap().items.len(), 1);
+
+        // Start the ad-hoc routine, then `+` appends directly to the active session.
+        let _ = mgr.start_routine(&adhoc, true, false, &StubResolver);
+        let active_outcome = mgr.quick_queue_item(
+            &mut store,
+            &stored_id,
+            match seed_for_loop("song-c", "v1") {
+                RepertoireQueueSeed::Loop { song_slug, loop_id } => {
+                    RoutineItem::new(RoutineItemTarget::loop_target(song_slug, loop_id, false))
+                }
+                _ => unreachable!(),
+            },
+        );
+        assert!(matches!(
+            active_outcome,
+            QuickQueueOutcome::AppendedToActiveSession { .. }
+        ));
+        match mgr.active() {
+            ActiveSession::Routine(r) => {
+                assert_eq!(r.items().len(), 2);
+                assert_eq!(
+                    r.items()[0].target,
+                    RoutineItemTarget::loop_target("song-a", "weak", false)
+                );
+                assert_eq!(
+                    r.items()[1].target,
+                    RoutineItemTarget::loop_target("song-c", "v1", false)
+                );
+                assert!(
+                    !r.auto_pause_reasons()
+                        .contains(&AutoPauseReason::OutOfBandSong)
+                );
+            }
+            other => panic!("expected active Routine, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn jump_to_loop_oob_stops_playlist_and_auto_pauses_routine_only_outside_active_item() {
+        use crate::practice_routine::{
+            ActiveSession, AutoPauseReason, Playlist, PracticeSessionManager, ResolvedTarget,
+            RoutineItem, RoutineItemTarget, RoutineTargetResolver, build_adhoc_routine,
+        };
+
+        struct StubResolver;
+        impl RoutineTargetResolver for StubResolver {
+            fn resolve(
+                &self,
+                _target: &RoutineItemTarget,
+                fallback: Option<&str>,
+            ) -> ResolvedTarget {
+                ResolvedTarget::Found {
+                    title: fallback.unwrap_or("ok").to_string(),
+                    subtitle: String::new(),
+                    duration_s: None,
+                    default_preset_hint: None,
+                }
+            }
+        }
+
+        // 1. Active Playlist stops unconditionally on out-of-band jump-to-Loop.
+        let mut mgr = PracticeSessionManager::default();
+        let pl = Playlist {
+            id: "pl-1".to_string(),
+            name: "Setlist".to_string(),
+            song_slugs: vec!["song-a".to_string(), "song-b".to_string()],
+        };
+        let _ = mgr.start_playlist(&pl, 0, &StubResolver);
+        let (changed, close_queue) = apply_out_of_band_navigation(&mut mgr, "song-a", Some("l1"));
+        assert!(changed);
+        assert!(close_queue);
+        match mgr.active() {
+            ActiveSession::Playlist(p) => assert!(p.is_stopped()),
+            ActiveSession::None => {}
+            other => panic!("expected stopped Playlist or None, got {other:?}"),
+        }
+
+        // 2. Active Routine on song-a/l1 does NOT auto-pause when jumping to song-a/l1.
+        let routine = build_adhoc_routine(
+            "Focus",
+            vec![RoutineItem::new(RoutineItemTarget::loop_target(
+                "song-a", "l1", false,
+            ))],
+        );
+        let _ = mgr.start_routine(&routine, true, false, &StubResolver);
+        let (changed, close_queue) = apply_out_of_band_navigation(&mut mgr, "song-a", Some("l1"));
+        assert!(!changed);
+        assert!(!close_queue);
+        match mgr.active() {
+            ActiveSession::Routine(r) => {
+                assert!(
+                    !r.auto_pause_reasons()
+                        .contains(&AutoPauseReason::OutOfBandSong)
+                );
+            }
+            other => panic!("expected active Routine, got {other:?}"),
+        }
+
+        // 3. Jumping to a different loop on the same song DOES auto-pause.
+        let (changed, close_queue) = apply_out_of_band_navigation(&mut mgr, "song-a", Some("l2"));
+        assert!(changed);
+        assert!(!close_queue);
+        match mgr.active() {
+            ActiveSession::Routine(r) => {
+                assert!(
+                    r.auto_pause_reasons()
+                        .contains(&AutoPauseReason::OutOfBandSong)
+                );
+            }
+            other => panic!("expected active Routine, got {other:?}"),
+        }
+
+        // 4. Jumping to a different song also auto-pauses.
+        let _ = mgr.start_routine(&routine, true, false, &StubResolver);
+        let (changed, _) = apply_out_of_band_navigation(&mut mgr, "song-b", Some("l1"));
+        assert!(changed);
+        match mgr.active() {
+            ActiveSession::Routine(r) => {
+                assert!(
+                    r.auto_pause_reasons()
+                        .contains(&AutoPauseReason::OutOfBandSong)
+                );
+            }
+            other => panic!("expected active Routine, got {other:?}"),
+        }
     }
 }

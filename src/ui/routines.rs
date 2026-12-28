@@ -325,7 +325,6 @@ fn target_display_title(a: &App, target: &RoutineItemTarget, fallback: Option<&s
     }
 }
 
-#[allow(dead_code)] // Cross-ticket seam consumed by #112 (Parts/Repertoire tab).
 fn routine_item_from_seed(a: &App, seed: RepertoireQueueSeed) -> RoutineItem {
     match seed {
         RepertoireQueueSeed::Song { song_slug } => {
@@ -360,7 +359,6 @@ fn routine_item_from_seed(a: &App, seed: RepertoireQueueSeed) -> RoutineItem {
 // Public cross-ticket integration hooks (#112 Repertoire & out-of-band loads)
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)] // Cross-ticket seam consumed by #112 (Parts/Repertoire tab).
 pub(super) fn quick_queue_repertoire_seed(app: &Rc<RefCell<App>>, seed: RepertoireQueueSeed) {
     let saved_id = {
         let mut a = app.borrow_mut();
@@ -387,7 +385,6 @@ pub(super) fn quick_queue_repertoire_seed(app: &Rc<RefCell<App>>, seed: Repertoi
     rebuild_routines_pane(app);
 }
 
-#[allow(dead_code)] // Cross-ticket seam consumed by #112 (Parts/Repertoire tab).
 pub(super) fn start_quick_queue_from_repertoire(
     app: &Rc<RefCell<App>>,
     seeds: Vec<RepertoireQueueSeed>,
@@ -433,28 +430,72 @@ pub(super) fn start_quick_queue_from_repertoire(
     }
 }
 
+/// Returns `true` when an out-of-band navigation target points at the active
+/// Routine item itself (so jumping to it must NOT auto-pause the Routine).
+pub(super) fn navigation_matches_routine_item(
+    item: &RoutineItem,
+    target_song_slug: &str,
+    target_loop_id: Option<&str>,
+) -> bool {
+    match &item.target {
+        RoutineItemTarget::Song { song_slug } => {
+            song_slug == target_song_slug && target_loop_id.is_none()
+        }
+        RoutineItemTarget::Loop {
+            song_slug, loop_id, ..
+        } => song_slug == target_song_slug && target_loop_id == Some(loop_id.as_str()),
+        RoutineItemTarget::Lick { .. } => false,
+    }
+}
+
+/// Pure state transition for out-of-band Song/Loop navigation.
+///
+/// - Stops an active Playlist unconditionally.
+/// - Auto-pauses an active Practice Routine only when navigating outside its active item.
+pub(super) fn apply_out_of_band_navigation(
+    session_mgr: &mut PracticeSessionManager,
+    target_song_slug: &str,
+    target_loop_id: Option<&str>,
+) -> (bool, bool) {
+    match session_mgr.active_mut() {
+        ActiveSession::Playlist(p) if !p.is_stopped() => {
+            let _ = p.on_out_of_band_song_load();
+            (true, true)
+        }
+        ActiveSession::Routine(r) => {
+            let matches_current = r.current_item().is_some_and(|item| {
+                navigation_matches_routine_item(item, target_song_slug, target_loop_id)
+            });
+            if matches_current {
+                (false, false)
+            } else {
+                r.set_auto_pause(AutoPauseReason::OutOfBandSong, true);
+                (true, false)
+            }
+        }
+        _ => (false, false),
+    }
+}
+
 pub(super) fn notify_out_of_band_navigation(
     app: &Rc<RefCell<App>>,
-    _target_song_slug: &str,
-    _target_loop_id: Option<&str>,
+    target_song_slug: &str,
+    target_loop_id: Option<&str>,
 ) {
     let changed = {
         let mut a = app.borrow_mut();
         if a.routines.suppress_oob_depth > 0 {
             return;
         }
-        match a.routines.session_mgr.active_mut() {
-            ActiveSession::Playlist(p) if !p.is_stopped() => {
-                let _ = p.on_out_of_band_song_load();
-                a.routines.playlist_queue_open = false;
-                true
-            }
-            ActiveSession::Routine(r) => {
-                r.set_auto_pause(AutoPauseReason::OutOfBandSong, true);
-                true
-            }
-            _ => false,
+        let (changed, close_queue) = apply_out_of_band_navigation(
+            &mut a.routines.session_mgr,
+            target_song_slug,
+            target_loop_id,
+        );
+        if close_queue {
+            a.routines.playlist_queue_open = false;
         }
+        changed
     };
     if changed {
         let a = app.borrow();

@@ -710,7 +710,6 @@ impl RoutineStore {
     /// Appends `item` to the routine matching `last_routine_id`, falling back to
     /// the first routine, or auto-creating `"Quick Practice"` if none exist.
     /// Returns the ID of the routine that received the item.
-    #[allow(dead_code)] // Cross-ticket seam consumed by #112 quick-queue.
     pub fn quick_queue_item(&mut self, last_routine_id: &str, item: RoutineItem) -> String {
         let target_id = if !last_routine_id.is_empty() && self.get(last_routine_id).is_some() {
             last_routine_id.to_string()
@@ -1683,7 +1682,6 @@ impl PracticeSessionManager {
         }
     }
 
-    #[allow(dead_code)] // Cross-ticket seam consumed by #112 quick-queue.
     pub fn quick_queue_item(
         &mut self,
         store: &mut RoutineStore,

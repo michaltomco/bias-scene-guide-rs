@@ -2275,14 +2275,15 @@ fn render_song_info(
     songs_drawer.append(&catalog_pane);
 
     let init_rep_sort = app.borrow().repertoire.sort;
-    let (
-        parts_pane,
-        parts_scroll,
-        parts_rows_box,
-        parts_filter_btns,
-        parts_sort_btn,
-        parts_error_lbl,
-    ) = build_parts_pane(app, init_rep_sort);
+    let PartsPaneWidgets {
+        pane: parts_pane,
+        scroll: parts_scroll,
+        rows_box: parts_rows_box,
+        filter_btns: parts_filter_btns,
+        sort_btn: parts_sort_btn,
+        quick_queue_btn: parts_quick_queue_btn,
+        error_lbl: parts_error_lbl,
+    } = build_parts_pane(app, init_rep_sort);
     songs_drawer.append(&parts_pane);
 
     let playlists_pane = build_playlists_tab(app);
@@ -2350,6 +2351,7 @@ fn render_song_info(
             parts_rows_box: Some(parts_rows_box),
             filter_btns: parts_filter_btns,
             sort_btn: Some(parts_sort_btn),
+            quick_queue_btn: Some(parts_quick_queue_btn),
             error_lbl: Some(parts_error_lbl),
         };
         sync_songs_dialog_tab_visibility(&a);
