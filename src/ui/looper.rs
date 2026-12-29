@@ -112,7 +112,6 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
     let speed_active = a.pb().loop_enabled || in_lick;
     if let Some(ref row) = a.loop_speed_row {
         kit::set_state(row, kit::UiState::Muted, !speed_active);
-        row.set_opacity(if speed_active { 1.0 } else { 0.55 });
     }
     if let Some(ref sc) = a.loop_speed_scale {
         a.syncing_loop_speed.set(true);
@@ -857,6 +856,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         &ctx,
     );
     let sp_minus = sp_minus_ib.button;
+    kit::set_state(&sp_minus, kit::UiState::Compact, true);
     sp_minus.set_focusable(false);
     sp_minus.set_focus_on_click(false);
     let app_spm = app.clone();
@@ -909,6 +909,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         &ctx,
     );
     let sp_plus = sp_plus_ib.button;
+    kit::set_state(&sp_plus, kit::UiState::Compact, true);
     sp_plus.set_focusable(false);
     sp_plus.set_focus_on_click(false);
     let app_spp = app.clone();
@@ -959,6 +960,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         &ctx,
     );
     let am = am_ib.button;
+    kit::set_state(&am, kit::UiState::Compact, true);
     am.set_focusable(false);
     am.set_focus_on_click(false);
     let loop_start_lbl = Label::builder()
@@ -979,6 +981,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         &ctx,
     );
     let ap = ap_ib.button;
+    kit::set_state(&ap, kit::UiState::Compact, true);
     ap.set_focusable(false);
     ap.set_focus_on_click(false);
     ra_box.append(&am);
@@ -1001,6 +1004,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         &ctx,
     );
     let bm = bm_ib.button;
+    kit::set_state(&bm, kit::UiState::Compact, true);
     bm.set_focusable(false);
     bm.set_focus_on_click(false);
     let loop_end_lbl = Label::builder()
@@ -1021,6 +1025,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         &ctx,
     );
     let bp = bp_ib.button;
+    kit::set_state(&bp, kit::UiState::Compact, true);
     bp.set_focusable(false);
     bp.set_focus_on_click(false);
     rb_box.append(&bm);
@@ -1083,7 +1088,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         kit::HelpSpec {
             title: "Add loop from tabs",
             shortcut: None,
-            body: Some("Click start and end bars on the tab to save a loop"),
+            body: Some("Select start and end bars on the tab to save a loop"),
         },
         &ctx,
     );

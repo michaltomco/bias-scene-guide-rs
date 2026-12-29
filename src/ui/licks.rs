@@ -32,26 +32,6 @@ fn lick_title_action(missing_file: bool) -> LickTitleAction {
     }
 }
 
-fn set_btn_label(btn: &Button, text: &str) {
-    let Some(child) = btn.child() else {
-        return;
-    };
-    if let Ok(lbl) = child.clone().downcast::<Label>() {
-        lbl.set_text(text);
-        return;
-    }
-    if let Ok(bx) = child.downcast::<gtk4::Box>() {
-        let mut cur = bx.first_child();
-        while let Some(w) = cur {
-            if let Ok(lbl) = w.clone().downcast::<Label>() {
-                lbl.set_text(text);
-                return;
-            }
-            cur = w.next_sibling();
-        }
-    }
-}
-
 thread_local! {
     pub(super) static LICK_PREVIEW_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
 }
@@ -714,7 +694,7 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
             ic.set_active(fav_on);
         }
         if let Some(ref b) = a.licks.sort_btn {
-            set_btn_label(b, sort_lbl);
+            set_btn_label_text(b, sort_lbl);
         }
         if let Some(ref seg) = a.licks.inst_seg
             && seg.active() != inst
@@ -1693,7 +1673,7 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
         }
         if let Some(ref rbtn) = a.licks.header_return_btn {
             if let Some(ref ctx_ret) = a.licks.return_context {
-                set_btn_label(rbtn, &ctx_ret.song_title);
+                set_btn_label_text(rbtn, &ctx_ret.song_title);
                 rbtn.set_visible(true);
             } else {
                 rbtn.set_visible(false);
@@ -1869,7 +1849,7 @@ pub(super) fn build_lick_ab_buttons(app: &Rc<RefCell<App>>) -> (Button, Button, 
 
     let clear_btn = make_chip(
         "Clear",
-        "Clear A-B loop",
+        "Clear loop",
         "Returns to full-lick repeat playback",
     );
     let app_c = app.clone();
