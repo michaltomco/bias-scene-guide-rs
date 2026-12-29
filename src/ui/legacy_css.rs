@@ -178,10 +178,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .practice-seg-btn { background: transparent; color: #888888; border-radius: 4px; padding: 1px 8px; font: 600 10px sans-serif; min-height: 20px; }
 .practice-seg-btn:hover { color: #efefef; }
 .practice-seg-btn.seg-on { background: #333333; color: #efefef; }
-.practice-hub-btn { background: #2c2c2c; border: 1px solid #363636; color: #cfcfcf; border-radius: 8px; min-height: 28px; padding: 0 9px; font: 700 11px sans-serif; }
-.practice-hub-btn:hover { background: #383838; color: #efefef; }
-.practice-hub-btn.practice-hub-open { background: rgba(234, 158, 36, 0.16); border-color: #ea9e24; color: #f6b84a; }
-.practice-hub-drawer { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 9px 10px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78); }
 .lick-tab-btn { font: 700 11px sans-serif; min-height: 24px; }
 .lick-search { background: #161616; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 11px sans-serif; min-height: 26px; padding: 0 7px; caret-color: #ea9e24; }
 .lick-search:focus-within { border-color: #ea9e24; }
@@ -215,23 +211,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .lick-empty-lbl { font: 11px sans-serif; color: #888888; padding: 16px 8px; }
 .lick-info-strip { background: #161616; border: 1px solid #2b2b2b; border-radius: 8px; min-height: 28px; padding: 3px 10px; }
 
-.practice-hub-btn.active-routine { background: rgba(234, 158, 36, 0.16); border-color: #ea9e24; color: #f6b84a; }
-.practice-hub-btn.due { background: #282012; border-color: #f6b84a; color: #f6b84a; }
-.top-routine-dock { background: #221c12; border: 1px solid rgba(234, 158, 36, 0.42); border-radius: 8px; min-height: 30px; padding: 2px 8px; }
-.top-routine-dock.due { background: #282012; border-color: #f6b84a; }
-.top-routine-dock.playlist { background: #1f1b14; border-color: rgba(234, 158, 36, 0.36); }
-.dock-center-btn { background: transparent; color: #efefef; padding: 0 4px; min-height: 24px; }
-.dock-center-btn:hover { background: rgba(234, 158, 36, 0.10); border-radius: 5px; }
-.dock-pos-lbl { font: 700 10px monospace; color: #f6b84a; }
-.dock-title-lbl { font: 600 11px sans-serif; color: #efefef; }
-.dock-secondary-lbl { font: 10px sans-serif; color: #b0b0b0; }
-.dock-timer-lbl { font: 700 10px monospace; color: #f6b84a; padding: 0 4px; }
-.dock-icon-btn { background: #2c2c2c; color: #efefef; border-radius: 4px; font: 700 10px sans-serif; min-width: 24px; min-height: 22px; padding: 0 5px; }
-.dock-icon-btn:hover { background: #383838; color: #f6b84a; }
-.dock-icon-btn.dock-toggle-on { background: rgba(234, 158, 36, 0.22); border: 1px solid #ea9e24; color: #f6b84a; }
-.dock-icon-btn.pulse { background: #ea9e24; color: #161006; }
-.playlist-queue-popover { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 9px 10px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78); }
-.session-summary-overlay { background: #1e1e1e; border: 1px solid rgba(234, 158, 36, 0.55); border-radius: 10px; padding: 14px 16px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.85); }
 .sm-btn-primary { background: #ea9e24; border: 1px solid #f6b84a; color: #161006; border-radius: 4px; font: 700 10px sans-serif; min-height: 22px; padding: 2px 7px; }
 .sm-btn-primary:hover { background: #f6b84a; }
 .sm-btn-primary:disabled { opacity: 0.35; }
@@ -254,7 +233,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .pl-picker-row:hover { background: #2a2a2a; }
 .pl-dup-badge { font: 700 10px monospace; color: #888888; }
 .pl-dup-badge-on { font: 700 10px monospace; color: #f6b84a; }
-.rt-chime-chk { font: 600 10px sans-serif; color: #b0b0b0; }
 .rep-tab-strip { margin-bottom: 2px; }
 .rep-tab-btn { font: 700 11px sans-serif; min-height: 24px; }
 .rep-pane { min-width: 0; }

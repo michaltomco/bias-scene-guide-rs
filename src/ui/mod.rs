@@ -17,7 +17,6 @@ mod recall;
 mod recording;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod repertoire_tab;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod routines;
 mod run;
 mod songs_dialog;
@@ -1448,7 +1447,6 @@ fn save_current_prefs(a: &App) {
     }
     let state_file = state_file_path();
     let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
-    let existing = prefs::load_prefs(&state_file);
     if let Err(e) = prefs::save_prefs(
         &state_file,
         &prefs::UserPrefs {
@@ -1476,7 +1474,7 @@ fn save_current_prefs(a: &App) {
             recall_export_dir: a.recall.export_dir.clone(),
             theme_mode: a.theme_mode,
             hover_help_delay: a.help_ctrl.delay(),
-            practice_hub_tab: existing.practice_hub_tab,
+            practice_hub_tab: a.licks.tab,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -2231,6 +2229,11 @@ fn render_song_info(
                         return;
                     }
                     a.routines.routine_cue_chime = on;
+                    if let crate::practice_routine::ActiveSession::Routine(r) =
+                        a.routines.session_mgr.active_mut()
+                    {
+                        r.set_cue_chime_enabled(on);
+                    }
                 }
                 schedule_prefs_save(&app_rc, false);
             }
