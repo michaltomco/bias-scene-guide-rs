@@ -1684,7 +1684,7 @@ fn update_hover_pill(a: &App) {
 }
 
 fn refresh_mix_btn(a: &App) {
-    let active = a.pb().mix_mode != "full" || a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
+    let active = a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
     if let Some(ref btn) = a.mix_btn {
         kit::set_state(btn, kit::UiState::Active, active);
     }

@@ -703,7 +703,7 @@ pub(super) fn build_player(
         |a| {
             let mk = a.pb().mix_mode.as_str();
             let (kind, crossed, _) = mix_icon_spec(mk);
-            let active = mk != "full" || a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
+            let active = a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
             (
                 UiIcon::AudioMix {
                     kind,
