@@ -16,6 +16,11 @@ use crate::practice_rec::{
 pub(super) const AUTO_LATENCY_TOOLTIP: &str =
     "Aligns median onset to BeatGrid — calibrate on a steady pass";
 const LOLLIPOP_MAX_MS: f64 = 50.0;
+pub(super) const MIN_BEAT_LABEL_SPACING_PX: f64 = 22.0;
+
+pub(super) fn should_show_beat_ms_labels(beat_spacing_px: f64) -> bool {
+    beat_spacing_px.is_finite() && beat_spacing_px >= MIN_BEAT_LABEL_SPACING_PX
+}
 
 // ---------------------------------------------------------------------------
 // Pure routing, hand-off, speed-lock, and display helpers (unit-tested)
@@ -137,13 +142,16 @@ pub(super) fn format_pocket_summary(analysis: Option<&GrooveAnalysis>) -> String
     )
 }
 
-pub(super) fn beat_delta_rgb(delta_ms: f64) -> (f64, f64, f64) {
+pub(super) fn beat_delta_color(
+    delta_ms: f64,
+    pal: &crate::theme::ThemePalette,
+) -> crate::theme::ThemeColor {
     if delta_ms.abs() <= POCKET_BEAT_MS {
-        (0.239, 0.780, 0.459) // In pocket: #3dc775 green
+        pal.sem_green // In pocket
     } else if delta_ms < -POCKET_BEAT_MS {
-        (0.878, 0.459, 0.341) // Rushing: #e07557 coral
+        pal.sem_red // Rushing
     } else {
-        (0.361, 0.741, 0.722) // Dragging: #5cbdb8 teal
+        pal.wave_cyan // Dragging
     }
 }
 
@@ -736,7 +744,8 @@ fn selected_pass_viewport(a: &App) -> Option<(PassSummary, GrooveViewport, f64)>
 }
 
 fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
-    cr.set_source_rgb(0.071, 0.071, 0.071); // #121212
+    let pal = a.theme_registry.palette();
+    kit::cairo_set_rgb(cr, pal.wave_bg);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
@@ -762,7 +771,7 @@ fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
         for (i, &pk) in vis_peaks.iter().enumerate() {
             let x = pad_x + i as f64 * step_w;
             let amp = (pk as f64).clamp(0.0, 1.0) * (h * 0.40);
-            cr.set_source_rgba(0.361, 0.741, 0.722, 0.55); // #5cbdb8
+            kit::cairo_set_color(cr, pal.wave_cyan, 0.55);
             cr.rectangle(x, mid_y - amp, bar_w, amp * 2.0);
             let _ = cr.fill();
         }
@@ -772,39 +781,43 @@ fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
     let offsets = &pass.groove.offsets;
     if !offsets.is_empty() {
         let vis = (vp.window_end.saturating_sub(vp.window_start)).max(1) as f64;
+        let beat_spacing_px = inner_w / vis;
+        let show_ms_labels = should_show_beat_ms_labels(beat_spacing_px);
 
         for (local_i, off) in offsets[vp.window_start..vp.window_end].iter().enumerate() {
             let bx = pad_x + ((local_i as f64 + 0.5) / vis) * inner_w;
-            let (r, g, b) = beat_delta_rgb(off.delta_ms);
+            let col = beat_delta_color(off.delta_ms, &pal);
             let shift_px = (off.delta_ms / LOLLIPOP_MAX_MS).clamp(-1.0, 1.0) * 14.0;
             let ox = (bx + shift_px).clamp(pad_x, w - pad_x);
 
             // Rush / drag corridor
-            cr.set_source_rgba(r, g, b, 0.24);
+            kit::cairo_set_color(cr, col, 0.24);
             let x0 = bx.min(ox);
             cr.rectangle(x0, 2.0, (bx - ox).abs().max(1.0), h - 4.0);
             let _ = cr.fill();
 
             // BeatGrid vertical line
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+            kit::cairo_set_color(cr, pal.fg_muted, 0.30);
             cr.set_line_width(1.0);
             cr.move_to(bx, 0.0);
             cr.line_to(bx, h);
             let _ = cr.stroke();
 
-            // Per-beat ms delta label
-            let lbl = format!("{:+.0}", off.delta_ms);
-            cr.set_source_rgb(r, g, b);
-            cr.set_font_size(8.0);
-            cr.move_to((bx - 8.0).max(2.0), h - 3.0);
-            let _ = cr.show_text(&lbl);
+            // Per-beat ms delta label (auto-hidden below 22px beat spacing)
+            if show_ms_labels {
+                let lbl = format!("{:+.0}", off.delta_ms);
+                kit::cairo_set_rgb(cr, col);
+                cr.set_font_size(8.0);
+                cr.move_to((bx - 8.0).max(2.0), h - 3.0);
+                let _ = cr.show_text(&lbl);
+            }
         }
     }
 
     // Playhead mapped into the active beat window
     let local_frac = full_frac_to_viewport_frac(playhead_frac, &vp);
     let px = pad_x + local_frac * inner_w;
-    cr.set_source_rgb(0.965, 0.722, 0.290); // #f6b84a
+    kit::cairo_set_rgb(cr, pal.accent_hi);
     cr.set_line_width(1.5);
     cr.move_to(px, 0.0);
     cr.line_to(px, h);
@@ -812,7 +825,8 @@ fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
 }
 
 fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
-    cr.set_source_rgb(0.071, 0.071, 0.071); // #121212
+    let pal = a.theme_registry.palette();
+    kit::cairo_set_rgb(cr, pal.wave_bg);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
@@ -824,19 +838,19 @@ fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
 
     // ±8 ms green pocket band
     let band_h = (POCKET_BEAT_MS / LOLLIPOP_MAX_MS) * scale_y;
-    cr.set_source_rgba(0.239, 0.780, 0.459, 0.14);
+    kit::cairo_set_color(cr, pal.sem_green, 0.14);
     cr.rectangle(pad_left, mid_y - band_h, inner_w, band_h * 2.0);
     let _ = cr.fill();
 
     // 0 ms center line
-    cr.set_source_rgb(0.20, 0.20, 0.20);
+    kit::cairo_set_color(cr, pal.border_strong, 0.85);
     cr.set_line_width(1.0);
     cr.move_to(pad_left, mid_y);
     cr.line_to(pad_left + inner_w, mid_y);
     let _ = cr.stroke();
 
     // Axis labels
-    cr.set_source_rgb(0.431, 0.431, 0.431); // #6e6e6e
+    kit::cairo_set_rgb(cr, pal.fg_muted);
     cr.set_font_size(8.0);
     cr.move_to(2.0, 10.0);
     let _ = cr.show_text("early");
@@ -859,9 +873,9 @@ fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
         let bx = pad_left + ((local_i as f64 + 0.5) / vis) * inner_w;
         let clamped = off.delta_ms.clamp(-LOLLIPOP_MAX_MS, LOLLIPOP_MAX_MS);
         let y = mid_y + (clamped / LOLLIPOP_MAX_MS) * scale_y;
-        let (r, g, b) = beat_delta_rgb(off.delta_ms);
+        let col = beat_delta_color(off.delta_ms, &pal);
 
-        cr.set_source_rgb(r, g, b);
+        kit::cairo_set_rgb(cr, col);
         cr.set_line_width(1.5);
         cr.move_to(bx, mid_y);
         cr.line_to(bx, y);
@@ -873,7 +887,8 @@ fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
 }
 
 fn draw_practice_overview(a: &App, cr: &Context, w: f64, h: f64) {
-    cr.set_source_rgb(0.071, 0.071, 0.071);
+    let pal = a.theme_registry.palette();
+    kit::cairo_set_rgb(cr, pal.wave_bg);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
@@ -890,22 +905,22 @@ fn draw_practice_overview(a: &App, cr: &Context, w: f64, h: f64) {
     let win_x1 = (vp.window_end as f64 / total_beats as f64) * w;
 
     // Active 32-beat window highlight
-    cr.set_source_rgba(0.361, 0.741, 0.722, 0.18);
+    kit::cairo_set_color(cr, pal.wave_cyan, 0.18);
     cr.rectangle(win_x0, 0.0, (win_x1 - win_x0).max(2.0), h);
     let _ = cr.fill();
 
     // Per-beat dots across full pass
     for (i, off) in offsets.iter().enumerate() {
         let x = ((i as f64 + 0.5) / total_beats as f64) * w;
-        let (r, g, b) = beat_delta_rgb(off.delta_ms);
-        cr.set_source_rgb(r, g, b);
+        let col = beat_delta_color(off.delta_ms, &pal);
+        kit::cairo_set_rgb(cr, col);
         cr.rectangle(x - 1.0, 3.0, 2.0, h - 6.0);
         let _ = cr.fill();
     }
 
     // Playhead
     let px = playhead_frac * w;
-    cr.set_source_rgb(0.965, 0.722, 0.290);
+    kit::cairo_set_rgb(cr, pal.accent_hi);
     cr.set_line_width(1.5);
     cr.move_to(px, 0.0);
     cr.line_to(px, h);
@@ -941,12 +956,21 @@ pub(super) fn build_practice_rec_btn(app: &Rc<RefCell<App>>) -> (Button, kit::Ic
 }
 
 pub(super) fn build_practice_toolbar_btn(app: &Rc<RefCell<App>>) -> Button {
-    let btn = Button::with_label("Practice");
-    btn.add_css_class("practice-toolbar-btn");
+    let ctx = app.borrow().kit_ctx();
+    let btn = kit::action_btn(
+        "Practice",
+        None,
+        kit::ButtonVariant::Action,
+        Some(kit::HelpSpec {
+            title: "Practice Recording",
+            shortcut: None,
+            body: Some("Practice Recording and groove self-review"),
+        }),
+        &ctx,
+    );
     btn.set_focusable(false);
     btn.set_focus_on_click(false);
     btn.set_valign(Align::Center);
-    btn.set_tooltip_text(Some("Practice Recording & Groove Self-Review"));
     let app_c = app.clone();
     btn.connect_clicked(move |_| {
         click_toggle_toolbar_dropdown(&app_c, ToolbarDropdown::Practice);
@@ -954,91 +978,127 @@ pub(super) fn build_practice_toolbar_btn(app: &Rc<RefCell<App>>) -> Button {
     btn
 }
 
-pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button) -> gtk4::Box {
-    let drawer = gtk4::Box::new(Orientation::Vertical, 8);
-    drawer.add_css_class("practice-drawer");
-    drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Practice, anchor_btn, &drawer);
+fn pin_practice_preview_on_click(app: &Rc<RefCell<App>>) {
+    let scrim_update = {
+        let Ok(mut a) = app.try_borrow_mut() else {
+            return;
+        };
+        if !a.dropdowns.is_open(ToolbarDropdown::Practice)
+            || a.dropdowns.is_pinned(ToolbarDropdown::Practice)
+        {
+            return;
+        }
+        a.dropdowns.click_inside_overlay(OverlayId::Practice);
+        let (vis, dismiss) = a.dropdowns.scrim_state();
+        a.shell_ui.sheet_host.clone().map(|h| (h, vis, dismiss))
+    };
+    if let Some((host, vis, dismiss)) = scrim_update {
+        host.set_scrim(vis, dismiss);
+    }
+    refresh_practice_toolbar_btn(&app.borrow());
+}
 
-    // 1. Header row: title + scope chip + pocket summary
-    let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let title = Label::builder()
-        .label("Practice Recording")
-        .xalign(0.0)
-        .build();
-    title.add_css_class("practice-hdr-title");
-    let scope_chip = Label::builder().label("Full Song").build();
-    scope_chip.add_css_class("practice-scope-chip");
+pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button) -> gtk4::Box {
+    let ctx = app.borrow().kit_ctx();
+    let body = gtk4::Box::new(Orientation::Vertical, 8);
+
+    // 1. Header meta row: scope chip (in SheetFrame action_slot) + ellipsized timing summary
+    let scope_chip = kit::pill_label("Full Song", kit::Tone::Neutral, None, &ctx);
     let summary_lbl = Label::builder()
         .label("No pass")
-        .xalign(1.0)
+        .xalign(0.0)
         .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    summary_lbl.add_css_class("practice-summary-lbl");
-    hdr.append(&title);
-    hdr.append(&scope_chip);
-    hdr.append(&summary_lbl);
-    drawer.append(&hdr);
+    kit::add_class(&summary_lbl, kit::UiClass::TextMono);
+    kit::add_class(&summary_lbl, kit::UiClass::TextSecondary);
+    body.append(&summary_lbl);
 
-    // 2. Conditional BIAS FX 2 unavailable banner + Launch BIAS
-    let bias_banner = gtk4::Box::new(Orientation::Horizontal, 6);
-    bias_banner.add_css_class("practice-bias-banner");
+    // 2. Conditional BIAS FX 2 unavailable banner + Launch BIAS FX 2 (inside drawer only)
+    let bias_banner = gtk4::Box::new(Orientation::Horizontal, 8);
+    kit::add_class(&bias_banner, kit::UiClass::Banner);
+    kit::set_state(&bias_banner, kit::UiState::Danger, true);
     let bias_banner_lbl = Label::builder()
         .label(BIAS_UNAVAILABLE_BANNER)
         .xalign(0.0)
         .hexpand(true)
+        .wrap(true)
         .build();
-    bias_banner_lbl.add_css_class("practice-bias-banner-lbl");
-    let launch_bias_btn = Button::with_label("Launch BIAS");
-    launch_bias_btn.add_css_class("practice-small-btn");
+    kit::add_class(&bias_banner_lbl, kit::UiClass::TextBody);
+    let launch_bias_btn = kit::action_btn(
+        "Launch BIAS FX 2",
+        None,
+        kit::ButtonVariant::Action,
+        None,
+        &ctx,
+    );
     launch_bias_btn.set_focusable(false);
     launch_bias_btn.set_focus_on_click(false);
+    launch_bias_btn.set_valign(Align::Center);
     let app_lb = app.clone();
     launch_bias_btn.connect_clicked(move |_| toggle_bias_power(&app_lb));
     bias_banner.append(&bias_banner_lbl);
     bias_banner.append(&launch_bias_btn);
     bias_banner.set_visible(false);
-    drawer.append(&bias_banner);
+    body.append(&bias_banner);
 
-    // 3. Pass selector row: Pass 1-3 pills + ↻ New Pass + Clear
-    let pass_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    // 3. Pass selector row: Pass 1-3 pills + New Pass + two-step Clear
+    let pass_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let pass_pills_box = gtk4::Box::new(Orientation::Horizontal, 4);
     pass_pills_box.set_hexpand(true);
-    let new_pass_btn = Button::with_label("↻ New Pass");
-    new_pass_btn.add_css_class("practice-small-btn");
+    let new_pass_btn = Button::new();
+    kit::add_class(&new_pass_btn, kit::UiClass::BtnAction);
+    let np_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    np_row.set_halign(Align::Center);
+    np_row.set_valign(Align::Center);
+    let np_icon = kit::IconView::new(crate::icons::UiIcon::Reset, 14, &ctx.registry);
+    let new_pass_lbl = Label::new(Some("New Pass"));
+    kit::add_class(&new_pass_lbl, kit::UiClass::TextBody);
+    np_row.append(&np_icon.area);
+    np_row.append(&new_pass_lbl);
+    new_pass_btn.set_child(Some(&np_row));
     new_pass_btn.set_focusable(false);
     new_pass_btn.set_focus_on_click(false);
     let app_np = app.clone();
     new_pass_btn.connect_clicked(move |_| toggle_practice_capture(&app_np));
-    let clear_btn = Button::with_label("Clear");
-    clear_btn.add_css_class("practice-ghost-btn");
-    clear_btn.set_focusable(false);
-    clear_btn.set_focus_on_click(false);
+
     let app_cl = app.clone();
-    clear_btn.connect_clicked(move |_| clear_practice_passes(&app_cl));
+    let clear_confirm = kit::confirm_btn(
+        "Clear",
+        "Confirm?",
+        Some(crate::icons::UiIcon::Trash),
+        None,
+        &ctx,
+        move || clear_practice_passes(&app_cl),
+    );
+    clear_confirm.button.set_focusable(false);
+    clear_confirm.button.set_focus_on_click(false);
     pass_row.append(&pass_pills_box);
     pass_row.append(&new_pass_btn);
-    pass_row.append(&clear_btn);
-    drawer.append(&pass_row);
+    pass_row.append(&clear_confirm.button);
+    body.append(&pass_row);
 
     // 4. Empty state OR Cairo BeatGrid waveform + Lollipop plot (+ >32-beat overview)
     let empty_lbl = Label::builder()
-        .label("No wet Practice Recording yet — click Rec in transport or ↻ New Pass.")
+        .label("No wet Practice Recording yet — use transport Rec or New Pass.")
         .xalign(0.5)
         .wrap(true)
         .build();
-    empty_lbl.add_css_class("practice-empty-lbl");
-    drawer.append(&empty_lbl);
+    kit::add_class(&empty_lbl, kit::UiClass::EmptyState);
+    kit::add_class(&empty_lbl, kit::UiClass::TextMuted);
+    body.append(&empty_lbl);
 
     let plots_box = gtk4::Box::new(Orientation::Vertical, 4);
+    let waveform_frame = gtk4::Box::new(Orientation::Vertical, 0);
+    kit::add_class(&waveform_frame, kit::UiClass::Card);
     let waveform_da = DrawingArea::new();
-    waveform_da.add_css_class("practice-canvas");
     waveform_da.set_content_height(54);
     waveform_da.set_hexpand(true);
     let app_wf = app.clone();
     waveform_da.set_draw_func(move |_da, cr, w, h| {
         draw_practice_waveform(&app_wf.borrow(), cr, w as f64, h as f64);
     });
+    ctx.registry.register_area(&waveform_da);
     let wf_click = GestureClick::new();
     let app_wfc = app.clone();
     let wf_ref = waveform_da.clone();
@@ -1047,18 +1107,21 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
         scrub_practice_to_fraction(&app_wfc, x / w, true);
     });
     waveform_da.add_controller(wf_click);
+    waveform_frame.append(&waveform_da);
 
+    let lollipop_frame = gtk4::Box::new(Orientation::Vertical, 0);
+    kit::add_class(&lollipop_frame, kit::UiClass::Card);
     let lollipop_da = DrawingArea::new();
-    lollipop_da.add_css_class("practice-canvas");
     lollipop_da.set_content_height(62);
     lollipop_da.set_hexpand(true);
     let app_lp = app.clone();
     lollipop_da.set_draw_func(move |_da, cr, w, h| {
         draw_practice_lollipop(&app_lp.borrow(), cr, w as f64, h as f64);
     });
+    ctx.registry.register_area(&lollipop_da);
+    lollipop_frame.append(&lollipop_da);
 
     let overview_da = DrawingArea::new();
-    overview_da.add_css_class("practice-canvas");
     overview_da.set_content_height(18);
     overview_da.set_hexpand(true);
     overview_da.set_visible(false);
@@ -1066,6 +1129,7 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
     overview_da.set_draw_func(move |_da, cr, w, h| {
         draw_practice_overview(&app_ov.borrow(), cr, w as f64, h as f64);
     });
+    ctx.registry.register_area(&overview_da);
     let ov_click = GestureClick::new();
     let app_ovc = app.clone();
     let ov_ref = overview_da.clone();
@@ -1075,64 +1139,64 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
     });
     overview_da.add_controller(ov_click);
 
-    plots_box.append(&waveform_da);
-    plots_box.append(&lollipop_da);
+    plots_box.append(&waveform_frame);
+    plots_box.append(&lollipop_frame);
     plots_box.append(&overview_da);
     plots_box.set_visible(false);
-    drawer.append(&plots_box);
+    body.append(&plots_box);
 
-    // 5. Self-review controls: ▶ Review / ❚❚ Pause, Mix | Both | Rec, Mute Rec
+    // 5. Self-review controls: Review / Pause + Mix | Both | Rec segmented_group
     let rev_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let review_btn = Button::with_label("▶ Review");
-    review_btn.add_css_class("practice-small-btn");
+    let review_btn = Button::new();
+    kit::add_class(&review_btn, kit::UiClass::BtnAction);
+    let rv_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    rv_row.set_halign(Align::Center);
+    rv_row.set_valign(Align::Center);
+    let review_icon = kit::IconView::new(
+        crate::icons::UiIcon::Play { playing: false },
+        14,
+        &ctx.registry,
+    );
+    let review_lbl = Label::new(Some("Review"));
+    kit::add_class(&review_lbl, kit::UiClass::TextBody);
+    rv_row.append(&review_icon.area);
+    rv_row.append(&review_lbl);
+    review_btn.set_child(Some(&rv_row));
     review_btn.set_focusable(false);
     review_btn.set_focus_on_click(false);
     let app_rv = app.clone();
     review_btn.connect_clicked(move |_| toggle_practice_review(&app_rv));
 
-    let solo_box = gtk4::Box::new(Orientation::Horizontal, 0);
-    solo_box.add_css_class("practice-seg-group");
-    let solo_mix_btn = Button::with_label("Mix");
-    let solo_both_btn = Button::with_label("Both");
-    let solo_rec_btn = Button::with_label("Rec");
-    for (b, mode) in [
-        (&solo_mix_btn, SoloMode::Mix),
-        (&solo_both_btn, SoloMode::Both),
-        (&solo_rec_btn, SoloMode::Rec),
-    ] {
-        b.add_css_class("practice-seg-btn");
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        let app_s = app.clone();
-        b.connect_clicked(move |_| set_practice_solo(&app_s, mode));
-        solo_box.append(b);
-    }
-
-    let mute_rec_btn = Button::with_label("Mute Rec");
-    mute_rec_btn.add_css_class("practice-small-btn");
-    mute_rec_btn.set_focusable(false);
-    mute_rec_btn.set_focus_on_click(false);
-    let app_mr = app.clone();
-    mute_rec_btn.connect_clicked(move |_| toggle_practice_mute_rec(&app_mr));
+    let app_s = app.clone();
+    let solo_group = kit::segmented_group(
+        &[
+            (SoloMode::Mix, "Mix", None),
+            (SoloMode::Both, "Both", None),
+            (SoloMode::Rec, "Rec", None),
+        ],
+        SoloMode::Both,
+        &ctx,
+        move |mode| set_practice_solo(&app_s, mode),
+    );
 
     let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     rev_row.append(&review_btn);
     rev_row.append(&spacer);
-    rev_row.append(&solo_box);
-    rev_row.append(&mute_rec_btn);
-    drawer.append(&rev_row);
+    rev_row.append(&solo_group.widget);
+    body.append(&rev_row);
 
-    // 6. Full-width horizontal A/B crossfade slider (<Audio Mix> <-> Rec)
+    // 6. Full-width horizontal A/B crossfade slider (<Audio Mix> <-> Rec) + inline icon-only Rec mute toggle
     let ab_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let ab_mix_lbl = Label::builder().label("Full").xalign(0.0).build();
-    ab_mix_lbl.add_css_class("practice-ab-lbl");
+    kit::add_class(&ab_mix_lbl, kit::UiClass::TextMono);
+    kit::add_class(&ab_mix_lbl, kit::UiClass::TextSecondary);
     let ab_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     ab_scale.set_value(50.0);
     ab_scale.set_draw_value(false);
     ab_scale.set_hexpand(true);
     ab_scale.set_focusable(false);
-    ab_scale.add_css_class("practice-ab-scale");
+    kit::add_class(&ab_scale, kit::UiClass::Slider);
     let app_ab = app.clone();
     let syncing_ab = app.borrow().syncing_practice_ui.clone();
     ab_scale.connect_value_changed(move |sc| {
@@ -1143,56 +1207,122 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
         set_practice_ab_balance(&app_ab, v);
     });
     let ab_rec_lbl = Label::builder().label("Rec").xalign(1.0).build();
-    ab_rec_lbl.add_css_class("practice-ab-lbl");
+    kit::add_class(&ab_rec_lbl, kit::UiClass::TextMono);
+    kit::add_class(&ab_rec_lbl, kit::UiClass::TextSecondary);
+    let mute_rec_ib = kit::icon_btn(
+        crate::icons::UiIcon::Volume {
+            vol: 80,
+            muted: false,
+        },
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Mute recorded pass",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    mute_rec_ib.button.set_focusable(false);
+    mute_rec_ib.button.set_focus_on_click(false);
+    let app_mr = app.clone();
+    mute_rec_ib
+        .button
+        .connect_clicked(move |_| toggle_practice_mute_rec(&app_mr));
+
     ab_row.append(&ab_mix_lbl);
     ab_row.append(&ab_scale);
     ab_row.append(&ab_rec_lbl);
-    drawer.append(&ab_row);
+    ab_row.append(&mute_rec_ib.button);
+    body.append(&ab_row);
 
-    // 7. Latency Offset stepper (−5, −1, ±ms, +1, +5) + Auto
-    let lat_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    // 7. Latency Offset nudgers (compact 18x18 Minus / Plus) + Auto
+    let lat_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let lat_title = Label::builder()
         .label("Latency Offset")
         .xalign(0.0)
         .hexpand(true)
         .build();
-    lat_title.add_css_class("practice-lat-lbl");
+    kit::add_class(&lat_title, kit::UiClass::TextBody);
+    kit::add_class(&lat_title, kit::UiClass::TextSecondary);
     lat_row.append(&lat_title);
 
-    for (lbl, delta) in [("−5", -5), ("−1", -1)] {
-        let b = Button::with_label(lbl);
-        b.add_css_class("practice-step-btn");
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        let app_d = app.clone();
-        b.connect_clicked(move |_| step_practice_latency(&app_d, delta));
-        lat_row.append(&b);
-    }
+    let minus_ib = kit::icon_btn(
+        crate::icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Decrease latency offset (-1 ms)",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    minus_ib.button.set_focusable(false);
+    minus_ib.button.set_focus_on_click(false);
+    let app_dm = app.clone();
+    minus_ib
+        .button
+        .connect_clicked(move |_| step_practice_latency(&app_dm, -1));
+    lat_row.append(&minus_ib.button);
 
     let lat_val_lbl = Label::builder().label("+0 ms").xalign(0.5).build();
-    lat_val_lbl.add_css_class("practice-lat-val");
+    kit::add_class(&lat_val_lbl, kit::UiClass::TextMono);
     lat_val_lbl.set_width_chars(7);
     lat_row.append(&lat_val_lbl);
 
-    for (lbl, delta) in [("+1", 1), ("+5", 5)] {
-        let b = Button::with_label(lbl);
-        b.add_css_class("practice-step-btn");
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        let app_d = app.clone();
-        b.connect_clicked(move |_| step_practice_latency(&app_d, delta));
-        lat_row.append(&b);
-    }
+    let plus_ib = kit::icon_btn(
+        crate::icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Increase latency offset (+1 ms)",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    plus_ib.button.set_focusable(false);
+    plus_ib.button.set_focus_on_click(false);
+    let app_dp = app.clone();
+    plus_ib
+        .button
+        .connect_clicked(move |_| step_practice_latency(&app_dp, 1));
+    lat_row.append(&plus_ib.button);
 
-    let auto_lat_btn = Button::with_label("Auto");
-    auto_lat_btn.add_css_class("practice-small-btn");
+    let auto_lat_btn = kit::action_btn(
+        "Auto",
+        None,
+        kit::ButtonVariant::Action,
+        Some(kit::HelpSpec {
+            title: "Auto-align latency",
+            shortcut: None,
+            body: Some(AUTO_LATENCY_TOOLTIP),
+        }),
+        &ctx,
+    );
     auto_lat_btn.set_focusable(false);
     auto_lat_btn.set_focus_on_click(false);
-    auto_lat_btn.set_tooltip_text(Some(AUTO_LATENCY_TOOLTIP));
     let app_al = app.clone();
     auto_lat_btn.connect_clicked(move |_| apply_practice_auto_latency(&app_al));
     lat_row.append(&auto_lat_btn);
-    drawer.append(&lat_row);
+    body.append(&lat_row);
+
+    // Unified Tier 2 SheetFrame (End-aligned below Row 4, max 430px)
+    let sheet = kit::SheetFrame::new("Practice Recording", &body, &ctx);
+    sheet.action_slot.append(&scope_chip);
+    let app_close = app.clone();
+    sheet.set_close_handler(move || {
+        set_toolbar_dropdown_open(&app_close, ToolbarDropdown::Practice, false);
+    });
+    sheet.root.set_visible(false);
+
+    // Hover-preview (safe-triangle) on trigger + auto-pin on any click inside sheet
+    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Practice, anchor_btn, &sheet.root);
+    let pin_click = GestureClick::new();
+    pin_click.set_propagation_phase(PropagationPhase::Capture);
+    let app_pin = app.clone();
+    pin_click.connect_pressed(move |_, _, _, _| {
+        pin_practice_preview_on_click(&app_pin);
+    });
+    sheet.root.add_controller(pin_click);
 
     {
         let mut a = app.borrow_mut();
@@ -1201,24 +1331,26 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
         a.practice_bias_banner = Some(bias_banner);
         a.practice_pass_pills_box = Some(pass_pills_box);
         a.practice_new_pass_btn = Some(new_pass_btn);
-        a.practice_clear_btn = Some(clear_btn);
+        a.practice_new_pass_lbl = Some(new_pass_lbl);
+        a.practice_clear_btn = Some(clear_confirm);
         a.practice_empty_lbl = Some(empty_lbl);
         a.practice_plots_box = Some(plots_box);
         a.practice_waveform_da = Some(waveform_da);
         a.practice_lollipop_da = Some(lollipop_da);
         a.practice_overview_da = Some(overview_da);
         a.practice_review_btn = Some(review_btn);
-        a.practice_solo_mix_btn = Some(solo_mix_btn);
-        a.practice_solo_both_btn = Some(solo_both_btn);
-        a.practice_solo_rec_btn = Some(solo_rec_btn);
-        a.practice_mute_rec_btn = Some(mute_rec_btn);
+        a.practice_review_icon = Some(review_icon);
+        a.practice_review_lbl = Some(review_lbl);
+        a.practice_solo_group = Some(solo_group);
+        a.practice_mute_rec_btn = Some(mute_rec_ib.button);
+        a.practice_mute_rec_icon = Some(mute_rec_ib.icon);
         a.practice_ab_mix_lbl = Some(ab_mix_lbl);
         a.practice_ab_scale = Some(ab_scale);
         a.practice_lat_val_lbl = Some(lat_val_lbl);
         a.practice_auto_lat_btn = Some(auto_lat_btn);
     }
 
-    drawer
+    sheet.root
 }
 
 pub(super) fn refresh_practice_toolbar_btn(a: &App) {
@@ -1228,17 +1360,8 @@ pub(super) fn refresh_practice_toolbar_btn(a: &App) {
     let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Practice);
     let snap = a.practice_engine.as_ref().map(|e| e.snapshot());
     let capturing = snap.as_ref().is_some_and(|s| s.is_capturing());
-    let has_passes = snap.as_ref().is_some_and(|s| s.has_passes());
-    btn.remove_css_class("pinned");
-    btn.remove_css_class("live");
-    btn.remove_css_class("has-rec");
-    if capturing {
-        btn.add_css_class("live");
-    } else if pinned {
-        btn.add_css_class("pinned");
-    } else if has_passes {
-        btn.add_css_class("has-rec");
-    }
+    kit::set_state(btn, kit::UiState::RecLive, capturing);
+    kit::set_state(btn, kit::UiState::Active, !capturing && pinned);
 }
 
 pub(super) fn refresh_practice_ui(a: &App) {
@@ -1250,7 +1373,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
     let has_passes = snap.as_ref().is_some_and(|s| s.has_passes());
     let selected_pass = snap.as_ref().and_then(|s| s.selected_pass());
 
-    // Center transport Rec button
+    // Center transport Rec button (preserved CP1 icon-only circular trigger)
     if let Some(ref btn) = a.practice_rec_btn {
         let st = practice_rec_btn_state(capturing, has_passes, bias_running);
         btn.set_sensitive(st.sensitive);
@@ -1264,7 +1387,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
         }
     }
 
-    // Centered meta slot badge (count-in, error, or BIAS unavailable banner)
+    // Centered meta slot badge (count-in or error only — BIAS banner lives inside drawer)
     if let Some(ref lbl) = a.count_in_lbl
         && a.play_metro.count_in_status().is_none()
     {
@@ -1273,13 +1396,6 @@ pub(super) fn refresh_practice_ui(a: &App) {
             lbl.set_visible(true);
         } else if let Some(ref err) = a.practice_error_msg {
             lbl.set_text(err);
-            lbl.set_visible(true);
-        } else if !bias_running && !capturing {
-            lbl.set_text(
-                a.practice_banner_override
-                    .as_deref()
-                    .unwrap_or(BIAS_UNAVAILABLE_BANNER),
-            );
             lbl.set_visible(true);
         } else {
             lbl.set_visible(false);
@@ -1307,22 +1423,24 @@ pub(super) fn refresh_practice_ui(a: &App) {
         }
     }
 
-    // BIAS unavailable banner
+    // Conditional BIAS unavailable banner inside drawer
     if let Some(ref banner) = a.practice_bias_banner {
         banner.set_visible(!bias_running);
     }
 
     // New Pass / Stop button
     if let Some(ref np) = a.practice_new_pass_btn {
-        np.set_label(if capturing {
-            "■ Stop"
-        } else {
-            "↻ New Pass"
-        });
+        kit::set_state(np, kit::UiState::Active, capturing);
         np.set_sensitive(capturing || bias_running);
     }
+    if let Some(ref np_lbl) = a.practice_new_pass_lbl {
+        np_lbl.set_text(if capturing { "Stop" } else { "New Pass" });
+    }
     if let Some(ref cl) = a.practice_clear_btn {
-        cl.set_sensitive(!capturing && has_passes);
+        cl.button.set_sensitive(!capturing && has_passes);
+        if capturing || !has_passes {
+            cl.cancel();
+        }
     }
 
     // Empty vs Plots (+ >32-beat overview strip)
@@ -1346,39 +1464,36 @@ pub(super) fn refresh_practice_ui(a: &App) {
     }
 
     // Self-review controls
+    let is_playing_review = reviewing && !rev_paused;
     if let Some(ref rv) = a.practice_review_btn {
         rv.set_sensitive(!capturing && has_selected);
-        if reviewing && !rev_paused {
-            rv.set_label("❚❚ Pause");
-            rv.add_css_class("cyan-on");
-        } else {
-            rv.set_label("▶ Review");
-            rv.remove_css_class("cyan-on");
-        }
+        kit::set_state(rv, kit::UiState::Active, is_playing_review);
+    }
+    if let Some(ref ic) = a.practice_review_icon {
+        ic.set_icon(crate::icons::UiIcon::Play {
+            playing: is_playing_review,
+        });
+        ic.set_active(is_playing_review);
+    }
+    if let Some(ref lbl) = a.practice_review_lbl {
+        lbl.set_text(if is_playing_review { "Pause" } else { "Review" });
     }
 
     let mixer = snap.as_ref().map(|s| s.mixer).unwrap_or_default();
-    for (b_opt, mode) in [
-        (&a.practice_solo_mix_btn, SoloMode::Mix),
-        (&a.practice_solo_both_btn, SoloMode::Both),
-        (&a.practice_solo_rec_btn, SoloMode::Rec),
-    ] {
-        if let Some(b) = b_opt {
-            if mixer.solo_mode == mode {
-                b.add_css_class("seg-on");
-            } else {
-                b.remove_css_class("seg-on");
-            }
-        }
+    if let Some(ref seg) = a.practice_solo_group
+        && seg.active() != mixer.solo_mode
+    {
+        seg.set_active(mixer.solo_mode);
     }
     if let Some(ref mr) = a.practice_mute_rec_btn {
-        if mixer.mute_rec {
-            mr.set_label("Rec Muted");
-            mr.add_css_class("red-on");
-        } else {
-            mr.set_label("Mute Rec");
-            mr.remove_css_class("red-on");
-        }
+        kit::set_state(mr, kit::UiState::Danger, mixer.mute_rec);
+        kit::set_state(mr, kit::UiState::Muted, mixer.mute_rec);
+    }
+    if let Some(ref ic) = a.practice_mute_rec_icon {
+        ic.set_icon(crate::icons::UiIcon::Volume {
+            vol: 80,
+            muted: mixer.mute_rec,
+        });
     }
     if let Some(ref lbl) = a.practice_ab_mix_lbl {
         lbl.set_text(crate::song_catalog::track_title(&a.pb().mix_mode));
@@ -1405,7 +1520,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
 }
 
 pub(super) fn rebuild_practice_pass_pills(app: &Rc<RefCell<App>>) {
-    let (pills_box_opt, passes, selected_id) = {
+    let (pills_box_opt, passes, selected_id, ctx) = {
         let a = app.borrow();
         let Some(ref box_w) = a.practice_pass_pills_box else {
             return;
@@ -1416,17 +1531,16 @@ pub(super) fn rebuild_practice_pass_pills(app: &Rc<RefCell<App>>) {
             .map(|s| s.passes.iter().map(|p| (p.id, p.label.clone())).collect())
             .unwrap_or_default();
         let sel = snap.as_ref().and_then(|s| s.selected_pass_id);
-        (Some(box_w.clone()), list, sel)
+        (Some(box_w.clone()), list, sel, a.kit_ctx())
     };
     let Some(pills_box) = pills_box_opt else {
         return;
     };
     clear_box(&pills_box);
     for (id, label) in passes {
-        let b = Button::with_label(&label);
-        b.add_css_class("practice-pass-pill");
+        let b = kit::action_btn(&label, None, kit::ButtonVariant::Pill, None, &ctx);
         if selected_id == Some(id) {
-            b.add_css_class("on");
+            kit::set_state(&b, kit::UiState::Active, true);
         }
         b.set_focusable(false);
         b.set_focus_on_click(false);
@@ -1510,20 +1624,35 @@ mod tests {
     }
 
     #[test]
-    fn beat_delta_rgb_uses_distinct_pocket_rush_and_drag_colors() {
-        let pocket = beat_delta_rgb(0.0);
-        assert_eq!(beat_delta_rgb(-POCKET_BEAT_MS), pocket);
-        assert_eq!(beat_delta_rgb(POCKET_BEAT_MS), pocket);
+    fn beat_delta_color_uses_distinct_theme_palette_tokens() {
+        for pal in [
+            crate::theme::ThemePalette::dark(),
+            crate::theme::ThemePalette::light(),
+        ] {
+            let pocket = beat_delta_color(0.0, &pal);
+            assert_eq!(beat_delta_color(-POCKET_BEAT_MS, &pal), pocket);
+            assert_eq!(beat_delta_color(POCKET_BEAT_MS, &pal), pocket);
 
-        let rushing = beat_delta_rgb(-8.1);
-        let dragging = beat_delta_rgb(8.1);
+            let rushing = beat_delta_color(-8.1, &pal);
+            let dragging = beat_delta_color(8.1, &pal);
 
-        assert_eq!(pocket, (0.239, 0.780, 0.459)); // green
-        assert_eq!(rushing, (0.878, 0.459, 0.341)); // coral
-        assert_eq!(dragging, (0.361, 0.741, 0.722)); // teal
-        assert_ne!(pocket, rushing);
-        assert_ne!(pocket, dragging);
-        assert_ne!(rushing, dragging);
+            assert_eq!(pocket, pal.sem_green);
+            assert_eq!(rushing, pal.sem_red);
+            assert_eq!(dragging, pal.wave_cyan);
+            assert_ne!(pocket, rushing);
+            assert_ne!(pocket, dragging);
+            assert_ne!(rushing, dragging);
+        }
+    }
+
+    #[test]
+    fn beat_ms_labels_hide_when_spacing_below_22px() {
+        assert!(!should_show_beat_ms_labels(0.0));
+        assert!(!should_show_beat_ms_labels(-5.0));
+        assert!(!should_show_beat_ms_labels(f64::NAN));
+        assert!(!should_show_beat_ms_labels(21.9));
+        assert!(should_show_beat_ms_labels(22.0));
+        assert!(should_show_beat_ms_labels(36.0));
     }
 
     #[test]
