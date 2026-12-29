@@ -1,5 +1,155 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecLayoutMode {
+    Wide,
+    Compact,
+}
+
+pub(super) fn rec_layout_mode(compact: bool) -> RecLayoutMode {
+    if compact {
+        RecLayoutMode::Compact
+    } else {
+        RecLayoutMode::Wide
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecMeterZone {
+    Normal,
+    Warn,
+    Hot,
+}
+
+pub(super) fn rec_meter_level(peak_dbfs: f64) -> (f64, RecMeterZone) {
+    let frac = ((peak_dbfs + 60.0) / 60.0).clamp(0.0, 1.0);
+    let zone = if peak_dbfs >= -1.0 {
+        RecMeterZone::Hot
+    } else if peak_dbfs >= -9.0 {
+        RecMeterZone::Warn
+    } else {
+        RecMeterZone::Normal
+    };
+    (frac, zone)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecScenePickerTarget {
+    pub(super) target_loop_idx: usize,
+    pub(super) scene: i32,
+    pub(super) badge: String,
+    pub(super) name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecScenePickerState {
+    pub(super) active_idx: usize,
+    pub(super) current_scene: i32,
+    pub(super) current_badge: String,
+    pub(super) is_grouped: bool,
+    pub(super) targets: Vec<RecScenePickerTarget>,
+}
+
+pub(super) fn rec_scene_picker_state(
+    loops: &[RecordingLoop],
+    selected_idx: usize,
+) -> Option<RecScenePickerState> {
+    let cur = loops.get(selected_idx)?;
+    let badges = rec_store::loop_badges(loops);
+    let is_grouped = rec_store::loop_is_grouped(loops, selected_idx);
+    let mut seen_scenes = std::collections::BTreeSet::new();
+    let mut targets = Vec::new();
+    for (idx, lp) in loops.iter().enumerate() {
+        if idx == selected_idx || lp.target_scene == cur.target_scene {
+            continue;
+        }
+        if seen_scenes.insert(lp.target_scene) {
+            targets.push(RecScenePickerTarget {
+                target_loop_idx: idx,
+                scene: lp.target_scene,
+                badge: badges[idx].clone(),
+                name: lp.name.clone(),
+            });
+        }
+    }
+    Some(RecScenePickerState {
+        active_idx: selected_idx,
+        current_scene: cur.target_scene,
+        current_badge: badges[selected_idx].clone(),
+        is_grouped,
+        targets,
+    })
+}
+
+fn reparent_to(widget: &impl IsA<Widget>, target: &gtk4::Box) {
+    let w = widget.as_ref();
+    if let Some(parent) = w.parent()
+        && let Some(pbox) = parent.downcast_ref::<gtk4::Box>()
+    {
+        if pbox == target {
+            return;
+        }
+        pbox.remove(w);
+    }
+    target.append(w);
+}
+
+fn update_switch_label(sw: &kit::SwitchRow, text: &str) {
+    if let Some(lbl) = sw
+        .row
+        .first_child()
+        .and_then(|w| w.downcast::<Label>().ok())
+    {
+        lbl.set_text(text);
+    }
+}
+
+pub(super) fn refresh_rec_layout(a: &App) {
+    let is_compact = matches!(
+        rec_layout_mode(a.shell_ui.compact_mode),
+        RecLayoutMode::Compact
+    );
+    if a.rec_ui.compact_applied == Some(is_compact) {
+        return;
+    }
+    if let (Some(r1), Some(r2), Some(win_box), Some(tabs_btn)) = (
+        a.rec_ui.band1_row1.as_ref(),
+        a.rec_ui.band1_row2.as_ref(),
+        a.rec_ui.band1_window_box.as_ref(),
+        a.rec_tabs_toggle_btn.as_ref(),
+    ) {
+        if is_compact {
+            reparent_to(win_box, r2);
+            reparent_to(tabs_btn, r1);
+            r2.set_visible(true);
+        } else {
+            r2.set_visible(false);
+            reparent_to(win_box, r1);
+            reparent_to(tabs_btn, r1);
+            r1.reorder_child_after(tabs_btn, Some(win_box));
+        }
+    }
+    if let (Some(r1), Some(r2), Some(status_row), Some(bpm_reset), Some(di_box)) = (
+        a.rec_ui.band3_row1.as_ref(),
+        a.rec_ui.band3_row2.as_ref(),
+        a.rec_ui.band3_status_row.as_ref(),
+        a.rec_ui.band3_bpm_reset_box.as_ref(),
+        a.rec_ui.band3_di_box.as_ref(),
+    ) {
+        if is_compact {
+            reparent_to(bpm_reset, r2);
+            reparent_to(di_box, r2);
+            r2.set_visible(true);
+        } else {
+            r2.set_visible(false);
+            reparent_to(bpm_reset, r1);
+            reparent_to(di_box, status_row);
+        }
+    }
+    // `compact_applied` is cached only by value through callers that hold `&mut App`;
+    // here we check the current parent container so repeated calls remain cheap and exact.
+}
+
 pub(super) fn set_rec_status(a: &mut App, msg: impl Into<String>) {
     let s = msg.into();
     if let Some(ref lbl) = a.rec_status_lbl {
@@ -28,26 +178,36 @@ pub(super) fn refresh_rec_controls(a: &App) {
 
     if let Some(ref rb) = a.rec_record_btn {
         rb.set_sensitive(has_slot && has_layout);
-        if is_live {
-            rb.set_label("■ Stop");
-            rb.add_css_class("rec-live");
+        kit::set_class(rb, kit::UiClass::BtnDanger, is_live);
+        kit::set_state(rb, kit::UiState::Confirming, is_live);
+        kit::set_class(rb, kit::UiClass::BtnPrimary, !is_live);
+    }
+    if let Some(ref lbl) = a.rec_ui.record_lbl {
+        lbl.set_text(if is_live { "Stop" } else { "Record Loop" });
+    }
+    if let Some(ref ic) = a.rec_ui.record_icon {
+        ic.set_icon(if is_live {
+            icons::UiIcon::Play { playing: true }
         } else {
-            rb.set_label("● Record Loop");
-            rb.remove_css_class("rec-live");
-        }
+            icons::UiIcon::RecSession
+        });
+        ic.set_active(true);
     }
     if let Some(ref bb) = a.rec_backing_btn {
         bb.set_sensitive(!is_live && has_slot && has_layout);
-        if is_backing_prev {
-            bb.set_label("■ Stop");
-            bb.add_css_class("playing");
-        } else {
-            bb.set_label("▶ Backing");
-            bb.remove_css_class("playing");
-        }
+        kit::set_state(bb, kit::UiState::Active, is_backing_prev);
     }
-    if let Some(ref ci) = a.rec_countin_chk {
-        ci.set_sensitive(has_session);
+    if let Some(ref lbl) = a.rec_ui.backing_lbl {
+        lbl.set_text(if is_backing_prev { "Stop" } else { "Backing" });
+    }
+    if let Some(ref ic) = a.rec_ui.backing_icon {
+        ic.set_icon(icons::UiIcon::Play {
+            playing: is_backing_prev,
+        });
+        ic.set_active(is_backing_prev);
+    }
+    if let Some(ref ci) = a.rec_countin_switch {
+        ci.row.set_sensitive(has_session);
     }
     if let Some(ref sp) = a.rec_bpm_spin {
         sp.set_sensitive(!is_live && has_slot);
@@ -64,6 +224,20 @@ pub(super) fn refresh_rec_controls(a: &App) {
     for nb in &a.rec_nudge_btns {
         nb.set_sensitive(!is_live && has_slot);
     }
+    if let Some(ref spb) = a.rec_ui.scene_picker_btn {
+        spb.set_sensitive(!is_live && has_slot);
+        let sc = snap
+            .selected_loop
+            .as_ref()
+            .map(|lp| lp.target_scene)
+            .unwrap_or(1);
+        if let Some(ref lbl) = a.rec_ui.scene_picker_lbl {
+            lbl.set_text(&format!("S{sc}"));
+        }
+        if let Some(ref dot) = a.rec_ui.scene_picker_dot {
+            dot.queue_draw();
+        }
+    }
     if let Some(ref wf) = a.rec_waveform {
         wf.set_flags(snap.riff_click_enabled, snap.count_in_enabled, is_live);
     }
@@ -78,17 +252,10 @@ pub(super) fn refresh_rec_controls(a: &App) {
 }
 
 pub(super) fn update_rec_meter(a: &App, peak_dbfs: f64) {
-    let Some(ref m) = a.rec_meter else {
-        return;
-    };
-    let frac = ((peak_dbfs + 60.0) / 60.0).clamp(0.0, 1.0);
-    m.set_fraction(frac);
-    m.remove_css_class("meter-warn");
-    m.remove_css_class("meter-hot");
-    if peak_dbfs >= -1.0 {
-        m.add_css_class("meter-hot");
-    } else if peak_dbfs >= -9.0 {
-        m.add_css_class("meter-warn");
+    let (frac, _zone) = rec_meter_level(peak_dbfs);
+    *a.rec_ui.meter_state.borrow_mut() = (frac, peak_dbfs);
+    if let Some(ref da) = a.rec_ui.meter_da {
+        da.queue_draw();
     }
 }
 
@@ -115,7 +282,7 @@ pub(super) struct RecPillMeta {
     tooltip: String,
     is_empty: bool,
     is_done: bool,
-    group_css_class: Option<String>,
+    group_scene: Option<u8>,
 }
 
 pub(super) fn build_rec_pill_meta(
@@ -127,11 +294,7 @@ pub(super) fn build_rec_pill_meta(
 ) -> RecPillMeta {
     let lp = &loops[idx];
     let is_grouped = rec_store::loop_is_grouped(loops, idx);
-    let label = if has_main {
-        format!("{} ✓", badge)
-    } else {
-        badge.to_string()
-    };
+    let label = badge.to_string();
     let mut tooltip = if is_grouped {
         format!(
             "Scene {} ({}, loop {}) — {} ({:.1}s riff · {:.0} BPM)",
@@ -159,11 +322,8 @@ pub(super) fn build_rec_pill_meta(
     } else {
         tooltip.push_str(" · Drag onto another pill to group");
     }
-    let group_css_class = if is_grouped {
-        Some(format!(
-            "rec-slot-grp-{}",
-            lp.target_scene.clamp(1, song_catalog::MAX_SCENES)
-        ))
+    let group_scene = if is_grouped {
+        Some(lp.target_scene.clamp(1, song_catalog::MAX_SCENES) as u8)
     } else {
         None
     };
@@ -172,7 +332,13 @@ pub(super) fn build_rec_pill_meta(
         tooltip,
         is_empty: !has_any_take,
         is_done: has_main,
-        group_css_class,
+        group_scene,
+    }
+}
+
+fn set_reset_btn_label(a: &App, secs: f64) {
+    if let Some(ref lbl) = a.rec_ui.reset_lbl {
+        lbl.set_text(&format!("Start {secs:.2}s"));
     }
 }
 
@@ -203,8 +369,121 @@ fn apply_snapshot_waveform(a: &mut App, snap: &crate::rec_controller::RecordingS
             layout.riff_beat_times.clone(),
         );
     }
-    if let (Some(rst), Some(lp)) = (a.rec_reset_btn.as_ref(), snap.selected_loop.as_ref()) {
-        rst.set_label(&format!("Start {:.2}s ↺", lp.recording_start_s));
+    if let Some(lp) = snap.selected_loop.as_ref() {
+        set_reset_btn_label(a, lp.recording_start_s);
+    }
+}
+
+pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
+    let (btn_opt, chev_opt, box_opt, list_opt, snap, ctx) = {
+        let mut a = app.borrow_mut();
+        if open && a.rec_running() {
+            return;
+        }
+        let snap = a.rec_controller.snapshot();
+        if open && snap.selected_loop.is_none() {
+            return;
+        }
+        a.rec_ui.scene_picker_open = open;
+        (
+            a.rec_ui.scene_picker_btn.clone(),
+            a.rec_ui.scene_picker_chev.clone(),
+            a.rec_ui.scene_picker_box.clone(),
+            a.rec_ui.scene_picker_list.clone(),
+            snap,
+            a.kit_ctx(),
+        )
+    };
+    if let Some(ref btn) = btn_opt {
+        kit::set_state(btn, kit::UiState::Active, open);
+    }
+    if let Some(ref chev) = chev_opt {
+        chev.set_active(open);
+    }
+    if open
+        && let Some(ref list) = list_opt
+        && let Some(state) = rec_scene_picker_state(&snap.loops, snap.selected_loop_idx)
+    {
+        clear_box(list);
+        let hdr = kit::section_header(&format!(
+            "SCENE {} ({})",
+            state.current_scene, state.current_badge
+        ));
+        list.append(&hdr);
+        if state.is_grouped {
+            let ug_btn = kit::action_btn(
+                "Ungroup",
+                Some(icons::UiIcon::Close),
+                kit::ButtonVariant::CardRow,
+                Some(kit::HelpSpec {
+                    title: "Ungroup Recording Loop",
+                    shortcut: None,
+                    body: Some("Assigns this loop back to its own Scene."),
+                }),
+                &ctx,
+            );
+            ug_btn.set_hexpand(true);
+            let app_u = app.clone();
+            let active_idx = state.active_idx;
+            ug_btn.connect_clicked(move |_| {
+                set_rec_scene_picker_open(&app_u, false);
+                ungroup_rec_slot(&app_u, active_idx);
+            });
+            list.append(&ug_btn);
+        }
+        for target in state.targets {
+            let row_btn = Button::new();
+            kit::add_class(&row_btn, kit::UiClass::BtnCardRow);
+            row_btn.set_hexpand(true);
+            row_btn.set_focusable(false);
+            row_btn.set_focus_on_click(false);
+            let inner = gtk4::Box::new(Orientation::Horizontal, 6);
+            let dot = DrawingArea::new();
+            dot.set_content_width(14);
+            dot.set_content_height(14);
+            dot.set_valign(Align::Center);
+            let sc = target.scene.clamp(1, song_catalog::MAX_SCENES);
+            let app_d = app.clone();
+            dot.set_draw_func(move |_da, cr, w, h| {
+                let pal = app_d.borrow().theme_registry.palette();
+                let idx = (sc as usize)
+                    .saturating_sub(1)
+                    .min(pal.scenes.len().saturating_sub(1));
+                icons::draw_rec_scene_dot(
+                    cr,
+                    w as f64,
+                    h as f64,
+                    pal.scenes[idx],
+                    pal.on_scenes[idx],
+                    icons::RecSceneDotState::HasTake,
+                );
+            });
+            ctx.registry.register_area(&dot);
+            let sc_lbl = Label::new(Some(&format!("Scene {} ({})", target.scene, target.badge)));
+            kit::add_class(&sc_lbl, kit::UiClass::TextBody);
+            sc_lbl.set_xalign(0.0);
+            let name_lbl = Label::new(Some(&target.name));
+            kit::add_class(&name_lbl, kit::UiClass::TextMono);
+            kit::add_class(&name_lbl, kit::UiClass::TextMuted);
+            name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            name_lbl.set_hexpand(true);
+            name_lbl.set_xalign(1.0);
+            inner.append(&dot);
+            inner.append(&sc_lbl);
+            inner.append(&name_lbl);
+            row_btn.set_child(Some(&inner));
+            let app_g = app.clone();
+            let active_idx = state.active_idx;
+            let dst_idx = target.target_loop_idx;
+            row_btn.connect_clicked(move |_| {
+                set_rec_scene_picker_open(&app_g, false);
+                group_rec_slots(&app_g, active_idx, dst_idx);
+            });
+            list.append(&row_btn);
+        }
+    }
+    if let Some(ref b) = box_opt {
+        b.set_visible(open);
     }
 }
 
@@ -247,6 +526,7 @@ pub(super) fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target
         dispatch_scene_midi(sc, target_opt);
     }
     rebuild_rec_slot_pills(app);
+    refresh_rec_controls(&app.borrow());
 }
 
 pub(super) fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
@@ -289,6 +569,7 @@ pub(super) fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
         dispatch_scene_midi(sc, target_opt);
     }
     rebuild_rec_slot_pills(app);
+    refresh_rec_controls(&app.borrow());
 }
 
 pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
@@ -314,8 +595,8 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
     };
     clear_box(&bx);
     if let Some(ref dz) = drop_zone_opt {
-        dz.remove_css_class("rec-drop-active");
-        dz.remove_css_class("rec-drop-hover");
+        kit::set_state(dz, kit::UiState::Active, false);
+        kit::set_state(dz, kit::UiState::Warn, false);
         dz.set_visible(false);
     }
     let sem_bar = gtk4::Box::new(Orientation::Horizontal, 2);
@@ -335,7 +616,7 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
         kit::set_state(&b, kit::UiState::Compact, true);
         b.set_halign(Align::Center);
         b.set_valign(Align::Center);
-        b.set_tooltip_text(Some(&meta.tooltip));
+        b.update_property(&[gtk4::accessible::Property::Label(&meta.tooltip)]);
         b.set_focusable(false);
         b.set_focus_on_click(false);
         b.set_sensitive(!is_live);
@@ -387,14 +668,14 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             drag_src.connect_drag_begin(move |_, _| {
                 if is_grouped && let Some(ref dz) = dz_begin {
                     dz.set_visible(true);
-                    dz.add_css_class("rec-drop-active");
+                    kit::set_state(dz, kit::UiState::Active, true);
                 }
             });
             let dz_end = drop_zone_opt.clone();
             drag_src.connect_drag_end(move |_, _, _| {
                 if let Some(ref dz) = dz_end {
-                    dz.remove_css_class("rec-drop-active");
-                    dz.remove_css_class("rec-drop-hover");
+                    kit::set_state(dz, kit::UiState::Active, false);
+                    kit::set_state(dz, kit::UiState::Warn, false);
                     dz.set_visible(false);
                 }
             });
@@ -430,42 +711,45 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
         sem_bar.append(&b);
     }
     if can_add {
-        let add_b = Button::new();
-        kit::add_class(&add_b, kit::UiClass::MixBtn);
-        kit::set_state(&add_b, kit::UiState::Compact, true);
-        add_b.set_halign(Align::Center);
-        add_b.set_valign(Align::Center);
-        add_b.set_focusable(false);
-        add_b.set_focus_on_click(false);
-        add_b.set_sensitive(!is_live);
-        let add_ic = kit::IconView::new(icons::UiIcon::Plus, 13, &ctx.registry);
-        add_b.set_child(Some(&add_ic.area));
+        let add_b = kit::icon_btn(
+            icons::UiIcon::Plus,
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: "Add Recording Loop",
+                shortcut: None,
+                body: Some("Creates a new loop at the current playhead position."),
+            },
+            &ctx,
+        );
+        kit::set_state(&add_b.button, kit::UiState::Compact, true);
+        add_b.button.set_focusable(false);
+        add_b.button.set_focus_on_click(false);
+        add_b.button.set_sensitive(!is_live);
         let app_a = app.clone();
-        add_b.connect_clicked(move |_| {
+        add_b.button.connect_clicked(move |_| {
             add_rec_slot(&app_a);
         });
-        sem_bar.append(&add_b);
+        sem_bar.append(&add_b.button);
     }
     bx.append(&sem_bar);
     // Trailing empty space inside the pill strip acts as a drag-out-to-ungroup target
     let empty_drop = gtk4::Box::new(Orientation::Horizontal, 0);
     empty_drop.set_hexpand(true);
-    empty_drop.add_css_class("rec-slot-drop-zone");
     if !is_live {
         let empty_dt = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
         let ed_enter = empty_drop.clone();
         empty_dt.connect_enter(move |_, _, _| {
-            ed_enter.add_css_class("rec-drop-hover");
+            kit::set_state(&ed_enter, kit::UiState::Warn, true);
             gdk::DragAction::MOVE
         });
         let ed_leave = empty_drop.clone();
         empty_dt.connect_leave(move |_| {
-            ed_leave.remove_css_class("rec-drop-hover");
+            kit::set_state(&ed_leave, kit::UiState::Warn, false);
         });
         let app_ug = app.clone();
         let ed_drop = empty_drop.clone();
         empty_dt.connect_drop(move |_, value, _, _| {
-            ed_drop.remove_css_class("rec-drop-hover");
+            kit::set_state(&ed_drop, kit::UiState::Warn, false);
             if let Ok(src_idx_i32) = value.get::<i32>()
                 && src_idx_i32 >= 0
             {
@@ -508,15 +792,14 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
-    let (se_opt, ee_opt, sp_opt, rst_opt, ci_opt, lp_opt) = {
+    let (se_opt, ee_opt, sp_opt, ci_opt, lp_opt) = {
         let mut a = app.borrow_mut();
         a.syncing_rec_controls = true;
         (
             a.rec_start_entry.clone(),
             a.rec_end_entry.clone(),
             a.rec_bpm_spin.clone(),
-            a.rec_reset_btn.clone(),
-            a.rec_countin_chk.clone(),
+            a.rec_countin_switch.clone(),
             a.active_rec_loop(),
         )
     };
@@ -530,11 +813,9 @@ pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
         if let Some(sp) = sp_opt {
             sp.set_value(lp.bpm);
         }
-        if let Some(rst) = rst_opt {
-            rst.set_label(&format!("Start {:.2}s ↺", lp.recording_start_s));
-        }
+        set_reset_btn_label(&app.borrow(), lp.recording_start_s);
         if let Some(ci) = ci_opt {
-            ci.set_label(Some(&format!("Count-In ({})", lp.count_in_beats)));
+            update_switch_label(&ci, &format!("Count-In ({})", lp.count_in_beats));
         }
     } else {
         if let Some(se) = se_opt {
@@ -543,11 +824,9 @@ pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
         if let Some(ee) = ee_opt {
             ee.set_text("");
         }
-        if let Some(rst) = rst_opt {
-            rst.set_label("Start 0.00s ↺");
-        }
+        set_reset_btn_label(&app.borrow(), 0.0);
         if let Some(ci) = ci_opt {
-            ci.set_label(Some("Count-In (4)"));
+            update_switch_label(&ci, "Count-In (4)");
         }
     }
     app.borrow_mut().syncing_rec_controls = false;
@@ -585,11 +864,15 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
         parts_list_opt,
         parts_box_opt,
         toggle_btn_opt,
+        toggle_icon_opt,
         strip_box_opt,
         part_btn_opt,
+        part_lbl_opt,
+        part_chev_opt,
         rtc_opt,
         cur_pi,
         all_parts,
+        ctx,
     ) = {
         let a = app.borrow();
         let lp_opt = a.active_rec_loop();
@@ -623,28 +906,40 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             a.rec_tab_parts_list.clone(),
             a.rec_tab_parts_box.clone(),
             a.rec_tabs_toggle_btn.clone(),
+            a.rec_ui.tabs_toggle_icon.clone(),
             a.rec_tabs_box.clone(),
             a.rec_tab_part_btn.clone(),
+            a.rec_ui.tab_part_lbl.clone(),
+            a.rec_ui.tab_part_chev.clone(),
             a.rec_tab_canvas.clone(),
             a.tabs_session.part_idx(),
             all_parts,
+            a.kit_ctx(),
         )
     };
     if let Some(tb) = toggle_btn_opt {
         tb.set_visible(has_tab && has_window);
-        if show_strip {
-            tb.add_css_class("tab-on");
-            tb.set_label("Tabs ▾");
+        kit::set_state(&tb, kit::UiState::Active, show_strip);
+    }
+    if let Some(ic) = toggle_icon_opt {
+        ic.set_icon(if show_strip {
+            icons::UiIcon::ChevronDown
         } else {
-            tb.remove_css_class("tab-on");
-            tb.set_label("Tabs ▸");
-        }
+            icons::UiIcon::ChevronRight
+        });
+        ic.set_active(show_strip);
     }
     if let Some(sb) = strip_box_opt {
         sb.set_visible(show_strip);
     }
     if let Some(pb) = part_btn_opt {
-        pb.set_label(&format!("{} ▾", part_name));
+        kit::set_state(&pb, kit::UiState::Active, parts_open);
+    }
+    if let Some(pl) = part_lbl_opt {
+        pl.set_text(&part_name);
+    }
+    if let Some(pc) = part_chev_opt {
+        pc.set_active(parts_open);
     }
     if let Some(rtc) = rtc_opt {
         if show_strip {
@@ -653,18 +948,14 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             rtc.set_data(None, Vec::new(), true);
         }
     }
-    if let Some(pbox) = parts_box_opt {
-        pbox.set_visible(show_strip && parts_open);
-    }
     if parts_open && let Some(plist) = parts_list_opt {
         clear_box(&plist);
         for (idx, pname) in all_parts {
-            let ib = Button::with_label(&pname);
-            ib.add_css_class("tab-part-item");
+            let ib = kit::action_btn(&pname, None, kit::ButtonVariant::CardRow, None, &ctx);
             ib.set_focusable(false);
             ib.set_focus_on_click(false);
             if idx == cur_pi {
-                ib.add_css_class("tab-part-active");
+                kit::set_state(&ib, kit::UiState::Selected, true);
             }
             let app_p = app.clone();
             ib.connect_clicked(move |_| {
@@ -677,6 +968,9 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             });
             plist.append(&ib);
         }
+    }
+    if let Some(pbox) = parts_box_opt {
+        pbox.set_visible(show_strip && parts_open);
     }
 }
 
@@ -798,8 +1092,10 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
     if let Some((sc, target_opt)) = send_sc {
         dispatch_scene_midi(sc, target_opt);
     }
+    set_rec_scene_picker_open(app, false);
     rebuild_rec_slot_pills(app);
     sync_rec_slot_entries(app);
+    refresh_rec_controls(&app.borrow());
     refresh_rec_tabs(app);
     rebuild_rec_takes(app);
 }
@@ -829,9 +1125,13 @@ pub(super) fn apply_rec_slot_window(app: &Rc<RefCell<App>>, new_start: f64, new_
 }
 
 pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
-    let (box_opt, snap) = {
+    let (box_opt, snap, ctx) = {
         let a = app.borrow();
-        (a.rec_takes_box.clone(), a.rec_controller.snapshot())
+        (
+            a.rec_takes_box.clone(),
+            a.rec_controller.snapshot(),
+            a.kit_ctx(),
+        )
     };
     let is_live = snap.is_capturing;
     let prev_id = snap.playing_preview_id;
@@ -846,8 +1146,9 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         let empty = Label::builder()
             .label("No completed takes yet — hit Record Loop to capture dry DI takes.")
             .xalign(0.0)
+            .wrap(true)
             .build();
-        empty.add_css_class("edit-empty");
+        kit::add_class(&empty, kit::UiClass::EmptyState);
         bx.append(&empty);
         return;
     }
@@ -857,9 +1158,9 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         let is_playing = prev_id.as_deref() == Some(take.id.as_str());
 
         let row = gtk4::Box::new(Orientation::Horizontal, 8);
-        row.add_css_class("rec-take-row");
+        kit::add_class(&row, kit::UiClass::ListRow);
         if is_main {
-            row.add_css_class("take-main");
+            kit::set_state(&row, kit::UiState::Selected, true);
         }
 
         let info = gtk4::Box::new(Orientation::Vertical, 1);
@@ -868,50 +1169,68 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
         let title = Label::builder()
             .label(take.id.replace('_', " ").to_uppercase())
             .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        title.add_css_class("rec-take-title");
+        kit::add_class(&title, kit::UiClass::TextTitle);
         top.append(&title);
         if is_main {
-            let mb = Label::new(Some("★ MAIN TAKE"));
-            mb.add_css_class("rec-main-badge");
+            let mb = kit::pill_label("MAIN", kit::Tone::Ok, None, &ctx);
             top.append(&mb);
         }
         if take.clips > 0 {
-            let cb = Label::new(Some(&format!("{} CLIP", take.clips)));
-            cb.add_css_class("rec-clip-badge");
+            let cb = kit::pill_label(
+                &format!("{} CLIP", take.clips),
+                kit::Tone::Danger,
+                None,
+                &ctx,
+            );
             top.append(&cb);
         }
         info.append(&top);
 
         let meta = Label::builder()
             .label(format!(
-                "{:.1}s  ·  peak {:.1} dBFS  ·  rms {:.1} dBFS  ·  {}",
+                "{:.1}s · peak {:.1} dBFS · rms {:.1} dBFS · {}",
                 take.duration, take.peak_dbfs, take.act_rms_dbfs, take.created_at
             ))
             .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        meta.add_css_class("rec-take-meta");
+        kit::add_class(&meta, kit::UiClass::TextMono);
+        kit::add_class(&meta, kit::UiClass::TextMuted);
         info.append(&meta);
         row.append(&info);
 
-        let play_b = Button::with_label(if is_playing { "■" } else { "▶" });
-        play_b.add_css_class("rec-take-btn");
-        if is_playing {
-            play_b.add_css_class("take-playing");
-        }
-        play_b.set_focusable(false);
-        play_b.set_focus_on_click(false);
-        play_b.set_sensitive(!is_live);
+        let play_b = kit::icon_btn(
+            icons::UiIcon::Play {
+                playing: is_playing,
+            },
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: if is_playing {
+                    "Stop Preview"
+                } else {
+                    "Preview Take"
+                },
+                shortcut: None,
+                body: None,
+            },
+            &ctx,
+        );
+        play_b.set_active(is_playing);
+        play_b.button.set_focusable(false);
+        play_b.button.set_focus_on_click(false);
+        play_b.button.set_sensitive(!is_live);
         let app_pl = app.clone();
         let take_pl = take.clone();
-        play_b.connect_clicked(move |_| {
+        play_b.button.connect_clicked(move |_| {
             toggle_play_take(&app_pl, &take_pl);
         });
-        row.append(&play_b);
+        row.append(&play_b.button);
 
         if !is_main {
-            let use_b = Button::with_label("Use");
-            use_b.add_css_class("rec-take-btn");
+            let use_b = kit::action_btn("Use", None, kit::ButtonVariant::Action, None, &ctx);
+            use_b.set_valign(Align::Center);
             use_b.set_focusable(false);
             use_b.set_focus_on_click(false);
             use_b.set_sensitive(!is_live);
@@ -932,27 +1251,36 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
             row.append(&use_b);
         }
 
-        let del_b = Button::with_label("✕");
-        del_b.add_css_class("rec-take-btn");
-        del_b.add_css_class("rec-take-del");
-        del_b.set_focusable(false);
-        del_b.set_focus_on_click(false);
-        del_b.set_sensitive(!is_live);
         let app_d = app.clone();
         let tid_d = take.id.clone();
-        del_b.connect_clicked(move |_| {
-            if app_d
-                .borrow()
-                .rec_controller
-                .delete_take(tid_d.clone())
-                .is_err()
-            {
-                refresh_rec_controls(&app_d.borrow());
-            }
-            rebuild_rec_slot_pills(&app_d);
-            rebuild_rec_takes(&app_d);
-        });
-        row.append(&del_b);
+        let del_b = kit::confirm_btn(
+            "Delete",
+            "Confirm?",
+            Some(icons::UiIcon::Trash),
+            Some(kit::HelpSpec {
+                title: "Delete Take",
+                shortcut: None,
+                body: Some("Click again within 4s to permanently delete this take."),
+            }),
+            &ctx,
+            move || {
+                if app_d
+                    .borrow()
+                    .rec_controller
+                    .delete_take(tid_d.clone())
+                    .is_err()
+                {
+                    refresh_rec_controls(&app_d.borrow());
+                }
+                rebuild_rec_slot_pills(&app_d);
+                rebuild_rec_takes(&app_d);
+            },
+        );
+        del_b.button.set_valign(Align::Center);
+        del_b.button.set_focusable(false);
+        del_b.button.set_focus_on_click(false);
+        del_b.button.set_sensitive(!is_live);
+        row.append(&del_b.button);
 
         bx.append(&row);
     }
@@ -1197,6 +1525,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                 a.rec_play_mode = WaveformPlayMode::Recording;
                 refresh_rec_controls(&a);
             }
+            set_rec_scene_picker_open(app, false);
             rebuild_rec_slot_pills(app);
             rebuild_rec_takes(app);
             ensure_rec_anim(app);
@@ -1306,6 +1635,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             }
             refresh_rec_btn(&a);
             refresh_tab_toolbar_btn_visibility(&a);
+            refresh_rec_layout(&a);
         }
         load_rec_slots_for_song(app, None);
         let send_sc = {
@@ -1333,6 +1663,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         update_window_geometry(app);
     } else {
         stop_nudge_repeat(app);
+        set_rec_scene_picker_open(app, false);
         let mut a = app.borrow_mut();
         let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
         a.rec_anim_active = false;
@@ -1463,10 +1794,50 @@ pub(super) fn start_ctl_ipc_listener(on_cmd: impl Fn(CtlIpcCommand) + Send + 'st
     });
 }
 
+fn compact_switch_row(sw: &kit::SwitchRow) {
+    sw.row.set_hexpand(false);
+    if let Some(lbl) = sw
+        .row
+        .first_child()
+        .and_then(|w| w.downcast::<Label>().ok())
+    {
+        lbl.set_hexpand(false);
+        lbl.set_xalign(0.0);
+    }
+}
+
+fn build_icon_label_btn(
+    icon: icons::UiIcon,
+    text: &str,
+    variant: kit::ButtonVariant,
+    ctx: &kit::UiKitContext,
+) -> (Button, kit::IconView, Label) {
+    let button = Button::new();
+    kit::add_class(&button, variant.ui_class());
+    let row = gtk4::Box::new(Orientation::Horizontal, 6);
+    row.set_halign(Align::Center);
+    row.set_valign(Align::Center);
+    let iv = kit::IconView::new(icon, 15, &ctx.registry);
+    let lbl = Label::new(Some(text));
+    if matches!(
+        variant,
+        kit::ButtonVariant::Action | kit::ButtonVariant::CardRow
+    ) {
+        kit::add_class(&lbl, kit::UiClass::TextBody);
+    }
+    row.append(&iv.area);
+    row.append(&lbl);
+    button.set_child(Some(&row));
+    button.set_focusable(false);
+    button.set_focus_on_click(false);
+    (button, iv, lbl)
+}
+
 pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
-    // Record drawer (merged BIAS Loop Recorder — owns bottom area when open)
+    let ctx = app.borrow().kit_ctx();
+
     let rec_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    rec_drawer.add_css_class("rec-drawer");
+    kit::add_class(&rec_drawer, kit::UiClass::Card);
     rec_drawer.set_vexpand(true);
     rec_drawer.set_visible(false);
     {
@@ -1484,10 +1855,14 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         rec_drawer.add_controller(bg_ug);
     }
 
-    // Band 1: Scrollable slot pills (S1-S16, drag-to-group/ungroup) + window Start/End + compact Tabs toggle
-    let rec_top_bar = gtk4::Box::new(Orientation::Horizontal, 6);
+    // Band 1 overlay hosts the floating Scene assignment / Ungroup popover
+    let band1_overlay = Overlay::new();
+    let band1_stack = gtk4::Box::new(Orientation::Vertical, 6);
+    let band1_row1 = gtk4::Box::new(Orientation::Horizontal, 6);
+    let band1_row2 = gtk4::Box::new(Orientation::Horizontal, 6);
+    band1_row2.set_visible(false);
+
     let rec_pills_scroll = ScrolledWindow::new();
-    rec_pills_scroll.add_css_class("rec-pills-scroll");
     rec_pills_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
     rec_pills_scroll.set_overlay_scrolling(true);
     rec_pills_scroll.set_kinetic_scrolling(false);
@@ -1498,33 +1873,33 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let rec_slot_pills_box = gtk4::Box::new(Orientation::Horizontal, 4);
     rec_slot_pills_box.set_hexpand(true);
     rec_pills_scroll.set_child(Some(&rec_slot_pills_box));
-    rec_top_bar.append(&rec_pills_scroll);
+    band1_row1.append(&rec_pills_scroll);
 
-    // Compact ungroup drop zone shown while dragging a grouped pill (reachable even when 16 pills overflow)
+    // Compact ungroup drop zone shown while dragging a grouped pill
     let rec_slot_drop_zone = gtk4::Box::new(Orientation::Horizontal, 0);
-    rec_slot_drop_zone.add_css_class("rec-slot-drop-zone");
+    kit::add_class(&rec_slot_drop_zone, kit::UiClass::Chip);
     rec_slot_drop_zone.set_valign(Align::Center);
-    rec_slot_drop_zone.set_tooltip_text(Some("Drop grouped loop here to ungroup"));
     rec_slot_drop_zone.set_visible(false);
     let dz_lbl = Label::new(Some("Ungroup"));
     dz_lbl.set_valign(Align::Center);
+    kit::add_class(&dz_lbl, kit::UiClass::TextMicro);
     rec_slot_drop_zone.append(&dz_lbl);
     {
         let dz_dt = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
         let dz_enter = rec_slot_drop_zone.clone();
         dz_dt.connect_enter(move |_, _, _| {
-            dz_enter.add_css_class("rec-drop-hover");
+            kit::set_state(&dz_enter, kit::UiState::Warn, true);
             gdk::DragAction::MOVE
         });
         let dz_leave = rec_slot_drop_zone.clone();
         dz_dt.connect_leave(move |_| {
-            dz_leave.remove_css_class("rec-drop-hover");
+            kit::set_state(&dz_leave, kit::UiState::Warn, false);
         });
         let app_dz = app.clone();
         let dz_drop = rec_slot_drop_zone.clone();
         dz_dt.connect_drop(move |_, value, _, _| {
-            dz_drop.remove_css_class("rec-drop-hover");
-            dz_drop.remove_css_class("rec-drop-active");
+            kit::set_state(&dz_drop, kit::UiState::Warn, false);
+            kit::set_state(&dz_drop, kit::UiState::Active, false);
             dz_drop.set_visible(false);
             if let Ok(src_idx_i32) = value.get::<i32>()
                 && src_idx_i32 >= 0
@@ -1536,56 +1911,130 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         });
         rec_slot_drop_zone.add_controller(dz_dt);
     }
-    rec_top_bar.append(&rec_slot_drop_zone);
+    band1_row1.append(&rec_slot_drop_zone);
 
+    // Discoverable Scene assignment / Ungroup picker button for active Recording Loop
+    let scene_picker_btn = Button::new();
+    kit::add_class(&scene_picker_btn, kit::UiClass::BtnAction);
+    scene_picker_btn.set_valign(Align::Center);
+    scene_picker_btn.set_focusable(false);
+    scene_picker_btn.set_focus_on_click(false);
+    let sp_inner = gtk4::Box::new(Orientation::Horizontal, 5);
+    sp_inner.set_valign(Align::Center);
+    let sp_dot = DrawingArea::new();
+    sp_dot.set_content_width(10);
+    sp_dot.set_content_height(10);
+    sp_dot.set_valign(Align::Center);
+    let app_spd = app.clone();
+    sp_dot.set_draw_func(move |_da, cr, w, h| {
+        let a = app_spd.borrow();
+        let pal = a.theme_registry.palette();
+        let sc = a
+            .active_rec_loop()
+            .map(|lp| lp.target_scene)
+            .unwrap_or(1)
+            .clamp(1, song_catalog::MAX_SCENES);
+        let idx = (sc as usize)
+            .saturating_sub(1)
+            .min(pal.scenes.len().saturating_sub(1));
+        icons::draw_rec_scene_dot(
+            cr,
+            w as f64,
+            h as f64,
+            pal.scenes[idx],
+            pal.on_scenes[idx],
+            icons::RecSceneDotState::HasTake,
+        );
+    });
+    ctx.registry.register_area(&sp_dot);
+    let sp_lbl = Label::new(Some("S1"));
+    kit::add_class(&sp_lbl, kit::UiClass::TextMono);
+    let sp_chev = kit::IconView::new(icons::UiIcon::ChevronDown, 12, &ctx.registry);
+    sp_inner.append(&sp_dot);
+    sp_inner.append(&sp_lbl);
+    sp_inner.append(&sp_chev.area);
+    scene_picker_btn.set_child(Some(&sp_inner));
+    let app_sp = app.clone();
+    scene_picker_btn.connect_clicked(move |_| {
+        let open = !app_sp.borrow().rec_ui.scene_picker_open;
+        set_rec_scene_picker_open(&app_sp, open);
+    });
+    band1_row1.append(&scene_picker_btn);
+
+    let band1_window_box = gtk4::Box::new(Orientation::Horizontal, 4);
+    band1_window_box.set_valign(Align::Center);
     let rs_lbl = Label::new(Some("START"));
-    rs_lbl.add_css_class("loop-ab-lbl");
-    let rs_m = Button::with_label("−");
-    rs_m.add_css_class("loop-nudge");
-    rs_m.set_halign(Align::Center);
-    rs_m.set_valign(Align::Center);
-    rs_m.set_focusable(false);
-    rs_m.set_focus_on_click(false);
+    kit::add_class(&rs_lbl, kit::UiClass::TextMicro);
+    let rs_m_btn = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge Start Earlier",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    rs_m_btn.button.set_focusable(false);
+    rs_m_btn.button.set_focus_on_click(false);
     let rec_start_entry = Entry::new();
-    rec_start_entry.add_css_class("edit-time");
+    kit::add_class(&rec_start_entry, kit::UiClass::Input);
     rec_start_entry.set_width_chars(8);
     rec_start_entry.set_max_width_chars(8);
     rec_start_entry.set_size_request(76, -1);
     EditableExt::set_alignment(&rec_start_entry, 0.5);
-    let rs_p = Button::with_label("+");
-    rs_p.add_css_class("loop-nudge");
-    rs_p.set_halign(Align::Center);
-    rs_p.set_valign(Align::Center);
-    rs_p.set_focusable(false);
-    rs_p.set_focus_on_click(false);
+    let rs_p_btn = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge Start Later",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    rs_p_btn.button.set_focusable(false);
+    rs_p_btn.button.set_focus_on_click(false);
 
     let re_lbl = Label::new(Some("END"));
-    re_lbl.add_css_class("loop-ab-lbl");
+    kit::add_class(&re_lbl, kit::UiClass::TextMicro);
     re_lbl.set_margin_start(4);
-    let re_m = Button::with_label("−");
-    re_m.add_css_class("loop-nudge");
-    re_m.set_halign(Align::Center);
-    re_m.set_valign(Align::Center);
-    re_m.set_focusable(false);
-    re_m.set_focus_on_click(false);
+    let re_m_btn = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge End Earlier",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    re_m_btn.button.set_focusable(false);
+    re_m_btn.button.set_focus_on_click(false);
     let rec_end_entry = Entry::new();
-    rec_end_entry.add_css_class("edit-time");
+    kit::add_class(&rec_end_entry, kit::UiClass::Input);
     rec_end_entry.set_width_chars(8);
     rec_end_entry.set_max_width_chars(8);
     rec_end_entry.set_size_request(76, -1);
     EditableExt::set_alignment(&rec_end_entry, 0.5);
-    let re_p = Button::with_label("+");
-    re_p.add_css_class("loop-nudge");
-    re_p.set_halign(Align::Center);
-    re_p.set_valign(Align::Center);
-    re_p.set_focusable(false);
-    re_p.set_focus_on_click(false);
+    let re_p_btn = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge End Later",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    re_p_btn.button.set_focusable(false);
+    re_p_btn.button.set_focus_on_click(false);
 
     for (btn, is_start, delta) in [
-        (&rs_m, true, -LOOP_NUDGE),
-        (&rs_p, true, LOOP_NUDGE),
-        (&re_m, false, -LOOP_NUDGE),
-        (&re_p, false, LOOP_NUDGE),
+        (&rs_m_btn.button, true, -LOOP_NUDGE),
+        (&rs_p_btn.button, true, LOOP_NUDGE),
+        (&re_m_btn.button, false, -LOOP_NUDGE),
+        (&re_p_btn.button, false, LOOP_NUDGE),
     ] {
         let app_rn = app.clone();
         attach_hold_repeat(
@@ -1657,11 +2106,27 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         }
     });
 
-    let rec_tabs_toggle_btn = Button::with_label("Tabs ▾");
-    rec_tabs_toggle_btn.add_css_class("tab-small-btn");
-    rec_tabs_toggle_btn.set_margin_start(4);
-    rec_tabs_toggle_btn.set_focusable(false);
-    rec_tabs_toggle_btn.set_focus_on_click(false);
+    for w in [
+        rs_lbl.upcast_ref::<Widget>(),
+        rs_m_btn.button.upcast_ref(),
+        rec_start_entry.upcast_ref(),
+        rs_p_btn.button.upcast_ref(),
+        re_lbl.upcast_ref(),
+        re_m_btn.button.upcast_ref(),
+        rec_end_entry.upcast_ref(),
+        re_p_btn.button.upcast_ref(),
+    ] {
+        band1_window_box.append(w);
+    }
+    band1_row1.append(&band1_window_box);
+
+    let (rec_tabs_toggle_btn, rec_tabs_toggle_icon, _tabs_lbl) = build_icon_label_btn(
+        icons::UiIcon::ChevronDown,
+        "Tabs",
+        kit::ButtonVariant::Action,
+        &ctx,
+    );
+    rec_tabs_toggle_btn.set_valign(Align::Center);
     let app_rtt = app.clone();
     rec_tabs_toggle_btn.connect_clicked(move |_| {
         {
@@ -1673,36 +2138,44 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         }
         refresh_rec_tabs(&app_rtt);
     });
+    band1_row1.append(&rec_tabs_toggle_btn);
 
-    for w in [
-        rs_lbl.upcast_ref::<Widget>(),
-        rs_m.upcast_ref(),
-        rec_start_entry.upcast_ref(),
-        rs_p.upcast_ref(),
-        re_lbl.upcast_ref(),
-        re_m.upcast_ref(),
-        rec_end_entry.upcast_ref(),
-        re_p.upcast_ref(),
-        rec_tabs_toggle_btn.upcast_ref(),
-    ] {
-        rec_top_bar.append(w);
-    }
-    rec_drawer.append(&rec_top_bar);
+    band1_stack.append(&band1_row1);
+    band1_stack.append(&band1_row2);
+    band1_overlay.set_child(Some(&band1_stack));
+
+    // Floating Scene assignment / Ungroup popover (aligned to start / left side)
+    let scene_picker_box = gtk4::Box::new(Orientation::Vertical, 4);
+    kit::add_class(&scene_picker_box, kit::UiClass::PopoverFrame);
+    scene_picker_box.set_size_request(210, -1);
+    scene_picker_box.set_halign(Align::Start);
+    scene_picker_box.set_valign(Align::Start);
+    scene_picker_box.set_margin_top(34);
+    scene_picker_box.set_visible(false);
+    let scene_picker_list = gtk4::Box::new(Orientation::Vertical, 4);
+    scene_picker_box.append(&scene_picker_list);
+    band1_overlay.add_overlay(&scene_picker_box);
+    band1_overlay.set_measure_overlay(&scene_picker_box, false);
+    rec_drawer.append(&band1_overlay);
 
     // Band 2: Compact collapsible slot-sliced Tabs strip
     let rec_tabs_box = gtk4::Box::new(Orientation::Vertical, 4);
     rec_tabs_box.set_visible(false);
     let rec_tabs_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let rt_lbl = Label::builder()
-        .label("RECORDING TABS")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    rt_lbl.add_css_class("edit-hdr");
-    let rec_tab_part_btn = Button::with_label("Part ▾");
-    rec_tab_part_btn.add_css_class("tab-part-btn");
-    rec_tab_part_btn.set_focusable(false);
-    rec_tab_part_btn.set_focus_on_click(false);
+    let rt_lbl = kit::section_header("RECORDING TABS");
+    rt_lbl.set_hexpand(true);
+    let (rec_tab_part_btn, rec_tab_part_chev, rec_tab_part_lbl) = build_icon_label_btn(
+        icons::UiIcon::ChevronDown,
+        "Part",
+        kit::ButtonVariant::Action,
+        &ctx,
+    );
+    if let Some(row) = rec_tab_part_btn
+        .child()
+        .and_then(|w| w.downcast::<gtk4::Box>().ok())
+    {
+        row.reorder_child_after(&rec_tab_part_chev.area, Some(&rec_tab_part_lbl));
+    }
     let app_rtpb = app.clone();
     rec_tab_part_btn.connect_clicked(move |_| {
         {
@@ -1717,9 +2190,8 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
 
     let rec_tabs_overlay = Overlay::new();
     let rec_tabs_frame = gtk4::Box::new(Orientation::Vertical, 0);
-    rec_tabs_frame.add_css_class("rec-tabs-frame");
+    kit::add_class(&rec_tabs_frame, kit::UiClass::Accordion);
     let rec_tabs_scroll = ScrolledWindow::new();
-    rec_tabs_scroll.add_css_class("edit-scroll");
     rec_tabs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     rec_tabs_scroll.set_overlay_scrolling(true);
     rec_tabs_scroll.set_kinetic_scrolling(false);
@@ -1731,31 +2203,29 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     rec_tabs_frame.append(&rec_tabs_scroll);
     rec_tabs_overlay.set_child(Some(&rec_tabs_frame));
 
-    let rec_tab_parts_box = gtk4::Box::new(Orientation::Vertical, 3);
-    rec_tab_parts_box.add_css_class("tab-parts-box");
+    let rec_tab_parts_box = gtk4::Box::new(Orientation::Vertical, 4);
+    kit::add_class(&rec_tab_parts_box, kit::UiClass::PopoverFrame);
     rec_tab_parts_box.set_halign(Align::End);
     rec_tab_parts_box.set_valign(Align::Start);
     rec_tab_parts_box.set_margin_top(2);
     rec_tab_parts_box.set_margin_end(2);
     rec_tab_parts_box.set_visible(false);
-    let rec_tab_parts_list = gtk4::Box::new(Orientation::Vertical, 3);
+    let rec_tab_parts_list = gtk4::Box::new(Orientation::Vertical, 4);
     rec_tab_parts_box.append(&rec_tab_parts_list);
     rec_tabs_overlay.add_overlay(&rec_tab_parts_box);
     rec_tabs_overlay.set_measure_overlay(&rec_tab_parts_box, false);
     rec_tabs_box.append(&rec_tabs_overlay);
     rec_drawer.append(&rec_tabs_box);
 
-    // Band 3: Waveform + transport + Count-In / Metronome / BPM / DI meter
+    // Band 3: Waveform + transport + Count-In / BPM / Start 0.00s Reset / DI meter
     let app_wfp = app.clone();
     let app_wfc = app.clone();
     let rec_waveform = WaveformWidget::new(
         96,
         move |orig_entry| {
             let a = app_wfp.borrow();
-            if let Some(ref rst) = a.rec_reset_btn {
-                let preview_s = (orig_entry * 1000.0).round() / 1000.0;
-                rst.set_label(&format!("Start {:.2}s ↺", preview_s));
-            }
+            let preview_s = (orig_entry * 1000.0).round() / 1000.0;
+            set_reset_btn_label(&a, preview_s);
         },
         move |orig_entry| {
             let failed = app_wfc
@@ -1772,42 +2242,55 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     rec_waveform.set_palette(app.borrow().theme_registry.palette());
     rec_drawer.append(&rec_waveform.widget());
 
-    let rec_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let rec_record_btn = Button::with_label("● Record Loop");
-    rec_record_btn.add_css_class("rec-rec-btn");
-    rec_record_btn.set_focusable(false);
-    rec_record_btn.set_focus_on_click(false);
+    let band3_row1 = gtk4::Box::new(Orientation::Horizontal, 6);
+    let band3_row2 = gtk4::Box::new(Orientation::Horizontal, 6);
+    band3_row2.set_visible(false);
+
+    let (rec_record_btn, record_icon, record_lbl) = build_icon_label_btn(
+        icons::UiIcon::RecSession,
+        "Record Loop",
+        kit::ButtonVariant::Primary,
+        &ctx,
+    );
     let app_rrb = app.clone();
     rec_record_btn.connect_clicked(move |_| toggle_rec_record(&app_rrb));
-    rec_ctrl_row.append(&rec_record_btn);
+    band3_row1.append(&rec_record_btn);
 
-    let rec_backing_btn = Button::with_label("▶ Backing");
-    rec_backing_btn.add_css_class("rec-play-btn");
-    rec_backing_btn.set_focusable(false);
-    rec_backing_btn.set_focus_on_click(false);
+    let (rec_backing_btn, backing_icon, backing_lbl) = build_icon_label_btn(
+        icons::UiIcon::Play { playing: false },
+        "Backing",
+        kit::ButtonVariant::Action,
+        &ctx,
+    );
     let app_rbb = app.clone();
     rec_backing_btn.connect_clicked(move |_| toggle_rec_backing(&app_rbb));
-    rec_ctrl_row.append(&rec_backing_btn);
+    band3_row1.append(&rec_backing_btn);
 
-    let rec_countin_chk = CheckButton::with_label("Count-In (4)");
-    rec_countin_chk.add_css_class("rec-toggle-chk");
-    rec_countin_chk.set_active(true);
-    rec_countin_chk.set_focusable(false);
     let app_rci = app.clone();
-    rec_countin_chk.connect_toggled(move |chk| {
-        app_rci
-            .borrow()
-            .rec_controller
-            .set_count_in_enabled(chk.is_active());
-    });
-    rec_ctrl_row.append(&rec_countin_chk);
+    let rec_countin_switch = kit::switch_row(
+        "Count-In (4)",
+        true,
+        Some(kit::HelpSpec {
+            title: "Count-In",
+            shortcut: None,
+            body: Some("Plays lead-in click beats before recording starts."),
+        }),
+        &ctx,
+        move |active| {
+            app_rci.borrow().rec_controller.set_count_in_enabled(active);
+        },
+    );
+    compact_switch_row(&rec_countin_switch);
+    band3_row1.append(&rec_countin_switch.row);
 
+    let band3_bpm_reset_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    band3_bpm_reset_box.set_valign(Align::Center);
     let bpm_lbl = Label::new(Some("BPM"));
-    bpm_lbl.add_css_class("loop-ab-lbl");
-    bpm_lbl.set_margin_start(4);
+    kit::add_class(&bpm_lbl, kit::UiClass::TextMicro);
     let bpm_adj = Adjustment::new(110.0, 50.0, 220.0, 1.0, 5.0, 0.0);
     let rec_bpm_spin = SpinButton::new(Some(&bpm_adj), 1.0, 0);
-    rec_bpm_spin.add_css_class("rec-bpm-spin");
+    kit::add_class(&rec_bpm_spin, kit::UiClass::Input);
+    rec_bpm_spin.set_width_chars(3);
     rec_bpm_spin.set_focusable(false);
     let app_rbs = app.clone();
     rec_bpm_spin.connect_value_changed(move |sp| {
@@ -1825,13 +2308,15 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             refresh_rec_controls(&app_rbs.borrow());
         }
     });
-    rec_ctrl_row.append(&bpm_lbl);
-    rec_ctrl_row.append(&rec_bpm_spin);
+    band3_bpm_reset_box.append(&bpm_lbl);
+    band3_bpm_reset_box.append(&rec_bpm_spin);
 
-    let rec_reset_btn = Button::with_label("Start 0.00s ↺");
-    rec_reset_btn.add_css_class("tab-small-btn");
-    rec_reset_btn.set_focusable(false);
-    rec_reset_btn.set_focus_on_click(false);
+    let (rec_reset_btn, _reset_icon, reset_lbl) = build_icon_label_btn(
+        icons::UiIcon::Reset,
+        "Start 0.00s",
+        kit::ButtonVariant::Action,
+        &ctx,
+    );
     let app_rrst = app.clone();
     rec_reset_btn.connect_clicked(move |_| {
         {
@@ -1844,53 +2329,101 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         sync_rec_slot_entries(&app_rrst);
         refresh_rec_controls(&app_rrst.borrow());
     });
-    rec_ctrl_row.append(&rec_reset_btn);
-    rec_drawer.append(&rec_ctrl_row);
+    band3_bpm_reset_box.append(&rec_reset_btn);
+    band3_row1.append(&band3_bpm_reset_box);
 
-    let rec_status_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    rec_drawer.append(&band3_row1);
+    rec_drawer.append(&band3_row2);
+
+    let band3_status_row = gtk4::Box::new(Orientation::Horizontal, 8);
     let rec_status_lbl = Label::builder()
         .label("Ready")
         .xalign(0.0)
         .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    rec_status_lbl.add_css_class("rec-status-lbl");
-    let rec_meter = ProgressBar::new();
-    rec_meter.add_css_class("rec-meter");
-    rec_meter.set_size_request(140, -1);
-    rec_meter.set_valign(Align::Center);
-    rec_meter.set_fraction(0.0);
+    kit::add_class(&rec_status_lbl, kit::UiClass::TextMono);
+    kit::add_class(&rec_status_lbl, kit::UiClass::TextSecondary);
+    band3_status_row.append(&rec_status_lbl);
+
+    let band3_di_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    band3_di_box.set_valign(Align::Center);
     let di_lbl = Label::new(Some("DI"));
-    di_lbl.add_css_class("loop-ab-lbl");
-    rec_status_row.append(&rec_status_lbl);
-    rec_status_row.append(&di_lbl);
-    rec_status_row.append(&rec_meter);
-    rec_drawer.append(&rec_status_row);
+    kit::add_class(&di_lbl, kit::UiClass::TextMicro);
+    let meter_state: Rc<RefCell<(f64, f64)>> = Rc::new(RefCell::new((0.0, -99.0)));
+    let meter_da = DrawingArea::new();
+    meter_da.set_content_width(120);
+    meter_da.set_content_height(10);
+    meter_da.set_valign(Align::Center);
+    let ms_draw = meter_state.clone();
+    let pal_reg = ctx.registry.clone();
+    meter_da.set_draw_func(move |_da, cr, w, h| {
+        let pal = pal_reg.palette();
+        let (frac, peak_dbfs) = *ms_draw.borrow();
+        let (_f, zone) = rec_meter_level(peak_dbfs);
+        let wf = w as f64;
+        let hf = h as f64;
+        let r = (hf / 2.0).min(4.0);
+        let draw_rounded = |x: f64, y: f64, rw: f64, rh: f64, rad: f64| {
+            let rr = rad.min(rw / 2.0).min(rh / 2.0);
+            cr.new_sub_path();
+            cr.arc(x + rw - rr, y + rr, rr, -PI / 2.0, 0.0);
+            cr.arc(x + rw - rr, y + rh - rr, rr, 0.0, PI / 2.0);
+            cr.arc(x + rr, y + rh - rr, rr, PI / 2.0, PI);
+            cr.arc(x + rr, y + rr, rr, PI, 3.0 * PI / 2.0);
+            cr.close_path();
+        };
+        draw_rounded(0.5, 0.5, (wf - 1.0).max(1.0), (hf - 1.0).max(1.0), r);
+        kit::cairo_set_color(cr, pal.surface_well, 1.0);
+        let _ = cr.fill_preserve();
+        kit::cairo_set_color(cr, pal.border, 1.0);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+        let fill_w = ((wf - 2.0) * frac.clamp(0.0, 1.0)).max(0.0);
+        if fill_w > 0.5 {
+            let col = match zone {
+                RecMeterZone::Hot => pal.sem_red,
+                RecMeterZone::Warn => pal.sem_amber,
+                RecMeterZone::Normal => pal.sem_green,
+            };
+            draw_rounded(1.0, 1.0, fill_w, (hf - 2.0).max(1.0), (r - 0.5).max(1.0));
+            kit::cairo_set_color(cr, col, 1.0);
+            let _ = cr.fill();
+        }
+    });
+    ctx.registry.register_area(&meter_da);
+    band3_di_box.append(&di_lbl);
+    band3_di_box.append(&meter_da);
+    band3_status_row.append(&band3_di_box);
+    rec_drawer.append(&band3_status_row);
 
     // Band 4: Takes list (fills remaining bottom area)
     let takes_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let tk_lbl = Label::builder()
-        .label("TAKES")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    tk_lbl.add_css_class("edit-hdr");
-    let rec_mix_prev_chk = CheckButton::with_label("Mix backing in preview");
-    rec_mix_prev_chk.add_css_class("rec-toggle-chk");
-    rec_mix_prev_chk.set_active(true);
-    rec_mix_prev_chk.set_focusable(false);
+    let tk_lbl = kit::section_header("TAKES");
+    tk_lbl.set_hexpand(true);
     let app_rmp = app.clone();
-    rec_mix_prev_chk.connect_toggled(move |chk| {
-        app_rmp
-            .borrow()
-            .rec_controller
-            .set_mix_backing_preview(chk.is_active());
-    });
+    let rec_mix_prev_switch = kit::switch_row(
+        "Mix backing in preview",
+        true,
+        Some(kit::HelpSpec {
+            title: "Mix Backing in Preview",
+            shortcut: None,
+            body: Some("Plays the backing track alongside the dry DI take during preview."),
+        }),
+        &ctx,
+        move |active| {
+            app_rmp
+                .borrow()
+                .rec_controller
+                .set_mix_backing_preview(active);
+        },
+    );
+    compact_switch_row(&rec_mix_prev_switch);
     takes_hdr.append(&tk_lbl);
-    takes_hdr.append(&rec_mix_prev_chk);
+    takes_hdr.append(&rec_mix_prev_switch.row);
     rec_drawer.append(&takes_hdr);
 
     let rec_takes_scroll = ScrolledWindow::new();
-    rec_takes_scroll.add_css_class("edit-scroll");
     rec_takes_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     rec_takes_scroll.set_overlay_scrolling(true);
     rec_takes_scroll.set_kinetic_scrolling(false);
@@ -1907,7 +2440,12 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.rec_slot_drop_zone = Some(rec_slot_drop_zone);
         a.rec_start_entry = Some(rec_start_entry);
         a.rec_end_entry = Some(rec_end_entry);
-        a.rec_nudge_btns = vec![rs_m, rs_p, re_m, re_p];
+        a.rec_nudge_btns = vec![
+            rs_m_btn.button,
+            rs_p_btn.button,
+            re_m_btn.button,
+            re_p_btn.button,
+        ];
         a.rec_tabs_toggle_btn = Some(rec_tabs_toggle_btn);
         a.rec_tabs_box = Some(rec_tabs_box);
         a.rec_tabs_scroll = Some(rec_tabs_scroll);
@@ -1919,13 +2457,40 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.rec_status_lbl = Some(rec_status_lbl);
         a.rec_record_btn = Some(rec_record_btn);
         a.rec_backing_btn = Some(rec_backing_btn);
-        a.rec_countin_chk = Some(rec_countin_chk);
+        a.rec_countin_switch = Some(rec_countin_switch);
         a.rec_bpm_spin = Some(rec_bpm_spin);
         a.rec_reset_btn = Some(rec_reset_btn);
-        a.rec_meter = Some(rec_meter);
-        a.rec_mix_prev_chk = Some(rec_mix_prev_chk);
+        a.rec_mix_prev_switch = Some(rec_mix_prev_switch);
         a.rec_takes_scroll = Some(rec_takes_scroll);
         a.rec_takes_box = Some(rec_takes_box);
+        a.rec_ui = RecUiWidgets {
+            band1_row1: Some(band1_row1),
+            band1_row2: Some(band1_row2),
+            band1_window_box: Some(band1_window_box),
+            band3_row1: Some(band3_row1),
+            band3_row2: Some(band3_row2),
+            band3_status_row: Some(band3_status_row),
+            band3_bpm_reset_box: Some(band3_bpm_reset_box),
+            band3_di_box: Some(band3_di_box),
+            compact_applied: None,
+            record_icon: Some(record_icon),
+            record_lbl: Some(record_lbl),
+            backing_icon: Some(backing_icon),
+            backing_lbl: Some(backing_lbl),
+            reset_lbl: Some(reset_lbl),
+            tabs_toggle_icon: Some(rec_tabs_toggle_icon),
+            tab_part_lbl: Some(rec_tab_part_lbl),
+            tab_part_chev: Some(rec_tab_part_chev),
+            scene_picker_open: false,
+            scene_picker_btn: Some(scene_picker_btn),
+            scene_picker_lbl: Some(sp_lbl),
+            scene_picker_dot: Some(sp_dot),
+            scene_picker_chev: Some(sp_chev),
+            scene_picker_box: Some(scene_picker_box),
+            scene_picker_list: Some(scene_picker_list),
+            meter_da: Some(meter_da),
+            meter_state,
+        };
     }
     rec_drawer
 }
@@ -1933,6 +2498,25 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mk_loop(num: i32, target_scene: i32, name: &str) -> rec_store::RecordingLoop {
+        rec_store::RecordingLoop {
+            key: format!("scene_{:02}", num),
+            num,
+            target_scene,
+            name: name.to_string(),
+            backing_wav: None,
+            song_start_s: Some(0.0),
+            duration_s: 12.0,
+            recording_start_s: 2.0,
+            bpm: 110.0,
+            default_recording_start_s: 2.0,
+            default_bpm: 110.0,
+            count_in_beats: 4,
+            persisted: false,
+        }
+    }
+
     #[test]
     fn test_rec_hotkeys_seed_cap_and_pill_meta() {
         // Record-mode hotkeys 1..=9, 0, -, = map to indices 0..=11 gated by slot_count
@@ -1950,21 +2534,6 @@ mod tests {
         assert_eq!(rec_seed_max_scenes(false, "uuid-1", 4), Some(4));
         assert_eq!(rec_seed_max_scenes(true, "uuid-1", 12), Some(12));
 
-        let mk_loop = |num: i32, target_scene: i32, name: &str| rec_store::RecordingLoop {
-            key: format!("scene_{:02}", num),
-            num,
-            target_scene,
-            name: name.to_string(),
-            backing_wav: None,
-            song_start_s: Some(0.0),
-            duration_s: 12.0,
-            recording_start_s: 2.0,
-            bpm: 110.0,
-            default_recording_start_s: 2.0,
-            default_bpm: 110.0,
-            count_in_beats: 4,
-            persisted: false,
-        };
         let loops = vec![
             mk_loop(1, 1, "Intro"),
             mk_loop(2, 2, "Verse A"),
@@ -1976,14 +2545,14 @@ mod tests {
         assert_eq!(empty_meta.label, "S1");
         assert!(empty_meta.is_empty);
         assert!(!empty_meta.is_done);
-        assert_eq!(empty_meta.group_css_class, None);
+        assert_eq!(empty_meta.group_scene, None);
         assert!(empty_meta.tooltip.contains("skipped"));
 
         let grp_done = build_rec_pill_meta(&loops, 1, true, true, &badges[1]);
-        assert_eq!(grp_done.label, "2a ✓");
+        assert_eq!(grp_done.label, "2a");
         assert!(!grp_done.is_empty);
         assert!(grp_done.is_done);
-        assert_eq!(grp_done.group_css_class.as_deref(), Some("rec-slot-grp-2"));
+        assert_eq!(grp_done.group_scene, Some(2));
         assert!(grp_done.tooltip.contains("Scene 2"));
         assert!(grp_done.tooltip.contains("2a"));
         assert!(grp_done.tooltip.contains("loop 2"));
@@ -1991,8 +2560,43 @@ mod tests {
         let grp_empty = build_rec_pill_meta(&loops, 2, false, false, &badges[2]);
         assert_eq!(grp_empty.label, "2b");
         assert!(grp_empty.is_empty);
-        assert_eq!(grp_empty.group_css_class.as_deref(), Some("rec-slot-grp-2"));
+        assert_eq!(grp_empty.group_scene, Some(2));
         assert!(grp_empty.tooltip.contains("Scene 2"));
         assert!(grp_empty.tooltip.contains("skipped"));
+    }
+
+    #[test]
+    fn test_rec_layout_meter_and_scene_picker_state() {
+        assert_eq!(rec_layout_mode(false), RecLayoutMode::Wide);
+        assert_eq!(rec_layout_mode(true), RecLayoutMode::Compact);
+
+        assert_eq!(rec_meter_level(-99.0), (0.0, RecMeterZone::Normal));
+        assert_eq!(rec_meter_level(-30.0), (0.5, RecMeterZone::Normal));
+        assert_eq!(rec_meter_level(-9.0).1, RecMeterZone::Warn);
+        assert_eq!(rec_meter_level(-1.0).1, RecMeterZone::Hot);
+        assert_eq!(rec_meter_level(3.0), (1.0, RecMeterZone::Hot));
+
+        let loops = vec![
+            mk_loop(1, 1, "Intro"),
+            mk_loop(2, 2, "Verse A"),
+            mk_loop(5, 2, "Verse B"),
+            mk_loop(3, 3, "Chorus"),
+        ];
+        assert!(rec_scene_picker_state(&loops, 9).is_none());
+
+        let s0 = rec_scene_picker_state(&loops, 0).expect("state for idx 0");
+        assert_eq!(s0.current_scene, 1);
+        assert!(!s0.is_grouped);
+        assert_eq!(s0.targets.len(), 2);
+        assert_eq!(s0.targets[0].scene, 2);
+        assert_eq!(s0.targets[1].scene, 3);
+
+        let s1 = rec_scene_picker_state(&loops, 1).expect("state for idx 1");
+        assert_eq!(s1.current_scene, 2);
+        assert_eq!(s1.current_badge, "2a");
+        assert!(s1.is_grouped);
+        assert_eq!(s1.targets.len(), 2);
+        assert_eq!(s1.targets[0].scene, 1);
+        assert_eq!(s1.targets[1].scene, 3);
     }
 }

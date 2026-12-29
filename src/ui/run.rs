@@ -338,11 +338,11 @@ pub fn run(
         rec_status_lbl: None,
         rec_record_btn: None,
         rec_backing_btn: None,
-        rec_countin_chk: None,
+        rec_countin_switch: None,
         rec_bpm_spin: None,
         rec_reset_btn: None,
-        rec_meter: None,
-        rec_mix_prev_chk: None,
+        rec_mix_prev_switch: None,
+        rec_ui: RecUiWidgets::default(),
         rec_takes_scroll: None,
         rec_takes_box: None,
         rec_port_entry: None,
@@ -404,7 +404,11 @@ pub fn run(
         practice_ab_scale: None,
         practice_lat_val_lbl: None,
         practice_auto_lat_btn: None,
-        licks: LickModeState::new(practice_audio_io.clone()),
+        licks: {
+            let mut l = LickModeState::new(practice_audio_io.clone());
+            l.tab = prefs.practice_hub_tab;
+            l
+        },
         recall: init_recall,
     }));
 
@@ -419,6 +423,7 @@ pub fn run(
             close_dd,
             close_overflow,
             close_rec_parts,
+            close_rec_scene_picker,
             close_pl_queue,
             close_submenus,
             unfocus,
@@ -457,6 +462,15 @@ pub fn run(
             let crp = a.rec_tab_parts_open
                 && !is_descendant(p_ref, a.rec_tab_part_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
+            let crs = a.rec_ui.scene_picker_open
+                && !is_descendant(
+                    p_ref,
+                    a.rec_ui.scene_picker_btn.as_ref().map(|w| w.upcast_ref()),
+                )
+                && !is_descendant(
+                    p_ref,
+                    a.rec_ui.scene_picker_box.as_ref().map(|w| w.upcast_ref()),
+                );
             let cpq = a.routines.playlist_queue_open
                 && !is_descendant(
                     p_ref,
@@ -479,7 +493,7 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cdd, cov, crp, cpq, csub, uf)
+            (picked, cs, cdd, cov, crp, crs, cpq, csub, uf)
         };
         let _ = picked;
         for sm in close_submenus {
@@ -500,6 +514,9 @@ pub fn run(
         if close_rec_parts {
             app_wc.borrow_mut().rec_tab_parts_open = false;
             refresh_rec_tabs(&app_wc);
+        }
+        if close_rec_scene_picker {
+            set_rec_scene_picker_open(&app_wc, false);
         }
         if unfocus {
             RootExt::set_focus(&app_wc.borrow().win, None::<&Widget>);
@@ -1331,8 +1348,8 @@ pub fn run(
             "edit" => show_toolbar_dropdown(&app, ToolbarDropdown::Edit, true),
             "looper" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Looper, true),
             "practice" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Practice, true),
-            "practice-hub" => show_toolbar_dropdown(&app, ToolbarDropdown::PracticeHub, true),
-            "recall" => show_toolbar_dropdown(&app, ToolbarDropdown::Recall, true),
+            "practice-hub" => set_toolbar_dropdown_open(&app, ToolbarDropdown::PracticeHub, true),
+            "recall" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Recall, true),
             "rec" | "recording" => set_rec_open(&app, true),
             _ => {}
         }

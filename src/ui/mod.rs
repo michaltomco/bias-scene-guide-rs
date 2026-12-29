@@ -11,12 +11,9 @@ mod licks;
 mod looper;
 mod playlists_tab;
 mod practice_rec;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recall;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recording;
 mod repertoire_tab;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod routines;
 mod run;
 mod songs_dialog;
@@ -100,11 +97,11 @@ use gtk4::glib::{self, ControlFlow, SourceId};
 use gtk4::graphene::Point;
 use gtk4::prelude::*;
 use gtk4::{
-    Adjustment, Align, Button, CenterBox, CheckButton, CssProvider, DragSource, DrawingArea,
-    DropTarget, Entry, EventControllerFocus, EventControllerKey, EventControllerMotion,
-    EventControllerScroll, EventControllerScrollFlags, FileDialog, FileFilter, GestureClick,
-    GestureDrag, Label, Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale,
-    ScrolledWindow, SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
+    Adjustment, Align, Button, CenterBox, CssProvider, DragSource, DrawingArea, DropTarget, Entry,
+    EventControllerFocus, EventControllerKey, EventControllerMotion, EventControllerScroll,
+    EventControllerScrollFlags, FileDialog, FileFilter, GestureClick, GestureDrag, Label,
+    Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale, ScrolledWindow,
+    SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -187,6 +184,36 @@ struct ShellUiWidgets {
     sheet_host: Option<kit::SheetHost>,
     top_dock: Option<gtk4::Box>,
     help_mode_switch: Option<kit::SwitchRow>,
+}
+
+#[derive(Default)]
+struct RecUiWidgets {
+    band1_row1: Option<gtk4::Box>,
+    band1_row2: Option<gtk4::Box>,
+    band1_window_box: Option<gtk4::Box>,
+    band3_row1: Option<gtk4::Box>,
+    band3_row2: Option<gtk4::Box>,
+    band3_status_row: Option<gtk4::Box>,
+    band3_bpm_reset_box: Option<gtk4::Box>,
+    band3_di_box: Option<gtk4::Box>,
+    compact_applied: Option<bool>,
+    record_icon: Option<kit::IconView>,
+    record_lbl: Option<Label>,
+    backing_icon: Option<kit::IconView>,
+    backing_lbl: Option<Label>,
+    reset_lbl: Option<Label>,
+    tabs_toggle_icon: Option<kit::IconView>,
+    tab_part_lbl: Option<Label>,
+    tab_part_chev: Option<kit::IconView>,
+    scene_picker_open: bool,
+    scene_picker_btn: Option<Button>,
+    scene_picker_lbl: Option<Label>,
+    scene_picker_dot: Option<DrawingArea>,
+    scene_picker_chev: Option<kit::IconView>,
+    scene_picker_box: Option<gtk4::Box>,
+    scene_picker_list: Option<gtk4::Box>,
+    meter_da: Option<DrawingArea>,
+    meter_state: Rc<RefCell<(f64, f64)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,11 +577,11 @@ pub struct App {
     rec_status_lbl: Option<Label>,
     rec_record_btn: Option<Button>,
     rec_backing_btn: Option<Button>,
-    rec_countin_chk: Option<CheckButton>,
+    rec_countin_switch: Option<kit::SwitchRow>,
     rec_bpm_spin: Option<SpinButton>,
     rec_reset_btn: Option<Button>,
-    rec_meter: Option<ProgressBar>,
-    rec_mix_prev_chk: Option<CheckButton>,
+    rec_mix_prev_switch: Option<kit::SwitchRow>,
+    rec_ui: RecUiWidgets,
     rec_takes_scroll: Option<ScrolledWindow>,
     rec_takes_box: Option<gtk4::Box>,
     rec_port_entry: Option<Entry>,
@@ -1376,6 +1403,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             close_overflow = true;
         }
         refresh_tab_toolbar_btn_visibility(&a);
+        refresh_rec_layout(&a);
         if let Some(ref card) = a.shell_ui.player_card {
             let expanded = tabs_open || rec_open;
             kit::set_state(card, kit::UiState::TabsCollapsed, !expanded);
@@ -1447,7 +1475,6 @@ fn save_current_prefs(a: &App) {
     }
     let state_file = state_file_path();
     let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
-    let existing = prefs::load_prefs(&state_file);
     if let Err(e) = prefs::save_prefs(
         &state_file,
         &prefs::UserPrefs {
@@ -1475,7 +1502,7 @@ fn save_current_prefs(a: &App) {
             recall_export_dir: a.recall.export_dir.clone(),
             theme_mode: a.theme_mode,
             hover_help_delay: a.help_ctrl.delay(),
-            practice_hub_tab: existing.practice_hub_tab,
+            practice_hub_tab: a.licks.tab,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -2230,6 +2257,11 @@ fn render_song_info(
                         return;
                     }
                     a.routines.routine_cue_chime = on;
+                    if let crate::practice_routine::ActiveSession::Routine(r) =
+                        a.routines.session_mgr.active_mut()
+                    {
+                        r.set_cue_chime_enabled(on);
+                    }
                 }
                 schedule_prefs_save(&app_rc, false);
             }
