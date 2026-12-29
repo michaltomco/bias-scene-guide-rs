@@ -102,7 +102,7 @@ pub(super) fn toolbar_dropdown_widgets(
         ToolbarDropdown::Tuner => (a.tuner_btn.clone(), a.tuner_drawer.clone()),
         ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
         ToolbarDropdown::AudioMix => (a.mix_btn.clone(), a.mix_drawer.clone()),
-        ToolbarDropdown::Transpose => (a.transpose_btn.clone(), a.transpose_drawer.clone()),
+        ToolbarDropdown::Transpose => (None, None),
         ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
         ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
@@ -146,7 +146,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: ToolbarDropdown) {
     match which {
         ToolbarDropdown::Sound => refresh_sound_btn_style(a),
         ToolbarDropdown::AudioMix => refresh_mix_btn(a),
-        ToolbarDropdown::Transpose => refresh_transpose_btn_style(a),
+        ToolbarDropdown::Transpose => {}
         ToolbarDropdown::BiasSound => refresh_bias_btn(a),
         ToolbarDropdown::Metronome => refresh_metro_dropdown_widgets(a),
         ToolbarDropdown::Tuner => refresh_tuner_btn(a),

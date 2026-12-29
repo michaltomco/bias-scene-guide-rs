@@ -11,7 +11,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     DrawingArea, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags,
-    GestureDrag, PropagationPhase, ScrolledWindow, StateFlags,
+    GestureClick, GestureDrag, PropagationPhase, ScrolledWindow, StateFlags,
 };
 use pangocairo::functions::{create_layout, show_layout};
 use pangocairo::pango::{FontDescription, Layout};
@@ -1693,6 +1693,7 @@ impl TabCanvas {
     ) -> Self {
         let area = DrawingArea::new();
         area.set_hexpand(true);
+        area.set_vexpand(true);
         area.set_content_height(240);
 
         let inner = Rc::new(RefCell::new(TabCanvasInner {
@@ -1862,6 +1863,29 @@ impl TabCanvas {
             }
         });
         area.add_controller(drag);
+
+        let mid_click = GestureClick::new();
+        mid_click.set_button(2);
+        let mc_inner = inner.clone();
+        mid_click.connect_pressed(move |_g, _n, _x, _y| {
+            let cb = {
+                let mut st = mc_inner.borrow_mut();
+                let changed = !st.auto_follow;
+                st.auto_follow = true;
+                st.last_scrolled_row = None;
+                st.scroll_to_active_row(true);
+                st.area.queue_draw();
+                if changed {
+                    st.on_follow_changed.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(f) = cb {
+                f(true);
+            }
+        });
+        area.add_controller(mid_click);
 
         let motion = EventControllerMotion::new();
         let m_inner = inner.clone();
@@ -2037,6 +2061,7 @@ impl TabCanvas {
         }
     }
 
+    #[allow(dead_code)] // Retained for tab canvas auto-follow state inspection.
     pub fn get_auto_follow(&self) -> bool {
         self.inner.borrow().auto_follow
     }

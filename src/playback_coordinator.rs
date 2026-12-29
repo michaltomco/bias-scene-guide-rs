@@ -163,7 +163,9 @@ pub enum PlaybackIntent {
         new_start_s: f64,
         new_end_s: f64,
     },
+    #[allow(dead_code)] // Retained for PlaybackCoordinator count-in state-machine tests.
     ToggleCountIn,
+    #[allow(dead_code)] // Retained for PlaybackCoordinator count-in state-machine tests.
     ToggleSilentCountIn,
     CountInFinished {
         pos_s: f64,

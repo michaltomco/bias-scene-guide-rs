@@ -429,7 +429,7 @@ impl ToolbarDropdown {
                 align: DropdownAlign::Start,
                 width: 220,
                 scroll_bounds: None,
-                focus_protected: false,
+                focus_protected: true,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
@@ -960,7 +960,7 @@ mod tests {
                     align: DropdownAlign::Start,
                     width: 220,
                     scroll_bounds: None,
-                    focus_protected: false,
+                    focus_protected: true,
                     closes_rec_on_click: false,
                     blocks_hover_when_rec_open: false,
                     blocked_while_recording: false,
@@ -1483,17 +1483,17 @@ mod tests {
             assert!(mgr.on_focus_leave(dd, idle).timers_to_start.is_empty());
         }
 
-        // Non-focus-protected dropdown (Sound) is not protected even if named in ctx.
+        // Non-focus-protected dropdown (AudioMix) is not protected even if named in ctx.
         let mut mgr = ToolbarDropdownManager::default();
-        let sound_ctx = DropdownContext {
-            focused_or_editing_dropdown: Some(ToolbarDropdown::Sound),
+        let mix_ctx = DropdownContext {
+            focused_or_editing_dropdown: Some(ToolbarDropdown::AudioMix),
             ..Default::default()
         };
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Sound, sound_ctx);
-        let p = mgr.on_hover_leave_btn(ToolbarDropdown::Sound, sound_ctx);
-        assert_eq!(p.timers_to_start, vec![ToolbarDropdown::Sound]);
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Metronome, sound_ctx);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Sound]);
+        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::AudioMix, mix_ctx);
+        let p = mgr.on_hover_leave_btn(ToolbarDropdown::AudioMix, mix_ctx);
+        assert_eq!(p.timers_to_start, vec![ToolbarDropdown::AudioMix]);
+        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Metronome, mix_ctx);
+        assert_eq!(p.to_close, vec![ToolbarDropdown::AudioMix]);
         assert_eq!(p.to_open, Some(ToolbarDropdown::Metronome));
     }
 

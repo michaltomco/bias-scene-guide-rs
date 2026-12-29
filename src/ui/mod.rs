@@ -160,9 +160,6 @@ struct ShellUiWidgets {
     tab_parts_section: Option<gtk4::Box>,
     tab_file_lbl: Option<Label>,
     tab_delete_btn: Option<Button>,
-    transpose_power_btn: Option<Button>,
-    transpose_power_icon: Option<kit::IconView>,
-    transpose_saved_semitones: i32,
     metro_power_btn: Option<Button>,
     metro_power_icon: Option<kit::IconView>,
     bias_preset_chip: Option<Label>,
@@ -473,9 +470,6 @@ pub struct App {
     vol_box: Option<gtk4::Box>,
     sound_drawer: Option<gtk4::Box>,
     sound_play_mute_icon: Option<DrawingArea>,
-    transpose_btn: Option<Button>,
-    transpose_icon: Option<DrawingArea>,
-    transpose_drawer: Option<gtk4::Box>,
     transpose_entry: Option<Entry>,
     transpose_minus_btn: Option<Button>,
     transpose_plus_btn: Option<Button>,
@@ -509,9 +503,6 @@ pub struct App {
     loop_rows_box: Option<gtk4::Box>,
     loop_power_btn: Option<Button>,
     loop_power_icon: Option<kit::IconView>,
-    loop_ci_row: Option<gtk4::Box>,
-    loop_count_in_btn: Option<Button>,
-    loop_silent_count_in_btn: Option<Button>,
     loop_speed_row: Option<gtk4::Box>,
     loop_speed_scale: Option<Scale>,
     loop_speed_reset_btn: Option<Button>,
@@ -527,8 +518,6 @@ pub struct App {
     tabs_scroll: Option<ScrolledWindow>,
     tab_canvas: Option<TabCanvas>,
     tab_parts_list: Option<gtk4::Box>,
-    tab_follow_btn: Option<Button>,
-    tab_follow_icon: Option<kit::IconView>,
     tab_settings_btn: Option<Button>,
     tab_settings_icon: Option<kit::IconView>,
     tab_settings_box: Option<gtk4::Box>,
@@ -1361,9 +1350,6 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         for btn in a.mode_btns.values() {
             kit::set_state(btn, kit::UiState::Compact, is_compact);
         }
-        if let Some(ref b) = a.transpose_btn {
-            b.set_visible(!is_compact);
-        }
         if let Some(ref b) = a.metro_btn {
             b.set_visible(!is_compact);
         }
@@ -1926,7 +1912,6 @@ fn render_song_info(
         a.songs_open = false;
         a.songs_expand = None;
         a.player.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
-        a.shell_ui.transpose_saved_semitones = 0;
         if let Some(ref tc) = a.tab_canvas {
             tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         }

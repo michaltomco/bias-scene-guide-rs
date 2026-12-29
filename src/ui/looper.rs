@@ -46,9 +46,6 @@ pub(super) fn update_loop_controls(a: &App) {
     if let Some(ref w) = a.loop_power_btn {
         w.set_visible(!in_lick);
     }
-    if let Some(ref w) = a.loop_ci_row {
-        w.set_visible(!in_lick);
-    }
     if let Some(ref w) = a.loop_scroll {
         w.set_visible(!in_lick);
     }
@@ -118,7 +115,6 @@ pub(super) fn update_loop_controls(a: &App) {
     if let Some(ref pi) = a.loop_power_icon {
         pi.set_active(on);
     }
-    refresh_loop_count_in_btns(a);
 }
 
 pub(super) fn refresh_loop_speed_widgets(a: &App) {
@@ -159,28 +155,6 @@ pub(super) fn set_loop_speed_with_source(
     let plan = dispatch_playback(app, PlaybackIntent::SetLoopSpeed { speed, source });
     if plan.speed_locked {
         refresh_loop_speed_widgets(&app.borrow());
-    }
-}
-
-pub(super) fn refresh_loop_count_in_btns(a: &App) {
-    if let Some(ref b) = a.loop_count_in_btn {
-        if a.pb().loop_count_in {
-            b.add_css_class("loop-toggle-on");
-        } else {
-            b.remove_css_class("loop-toggle-on");
-        }
-    }
-    if let Some(ref b) = a.loop_silent_count_in_btn {
-        if a.pb().loop_count_in && a.pb().loop_silent_count_in {
-            b.add_css_class("loop-toggle-on");
-        } else {
-            b.remove_css_class("loop-toggle-on");
-        }
-        if a.pb().loop_count_in {
-            b.remove_css_class("dim");
-        } else {
-            b.add_css_class("dim");
-        }
     }
 }
 
@@ -304,24 +278,6 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
         ensure_tab_anim(app);
     }
     maybe_auto_switch(app, true);
-}
-
-pub(super) fn toggle_loop_count_in(app: &Rc<RefCell<App>>) {
-    let mut follow = {
-        let mut a = app.borrow_mut();
-        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::ToggleCountIn);
-        follow
-    };
-    if follow.ensure_tab_anim && !app.borrow().tabs_open {
-        follow.ensure_tab_anim = false;
-    }
-    run_playback_followups(app, follow);
-    schedule_prefs_save(app, true);
-}
-
-pub(super) fn toggle_loop_silent_count_in(app: &Rc<RefCell<App>>) {
-    let _ = dispatch_playback(app, PlaybackIntent::ToggleSilentCountIn);
-    schedule_prefs_save(app, true);
 }
 
 pub(super) fn refresh_loop_btn(a: &App) {
@@ -848,33 +804,6 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Looper, loop_btn, &loop_drawer);
 
-    let lh_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    lh_row.set_valign(Align::Center);
-
-    let loop_ci_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    loop_ci_row.set_hexpand(true);
-    loop_ci_row.set_homogeneous(true);
-    let loop_count_in_btn = Button::with_label("Count-In");
-    loop_count_in_btn.add_css_class("loop-toggle-btn");
-    loop_count_in_btn.set_hexpand(true);
-    loop_count_in_btn.set_focusable(false);
-    loop_count_in_btn.set_focus_on_click(false);
-    let app_lci = app.clone();
-    loop_count_in_btn.connect_clicked(move |_| {
-        toggle_loop_count_in(&app_lci);
-    });
-    let loop_silent_count_in_btn = Button::with_label("Silent Count-In");
-    loop_silent_count_in_btn.add_css_class("loop-toggle-btn");
-    loop_silent_count_in_btn.set_hexpand(true);
-    loop_silent_count_in_btn.set_focusable(false);
-    loop_silent_count_in_btn.set_focus_on_click(false);
-    let app_lsci = app.clone();
-    loop_silent_count_in_btn.connect_clicked(move |_| {
-        toggle_loop_silent_count_in(&app_lsci);
-    });
-    loop_ci_row.append(&loop_count_in_btn);
-    loop_ci_row.append(&loop_silent_count_in_btn);
-
     let ctx = app.borrow().kit_ctx();
     let loop_power_ib = kit::icon_btn(
         icons::UiIcon::Power,
@@ -896,9 +825,6 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         let next = !app_lpc.borrow().pb().loop_enabled;
         set_looper_enabled(&app_lpc, next);
     });
-    lh_row.append(&loop_ci_row);
-    lh_row.append(&loop_power_btn);
-    loop_drawer.append(&lh_row);
 
     let loop_speed_row = gtk4::Box::new(Orientation::Horizontal, 4);
     loop_speed_row.add_css_class("loop-speed-row");
@@ -971,6 +897,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_speed_row.append(&loop_speed_scale);
     loop_speed_row.append(&sp_plus);
     loop_speed_row.append(&loop_speed_reset_btn);
+    loop_speed_row.append(&loop_power_btn);
     loop_drawer.append(&loop_speed_row);
 
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -1114,13 +1041,9 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     a.loop_rows_box = Some(loop_rows_box);
     a.loop_power_btn = Some(loop_power_btn);
     a.loop_power_icon = Some(loop_power_icon);
-    a.loop_ci_row = Some(lh_row);
-    a.loop_count_in_btn = Some(loop_count_in_btn);
-    a.loop_silent_count_in_btn = Some(loop_silent_count_in_btn);
     a.loop_speed_row = Some(loop_speed_row);
     a.loop_speed_scale = Some(loop_speed_scale);
     a.loop_speed_reset_btn = Some(loop_speed_reset_btn);
-    refresh_loop_count_in_btns(&a);
     refresh_loop_speed_widgets(&a);
     a.loop_start_lbl = Some(loop_start_lbl);
     a.loop_end_lbl = Some(loop_end_lbl);

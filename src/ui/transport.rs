@@ -247,7 +247,6 @@ pub(super) fn execute_playback_plan_borrowed(
         update_loop_controls(a);
         refresh_loop_speed_widgets(a);
         refresh_loop_btn(a);
-        refresh_loop_count_in_btns(a);
         refresh_tab_loop_widgets(a);
     }
     if refresh_practice {
@@ -340,7 +339,6 @@ pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: b
         let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
         if reset_tab_follow && let Some(ref tc) = a.tab_canvas {
             tc.set_auto_follow(true);
-            refresh_tab_follow_btn(&a);
         }
         follow
     };
@@ -367,7 +365,6 @@ pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
             dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekBy { delta_s: delta });
         if let Some(ref tc) = a.tab_canvas {
             tc.set_auto_follow(true);
-            refresh_tab_follow_btn(&a);
         }
         follow
     };
@@ -381,7 +378,6 @@ pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
             dispatch_playback_borrowed(&mut a, PlaybackIntent::JumpSceneMarker { delta });
         if let Some(ref tc) = a.tab_canvas {
             tc.set_auto_follow(true);
-            refresh_tab_follow_btn(&a);
         }
         follow
     };
@@ -562,21 +558,6 @@ pub(super) fn parse_transpose_input(s: &str) -> Option<i32> {
         .map(crate::mpv::clamp_transpose)
 }
 
-pub(super) fn refresh_transpose_btn_style(a: &App) {
-    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Transpose);
-    if let Some(ref b) = a.transpose_btn {
-        kit::set_state(b, kit::UiState::Open, pinned);
-        kit::set_state(
-            b,
-            kit::UiState::Active,
-            a.player.transpose() != crate::mpv::DEFAULT_TRANSPOSE,
-        );
-    }
-    if let Some(ref ic) = a.transpose_icon {
-        ic.queue_draw();
-    }
-}
-
 pub(super) fn refresh_transpose_widgets(a: &App) {
     let s = a.player.transpose();
     if let Some(ref entry) = a.transpose_entry {
@@ -596,25 +577,11 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
     if let Some(ref btn) = a.transpose_plus_btn {
         btn.set_sensitive(s < crate::mpv::MAX_TRANSPOSE);
     }
-    let active = s != crate::mpv::DEFAULT_TRANSPOSE;
-    let can_toggle =
-        active || a.shell_ui.transpose_saved_semitones != crate::mpv::DEFAULT_TRANSPOSE;
-    if let Some(ref btn) = a.shell_ui.transpose_power_btn {
-        kit::set_state(btn, kit::UiState::Active, active);
-        btn.set_sensitive(can_toggle);
-    }
-    if let Some(ref ic) = a.shell_ui.transpose_power_icon {
-        ic.set_active(active);
-    }
     refresh_compact_overflow_widgets(a);
-    refresh_transpose_btn_style(a);
 }
 
 pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let clamped = crate::mpv::clamp_transpose(semitones);
-    if clamped != crate::mpv::DEFAULT_TRANSPOSE {
-        app.borrow_mut().shell_ui.transpose_saved_semitones = clamped;
-    }
     let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
     let refresh_parts = {
         let a = app.borrow();
@@ -623,22 +590,6 @@ pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     if refresh_parts {
         refresh_tabs_widgets(app);
     }
-}
-
-pub(super) fn toggle_transpose_power(app: &Rc<RefCell<App>>) {
-    let target = {
-        let mut a = app.borrow_mut();
-        let cur = a.player.transpose();
-        if cur != crate::mpv::DEFAULT_TRANSPOSE {
-            a.shell_ui.transpose_saved_semitones = cur;
-            crate::mpv::DEFAULT_TRANSPOSE
-        } else if a.shell_ui.transpose_saved_semitones != crate::mpv::DEFAULT_TRANSPOSE {
-            a.shell_ui.transpose_saved_semitones
-        } else {
-            return;
-        }
-    };
-    set_transpose(app, target);
 }
 
 pub(super) fn adjust_transpose(app: &Rc<RefCell<App>>, delta: i32) {

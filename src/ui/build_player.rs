@@ -737,9 +737,9 @@ pub(super) fn build_player(
         adjust_volume(&app_sds, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
         glib::Propagation::Stop
     });
-    sound_drawer.add_controller(sd_sc);
 
     let vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    vol_box.add_controller(sd_sc);
     kit::set_state(
         &vol_box,
         kit::UiState::Muted,
@@ -800,64 +800,12 @@ pub(super) fn build_player(
     vol_box.append(&vol_pct);
     sound_frame.zone_1.append(&vol_box);
 
-    // Transpose trigger + Tier 1 Popover (Start, ~168px)
-    let (transpose_btn, transpose_icon) = make_themed_icon_btn(
-        app,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Transpose",
-            shortcut: None,
-            body: Some("Shift backing pitch · Right-click resets"),
-        },
-        18,
-        16,
-        |a| {
-            (
-                UiIcon::Transpose,
-                a.player.transpose() != crate::mpv::DEFAULT_TRANSPOSE
-                    || a.dropdowns.is_pinned(ToolbarDropdown::Transpose),
-            )
-        },
-        {
-            let app_trc = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_trc, ToolbarDropdown::Transpose)
-        },
-    );
-    let tr_rclick = GestureClick::new();
-    tr_rclick.set_button(3);
-    let app_trr = app.clone();
-    tr_rclick.connect_pressed(move |_g, _n, _x, _y| {
-        set_transpose(&app_trr, crate::mpv::DEFAULT_TRANSPOSE);
-    });
-    transpose_btn.add_controller(tr_rclick);
-    let tr_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
-    let app_trs = app.clone();
-    tr_sc.connect_scroll(move |_c, _dx, dy| {
-        hover_enter_toolbar_dropdown(&app_trs, ToolbarDropdown::Transpose);
-        let step = if dy > 0.0 {
-            -1
-        } else if dy < 0.0 {
-            1
-        } else {
-            0
-        };
-        if step != 0 {
-            adjust_transpose(&app_trs, step);
-        }
-        glib::Propagation::Stop
-    });
-    transpose_btn.add_controller(tr_sc);
-    left_ctrls.append(&transpose_btn);
+    let tr_sep = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&tr_sep, kit::UiClass::Divider);
+    sound_frame.zone_2.append(&tr_sep);
 
-    let transpose_frame = kit::popover_frame(DropdownAlign::Start, 168);
-    let transpose_drawer = transpose_frame.root.clone();
-    transpose_drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(
-        app,
-        ToolbarDropdown::Transpose,
-        &transpose_btn,
-        &transpose_drawer,
-    );
+    let transpose_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    transpose_row.set_valign(Align::Center);
     let trd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_trds = app.clone();
     trd_sc.connect_scroll(move |_c, _dx, dy| {
@@ -873,10 +821,11 @@ pub(super) fn build_player(
         }
         glib::Propagation::Stop
     });
-    transpose_drawer.add_controller(trd_sc);
+    transpose_row.add_controller(trd_sc);
 
-    let transpose_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    transpose_row.set_valign(Align::Center);
+    let tr_lbl = kit::section_header("TRANSPOSE");
+    tr_lbl.set_xalign(0.0);
+    tr_lbl.set_hexpand(true);
     let tr_minus_ib = kit::icon_btn(
         UiIcon::Minus,
         kit::ButtonVariant::FlatIcon,
@@ -894,7 +843,7 @@ pub(super) fn build_player(
     });
     let transpose_entry = Entry::new();
     kit::add_class(&transpose_entry, kit::UiClass::Input);
-    transpose_entry.set_hexpand(true);
+    transpose_entry.set_hexpand(false);
     transpose_entry.set_valign(Align::Center);
     transpose_entry.set_width_chars(3);
     transpose_entry.set_max_width_chars(4);
@@ -911,12 +860,12 @@ pub(super) fn build_player(
     connect_dropdown_entry_focus_leave(
         &transpose_entry,
         app,
-        ToolbarDropdown::Transpose,
+        ToolbarDropdown::Sound,
         move |app_c, txt| {
             let should_commit = {
                 let a = app_c.borrow();
                 should_commit_transpose_focus_leave(
-                    a.dropdowns.is_open(ToolbarDropdown::Transpose),
+                    a.dropdowns.is_open(ToolbarDropdown::Sound),
                     a.setup_session.song().map(|s| s.slug.as_str()),
                     &transpose_song_slug,
                 )
@@ -941,27 +890,11 @@ pub(super) fn build_player(
     transpose_plus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trp, 1);
     });
-    let tr_power_ib = kit::icon_btn(
-        UiIcon::Power,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Toggle transpose",
-            shortcut: None,
-            body: Some("Turn transpose off (0 st) or restore last semitone shift"),
-        },
-        &ctx,
-    );
-    let transpose_power_btn = tr_power_ib.button;
-    let transpose_power_icon = tr_power_ib.icon;
-    let app_trp_pow = app.clone();
-    transpose_power_btn.connect_clicked(move |_| {
-        toggle_transpose_power(&app_trp_pow);
-    });
+    transpose_row.append(&tr_lbl);
     transpose_row.append(&transpose_minus_btn);
     transpose_row.append(&transpose_entry);
     transpose_row.append(&transpose_plus_btn);
-    transpose_row.append(&transpose_power_btn);
-    transpose_frame.zone_1.append(&transpose_row);
+    sound_frame.zone_2.append(&transpose_row);
 
     // BIAS FX 2 trigger + 3-zone Tier 1 Popover (Start, 268px)
     let (bias_btn, bias_icon) = make_themed_icon_btn(
@@ -1666,21 +1599,18 @@ pub(super) fn build_player(
     practice_btn.set_visible(false);
 
     // Apply initial compact visibility
-    transpose_btn.set_visible(!is_compact);
     metro_btn.set_visible(!is_compact);
     tuner_btn.set_visible(!is_compact);
     edit_btn.set_visible(!is_compact);
 
     // Group 2 (Center): Playback & Tab Modifiers
-    // Reorder vol_btn, mix_btn, loop_btn, transpose_btn, metro_btn, compact_overflow_btn | part, follow, settings
-    playback_ctrls.reorder_child_after(&transpose_btn, Some(&mix_btn));
+    // Reorder vol_btn, mix_btn, loop_btn, metro_btn, compact_overflow_btn | settings
     playback_ctrls.insert_child_after(&loop_btn, Some(&mix_btn));
-    playback_ctrls.reorder_child_after(&metro_btn, Some(&transpose_btn));
+    playback_ctrls.reorder_child_after(&metro_btn, Some(&loop_btn));
     playback_ctrls.append(&compact_overflow_btn);
     let tab_ctrl_sep = gtk4::Separator::new(Orientation::Vertical);
     kit::add_class(&tab_ctrl_sep, kit::UiClass::Divider);
     playback_ctrls.append(&tab_ctrl_sep);
-    playback_ctrls.append(&tab_w.follow_btn);
     playback_ctrls.append(&tab_w.settings_btn);
 
     // Group 3 (End): Input, Effects, Learning & Recording
@@ -1722,8 +1652,6 @@ pub(super) fn build_player(
         let mut a = app.borrow_mut();
         a.shell_ui.player_card = Some(panel);
         a.shell_ui.tab_ctrl_sep = Some(tab_ctrl_sep);
-        a.shell_ui.transpose_power_btn = Some(transpose_power_btn);
-        a.shell_ui.transpose_power_icon = Some(transpose_power_icon);
         a.shell_ui.metro_power_btn = Some(metro_power_btn);
         a.shell_ui.metro_power_icon = Some(metro_power_icon);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
@@ -1757,9 +1685,6 @@ pub(super) fn build_player(
         a.vol_box = Some(vol_box);
         a.sound_drawer = Some(sound_drawer);
         a.sound_play_mute_icon = Some(sound_play_mute_icon);
-        a.transpose_btn = Some(transpose_btn);
-        a.transpose_icon = Some(transpose_icon);
-        a.transpose_drawer = Some(transpose_drawer);
         a.transpose_entry = Some(transpose_entry);
         a.transpose_minus_btn = Some(transpose_minus_btn);
         a.transpose_plus_btn = Some(transpose_plus_btn);

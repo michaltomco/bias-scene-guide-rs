@@ -206,20 +206,6 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
     execute_tabs_plan(a, plan);
 }
 
-pub(super) fn refresh_tab_follow_btn(a: &App) {
-    let detached = a
-        .tab_canvas
-        .as_ref()
-        .map(|tc| !tc.get_auto_follow())
-        .unwrap_or(false);
-    if let Some(ref b) = a.tab_follow_btn {
-        kit::set_state(b, UiState::Active, detached);
-    }
-    if let Some(ref i) = a.tab_follow_icon {
-        i.set_active(detached);
-    }
-}
-
 pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
     let (loaded, real_tab, score_opt, part_idx, settings_open, parts_list_opt, transpose, kit_ctx) = {
         let a = app.borrow();
@@ -271,7 +257,6 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         }
         refresh_tab_settings_btn(&a);
         refresh_tab_toolbar_btn_visibility(&a);
-        refresh_tab_follow_btn(&a);
         (
             loaded,
             real_tab,
@@ -499,7 +484,6 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
 }
 
 pub(super) struct TabToolbarWidgets {
-    pub(super) follow_btn: Button,
     pub(super) settings_btn: Button,
 }
 
@@ -516,9 +500,6 @@ pub(super) fn refresh_tab_settings_btn(a: &App) {
 pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
     let show = a.tabs_session.has_score() && !a.rec_open();
     let show_secondary = show && !a.shell_ui.compact_mode;
-    if let Some(ref b) = a.tab_follow_btn {
-        b.set_visible(show_secondary);
-    }
     if let Some(ref b) = a.tab_settings_btn {
         b.set_visible(show_secondary);
     }
@@ -589,29 +570,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         execute_tabs_plan(&mut a, plan);
     });
     tab_loaded_box.append(&tab_loop_btn);
-
-    let follow_ib = kit::icon_btn(
-        UiIcon::Follow,
-        ButtonVariant::FlatIcon,
-        HelpSpec {
-            title: "Auto-follow playhead",
-            shortcut: None,
-            body: Some("Re-attach automatic scrolling to the active playback bar."),
-        },
-        &kit_ctx,
-    );
-    let tab_follow_btn = follow_ib.button;
-    tab_follow_btn.set_focusable(false);
-    tab_follow_btn.set_focus_on_click(false);
-    let tab_follow_icon = follow_ib.icon;
-    let app_fc = app.clone();
-    tab_follow_btn.connect_clicked(move |_| {
-        let a = app_fc.borrow();
-        if let Some(ref tc) = a.tab_canvas {
-            tc.set_auto_follow(true);
-            refresh_tab_follow_btn(&a);
-        }
-    });
 
     let settings_ib = kit::icon_btn(
         UiIcon::Tabs,
@@ -848,7 +806,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tabs_scroll.set_focusable(false);
 
     let app_ts = app.clone();
-    let app_tf = app.clone();
     let tab_canvas = TabCanvas::new(
         move |target| {
             {
@@ -857,18 +814,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
             }
             seek_to(&app_ts, target, false);
         },
-        move |_f| {
-            if let Ok(a) = app_tf.try_borrow() {
-                refresh_tab_follow_btn(&a);
-            } else {
-                let app_c = app_tf.clone();
-                glib::idle_add_local_once(move || {
-                    if let Ok(a) = app_c.try_borrow() {
-                        refresh_tab_follow_btn(&a);
-                    }
-                });
-            }
-        },
+        |_f| {},
     );
     tab_canvas.set_palette(init_palette);
     let app_dp = app.clone();
@@ -893,7 +839,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tabs_drawer.append(&tab_loaded_box);
 
     let toolbar_widgets = TabToolbarWidgets {
-        follow_btn: tab_follow_btn.clone(),
         settings_btn: tab_settings_btn.clone(),
     };
     {
@@ -903,8 +848,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.tab_canvas = Some(tab_canvas);
         a.shell_ui.tab_parts_section = Some(tab_parts_section);
         a.tab_parts_list = Some(tab_parts_list);
-        a.tab_follow_btn = Some(tab_follow_btn);
-        a.tab_follow_icon = Some(tab_follow_icon);
         a.tab_settings_btn = Some(tab_settings_btn);
         a.tab_settings_icon = Some(tab_settings_icon);
         a.tab_settings_box = Some(tab_settings_box);
