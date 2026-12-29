@@ -31,10 +31,8 @@ LEGACY_UI_EXEMPTIONS=(
   "src/icons.rs"
   "src/ui/legacy_css.rs"
   "src/ui/licks.rs"
-  "src/ui/playlists_tab.rs"
   "src/ui/recall.rs"
   "src/ui/recording.rs"
-  "src/ui/repertoire_tab.rs"
   "src/ui/routines.rs"
 )
 
