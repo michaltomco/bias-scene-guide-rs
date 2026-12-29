@@ -808,7 +808,6 @@ pub fn run(
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.licks.stop_preview();
-            a.licks.cancel_delete_timer();
             a.recall.shutdown();
             a.play_metro.stop();
             a.tuner_engine.stop();

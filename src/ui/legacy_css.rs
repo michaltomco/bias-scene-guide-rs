@@ -178,38 +178,14 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .practice-seg-btn { background: transparent; color: #888888; border-radius: 4px; padding: 1px 8px; font: 600 10px sans-serif; min-height: 20px; }
 .practice-seg-btn:hover { color: #efefef; }
 .practice-seg-btn.seg-on { background: #333333; color: #efefef; }
-.lick-tab-btn { font: 700 11px sans-serif; min-height: 24px; }
 .lick-search { background: #161616; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 11px sans-serif; min-height: 26px; padding: 0 7px; caret-color: #ea9e24; }
 .lick-search:focus-within { border-color: #ea9e24; }
-.lick-chip { background: #262626; color: #b0b0b0; border: 1px solid #363636; border-radius: 6px; font: 600 10px sans-serif; min-height: 24px; padding: 0 7px; }
-.lick-chip:hover { background: #333333; color: #efefef; }
-.lick-chip.lick-chip-on { background: rgba(234, 158, 36, 0.18); border-color: #ea9e24; color: #f6b84a; }
 .lick-add-btn { background: #ea9e24; color: #141414; border-radius: 6px; font: 700 14px sans-serif; min-width: 26px; min-height: 26px; padding: 0; }
 .lick-add-btn:hover { background: #f6b84a; }
-.lick-banner { background: rgba(234, 158, 36, 0.14); border: 1px solid rgba(234, 158, 36, 0.45); border-radius: 6px; padding: 4px 8px; }
-.lick-banner-lbl { font: 600 10px sans-serif; color: #f6b84a; }
-.lick-banner-btn { background: #ea9e24; color: #141414; border-radius: 5px; font: 700 10px sans-serif; min-height: 22px; padding: 0 8px; }
-.lick-row { background: #222222; border: 1px solid #2e2e2e; border-radius: 6px; padding: 6px 8px; }
-.lick-row:hover { border-color: #3c3c3c; }
-.lick-title-btn { background: transparent; color: #efefef; font: 600 12px sans-serif; padding: 0; min-height: 22px; }
-.lick-title-btn:hover { color: #f6b84a; }
 .lick-icon-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 5px; font: 700 11px sans-serif; min-width: 24px; min-height: 22px; padding: 0 4px; }
 .lick-icon-btn:hover { background: #383838; color: #ffffff; }
 .lick-icon-btn:disabled { opacity: 0.35; }
-.lick-icon-btn.lick-fav-on { color: #f6b84a; }
-.lick-icon-btn.lick-prev-on { background: #ea9e24; color: #141414; }
-.lick-del-confirm { background: rgba(235, 87, 82, 0.24); border: 1px solid #eb5752; color: #ffd2d0; border-radius: 5px; font: 700 10px sans-serif; min-height: 22px; padding: 0 6px; }
-.lick-meta { padding-left: 1px; }
 .lick-badge-missing { background: rgba(235, 87, 82, 0.18); color: #f08a86; border-radius: 4px; font: 700 10px sans-serif; padding: 1px 5px; }
-.lick-badge-preset { background: rgba(234, 158, 36, 0.18); color: #f6b84a; border-radius: 4px; font: 700 10px sans-serif; padding: 1px 5px; }
-.lick-tag-lbl { font: 600 10px sans-serif; color: #888888; }
-.lick-editor { background: #161616; border: 1px solid #2e2e2e; border-radius: 6px; padding: 7px 8px; margin-top: 2px; }
-.lick-edit-entry { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 5px; font: 11px sans-serif; min-height: 24px; padding: 0 6px; caret-color: #ea9e24; }
-.lick-edit-entry:focus-within { border-color: #ea9e24; }
-.lick-save-btn { background: #ea9e24; color: #141414; border-radius: 6px; font: 700 10px sans-serif; min-height: 24px; padding: 0 10px; }
-.lick-empty-box { background: #161616; border: 1px solid #2b2b2b; border-radius: 6px; padding: 18px 12px; }
-.lick-empty-lbl { font: 11px sans-serif; color: #888888; padding: 16px 8px; }
-.lick-info-strip { background: #161616; border: 1px solid #2b2b2b; border-radius: 8px; min-height: 28px; padding: 3px 10px; }
 
 .sm-btn-primary { background: #ea9e24; border: 1px solid #f6b84a; color: #161006; border-radius: 4px; font: 700 10px sans-serif; min-height: 22px; padding: 2px 7px; }
 .sm-btn-primary:hover { background: #f6b84a; }
