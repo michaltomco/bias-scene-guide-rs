@@ -219,7 +219,7 @@ pub(super) fn refresh_tab_follow_btn(a: &App) {
         kit::set_state(b, UiState::Active, detached);
     }
     if let Some(ref i) = a.tab_follow_icon {
-        i.queue_draw();
+        i.set_active(detached);
     }
 }
 
@@ -307,7 +307,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             kit::set_state(sb, UiState::Active, a.tabs_settings_open);
         }
         if let Some(ref si) = a.tab_settings_icon {
-            si.queue_draw();
+            si.set_active(a.tabs_settings_open);
         }
         refresh_tab_follow_btn(&a);
         (
@@ -849,7 +849,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let tab_follow_btn = follow_ib.button;
     tab_follow_btn.set_focusable(false);
     tab_follow_btn.set_focus_on_click(false);
-    let tab_follow_icon = follow_ib.icon.area;
+    let tab_follow_icon = follow_ib.icon;
     let app_fc = app.clone();
     tab_follow_btn.connect_clicked(move |_| {
         let a = app_fc.borrow();
@@ -903,7 +903,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let tab_settings_btn = settings_ib.button;
     tab_settings_btn.set_focusable(false);
     tab_settings_btn.set_focus_on_click(false);
-    let tab_settings_icon = settings_ib.icon.area;
+    let tab_settings_icon = settings_ib.icon;
     let app_sc_b = app.clone();
     tab_settings_btn.connect_clicked(move |_| {
         let open_now = {

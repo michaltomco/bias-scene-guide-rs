@@ -60,11 +60,21 @@ fn make_themed_icon_btn(
     (b, ic)
 }
 
+type CompactOverflowWidgets = (
+    gtk4::Box,
+    gtk4::Stack,
+    Label,
+    (Button, DrawingArea),
+    Scale,
+    Label,
+    Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
+);
+
 fn build_compact_overflow_popover(
     app: &Rc<RefCell<App>>,
     overflow_btn: &Button,
     ctx: &kit::UiKitContext,
-) -> (gtk4::Box, gtk4::Stack, Label, Scale, Label) {
+) -> CompactOverflowWidgets {
     let frame = kit::popover_frame(DropdownAlign::Start, 236);
     frame.root.set_valign(Align::Start);
     frame.root.set_visible(false);
@@ -220,7 +230,7 @@ fn build_compact_overflow_popover(
     // Metronome sub-page (swap-in-place)
     let met_body = gtk4::Box::new(Orientation::Vertical, 6);
     let met_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let (met_toggle, _) = make_themed_icon_btn(
+    let (met_toggle, met_toggle_icon) = make_themed_icon_btn(
         app,
         kit::ButtonVariant::FlatIcon,
         kit::HelpSpec {
@@ -243,6 +253,11 @@ fn build_compact_overflow_popover(
             let app_c = app.clone();
             move || toggle_global_metronome(&app_c)
         },
+    );
+    kit::set_state(
+        &met_toggle,
+        kit::UiState::Active,
+        app.borrow().pb().metronome_enabled,
     );
     let met_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     kit::add_class(&met_scale, kit::UiClass::Slider);
@@ -273,8 +288,10 @@ fn build_compact_overflow_popover(
     met_body.append(&met_row);
     let met_sounds = gtk4::Box::new(Orientation::Horizontal, 4);
     met_sounds.set_homogeneous(true);
+    let init_ov_sound = app.borrow().metronome_sound;
+    let mut met_sound_btns = Vec::new();
     for &sound in rec_audio::MetronomeSound::ALL {
-        let (sb, _) = make_themed_icon_btn(
+        let (sb, si) = make_themed_icon_btn(
             app,
             kit::ButtonVariant::FlatIcon,
             kit::HelpSpec {
@@ -290,7 +307,9 @@ fn build_compact_overflow_popover(
                 move || select_metronome_sound(&app_ps, sound)
             },
         );
+        kit::set_state(&sb, kit::UiState::Active, sound == init_ov_sound);
         met_sounds.append(&sb);
+        met_sound_btns.push((sound, sb, si));
     }
     met_body.append(&met_sounds);
     stack.add_named(
@@ -352,7 +371,15 @@ fn build_compact_overflow_popover(
         set_compact_overflow_open(&app_ob, next_open);
     });
 
-    (frame.root, stack, tr_lbl, met_scale, met_pct)
+    (
+        frame.root,
+        stack,
+        tr_lbl,
+        (met_toggle, met_toggle_icon),
+        met_scale,
+        met_pct,
+        met_sound_btns,
+    )
 }
 
 pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
@@ -1326,14 +1353,17 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         &ctx,
     );
     let compact_overflow_btn = compact_overflow_ib.button;
+    let compact_overflow_icon = compact_overflow_ib.icon;
     compact_overflow_btn.set_visible(is_compact);
     left_ctrls.append(&compact_overflow_btn);
     let (
         compact_overflow_drawer,
         compact_overflow_stack,
         compact_overflow_tr_lbl,
+        compact_overflow_met_toggle,
         compact_overflow_met_scale,
         compact_overflow_met_pct,
+        compact_overflow_met_sound_btns,
     ) = build_compact_overflow_popover(app, &compact_overflow_btn, &ctx);
 
     // Center transport controls
@@ -1518,7 +1548,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         },
         18,
         16,
-        |a| (UiIcon::RecSession, a.rec_open() || a.rec_running()),
+        |a| (UiIcon::RecSession, !a.rec_running() && a.rec_open()),
         {
             let app_rc = app.clone();
             move || {
@@ -1572,11 +1602,14 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.shell_ui.transpose_reset_btn = Some(transpose_reset_btn);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
         a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);
+        a.shell_ui.compact_overflow_icon = Some(compact_overflow_icon);
         a.shell_ui.compact_overflow_drawer = Some(compact_overflow_drawer);
         a.shell_ui.compact_overflow_stack = Some(compact_overflow_stack);
         a.shell_ui.compact_overflow_tr_lbl = Some(compact_overflow_tr_lbl);
+        a.shell_ui.compact_overflow_met_toggle = Some(compact_overflow_met_toggle);
         a.shell_ui.compact_overflow_met_scale = Some(compact_overflow_met_scale);
         a.shell_ui.compact_overflow_met_pct = Some(compact_overflow_met_pct);
+        a.shell_ui.compact_overflow_met_sound_btns = compact_overflow_met_sound_btns;
         a.shell_ui.compact_mode = is_compact;
         a.play_btn = Some(play_btn);
         a.play_icon = Some(play_icon);

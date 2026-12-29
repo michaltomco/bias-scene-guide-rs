@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) fn refresh_edit_btn(a: &App) {
     if let Some(ref b) = a.edit_btn {
-        if a.dropdowns.is_pinned(ToolbarDropdown::Edit) {
-            b.add_css_class("edit-on");
-        } else {
-            b.remove_css_class("edit-on");
-        }
+        kit::set_state(
+            b,
+            kit::UiState::Active,
+            a.dropdowns.is_pinned(ToolbarDropdown::Edit),
+        );
     }
     if let Some(ref ic) = a.edit_icon {
         ic.queue_draw();

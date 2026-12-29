@@ -365,6 +365,15 @@ pub(super) fn refresh_compact_overflow_widgets(a: &App) {
     if let Some(ref lbl) = a.shell_ui.compact_overflow_tr_lbl {
         lbl.set_text(&format_transpose_semitones(a.player.transpose()));
     }
+    let met_on = a.pb().metronome_enabled;
+    if let Some((ref btn, ref icon)) = a.shell_ui.compact_overflow_met_toggle {
+        kit::set_state(btn, kit::UiState::Active, met_on);
+        icon.queue_draw();
+    }
+    for (sound, btn, icon) in &a.shell_ui.compact_overflow_met_sound_btns {
+        kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
+        icon.queue_draw();
+    }
     let vol = a.metronome_volume.clamp(0, 100);
     if let Some(ref sc) = a.shell_ui.compact_overflow_met_scale
         && (sc.value() - vol as f64).abs() > 0.5
@@ -387,7 +396,7 @@ pub(super) fn set_compact_overflow_open(app: &Rc<RefCell<App>>, open: bool) {
         }
     };
     execute_dropdown_plan(app, plan);
-    let (drawer, stack, anchor) = {
+    let (drawer, stack, anchor, icon) = {
         let mut a = app.borrow_mut();
         a.shell_ui.compact_overflow_open = open;
         if open {
@@ -397,8 +406,15 @@ pub(super) fn set_compact_overflow_open(app: &Rc<RefCell<App>>, open: bool) {
             a.shell_ui.compact_overflow_drawer.clone(),
             a.shell_ui.compact_overflow_stack.clone(),
             a.shell_ui.compact_overflow_btn.clone(),
+            a.shell_ui.compact_overflow_icon.clone(),
         )
     };
+    if let Some(ref btn) = anchor {
+        kit::set_state(btn, kit::UiState::Active, open);
+    }
+    if let Some(ref ic) = icon {
+        ic.set_active(open);
+    }
     if let Some(d) = drawer {
         if open {
             if let Some(st) = stack {

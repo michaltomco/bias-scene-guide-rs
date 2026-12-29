@@ -55,11 +55,11 @@ pub(super) fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
 
 pub(super) fn refresh_tuner_btn(a: &App) {
     if let Some(ref btn) = a.tuner_btn {
-        if a.dropdowns.is_pinned(ToolbarDropdown::Tuner) {
-            btn.add_css_class("tuner-on");
-        } else {
-            btn.remove_css_class("tuner-on");
-        }
+        kit::set_state(
+            btn,
+            kit::UiState::Active,
+            a.dropdowns.is_pinned(ToolbarDropdown::Tuner),
+        );
     }
     if let Some(ref ic) = a.tuner_icon {
         ic.queue_draw();

@@ -353,16 +353,11 @@ pub(super) fn toggle_loop_silent_count_in(app: &Rc<RefCell<App>>) {
 pub(super) fn refresh_loop_btn(a: &App) {
     let active = a.pb().loop_enabled;
     if let Some(ref lb) = a.loop_btn {
-        if active {
-            lb.add_css_class("loop-on");
-        } else {
-            lb.remove_css_class("loop-on");
-        }
-        if a.dropdowns.is_pinned(ToolbarDropdown::Looper) {
-            lb.add_css_class("loop-panel-on");
-        } else {
-            lb.remove_css_class("loop-panel-on");
-        }
+        kit::set_state(
+            lb,
+            kit::UiState::Active,
+            active || a.dropdowns.is_pinned(ToolbarDropdown::Looper),
+        );
     }
     if let Some(ref li) = a.loop_icon {
         li.queue_draw();
@@ -720,11 +715,7 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
         .loop_pick_ui_state(a.pb().loop_range.is_some());
     if let Some(ref b) = a.tab_loop_btn {
         b.set_label(&ui.label);
-        if ui.active {
-            b.add_css_class("tab-on");
-        } else {
-            b.remove_css_class("tab-on");
-        }
+        kit::set_state(b, kit::UiState::Active, ui.active);
     }
     if let Some(ref cb) = a.tab_loop_clear_btn {
         cb.set_visible(ui.show_clear);

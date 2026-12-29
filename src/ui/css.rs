@@ -172,13 +172,16 @@ pub(crate) const COMPONENT_CSS: &str = r#"
 .btn-flat-icon:disabled {
   opacity: 0.40;
 }
-.btn-flat-icon.is-active {
+.btn-flat-icon.is-active,
+.btn-flat-icon.is-open {
   background: var(--accent);
+  border-color: var(--accent);
   color: var(--on-accent);
 }
-.btn-flat-icon.is-open {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
+.btn-flat-icon.is-active:hover,
+.btn-flat-icon.is-open:hover {
+  background: var(--accent-hi);
+  border-color: var(--accent-hi);
 }
 .btn-flat-icon.is-rec-live {
   background: color-mix(in srgb, var(--sem-red) 18%, transparent);
@@ -221,6 +224,15 @@ pub(crate) const COMPONENT_CSS: &str = r#"
 .btn-action:hover {
   background: var(--surface-hover);
   border-color: var(--border-strong);
+}
+.btn-action.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.btn-action.is-active:hover {
+  background: var(--accent-hi);
+  border-color: var(--accent-hi);
 }
 .btn-action:focus-visible {
   outline: 2px solid var(--accent);

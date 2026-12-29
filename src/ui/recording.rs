@@ -10,16 +10,8 @@ pub(super) fn set_rec_status(a: &mut App, msg: impl Into<String>) {
 pub(super) fn refresh_rec_btn(a: &App) {
     let is_live = a.rec_running();
     if let Some(ref b) = a.rec_btn {
-        if is_live {
-            b.add_css_class("rec-live");
-            b.remove_css_class("rec-on");
-        } else if a.rec_open() {
-            b.add_css_class("rec-on");
-            b.remove_css_class("rec-live");
-        } else {
-            b.remove_css_class("rec-on");
-            b.remove_css_class("rec-live");
-        }
+        kit::set_state(b, kit::UiState::RecLive, is_live);
+        kit::set_state(b, kit::UiState::Active, !is_live && a.rec_open());
     }
     if let Some(ref ic) = a.rec_icon {
         ic.queue_draw();
