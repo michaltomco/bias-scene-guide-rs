@@ -112,18 +112,12 @@ fn draw_practice_rec_icon_themed(
     let (cx, cy) = (w / 2.0, h / 2.0);
     let col = if disabled {
         palette.fg_muted
-    } else if active {
+    } else if active || live {
         palette.on_accent
     } else {
-        palette.sem_red
+        palette.fg_secondary
     };
-    let alpha = if disabled {
-        0.40
-    } else if live {
-        1.0
-    } else {
-        0.92
-    };
+    let alpha = if disabled { 0.40 } else { 1.0 };
     let radius = if live { 5.2 } else { 4.4 };
     set_color(cr, col, alpha);
     cr.arc(cx, cy, radius, 0.0, 2.0 * PI);

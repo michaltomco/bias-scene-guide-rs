@@ -1256,6 +1256,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
         btn.set_sensitive(st.sensitive);
         kit::set_state(btn, kit::UiState::RecLive, st.is_live);
         if let Some(ref ic) = a.practice_rec_icon {
+            ic.set_active(st.is_live);
             ic.set_icon(crate::icons::UiIcon::PracticeRec {
                 live: st.is_live,
                 disabled: false,

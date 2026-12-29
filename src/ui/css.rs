@@ -150,9 +150,9 @@ pub(crate) const COMPONENT_CSS: &str = r#"
 
 /* Controls */
 .btn-flat-icon {
-  background: transparent;
+  background: var(--surface-raised);
   color: var(--fg-secondary);
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   border-radius: 6px;
   min-width: 28px;
   min-height: 28px;
@@ -160,6 +160,7 @@ pub(crate) const COMPONENT_CSS: &str = r#"
 }
 .btn-flat-icon:hover {
   background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--fg);
 }
 .btn-flat-icon:active {
@@ -173,19 +174,17 @@ pub(crate) const COMPONENT_CSS: &str = r#"
   opacity: 0.40;
 }
 .btn-flat-icon.is-active,
-.btn-flat-icon.is-open {
+.btn-flat-icon.is-open,
+.btn-flat-icon.is-rec-live {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
 }
 .btn-flat-icon.is-active:hover,
-.btn-flat-icon.is-open:hover {
+.btn-flat-icon.is-open:hover,
+.btn-flat-icon.is-rec-live:hover {
   background: var(--accent-hi);
   border-color: var(--accent-hi);
-}
-.btn-flat-icon.is-rec-live {
-  background: color-mix(in srgb, var(--sem-red) 18%, transparent);
-  border-color: var(--sem-red);
 }
 .btn-flat-icon.is-muted {
   color: var(--fg-muted);
@@ -203,14 +202,24 @@ pub(crate) const COMPONENT_CSS: &str = r#"
   background: var(--surface-hover);
   border-color: var(--border-strong);
 }
+.btn-play:active {
+  background: color-mix(in srgb, var(--surface-hover) 88%, black);
+}
 .btn-play:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
+}
+.btn-play:disabled {
+  opacity: 0.40;
 }
 .btn-play.is-active {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
+}
+.btn-play.is-active:hover {
+  background: var(--accent-hi);
+  border-color: var(--accent-hi);
 }
 .btn-action {
   background: var(--surface);
