@@ -147,45 +147,43 @@ fn is_load_preempted(shared: &SharedMpv, load_gen: u64) -> bool {
     st.shutdown || st.load_gen != load_gen
 }
 
-fn playlist_entry_is_playing(playlist_res: Option<&Value>, entry_id: i64) -> bool {
-    playlist_res
-        .and_then(|r| r.get("data"))
+fn ipc_data_array(res: Option<&Value>) -> Option<&[Value]> {
+    res.and_then(|r| r.get("data"))
         .and_then(|d| d.as_array())
-        .is_some_and(|entries| {
-            entries.iter().any(|e| {
-                e.get("id").and_then(|v| v.as_i64()) == Some(entry_id)
-                    && e.get("playing").and_then(|v| v.as_bool()) == Some(true)
-            })
+        .map(Vec::as_slice)
+}
+
+fn is_audio_track_external(track: &Value, expected_external: bool) -> bool {
+    track.get("type").and_then(|v| v.as_str()) == Some("audio")
+        && (track.get("external").and_then(|v| v.as_bool()) == Some(true)) == expected_external
+}
+
+fn playlist_entry_is_playing(playlist_res: Option<&Value>, entry_id: i64) -> bool {
+    ipc_data_array(playlist_res).is_some_and(|entries| {
+        entries.iter().any(|e| {
+            e.get("id").and_then(|v| v.as_i64()) == Some(entry_id)
+                && e.get("playing").and_then(|v| v.as_bool()) == Some(true)
         })
+    })
 }
 
 fn track_list_has_internal_audio(track_list_res: Option<&Value>) -> bool {
-    track_list_res
-        .and_then(|r| r.get("data"))
-        .and_then(|d| d.as_array())
-        .is_some_and(|tracks| {
-            tracks.iter().any(|t| {
-                t.get("type").and_then(|v| v.as_str()) == Some("audio")
-                    && t.get("external").and_then(|v| v.as_bool()) != Some(true)
-            })
-        })
+    ipc_data_array(track_list_res)
+        .is_some_and(|tracks| tracks.iter().any(|t| is_audio_track_external(t, false)))
 }
 
 fn resolve_mode_aids_from_track_list(
     track_list_res: Option<&Value>,
     loaded_stems: &[(String, String)],
 ) -> Option<HashMap<String, i64>> {
-    let tracks = track_list_res
-        .and_then(|r| r.get("data"))
-        .and_then(|d| d.as_array())?;
+    let tracks = ipc_data_array(track_list_res)?;
     if tracks.is_empty() {
         return None;
     }
 
     let mut map = HashMap::new();
     for t in tracks {
-        if t.get("type").and_then(|v| v.as_str()) == Some("audio")
-            && t.get("external").and_then(|v| v.as_bool()) != Some(true)
+        if is_audio_track_external(t, false)
             && let Some(id) = t.get("id").and_then(|v| v.as_i64())
         {
             map.insert("full".to_string(), id);
@@ -198,14 +196,12 @@ fn resolve_mode_aids_from_track_list(
         let matched = tracks
             .iter()
             .find(|t| {
-                t.get("type").and_then(|v| v.as_str()) == Some("audio")
-                    && t.get("external").and_then(|v| v.as_bool()) == Some(true)
+                is_audio_track_external(t, true)
                     && t.get("external-filename").and_then(|v| v.as_str()) == Some(path.as_str())
             })
             .or_else(|| {
                 tracks.iter().find(|t| {
-                    t.get("type").and_then(|v| v.as_str()) == Some("audio")
-                        && t.get("external").and_then(|v| v.as_bool()) == Some(true)
+                    is_audio_track_external(t, true)
                         && t.get("title").and_then(|v| v.as_str()) == Some(title)
                 })
             });
@@ -379,12 +375,18 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
             }
             None => true,
         };
+        if ready_to_check_duration && is_load_preempted(shared, load.load_gen) {
+            return;
+        }
         if ready_to_check_duration
             && let Some(res) = transport.send(&json!(["get_property", "duration"]), 250)
             && res.get("error").and_then(|v| v.as_str()) == Some("success")
             && let Some(d) = res.get("data").and_then(|v| v.as_f64())
             && d > 0.0
         {
+            if expected_entry_id.is_some() && is_load_preempted(shared, load.load_gen) {
+                return;
+            }
             let internal_ready = match expected_entry_id {
                 Some(_) => {
                     let tl = transport.send(&json!(["get_property", "track-list"]), 250);
