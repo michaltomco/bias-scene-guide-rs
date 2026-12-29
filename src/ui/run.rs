@@ -18,9 +18,7 @@ pub fn run(
         crate::theme::resolve_palette(active_theme_mode);
     let theme_registry = kit::ThemeRegistry::new(init_palette.clone());
     let help_ctrl = kit::HelpController::new(prefs.hover_help_delay);
-    let mut combined_css = crate::theme::build_app_css(&init_palette);
-    combined_css.push('\n');
-    combined_css.push_str(LEGACY_APP_CSS);
+    let combined_css = crate::theme::build_app_css(&init_palette);
     #[allow(clippy::disallowed_methods)] // Sole runtime CssProvider seam.
     let css = CssProvider::new();
     #[allow(clippy::disallowed_methods, deprecated)] // Sole runtime CssProvider seam.
@@ -1343,8 +1341,8 @@ pub fn run(
                 });
             }
             "metronome" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Metronome, true),
-            "tuner" => show_toolbar_dropdown(&app, ToolbarDropdown::Tuner, true),
-            "edit" => show_toolbar_dropdown(&app, ToolbarDropdown::Edit, true),
+            "tuner" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Tuner, true),
+            "edit" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Edit, true),
             "looper" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Looper, true),
             "practice" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Practice, true),
             "practice-hub" => set_toolbar_dropdown_open(&app, ToolbarDropdown::PracticeHub, true),
@@ -1366,9 +1364,7 @@ pub(super) fn apply_live_theme_palette(
     app: &Rc<RefCell<App>>,
     palette: crate::theme::ThemePalette,
 ) {
-    let mut combined_css = crate::theme::build_app_css(&palette);
-    combined_css.push('\n');
-    combined_css.push_str(LEGACY_APP_CSS);
+    let combined_css = crate::theme::build_app_css(&palette);
     let (provider, registry, tab_canvas, rec_tab_canvas, rec_waveform) = {
         let a = app.borrow();
         (
