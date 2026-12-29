@@ -137,10 +137,10 @@ impl OverlayId {
                 compact_only: false,
                 width: 232,
             },
-            // Tuner (click-only: never opens on hover)
+            // Tuner
             OverlaySpec {
                 tier: OverlayTier::Tier1Popover,
-                open_on_hover: false,
+                open_on_hover: true,
                 scrim_visible: false,
                 dismiss_on_scrim_click: false,
                 compact_only: false,
@@ -1437,11 +1437,7 @@ mod tests {
         ] {
             let mut mgr = ToolbarDropdownManager::default();
             let p = mgr.on_hover_enter_btn(dd, rec_idle);
-            if dd == ToolbarDropdown::Tuner {
-                assert_eq!(p.to_open, None, "Tuner is click-only");
-            } else {
-                assert_eq!(p.to_open, Some(dd));
-            }
+            assert_eq!(p.to_open, Some(dd));
             let p = mgr.on_click_toggle_pin(dd, rec_idle);
             assert!(
                 !p.close_recording,
@@ -1578,16 +1574,20 @@ mod tests {
             assert_eq!(id.index(), i);
         }
 
-        // Tuner is click-only (never opens on hover).
+        // Tuner opens on hover and pins on click (no scrim).
         assert_eq!(OverlayId::Tuner.tier(), OverlayTier::Tier1Popover);
-        assert!(!OverlayId::Tuner.spec().open_on_hover);
+        assert!(OverlayId::Tuner.spec().open_on_hover);
         let mut mgr = ToolbarDropdownManager::default();
         let idle = DropdownContext::default();
         let p = mgr.on_hover_enter_btn(ToolbarDropdown::Tuner, idle);
-        assert_eq!(p.to_open, None);
-        assert!(!mgr.is_open(ToolbarDropdown::Tuner));
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Tuner, idle);
         assert_eq!(p.to_open, Some(ToolbarDropdown::Tuner));
+        assert!(mgr.is_open(ToolbarDropdown::Tuner));
+        assert!(!mgr.is_pinned(ToolbarDropdown::Tuner));
+        assert!(!p.scrim_visible);
+        assert!(!p.scrim_dismisses);
+        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Tuner, idle);
+        assert!(mgr.is_open(ToolbarDropdown::Tuner));
+        assert!(mgr.is_pinned(ToolbarDropdown::Tuner));
         assert!(!p.scrim_visible);
         assert!(!p.scrim_dismisses);
 
