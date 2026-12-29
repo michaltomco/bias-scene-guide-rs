@@ -278,59 +278,67 @@ fn draw_timeline_waveform_raw(
     cr: &Context,
     track_w: f64,
     bar_h: f64,
-    scale: f64,
+    _scale: f64,
     peaks: Option<&WaveformPeaks>,
     pal: &ThemePalette,
 ) {
     let cy = bar_h * 0.5;
-    set_tl_color(cr, pal.on_accent, 0.16);
-    cr.set_line_width(1.0);
-    cr.move_to(0.0, cy);
-    cr.line_to(track_w, cy);
-    let _ = cr.stroke();
-
-    let Some(wp) = peaks else {
+    let Some(wp) = peaks.filter(|p| !p.peaks.is_empty()) else {
+        set_tl_color(cr, pal.on_accent, 0.16);
+        cr.set_line_width(1.0);
+        cr.move_to(0.0, cy);
+        cr.line_to(track_w, cy);
+        let _ = cr.stroke();
         return;
     };
     let n = wp.peaks.len();
-    if n == 0 {
-        return;
-    }
     let amp = (bar_h * 0.44).max(4.0);
-    let cols = (((track_w * scale).round() as usize).max(1)).min(n);
-    let col_w = track_w / cols as f64;
-
-    set_tl_color(cr, pal.on_accent, 0.42);
-    for c in 0..cols {
-        let i0 = (c * n) / cols;
-        let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
+    let pts = ((track_w * 0.55).round() as usize)
+        .clamp(2, n.min(900))
+        .max(2);
+    let mut pk_vals = Vec::with_capacity(pts);
+    let mut rms_vals = Vec::with_capacity(pts);
+    for c in 0..pts {
+        let i0 = (c * n) / pts;
+        let i1 = (((c + 1) * n) / pts).max(i0 + 1).min(n);
         let mut pk = 0.0f32;
-        for &v in &wp.peaks[i0..i1] {
-            if v > pk {
-                pk = v;
-            }
-        }
-        let bh = (pk as f64 * amp).max(0.6);
-        let bx = c as f64 * col_w;
-        cr.rectangle(bx, cy - bh, col_w, bh * 2.0);
-    }
-    let _ = cr.fill();
-
-    set_tl_color(cr, pal.on_accent, 0.88);
-    for c in 0..cols {
-        let i0 = (c * n) / cols;
-        let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
         let mut rv = 0.0f32;
-        for &v in &wp.rms[i0..i1] {
-            if v > rv {
-                rv = v;
+        for i in i0..i1 {
+            if wp.peaks[i] > pk {
+                pk = wp.peaks[i];
+            }
+            if let Some(&r) = wp.rms.get(i)
+                && r > rv
+            {
+                rv = r;
             }
         }
-        let bh = (rv as f64 * amp).max(0.4);
-        let bx = c as f64 * col_w;
-        cr.rectangle(bx, cy - bh, col_w, bh * 2.0);
+        pk_vals.push(pk);
+        rms_vals.push(rv);
     }
-    let _ = cr.fill();
+    let denom = (pts - 1) as f64;
+    let draw_poly = |vals: &[f32], min_frac: f64, alpha: f64| {
+        cr.new_path();
+        for (i, &v) in vals.iter().enumerate() {
+            let x = (i as f64 / denom) * track_w;
+            let y = cy - (v as f64).max(min_frac) * amp;
+            if i == 0 {
+                cr.move_to(x, y);
+            } else {
+                cr.line_to(x, y);
+            }
+        }
+        for (i, &v) in vals.iter().enumerate().rev() {
+            let x = (i as f64 / denom) * track_w;
+            let y = cy + (v as f64).max(min_frac) * amp;
+            cr.line_to(x, y);
+        }
+        cr.close_path();
+        set_tl_color(cr, pal.on_accent, alpha);
+        let _ = cr.fill();
+    };
+    draw_poly(&pk_vals, 0.02, 0.36);
+    draw_poly(&rms_vals, 0.015, 0.88);
 }
 
 pub(super) fn draw_timeline_waveform_overlay(
