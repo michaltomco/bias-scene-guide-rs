@@ -1,4 +1,46 @@
 use super::*;
+use crate::icons::UiIcon;
+use crate::ui::kit::{self, ButtonVariant, HelpSpec, Tone, UiClass, UiState};
+use gtk4::pango::EllipsizeMode;
+
+fn make_kit_ctx(a: &App) -> kit::UiKitContext {
+    let ctx = kit::UiKitContext::new(a.theme_registry.clone());
+    ctx.set_help_hook(a.help_ctrl.as_hook());
+    ctx
+}
+
+fn update_part_btn_contents(btn: &Button, text: &str, open: bool, transpose: i32) {
+    let Some(row) = btn.child().and_downcast::<gtk4::Box>() else {
+        return;
+    };
+    if let Some(lbl) = row.first_child().and_downcast::<Label>() {
+        lbl.set_text(text);
+        if let Some(badge) = lbl.next_sibling().and_downcast::<Label>() {
+            if transpose != 0 {
+                badge.set_text(&format!("{:+} st", transpose));
+                badge.set_visible(true);
+            } else {
+                badge.set_visible(false);
+            }
+        }
+    }
+    let _ = open;
+}
+
+fn clamp_tab_settings_scroll(a: &App) {
+    let Some(sbox) = a.tab_settings_box.as_ref() else {
+        return;
+    };
+    if let Some(sw) = sbox.first_child().and_downcast::<ScrolledWindow>() {
+        let win_h = a.win.height();
+        let max_h = if win_h > 0 {
+            (win_h - 210).clamp(110, 260)
+        } else {
+            240
+        };
+        sw.set_max_content_height(max_h);
+    }
+}
 
 pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
     if plan.refresh_status {
@@ -169,11 +211,7 @@ pub(super) fn refresh_tab_follow_btn(a: &App) {
         .map(|tc| !tc.get_auto_follow())
         .unwrap_or(false);
     if let Some(ref b) = a.tab_follow_btn {
-        if detached {
-            b.add_css_class("tab-icon-on");
-        } else {
-            b.remove_css_class("tab-icon-on");
-        }
+        kit::set_state(b, UiState::Active, detached);
     }
     if let Some(ref i) = a.tab_follow_icon {
         i.queue_draw();
@@ -181,8 +219,19 @@ pub(super) fn refresh_tab_follow_btn(a: &App) {
 }
 
 pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
-    let (loaded, score_opt, part_idx, parts_open, settings_open, tcfg, parts_list_opt, transpose) = {
+    let (
+        loaded,
+        score_opt,
+        part_idx,
+        parts_open,
+        settings_open,
+        tcfg,
+        parts_list_opt,
+        transpose,
+        kit_ctx,
+    ) = {
         let a = app.borrow();
+        let ctx = make_kit_ctx(&a);
         let tcfg = a
             .setup_session
             .song()
@@ -198,31 +247,25 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         }
         if let Some(ref sbox) = a.tab_settings_box {
             sbox.set_visible(loaded && a.tabs_settings_open);
+            if loaded && a.tabs_settings_open {
+                clamp_tab_settings_scroll(&a);
+            }
         }
         if let Some(ref pbox) = a.tab_parts_box {
             pbox.set_visible(loaded && a.tab_parts_open);
         }
+        let transpose = a.player.transpose();
         if let Some(ref pb) = a.tab_part_btn {
-            if a.tab_parts_open {
-                pb.add_css_class("tab-on");
-            } else {
-                pb.remove_css_class("tab-on");
-            }
+            kit::set_state(pb, UiState::Active, a.tab_parts_open);
             if let Some(pt) = a.tabs_session.active_part() {
-                pb.set_label(&format!(
-                    "{}. {} {}",
-                    pt.index + 1,
-                    pt.name,
-                    if a.tab_parts_open { "▴" } else { "▾" }
-                ));
+                let text = format!("{}. {}", pt.index + 1, pt.name);
+                update_part_btn_contents(pb, &text, a.tab_parts_open, transpose);
+            } else {
+                update_part_btn_contents(pb, "Part", a.tab_parts_open, transpose);
             }
         }
         if let Some(ref ub) = a.tab_unroll_btn {
-            if tcfg.unroll_repeats {
-                ub.add_css_class("tab-on");
-            } else {
-                ub.remove_css_class("tab-on");
-            }
+            kit::set_state(ub, UiState::Active, tcfg.unroll_repeats);
         }
         if let Some(ref oe) = a.tab_offset_entry
             && RootExt::focus(&a.win)
@@ -256,11 +299,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             b.set_sensitive(has_url);
         }
         if let Some(ref sb) = a.tab_settings_btn {
-            if a.tabs_settings_open {
-                sb.add_css_class("tab-icon-on");
-            } else {
-                sb.remove_css_class("tab-icon-on");
-            }
+            kit::set_state(sb, UiState::Active, a.tabs_settings_open);
         }
         if let Some(ref si) = a.tab_settings_icon {
             si.queue_draw();
@@ -274,7 +313,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             a.tabs_settings_open,
             tcfg,
             a.tab_parts_list.clone(),
-            a.player.transpose(),
+            transpose,
+            ctx,
         )
     };
 
@@ -285,10 +325,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         clear_box(&list);
         for pt in &sc.parts {
             let ib = Button::new();
-            ib.add_css_class("tab-part-item");
-            if pt.index == part_idx {
-                ib.add_css_class("tab-part-active");
-            }
+            kit::add_class(&ib, UiClass::ListRow);
+            kit::set_state(&ib, UiState::Selected, pt.index == part_idx);
             ib.set_focusable(false);
             ib.set_focus_on_click(false);
             let row = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -296,15 +334,29 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 .label(format!("{}. {}", pt.index + 1, pt.name))
                 .xalign(0.0)
                 .hexpand(true)
+                .ellipsize(EllipsizeMode::End)
                 .build();
+            kit::add_class(&nm, UiClass::TextBody);
             row.append(&nm);
             if pt.is_fretted && !pt.tuning_labels.is_empty() {
                 let labels = crate::gp_parser::transpose_tuning_labels(pt, transpose);
                 let meta = Label::builder()
                     .label(crate::gp_parser::format_tuning_short(&labels))
                     .build();
-                meta.add_css_class("tab-part-meta");
+                kit::add_class(&meta, UiClass::TextMono);
+                kit::add_class(&meta, UiClass::TextMuted);
                 row.append(&meta);
+                if transpose != 0 {
+                    let st_badge = kit::pill_label(
+                        &format!("{:+} st", transpose),
+                        Tone::Neutral,
+                        None,
+                        &kit_ctx,
+                    );
+                    kit::add_class(&st_badge, UiClass::TextMono);
+                    kit::add_class(&st_badge, UiClass::TextMuted);
+                    row.append(&st_badge);
+                }
             }
             ib.set_child(Some(&row));
             let app_c = app.clone();
@@ -331,7 +383,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                     .xalign(0.5)
                     .hexpand(true)
                     .build();
-                empty.add_css_class("edit-empty");
+                kit::add_class(&empty, UiClass::EmptyState);
                 abox.append(&empty);
             } else {
                 for anc in &tcfg.sync_anchors {
@@ -349,13 +401,23 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                         .xalign(0.0)
                         .hexpand(true)
                         .build();
-                    lbl.add_css_class("tab-anchor-bar");
+                    kit::add_class(&lbl, UiClass::TextMono);
                     row.append(&lbl);
                     let tl = Label::builder().label(fmt_time_cs(anc.time)).build();
-                    tl.add_css_class("tcode");
+                    kit::add_class(&tl, UiClass::TextMono);
+                    kit::add_class(&tl, UiClass::TextMuted);
                     row.append(&tl);
-                    let del = Button::with_label("×");
-                    del.add_css_class("edit-del");
+                    let del = kit::icon_btn(
+                        UiIcon::Close,
+                        ButtonVariant::FlatIcon,
+                        HelpSpec {
+                            title: "Remove sync anchor",
+                            shortcut: None,
+                            body: None,
+                        },
+                        &kit_ctx,
+                    )
+                    .button;
                     del.set_focusable(false);
                     del.set_focus_on_click(false);
                     let app_d = app.clone();
@@ -499,11 +561,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
             d.set_visible(open);
         }
         if let Some(ref b) = a.tabs_btn {
-            if open {
-                b.add_css_class("tabs-on");
-            } else {
-                b.remove_css_class("tabs-on");
-            }
+            kit::set_state(b, UiState::Active, open);
         }
         if let Some(ref i) = a.tabs_icon {
             i.queue_draw();
@@ -603,19 +661,29 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
 }
 
 pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
+    let (kit_ctx, init_palette) = {
+        let a = app.borrow();
+        (make_kit_ctx(&a), a.theme_registry.palette())
+    };
+
     // Tabs drawer
     let tabs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    tabs_drawer.add_css_class("tabs-drawer");
+    kit::add_class(&tabs_drawer, UiClass::Win);
+    tabs_drawer.set_margin_start(8);
+    tabs_drawer.set_margin_end(8);
+    tabs_drawer.set_margin_top(4);
+    tabs_drawer.set_margin_bottom(6);
     tabs_drawer.set_visible(false);
     let tab_status_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
-    tab_status_lbl.add_css_class("tab-status");
+    kit::add_class(&tab_status_lbl, UiClass::TextBody);
+    kit::set_tone(&tab_status_lbl, Tone::Danger);
     tab_status_lbl.set_visible(false);
     tabs_drawer.append(&tab_status_lbl);
 
     let tab_setup_box = gtk4::Box::new(Orientation::Vertical, 6);
     let su_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let tab_url_setup_entry = Entry::new();
-    tab_url_setup_entry.add_css_class("tab-setup-entry");
+    kit::add_class(&tab_url_setup_entry, UiClass::Input);
     tab_url_setup_entry.set_placeholder_text(Some("Songsterr URL (optional)"));
     tab_url_setup_entry.set_hexpand(true);
     let app_su = app.clone();
@@ -624,18 +692,19 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         RootExt::set_focus(&app_su.borrow().win, None::<&Widget>);
     });
     su_row.append(&tab_url_setup_entry);
-    let setup_open_btn = Button::new();
-    setup_open_btn.add_css_class("tab-icon-btn");
+    let setup_open_btn = kit::icon_btn(
+        UiIcon::ExtLink,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Open Songsterr tab",
+            shortcut: None,
+            body: Some("Open the linked Songsterr page in your browser."),
+        },
+        &kit_ctx,
+    )
+    .button;
     setup_open_btn.set_focusable(false);
     setup_open_btn.set_focus_on_click(false);
-    let su_oi = DrawingArea::new();
-    su_oi.set_content_width(16);
-    su_oi.set_content_height(16);
-    let so_c = setup_open_btn.clone();
-    su_oi.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_extlink_icon(cr, w as f64, h as f64, so_c.is_sensitive())
-    });
-    setup_open_btn.set_child(Some(&su_oi));
     let app_so = app.clone();
     setup_open_btn.connect_clicked(move |_| {
         let url = {
@@ -653,8 +722,17 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
     su_row.append(&setup_open_btn);
     tab_setup_box.append(&su_row);
-    let import_btn = Button::with_label("Choose .gp file");
-    import_btn.add_css_class("tab-import-btn");
+    let import_btn = kit::action_btn(
+        "Choose .gp file",
+        Some(UiIcon::Folder),
+        ButtonVariant::Action,
+        Some(HelpSpec {
+            title: "Import Guitar Pro tab",
+            shortcut: None,
+            body: Some("Attach a .gp, .gpx, .gp5, .gp4, or .gp3 file to this song."),
+        }),
+        &kit_ctx,
+    );
     import_btn.set_focusable(false);
     import_btn.set_focus_on_click(false);
     let app_imp = app.clone();
@@ -664,10 +742,30 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
 
     let tab_loaded_box = gtk4::Box::new(Orientation::Vertical, 6);
     let tab_toolbar = gtk4::Box::new(Orientation::Horizontal, 6);
-    let tab_part_btn = Button::with_label("Part ▾");
-    tab_part_btn.add_css_class("tab-part-btn");
+    kit::add_class(&tab_toolbar, UiClass::TabSubbar);
+
+    let tab_part_btn = Button::new();
+    kit::add_class(&tab_part_btn, UiClass::BtnPill);
     tab_part_btn.set_focusable(false);
     tab_part_btn.set_focus_on_click(false);
+    let part_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    part_row.set_valign(Align::Center);
+    let part_name_lbl = Label::builder()
+        .label("Part")
+        .ellipsize(EllipsizeMode::End)
+        .max_width_chars(24)
+        .xalign(0.0)
+        .build();
+    kit::add_class(&part_name_lbl, UiClass::TextBody);
+    let part_st_badge = kit::pill_label("0 st", Tone::Neutral, None, &kit_ctx);
+    kit::add_class(&part_st_badge, UiClass::TextMono);
+    kit::add_class(&part_st_badge, UiClass::TextMuted);
+    part_st_badge.set_visible(false);
+    let part_chev = kit::IconView::new(UiIcon::ChevronDown, 12, &kit_ctx.registry);
+    part_row.append(&part_name_lbl);
+    part_row.append(&part_st_badge);
+    part_row.append(&part_chev.area);
+    tab_part_btn.set_child(Some(&part_row));
     let app_ptb = app.clone();
     tab_part_btn.connect_clicked(move |_| {
         let open_now = {
@@ -688,8 +786,17 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
     tab_toolbar.append(&tab_part_btn);
 
-    let tab_loop_btn = Button::with_label("Pick Loop");
-    tab_loop_btn.add_css_class("tab-small-btn");
+    let tab_loop_btn = kit::action_btn(
+        "Pick Loop",
+        None,
+        ButtonVariant::Action,
+        Some(HelpSpec {
+            title: "Pick loop range",
+            shortcut: None,
+            body: Some("Select start and end bars or beats directly on the tab timeline."),
+        }),
+        &kit_ctx,
+    );
     tab_loop_btn.set_focusable(false);
     tab_loop_btn.set_focus_on_click(false);
     let app_tlb = app.clone();
@@ -700,8 +807,17 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
     tab_toolbar.append(&tab_loop_btn);
 
-    let tab_loop_clear_btn = Button::with_label("✕");
-    tab_loop_clear_btn.add_css_class("tab-small-btn");
+    let tab_loop_clear_btn = kit::icon_btn(
+        UiIcon::Close,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Clear active loop",
+            shortcut: None,
+            body: None,
+        },
+        &kit_ctx,
+    )
+    .button;
     tab_loop_clear_btn.set_visible(false);
     tab_loop_clear_btn.set_focusable(false);
     tab_loop_clear_btn.set_focus_on_click(false);
@@ -715,24 +831,20 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     spacer.set_hexpand(true);
     tab_toolbar.append(&spacer);
 
-    let tab_follow_btn = Button::new();
-    tab_follow_btn.add_css_class("tab-icon-btn");
+    let follow_ib = kit::icon_btn(
+        UiIcon::Follow,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Auto-follow playhead",
+            shortcut: None,
+            body: Some("Re-attach automatic scrolling to the active playback bar."),
+        },
+        &kit_ctx,
+    );
+    let tab_follow_btn = follow_ib.button;
     tab_follow_btn.set_focusable(false);
     tab_follow_btn.set_focus_on_click(false);
-    let tab_follow_icon = DrawingArea::new();
-    tab_follow_icon.set_content_width(16);
-    tab_follow_icon.set_content_height(16);
-    let app_fi = app.clone();
-    tab_follow_icon.set_draw_func(move |_da, cr, w, h| {
-        let det = app_fi
-            .borrow()
-            .tab_canvas
-            .as_ref()
-            .map(|tc| !tc.get_auto_follow())
-            .unwrap_or(false);
-        icons::draw_follow_icon(cr, w as f64, h as f64, det);
-    });
-    tab_follow_btn.set_child(Some(&tab_follow_icon));
+    let tab_follow_icon = follow_ib.icon.area;
     let app_fc = app.clone();
     tab_follow_btn.connect_clicked(move |_| {
         let a = app_fc.borrow();
@@ -743,18 +855,19 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
     tab_toolbar.append(&tab_follow_btn);
 
-    let tab_open_url_btn = Button::new();
-    tab_open_url_btn.add_css_class("tab-icon-btn");
+    let tab_open_url_btn = kit::icon_btn(
+        UiIcon::ExtLink,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Open Songsterr tab",
+            shortcut: None,
+            body: Some("Open the linked Songsterr page in your browser."),
+        },
+        &kit_ctx,
+    )
+    .button;
     tab_open_url_btn.set_focusable(false);
     tab_open_url_btn.set_focus_on_click(false);
-    let tou_i = DrawingArea::new();
-    tou_i.set_content_width(16);
-    tou_i.set_content_height(16);
-    let tou_c = tab_open_url_btn.clone();
-    tou_i.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_extlink_icon(cr, w as f64, h as f64, tou_c.is_sensitive())
-    });
-    tab_open_url_btn.set_child(Some(&tou_i));
     let app_ou = app.clone();
     tab_open_url_btn.connect_clicked(move |_| {
         let url = {
@@ -772,18 +885,20 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
     tab_toolbar.append(&tab_open_url_btn);
 
-    let tab_settings_btn = Button::new();
-    tab_settings_btn.add_css_class("tab-icon-btn");
+    let settings_ib = kit::icon_btn(
+        UiIcon::Gear,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Tab settings",
+            shortcut: None,
+            body: Some("Offset, repeat unroll, sync anchors, and Guitar Pro file actions."),
+        },
+        &kit_ctx,
+    );
+    let tab_settings_btn = settings_ib.button;
     tab_settings_btn.set_focusable(false);
     tab_settings_btn.set_focus_on_click(false);
-    let tab_settings_icon = DrawingArea::new();
-    tab_settings_icon.set_content_width(16);
-    tab_settings_icon.set_content_height(16);
-    let app_si = app.clone();
-    tab_settings_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_gear_icon(cr, w as f64, h as f64, app_si.borrow().tabs_settings_open);
-    });
-    tab_settings_btn.set_child(Some(&tab_settings_icon));
+    let tab_settings_icon = settings_ib.icon.area;
     let app_sc_b = app.clone();
     tab_settings_btn.connect_clicked(move |_| {
         let open_now = {
@@ -807,14 +922,13 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
 
     // Floating Part picker overlay
     let tab_parts_box = gtk4::Box::new(Orientation::Vertical, 0);
-    tab_parts_box.add_css_class("tab-parts-box");
+    kit::add_class(&tab_parts_box, UiClass::PopoverFrame);
     tab_parts_box.set_halign(Align::Start);
     tab_parts_box.set_valign(Align::Start);
     tab_parts_box.set_margin_top(2);
     tab_parts_box.set_size_request(260, -1);
     tab_parts_box.set_visible(false);
     let tp_scroll = ScrolledWindow::new();
-    tp_scroll.add_css_class("edit-scroll");
     tp_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     tp_scroll.set_overlay_scrolling(true);
     tp_scroll.set_kinetic_scrolling(false);
@@ -826,18 +940,30 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     tp_scroll.set_child(Some(&tab_parts_list));
     tab_parts_box.append(&tp_scroll);
 
-    // Floating Settings overlay
-    let tab_settings_box = gtk4::Box::new(Orientation::Vertical, 6);
-    tab_settings_box.add_css_class("tab-settings-box");
+    // Bounded scrollable floating Settings overlay (prevents Sync Anchors clipping at 420px height)
+    let tab_settings_box = gtk4::Box::new(Orientation::Vertical, 0);
+    kit::add_class(&tab_settings_box, UiClass::PopoverFrame);
     tab_settings_box.set_halign(Align::Fill);
     tab_settings_box.set_valign(Align::Start);
     tab_settings_box.set_margin_top(2);
     tab_settings_box.set_margin_start(4);
     tab_settings_box.set_margin_end(4);
     tab_settings_box.set_visible(false);
+
+    let ts_scroll = ScrolledWindow::new();
+    ts_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    ts_scroll.set_overlay_scrolling(true);
+    ts_scroll.set_kinetic_scrolling(false);
+    ts_scroll.set_propagate_natural_height(true);
+    ts_scroll.set_max_content_height(240);
+    ts_scroll.set_focusable(false);
+    let ts_inner = gtk4::Box::new(Orientation::Vertical, 6);
+    ts_scroll.set_child(Some(&ts_inner));
+    tab_settings_box.append(&ts_scroll);
+
     let sr_a = gtk4::Box::new(Orientation::Horizontal, 4);
     let tab_url_entry = Entry::new();
-    tab_url_entry.add_css_class("tab-setup-entry");
+    kit::add_class(&tab_url_entry, UiClass::Input);
     tab_url_entry.set_placeholder_text(Some("Songsterr URL (optional)"));
     tab_url_entry.set_hexpand(true);
     let app_tu = app.clone();
@@ -846,45 +972,72 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         RootExt::set_focus(&app_tu.borrow().win, None::<&Widget>);
     });
     sr_a.append(&tab_url_entry);
-    let rep_btn = Button::with_label("Replace .gp");
-    rep_btn.add_css_class("tab-small-btn");
+    let rep_btn = kit::action_btn(
+        "Replace .gp",
+        Some(UiIcon::Folder),
+        ButtonVariant::Action,
+        Some(HelpSpec {
+            title: "Replace Guitar Pro file",
+            shortcut: None,
+            body: None,
+        }),
+        &kit_ctx,
+    );
     rep_btn.set_focusable(false);
     rep_btn.set_focus_on_click(false);
     let app_rep = app.clone();
     rep_btn.connect_clicked(move |_| open_tab_file_dialog(&app_rep));
     sr_a.append(&rep_btn);
-    let rm_btn = Button::with_label("×");
-    rm_btn.add_css_class("edit-del");
-    rm_btn.set_focusable(false);
-    rm_btn.set_focus_on_click(false);
     let app_rm = app.clone();
-    rm_btn.connect_clicked(move |_| {
-        {
-            let mut a = app_rm.borrow_mut();
-            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
-                match a.catalog.remove_song_tab_file(&slug) {
-                    Ok(updated) => {
-                        if let Some(sm) = a.setup_session.song_mut() {
-                            sm.tabs = updated;
+    let rm_confirm = kit::confirm_btn(
+        "Delete",
+        "Confirm?",
+        Some(UiIcon::Trash),
+        Some(HelpSpec {
+            title: "Remove Guitar Pro file",
+            shortcut: None,
+            body: Some("Detaches the .gp tab from this song."),
+        }),
+        &kit_ctx,
+        move || {
+            {
+                let mut a = app_rm.borrow_mut();
+                if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
+                    match a.catalog.remove_song_tab_file(&slug) {
+                        Ok(updated) => {
+                            if let Some(sm) = a.setup_session.song_mut() {
+                                sm.tabs = updated;
+                            }
+                            set_tab_status(&a, "");
+                            load_song_tabs_state(&mut a, true);
                         }
-                        set_tab_status(&a, "");
-                        load_song_tabs_state(&mut a, true);
-                    }
-                    Err(e) => {
-                        eprintln!("failed to remove tab file for '{}': {e}", slug);
-                        set_tab_status(&a, &format!("Failed to remove tab: {e}"));
+                        Err(e) => {
+                            eprintln!("failed to remove tab file for '{}': {e}", slug);
+                            set_tab_status(&a, &format!("Failed to remove tab: {e}"));
+                        }
                     }
                 }
             }
-        }
-        refresh_tabs_widgets(&app_rm);
-    });
-    sr_a.append(&rm_btn);
-    tab_settings_box.append(&sr_a);
+            refresh_tabs_widgets(&app_rm);
+        },
+    );
+    rm_confirm.button.set_focusable(false);
+    rm_confirm.button.set_focus_on_click(false);
+    sr_a.append(&rm_confirm.button);
+    ts_inner.append(&sr_a);
 
     let sr_b = gtk4::Box::new(Orientation::Horizontal, 6);
-    let tab_unroll_btn = Button::with_label("Unroll");
-    tab_unroll_btn.add_css_class("tab-small-btn");
+    let tab_unroll_btn = kit::action_btn(
+        "Unroll",
+        None,
+        ButtonVariant::Action,
+        Some(HelpSpec {
+            title: "Unroll repeats",
+            shortcut: None,
+            body: Some("Expand repeat signs linearly across the timeline."),
+        }),
+        &kit_ctx,
+    );
     tab_unroll_btn.set_focusable(false);
     tab_unroll_btn.set_focus_on_click(false);
     let app_un = app.clone();
@@ -911,19 +1064,26 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         refresh_tabs_widgets(&app_un);
     });
     sr_b.append(&tab_unroll_btn);
-    let off_lbl = Label::builder()
-        .label("OFFSET")
-        .xalign(1.0)
-        .hexpand(true)
-        .build();
-    off_lbl.add_css_class("edit-hdr");
+    let off_lbl = kit::section_header("OFFSET");
+    off_lbl.set_xalign(1.0);
+    off_lbl.set_hexpand(true);
     sr_b.append(&off_lbl);
-    let off_minus = Button::with_label("−");
-    off_minus.add_css_class("loop-nudge");
+    let off_minus = kit::icon_btn(
+        UiIcon::Minus,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Decrease tab offset",
+            shortcut: None,
+            body: None,
+        },
+        &kit_ctx,
+    )
+    .button;
     off_minus.set_focusable(false);
     off_minus.set_focus_on_click(false);
     let tab_offset_entry = Entry::new();
-    tab_offset_entry.add_css_class("edit-time");
+    kit::add_class(&tab_offset_entry, UiClass::Input);
+    kit::add_class(&tab_offset_entry, UiClass::TextMono);
     tab_offset_entry.set_width_chars(7);
     EditableExt::set_alignment(&tab_offset_entry, 0.5);
     let app_oe = app.clone();
@@ -931,8 +1091,17 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         commit_tab_offset(&app_oe, &e.text());
         RootExt::set_focus(&app_oe.borrow().win, None::<&Widget>);
     });
-    let off_plus = Button::with_label("+");
-    off_plus.add_css_class("loop-nudge");
+    let off_plus = kit::icon_btn(
+        UiIcon::Plus,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Increase tab offset",
+            shortcut: None,
+            body: None,
+        },
+        &kit_ctx,
+    )
+    .button;
     off_plus.set_focusable(false);
     off_plus.set_focus_on_click(false);
     let app_om = app.clone();
@@ -952,18 +1121,23 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     sr_b.append(&off_minus);
     sr_b.append(&tab_offset_entry);
     sr_b.append(&off_plus);
-    tab_settings_box.append(&sr_b);
+    ts_inner.append(&sr_b);
 
     let anc_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let anc_l = Label::builder()
-        .label("SYNC ANCHORS")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    anc_l.add_css_class("edit-hdr");
+    let anc_l = kit::section_header("SYNC ANCHORS");
+    anc_l.set_hexpand(true);
     anc_hdr.append(&anc_l);
-    let anc_add = Button::with_label("+");
-    anc_add.add_css_class("loop-nudge");
+    let anc_add = kit::icon_btn(
+        UiIcon::Plus,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Add sync anchor",
+            shortcut: None,
+            body: Some("Pin the active bar to the current playback time."),
+        },
+        &kit_ctx,
+    )
+    .button;
     anc_add.set_focusable(false);
     anc_add.set_focus_on_click(false);
     let app_aa = app.clone();
@@ -1000,15 +1174,14 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         refresh_tabs_widgets(&app_aa);
     });
     anc_hdr.append(&anc_add);
-    tab_settings_box.append(&anc_hdr);
+    ts_inner.append(&anc_hdr);
     let tab_anchors_box = gtk4::Box::new(Orientation::Vertical, 4);
-    tab_settings_box.append(&tab_anchors_box);
+    ts_inner.append(&tab_anchors_box);
 
     let tab_frame = gtk4::Box::new(Orientation::Vertical, 0);
-    tab_frame.add_css_class("tab-frame");
+    kit::add_class(&tab_frame, UiClass::Card);
     tab_frame.set_vexpand(true);
     let tabs_scroll = ScrolledWindow::new();
-    tabs_scroll.add_css_class("edit-scroll");
     tabs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     tabs_scroll.set_overlay_scrolling(true);
     tabs_scroll.set_kinetic_scrolling(false);
@@ -1041,6 +1214,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             }
         },
     );
+    tab_canvas.set_palette(init_palette);
     let app_bp = app.clone();
     tab_canvas.set_beat_pick_handler(move |pick| {
         handle_tab_beat_pick(&app_bp, pick);

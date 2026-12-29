@@ -1327,13 +1327,28 @@ pub(super) fn apply_live_theme_palette(
     let mut combined_css = crate::theme::build_app_css(&palette);
     combined_css.push('\n');
     combined_css.push_str(LEGACY_APP_CSS);
-    let (provider, registry) = {
+    let (provider, registry, tab_canvas, rec_tab_canvas, rec_waveform) = {
         let a = app.borrow();
-        (a.css_provider.clone(), a.theme_registry.clone())
+        (
+            a.css_provider.clone(),
+            a.theme_registry.clone(),
+            a.tab_canvas.clone(),
+            a.rec_tab_canvas.clone(),
+            a.rec_waveform.clone(),
+        )
     };
     if let Some(css) = provider {
         #[allow(clippy::disallowed_methods, deprecated)] // Sole runtime CssProvider seam.
         css.load_from_data(&combined_css);
+    }
+    if let Some(tc) = tab_canvas {
+        tc.set_palette(palette.clone());
+    }
+    if let Some(rtc) = rec_tab_canvas {
+        rtc.set_palette(palette.clone());
+    }
+    if let Some(rw) = rec_waveform {
+        rw.set_palette(palette.clone());
     }
     registry.set_palette(palette);
 }

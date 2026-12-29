@@ -141,12 +141,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-scene-dot.sc-on-16 { background: #a8d694; color: #141414; }
 .tabs-btn.tabs-on { background: #ea9e24; color: #141414; }
 .tabs-btn.tabs-on:hover { background: #f0ab3a; color: #141414; }
-.tabs-drawer { background: #161616; border-radius: 8px; padding: 8px 10px; }
-.tab-frame { background: #161616; border: 1px solid #262626; border-radius: 6px; }
-.tab-icon-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 26px; min-height: 26px; padding: 0; }
-.tab-icon-btn:hover { background: #383838; color: #efefef; }
-.tab-icon-btn:disabled { background: #222222; color: #555555; }
-.tab-icon-btn.tab-icon-on { background: #ea9e24; color: #141414; }
 .tab-part-btn { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 600 12px sans-serif; min-height: 26px; padding: 0 10px; box-shadow: none; }
 .tab-part-btn:hover { background: #2d2d2d; border-color: #484848; }
 .tab-part-btn.tab-on { background: #ea9e24; color: #141414; border-color: #ea9e24; }
@@ -154,20 +148,13 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .tab-part-item { background: #262626; color: #cfcfcf; border-radius: 5px; font: 600 11px sans-serif; min-height: 24px; padding: 0 8px; }
 .tab-part-item:hover { background: #333333; color: #efefef; }
 .tab-part-item.tab-part-active { background: #ea9e24; color: #141414; }
-.tab-part-meta { font: 600 10px monospace; color: #888888; }
-.tab-part-item.tab-part-active .tab-part-meta { color: #2a2010; }
 .tab-setup-entry { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 12px sans-serif; min-height: 26px; padding: 0 8px; caret-color: #ea9e24; outline: none; box-shadow: none; }
 .tab-setup-entry:focus-within { border-color: #ea9e24; outline: none; box-shadow: none; }
 .tab-setup-entry > text { outline: none; }
 .tab-setup-entry > text > selection, .tab-setup-entry selection { background-color: #ea9e24; color: #141414; }
-.tab-import-btn { background: #2c2c2c; color: #efefef; border-radius: 6px; font: 600 12px sans-serif; min-height: 28px; padding: 0 12px; }
-.tab-import-btn:hover { background: #383838; }
 .tab-small-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font: 600 11px sans-serif; min-height: 26px; padding: 0 8px; }
 .tab-small-btn:hover { background: #383838; color: #efefef; }
 .tab-small-btn.tab-on { background: #ea9e24; color: #141414; }
-.tab-settings-box { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65); }
-.tab-anchor-bar { font: 600 11px monospace; color: #cfcfcf; }
-.tab-status { font: 11px sans-serif; color: #eb5752; }
 .width-preset { background: #262626; color: #b0b0b0; border-radius: 6px; font: 600 11px monospace; min-height: 24px; padding: 0 6px; }
 .width-preset:hover { background: #333333; color: #efefef; }
 .width-preset.width-preset-on { background: #ea9e24; color: #141414; }
@@ -223,7 +210,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rec-pills-scroll scrollbar trough { background: transparent; border: none; box-shadow: none; min-height: 4px; }
 .rec-pills-scroll scrollbar slider, .rec-pills-scroll scrollbar.hovering slider, .rec-pills-scroll scrollbar.dragging slider { background: #484848; border: none; border-radius: 99px; min-height: 3px; min-width: 20px; margin: 1px 0; transition: none; }
 .rec-pills-scroll overshoot, .rec-pills-scroll undershoot { background: none; border: none; box-shadow: none; }
-.rec-waveform { background: #161616; border: 1px solid #2b2b2b; border-radius: 6px; }
 .rec-rec-btn { background: #2d4c73; color: #efefef; border-radius: 6px; font: 700 12px sans-serif; min-height: 28px; padding: 0 12px; }
 .rec-rec-btn:hover { background: #385e8c; }
 .rec-rec-btn.rec-live { background: #eb5752; color: #141414; }
