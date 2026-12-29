@@ -1026,14 +1026,16 @@ pub(super) fn build_player(
     bias_ctrl_row.append(&bias_preset_btn);
     bias_frame.zone_1.append(&bias_ctrl_row);
 
+    let bias_presets_menu = gtk4::Box::new(Orientation::Vertical, 0);
+    bias_presets_menu.set_visible(false);
+    wire_floating_submenu_motion(app, ToolbarDropdown::BiasSound, &bias_presets_menu);
     let bias_presets_scroll = ScrolledWindow::new();
     bias_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     bias_presets_scroll.set_propagate_natural_height(true);
     bias_presets_scroll.set_max_content_height(210);
-    bias_presets_scroll.set_visible(false);
     let bias_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
     bias_presets_scroll.set_child(Some(&bias_presets_box));
-    bias_frame.zone_1.append(&bias_presets_scroll);
+    bias_presets_menu.append(&bias_presets_scroll);
 
     // Zone 2: Instrument volume slider (0–150%)
     let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -1160,47 +1162,28 @@ pub(super) fn build_player(
     );
     bias_frame.zone_3.append(&bias_sink_toggle_btn);
 
+    let bias_sinks_menu = gtk4::Box::new(Orientation::Vertical, 0);
+    bias_sinks_menu.set_visible(false);
+    wire_floating_submenu_motion(app, ToolbarDropdown::BiasSound, &bias_sinks_menu);
     let bias_sinks_scroll = ScrolledWindow::new();
     bias_sinks_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     bias_sinks_scroll.set_propagate_natural_height(true);
     bias_sinks_scroll.set_max_content_height(160);
-    bias_sinks_scroll.set_visible(false);
     let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 3);
     bias_sinks_scroll.set_child(Some(&bias_sinks_box));
-    bias_frame.zone_3.append(&bias_sinks_scroll);
+    bias_sinks_menu.append(&bias_sinks_scroll);
 
     {
         let app_bp = app.clone();
-        let bps = bias_presets_scroll.clone();
-        let bpb = bias_preset_btn.clone();
-        let bss = bias_sinks_scroll.clone();
-        let bsb = bias_sink_toggle_btn.clone();
         bias_preset_btn.connect_clicked(move |_| {
-            let show = !bps.is_visible();
-            bps.set_visible(show);
-            kit::set_state(&bpb, kit::UiState::Active, show);
-            if show {
-                bss.set_visible(false);
-                kit::set_state(&bsb, kit::UiState::Active, false);
-            }
-            reposition_open_toolbar_dropdowns(&app_bp.borrow());
+            rebuild_bias_presets(&app_bp);
+            toggle_floating_submenu(&app_bp, FloatingSubmenu::BiasPresets);
         });
     }
     {
         let app_bs = app.clone();
-        let bss = bias_sinks_scroll.clone();
-        let bsb = bias_sink_toggle_btn.clone();
-        let bps = bias_presets_scroll.clone();
-        let bpb = bias_preset_btn.clone();
         bias_sink_toggle_btn.connect_clicked(move |_| {
-            let show = !bss.is_visible();
-            bss.set_visible(show);
-            kit::set_state(&bsb, kit::UiState::Active, show);
-            if show {
-                bps.set_visible(false);
-                kit::set_state(&bpb, kit::UiState::Active, false);
-            }
-            reposition_open_toolbar_dropdowns(&app_bs.borrow());
+            toggle_floating_submenu(&app_bs, FloatingSubmenu::BiasSinks);
         });
     }
 
@@ -1737,9 +1720,11 @@ pub(super) fn build_player(
         a.shell_ui.metro_power_icon = Some(metro_power_icon);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
         a.shell_ui.bias_preset_btn = Some(bias_preset_btn);
+        a.shell_ui.bias_presets_menu = Some(bias_presets_menu);
         a.shell_ui.bias_presets_scroll = Some(bias_presets_scroll);
         a.shell_ui.bias_sink_toggle_btn = Some(bias_sink_toggle_btn);
         a.shell_ui.bias_sink_toggle_lbl = Some(bias_sink_toggle_lbl);
+        a.shell_ui.bias_sinks_menu = Some(bias_sinks_menu);
         a.shell_ui.bias_sinks_scroll = Some(bias_sinks_scroll);
         a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);
         a.shell_ui.compact_overflow_icon = Some(compact_overflow_icon);

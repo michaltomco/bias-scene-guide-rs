@@ -252,9 +252,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         let settings_open = a.dropdowns.is_open(ToolbarDropdown::TabSettings);
         let parts_open = a
             .shell_ui
-            .tab_parts_scroll
+            .tab_parts_menu
             .as_ref()
-            .is_some_and(|s| s.is_visible());
+            .is_some_and(|m| m.is_visible());
         if loaded && settings_open {
             clamp_tab_settings_scroll(&a);
         }
@@ -358,15 +358,15 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 {
                     let mut a = app_c.borrow_mut();
                     select_active_tabs_part(&mut a, pi);
-                    if let Some(ref sc) = a.shell_ui.tab_parts_scroll {
-                        sc.set_visible(false);
+                    if let Some(ref m) = a.shell_ui.tab_parts_menu {
+                        m.set_visible(false);
                     }
                     if let Some(ref tb) = a.shell_ui.tab_part_toggle_btn {
                         kit::set_state(tb, UiState::Active, false);
                     }
                 }
                 refresh_tabs_widgets(&app_c);
-                reposition_open_toolbar_dropdowns(&app_c.borrow());
+                notify_dropdown_focus_leave(&app_c, ToolbarDropdown::TabSettings);
             });
             list.append(&ib);
         }
@@ -695,26 +695,24 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     );
     tab_parts_section.append(&tab_part_toggle_btn);
 
+    let tab_parts_menu = gtk4::Box::new(Orientation::Vertical, 0);
+    tab_parts_menu.set_visible(false);
+    wire_floating_submenu_motion(app, ToolbarDropdown::TabSettings, &tab_parts_menu);
     let tp_scroll = ScrolledWindow::new();
     tp_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     tp_scroll.set_overlay_scrolling(true);
     tp_scroll.set_kinetic_scrolling(false);
     tp_scroll.set_propagate_natural_height(true);
-    tp_scroll.set_max_content_height(150);
+    tp_scroll.set_max_content_height(180);
     tp_scroll.set_focusable(false);
-    tp_scroll.set_visible(false);
     let tab_parts_list = gtk4::Box::new(Orientation::Vertical, 3);
     tab_parts_list.set_margin_end(4);
     tp_scroll.set_child(Some(&tab_parts_list));
-    tab_parts_section.append(&tp_scroll);
+    tab_parts_menu.append(&tp_scroll);
     {
         let app_tp = app.clone();
-        let sc_c = tp_scroll.clone();
-        let btn_c = tab_part_toggle_btn.clone();
         tab_part_toggle_btn.connect_clicked(move |_| {
-            let show = !sc_c.is_visible();
-            sc_c.set_visible(show);
-            kit::set_state(&btn_c, UiState::Active, show);
+            toggle_floating_submenu(&app_tp, FloatingSubmenu::TabParts);
             refresh_tabs_widgets(&app_tp);
             reposition_open_toolbar_dropdowns(&app_tp.borrow());
         });
@@ -940,6 +938,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.tabs_scroll = Some(tabs_scroll);
         a.tab_canvas = Some(tab_canvas);
         a.shell_ui.tab_parts_section = Some(tab_parts_section);
+        a.shell_ui.tab_parts_menu = Some(tab_parts_menu);
         a.shell_ui.tab_parts_scroll = Some(tp_scroll);
         a.shell_ui.tab_part_toggle_btn = Some(tab_part_toggle_btn);
         a.shell_ui.tab_part_lbl = Some(tab_part_lbl);

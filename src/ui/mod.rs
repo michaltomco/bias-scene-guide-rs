@@ -166,10 +166,13 @@ struct ShellUiWidgets {
     metro_power_icon: Option<kit::IconView>,
     bias_preset_chip: Option<Label>,
     bias_preset_btn: Option<Button>,
+    bias_presets_menu: Option<gtk4::Box>,
     bias_presets_scroll: Option<ScrolledWindow>,
     bias_sink_toggle_btn: Option<Button>,
     bias_sink_toggle_lbl: Option<Label>,
+    bias_sinks_menu: Option<gtk4::Box>,
     bias_sinks_scroll: Option<ScrolledWindow>,
+    tab_parts_menu: Option<gtk4::Box>,
     tab_parts_scroll: Option<ScrolledWindow>,
     tab_part_toggle_btn: Option<Button>,
     tab_part_lbl: Option<Label>,
@@ -1010,8 +1013,8 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                 if let Some(ref lbl) = a.shell_ui.bias_sink_toggle_lbl {
                     lbl.set_text(&chosen_label);
                 }
-                if let Some(ref sc) = a.shell_ui.bias_sinks_scroll {
-                    sc.set_visible(false);
+                if let Some(ref m) = a.shell_ui.bias_sinks_menu {
+                    m.set_visible(false);
                 }
                 if let Some(ref tb) = a.shell_ui.bias_sink_toggle_btn {
                     kit::set_state(tb, kit::UiState::Active, false);
@@ -1020,7 +1023,7 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                     .request_switch_output(target_sink.clone(), true, true);
                 a.inst_audio.request_refresh();
             }
-            reposition_open_toolbar_dropdowns(&app_c.borrow());
+            notify_dropdown_focus_leave(&app_c, ToolbarDropdown::BiasSound);
             schedule_prefs_save(&app_c, true);
         });
         container.append(&btn);
@@ -2409,6 +2412,17 @@ fn render_song_info(
             let spec = dd.spec();
             configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align);
         }
+    }
+    // Mount floating sub-menus AFTER parent popovers so they stack above them in Z-order.
+    for menu in [
+        app.borrow().shell_ui.bias_presets_menu.clone(),
+        app.borrow().shell_ui.bias_sinks_menu.clone(),
+        app.borrow().shell_ui.tab_parts_menu.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        configure_floating_dropdown(&card_overlay, &menu, 0, DropdownAlign::Start);
     }
 
     {

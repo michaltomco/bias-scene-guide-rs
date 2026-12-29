@@ -413,11 +413,21 @@ pub fn run(
             close_overflow,
             close_rec_parts,
             close_pl_queue,
+            close_submenus,
             unfocus,
         ) = {
             let a = app_wc.borrow();
             let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
             let p_ref = picked.as_ref();
+            let csub: Vec<FloatingSubmenu> = FloatingSubmenu::ALL
+                .into_iter()
+                .filter(|&sm| {
+                    let (btn_opt, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
+                    menu_opt.as_ref().is_some_and(|m| m.is_visible())
+                        && !is_descendant(p_ref, btn_opt.as_ref().map(|w| w.upcast_ref()))
+                        && !is_descendant(p_ref, menu_opt.as_ref().map(|w| w.upcast_ref()))
+                })
+                .collect();
             let cs = a.songs_open
                 && !is_descendant(p_ref, a.songs_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.songs_drawer.as_ref().map(|w| w.upcast_ref()));
@@ -462,9 +472,12 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cdd, cov, crp, cpq, uf)
+            (picked, cs, cdd, cov, crp, cpq, csub, uf)
         };
         let _ = picked;
+        for sm in close_submenus {
+            set_floating_submenu_open(&app_wc, sm, false);
+        }
         if close_pl_queue {
             set_playlist_queue_open(&app_wc, false);
         }
@@ -577,6 +590,9 @@ pub fn run(
             if a_snap.0 {
                 app_k.borrow_mut().rec_tab_parts_open = false;
                 refresh_rec_tabs(&app_k);
+                return glib::Propagation::Stop;
+            }
+            if close_all_floating_submenus(&app_k) {
                 return glib::Propagation::Stop;
             }
             if let Some(dd) = a_snap.1 {
@@ -1278,6 +1294,23 @@ pub fn run(
             }
             "bias" | "bias-sound" => {
                 set_toolbar_dropdown_open(&app, ToolbarDropdown::BiasSound, true)
+            }
+            "bias-presets" => {
+                set_toolbar_dropdown_open(&app, ToolbarDropdown::BiasSound, true);
+                let app_sub = app.clone();
+                glib::idle_add_local_once(move || {
+                    rebuild_bias_presets(&app_sub);
+                    set_floating_submenu_open(&app_sub, FloatingSubmenu::BiasPresets, true);
+                });
+            }
+            "tabs-parts" => {
+                set_toolbar_dropdown_open(&app, ToolbarDropdown::TabSettings, true);
+                let app_sub = app.clone();
+                glib::idle_add_local_once(move || {
+                    set_floating_submenu_open(&app_sub, FloatingSubmenu::TabParts, true);
+                    refresh_tabs_widgets(&app_sub);
+                    reposition_open_toolbar_dropdowns(&app_sub.borrow());
+                });
             }
             "metronome" => show_toolbar_dropdown(&app, ToolbarDropdown::Metronome, true),
             "tuner" => show_toolbar_dropdown(&app, ToolbarDropdown::Tuner, true),
