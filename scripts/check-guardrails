@@ -19,6 +19,7 @@ PURE_DOMAIN_MODULES=(
   "src/recall_buffer.rs"
   "src/repertoire.rs"
   "src/setup_session.rs"
+  "src/tab_sync.rs"
   "src/tabs_session.rs"
   "src/toolbar_dropdowns.rs"
 )

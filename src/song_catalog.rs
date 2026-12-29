@@ -1544,6 +1544,58 @@ impl SongCatalog {
         })
     }
 
+    pub fn song_track_paths(&self, slug: &str) -> BTreeMap<String, PathBuf> {
+        self.with_raw(|raw| {
+            let synth = json!({ "slug": slug });
+            let entry = find_song_entry(raw, slug).unwrap_or(&synth);
+            discover_song_tracks(&self.songs_dir, entry)
+                .into_iter()
+                .map(|(k, v)| (k, PathBuf::from(v)))
+                .collect()
+        })
+    }
+
+    pub fn apply_tabs_calibration(
+        &mut self,
+        slug: &str,
+        offset: f64,
+        sync_anchors: Vec<SyncAnchor>,
+        default_part: Option<usize>,
+    ) -> io::Result<TabsCfg> {
+        let off = (offset * 100.0).round() / 100.0;
+        let mut dedup: BTreeMap<(i32, i32), SyncAnchor> = BTreeMap::new();
+        for a in sync_anchors {
+            if !a.time.is_finite() {
+                continue;
+            }
+            let norm_a = SyncAnchor {
+                bar: a.bar,
+                pass: a.pass.max(1),
+                time: (a.time * 100.0).round() / 100.0,
+            };
+            dedup.insert((norm_a.bar, norm_a.pass), norm_a);
+        }
+        let normalized: Vec<SyncAnchor> = dedup.into_values().collect();
+        self.mutate_tabs(slug, |tc| {
+            let mut dirty = false;
+            if (tc.offset - off).abs() >= 1e-4 {
+                tc.offset = off;
+                dirty = true;
+            }
+            if tc.sync_anchors != normalized {
+                tc.sync_anchors = normalized.clone();
+                dirty = true;
+            }
+            if let Some(dp) = default_part
+                && tc.default_part != Some(dp)
+            {
+                tc.default_part = Some(dp);
+                dirty = true;
+            }
+            dirty
+        })
+    }
+
     pub fn update_tabs_offset(&mut self, slug: &str, offset: f64) -> io::Result<TabsCfg> {
         let off = (offset * 100.0).round() / 100.0;
         self.mutate_tabs(slug, |tc| {
@@ -6771,6 +6823,86 @@ mod song_picker_projection_tests {
             .expect("schism in repertoire");
         assert_eq!(schism.loops.len(), 1);
         assert_eq!(schism.loops[0].mastery, MasteryState::Learned);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_apply_tabs_calibration_and_clear() {
+        let dir = mk_temp_dir("apply_tabs_calibration");
+        let (songs_file, songs_dir) = crate::song_catalog::tests::seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        let before = catalog.song_tabs_cfg("schism");
+        let updated = catalog
+            .apply_tabs_calibration(
+                "schism",
+                1.236,
+                vec![
+                    SyncAnchor {
+                        bar: 20,
+                        pass: 0,
+                        time: 45.678,
+                    },
+                    SyncAnchor {
+                        bar: 1,
+                        pass: 1,
+                        time: 2.344,
+                    },
+                    SyncAnchor {
+                        bar: 20,
+                        pass: 1,
+                        time: 45.9,
+                    },
+                ],
+                Some(2),
+            )
+            .expect("apply calibration");
+
+        assert!((updated.offset - 1.24).abs() < 1e-6);
+        assert_eq!(updated.default_part, Some(2));
+        assert_eq!(updated.file, before.file);
+        assert_eq!(updated.songsterr_url, before.songsterr_url);
+        assert_eq!(updated.unroll_repeats, before.unroll_repeats);
+        assert_eq!(
+            updated.sync_anchors,
+            vec![
+                SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 2.34,
+                },
+                SyncAnchor {
+                    bar: 20,
+                    pass: 1,
+                    time: 45.9,
+                },
+            ]
+        );
+
+        let cleared = catalog
+            .apply_tabs_calibration("schism", 0.78, vec![], None)
+            .expect("clear anchors");
+        assert!((cleared.offset - 0.78).abs() < 1e-6);
+        assert!(cleared.sync_anchors.is_empty());
+        assert_eq!(cleared.default_part, Some(2));
+        assert_eq!(cleared.file, before.file);
+        assert_eq!(cleared.songsterr_url, before.songsterr_url);
+        assert_eq!(cleared.unroll_repeats, before.unroll_repeats);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_song_track_paths() {
+        let dir = mk_temp_dir("song_track_paths");
+        let (songs_file, songs_dir) = crate::song_catalog::tests::seed_catalog(&dir);
+        let catalog = SongCatalog::new(songs_file, songs_dir.clone());
+        let tracks = catalog.song_track_paths("schism");
+        assert!(tracks.contains_key("full"));
+        assert!(tracks["full"].is_absolute());
+        assert!(tracks["full"].is_file());
+        assert!(catalog.song_track_paths("nonexistent-song").is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

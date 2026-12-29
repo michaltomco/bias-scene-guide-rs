@@ -27,6 +27,7 @@ mod setup_session;
 mod song_catalog;
 mod stems;
 mod sync_data;
+mod tab_sync;
 mod tab_view;
 mod tabs_session;
 mod toolbar_dropdowns;
@@ -54,6 +55,7 @@ enum CliAction {
     SyncRestore,
     SyncMidi { write_live: bool, force: bool },
     Separate { args: Vec<String> },
+    TabSync { args: Vec<String> },
 }
 
 fn parse_record_target(raw: &str) -> RecordLaunchRequest {
@@ -106,6 +108,11 @@ fn parse_args() -> CliAction {
                     args: args[1..].to_vec(),
                 };
             }
+            "tab-sync" | "--tab-sync" => {
+                return CliAction::TabSync {
+                    args: args[1..].to_vec(),
+                };
+            }
             _ => {}
         }
     }
@@ -153,6 +160,9 @@ fn main() {
         }
         CliAction::Separate { args } => {
             std::process::exit(stems::cmd_separate(&args));
+        }
+        CliAction::TabSync { args } => {
+            std::process::exit(tab_sync::cmd_tab_sync(&args));
         }
         CliAction::RunGui { record } => {
             let lock_path = util::runtime_dir().join("fretline.lock");
