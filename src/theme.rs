@@ -52,6 +52,7 @@ impl ThemeColor {
         self.b
     }
 
+    #[allow(dead_code)] // Retained for RGB-only Cairo callers.
     pub const fn rgb(self) -> (f64, f64, f64) {
         (self.r, self.g, self.b)
     }

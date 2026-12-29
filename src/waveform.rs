@@ -1,6 +1,7 @@
 use crate::audio_codec::WaveformPeaks;
-use crate::theme::ThemePalette;
-use crate::ui::kit::{self, UiClass, cairo_set_color, cairo_set_rgb};
+use crate::icons;
+use crate::theme::{ThemeColor, ThemePalette};
+use crate::ui::kit::cairo_set_color;
 use gtk4::cairo::{
     Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, SurfaceType,
 };
@@ -21,11 +22,13 @@ struct CacheSig {
     total_ms: i64,
     show_riff_ticks: bool,
     count_in_enabled: bool,
+    scene: i32,
 }
 
 struct WaveformInner {
     area: DrawingArea,
     palette: ThemePalette,
+    scene: i32,
     peaks: WaveformPeaks,
     peaks_gen: u64,
     total_s: f64,
@@ -69,11 +72,11 @@ impl WaveformWidget {
         let area = DrawingArea::new();
         area.set_content_height(height_px);
         area.set_hexpand(true);
-        kit::add_class(&area, UiClass::Card);
 
         let inner = Rc::new(RefCell::new(WaveformInner {
             area: area.clone(),
             palette: ThemePalette::dark(),
+            scene: 1,
             peaks: WaveformPeaks {
                 peaks: Vec::new(),
                 rms: Vec::new(),
@@ -220,30 +223,36 @@ impl WaveformWidget {
             st.area.queue_draw();
         }
     }
+
+    pub fn set_scene(&self, scene: i32) {
+        let clamped = scene.clamp(1, crate::song_catalog::MAX_SCENES);
+        let mut st = self.inner.borrow_mut();
+        if st.scene != clamped {
+            st.scene = clamped;
+            st.cache_sig = None;
+            st.area.queue_draw();
+        }
+    }
 }
 
 impl WaveformInner {
+    fn scene_color(&self) -> ThemeColor {
+        let idx = (self.scene.clamp(1, crate::song_catalog::MAX_SCENES) as usize)
+            .saturating_sub(1)
+            .min(self.palette.scenes.len().saturating_sub(1));
+        self.palette.scenes[idx]
+    }
+
     fn x_to_orig_entry(&self, x: f64, w: f64) -> f64 {
         let t = (x / w).clamp(0.0, 1.0) * self.total_s;
         let max_orig = (self.total_s - self.prefix_s - 0.5).max(0.0);
         (t - self.prefix_s).clamp(0.0, max_orig)
     }
 
-    fn draw_static_layer(&self, cr: &Context, w: f64, h: f64, scale: f64) {
+    fn draw_static_layer(&self, cr: &Context, w: f64, h: f64) {
         let pal = &self.palette;
-        cairo_set_rgb(cr, pal.wave_bg);
-        cr.rectangle(0.0, 0.0, w, h);
-        let _ = cr.fill();
-
         let total = self.total_s.max(0.1);
         let entry_x = (self.entry_s / total) * w;
-
-        // Pre-entry shading (Count-In zone)
-        if entry_x > 0.5 {
-            cairo_set_color(cr, pal.sem_amber, 0.09);
-            cr.rectangle(0.0, 0.0, entry_x, h);
-            let _ = cr.fill();
-        }
 
         // Time grid (every 2s faint, 5s slightly brighter)
         let mut sec = 0i32;
@@ -251,10 +260,10 @@ impl WaveformInner {
             let gx = (sec as f64 / total) * w;
             if sec > 0 {
                 if sec % 5 == 0 {
-                    cairo_set_color(cr, pal.fg, 0.11);
+                    cairo_set_color(cr, pal.on_accent, 0.16);
                     cr.set_line_width(1.0);
                 } else {
-                    cairo_set_color(cr, pal.fg, 0.045);
+                    cairo_set_color(cr, pal.on_accent, 0.08);
                     cr.set_line_width(1.0);
                 }
                 cr.move_to(gx, 0.0);
@@ -269,59 +278,69 @@ impl WaveformInner {
             cr.set_line_width(1.0);
             for (i, &ts) in self.riff_beat_times.iter().enumerate() {
                 let bx = (ts / total) * w;
-                let alpha = if i % 4 == 0 { 0.24 } else { 0.10 };
-                cairo_set_color(cr, pal.sem_amber, alpha);
+                let alpha = if i % 4 == 0 { 0.26 } else { 0.12 };
+                cairo_set_color(cr, pal.on_accent, alpha);
                 cr.move_to(bx, 0.0);
                 cr.line_to(bx, h);
                 let _ = cr.stroke();
             }
         }
 
-        // Centerline
+        // Smooth Option B dual-layer polygon silhouette in on_accent ink
         let cy = h * 0.5;
-        cairo_set_color(cr, pal.fg, 0.09);
-        cr.set_line_width(1.0);
-        cr.move_to(0.0, cy);
-        cr.line_to(w, cy);
-        let _ = cr.stroke();
-
-        // Waveform peak + RMS bars at native physical-pixel column density
         let n = self.peaks.peaks.len();
-        if n > 0 {
+        if n == 0 {
+            cairo_set_color(cr, pal.on_accent, 0.16);
+            cr.set_line_width(1.0);
+            cr.move_to(0.0, cy);
+            cr.line_to(w, cy);
+            let _ = cr.stroke();
+        } else {
             let amp = (h * 0.44).max(4.0);
-            let cols = (((w * scale).round() as usize).max(1)).min(n);
-            let col_w = w / cols as f64;
-            cairo_set_color(cr, pal.wave_peak, 0.85);
-            for c in 0..cols {
-                let i0 = (c * n) / cols;
-                let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
+            let pts = ((w * 0.55).round() as usize).clamp(2, n.min(900)).max(2);
+            let mut pk_vals = Vec::with_capacity(pts);
+            let mut rms_vals = Vec::with_capacity(pts);
+            for c in 0..pts {
+                let i0 = (c * n) / pts;
+                let i1 = (((c + 1) * n) / pts).max(i0 + 1).min(n);
                 let mut pk = 0.0f32;
-                for &v in &self.peaks.peaks[i0..i1] {
-                    if v > pk {
-                        pk = v;
-                    }
-                }
-                let bh = (pk as f64 * amp).max(0.6);
-                let bx = c as f64 * col_w;
-                cr.rectangle(bx, cy - bh, col_w, bh * 2.0);
-            }
-            let _ = cr.fill();
-
-            cairo_set_color(cr, pal.wave_rms, 0.90);
-            for c in 0..cols {
-                let i0 = (c * n) / cols;
-                let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
                 let mut rv = 0.0f32;
-                for &v in &self.peaks.rms[i0..i1] {
-                    if v > rv {
-                        rv = v;
+                for i in i0..i1 {
+                    if self.peaks.peaks[i] > pk {
+                        pk = self.peaks.peaks[i];
+                    }
+                    if let Some(&r) = self.peaks.rms.get(i)
+                        && r > rv
+                    {
+                        rv = r;
                     }
                 }
-                let bh = (rv as f64 * amp).max(0.4);
-                let bx = c as f64 * col_w;
-                cr.rectangle(bx, cy - bh, col_w, bh * 2.0);
+                pk_vals.push(pk);
+                rms_vals.push(rv);
             }
-            let _ = cr.fill();
+            let denom = (pts - 1) as f64;
+            let draw_poly = |vals: &[f32], min_frac: f64, alpha: f64| {
+                cr.new_path();
+                for (i, &v) in vals.iter().enumerate() {
+                    let x = (i as f64 / denom) * w;
+                    let y = cy - (v as f64).max(min_frac) * amp;
+                    if i == 0 {
+                        cr.move_to(x, y);
+                    } else {
+                        cr.line_to(x, y);
+                    }
+                }
+                for (i, &v) in vals.iter().enumerate().rev() {
+                    let x = (i as f64 / denom) * w;
+                    let y = cy + (v as f64).max(min_frac) * amp;
+                    cr.line_to(x, y);
+                }
+                cr.close_path();
+                cairo_set_color(cr, pal.on_accent, alpha);
+                let _ = cr.fill();
+            };
+            draw_poly(&pk_vals, 0.02, 0.36);
+            draw_poly(&rms_vals, 0.015, 0.88);
         }
 
         // Count-In beat lines + numbers
@@ -334,21 +353,27 @@ impl WaveformInner {
             cr.set_font_size(9.5);
             for (i, &ts) in self.countin_times.iter().enumerate() {
                 let cx = (ts / total) * w;
-                cairo_set_color(cr, pal.sem_amber, 0.55);
+                cairo_set_color(cr, pal.fg, 0.48);
                 cr.set_line_width(1.2);
                 cr.move_to(cx, 0.0);
                 cr.line_to(cx, h);
                 let _ = cr.stroke();
-                cairo_set_color(cr, pal.sem_amber, 0.92);
+                cairo_set_color(cr, pal.fg, 0.92);
                 cr.move_to(cx + 3.0, 11.0);
                 let _ = cr.show_text(&(i + 1).to_string());
             }
         }
 
-        // Recording Start green dashed line + top handle
-        cairo_set_color(cr, pal.sem_green, 0.95);
-        cr.set_line_width(1.8);
+        // Recording Start green dashed line + top handle (rimmed for contrast on any scene color)
+        cairo_set_color(cr, pal.playhead_rim, 0.55);
+        cr.set_line_width(3.0);
         cr.set_dash(&[4.0, 3.0], 0.0);
+        cr.move_to(entry_x, 0.0);
+        cr.line_to(entry_x, h);
+        let _ = cr.stroke();
+
+        cairo_set_color(cr, pal.sem_green, 0.96);
+        cr.set_line_width(1.8);
         cr.move_to(entry_x, 0.0);
         cr.line_to(entry_x, h);
         let _ = cr.stroke();
@@ -358,7 +383,11 @@ impl WaveformInner {
         cr.line_to(entry_x + 5.0, 0.0);
         cr.line_to(entry_x, 8.0);
         cr.close_path();
-        let _ = cr.fill();
+        cairo_set_color(cr, pal.sem_green, 1.0);
+        let _ = cr.fill_preserve();
+        cairo_set_color(cr, pal.playhead_rim, 0.85);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
     }
 
     fn draw(&mut self, cr: &Context, w: i32, h: i32) {
@@ -389,6 +418,7 @@ impl WaveformInner {
             total_ms: (self.total_s * 1000.0).round() as i64,
             show_riff_ticks: self.show_riff_ticks,
             count_in_enabled: self.count_in_enabled,
+            scene: self.scene,
         };
         if self.cache_sig != Some(sig) || self.cache_surf.is_none() {
             let phys_w = ((w as f64) * scale).ceil().max(1.0) as i32;
@@ -402,59 +432,112 @@ impl WaveformInner {
                         opts.set_hint_metrics(HintMetrics::On);
                         scr.set_font_options(&opts);
                     }
-                    self.draw_static_layer(&scr, w as f64, h as f64, scale);
+                    self.draw_static_layer(&scr, w as f64, h as f64);
                 }
                 self.cache_surf = Some(surf);
                 self.cache_sig = Some(sig);
             }
         }
-        if let Some(ref surf) = self.cache_surf {
-            let _ = cr.set_source_surface(surf, 0.0, 0.0);
-            let _ = cr.paint();
-        } else {
-            self.draw_static_layer(cr, w as f64, h as f64, scale);
-        }
 
-        // Dynamic played tint + playhead
         let wf = w as f64;
         let hf = h as f64;
         let total = self.total_s.max(0.1);
         let entry_x = (self.entry_s / total) * wf;
+        let radius = 6.0;
+        let scene_col = self.scene_color();
+        let pal = &self.palette;
+
+        // Fill outer corners with card canvas so rounded corners blend cleanly
+        cairo_set_color(cr, pal.canvas, 1.0);
+        cr.rectangle(0.0, 0.0, wf, hf);
+        let _ = cr.fill();
+
+        // Pass 1: dynamic scene-colored background inside rounded bar clip
+        let _ = cr.save();
+        icons::rounded_rect(cr, 0.0, 0.0, wf, hf, radius);
+        cr.clip();
+
+        cairo_set_color(cr, pal.surface_well, 1.0);
+        cr.rectangle(0.0, 0.0, wf, hf);
+        let _ = cr.fill();
+
+        if entry_x > 0.5 {
+            cairo_set_color(cr, scene_col, 0.24);
+            cr.rectangle(0.0, 0.0, entry_x, hf);
+            let _ = cr.fill();
+        }
+        cairo_set_color(cr, scene_col, 0.48);
+        cr.rectangle(entry_x, 0.0, (wf - entry_x).max(0.0), hf);
+        let _ = cr.fill();
 
         if let Some(pos) = self.playhead_s {
-            let pal = &self.palette;
             let px = (pos.clamp(0.0, total) / total) * wf;
-            let (tint, line_col) = match self.play_mode {
-                WaveformPlayMode::Recording => {
-                    if pos < self.entry_s {
-                        (pal.sem_amber, pal.sem_amber)
-                    } else {
-                        (pal.sem_red, pal.sem_red)
-                    }
-                }
-                WaveformPlayMode::Preview => (pal.wave_cyan, pal.wave_cyan),
-                WaveformPlayMode::Idle => (pal.playhead, pal.playhead),
-            };
             if self.play_mode == WaveformPlayMode::Recording && pos > self.entry_s {
-                cairo_set_color(cr, pal.sem_amber, 0.14);
+                cairo_set_color(cr, scene_col, 0.55);
                 cr.rectangle(0.0, 0.0, entry_x, hf);
                 let _ = cr.fill();
-                cairo_set_color(cr, tint, 0.16);
+                cairo_set_color(cr, pal.sem_red, 0.88);
                 cr.rectangle(entry_x, 0.0, (px - entry_x).max(0.0), hf);
                 let _ = cr.fill();
             } else {
-                cairo_set_color(cr, tint, 0.14);
-                cr.rectangle(0.0, 0.0, px, hf);
+                cairo_set_color(cr, scene_col, 0.55);
+                cr.rectangle(0.0, 0.0, px.min(entry_x), hf);
                 let _ = cr.fill();
+                if px > entry_x {
+                    cairo_set_color(cr, scene_col, 0.96);
+                    cr.rectangle(entry_x, 0.0, (px - entry_x).max(0.0), hf);
+                    let _ = cr.fill();
+                }
             }
+        }
+
+        // Pass 2: cached transparent waveform/grid/markers overlay
+        if let Some(ref surf) = self.cache_surf {
+            let _ = cr.set_source_surface(surf, 0.0, 0.0);
+            let _ = cr.paint();
+        } else {
+            self.draw_static_layer(cr, wf, hf);
+        }
+        let _ = cr.restore();
+
+        // Pass 3: frame border + rimmed playhead
+        icons::rounded_rect(
+            cr,
+            0.5,
+            0.5,
+            (wf - 1.0).max(1.0),
+            (hf - 1.0).max(1.0),
+            radius,
+        );
+        cairo_set_color(cr, pal.border, 0.85);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        if let Some(pos) = self.playhead_s {
+            let px = (pos.clamp(0.0, total) / total) * wf;
+            let line_col = if self.play_mode == WaveformPlayMode::Recording && pos >= self.entry_s {
+                pal.sem_red
+            } else {
+                pal.fg
+            };
+            cairo_set_color(cr, pal.playhead_rim, 0.75);
+            cr.set_line_width(3.2);
+            cr.move_to(px, 0.0);
+            cr.line_to(px, hf);
+            let _ = cr.stroke();
 
             cairo_set_color(cr, line_col, 0.98);
             cr.set_line_width(2.0);
             cr.move_to(px, 0.0);
             cr.line_to(px, hf);
             let _ = cr.stroke();
-            cr.arc(px, 4.0, 3.0, 0.0, 2.0 * PI);
-            let _ = cr.fill();
+
+            cr.arc(px, 4.0, 3.2, 0.0, 2.0 * PI);
+            cairo_set_color(cr, line_col, 1.0);
+            let _ = cr.fill_preserve();
+            cairo_set_color(cr, pal.playhead_rim, 0.9);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
         }
     }
 }

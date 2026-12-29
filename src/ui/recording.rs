@@ -183,6 +183,12 @@ fn apply_snapshot_waveform(a: &mut App, snap: &crate::rec_controller::RecordingS
         snap.padded_peaks.as_ref(),
     ) {
         a.rec_play_total_s = layout.total_s;
+        wf.set_scene(
+            snap.selected_loop
+                .as_ref()
+                .map(|lp| lp.target_scene)
+                .unwrap_or(1),
+        );
         wf.set_flags(
             snap.riff_click_enabled,
             snap.count_in_enabled,
@@ -220,6 +226,9 @@ pub(super) fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target
             tl.queue_draw();
         }
         let snap = a.rec_controller.snapshot();
+        if let (Some(wf), Some(lp)) = (a.rec_waveform.as_ref(), snap.selected_loop.as_ref()) {
+            wf.set_scene(lp.target_scene);
+        }
         if snap.selected_loop_idx == dragged_idx
             && a.setup_session.auto_switch()
             && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
@@ -259,6 +268,9 @@ pub(super) fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
             tl.queue_draw();
         }
         let snap = a.rec_controller.snapshot();
+        if let (Some(wf), Some(lp)) = (a.rec_waveform.as_ref(), snap.selected_loop.as_ref()) {
+            wf.set_scene(lp.target_scene);
+        }
         if snap.selected_loop_idx == dragged_idx
             && a.setup_session.auto_switch()
             && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
@@ -776,6 +788,9 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
             tl.queue_draw();
         }
         if let Some(ref wf) = a.rec_waveform {
+            if let Some(ref lp) = snap.selected_loop {
+                wf.set_scene(lp.target_scene);
+            }
             wf.set_playhead(None, WaveformPlayMode::Idle);
         }
         send_sc
@@ -1746,6 +1761,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             }
         },
     );
+    rec_waveform.set_palette(app.borrow().theme_registry.palette());
     rec_drawer.append(&rec_waveform.widget());
 
     let rec_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);

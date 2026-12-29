@@ -39,6 +39,7 @@ pub fn cairo_set_color(cr: &CairoContext, color: ThemeColor, alpha: f64) {
 }
 
 /// Applies an opaque [`ThemeColor`] to a Cairo context.
+#[allow(dead_code)] // Retained for opaque Cairo fills.
 pub fn cairo_set_rgb(cr: &CairoContext, color: ThemeColor) {
     let (r, g, b) = color.rgb();
     cr.set_source_rgb(r, g, b);
