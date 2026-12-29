@@ -1,4 +1,6 @@
 use crate::audio_codec::WaveformPeaks;
+use crate::theme::ThemePalette;
+use crate::ui::kit::{self, UiClass, cairo_set_color, cairo_set_rgb};
 use gtk4::cairo::{
     Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, SurfaceType,
 };
@@ -8,20 +10,13 @@ use std::cell::RefCell;
 use std::f64::consts::PI;
 use std::rc::Rc;
 
-const BG_COLOR: (f64, f64, f64) = (0.086, 0.086, 0.086);
-const WAVE_PEAK: (f64, f64, f64) = (0.29, 0.42, 0.56);
-const WAVE_RMS: (f64, f64, f64) = (0.50, 0.66, 0.80);
-const AMBER: (f64, f64, f64) = (0.918, 0.620, 0.141);
-const GREEN: (f64, f64, f64) = (0.24, 0.78, 0.46);
-const RED: (f64, f64, f64) = (0.92, 0.34, 0.32);
-const CYAN: (f64, f64, f64) = (0.36, 0.74, 0.72);
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CacheSig {
     width: i32,
     height: i32,
     scale_centi: i32,
     peaks_gen: u64,
+    theme_gen: u64,
     entry_ms: i64,
     total_ms: i64,
     show_riff_ticks: bool,
@@ -30,6 +25,7 @@ struct CacheSig {
 
 struct WaveformInner {
     area: DrawingArea,
+    palette: ThemePalette,
     peaks: WaveformPeaks,
     peaks_gen: u64,
     total_s: f64,
@@ -73,10 +69,11 @@ impl WaveformWidget {
         let area = DrawingArea::new();
         area.set_content_height(height_px);
         area.set_hexpand(true);
-        area.add_css_class("rec-waveform");
+        kit::add_class(&area, UiClass::Card);
 
         let inner = Rc::new(RefCell::new(WaveformInner {
             area: area.clone(),
+            palette: ThemePalette::dark(),
             peaks: WaveformPeaks {
                 peaks: Vec::new(),
                 rms: Vec::new(),
@@ -214,6 +211,15 @@ impl WaveformWidget {
         st.play_mode = mode;
         st.area.queue_draw();
     }
+
+    pub fn set_palette(&self, palette: ThemePalette) {
+        let mut st = self.inner.borrow_mut();
+        if st.palette.generation != palette.generation || st.palette != palette {
+            st.palette = palette;
+            st.cache_sig = None;
+            st.area.queue_draw();
+        }
+    }
 }
 
 impl WaveformInner {
@@ -224,7 +230,8 @@ impl WaveformInner {
     }
 
     fn draw_static_layer(&self, cr: &Context, w: f64, h: f64, scale: f64) {
-        cr.set_source_rgb(BG_COLOR.0, BG_COLOR.1, BG_COLOR.2);
+        let pal = &self.palette;
+        cairo_set_rgb(cr, pal.wave_bg);
         cr.rectangle(0.0, 0.0, w, h);
         let _ = cr.fill();
 
@@ -233,7 +240,7 @@ impl WaveformInner {
 
         // Pre-entry shading (Count-In zone)
         if entry_x > 0.5 {
-            cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.09);
+            cairo_set_color(cr, pal.sem_amber, 0.09);
             cr.rectangle(0.0, 0.0, entry_x, h);
             let _ = cr.fill();
         }
@@ -244,10 +251,10 @@ impl WaveformInner {
             let gx = (sec as f64 / total) * w;
             if sec > 0 {
                 if sec % 5 == 0 {
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.11);
+                    cairo_set_color(cr, pal.fg, 0.11);
                     cr.set_line_width(1.0);
                 } else {
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.045);
+                    cairo_set_color(cr, pal.fg, 0.045);
                     cr.set_line_width(1.0);
                 }
                 cr.move_to(gx, 0.0);
@@ -263,7 +270,7 @@ impl WaveformInner {
             for (i, &ts) in self.riff_beat_times.iter().enumerate() {
                 let bx = (ts / total) * w;
                 let alpha = if i % 4 == 0 { 0.24 } else { 0.10 };
-                cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, alpha);
+                cairo_set_color(cr, pal.sem_amber, alpha);
                 cr.move_to(bx, 0.0);
                 cr.line_to(bx, h);
                 let _ = cr.stroke();
@@ -272,7 +279,7 @@ impl WaveformInner {
 
         // Centerline
         let cy = h * 0.5;
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.09);
+        cairo_set_color(cr, pal.fg, 0.09);
         cr.set_line_width(1.0);
         cr.move_to(0.0, cy);
         cr.line_to(w, cy);
@@ -284,7 +291,7 @@ impl WaveformInner {
             let amp = (h * 0.44).max(4.0);
             let cols = (((w * scale).round() as usize).max(1)).min(n);
             let col_w = w / cols as f64;
-            cr.set_source_rgba(WAVE_PEAK.0, WAVE_PEAK.1, WAVE_PEAK.2, 0.85);
+            cairo_set_color(cr, pal.wave_peak, 0.85);
             for c in 0..cols {
                 let i0 = (c * n) / cols;
                 let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
@@ -300,7 +307,7 @@ impl WaveformInner {
             }
             let _ = cr.fill();
 
-            cr.set_source_rgba(WAVE_RMS.0, WAVE_RMS.1, WAVE_RMS.2, 0.90);
+            cairo_set_color(cr, pal.wave_rms, 0.90);
             for c in 0..cols {
                 let i0 = (c * n) / cols;
                 let i1 = (((c + 1) * n) / cols).max(i0 + 1).min(n);
@@ -327,19 +334,19 @@ impl WaveformInner {
             cr.set_font_size(9.5);
             for (i, &ts) in self.countin_times.iter().enumerate() {
                 let cx = (ts / total) * w;
-                cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.55);
+                cairo_set_color(cr, pal.sem_amber, 0.55);
                 cr.set_line_width(1.2);
                 cr.move_to(cx, 0.0);
                 cr.line_to(cx, h);
                 let _ = cr.stroke();
-                cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.92);
+                cairo_set_color(cr, pal.sem_amber, 0.92);
                 cr.move_to(cx + 3.0, 11.0);
                 let _ = cr.show_text(&(i + 1).to_string());
             }
         }
 
         // Recording Start green dashed line + top handle
-        cr.set_source_rgba(GREEN.0, GREEN.1, GREEN.2, 0.95);
+        cairo_set_color(cr, pal.sem_green, 0.95);
         cr.set_line_width(1.8);
         cr.set_dash(&[4.0, 3.0], 0.0);
         cr.move_to(entry_x, 0.0);
@@ -377,6 +384,7 @@ impl WaveformInner {
             height: h,
             scale_centi,
             peaks_gen: self.peaks_gen,
+            theme_gen: self.palette.generation,
             entry_ms: (self.entry_s * 1000.0).round() as i64,
             total_ms: (self.total_s * 1000.0).round() as i64,
             show_riff_ticks: self.show_riff_ticks,
@@ -414,32 +422,33 @@ impl WaveformInner {
         let entry_x = (self.entry_s / total) * wf;
 
         if let Some(pos) = self.playhead_s {
+            let pal = &self.palette;
             let px = (pos.clamp(0.0, total) / total) * wf;
             let (tint, line_col) = match self.play_mode {
                 WaveformPlayMode::Recording => {
                     if pos < self.entry_s {
-                        (AMBER, AMBER)
+                        (pal.sem_amber, pal.sem_amber)
                     } else {
-                        (RED, RED)
+                        (pal.sem_red, pal.sem_red)
                     }
                 }
-                WaveformPlayMode::Preview => (CYAN, CYAN),
-                WaveformPlayMode::Idle => (AMBER, AMBER),
+                WaveformPlayMode::Preview => (pal.wave_cyan, pal.wave_cyan),
+                WaveformPlayMode::Idle => (pal.playhead, pal.playhead),
             };
             if self.play_mode == WaveformPlayMode::Recording && pos > self.entry_s {
-                cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.14);
+                cairo_set_color(cr, pal.sem_amber, 0.14);
                 cr.rectangle(0.0, 0.0, entry_x, hf);
                 let _ = cr.fill();
-                cr.set_source_rgba(tint.0, tint.1, tint.2, 0.16);
+                cairo_set_color(cr, tint, 0.16);
                 cr.rectangle(entry_x, 0.0, (px - entry_x).max(0.0), hf);
                 let _ = cr.fill();
             } else {
-                cr.set_source_rgba(tint.0, tint.1, tint.2, 0.14);
+                cairo_set_color(cr, tint, 0.14);
                 cr.rectangle(0.0, 0.0, px, hf);
                 let _ = cr.fill();
             }
 
-            cr.set_source_rgba(line_col.0, line_col.1, line_col.2, 0.98);
+            cairo_set_color(cr, line_col, 0.98);
             cr.set_line_width(2.0);
             cr.move_to(px, 0.0);
             cr.line_to(px, hf);
@@ -447,5 +456,56 @@ impl WaveformInner {
             cr.arc(px, 4.0, 3.0, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waveform_theme_switch_invalidates_cache_and_updates_pixels() {
+        crate::tab_view::tests::with_gtk_thread(|| {
+            let wf = WaveformWidget::new(64, |_| {}, |_| {});
+            let mut dark = ThemePalette::dark();
+            dark.generation = 10;
+            wf.set_palette(dark);
+
+            let surf_d = ImageSurface::create(Format::ARgb32, 120, 64).unwrap();
+            let cr_d = Context::new(&surf_d).unwrap();
+            wf.inner.borrow_mut().draw(&cr_d, 120, 64);
+            assert_eq!(
+                wf.inner.borrow().cache_sig.map(|s| s.theme_gen),
+                Some(10),
+                "CacheSig must record theme_gen"
+            );
+            drop(cr_d);
+            let dark_data = surf_d.take_data().unwrap();
+            let dark_bg = [dark_data[0], dark_data[1], dark_data[2]];
+
+            let mut light = ThemePalette::light();
+            light.generation = 11;
+            wf.set_palette(light);
+            assert!(
+                wf.inner.borrow().cache_sig.is_none(),
+                "set_palette must invalidate cache_sig"
+            );
+
+            let surf_l = ImageSurface::create(Format::ARgb32, 120, 64).unwrap();
+            let cr_l = Context::new(&surf_l).unwrap();
+            wf.inner.borrow_mut().draw(&cr_l, 120, 64);
+            assert_eq!(
+                wf.inner.borrow().cache_sig.map(|s| s.theme_gen),
+                Some(11),
+                "CacheSig must update theme_gen after switch"
+            );
+            drop(cr_l);
+            let light_data = surf_l.take_data().unwrap();
+            let light_bg = [light_data[0], light_data[1], light_data[2]];
+            assert_ne!(
+                dark_bg, light_bg,
+                "dark and light palettes must render distinct waveform backgrounds"
+            );
+        });
     }
 }

@@ -29,7 +29,6 @@ mod song_catalog;
 mod stems;
 mod sync_data;
 mod tab_sync;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tab_view;
 mod tabs_session;
 mod theme;
@@ -38,7 +37,6 @@ mod tuner;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod ui;
 mod util;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod waveform;
 
 use serde_json::json;
