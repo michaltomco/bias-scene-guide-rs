@@ -216,7 +216,9 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
             rebuild_loop_rows(app);
         }
         ToolbarDropdown::BiasSound => {
-            app.borrow().inst_audio.request_refresh();
+            let a = app.borrow();
+            a.inst_audio.request_refresh();
+            a.bias_route_worker.request_refresh();
         }
         ToolbarDropdown::Metronome => {
             refresh_metro_dropdown_widgets(&app.borrow());
@@ -224,6 +226,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
         ToolbarDropdown::Tuner => {
             let start_args = {
                 let mut a = app.borrow_mut();
+                a.tuner_suppress_unmute.store(true, Ordering::Release);
                 clear_tuner_readout(&mut a);
                 a.inst_audio.request_refresh();
                 (

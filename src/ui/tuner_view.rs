@@ -15,6 +15,7 @@ pub(super) fn plan_tuner_close_unmute(tuner_muted_bias: &mut bool) -> bool {
 }
 
 pub(super) fn restore_bias_mute_after_tuner(a: &mut App) {
+    a.tuner_suppress_unmute.store(false, Ordering::Release);
     if plan_tuner_close_unmute(&mut a.tuner_muted_bias) {
         a.inst_vol_muted = false;
         a.inst_audio.request_set_mute(false);

@@ -139,7 +139,7 @@ impl ToolbarDropdown {
             // BiasSound
             ToolbarDropdownSpec {
                 align: DropdownAlign::Start,
-                width: 220,
+                width: 260,
                 scroll_bounds: None,
                 focus_protected: false,
                 closes_rec_on_click: false,
@@ -516,7 +516,7 @@ mod tests {
                 ToolbarDropdown::BiasSound,
                 ToolbarDropdownSpec {
                     align: DropdownAlign::Start,
-                    width: 220,
+                    width: 260,
                     scroll_bounds: None,
                     focus_protected: false,
                     closes_rec_on_click: false,

@@ -43,6 +43,7 @@ pub struct UserPrefs {
     pub last_preset_uuid: String,
     pub last_preset_set_id: String,
     pub rec_input_port: String,
+    pub bias_output_sink: String,
     pub metronome_volume: i32,
     pub launch_bias_on_start: bool,
     pub metronome_sound: MetronomeSound,
@@ -91,6 +92,7 @@ impl Default for UserPrefs {
             last_preset_uuid: String::new(),
             last_preset_set_id: String::new(),
             rec_input_port: String::new(),
+            bias_output_sink: String::new(),
             metronome_volume: DEFAULT_METRO_VOL,
             launch_bias_on_start: true,
             metronome_sound: MetronomeSound::Woodblock,
@@ -146,6 +148,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .to_string();
     let rec_input_port = raw
         .get("rec_input_port")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let bias_output_sink = raw
+        .get("bias_output_sink")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
@@ -217,6 +224,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         last_preset_uuid,
         last_preset_set_id,
         rec_input_port,
+        bias_output_sink,
         metronome_volume,
         launch_bias_on_start,
         metronome_sound,
@@ -248,6 +256,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "last_preset_uuid": prefs.last_preset_uuid,
             "last_preset_set_id": prefs.last_preset_set_id,
             "rec_input_port": prefs.rec_input_port,
+            "bias_output_sink": prefs.bias_output_sink,
             "metronome_volume": mv,
             "launch_bias_on_start": prefs.launch_bias_on_start,
             "metronome_sound": prefs.metronome_sound.id(),
@@ -691,6 +700,29 @@ mod tests {
         let fallback = load_prefs(&state_file);
         assert_eq!(fallback.recall_duration_mins, 5);
         assert_eq!(fallback.recall_export_format, RecallExportFormat::Flac);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bias_output_sink_defaults_and_roundtrips() {
+        let dir = mk_temp_dir("bias_output_sink");
+        let state_file = dir.join("state.json");
+
+        assert_eq!(UserPrefs::default().bias_output_sink, "");
+
+        fs::write(&state_file, r#"{"auto_switch":true,"last_song":"schism"}"#).unwrap();
+        assert_eq!(load_prefs(&state_file).bias_output_sink, "");
+
+        let prefs = UserPrefs {
+            bias_output_sink: "alsa_output.pci-0000_06_00.1.hdmi-stereo".to_string(),
+            ..UserPrefs::default()
+        };
+        save_prefs(&state_file, &prefs).unwrap();
+        assert_eq!(
+            load_prefs(&state_file).bias_output_sink,
+            "alsa_output.pci-0000_06_00.1.hdmi-stereo"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

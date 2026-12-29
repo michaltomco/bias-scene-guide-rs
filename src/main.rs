@@ -56,6 +56,7 @@ enum CliAction {
     SyncMidi { write_live: bool, force: bool },
     Separate { args: Vec<String> },
     TabSync { args: Vec<String> },
+    Audio { args: Vec<String> },
 }
 
 fn parse_record_target(raw: &str) -> RecordLaunchRequest {
@@ -113,6 +114,11 @@ fn parse_args() -> CliAction {
                     args: args[1..].to_vec(),
                 };
             }
+            "audio" | "--audio" => {
+                return CliAction::Audio {
+                    args: args[1..].to_vec(),
+                };
+            }
             _ => {}
         }
     }
@@ -163,6 +169,9 @@ fn main() {
         }
         CliAction::TabSync { args } => {
             std::process::exit(tab_sync::cmd_tab_sync(&args));
+        }
+        CliAction::Audio { args } => {
+            std::process::exit(bias_audio::cmd_audio(&args));
         }
         CliAction::RunGui { record } => {
             let lock_path = util::runtime_dir().join("fretline.lock");

@@ -42,6 +42,10 @@ pub use run::run;
 use crate::RecordLaunchRequest;
 use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
+use crate::bias_audio::{
+    AudioSinkInfo, BiasRouteSnapshot, BiasRouteStatus, BiasRouteWorker, is_focusrite_name,
+    short_sink_label,
+};
 use crate::bias_library::{self, BiasLibrary};
 use crate::gp_parser::SyncAnchor;
 use crate::hypr::{self, BiasWinState};
@@ -109,6 +113,7 @@ use std::time::Instant;
 thread_local! {
     static WATCH_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static INST_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    static BIAS_ROUTE_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static REC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static STEM_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
@@ -366,6 +371,15 @@ pub struct App {
     bias_power_icon: Option<DrawingArea>,
     bias_win_btn: Option<Button>,
     bias_win_icon: Option<DrawingArea>,
+    bias_output_sink: String,
+    bias_output_sink_shared: Arc<Mutex<String>>,
+    tuner_suppress_unmute: Arc<AtomicBool>,
+    bias_route_worker: BiasRouteWorker,
+    bias_route_status: BiasRouteStatus,
+    bias_sinks: Vec<AudioSinkInfo>,
+    bias_route_status_lbl: Option<Label>,
+    bias_fix_btn: Option<Button>,
+    bias_sinks_box: Option<gtk4::Box>,
     scene_semaphore_box: Option<gtk4::Box>,
     scene_btns: Vec<(i32, Button, DrawingArea)>,
     app_settings_btn: Option<Button>,
@@ -762,12 +776,29 @@ fn stop_nudge_repeat(app: &Rc<RefCell<App>>) {
     }
 }
 
+fn bias_has_alert(a: &App) -> bool {
+    if a.bias_state == BiasWinState::Stopped || a.bias_route_status.reamp_active {
+        return false;
+    }
+    if a.inst_available && a.inst_vol_muted {
+        return true;
+    }
+    a.bias_route_status.bias_running
+        && (!a.bias_route_status.input_linked || !a.bias_route_status.output_linked)
+}
+
 fn refresh_bias_btn(a: &App) {
+    let alert = bias_has_alert(a);
     if let Some(ref btn) = a.bias_btn {
         if a.dropdowns.is_pinned(ToolbarDropdown::BiasSound) {
             btn.add_css_class("bias-on");
         } else {
             btn.remove_css_class("bias-on");
+        }
+        if alert {
+            btn.add_css_class("bias-alert");
+        } else {
+            btn.remove_css_class("bias-alert");
         }
     }
     let running = a.bias_state != BiasWinState::Stopped;
@@ -797,6 +828,147 @@ fn refresh_bias_btn(a: &App) {
     }
     if let Some(ref icon) = a.bias_icon {
         icon.queue_draw();
+    }
+}
+
+fn refresh_bias_route_widgets(a: &App) {
+    let st = &a.bias_route_status;
+    let (status_txt, status_class) = if st.reamp_active {
+        ("Re-amping…", "route-reamp")
+    } else if !st.bias_running {
+        ("BIAS stopped", "")
+    } else if a.inst_available && a.inst_vol_muted {
+        ("BIAS muted", "route-warn")
+    } else if !st.input_linked || !st.output_linked {
+        ("Not routed", "route-warn")
+    } else if let Some(ref sink) = st.output_sink {
+        let lbl = a
+            .bias_sinks
+            .iter()
+            .find(|s| s.name == *sink)
+            .map(short_sink_label)
+            .unwrap_or_else(|| sink.clone());
+        return refresh_bias_route_labels(
+            a,
+            &lbl,
+            if is_focusrite_name(sink) {
+                "route-ok"
+            } else {
+                ""
+            },
+        );
+    } else {
+        ("Not routed", "route-warn")
+    };
+    refresh_bias_route_labels(a, status_txt, status_class);
+}
+
+fn refresh_bias_route_labels(a: &App, status_txt: &str, status_class: &str) {
+    if let Some(ref lbl) = a.bias_route_status_lbl {
+        lbl.set_text(status_txt);
+        for cls in ["route-ok", "route-warn", "route-reamp"] {
+            lbl.remove_css_class(cls);
+        }
+        if !status_class.is_empty() {
+            lbl.add_css_class(status_class);
+        }
+    }
+    if let Some(ref fix_btn) = a.bias_fix_btn {
+        let st = &a.bias_route_status;
+        let muted = a.inst_available && a.inst_vol_muted;
+        let needs_route = st.bias_running
+            && !st.reamp_active
+            && (!st.input_linked
+                || !st.output_linked
+                || (st.focusrite_available && !st.routed_to_focusrite));
+        let show_fix = !st.reamp_active && (muted || needs_route);
+        fix_btn.set_visible(show_fix);
+        if show_fix {
+            let label = if muted && st.routed_to_focusrite {
+                "Unmute BIAS FX 2"
+            } else if muted {
+                "Unmute & Play Focusrite"
+            } else {
+                "Route to Focusrite"
+            };
+            fix_btn.set_label(label);
+        }
+    }
+}
+
+fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
+    let (sinks_box, sinks, active_sink) = {
+        let a = app.borrow();
+        (
+            a.bias_sinks_box.clone(),
+            a.bias_sinks.clone(),
+            a.bias_route_status.output_sink.clone(),
+        )
+    };
+    let Some(container) = sinks_box else {
+        return;
+    };
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+    for sink in sinks {
+        let is_active = active_sink.as_deref() == Some(sink.name.as_str());
+        let label = short_sink_label(&sink);
+        let btn = Button::with_label(&label);
+        btn.add_css_class("bias-sink-btn");
+        if is_active {
+            btn.add_css_class("bias-sink-active");
+        }
+        btn.set_halign(Align::Fill);
+        btn.set_hexpand(true);
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        if let Some(lbl) = btn.child().and_then(|c| c.downcast::<Label>().ok()) {
+            lbl.set_xalign(0.0);
+            lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        }
+        let target_pref = if sink.is_focusrite {
+            String::new()
+        } else {
+            sink.name.clone()
+        };
+        let target_sink = sink.name.clone();
+        let app_c = app.clone();
+        btn.connect_clicked(move |_| {
+            {
+                let mut a = app_c.borrow_mut();
+                a.bias_output_sink = target_pref.clone();
+                if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
+                    *shared = target_pref.clone();
+                }
+                a.bias_route_worker
+                    .request_switch_output(target_sink.clone(), true, true);
+                a.inst_audio.request_refresh();
+            }
+            schedule_prefs_save(&app_c, true);
+        });
+        container.append(&btn);
+    }
+}
+
+fn apply_bias_route_snapshot(app: &Rc<RefCell<App>>, snap: BiasRouteSnapshot) {
+    let mut needs_rebuild = false;
+    {
+        let mut a = app.borrow_mut();
+        if a.bias_sinks != snap.sinks || a.bias_route_status.output_sink != snap.status.output_sink
+        {
+            a.bias_sinks = snap.sinks;
+            needs_rebuild = true;
+        }
+        a.bias_route_status = snap.status;
+        if let Some(err) = snap.last_error {
+            eprintln!("[bias-audio] {err}");
+        }
+        refresh_bias_btn(&a);
+        refresh_bias_route_widgets(&a);
+    }
+    if needs_rebuild {
+        rebuild_bias_sinks_list(app);
     }
 }
 
@@ -1174,6 +1346,7 @@ fn save_current_prefs(a: &App) {
             last_preset_uuid,
             last_preset_set_id,
             rec_input_port: a.rec_input_port.clone(),
+            bias_output_sink: a.bias_output_sink.clone(),
             metronome_volume: a.metronome_volume,
             launch_bias_on_start: a.launch_bias_on_start,
             metronome_sound: a.metronome_sound,

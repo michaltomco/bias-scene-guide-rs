@@ -473,6 +473,8 @@ pub(super) fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState
         }
     }
     refresh_instrument_vol_widgets(a);
+    refresh_bias_btn(a);
+    refresh_bias_route_widgets(a);
 }
 
 pub(super) fn toggle_instrument_mute(app: &Rc<RefCell<App>>) {
@@ -484,6 +486,8 @@ pub(super) fn toggle_instrument_mute(app: &Rc<RefCell<App>>) {
     let muted = a.inst_vol_muted;
     a.inst_audio.request_set_mute(muted);
     refresh_instrument_vol_widgets(&mut a);
+    refresh_bias_btn(&a);
+    refresh_bias_route_widgets(&a);
 }
 
 pub(super) fn toggle_bias_power(app: &Rc<RefCell<App>>) {

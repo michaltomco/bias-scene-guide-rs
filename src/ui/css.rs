@@ -6,6 +6,19 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .bias-btn:hover { background: #383838; color: #efefef; }
 .bias-btn.bias-on { background: #ea9e24; color: #141414; }
 .bias-btn.bias-on:hover { background: #f0ab3a; color: #141414; }
+.bias-btn.bias-alert { border: 1px solid rgba(235, 87, 82, 0.72); background: rgba(235, 87, 82, 0.14); }
+.bias-btn.bias-alert:hover { background: rgba(235, 87, 82, 0.24); }
+.bias-route-sep { background: #2d2d2d; min-height: 1px; margin: 2px 0; }
+.bias-route-status { font: 600 10px sans-serif; color: #9a9a9a; }
+.bias-route-status.route-ok { color: #3dc775; }
+.bias-route-status.route-warn { color: #eb5752; }
+.bias-route-status.route-reamp { color: #ea9e24; }
+.bias-fix-btn { background: rgba(235, 87, 82, 0.16); color: #f6b3b0; border: 1px solid rgba(235, 87, 82, 0.55); border-radius: 6px; font: 700 11px sans-serif; min-height: 26px; padding: 2px 8px; }
+.bias-fix-btn:hover { background: rgba(235, 87, 82, 0.28); color: #ffffff; }
+.bias-sink-btn { background: #1d1d1d; color: #cfcfcf; border: 1px solid transparent; border-radius: 6px; font: 600 11px sans-serif; min-height: 25px; padding: 2px 8px; }
+.bias-sink-btn:hover { background: #2b2b2b; color: #efefef; }
+.bias-sink-btn.bias-sink-active { background: rgba(61, 199, 117, 0.14); border-color: rgba(61, 199, 117, 0.55); color: #3dc775; }
+.bias-sink-btn.bias-sink-active:hover { background: rgba(61, 199, 117, 0.22); }
 .scene-semaphore { background: #141414; border: 1px solid #2b2b2b; border-radius: 99px; padding: 3px 5px; }
 .scene-dot-btn { background: transparent; border-radius: 99px; min-width: 24px; min-height: 24px; padding: 0; }
 .scene-dot-btn:hover { background: rgba(255, 255, 255, 0.08); }

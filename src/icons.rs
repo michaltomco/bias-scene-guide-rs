@@ -498,15 +498,23 @@ pub fn draw_gear_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
 }
 
-pub fn draw_bias_icon(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    visible: bool,
-    hidden: bool,
-    launching: bool,
-    pinned: bool,
-) {
+#[derive(Clone, Copy, Debug)]
+pub struct BiasIconState {
+    pub visible: bool,
+    pub hidden: bool,
+    pub launching: bool,
+    pub pinned: bool,
+    pub alert: bool,
+}
+
+pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, state: BiasIconState) {
+    let BiasIconState {
+        visible,
+        hidden,
+        launching,
+        pinned,
+        alert,
+    } = state;
     let dark = pinned;
     let crossed = !visible && !hidden && !launching;
     let col = if dark {
@@ -561,6 +569,11 @@ pub fn draw_bias_icon(
     }
     let _ = cr.pop_group_to_source();
     let _ = cr.paint();
+    if alert && (visible || hidden) {
+        cr.set_source_rgba(0.922, 0.341, 0.322, 1.0);
+        cr.arc(cx + 5.8, cy - 5.2, 2.5, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
     let _ = cr.restore();
 }
 

@@ -473,10 +473,13 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             cr,
             w as f64,
             h as f64,
-            a.bias_state == BiasWinState::Visible,
-            a.bias_state == BiasWinState::Hidden,
-            a.bias_launching,
-            a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+            icons::BiasIconState {
+                visible: a.bias_state == BiasWinState::Visible,
+                hidden: a.bias_state == BiasWinState::Hidden,
+                launching: a.bias_launching,
+                pinned: a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+                alert: bias_has_alert(&a),
+            },
         );
     });
     bias_btn.set_child(Some(&bias_icon));
@@ -622,6 +625,44 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     inst_vol_box.append(&inst_vol_scale);
     inst_vol_box.append(&inst_vol_pct_lbl);
     bias_drawer.append(&inst_vol_box);
+
+    // Output routing section (Focusrite plug-and-play & PipeWire sink switcher)
+    let bias_route_sep = gtk4::Box::new(Orientation::Horizontal, 0);
+    bias_route_sep.add_css_class("bias-route-sep");
+    bias_drawer.append(&bias_route_sep);
+
+    let bias_route_hdr_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let bias_route_hdr = Label::builder().label("OUTPUT").xalign(0.0).build();
+    bias_route_hdr.add_css_class("edit-hdr");
+    bias_route_hdr.set_hexpand(true);
+    let bias_route_status_lbl = Label::builder().label("Checking…").xalign(1.0).build();
+    bias_route_status_lbl.add_css_class("bias-route-status");
+    bias_route_hdr_row.append(&bias_route_hdr);
+    bias_route_hdr_row.append(&bias_route_status_lbl);
+    bias_drawer.append(&bias_route_hdr_row);
+
+    let bias_fix_btn = Button::with_label("Route to Focusrite");
+    bias_fix_btn.add_css_class("bias-fix-btn");
+    bias_fix_btn.set_focusable(false);
+    bias_fix_btn.set_focus_on_click(false);
+    bias_fix_btn.set_visible(false);
+    let app_bfx = app.clone();
+    bias_fix_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_bfx.borrow_mut();
+            a.bias_output_sink.clear();
+            if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
+                shared.clear();
+            }
+            a.bias_route_worker.request_restore_focusrite();
+            a.inst_audio.request_refresh();
+        }
+        schedule_prefs_save(&app_bfx, true);
+    });
+    bias_drawer.append(&bias_fix_btn);
+
+    let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 4);
+    bias_drawer.append(&bias_sinks_box);
 
     let metro_btn = Button::new();
     metro_btn.add_css_class("metro-btn");
@@ -1068,7 +1109,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.bias_power_icon = Some(bias_power_icon);
         a.bias_win_btn = Some(bias_win_btn);
         a.bias_win_icon = Some(bias_win_icon);
+        a.bias_route_status_lbl = Some(bias_route_status_lbl);
+        a.bias_fix_btn = Some(bias_fix_btn);
+        a.bias_sinks_box = Some(bias_sinks_box);
         refresh_bias_btn(&a);
+        refresh_bias_route_widgets(&a);
         a.edit_btn = Some(edit_btn);
         a.edit_icon = Some(edit_icon);
         a.loop_btn = Some(loop_btn);

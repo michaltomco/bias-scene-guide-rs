@@ -63,6 +63,25 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         recall_emit,
     );
 
+    let rec_input_port_shared = Arc::new(Mutex::new(prefs.rec_input_port.clone()));
+    let bias_output_sink_shared = Arc::new(Mutex::new(prefs.bias_output_sink.clone()));
+    let tuner_suppress_unmute = Arc::new(AtomicBool::new(false));
+    let (route_tx, route_rx) = std::sync::mpsc::channel::<BiasRouteSnapshot>();
+    let route_pending = Arc::new(AtomicBool::new(false));
+    let route_pending_tx = route_pending.clone();
+    let route_tx_worker = route_tx.clone();
+    let init_bias_route_worker = BiasRouteWorker::new(rec_input_port_shared.clone(), move |snap| {
+        let _ = route_tx_worker.send(snap);
+        if !route_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = BIAS_ROUTE_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
     let (inst_tx, inst_rx) = std::sync::mpsc::channel::<InstrumentAudioState>();
     let inst_pending = Arc::new(AtomicBool::new(false));
     let inst_pending_tx = inst_pending.clone();
@@ -139,6 +158,15 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         bias_power_icon: None,
         bias_win_btn: None,
         bias_win_icon: None,
+        bias_output_sink: prefs.bias_output_sink.clone(),
+        bias_output_sink_shared: bias_output_sink_shared.clone(),
+        tuner_suppress_unmute: tuner_suppress_unmute.clone(),
+        bias_route_worker: init_bias_route_worker,
+        bias_route_status: BiasRouteStatus::default(),
+        bias_sinks: Vec::new(),
+        bias_route_status_lbl: None,
+        bias_fix_btn: None,
+        bias_sinks_box: None,
         scene_semaphore_box: None,
         scene_btns: Vec::new(),
         app_settings_btn: None,
@@ -258,7 +286,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         tab_loop_btn: None,
         tab_loop_clear_btn: None,
         rec_input_port: prefs.rec_input_port.clone(),
-        rec_input_port_shared: Arc::new(Mutex::new(prefs.rec_input_port.clone())),
+        rec_input_port_shared,
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         play_metro: init_metro,
@@ -993,21 +1021,35 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     });
     RECALL_DRAIN.with(|s| *s.borrow_mut() = Some(recall_drain));
 
-    // Single-instance control Unix socket IPC (--record forwarding)
-    let (itx, irx) = std::sync::mpsc::channel::<RecordLaunchRequest>();
+    // Single-instance control Unix socket IPC (--record & bias_output forwarding)
+    let (itx, irx) = std::sync::mpsc::channel::<CtlIpcCommand>();
     let i_pending = Arc::new(AtomicBool::new(false));
     let app_i = app.clone();
     let i_pending_d = i_pending.clone();
     let i_drain: Rc<dyn Fn()> = Rc::new(move || {
         i_pending_d.store(false, Ordering::Release);
-        while let Ok(req) = irx.try_recv() {
-            apply_record_launch_request(&app_i, req);
+        while let Ok(cmd) = irx.try_recv() {
+            match cmd {
+                CtlIpcCommand::Record(req) => apply_record_launch_request(&app_i, req),
+                CtlIpcCommand::BiasOutput { sink } => {
+                    {
+                        let mut a = app_i.borrow_mut();
+                        a.bias_output_sink = sink.clone();
+                        if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
+                            *shared = sink;
+                        }
+                        a.bias_route_worker.request_refresh();
+                        a.inst_audio.request_refresh();
+                    }
+                    schedule_prefs_save(&app_i, true);
+                }
+            }
         }
     });
     IPC_DRAIN.with(|s| *s.borrow_mut() = Some(i_drain));
     let i_pending_tx = i_pending;
-    start_ctl_ipc_listener(move |req| {
-        let _ = itx.send(req);
+    start_ctl_ipc_listener(move |cmd| {
+        let _ = itx.send(cmd);
         if !i_pending_tx.swap(true, Ordering::AcqRel) {
             glib::idle_add_once(|| {
                 let cb = IPC_DRAIN.with(|s| s.borrow().clone());
@@ -1018,8 +1060,28 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         }
     });
 
+    let app_br = app.clone();
+    let route_pending_d = route_pending.clone();
+    let route_drain: Rc<dyn Fn()> = Rc::new(move || {
+        route_pending_d.store(false, Ordering::Release);
+        while let Ok(snap) = route_rx.try_recv() {
+            apply_bias_route_snapshot(&app_br, snap);
+        }
+    });
+    BIAS_ROUTE_DRAIN.with(|s| *s.borrow_mut() = Some(route_drain));
+
     let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
-    crate::bias_audio::start_bias_audio_route_watcher(rec_input_port_shared);
+    let bias_output_sink_shared = app.borrow().bias_output_sink_shared.clone();
+    let tuner_suppress_unmute = app.borrow().tuner_suppress_unmute.clone();
+    let route_worker_for_watch = app.borrow().bias_route_worker.clone();
+    crate::bias_audio::start_bias_audio_route_watcher(
+        rec_input_port_shared,
+        bias_output_sink_shared,
+        tuner_suppress_unmute,
+        move |_status| {
+            route_worker_for_watch.request_refresh();
+        },
+    );
 
     let app_inst = app.clone();
     let inst_pending_d = inst_pending;
@@ -1154,6 +1216,7 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         apply_record_launch_request(&app, req);
     }
     app.borrow().inst_audio.request_refresh();
+    app.borrow().bias_route_worker.request_refresh();
     win.present();
 
     main_loop

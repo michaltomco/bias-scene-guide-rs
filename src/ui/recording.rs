@@ -1363,7 +1363,12 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
     app.borrow().win.present();
 }
 
-pub(super) fn start_ctl_ipc_listener(on_req: impl Fn(RecordLaunchRequest) + Send + 'static) {
+pub(super) enum CtlIpcCommand {
+    Record(RecordLaunchRequest),
+    BiasOutput { sink: String },
+}
+
+pub(super) fn start_ctl_ipc_listener(on_cmd: impl Fn(CtlIpcCommand) + Send + 'static) {
     let sock_path = ctl_sock_path();
     let _ = fs::remove_file(&sock_path);
     let Ok(listener) = UnixListener::bind(&sock_path) else {
@@ -1376,19 +1381,34 @@ pub(super) fn start_ctl_ipc_listener(on_req: impl Fn(RecordLaunchRequest) + Send
             if reader.read_line(&mut line).is_ok()
                 && !line.trim().is_empty()
                 && let Ok(v) = serde_json::from_str::<Value>(&line)
-                && v.get("cmd").and_then(|c| c.as_str()) == Some("record")
             {
-                let slug = v
-                    .get("slug")
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string());
-                let explicit_dir = v
-                    .get("dir")
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from);
-                on_req(RecordLaunchRequest { slug, explicit_dir });
+                match v.get("cmd").and_then(|c| c.as_str()) {
+                    Some("record") => {
+                        let slug = v
+                            .get("slug")
+                            .and_then(|s| s.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string());
+                        let explicit_dir = v
+                            .get("dir")
+                            .and_then(|s| s.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from);
+                        on_cmd(CtlIpcCommand::Record(RecordLaunchRequest {
+                            slug,
+                            explicit_dir,
+                        }));
+                    }
+                    Some("bias_output") => {
+                        let sink = v
+                            .get("sink")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        on_cmd(CtlIpcCommand::BiasOutput { sink });
+                    }
+                    _ => {}
+                }
             }
         }
     });
