@@ -1214,6 +1214,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     if refresh_scenes {
         refresh_scene_btns(&app.borrow());
     }
+    refresh_bias_btn(&app.borrow());
     if refresh_player {
         refresh_player_widgets(&app.borrow());
     }
