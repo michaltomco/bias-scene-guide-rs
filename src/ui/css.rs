@@ -370,6 +370,7 @@ pub(crate) const COMPONENT_CSS: &str = r#"
   color: var(--fg);
   border: 1px solid var(--border);
   border-radius: 6px;
+  font: 500 11px sans-serif;
   padding: 6px 10px;
 }
 .btn-card-row:hover {

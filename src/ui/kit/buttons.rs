@@ -97,6 +97,7 @@ pub fn action_btn(
         button.set_child(Some(&button_content(Some(label), Some(ic), ctx)));
     } else {
         let lbl = Label::new(Some(label));
+        add_class(&lbl, UiClass::TextBody);
         button.set_child(Some(&lbl));
     }
     if let Some(spec) = help {

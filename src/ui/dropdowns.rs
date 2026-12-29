@@ -667,7 +667,7 @@ pub(super) fn floating_submenu_widgets(
             a.shell_ui.tab_part_toggle_btn.clone(),
             a.shell_ui.tab_parts_menu.clone(),
             a.shell_ui.tab_parts_scroll.clone(),
-            180,
+            220,
         ),
     }
 }

@@ -318,7 +318,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         clear_box(&list);
         for pt in &sc.parts {
             let ib = Button::new();
-            kit::add_class(&ib, UiClass::ListRow);
+            kit::add_class(&ib, UiClass::BtnCardRow);
             kit::set_state(&ib, UiState::Selected, pt.index == part_idx);
             ib.set_focusable(false);
             ib.set_focus_on_click(false);
@@ -740,10 +740,9 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tp_scroll.set_kinetic_scrolling(false);
     tp_scroll.set_propagate_natural_width(false);
     tp_scroll.set_propagate_natural_height(true);
-    tp_scroll.set_max_content_height(180);
+    tp_scroll.set_max_content_height(220);
     tp_scroll.set_focusable(false);
-    let tab_parts_list = gtk4::Box::new(Orientation::Vertical, 3);
-    tab_parts_list.set_margin_end(4);
+    let tab_parts_list = gtk4::Box::new(Orientation::Vertical, 4);
     tp_scroll.set_child(Some(&tab_parts_list));
     tab_parts_menu.append(&tp_scroll);
     {

@@ -1171,7 +1171,7 @@ pub(super) fn build_player(
     bias_sinks_scroll.set_propagate_natural_width(false);
     bias_sinks_scroll.set_propagate_natural_height(true);
     bias_sinks_scroll.set_max_content_height(160);
-    let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 3);
+    let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 4);
     bias_sinks_scroll.set_child(Some(&bias_sinks_box));
     bias_sinks_menu.append(&bias_sinks_scroll);
 

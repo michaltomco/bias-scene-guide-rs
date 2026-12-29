@@ -997,6 +997,7 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
         if let Some(lbl) = btn.child().and_then(|c| c.downcast::<Label>().ok()) {
+            kit::add_class(&lbl, kit::UiClass::TextBody);
             lbl.set_xalign(0.0);
             lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         }
