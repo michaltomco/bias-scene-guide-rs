@@ -1,4 +1,17 @@
 use super::*;
+use crate::theme::{ThemeColor, ThemePalette};
+
+fn set_tl_color(cr: &Context, color: ThemeColor, alpha: f64) {
+    icons::set_color(cr, color, alpha);
+}
+
+fn scene_theme_color(pal: &ThemePalette, scene: i32) -> ThemeColor {
+    if (1..=song_catalog::MAX_SCENES).contains(&scene) {
+        pal.scenes[(scene - 1) as usize]
+    } else {
+        pal.fg_muted
+    }
+}
 
 pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     if a.licks.in_lick_mode() {
@@ -8,6 +21,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let Some(song) = a.setup_session.song() else {
         return;
     };
+    let pal = a.theme_registry.palette();
     let dur = (if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
@@ -41,8 +55,8 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     for &(s0, s1, sc) in &spans {
         let x0 = TIMELINE_PAD + (s0 / dur) * track_w;
         let x1 = TIMELINE_PAD + (s1 / dur) * track_w;
-        let (r, g, b) = scene_color(sc);
-        cr.set_source_rgba(r, g, b, if sc != 0 { 0.34 } else { 0.72 });
+        let col = scene_theme_color(&pal, sc);
+        set_tl_color(cr, col, if sc != 0 { 0.34 } else { 0.48 });
         cr.rectangle(x0, BAR_Y, (x1 - x0).max(1.0), BAR_H);
         let _ = cr.fill();
     }
@@ -52,8 +66,8 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     for &(s0, s1, sc) in &spans {
         let x0 = TIMELINE_PAD + (s0 / dur) * track_w;
         let x1 = TIMELINE_PAD + (s1 / dur) * track_w;
-        let (r, g, b) = scene_color(sc);
-        cr.set_source_rgba(r, g, b, 0.96);
+        let col = scene_theme_color(&pal, sc);
+        set_tl_color(cr, col, 0.96);
         cr.rectangle(x0, BAR_Y, (x1 - x0).max(1.0), BAR_H);
         let _ = cr.fill();
     }
@@ -63,7 +77,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     for (idx, m) in a.setup_session.markers().iter().enumerate() {
         if idx > 0 {
             let tx = TIMELINE_PAD + (m.time.clamp(0.0, dur) / dur) * track_w;
-            cr.set_source_rgba(0.08, 0.09, 0.12, 0.88);
+            set_tl_color(cr, pal.tab_bg, 0.88);
             cr.set_line_width(1.6);
             cr.move_to(tx, BAR_Y);
             cr.line_to(tx, BAR_Y + BAR_H);
@@ -90,9 +104,9 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         let lx1 = TIMELINE_PAD + (lb.clamp(0.0, dur) / dur) * track_w;
         if lx1 > lx0 {
             icons::rounded_rect(cr, lx0, BAR_Y, (lx1 - lx0).max(2.0), BAR_H, BAR_H / 2.0);
-            cr.set_source_rgba(0.68, 0.68, 0.68, 0.12);
+            set_tl_color(cr, pal.tab_loop_inactive, 0.14);
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(0.68, 0.68, 0.68, 0.58);
+            set_tl_color(cr, pal.tab_loop_inactive, 0.65);
             cr.set_line_width(1.3);
             let _ = cr.stroke();
         }
@@ -109,9 +123,9 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
                 BAR_H + 2.0,
                 (BAR_H + 2.0) / 2.0,
             );
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+            set_tl_color(cr, pal.playhead, 0.22);
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+            set_tl_color(cr, pal.playhead, 0.96);
             cr.set_line_width(1.8);
             let _ = cr.stroke();
         }
@@ -123,11 +137,10 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         let rx0 = TIMELINE_PAD + (ss.clamp(0.0, dur) / dur) * track_w;
         let rx1 = TIMELINE_PAD + (se.clamp(0.0, dur) / dur) * track_w;
         if rx1 > rx0 {
-            let is_live = a.rec_running();
-            let col = if is_live {
-                (0.92, 0.34, 0.32)
+            let col = if a.rec_running() {
+                pal.sem_red
             } else {
-                scene_color(slot.target_scene)
+                scene_theme_color(&pal, slot.target_scene)
             };
             icons::rounded_rect(
                 cr,
@@ -137,9 +150,9 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
                 BAR_H + 3.0,
                 (BAR_H + 3.0) / 2.0,
             );
-            cr.set_source_rgba(col.0, col.1, col.2, 0.22);
+            set_tl_color(cr, col, 0.22);
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(col.0, col.1, col.2, 0.95);
+            set_tl_color(cr, col, 0.95);
             cr.set_line_width(1.6);
             let _ = cr.stroke();
         }
@@ -148,21 +161,21 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         && hx >= TIMELINE_PAD
         && hx <= width - TIMELINE_PAD
     {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
+        set_tl_color(cr, pal.playhead, 0.35);
         cr.set_line_width(1.0);
         cr.move_to(hx, BAR_Y - 3.0);
         cr.line_to(hx, BAR_Y + BAR_H + 3.0);
         let _ = cr.stroke();
     }
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
+    set_tl_color(cr, pal.playhead, 0.98);
     cr.set_line_width(2.0);
     cr.move_to(play_x, BAR_Y - 3.0);
     cr.line_to(play_x, BAR_Y + BAR_H + 3.0);
     let _ = cr.stroke();
     cr.arc(play_x, BAR_Y + BAR_H / 2.0, 4.5, 0.0, 2.0 * PI);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+    set_tl_color(cr, pal.playhead, 1.0);
     let _ = cr.fill_preserve();
-    cr.set_source_rgba(0.09, 0.10, 0.12, 0.9);
+    set_tl_color(cr, pal.playhead_rim, 0.9);
     cr.set_line_width(1.2);
     let _ = cr.stroke();
 }

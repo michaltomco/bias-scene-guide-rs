@@ -405,11 +405,11 @@ pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
 
 pub(super) fn refresh_playback_vol_widgets(a: &App) {
     if let Some(ref vb) = a.vol_box {
-        if a.player.muted() || a.player.volume() <= 0.5 {
-            vb.add_css_class("vol-muted");
-        } else {
-            vb.remove_css_class("vol-muted");
-        }
+        kit::set_state(
+            vb,
+            kit::UiState::Muted,
+            a.player.muted() || a.player.volume() <= 0.5,
+        );
     }
     if let Some(ref vi) = a.vol_icon {
         vi.queue_draw();
@@ -425,16 +425,7 @@ pub(super) fn refresh_instrument_vol_widgets(a: &mut App) {
     let muted = a.inst_vol_muted;
     if let Some(ref box_w) = a.inst_vol_box {
         box_w.set_sensitive(avail);
-        if avail {
-            box_w.remove_css_class("sound-row-disabled");
-        } else {
-            box_w.add_css_class("sound-row-disabled");
-        }
-        if avail && (muted || pct <= 0.5) {
-            box_w.add_css_class("vol-muted");
-        } else {
-            box_w.remove_css_class("vol-muted");
-        }
+        kit::set_state(box_w, kit::UiState::Muted, !avail || muted || pct <= 0.5);
     }
     if let Some(ref sc) = a.inst_vol_scale {
         a.syncing_inst_vol = true;
@@ -572,12 +563,14 @@ pub(super) fn parse_transpose_input(s: &str) -> Option<i32> {
 }
 
 pub(super) fn refresh_transpose_btn_style(a: &App) {
+    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Transpose);
     if let Some(ref b) = a.transpose_btn {
-        if a.dropdowns.is_pinned(ToolbarDropdown::Transpose) {
-            b.add_css_class("transpose-on");
-        } else {
-            b.remove_css_class("transpose-on");
-        }
+        kit::set_state(b, kit::UiState::Open, pinned);
+        kit::set_state(
+            b,
+            kit::UiState::Active,
+            a.player.transpose() != crate::mpv::DEFAULT_TRANSPOSE,
+        );
     }
     if let Some(ref ic) = a.transpose_icon {
         ic.queue_draw();
@@ -591,17 +584,21 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
         if entry.text() != formatted {
             entry.set_text(&formatted);
         }
-        if s != crate::mpv::DEFAULT_TRANSPOSE {
-            entry.add_css_class("transpose-active");
-        } else {
-            entry.remove_css_class("transpose-active");
-        }
+        kit::set_state(
+            entry,
+            kit::UiState::Active,
+            s != crate::mpv::DEFAULT_TRANSPOSE,
+        );
     }
     if let Some(ref btn) = a.transpose_minus_btn {
         btn.set_sensitive(s > crate::mpv::MIN_TRANSPOSE);
     }
     if let Some(ref btn) = a.transpose_plus_btn {
         btn.set_sensitive(s < crate::mpv::MAX_TRANSPOSE);
+    }
+    if let Some(ref btn) = a.shell_ui.transpose_reset_btn {
+        btn.set_visible(s != crate::mpv::DEFAULT_TRANSPOSE);
+        btn.set_sensitive(s != crate::mpv::DEFAULT_TRANSPOSE);
     }
     refresh_transpose_btn_style(a);
 }
@@ -632,11 +629,12 @@ pub(super) fn commit_transpose_entry(app: &Rc<RefCell<App>>, raw: &str) {
 
 pub(super) fn refresh_sound_btn_style(a: &App) {
     if let Some(ref b) = a.vol_btn {
-        if a.dropdowns.is_pinned(ToolbarDropdown::Sound) {
-            b.add_css_class("sound-on");
-        } else {
-            b.remove_css_class("sound-on");
-        }
+        kit::set_state(
+            b,
+            kit::UiState::Open,
+            a.dropdowns.is_pinned(ToolbarDropdown::Sound),
+        );
+        kit::set_state(b, kit::UiState::Muted, a.player.muted());
     }
     if let Some(ref ic) = a.vol_icon {
         ic.queue_draw();
@@ -758,36 +756,24 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
 pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
     let on = a.pb().metronome_enabled;
     if let Some(ref mb) = a.metro_btn {
-        if on {
-            mb.add_css_class("metro-on");
-        } else {
-            mb.remove_css_class("metro-on");
-        }
-        if a.dropdowns.is_pinned(ToolbarDropdown::Metronome) {
-            mb.add_css_class("metro-panel-on");
-        } else {
-            mb.remove_css_class("metro-panel-on");
-        }
+        kit::set_state(mb, kit::UiState::Active, on);
+        kit::set_state(
+            mb,
+            kit::UiState::Open,
+            a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
+        );
     }
     if let Some(ref mi) = a.metro_icon {
         mi.queue_draw();
     }
     if let Some(ref vr) = a.metro_vol_row {
-        if !on || a.metronome_volume <= 0 {
-            vr.add_css_class("vol-muted");
-        } else {
-            vr.remove_css_class("vol-muted");
-        }
+        kit::set_state(vr, kit::UiState::Muted, !on || a.metronome_volume <= 0);
     }
     if let Some(ref mi) = a.metro_mute_icon {
         mi.queue_draw();
     }
     for (sound, btn, icon) in &a.metro_preset_btns {
-        if *sound == a.metronome_sound {
-            btn.add_css_class("metro-preset-on");
-        } else {
-            btn.remove_css_class("metro-preset-on");
-        }
+        kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
         icon.queue_draw();
     }
 }

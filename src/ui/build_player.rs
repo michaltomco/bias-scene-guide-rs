@@ -1,7 +1,389 @@
 use super::*;
+use crate::icons::{MixIconKind, UiIcon, draw_ui_icon};
+
+fn mix_icon_spec(mk: &str) -> (MixIconKind, bool, &'static str) {
+    match mk {
+        "full" => (MixIconKind::Full, false, "Full Mix"),
+        "bass" => (MixIconKind::Bass, false, "Solo Bass"),
+        "guitar" => (MixIconKind::Guitar, false, "Solo Guitar"),
+        "vocals" => (MixIconKind::Vocals, false, "Solo Vocals"),
+        "drums" => (MixIconKind::Drums, false, "Solo Drums"),
+        "no_bass" => (MixIconKind::Bass, true, "Mute Bass"),
+        "no_guitar" => (MixIconKind::Guitar, true, "Mute Guitar"),
+        "no_vocals" => (MixIconKind::Vocals, true, "Mute Vocals"),
+        "no_drums" => (MixIconKind::Drums, true, "Mute Drums"),
+        _ => (MixIconKind::Full, false, "Audio Mix"),
+    }
+}
+
+fn metronome_sound_label(sound: rec_audio::MetronomeSound) -> &'static str {
+    match sound {
+        rec_audio::MetronomeSound::Woodblock => "Woodblock Click",
+        rec_audio::MetronomeSound::Rimshot => "Rimshot Click",
+        rec_audio::MetronomeSound::Digital => "Digital Beep",
+        rec_audio::MetronomeSound::Cowbell => "Cowbell Click",
+        rec_audio::MetronomeSound::HiHat => "Hi-Hat Click",
+    }
+}
+
+fn make_themed_icon_btn(
+    app: &Rc<RefCell<App>>,
+    variant: kit::ButtonVariant,
+    help: kit::HelpSpec,
+    icon_w: i32,
+    icon_h: i32,
+    icon_fn: impl Fn(&App) -> (UiIcon, bool) + 'static,
+    on_click: impl Fn() + 'static,
+) -> (Button, DrawingArea) {
+    let ctx = app.borrow().kit_ctx();
+    let b = Button::new();
+    b.set_focusable(false);
+    b.set_focus_on_click(false);
+    kit::add_class(&b, variant.ui_class());
+    let ic = DrawingArea::new();
+    ic.set_content_width(icon_w);
+    ic.set_content_height(icon_h);
+    ic.set_halign(Align::Center);
+    ic.set_valign(Align::Center);
+    ic.set_can_target(false);
+    let app_i = app.clone();
+    ic.set_draw_func(move |_da, cr, w, h| {
+        let a = app_i.borrow();
+        let pal = a.theme_registry.palette();
+        let (icon, active) = icon_fn(&a);
+        draw_ui_icon(cr, w as f64, h as f64, icon, &pal, active);
+    });
+    ctx.registry.register_area(&ic);
+    b.set_child(Some(&ic));
+    b.connect_clicked(move |_| on_click());
+    ctx.register_help(&b, help);
+    (b, ic)
+}
+
+fn build_compact_overflow_popover(
+    app: &Rc<RefCell<App>>,
+    overflow_btn: &Button,
+    ctx: &kit::UiKitContext,
+) -> (gtk4::Box, gtk4::Stack) {
+    let frame = kit::popover_frame(DropdownAlign::Start, 236);
+    frame.root.set_valign(Align::Start);
+    frame.root.set_visible(false);
+
+    let stack = gtk4::Stack::new();
+    stack.set_hhomogeneous(false);
+    stack.set_vhomogeneous(false);
+    stack.set_transition_type(gtk4::StackTransitionType::None);
+
+    let menu = gtk4::Box::new(Orientation::Vertical, 4);
+    let make_nav_row =
+        |label: &'static str, icon: UiIcon, page: &'static str, stack: &gtk4::Stack| -> Button {
+            let row_btn = Button::new();
+            row_btn.set_focusable(false);
+            row_btn.set_focus_on_click(false);
+            kit::add_class(&row_btn, kit::UiClass::BtnCardRow);
+            let h = gtk4::Box::new(Orientation::Horizontal, 8);
+            h.set_valign(Align::Center);
+            let iv = kit::IconView::new(icon, 16, &ctx.registry);
+            let lbl = Label::new(Some(label));
+            lbl.set_xalign(0.0);
+            lbl.set_hexpand(true);
+            kit::add_class(&lbl, kit::UiClass::TextBody);
+            let chev = kit::IconView::new(UiIcon::ChevronRight, 14, &ctx.registry);
+            h.append(&iv.area);
+            h.append(&lbl);
+            h.append(&chev.area);
+            row_btn.set_child(Some(&h));
+            let st = stack.clone();
+            row_btn.connect_clicked(move |_| {
+                st.set_visible_child_name(page);
+            });
+            row_btn
+        };
+
+    menu.append(&make_nav_row(
+        "Transpose",
+        UiIcon::Transpose,
+        "transpose",
+        &stack,
+    ));
+    menu.append(&make_nav_row(
+        "Metronome",
+        UiIcon::Metronome,
+        "metronome",
+        &stack,
+    ));
+    menu.append(&make_nav_row("Tuner", UiIcon::Tuner, "tuner", &stack));
+    menu.append(&make_nav_row("Scenes / Edit", UiIcon::Edit, "edit", &stack));
+    stack.add_named(&menu, Some("menu"));
+
+    let make_sub_page = |title: &str, body: &gtk4::Box, stack: &gtk4::Stack| -> gtk4::Box {
+        let page = gtk4::Box::new(Orientation::Vertical, 6);
+        let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
+        kit::add_class(&hdr, kit::UiClass::PushHeader);
+        let back_ib = kit::icon_btn(
+            UiIcon::Back,
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: "Back",
+                shortcut: None,
+                body: None,
+            },
+            ctx,
+        );
+        let st = stack.clone();
+        back_ib.button.connect_clicked(move |_| {
+            st.set_visible_child_name("menu");
+        });
+        let title_lbl = Label::new(Some(title));
+        title_lbl.set_xalign(0.0);
+        title_lbl.set_hexpand(true);
+        kit::add_class(&title_lbl, kit::UiClass::TextTitle);
+        hdr.append(&back_ib.button);
+        hdr.append(&title_lbl);
+        page.append(&hdr);
+        page.append(body);
+        page
+    };
+
+    // Transpose sub-page (swap-in-place)
+    let tr_body = gtk4::Box::new(Orientation::Horizontal, 4);
+    tr_body.set_valign(Align::Center);
+    let tr_minus = kit::icon_btn(
+        UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Transpose down",
+            shortcut: None,
+            body: None,
+        },
+        ctx,
+    );
+    let app_tm = app.clone();
+    tr_minus
+        .button
+        .connect_clicked(move |_| adjust_transpose(&app_tm, -1));
+    let tr_lbl = Label::new(Some(&format_transpose_semitones(
+        app.borrow().player.transpose(),
+    )));
+    tr_lbl.set_hexpand(true);
+    tr_lbl.set_xalign(0.5);
+    kit::add_class(&tr_lbl, kit::UiClass::TextMono);
+    let tr_plus = kit::icon_btn(
+        UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Transpose up",
+            shortcut: None,
+            body: None,
+        },
+        ctx,
+    );
+    let app_tp = app.clone();
+    let tr_lbl_p = tr_lbl.clone();
+    tr_plus.button.connect_clicked(move |_| {
+        adjust_transpose(&app_tp, 1);
+        tr_lbl_p.set_text(&format_transpose_semitones(
+            app_tp.borrow().player.transpose(),
+        ));
+    });
+    let app_tmm = app.clone();
+    let tr_lbl_m = tr_lbl.clone();
+    tr_minus.button.connect_clicked(move |_| {
+        tr_lbl_m.set_text(&format_transpose_semitones(
+            app_tmm.borrow().player.transpose(),
+        ));
+    });
+    let tr_reset = kit::icon_btn(
+        UiIcon::Reset,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Reset transpose",
+            shortcut: None,
+            body: None,
+        },
+        ctx,
+    );
+    let app_trr = app.clone();
+    let tr_lbl_r = tr_lbl.clone();
+    tr_reset.button.connect_clicked(move |_| {
+        set_transpose(&app_trr, crate::mpv::DEFAULT_TRANSPOSE);
+        tr_lbl_r.set_text(&format_transpose_semitones(
+            app_trr.borrow().player.transpose(),
+        ));
+    });
+    tr_body.append(&tr_minus.button);
+    tr_body.append(&tr_lbl);
+    tr_body.append(&tr_plus.button);
+    tr_body.append(&tr_reset.button);
+    stack.add_named(
+        &make_sub_page("Transpose", &tr_body, &stack),
+        Some("transpose"),
+    );
+
+    // Metronome sub-page (swap-in-place)
+    let met_body = gtk4::Box::new(Orientation::Vertical, 6);
+    let met_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let (met_toggle, _) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Toggle metronome",
+            shortcut: None,
+            body: None,
+        },
+        18,
+        16,
+        |a| {
+            (
+                UiIcon::Volume {
+                    vol: a.metronome_volume.clamp(0, 100) as u8,
+                    muted: !a.pb().metronome_enabled,
+                },
+                a.pb().metronome_enabled,
+            )
+        },
+        {
+            let app_c = app.clone();
+            move || toggle_global_metronome(&app_c)
+        },
+    );
+    let met_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+    kit::add_class(&met_scale, kit::UiClass::Slider);
+    met_scale.set_hexpand(true);
+    met_scale.set_draw_value(false);
+    met_scale.set_focusable(false);
+    met_scale.set_value(app.borrow().metronome_volume as f64);
+    let met_pct = Label::new(Some(&format!("{}%", app.borrow().metronome_volume)));
+    kit::add_class(&met_pct, kit::UiClass::TextMono);
+    met_pct.set_width_chars(4);
+    met_pct.set_xalign(1.0);
+    let app_ms = app.clone();
+    let met_pct_c = met_pct.clone();
+    met_scale.connect_value_changed(move |sc| {
+        let v = sc.value().round().clamp(0.0, 100.0);
+        met_pct_c.set_text(&format!("{}%", v as i32));
+        {
+            let mut a = app_ms.borrow_mut();
+            a.metronome_volume = v as i32;
+            a.audio_settings.set_click_volume_pct(v as f32);
+            refresh_metro_dropdown_widgets(&a);
+        }
+        schedule_prefs_save(&app_ms, false);
+    });
+    met_row.append(&met_toggle);
+    met_row.append(&met_scale);
+    met_row.append(&met_pct);
+    met_body.append(&met_row);
+    let met_sounds = gtk4::Box::new(Orientation::Horizontal, 4);
+    met_sounds.set_homogeneous(true);
+    for &sound in rec_audio::MetronomeSound::ALL {
+        let (sb, _) = make_themed_icon_btn(
+            app,
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: metronome_sound_label(sound),
+                shortcut: None,
+                body: None,
+            },
+            22,
+            18,
+            move |a| (UiIcon::MetronomeSound(sound), a.metronome_sound == sound),
+            {
+                let app_ps = app.clone();
+                move || select_metronome_sound(&app_ps, sound)
+            },
+        );
+        met_sounds.append(&sb);
+    }
+    met_body.append(&met_sounds);
+    stack.add_named(
+        &make_sub_page("Metronome", &met_body, &stack),
+        Some("metronome"),
+    );
+
+    // Tuner sub-page (swap-in-place)
+    let tun_body = gtk4::Box::new(Orientation::Vertical, 6);
+    let open_tuner_btn = kit::action_btn(
+        "Open Full Tuner",
+        Some(UiIcon::Tuner),
+        kit::ButtonVariant::Action,
+        Some(kit::HelpSpec {
+            title: "Open chromatic tuner",
+            shortcut: None,
+            body: None,
+        }),
+        ctx,
+    );
+    let app_ot = app.clone();
+    let root_ot = frame.root.clone();
+    open_tuner_btn.connect_clicked(move |_| {
+        root_ot.set_visible(false);
+        app_ot.borrow_mut().shell_ui.compact_overflow_open = false;
+        set_toolbar_dropdown_open(&app_ot, ToolbarDropdown::Tuner, true);
+    });
+    tun_body.append(&open_tuner_btn);
+    stack.add_named(&make_sub_page("Tuner", &tun_body, &stack), Some("tuner"));
+
+    // Edit / Scenes sub-page (swap-in-place)
+    let edit_body = gtk4::Box::new(Orientation::Vertical, 6);
+    let open_edit_btn = kit::action_btn(
+        "Open Scene Editor",
+        Some(UiIcon::Edit),
+        kit::ButtonVariant::Action,
+        Some(kit::HelpSpec {
+            title: "Open scene & preset editor",
+            shortcut: None,
+            body: None,
+        }),
+        ctx,
+    );
+    let app_oe = app.clone();
+    let root_oe = frame.root.clone();
+    open_edit_btn.connect_clicked(move |_| {
+        root_oe.set_visible(false);
+        app_oe.borrow_mut().shell_ui.compact_overflow_open = false;
+        set_toolbar_dropdown_open(&app_oe, ToolbarDropdown::Edit, true);
+    });
+    edit_body.append(&open_edit_btn);
+    stack.add_named(
+        &make_sub_page("Scenes / Edit", &edit_body, &stack),
+        Some("edit"),
+    );
+
+    stack.set_visible_child_name("menu");
+    frame.zone_1.append(&stack);
+
+    let app_ob = app.clone();
+    let drawer_c = frame.root.clone();
+    let stack_c = stack.clone();
+    let anchor_c = overflow_btn.clone();
+    overflow_btn.connect_clicked(move |_| {
+        let next_open = {
+            let mut a = app_ob.borrow_mut();
+            let op = !a.shell_ui.compact_overflow_open;
+            a.shell_ui.compact_overflow_open = op;
+            op
+        };
+        if next_open {
+            close_other_toolbar_dropdowns(&app_ob, None);
+            stack_c.set_visible_child_name("menu");
+            position_floating_dropdown(
+                &app_ob.borrow(),
+                &drawer_c,
+                &anchor_c,
+                DropdownAlign::Start,
+                None,
+            );
+        }
+        drawer_c.set_visible(next_open);
+    });
+
+    (frame.root, stack)
+}
 
 pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let player = app.borrow().player.clone();
+    let ctx = app.borrow().kit_ctx();
     player.load_song(&song.slug, song.tracks.clone(), song.duration);
     {
         let mut a = app.borrow_mut();
@@ -18,49 +400,73 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     }
 
     let panel = gtk4::Box::new(Orientation::Vertical, 6);
-    panel.add_css_class("player");
+    kit::add_class(&panel, kit::UiClass::PlayerStrip);
+    kit::add_class(&panel, kit::UiClass::PlayerCard);
     panel.set_hexpand(true);
-    panel.set_vexpand(true);
+    panel.set_vexpand(app.borrow().tabs_open);
 
     // Row 1: Single-line 9-icon Audio Mix bar
     let seg = gtk4::Box::new(Orientation::Horizontal, 2);
-    seg.add_css_class("seg-group");
+    kit::add_class(&seg, kit::UiClass::MixBar);
     seg.set_halign(Align::Center);
     let mut mode_btns = BTreeMap::new();
     let mut mode_icons = BTreeMap::new();
+    let is_compact = app.borrow().card_width < 680;
     for &mk in ALL_TRACK_MODES {
         if matches!(mk, "no_bass" | "no_guitar" | "no_vocals" | "no_drums") {
-            let sep = gtk4::Box::new(Orientation::Horizontal, 0);
-            sep.add_css_class("seg-sep");
+            let sep = gtk4::Separator::new(Orientation::Vertical);
+            kit::add_class(&sep, kit::UiClass::Divider);
             seg.append(&sep);
         }
+        let (kind, crossed, help_title) = mix_icon_spec(mk);
         let b = Button::new();
-        b.add_css_class("seg-btn");
-        b.add_css_class("seg-mix");
+        kit::add_class(&b, kit::UiClass::MixBtn);
+        kit::set_state(&b, kit::UiState::Compact, is_compact);
         b.set_focusable(false);
         b.set_focus_on_click(false);
         b.set_sensitive(song.tracks.contains_key(mk));
-        if mk == app.borrow().pb().mix_mode {
-            b.add_css_class("seg-on");
-        }
+        kit::set_state(&b, kit::UiState::Active, mk == app.borrow().pb().mix_mode);
         let icon = DrawingArea::new();
-        icon.set_content_width(24);
+        icon.set_content_width(22);
         icon.set_content_height(18);
         icon.set_halign(Align::Center);
         icon.set_valign(Align::Center);
+        icon.set_can_target(false);
         let app_i = app.clone();
         let mk_s = mk.to_string();
         icon.set_draw_func(move |_da, cr, w, h| {
             let a = app_i.borrow();
+            let pal = a.theme_registry.palette();
             let active = a.pb().mix_mode == mk_s;
             let en = a
                 .mode_btns
                 .get(&mk_s)
                 .map(|bt| bt.is_sensitive())
                 .unwrap_or(true);
-            icons::draw_mix_icon(cr, w as f64, h as f64, &mk_s, active, en);
+            draw_ui_icon(
+                cr,
+                w as f64,
+                h as f64,
+                UiIcon::AudioMix {
+                    kind,
+                    crossed,
+                    active,
+                    enabled: en,
+                },
+                &pal,
+                active,
+            );
         });
+        ctx.registry.register_area(&icon);
         b.set_child(Some(&icon));
+        ctx.register_help(
+            &b,
+            kit::HelpSpec {
+                title: help_title,
+                shortcut: None,
+                body: None,
+            },
+        );
         let app_m = app.clone();
         let mk_m = mk.to_string();
         let has_t = song.tracks.contains_key(mk);
@@ -83,7 +489,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     // Compact single-track Lick info strip (replaces Audio Mix bar while in Lick Mode)
     let lick_info_strip = gtk4::Box::new(Orientation::Horizontal, 6);
-    lick_info_strip.add_css_class("lick-info-strip");
+    kit::add_class(&lick_info_strip, kit::UiClass::TabSubbar);
     lick_info_strip.set_halign(Align::Center);
     lick_info_strip.set_visible(false);
     let lick_info_meta_box = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -114,6 +520,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     timeline.set_hexpand(true);
     let app_tl = app.clone();
     timeline.set_draw_func(move |_da, cr, w, _h| draw_timeline(cr, w as f64, &app_tl.borrow()));
+    ctx.registry.register_area(&timeline);
 
     let drag = GestureDrag::new();
     drag.set_button(1);
@@ -180,56 +587,57 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     timeline.add_controller(mot);
     panel.append(&timeline);
 
-    // Row 3: Timestamps + centered Loop Count-In badge (zero layout shift)
+    // Row 3: Timestamps + centered Loop / Practice Count-In badge (zero layout shift)
     let meta = CenterBox::new();
+    kit::add_class(&meta, kit::UiClass::MetaRow);
     let time_cur = Label::builder().label("0:00").xalign(0.0).build();
-    time_cur.add_css_class("tcode");
+    kit::add_class(&time_cur, kit::UiClass::TextMono);
     let count_in_lbl = Label::builder().label("").xalign(0.5).build();
-    count_in_lbl.add_css_class("count-in-badge");
+    kit::add_class(&count_in_lbl, kit::UiClass::Chip);
+    kit::set_tone(&count_in_lbl, kit::Tone::Accent);
     count_in_lbl.set_valign(Align::Center);
     count_in_lbl.set_visible(false);
     let time_tot = Label::builder()
         .label(fmt_time(song.duration))
         .xalign(1.0)
         .build();
-    time_tot.add_css_class("tcode");
+    kit::add_class(&time_tot, kit::UiClass::TextMono);
     meta.set_start_widget(Some(&time_cur));
     meta.set_center_widget(Some(&count_in_lbl));
     meta.set_end_widget(Some(&time_tot));
     panel.append(&meta);
 
-    // Row 4: Controls ([Sound] [Auto] [BIAS] [1 2 3 4] [Metro] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Edit] [Loop] [Tabs] [Rec])
+    // Row 4: Strictly icon-only transport & toolbar (28×28px, Play/Pause 34×28px)
     let controls = CenterBox::new();
+    kit::add_class(&controls, kit::UiClass::TransportBar);
     let left_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
+    kit::add_class(&left_ctrls, kit::UiClass::ToolbarGroup);
 
-    // Compact toolbar speaker icon (tooltip-free): hover previews Playback slider,
-    // scroll wheel adjusts Playback volume by ±5% and shows slider, click pins open/closed.
-    let vol_btn = Button::new();
-    vol_btn.add_css_class("vol-btn");
-    vol_btn.set_valign(Align::Center);
-    vol_btn.set_focusable(false);
-    vol_btn.set_focus_on_click(false);
-    let vol_icon = DrawingArea::new();
-    vol_icon.set_content_width(18);
-    vol_icon.set_content_height(16);
-    vol_icon.set_halign(Align::Center);
-    vol_icon.set_valign(Align::Center);
-    let app_vi = app.clone();
-    vol_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_vi.borrow();
-        icons::draw_vol_icon(
-            cr,
-            w as f64,
-            h as f64,
-            a.player.volume(),
-            a.player.muted(),
-            a.dropdowns.is_pinned(ToolbarDropdown::Sound),
-        );
-    });
-    vol_btn.set_child(Some(&vol_icon));
-    let app_vc = app.clone();
-    vol_btn
-        .connect_clicked(move |_| click_toggle_toolbar_dropdown(&app_vc, ToolbarDropdown::Sound));
+    // Sound trigger + Tier 1 Popover (Start, 220px)
+    let (vol_btn, vol_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Backing volume",
+            shortcut: None,
+            body: Some("Scroll to adjust · Click to pin"),
+        },
+        18,
+        16,
+        |a| {
+            (
+                UiIcon::Volume {
+                    vol: a.player.volume().round().clamp(0.0, 100.0) as u8,
+                    muted: a.player.muted(),
+                },
+                a.dropdowns.is_pinned(ToolbarDropdown::Sound),
+            )
+        },
+        {
+            let app_vc = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_vc, ToolbarDropdown::Sound)
+        },
+    );
     let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_vs = app.clone();
     vol_sc.connect_scroll(move |_c, _dx, dy| {
@@ -240,9 +648,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     vol_btn.add_controller(vol_sc);
     left_ctrls.append(&vol_btn);
 
-    // Floating Playback Sound dropdown (0-100%)
-    let sound_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    sound_drawer.add_css_class("sound-drawer");
+    let sound_frame = kit::popover_frame(DropdownAlign::Start, 220);
+    let sound_drawer = sound_frame.root.clone();
     sound_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Sound, &vol_btn, &sound_drawer);
     let sd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
@@ -253,40 +660,39 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     sound_drawer.add_controller(sd_sc);
 
-    // Playback row
     let vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
-    vol_box.add_css_class("sound-row");
-    if player.muted() || player.volume() <= 0.5 {
-        vol_box.add_css_class("vol-muted");
-    }
-    let sound_play_mute_btn = Button::new();
-    sound_play_mute_btn.add_css_class("sound-mute-btn");
-    sound_play_mute_btn.set_valign(Align::Center);
-    sound_play_mute_btn.set_focusable(false);
-    sound_play_mute_btn.set_focus_on_click(false);
-    let sound_play_mute_icon = DrawingArea::new();
-    sound_play_mute_icon.set_content_width(18);
-    sound_play_mute_icon.set_content_height(16);
-    sound_play_mute_icon.set_halign(Align::Center);
-    sound_play_mute_icon.set_valign(Align::Center);
-    let app_pmi = app.clone();
-    sound_play_mute_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_pmi.borrow();
-        icons::draw_vol_icon(
-            cr,
-            w as f64,
-            h as f64,
-            a.player.volume(),
-            a.player.muted(),
-            false,
-        );
-    });
-    sound_play_mute_btn.set_child(Some(&sound_play_mute_icon));
-    let app_pmc = app.clone();
-    sound_play_mute_btn.connect_clicked(move |_| toggle_mute(&app_pmc));
+    kit::set_state(
+        &vol_box,
+        kit::UiState::Muted,
+        player.muted() || player.volume() <= 0.5,
+    );
+    let (sound_play_mute_btn, sound_play_mute_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Mute backing",
+            shortcut: Some("M"),
+            body: None,
+        },
+        18,
+        16,
+        |a| {
+            (
+                UiIcon::Volume {
+                    vol: a.player.volume().round().clamp(0.0, 100.0) as u8,
+                    muted: a.player.muted(),
+                },
+                false,
+            )
+        },
+        {
+            let app_pmc = app.clone();
+            move || toggle_mute(&app_pmc)
+        },
+    );
     let vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
-    vol_scale.add_css_class("vol-scale");
-    vol_scale.set_size_request(120, -1);
+    kit::add_class(&vol_scale, kit::UiClass::Slider);
+    vol_scale.set_size_request(116, -1);
     vol_scale.set_hexpand(true);
     vol_scale.set_valign(Align::Center);
     vol_scale.set_value(player.volume());
@@ -295,8 +701,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         .label(format!("{}%", player.volume().round() as i32))
         .xalign(1.0)
         .build();
-    vol_pct.add_css_class("vol-pct");
-    vol_pct.set_width_chars(5);
+    kit::add_class(&vol_pct, kit::UiClass::TextMono);
+    vol_pct.set_width_chars(4);
     let (app_vv, vp_c) = (app.clone(), vol_pct.clone());
     vol_scale.connect_value_changed(move |sc| {
         let v = sc.value();
@@ -313,37 +719,30 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     vol_box.append(&sound_play_mute_btn);
     vol_box.append(&vol_scale);
     vol_box.append(&vol_pct);
-    sound_drawer.append(&vol_box);
+    sound_frame.zone_1.append(&vol_box);
 
-    // Transpose button (immediately after Playback Sound): hover previews, scroll steps ±1,
-    // click pins open/closed, right-click resets to 0.
-    let transpose_btn = Button::new();
-    transpose_btn.add_css_class("transpose-btn");
-    transpose_btn.set_valign(Align::Center);
-    transpose_btn.set_focusable(false);
-    transpose_btn.set_focus_on_click(false);
-    let transpose_icon = DrawingArea::new();
-    transpose_icon.set_content_width(18);
-    transpose_icon.set_content_height(16);
-    transpose_icon.set_halign(Align::Center);
-    transpose_icon.set_valign(Align::Center);
-    let app_tri = app.clone();
-    transpose_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_transpose_icon(
-            cr,
-            w as f64,
-            h as f64,
-            app_tri
-                .borrow()
-                .dropdowns
-                .is_pinned(ToolbarDropdown::Transpose),
-        );
-    });
-    transpose_btn.set_child(Some(&transpose_icon));
-    let app_trc = app.clone();
-    transpose_btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_trc, ToolbarDropdown::Transpose)
-    });
+    // Transpose trigger + Tier 1 Popover (Start, ~168px)
+    let (transpose_btn, transpose_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Transpose",
+            shortcut: None,
+            body: Some("Shift backing pitch · Right-click resets"),
+        },
+        18,
+        16,
+        |a| {
+            (
+                UiIcon::Transpose,
+                a.dropdowns.is_pinned(ToolbarDropdown::Transpose),
+            )
+        },
+        {
+            let app_trc = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_trc, ToolbarDropdown::Transpose)
+        },
+    );
     let tr_rclick = GestureClick::new();
     tr_rclick.set_button(3);
     let app_trr = app.clone();
@@ -370,9 +769,8 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_btn.add_controller(tr_sc);
     left_ctrls.append(&transpose_btn);
 
-    // Floating Transpose dropdown (attached to card_overlay in render_song_info)
-    let transpose_drawer = gtk4::Box::new(Orientation::Vertical, 0);
-    transpose_drawer.add_css_class("transpose-drawer");
+    let transpose_frame = kit::popover_frame(DropdownAlign::Start, 168);
+    let transpose_drawer = transpose_frame.root.clone();
     transpose_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(
         app,
@@ -398,18 +796,24 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     transpose_drawer.add_controller(trd_sc);
 
     let transpose_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    transpose_row.add_css_class("transpose-row");
     transpose_row.set_valign(Align::Center);
-    let transpose_minus_btn = Button::with_label("−");
-    transpose_minus_btn.add_css_class("loop-nudge");
-    transpose_minus_btn.set_focusable(false);
-    transpose_minus_btn.set_focus_on_click(false);
+    let tr_minus_ib = kit::icon_btn(
+        UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Transpose down",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let transpose_minus_btn = tr_minus_ib.button;
     let app_trm = app.clone();
     transpose_minus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trm, -1);
     });
     let transpose_entry = Entry::new();
-    transpose_entry.add_css_class("transpose-val");
+    kit::add_class(&transpose_entry, kit::UiClass::Input);
     transpose_entry.set_hexpand(true);
     transpose_entry.set_width_chars(3);
     transpose_entry.set_max_width_chars(4);
@@ -441,52 +845,70 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             }
         },
     );
-    let transpose_plus_btn = Button::with_label("+");
-    transpose_plus_btn.add_css_class("loop-nudge");
-    transpose_plus_btn.set_focusable(false);
-    transpose_plus_btn.set_focus_on_click(false);
+    let tr_plus_ib = kit::icon_btn(
+        UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Transpose up",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let transpose_plus_btn = tr_plus_ib.button;
     let app_trp = app.clone();
     transpose_plus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trp, 1);
     });
+    let tr_reset_ib = kit::icon_btn(
+        UiIcon::Reset,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Reset transpose",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let transpose_reset_btn = tr_reset_ib.button;
+    let app_trrst = app.clone();
+    transpose_reset_btn.connect_clicked(move |_| {
+        set_transpose(&app_trrst, crate::mpv::DEFAULT_TRANSPOSE);
+    });
     transpose_row.append(&transpose_minus_btn);
     transpose_row.append(&transpose_entry);
     transpose_row.append(&transpose_plus_btn);
-    transpose_drawer.append(&transpose_row);
+    transpose_row.append(&transpose_reset_btn);
+    transpose_frame.zone_1.append(&transpose_row);
 
-    // BIAS FX 2 button: hover previews Instrument volume, scroll adjusts ±5% and shows slider,
-    // left-click pins dropdown open/closed, right-click toggles BIAS FX 2 window.
-    let bias_btn = Button::new();
-    bias_btn.add_css_class("bias-btn");
-    bias_btn.set_valign(Align::Center);
-    bias_btn.set_focusable(false);
-    bias_btn.set_focus_on_click(false);
-    let bias_icon = DrawingArea::new();
-    bias_icon.set_content_width(18);
-    bias_icon.set_content_height(16);
-    bias_icon.set_halign(Align::Center);
-    bias_icon.set_valign(Align::Center);
-    let app_bi = app.clone();
-    bias_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_bi.borrow();
-        icons::draw_bias_icon(
-            cr,
-            w as f64,
-            h as f64,
-            icons::BiasIconState {
-                visible: a.bias_state == BiasWinState::Visible,
-                hidden: a.bias_state == BiasWinState::Hidden,
-                launching: a.bias_launching,
-                pinned: a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
-                alert: bias_has_alert(&a),
-            },
-        );
-    });
-    bias_btn.set_child(Some(&bias_icon));
-    let app_bb = app.clone();
-    bias_btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_bb, ToolbarDropdown::BiasSound)
-    });
+    // BIAS FX 2 trigger + 3-zone Tier 1 Popover (Start, 268px)
+    let (bias_btn, bias_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "BIAS FX 2",
+            shortcut: None,
+            body: Some("Instrument amp & routing · Right-click shows window"),
+        },
+        18,
+        16,
+        |a| {
+            (
+                UiIcon::Bias(icons::BiasIconState {
+                    visible: a.bias_state == BiasWinState::Visible,
+                    hidden: a.bias_state == BiasWinState::Hidden,
+                    launching: a.bias_launching,
+                    pinned: a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+                    alert: bias_has_alert(a),
+                }),
+                a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+            )
+        },
+        {
+            let app_bb = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_bb, ToolbarDropdown::BiasSound)
+        },
+    );
     let bias_rclick = GestureClick::new();
     bias_rclick.set_button(3);
     let app_brc = app.clone();
@@ -502,9 +924,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     bias_btn.add_controller(bias_sc);
     left_ctrls.append(&bias_btn);
 
-    // Floating BIAS FX 2 / Instrument Sound dropdown (0-150% software boost)
-    let bias_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    bias_drawer.add_css_class("sound-drawer");
+    let bias_frame = kit::popover_frame(DropdownAlign::Start, 268);
+    bias_frame.show_zone_3(true);
+    let bias_drawer = bias_frame.root.clone();
     bias_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::BiasSound, &bias_btn, &bias_drawer);
     let bd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
@@ -515,94 +937,95 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     bias_drawer.add_controller(bd_sc);
 
-    let bias_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    bias_ctrl_row.set_homogeneous(true);
-    bias_ctrl_row.set_halign(Align::Start);
-
-    let bias_power_btn = Button::new();
-    bias_power_btn.add_css_class("bias-win-btn");
-    bias_power_btn.set_focusable(false);
-    bias_power_btn.set_focus_on_click(false);
-    let bias_power_icon = DrawingArea::new();
-    bias_power_icon.set_content_width(16);
-    bias_power_icon.set_content_height(16);
-    bias_power_icon.set_halign(Align::Center);
-    bias_power_icon.set_valign(Align::Center);
-    let app_bpi = app.clone();
-    bias_power_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_power_icon(
-            cr,
-            w as f64,
-            h as f64,
-            app_bpi.borrow().bias_state != BiasWinState::Stopped,
-        );
-    });
-    bias_power_btn.set_child(Some(&bias_power_icon));
-    let app_bpc = app.clone();
-    bias_power_btn.connect_clicked(move |_| toggle_bias_power(&app_bpc));
-
-    let bias_win_btn = Button::new();
-    bias_win_btn.add_css_class("bias-win-btn");
-    bias_win_btn.set_focusable(false);
-    bias_win_btn.set_focus_on_click(false);
-    let bias_win_icon = DrawingArea::new();
-    bias_win_icon.set_content_width(20);
-    bias_win_icon.set_content_height(16);
-    bias_win_icon.set_halign(Align::Center);
-    bias_win_icon.set_valign(Align::Center);
-    let app_bwi = app.clone();
-    bias_win_icon.set_draw_func(move |_da, cr, w, h| {
-        let st = app_bwi.borrow().bias_state;
-        icons::draw_eye_icon(
-            cr,
-            w as f64,
-            h as f64,
-            st == BiasWinState::Visible,
-            st != BiasWinState::Stopped,
-        );
-    });
-    bias_win_btn.set_child(Some(&bias_win_icon));
-    let app_bwc = app.clone();
-    bias_win_btn.connect_clicked(move |_| toggle_bias_window(&app_bwc));
-
+    // Zone 1: Power + Show/Hide eye + active Preset/Set chip
+    let bias_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    bias_ctrl_row.set_valign(Align::Center);
+    let (bias_power_btn, bias_power_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Start / Stop BIAS FX 2",
+            shortcut: None,
+            body: None,
+        },
+        16,
+        16,
+        |a| (UiIcon::Power, a.bias_state != BiasWinState::Stopped),
+        {
+            let app_bpc = app.clone();
+            move || toggle_bias_power(&app_bpc)
+        },
+    );
+    let (bias_win_btn, bias_win_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Show / Hide BIAS FX 2 window",
+            shortcut: None,
+            body: None,
+        },
+        20,
+        16,
+        |a| {
+            let st = a.bias_state;
+            (
+                UiIcon::Eye {
+                    visible: st == BiasWinState::Visible,
+                    enabled: st != BiasWinState::Stopped,
+                },
+                st == BiasWinState::Visible,
+            )
+        },
+        {
+            let app_bwc = app.clone();
+            move || toggle_bias_window(&app_bwc)
+        },
+    );
+    let bias_preset_chip = kit::pill_label("No preset", kit::Tone::Neutral, None, &ctx);
+    bias_preset_chip.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    bias_preset_chip.set_hexpand(true);
+    bias_preset_chip.set_xalign(0.0);
     bias_ctrl_row.append(&bias_power_btn);
     bias_ctrl_row.append(&bias_win_btn);
-    bias_drawer.append(&bias_ctrl_row);
+    bias_ctrl_row.append(&bias_preset_chip);
+    bias_frame.zone_1.append(&bias_ctrl_row);
 
-    // Instrument row (live BIAS FX 2_x64 PipeWire stream, 0-150% software boost)
+    // Zone 2: Instrument volume slider (0–150%)
     let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
-    inst_vol_box.add_css_class("sound-row");
-    let inst_vol_btn = Button::new();
-    inst_vol_btn.add_css_class("sound-mute-btn");
-    inst_vol_btn.set_valign(Align::Center);
-    inst_vol_btn.set_focusable(false);
-    inst_vol_btn.set_focus_on_click(false);
-    let inst_vol_icon = DrawingArea::new();
-    inst_vol_icon.set_content_width(18);
-    inst_vol_icon.set_content_height(16);
-    inst_vol_icon.set_halign(Align::Center);
-    inst_vol_icon.set_valign(Align::Center);
-    let app_ivi = app.clone();
-    inst_vol_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_ivi.borrow();
-        let (vol, muted) = if a.inst_available {
-            (a.inst_vol_pct, a.inst_vol_muted)
-        } else {
-            (100.0, false)
-        };
-        icons::draw_vol_icon(cr, w as f64, h as f64, vol, muted, false);
-    });
-    inst_vol_btn.set_child(Some(&inst_vol_icon));
-    let app_ivc = app.clone();
-    inst_vol_btn.connect_clicked(move |_| toggle_instrument_mute(&app_ivc));
+    let (inst_vol_btn, inst_vol_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Mute instrument",
+            shortcut: None,
+            body: None,
+        },
+        18,
+        16,
+        |a| {
+            let (vol, muted) = if a.inst_available {
+                (
+                    a.inst_vol_pct.round().clamp(0.0, 100.0) as u8,
+                    a.inst_vol_muted,
+                )
+            } else {
+                (100, false)
+            };
+            (UiIcon::Volume { vol, muted }, false)
+        },
+        {
+            let app_ivc = app.clone();
+            move || toggle_instrument_mute(&app_ivc)
+        },
+    );
     let inst_vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, MAX_INSTRUMENT_PCT, 1.0);
-    inst_vol_scale.add_css_class("vol-scale");
+    kit::add_class(&inst_vol_scale, kit::UiClass::Slider);
     inst_vol_scale.set_size_request(120, -1);
     inst_vol_scale.set_hexpand(true);
     inst_vol_scale.set_valign(Align::Center);
     inst_vol_scale.set_focusable(false);
     let inst_vol_pct_lbl = Label::builder().label("—").xalign(1.0).build();
-    inst_vol_pct_lbl.add_css_class("vol-pct");
+    kit::add_class(&inst_vol_pct_lbl, kit::UiClass::TextMono);
     inst_vol_pct_lbl.set_width_chars(5);
     let app_ivv = app.clone();
     inst_vol_scale.connect_value_changed(move |sc| {
@@ -624,25 +1047,29 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     inst_vol_box.append(&inst_vol_btn);
     inst_vol_box.append(&inst_vol_scale);
     inst_vol_box.append(&inst_vol_pct_lbl);
-    bias_drawer.append(&inst_vol_box);
+    bias_frame.zone_2.append(&inst_vol_box);
 
-    // Output routing section (Focusrite plug-and-play & PipeWire sink switcher)
-    let bias_route_sep = gtk4::Box::new(Orientation::Horizontal, 0);
-    bias_route_sep.add_css_class("bias-route-sep");
-    bias_drawer.append(&bias_route_sep);
-
+    // Zone 3 (behind hairline divider): output status, conditional fix button, bounded sink list
     let bias_route_hdr_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let bias_route_hdr = Label::builder().label("OUTPUT").xalign(0.0).build();
-    bias_route_hdr.add_css_class("edit-hdr");
+    let bias_route_hdr = kit::section_header("OUTPUT");
     bias_route_hdr.set_hexpand(true);
     let bias_route_status_lbl = Label::builder().label("Checking…").xalign(1.0).build();
-    bias_route_status_lbl.add_css_class("bias-route-status");
+    kit::add_class(&bias_route_status_lbl, kit::UiClass::Badge);
     bias_route_hdr_row.append(&bias_route_hdr);
     bias_route_hdr_row.append(&bias_route_status_lbl);
-    bias_drawer.append(&bias_route_hdr_row);
+    bias_frame.zone_3.append(&bias_route_hdr_row);
 
-    let bias_fix_btn = Button::with_label("Route to Focusrite");
-    bias_fix_btn.add_css_class("bias-fix-btn");
+    let bias_fix_btn = kit::action_btn(
+        "Route to Focusrite",
+        None,
+        kit::ButtonVariant::Primary,
+        Some(kit::HelpSpec {
+            title: "Route to Focusrite",
+            shortcut: None,
+            body: Some("Restore BIAS FX 2 audio routing"),
+        }),
+        &ctx,
+    );
     bias_fix_btn.set_focusable(false);
     bias_fix_btn.set_focus_on_click(false);
     bias_fix_btn.set_visible(false);
@@ -659,82 +1086,84 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
         schedule_prefs_save(&app_bfx, true);
     });
-    bias_drawer.append(&bias_fix_btn);
+    bias_frame.zone_3.append(&bias_fix_btn);
 
-    let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 4);
-    bias_drawer.append(&bias_sinks_box);
+    let bias_sinks_scroll = ScrolledWindow::new();
+    bias_sinks_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    bias_sinks_scroll.set_propagate_natural_height(true);
+    bias_sinks_scroll.set_max_content_height(160);
+    let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 3);
+    bias_sinks_scroll.set_child(Some(&bias_sinks_box));
+    bias_frame.zone_3.append(&bias_sinks_scroll);
 
-    let metro_btn = Button::new();
-    metro_btn.add_css_class("metro-btn");
-    if app.borrow().pb().metronome_enabled {
-        metro_btn.add_css_class("metro-on");
-    }
-    metro_btn.set_valign(Align::Center);
-    metro_btn.set_focusable(false);
-    metro_btn.set_focus_on_click(false);
-    let metro_icon = DrawingArea::new();
-    metro_icon.set_content_width(18);
-    metro_icon.set_content_height(16);
-    metro_icon.set_halign(Align::Center);
-    metro_icon.set_valign(Align::Center);
-    let app_mi = app.clone();
-    metro_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_mi.borrow();
-        icons::draw_metronome_icon(
-            cr,
-            w as f64,
-            h as f64,
-            a.pb().metronome_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
-        );
-    });
-    metro_btn.set_child(Some(&metro_icon));
-    let app_mc = app.clone();
-    metro_btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_mc, ToolbarDropdown::Metronome)
-    });
+    // Metronome trigger + Tier 1 Popover (Start, 232px)
+    let (metro_btn, metro_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Metronome",
+            shortcut: None,
+            body: Some("Click sound & volume"),
+        },
+        18,
+        16,
+        |a| {
+            (
+                UiIcon::Metronome,
+                a.pb().metronome_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
+            )
+        },
+        {
+            let app_mc = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_mc, ToolbarDropdown::Metronome)
+        },
+    );
+    kit::set_state(
+        &metro_btn,
+        kit::UiState::Active,
+        app.borrow().pb().metronome_enabled,
+    );
 
-    // Floating Metronome dropdown (attached to card_overlay in render_song_info)
-    let metro_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    metro_drawer.add_css_class("sound-drawer");
+    let metro_frame = kit::popover_frame(DropdownAlign::Start, 232);
+    let metro_drawer = metro_frame.root.clone();
     metro_drawer.set_focusable(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Metronome, &metro_btn, &metro_drawer);
 
     let init_metro_on = app.borrow().pb().metronome_enabled;
     let init_metro_vol = app.borrow().metronome_volume;
     let metro_vol_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    metro_vol_row.add_css_class("sound-row");
     metro_vol_row.set_valign(Align::Center);
-    if !init_metro_on || init_metro_vol <= 0 {
-        metro_vol_row.add_css_class("vol-muted");
-    }
-    let metro_mute_btn = Button::new();
-    metro_mute_btn.add_css_class("sound-mute-btn");
-    metro_mute_btn.set_valign(Align::Center);
-    metro_mute_btn.set_focusable(false);
-    metro_mute_btn.set_focus_on_click(false);
-    let metro_mute_icon = DrawingArea::new();
-    metro_mute_icon.set_content_width(18);
-    metro_mute_icon.set_content_height(16);
-    metro_mute_icon.set_halign(Align::Center);
-    metro_mute_icon.set_valign(Align::Center);
-    let app_mmi = app.clone();
-    metro_mute_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_mmi.borrow();
-        icons::draw_vol_icon(
-            cr,
-            w as f64,
-            h as f64,
-            a.metronome_volume as f64,
-            !a.pb().metronome_enabled,
-            false,
-        );
-    });
-    metro_mute_btn.set_child(Some(&metro_mute_icon));
-    let app_mmb = app.clone();
-    metro_mute_btn.connect_clicked(move |_| toggle_global_metronome(&app_mmb));
-
+    kit::set_state(
+        &metro_vol_row,
+        kit::UiState::Muted,
+        !init_metro_on || init_metro_vol <= 0,
+    );
+    let (metro_mute_btn, metro_mute_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Toggle metronome",
+            shortcut: None,
+            body: None,
+        },
+        18,
+        16,
+        |a| {
+            (
+                UiIcon::Volume {
+                    vol: a.metronome_volume.clamp(0, 100) as u8,
+                    muted: !a.pb().metronome_enabled,
+                },
+                false,
+            )
+        },
+        {
+            let app_mmb = app.clone();
+            move || toggle_global_metronome(&app_mmb)
+        },
+    );
     let metro_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
-    metro_scale.add_css_class("vol-scale");
+    kit::add_class(&metro_scale, kit::UiClass::Slider);
     metro_scale.set_hexpand(true);
     metro_scale.set_valign(Align::Center);
     metro_scale.set_draw_value(false);
@@ -745,7 +1174,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         .xalign(1.0)
         .width_chars(4)
         .build();
-    metro_pct.add_css_class("vol-pct");
+    kit::add_class(&metro_pct, kit::UiClass::TextMono);
     let app_mv = app.clone();
     let mp_c = metro_pct.clone();
     metro_scale.connect_value_changed(move |sc| {
@@ -762,37 +1191,34 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_vol_row.append(&metro_mute_btn);
     metro_vol_row.append(&metro_scale);
     metro_vol_row.append(&metro_pct);
-    metro_drawer.append(&metro_vol_row);
+    metro_frame.zone_1.append(&metro_vol_row);
 
     let metro_presets_box = gtk4::Box::new(Orientation::Horizontal, 4);
     metro_presets_box.set_homogeneous(true);
     let init_metro_sound = app.borrow().metronome_sound;
     let mut metro_preset_btns = Vec::new();
     for &sound in rec_audio::MetronomeSound::ALL {
-        let btn = Button::new();
-        btn.add_css_class("metro-preset-btn");
-        if sound == init_metro_sound {
-            btn.add_css_class("metro-preset-on");
-        }
-        btn.set_focusable(false);
-        btn.set_focus_on_click(false);
-        let icon = DrawingArea::new();
-        icon.set_content_width(22);
-        icon.set_content_height(18);
-        icon.set_halign(Align::Center);
-        icon.set_valign(Align::Center);
-        let app_psi = app.clone();
-        icon.set_draw_func(move |_da, cr, w, h| {
-            let active = app_psi.borrow().metronome_sound == sound;
-            icons::draw_metronome_sound_icon(cr, w as f64, h as f64, sound, active);
-        });
-        btn.set_child(Some(&icon));
-        let app_ps = app.clone();
-        btn.connect_clicked(move |_| select_metronome_sound(&app_ps, sound));
+        let (btn, icon) = make_themed_icon_btn(
+            app,
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: metronome_sound_label(sound),
+                shortcut: None,
+                body: None,
+            },
+            22,
+            18,
+            move |a| (UiIcon::MetronomeSound(sound), a.metronome_sound == sound),
+            {
+                let app_ps = app.clone();
+                move || select_metronome_sound(&app_ps, sound)
+            },
+        );
+        kit::set_state(&btn, kit::UiState::Active, sound == init_metro_sound);
         metro_presets_box.append(&btn);
         metro_preset_btns.push((sound, btn, icon));
     }
-    metro_drawer.append(&metro_presets_box);
+    metro_frame.zone_2.append(&metro_presets_box);
     let md_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let md_c = metro_scale.clone();
     md_scroll.connect_scroll(move |_c, _dx, dy| {
@@ -802,7 +1228,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     metro_drawer.add_controller(md_scroll);
 
-    // Mouse-wheel over toolbar icon adjusts metronome volume in ±5% steps and previews dropdown.
     let ms_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let ms_c = metro_scale.clone();
     let app_ms = app.clone();
@@ -815,37 +1240,32 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_btn.add_controller(ms_scroll);
     left_ctrls.append(&metro_btn);
 
-    let tuner_btn = Button::new();
-    tuner_btn.add_css_class("tuner-btn");
-    if app.borrow().dropdowns.is_pinned(ToolbarDropdown::Tuner) {
-        tuner_btn.add_css_class("tuner-on");
-    }
-    tuner_btn.set_valign(Align::Center);
-    tuner_btn.set_focusable(false);
-    tuner_btn.set_focus_on_click(false);
-    let tuner_icon = DrawingArea::new();
-    tuner_icon.set_content_width(18);
-    tuner_icon.set_content_height(16);
-    tuner_icon.set_halign(Align::Center);
-    tuner_icon.set_valign(Align::Center);
-    let app_ti = app.clone();
-    tuner_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_tuner_icon(
-            cr,
-            w as f64,
-            h as f64,
-            app_ti.borrow().dropdowns.is_pinned(ToolbarDropdown::Tuner),
-        );
-    });
-    tuner_btn.set_child(Some(&tuner_icon));
-    let app_tc = app.clone();
-    tuner_btn
-        .connect_clicked(move |_| click_toggle_toolbar_dropdown(&app_tc, ToolbarDropdown::Tuner));
+    // Tuner trigger
+    let (tuner_btn, tuner_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Tuner",
+            shortcut: None,
+            body: Some("Chromatic DI tuner"),
+        },
+        18,
+        16,
+        |a| (UiIcon::Tuner, a.dropdowns.is_pinned(ToolbarDropdown::Tuner)),
+        {
+            let app_tc = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_tc, ToolbarDropdown::Tuner)
+        },
+    );
+    kit::set_state(
+        &tuner_btn,
+        kit::UiState::Open,
+        app.borrow().dropdowns.is_pinned(ToolbarDropdown::Tuner),
+    );
     left_ctrls.append(&tuner_btn);
 
-    // Floating Tuner dropdown (attached to card_overlay in render_song_info)
-    let tuner_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    tuner_drawer.add_css_class("tuner-drawer");
+    let tuner_frame = kit::popover_frame(DropdownAlign::Start, 244);
+    let tuner_drawer = tuner_frame.root.clone();
     tuner_drawer.set_focusable(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Tuner, &tuner_btn, &tuner_drawer);
 
@@ -857,27 +1277,32 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         let a = app_tg.borrow();
         draw_tuner_gauge(cr, w as f64, h as f64, &a);
     });
-    tuner_drawer.append(&tuner_canvas);
+    ctx.registry.register_area(&tuner_canvas);
+    tuner_frame.zone_1.append(&tuner_canvas);
 
     let tuner_footer = gtk4::Box::new(Orientation::Horizontal, 4);
     tuner_footer.set_halign(Align::Center);
     tuner_footer.set_valign(Align::Center);
-
-    let tuner_ref_minus = Button::with_label("−");
-    tuner_ref_minus.add_css_class("tuner-ref-btn");
-    tuner_ref_minus.set_focusable(false);
-    tuner_ref_minus.set_focus_on_click(false);
+    let tuner_ref_minus_ib = kit::icon_btn(
+        UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Lower A4 reference",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
     let app_trm = app.clone();
-    tuner_ref_minus.connect_clicked(move |_| {
+    tuner_ref_minus_ib.button.connect_clicked(move |_| {
         let hz = app_trm.borrow().tuner_a4_hz - 1.0;
         set_tuner_a4(&app_trm, hz);
     });
-
     let init_a4 = app.borrow().tuner_a4_hz;
     let tuner_ref_lbl = Label::builder()
         .label(format!("A4 {}", init_a4 as i32))
         .build();
-    tuner_ref_lbl.add_css_class("tuner-ref-lbl");
+    kit::add_class(&tuner_ref_lbl, kit::UiClass::TextMono);
     let ref_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_trs = app.clone();
     ref_scroll.connect_scroll(move |_c, _dx, dy| {
@@ -895,74 +1320,131 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         }
     });
     tuner_ref_lbl.add_controller(ref_dbl);
-
-    let tuner_ref_plus = Button::with_label("+");
-    tuner_ref_plus.add_css_class("tuner-ref-btn");
-    tuner_ref_plus.set_focusable(false);
-    tuner_ref_plus.set_focus_on_click(false);
+    let tuner_ref_plus_ib = kit::icon_btn(
+        UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Raise A4 reference",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
     let app_trp = app.clone();
-    tuner_ref_plus.connect_clicked(move |_| {
+    tuner_ref_plus_ib.button.connect_clicked(move |_| {
         let hz = app_trp.borrow().tuner_a4_hz + 1.0;
         set_tuner_a4(&app_trp, hz);
     });
-
-    tuner_footer.append(&tuner_ref_minus);
+    tuner_footer.append(&tuner_ref_minus_ib.button);
     tuner_footer.append(&tuner_ref_lbl);
-    tuner_footer.append(&tuner_ref_plus);
-    tuner_drawer.append(&tuner_footer);
+    tuner_footer.append(&tuner_ref_plus_ib.button);
+    tuner_frame.zone_2.append(&tuner_footer);
 
+    // Compact Overflow button (shown only below 680px)
+    let compact_overflow_ib = kit::icon_btn(
+        UiIcon::More,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "More tools",
+            shortcut: None,
+            body: Some("Transpose, Metronome, Tuner & Scenes"),
+        },
+        &ctx,
+    );
+    let compact_overflow_btn = compact_overflow_ib.button;
+    compact_overflow_btn.set_visible(is_compact);
+    left_ctrls.append(&compact_overflow_btn);
+    let (compact_overflow_drawer, compact_overflow_stack) =
+        build_compact_overflow_popover(app, &compact_overflow_btn, &ctx);
+
+    // Center transport controls
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     mid_ctrls.set_halign(Align::Center);
+    kit::add_class(&mid_ctrls, kit::UiClass::ToolbarGroup);
 
-    type DrawBtnFn = Box<dyn Fn(&Context, f64, f64)>;
-    let make_btn =
-        |cls: &str, draw_fn: DrawBtnFn, on_click: Box<dyn Fn()>| -> (Button, DrawingArea) {
-            let b = Button::new();
-            b.add_css_class(cls);
-            b.set_focusable(false);
-            b.set_focus_on_click(false);
-            let ic = DrawingArea::new();
-            ic.set_content_width(18);
-            ic.set_content_height(16);
-            ic.set_halign(Align::Center);
-            ic.set_valign(Align::Center);
-            ic.set_draw_func(move |_da, cr, w, h| draw_fn(cr, w as f64, h as f64));
-            b.set_child(Some(&ic));
-            b.connect_clicked(move |_| on_click());
-            (b, ic)
-        };
-
-    let app_prev = app.clone();
-    let (prev_btn, _) = make_btn(
-        "step-btn",
-        Box::new(|cr, w, h| icons::draw_step_icon(cr, w, h, -1)),
-        Box::new(move || jump_marker(&app_prev, -1)),
+    let (prev_btn, _) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Previous scene",
+            shortcut: Some("["),
+            body: None,
+        },
+        18,
+        16,
+        |_| (UiIcon::Prev, false),
+        {
+            let app_prev = app.clone();
+            move || jump_marker(&app_prev, -1)
+        },
     );
-    let app_rew = app.clone();
-    let (rew_btn, _) = make_btn(
-        "step-btn",
-        Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, -1)),
-        Box::new(move || seek_by(&app_rew, -SEEK_STEP)),
+    let (rew_btn, _) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Seek back 5s",
+            shortcut: Some("Left"),
+            body: None,
+        },
+        18,
+        16,
+        |_| (UiIcon::SeekBack, false),
+        {
+            let app_rew = app.clone();
+            move || seek_by(&app_rew, -SEEK_STEP)
+        },
     );
-    let app_pi = app.clone();
-    let app_pc = app.clone();
-    let (play_btn, play_icon) = make_btn(
-        "play-btn",
-        Box::new(move |cr, w, h| icons::draw_play_icon(cr, w, h, app_pi.borrow().pb().playing)),
-        Box::new(move || toggle_play(&app_pc)),
+    let (play_btn, play_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::TransportPlay,
+        kit::HelpSpec {
+            title: "Play / Pause",
+            shortcut: Some("Space"),
+            body: None,
+        },
+        20,
+        18,
+        |a| {
+            let p = a.pb().playing;
+            (UiIcon::Play { playing: p }, p)
+        },
+        {
+            let app_pc = app.clone();
+            move || toggle_play(&app_pc)
+        },
     );
     let practice_rec_btn = build_practice_rec_btn(app);
-    let app_fwd = app.clone();
-    let (fwd_btn, _) = make_btn(
-        "step-btn",
-        Box::new(|cr, w, h| icons::draw_seek_icon(cr, w, h, 1)),
-        Box::new(move || seek_by(&app_fwd, SEEK_STEP)),
+    let (fwd_btn, _) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Seek forward 5s",
+            shortcut: Some("Right"),
+            body: None,
+        },
+        18,
+        16,
+        |_| (UiIcon::SeekFwd, false),
+        {
+            let app_fwd = app.clone();
+            move || seek_by(&app_fwd, SEEK_STEP)
+        },
     );
-    let app_next = app.clone();
-    let (next_btn, _) = make_btn(
-        "step-btn",
-        Box::new(|cr, w, h| icons::draw_step_icon(cr, w, h, 1)),
-        Box::new(move || jump_marker(&app_next, 1)),
+    let (next_btn, _) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Next scene",
+            shortcut: Some("]"),
+            body: None,
+        },
+        18,
+        16,
+        |_| (UiIcon::Next, false),
+        {
+            let app_next = app.clone();
+            move || jump_marker(&app_next, 1)
+        },
     );
     for b in [
         &prev_btn,
@@ -975,73 +1457,108 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         mid_ctrls.append(b);
     }
 
+    // Right toolbar controls
     let right_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
-    let app_ei = app.clone();
-    let app_ec = app.clone();
-    let (edit_btn, edit_icon) = make_btn(
-        "edit-btn",
-        Box::new(move |cr, w, h| {
-            let (col, pinned) = {
-                let a = app_ei.borrow();
-                let c = if a.bias_state != BiasWinState::Stopped {
-                    let cap = a.active_scene_capacity();
-                    a.setup_session
-                        .active_scene()
-                        .filter(|&sc| (1..=cap).contains(&sc))
-                        .map(scene_color)
-                } else {
-                    None
-                };
-                (c, a.dropdowns.is_pinned(ToolbarDropdown::Edit))
+    kit::add_class(&right_ctrls, kit::UiClass::ToolbarGroup);
+    let (edit_btn, edit_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Scenes & presets",
+            shortcut: None,
+            body: Some("Live scene dot · Edit timeline markers"),
+        },
+        18,
+        16,
+        |a| {
+            let scene = if a.bias_state != BiasWinState::Stopped {
+                let cap = a.active_scene_capacity();
+                a.setup_session
+                    .active_scene()
+                    .filter(|&sc| (1..=cap).contains(&sc))
+                    .map(|sc| sc as u8)
+            } else {
+                None
             };
-            icons::draw_edit_icon(cr, w, h, col, pinned);
-        }),
-        Box::new(move || {
-            click_toggle_toolbar_dropdown(&app_ec, ToolbarDropdown::Edit);
-        }),
+            let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Edit);
+            (UiIcon::EditScene { scene, pinned }, pinned)
+        },
+        {
+            let app_ec = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_ec, ToolbarDropdown::Edit)
+        },
     );
-    let app_li = app.clone();
-    let app_lc = app.clone();
-    let (loop_btn, loop_icon) = make_btn(
-        "loop-btn",
-        Box::new(move |cr, w, h| {
-            let a = app_li.borrow();
-            icons::draw_loop_icon(
-                cr,
-                w,
-                h,
-                a.pb().loop_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Looper),
-            );
-        }),
-        Box::new(move || {
-            click_toggle_toolbar_dropdown(&app_lc, ToolbarDropdown::Looper);
-        }),
+    let (loop_btn, loop_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Loop",
+            shortcut: Some("L"),
+            body: Some("Loop range, count-in & speed"),
+        },
+        18,
+        16,
+        |a| {
+            let active = a.pb().loop_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Looper);
+            (UiIcon::Loop, active)
+        },
+        {
+            let app_lc = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_lc, ToolbarDropdown::Looper)
+        },
     );
-    let app_ti = app.clone();
-    let app_tc = app.clone();
-    let (tabs_btn, tabs_icon) = make_btn(
-        "tabs-btn",
-        Box::new(move |cr, w, h| icons::draw_tabs_icon(cr, w, h, app_ti.borrow().tabs_open)),
-        Box::new(move || {
-            let op = !app_tc.borrow().tabs_open;
-            set_tabs_open(&app_tc, op);
-        }),
+    let (tabs_btn, tabs_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Tabs",
+            shortcut: Some("T"),
+            body: Some("Toggle synchronized tablature drawer"),
+        },
+        18,
+        16,
+        |a| {
+            let open = a.tabs_open;
+            (UiIcon::Tabs, open)
+        },
+        {
+            let app_tc = app.clone();
+            move || {
+                let op = !app_tc.borrow().tabs_open;
+                set_tabs_open(&app_tc, op);
+            }
+        },
     );
-    let app_ri = app.clone();
-    let app_rc = app.clone();
-    let (rec_btn, rec_icon) = make_btn(
-        "rec-btn",
-        Box::new(move |cr, w, h| {
-            let a = app_ri.borrow();
-            icons::draw_record_icon(cr, w, h, a.rec_open(), a.rec_running());
-        }),
-        Box::new(move || {
-            let op = !app_rc.borrow().rec_open();
-            set_rec_open(&app_rc, op);
-        }),
+    let (rec_btn, rec_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Recording session",
+            shortcut: None,
+            body: Some("Open dry DI recording studio"),
+        },
+        18,
+        16,
+        |a| (UiIcon::RecSession, a.rec_open() || a.rec_running()),
+        {
+            let app_rc = app.clone();
+            move || {
+                let op = !app_rc.borrow().rec_open();
+                set_rec_open(&app_rc, op);
+            }
+        },
     );
     let practice_btn = build_practice_toolbar_btn(app);
     let practice_drawer = build_practice_drawer(app, &practice_btn);
+    // Keep practice_btn hidden from Row 4 (single plain solid red circle ● trigger only)
+    practice_btn.set_visible(false);
+
+    // Apply initial compact visibility
+    transpose_btn.set_visible(!is_compact);
+    metro_btn.set_visible(!is_compact);
+    tuner_btn.set_visible(!is_compact);
+    edit_btn.set_visible(!is_compact);
+
     right_ctrls.append(&edit_btn);
     right_ctrls.append(&loop_btn);
     right_ctrls.append(&practice_btn);
@@ -1058,11 +1575,11 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     build_looper_drawer(app, &loop_btn);
     panel.append(&build_rec_drawer(app));
 
-    // Player Overlay (timeline hover pill + floating Volume drawer)
+    // Player Overlay (timeline hover pill)
     let player_overlay = Overlay::new();
     player_overlay.set_child(Some(&panel));
     let tl_hover_lbl = Label::builder().label("").build();
-    tl_hover_lbl.add_css_class("tl-hover-pill");
+    kit::add_class(&tl_hover_lbl, kit::UiClass::Chip);
     tl_hover_lbl.set_halign(Align::Start);
     tl_hover_lbl.set_valign(Align::Start);
     tl_hover_lbl.set_can_target(false);
@@ -1072,6 +1589,13 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
 
     {
         let mut a = app.borrow_mut();
+        a.shell_ui.player_card = Some(panel);
+        a.shell_ui.transpose_reset_btn = Some(transpose_reset_btn);
+        a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
+        a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);
+        a.shell_ui.compact_overflow_drawer = Some(compact_overflow_drawer);
+        a.shell_ui.compact_overflow_stack = Some(compact_overflow_stack);
+        a.shell_ui.compact_mode = is_compact;
         a.play_btn = Some(play_btn);
         a.play_icon = Some(play_icon);
         a.mode_btns = mode_btns;

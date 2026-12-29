@@ -1,7 +1,5 @@
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod build_player;
 pub(crate) mod css;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod dropdowns;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod edit_drawer;
@@ -32,9 +30,7 @@ mod songs_dialog;
 mod stem_dialog;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tabs_drawer;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod timeline;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod transport;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tuner_view;
@@ -156,8 +152,27 @@ const EDIT_DROPDOWN_BASE_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_ROW_H: i32 = 30;
 const EDIT_DROPDOWN_SET_BAR_H: i32 = 34;
 const LOOPER_DROPDOWN_EXTRA_H: i32 = 234;
-const WIDTH_PRESETS: [i32; 4] = [720, 860, 1040, 1260];
+const WIDTH_PRESETS: [i32; 4] = [520, 720, 1040, 1260];
 const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
+const COMPACT_WIDTH_THRESHOLD: i32 = 680;
+const WIDE_HEADER_SUBTITLE_THRESHOLD: i32 = 960;
+const PLAYER_CARD_MAX_WIDTH: i32 = 780;
+
+#[derive(Default)]
+struct ShellUiWidgets {
+    player_card: Option<gtk4::Box>,
+    header_subtitle: Option<Label>,
+    transpose_reset_btn: Option<Button>,
+    bias_preset_chip: Option<Label>,
+    compact_overflow_btn: Option<Button>,
+    compact_overflow_drawer: Option<gtk4::Box>,
+    compact_overflow_stack: Option<gtk4::Stack>,
+    compact_overflow_open: bool,
+    compact_mode: bool,
+    settings_scrim: Option<gtk4::Box>,
+    top_dock: Option<gtk4::Box>,
+    help_mode_switch: Option<kit::SwitchRow>,
+}
 
 const SCENE_COLORS: [(f64, f64, f64); 17] = [
     (0.24, 0.24, 0.24), // 0: inactive
@@ -360,6 +375,7 @@ pub struct App {
     songs_expand: Option<String>,
     repertoire: crate::repertoire::RepertoireViewState,
     repertoire_ui: RepertoireUiWidgets,
+    shell_ui: ShellUiWidgets,
     nudge_timer: Option<SourceId>,
     card_width: i32,
     card_height: i32,
@@ -821,41 +837,57 @@ fn bias_has_alert(a: &App) -> bool {
         && (!a.bias_route_status.input_linked || !a.bias_route_status.output_linked)
 }
 
+fn active_preset_display_label(a: &App) -> Option<String> {
+    if let Some(ps) = a.setup_session.active_preset_set_for_timeline()
+        && !ps.label.is_empty()
+    {
+        return Some(ps.label.clone());
+    }
+    let uuid = a.setup_session.active_setup().primary_preset_uuid()?;
+    BiasLibrary::global()
+        .list_presets()
+        .into_iter()
+        .find(|p| p.uuid == uuid)
+        .map(|p| p.name)
+        .filter(|n| !n.is_empty())
+}
+
 fn refresh_bias_btn(a: &App) {
     let alert = bias_has_alert(a);
     if let Some(ref btn) = a.bias_btn {
-        if a.dropdowns.is_pinned(ToolbarDropdown::BiasSound) {
-            btn.add_css_class("bias-on");
-        } else {
-            btn.remove_css_class("bias-on");
-        }
-        if alert {
-            btn.add_css_class("bias-alert");
-        } else {
-            btn.remove_css_class("bias-alert");
-        }
+        kit::set_state(
+            btn,
+            kit::UiState::Open,
+            a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+        );
+        kit::set_state(btn, kit::UiState::Warn, alert);
     }
     let running = a.bias_state != BiasWinState::Stopped;
     if let Some(ref pb) = a.bias_power_btn {
-        if running {
-            pb.add_css_class("bias-win-on");
-        } else {
-            pb.remove_css_class("bias-win-on");
-        }
+        kit::set_state(pb, kit::UiState::Active, running);
     }
     if let Some(ref pi) = a.bias_power_icon {
         pi.queue_draw();
     }
     if let Some(ref wb) = a.bias_win_btn {
         wb.set_sensitive(running);
-        match a.bias_state {
-            BiasWinState::Visible => {
-                wb.add_css_class("bias-win-on");
-            }
-            BiasWinState::Hidden | BiasWinState::Stopped => {
-                wb.remove_css_class("bias-win-on");
-            }
-        }
+        kit::set_state(
+            wb,
+            kit::UiState::Active,
+            a.bias_state == BiasWinState::Visible,
+        );
+    }
+    if let Some(ref chip) = a.shell_ui.bias_preset_chip {
+        let name = active_preset_display_label(a);
+        chip.set_text(name.as_deref().unwrap_or("No preset"));
+        kit::set_tone(
+            chip,
+            if running {
+                kit::Tone::Accent
+            } else {
+                kit::Tone::Neutral
+            },
+        );
     }
     if let Some(ref wi) = a.bias_win_icon {
         wi.queue_draw();
@@ -867,14 +899,14 @@ fn refresh_bias_btn(a: &App) {
 
 fn refresh_bias_route_widgets(a: &App) {
     let st = &a.bias_route_status;
-    let (status_txt, status_class) = if st.reamp_active {
-        ("Re-amping…", "route-reamp")
+    let (status_txt, status_tone) = if st.reamp_active {
+        ("Re-amping…", kit::Tone::Warn)
     } else if !st.bias_running {
-        ("BIAS stopped", "")
+        ("Offline", kit::Tone::Neutral)
     } else if a.inst_available && a.inst_vol_muted {
-        ("BIAS muted", "route-warn")
+        ("Muted", kit::Tone::Warn)
     } else if !st.input_linked || !st.output_linked {
-        ("Not routed", "route-warn")
+        ("Not routed", kit::Tone::Warn)
     } else if let Some(ref sink) = st.output_sink {
         let lbl = a
             .bias_sinks
@@ -886,26 +918,21 @@ fn refresh_bias_route_widgets(a: &App) {
             a,
             &lbl,
             if is_focusrite_name(sink) {
-                "route-ok"
+                kit::Tone::Ok
             } else {
-                ""
+                kit::Tone::Neutral
             },
         );
     } else {
-        ("Not routed", "route-warn")
+        ("Not routed", kit::Tone::Warn)
     };
-    refresh_bias_route_labels(a, status_txt, status_class);
+    refresh_bias_route_labels(a, status_txt, status_tone);
 }
 
-fn refresh_bias_route_labels(a: &App, status_txt: &str, status_class: &str) {
+fn refresh_bias_route_labels(a: &App, status_txt: &str, status_tone: kit::Tone) {
     if let Some(ref lbl) = a.bias_route_status_lbl {
         lbl.set_text(status_txt);
-        for cls in ["route-ok", "route-warn", "route-reamp"] {
-            lbl.remove_css_class(cls);
-        }
-        if !status_class.is_empty() {
-            lbl.add_css_class(status_class);
-        }
+        kit::set_tone(lbl, status_tone);
     }
     if let Some(ref fix_btn) = a.bias_fix_btn {
         let st = &a.bias_route_status;
@@ -925,18 +952,21 @@ fn refresh_bias_route_labels(a: &App, status_txt: &str, status_class: &str) {
             } else {
                 "Route to Focusrite"
             };
-            fix_btn.set_label(label);
+            if let Some(lbl) = fix_btn.child().and_then(|c| c.downcast::<Label>().ok()) {
+                lbl.set_text(label);
+            }
         }
     }
 }
 
 fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
-    let (sinks_box, sinks, active_sink) = {
+    let (sinks_box, sinks, active_sink, ctx) = {
         let a = app.borrow();
         (
             a.bias_sinks_box.clone(),
             a.bias_sinks.clone(),
             a.bias_route_status.output_sink.clone(),
+            a.kit_ctx(),
         )
     };
     let Some(container) = sinks_box else {
@@ -948,11 +978,8 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
     for sink in sinks {
         let is_active = active_sink.as_deref() == Some(sink.name.as_str());
         let label = short_sink_label(&sink);
-        let btn = Button::with_label(&label);
-        btn.add_css_class("bias-sink-btn");
-        if is_active {
-            btn.add_css_class("bias-sink-active");
-        }
+        let btn = kit::action_btn(&label, None, kit::ButtonVariant::CardRow, None, &ctx);
+        kit::set_state(&btn, kit::UiState::Selected, is_active);
         btn.set_halign(Align::Fill);
         btn.set_hexpand(true);
         btn.set_focusable(false);
@@ -1018,6 +1045,12 @@ fn refresh_scene_btns(a: &App) {
 }
 
 impl App {
+    pub(super) fn kit_ctx(&self) -> kit::UiKitContext {
+        let ctx = kit::UiKitContext::new(self.theme_registry.clone());
+        ctx.set_help_hook(self.help_ctrl.as_hook());
+        ctx
+    }
+
     pub(super) fn pb(&self) -> &PlaybackState {
         self.playback_coord.state()
     }
@@ -1176,12 +1209,13 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
 }
 
 fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
-    let (sem_box_opt, cap, edit_open) = {
+    let (sem_box_opt, cap, edit_open, ctx) = {
         let a = app.borrow();
         (
             a.scene_semaphore_box.clone(),
             a.active_scene_capacity(),
             a.dropdowns.is_open(ToolbarDropdown::Edit),
+            a.kit_ctx(),
         )
     };
     let Some(sem_box) = sem_box_opt else {
@@ -1193,18 +1227,21 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
     while row_start <= cap {
         let row_end = (row_start + 3).min(cap);
         let row = gtk4::Box::new(Orientation::Horizontal, 4);
-        row.add_css_class("scene-semaphore");
+        kit::add_class(&row, kit::UiClass::ToolbarGroup);
         row.set_halign(Align::Center);
         for sc in row_start..=row_end {
             let sb = Button::new();
-            sb.add_css_class("scene-dot-btn");
+            kit::add_class(&sb, kit::UiClass::BtnFlatIcon);
             sb.set_focusable(false);
             sb.set_focus_on_click(false);
-            let tip = match scene_hotkey_label(sc) {
-                Some(hk) => format!("Switch BIAS FX 2 to Scene {} ({})", sc, hk),
-                None => format!("Switch BIAS FX 2 to Scene {}", sc),
-            };
-            sb.set_tooltip_text(Some(&tip));
+            ctx.register_help(
+                &sb,
+                kit::HelpSpec {
+                    title: "Switch BIAS FX 2 scene",
+                    shortcut: scene_hotkey_label(sc),
+                    body: None,
+                },
+            );
             let dot = DrawingArea::new();
             dot.set_content_width(24);
             dot.set_content_height(24);
@@ -1324,6 +1361,63 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         ts.set_min_content_height(if tabs_open { 140 } else { 0 });
         ts.set_max_content_height(-1);
     }
+    let is_compact = card_w < COMPACT_WIDTH_THRESHOLD;
+    let show_subtitle = card_w >= WIDE_HEADER_SUBTITLE_THRESHOLD;
+    {
+        let mut a = app.borrow_mut();
+        a.shell_ui.compact_mode = is_compact;
+        for btn in a.mode_btns.values() {
+            kit::set_state(btn, kit::UiState::Compact, is_compact);
+        }
+        if let Some(ref b) = a.transpose_btn {
+            b.set_visible(!is_compact);
+        }
+        if let Some(ref b) = a.metro_btn {
+            b.set_visible(!is_compact);
+        }
+        if let Some(ref b) = a.tuner_btn {
+            b.set_visible(!is_compact);
+        }
+        if let Some(ref b) = a.edit_btn {
+            b.set_visible(!is_compact);
+        }
+        if let Some(ref b) = a.shell_ui.compact_overflow_btn {
+            b.set_visible(is_compact);
+        }
+        if !is_compact {
+            a.shell_ui.compact_overflow_open = false;
+            if let Some(ref d) = a.shell_ui.compact_overflow_drawer {
+                d.set_visible(false);
+            }
+        }
+        if let Some(ref sub) = a.shell_ui.header_subtitle {
+            sub.set_visible(show_subtitle && !sub.text().is_empty());
+        }
+        if let Some(ref card) = a.shell_ui.player_card {
+            kit::set_state(card, kit::UiState::TabsCollapsed, !tabs_open);
+            card.set_vexpand(tabs_open);
+            if tabs_open {
+                card.set_halign(Align::Fill);
+                card.set_valign(Align::Fill);
+                card.set_size_request(-1, -1);
+            } else {
+                card.set_halign(Align::Center);
+                card.set_valign(Align::Center);
+                card.set_size_request(PLAYER_CARD_MAX_WIDTH.min((card_w - 32).max(320)), -1);
+            }
+        }
+        if let Some(ref pop) = a.routines.queue_popover
+            && let (Some(dock), Some(ov)) = (&a.shell_ui.top_dock, &a.card_overlay)
+            && dock.is_visible()
+        {
+            let top_y = dock
+                .compute_point(ov, &Point::new(0.0, dock.height() as f32))
+                .map(|pt| (pt.y() as f64 + 6.0).round() as i32)
+                .unwrap_or(44)
+                .max(4);
+            pop.set_margin_top(top_y);
+        }
+    }
     win.set_default_size(card_w, card_h);
     win.queue_resize();
     reposition_open_toolbar_dropdowns(&app.borrow());
@@ -1398,8 +1492,12 @@ fn save_current_prefs(a: &App) {
             recall_duration_mins: a.recall.duration_mins,
             recall_export_format: a.recall.export_format,
             recall_export_dir: a.recall.export_dir.clone(),
-            theme_mode: existing.theme_mode,
-            hover_help_delay: existing.hover_help_delay,
+            theme_mode: a.theme_mode,
+            hover_help_delay: match a.help_ctrl.delay_ms() {
+                0 => prefs::HoverHelpDelay::Off,
+                2000 => prefs::HoverHelpDelay::TwoSeconds,
+                _ => prefs::HoverHelpDelay::FiveSeconds,
+            },
             practice_hub_tab: existing.practice_hub_tab,
         },
     ) {
@@ -1439,7 +1537,7 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
         )
     };
     if let Some(lbl) = wl_opt {
-        lbl.set_label(&format!("{} px", w));
+        lbl.set_text(&format!("{} px", w));
     }
     if let Some(sc) = ws_opt
         && (sc.value() - w as f64).abs() > 0.5
@@ -1447,14 +1545,10 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
         sc.set_value(w as f64);
     }
     for (pw, btn) in w_presets {
-        if pw == w {
-            btn.add_css_class("width-preset-on");
-        } else {
-            btn.remove_css_class("width-preset-on");
-        }
+        kit::set_state(&btn, kit::UiState::Active, pw == w);
     }
     if let Some(lbl) = hl_opt {
-        lbl.set_label(&format!("{} px", h));
+        lbl.set_text(&format!("{} px", h));
     }
     if let Some(sc) = hs_opt
         && (sc.value() - h as f64).abs() > 0.5
@@ -1462,11 +1556,7 @@ fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
         sc.set_value(h as f64);
     }
     for (ph, btn) in h_presets {
-        if ph == h {
-            btn.add_css_class("width-preset-on");
-        } else {
-            btn.remove_css_class("width-preset-on");
-        }
+        kit::set_state(&btn, kit::UiState::Active, ph == h);
     }
     let mut a = app.borrow_mut();
     a.syncing_width = false;
@@ -1508,7 +1598,7 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
         stop_nudge_repeat(app);
         flush_prefs_save(app);
     }
-    let (drawer_opt, btn_opt, icon_opt, ov_opt) = {
+    let (drawer_opt, btn_opt, icon_opt, ov_opt, scrim_opt) = {
         let mut a = app.borrow_mut();
         a.app_settings_open = open;
         (
@@ -1516,15 +1606,19 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
             a.app_settings_btn.clone(),
             a.app_settings_icon.clone(),
             a.card_overlay.clone(),
+            a.shell_ui.settings_scrim.clone(),
         )
     };
+    if let Some(scrim) = scrim_opt {
+        scrim.set_visible(open);
+    }
     if let Some(drawer) = drawer_opt {
         if open && let (Some(ov), Some(btn)) = (ov_opt, btn_opt.as_ref()) {
             let top_y = btn
                 .compute_point(&ov, &Point::new(0.0, btn.height() as f32))
                 .map(|pt| (pt.y() as f64 + 4.0).round() as i32)
-                .unwrap_or(44)
-                .max(4);
+                .unwrap_or(42)
+                .max(42);
             if drawer.margin_top() != top_y {
                 drawer.set_margin_top(top_y);
             }
@@ -1532,11 +1626,7 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
         drawer.set_visible(open);
     }
     if let Some(btn) = btn_opt {
-        if open {
-            btn.add_css_class("app-settings-on");
-        } else {
-            btn.remove_css_class("app-settings-on");
-        }
+        kit::set_state(&btn, kit::UiState::Open, open);
     }
     if let Some(icon) = icon_opt {
         icon.queue_draw();
@@ -1719,38 +1809,22 @@ fn refresh_player_widgets(a: &App) {
         song.duration
     };
     if let Some(ref pb) = a.play_btn {
-        if a.pb().playing {
-            pb.add_css_class("playing");
-        } else {
-            pb.remove_css_class("playing");
-        }
+        kit::set_state(pb, kit::UiState::Active, a.pb().playing);
     }
     if let Some(ref pi) = a.play_icon {
         pi.queue_draw();
     }
     for (mk, btn) in &a.mode_btns {
         btn.set_sensitive(song.tracks.contains_key(mk));
-        if &a.pb().mix_mode == mk {
-            btn.add_css_class("seg-on");
-        } else {
-            btn.remove_css_class("seg-on");
-        }
+        kit::set_state(btn, kit::UiState::Active, &a.pb().mix_mode == mk);
     }
     for ic in a.mode_icons.values() {
         ic.queue_draw();
     }
     if let Some(ref ab) = a.auto_btn {
         ab.set_sensitive(!a.setup_session.markers().is_empty());
-        if preset_connected_for_auto(a) {
-            ab.remove_css_class("auto-unlinked");
-        } else {
-            ab.add_css_class("auto-unlinked");
-        }
-        if a.setup_session.auto_switch() {
-            ab.add_css_class("auto-on");
-        } else {
-            ab.remove_css_class("auto-on");
-        }
+        kit::set_state(ab, kit::UiState::Muted, !preset_connected_for_auto(a));
+        kit::set_state(ab, kit::UiState::Active, a.setup_session.auto_switch());
     }
     if let Some(ref ai) = a.auto_icon {
         ai.queue_draw();
@@ -2018,40 +2092,83 @@ fn render_song_info(
         .borrow()
         .card_height
         .clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
-    let root_box = gtk4::Box::new(Orientation::Vertical, 8);
-    root_box.set_margin_top(16);
-    root_box.set_margin_bottom(16);
-    root_box.set_margin_start(16);
-    root_box.set_margin_end(16);
+    let ctx = app.borrow().kit_ctx();
+    let root_box = gtk4::Box::new(Orientation::Vertical, 0);
+    kit::add_class(&root_box, kit::UiClass::Win);
     root_box.set_size_request(480, -1);
     root_box.set_hexpand(true);
     root_box.set_vexpand(true);
 
-    let songs_btn = Button::with_label(&format!("{} ▾", song.title));
-    songs_btn.add_css_class("song-btn");
+    // 36px Header: Recall Buffer (start) | Ellipsized Song · Preset/Set (center) | Help pill + Practice Hub + App Settings gear (end)
+    let songs_btn = Button::new();
+    kit::add_class(&songs_btn, kit::UiClass::BtnGhost);
+    let songs_btn_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    songs_btn_row.set_valign(Align::Center);
+    let songs_title_lbl = Label::builder()
+        .label(&song.title)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .max_width_chars(32)
+        .build();
+    kit::add_class(&songs_title_lbl, kit::UiClass::HeaderTitle);
+    let active_preset_suffix = {
+        let a = app.borrow();
+        active_preset_display_label(&a)
+            .map(|n| format!("· {n}"))
+            .unwrap_or_default()
+    };
+    let header_subtitle = Label::builder()
+        .label(&active_preset_suffix)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .max_width_chars(24)
+        .build();
+    kit::add_class(&header_subtitle, kit::UiClass::HeaderSubtitle);
+    header_subtitle.set_visible(
+        init_card_w >= WIDE_HEADER_SUBTITLE_THRESHOLD && !active_preset_suffix.is_empty(),
+    );
+    let songs_chev = kit::IconView::new(icons::UiIcon::ChevronDown, 12, &ctx.registry);
+    songs_btn_row.append(&songs_title_lbl);
+    songs_btn_row.append(&header_subtitle);
+    songs_btn_row.append(&songs_chev.area);
+    songs_btn.set_child(Some(&songs_btn_row));
     songs_btn.set_halign(Align::Center);
     songs_btn.set_focusable(false);
     songs_btn.set_focus_on_click(false);
+    ctx.register_help(
+        &songs_btn,
+        kit::HelpSpec {
+            title: "Song catalog",
+            shortcut: None,
+            body: Some("Switch songs, parts & playlists"),
+        },
+    );
     let app_sb = app.clone();
     songs_btn.connect_clicked(move |_| {
         let op = !app_sb.borrow().songs_open;
         set_songs_open(&app_sb, op);
     });
 
-    // Lick Mode header center: golden LICK badge + title + ← <Song> return pill
+    // Lick Mode header center: LICK badge + title + return pill
     let header_lick_box = gtk4::Box::new(Orientation::Horizontal, 6);
     header_lick_box.set_halign(Align::Center);
     header_lick_box.set_valign(Align::Center);
     header_lick_box.set_visible(false);
-    let lick_badge = Label::builder().label("LICK").build();
-    lick_badge.add_css_class("lick-mode-badge");
+    let lick_badge = kit::pill_label("LICK", kit::Tone::Accent, None, &ctx);
     let header_lick_title = Label::builder()
         .label("")
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    header_lick_title.add_css_class("song-btn");
-    let header_return_btn = Button::with_label("← Song");
-    header_return_btn.add_css_class("lick-return-pill");
+    kit::add_class(&header_lick_title, kit::UiClass::HeaderTitle);
+    let header_return_btn = kit::action_btn(
+        "Song",
+        Some(icons::UiIcon::Back),
+        kit::ButtonVariant::Pill,
+        Some(kit::HelpSpec {
+            title: "Return to song",
+            shortcut: None,
+            body: None,
+        }),
+        &ctx,
+    );
     header_return_btn.set_focusable(false);
     header_return_btn.set_focus_on_click(false);
     let app_ret = app.clone();
@@ -2069,7 +2186,7 @@ fn render_song_info(
     let practice_hub_drawer = build_practice_hub_drawer(app, &practice_hub_btn);
 
     let app_settings_btn = Button::new();
-    app_settings_btn.add_css_class("app-settings-btn");
+    kit::add_class(&app_settings_btn, kit::UiClass::BtnFlatIcon);
     app_settings_btn.set_valign(Align::Center);
     app_settings_btn.set_focusable(false);
     app_settings_btn.set_focus_on_click(false);
@@ -2078,19 +2195,46 @@ fn render_song_info(
     app_settings_icon.set_content_height(16);
     app_settings_icon.set_halign(Align::Center);
     app_settings_icon.set_valign(Align::Center);
+    app_settings_icon.set_can_target(false);
     let app_asi = app.clone();
     app_settings_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_gear_icon(cr, w as f64, h as f64, app_asi.borrow().app_settings_open);
+        let a = app_asi.borrow();
+        let pal = a.theme_registry.palette();
+        icons::draw_ui_icon(
+            cr,
+            w as f64,
+            h as f64,
+            icons::UiIcon::Gear,
+            &pal,
+            a.app_settings_open,
+        );
     });
+    ctx.registry.register_area(&app_settings_icon);
     app_settings_btn.set_child(Some(&app_settings_icon));
+    ctx.register_help(
+        &app_settings_btn,
+        kit::HelpSpec {
+            title: "App settings",
+            shortcut: None,
+            body: Some("Theme, help, window size & audio"),
+        },
+    );
     let app_asb = app.clone();
     app_settings_btn.connect_clicked(move |_| {
         let op = !app_asb.borrow().app_settings_open;
         set_app_settings_open(&app_asb, op);
     });
 
-    let header_end = gtk4::Box::new(Orientation::Horizontal, 6);
+    let help_pill = app.borrow().help_ctrl.help_pill.clone();
+    if let Some(parent) = help_pill.parent()
+        && let Ok(bx) = parent.downcast::<gtk4::Box>()
+    {
+        bx.remove(&help_pill);
+    }
+
+    let header_end = gtk4::Box::new(Orientation::Horizontal, 4);
     header_end.set_valign(Align::Center);
+    header_end.append(&help_pill);
     header_end.append(&practice_hub_btn);
     header_end.append(&app_settings_btn);
 
@@ -2098,6 +2242,7 @@ fn render_song_info(
     let (recall_drawer, recall_widgets) = build_recall_drawer(app);
 
     let header_row = CenterBox::new();
+    kit::add_class(&header_row, kit::UiClass::Header);
     header_row.set_hexpand(true);
     header_row.set_start_widget(Some(&recall_pill));
     header_row.set_center_widget(Some(&header_center));
@@ -2107,36 +2252,121 @@ fn render_song_info(
     let top_dock = build_top_dock(app);
     root_box.append(&top_dock);
 
-    let app_settings_drawer = gtk4::Box::new(Orientation::Vertical, 8);
-    app_settings_drawer.add_css_class("app-settings-drawer");
-    app_settings_drawer.set_halign(Align::End);
-    app_settings_drawer.set_valign(Align::Start);
-    app_settings_drawer.set_margin_end(16);
-    app_settings_drawer.set_size_request(272, -1);
-    app_settings_drawer.set_visible(false);
+    // Tier 2 App Settings sheet (End, max 300px, scrollable, custom switch_row)
+    let settings_body = gtk4::Box::new(Orientation::Vertical, 8);
 
-    let width_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
-    let width_title = Label::builder()
-        .label("WINDOW WIDTH")
+    // Section 1: Appearance & Help
+    settings_body.append(&kit::section_header("APPEARANCE & HELP"));
+    let init_theme_mode = app.borrow().theme_mode;
+    let theme_seg = kit::segmented_group(
+        &[
+            (crate::theme::ThemeMode::System, "System", None),
+            (crate::theme::ThemeMode::Dark, "Dark", None),
+            (crate::theme::ThemeMode::Light, "Light", None),
+        ],
+        init_theme_mode,
+        &ctx,
+        {
+            let app_th = app.clone();
+            move |mode| {
+                run::apply_theme_mode(&app_th, mode);
+                schedule_prefs_save(&app_th, true);
+            }
+        },
+    );
+    settings_body.append(&theme_seg.widget);
+
+    let init_delay = match app.borrow().help_ctrl.delay_ms() {
+        0 => prefs::HoverHelpDelay::Off,
+        2000 => prefs::HoverHelpDelay::TwoSeconds,
+        _ => prefs::HoverHelpDelay::FiveSeconds,
+    };
+    let delay_seg = kit::segmented_group(
+        &[
+            (prefs::HoverHelpDelay::FiveSeconds, "5s", None),
+            (prefs::HoverHelpDelay::TwoSeconds, "2s", None),
+            (prefs::HoverHelpDelay::Off, "Off", None),
+        ],
+        init_delay,
+        &ctx,
+        {
+            let app_dl = app.clone();
+            move |delay| {
+                app_dl.borrow().help_ctrl.set_delay(delay);
+                schedule_prefs_save(&app_dl, true);
+            }
+        },
+    );
+    let delay_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    delay_row.set_valign(Align::Center);
+    let delay_lbl = Label::builder()
+        .label("Hover Help")
         .xalign(0.0)
         .hexpand(true)
         .build();
-    width_title.add_css_class("edit-hdr");
+    kit::add_class(&delay_lbl, kit::UiClass::TextBody);
+    delay_row.append(&delay_lbl);
+    delay_row.append(&delay_seg.widget);
+    settings_body.append(&delay_row);
+
+    let help_mode_sw = kit::switch_row(
+        "Help Mode (F1)",
+        app.borrow().help_ctrl.is_help_mode(),
+        None,
+        &ctx,
+        {
+            let app_hm = app.clone();
+            move |on| {
+                app_hm.borrow().help_ctrl.set_help_mode(on);
+                if on {
+                    set_app_settings_open(&app_hm, false);
+                }
+            }
+        },
+    );
+    settings_body.append(&help_mode_sw.row);
+    {
+        let sw_sync = help_mode_sw.clone();
+        app.borrow().help_ctrl.set_on_mode_change(move |on| {
+            sw_sync.set_active(on);
+        });
+    }
+
+    let sep0 = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&sep0, kit::UiClass::Divider);
+    settings_body.append(&sep0);
+
+    // Section 2: Window Size
+    settings_body.append(&kit::section_header("WINDOW SIZE"));
+    let width_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
+    let width_title = Label::builder()
+        .label("Width")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    kit::add_class(&width_title, kit::UiClass::TextBody);
     let width_val_lbl = Label::builder()
         .label(format!("{} px", init_card_w))
         .xalign(1.0)
         .width_chars(7)
         .build();
-    width_val_lbl.add_css_class("width-val");
+    kit::add_class(&width_val_lbl, kit::UiClass::TextMono);
     width_hdr.append(&width_title);
     width_hdr.append(&width_val_lbl);
-    app_settings_drawer.append(&width_hdr);
+    settings_body.append(&width_hdr);
 
-    let width_ctrl = gtk4::Box::new(Orientation::Horizontal, 6);
-    let w_minus = Button::with_label("−");
-    w_minus.add_css_class("loop-nudge");
-    w_minus.set_focusable(false);
-    w_minus.set_focus_on_click(false);
+    let width_ctrl = gtk4::Box::new(Orientation::Horizontal, 4);
+    let w_minus_ib = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Narrower window",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let w_minus = w_minus_ib.button;
     let app_wm = app.clone();
     attach_hold_repeat(
         &w_minus,
@@ -2153,7 +2383,7 @@ fn render_song_info(
         prefs::MAX_CARD_W as f64,
         10.0,
     );
-    width_scale.add_css_class("vol-scale");
+    kit::add_class(&width_scale, kit::UiClass::Slider);
     width_scale.set_hexpand(true);
     width_scale.set_draw_value(false);
     width_scale.set_focusable(false);
@@ -2166,10 +2396,17 @@ fn render_song_info(
         }
         set_card_width(&app_ws, sc.value().round() as i32, false);
     });
-    let w_plus = Button::with_label("+");
-    w_plus.add_css_class("loop-nudge");
-    w_plus.set_focusable(false);
-    w_plus.set_focus_on_click(false);
+    let w_plus_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Wider window",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let w_plus = w_plus_ib.button;
     let app_wp = app.clone();
     attach_hold_repeat(
         &w_plus,
@@ -2183,17 +2420,20 @@ fn render_song_info(
     width_ctrl.append(&w_minus);
     width_ctrl.append(&width_scale);
     width_ctrl.append(&w_plus);
-    app_settings_drawer.append(&width_ctrl);
+    settings_body.append(&width_ctrl);
 
     let preset_row = gtk4::Box::new(Orientation::Horizontal, 4);
     preset_row.set_homogeneous(true);
     let mut width_preset_btns = Vec::new();
     for pw in WIDTH_PRESETS {
-        let pb = Button::with_label(&format!("{}", pw));
-        pb.add_css_class("width-preset");
-        if pw == init_card_w {
-            pb.add_css_class("width-preset-on");
-        }
+        let pb = kit::action_btn(
+            &format!("{}", pw),
+            None,
+            kit::ButtonVariant::Segmented,
+            None,
+            &ctx,
+        );
+        kit::set_state(&pb, kit::UiState::Active, pw == init_card_w);
         pb.set_focusable(false);
         pb.set_focus_on_click(false);
         let app_pb = app.clone();
@@ -2203,34 +2443,37 @@ fn render_song_info(
         preset_row.append(&pb);
         width_preset_btns.push((pw, pb));
     }
-    app_settings_drawer.append(&preset_row);
-
-    let sep = gtk4::Box::new(Orientation::Horizontal, 0);
-    sep.add_css_class("settings-sep");
-    app_settings_drawer.append(&sep);
+    settings_body.append(&preset_row);
 
     let height_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
     let height_title = Label::builder()
-        .label("WINDOW HEIGHT")
+        .label("Height")
         .xalign(0.0)
         .hexpand(true)
         .build();
-    height_title.add_css_class("edit-hdr");
+    kit::add_class(&height_title, kit::UiClass::TextBody);
     let height_val_lbl = Label::builder()
         .label(format!("{} px", init_card_h))
         .xalign(1.0)
         .width_chars(7)
         .build();
-    height_val_lbl.add_css_class("width-val");
+    kit::add_class(&height_val_lbl, kit::UiClass::TextMono);
     height_hdr.append(&height_title);
     height_hdr.append(&height_val_lbl);
-    app_settings_drawer.append(&height_hdr);
+    settings_body.append(&height_hdr);
 
-    let height_ctrl = gtk4::Box::new(Orientation::Horizontal, 6);
-    let h_minus = Button::with_label("−");
-    h_minus.add_css_class("loop-nudge");
-    h_minus.set_focusable(false);
-    h_minus.set_focus_on_click(false);
+    let height_ctrl = gtk4::Box::new(Orientation::Horizontal, 4);
+    let h_minus_ib = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Shorter window",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let h_minus = h_minus_ib.button;
     let app_hm = app.clone();
     attach_hold_repeat(
         &h_minus,
@@ -2247,7 +2490,7 @@ fn render_song_info(
         prefs::MAX_CARD_H as f64,
         10.0,
     );
-    height_scale.add_css_class("vol-scale");
+    kit::add_class(&height_scale, kit::UiClass::Slider);
     height_scale.set_hexpand(true);
     height_scale.set_draw_value(false);
     height_scale.set_focusable(false);
@@ -2263,10 +2506,17 @@ fn render_song_info(
         }
         set_card_height(&app_hs, sc.value().round() as i32, false);
     });
-    let h_plus = Button::with_label("+");
-    h_plus.add_css_class("loop-nudge");
-    h_plus.set_focusable(false);
-    h_plus.set_focus_on_click(false);
+    let h_plus_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Taller window",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let h_plus = h_plus_ib.button;
     let app_hp = app.clone();
     attach_hold_repeat(
         &h_plus,
@@ -2280,17 +2530,20 @@ fn render_song_info(
     height_ctrl.append(&h_minus);
     height_ctrl.append(&height_scale);
     height_ctrl.append(&h_plus);
-    app_settings_drawer.append(&height_ctrl);
+    settings_body.append(&height_ctrl);
 
     let h_preset_row = gtk4::Box::new(Orientation::Horizontal, 4);
     h_preset_row.set_homogeneous(true);
     let mut height_preset_btns = Vec::new();
     for ph in HEIGHT_PRESETS {
-        let pb = Button::with_label(&format!("{}", ph));
-        pb.add_css_class("width-preset");
-        if ph == init_card_h {
-            pb.add_css_class("width-preset-on");
-        }
+        let pb = kit::action_btn(
+            &format!("{}", ph),
+            None,
+            kit::ButtonVariant::Segmented,
+            None,
+            &ctx,
+        );
+        kit::set_state(&pb, kit::UiState::Active, ph == init_card_h);
         pb.set_focusable(false);
         pb.set_focus_on_click(false);
         let app_pb = app.clone();
@@ -2300,18 +2553,20 @@ fn render_song_info(
         h_preset_row.append(&pb);
         height_preset_btns.push((ph, pb));
     }
-    app_settings_drawer.append(&h_preset_row);
+    settings_body.append(&h_preset_row);
 
-    let sep2 = gtk4::Box::new(Orientation::Horizontal, 0);
-    sep2.add_css_class("settings-sep");
-    app_settings_drawer.append(&sep2);
+    let sep2 = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&sep2, kit::UiClass::Divider);
+    settings_body.append(&sep2);
 
-    let port_hdr = Label::builder().label("DI INPUT PORT").xalign(0.0).build();
-    port_hdr.add_css_class("edit-hdr");
-    app_settings_drawer.append(&port_hdr);
+    // Section 3: Audio & BIAS FX 2
+    settings_body.append(&kit::section_header("AUDIO & BIAS FX 2"));
+    let port_hdr = Label::builder().label("DI Input Port").xalign(0.0).build();
+    kit::add_class(&port_hdr, kit::UiClass::TextBody);
+    settings_body.append(&port_hdr);
 
     let rec_port_entry = Entry::new();
-    rec_port_entry.add_css_class("tab-setup-entry");
+    kit::add_class(&rec_port_entry, kit::UiClass::Input);
     rec_port_entry.set_placeholder_text(Some("Auto (Scarlett Mic1)"));
     rec_port_entry.set_text(&app.borrow().rec_input_port);
     let app_rpe = app.clone();
@@ -2327,33 +2582,74 @@ fn render_song_info(
             schedule_prefs_save(&app_rpe, false);
         }
     });
-    app_settings_drawer.append(&rec_port_entry);
+    settings_body.append(&rec_port_entry);
 
-    let sep3 = gtk4::Box::new(Orientation::Horizontal, 0);
-    sep3.add_css_class("settings-sep");
-    app_settings_drawer.append(&sep3);
-
-    let launch_bias_chk = CheckButton::with_label("Launch BIAS FX 2 on start");
-    launch_bias_chk.add_css_class("rec-toggle-chk");
-    launch_bias_chk.set_active(app.borrow().launch_bias_on_start);
-    launch_bias_chk.set_focusable(false);
-    let app_lbc = app.clone();
-    launch_bias_chk.connect_toggled(move |chk| {
-        let on = chk.is_active();
+    let launch_bias_sw = kit::switch_row(
+        "Launch BIAS FX 2 on start",
+        app.borrow().launch_bias_on_start,
+        None,
+        &ctx,
         {
-            let mut a = app_lbc.borrow_mut();
-            if a.launch_bias_on_start == on {
-                return;
+            let app_lbc = app.clone();
+            move |on| {
+                {
+                    let mut a = app_lbc.borrow_mut();
+                    if a.launch_bias_on_start == on {
+                        return;
+                    }
+                    a.launch_bias_on_start = on;
+                }
+                schedule_prefs_save(&app_lbc, false);
             }
-            a.launch_bias_on_start = on;
-        }
-        schedule_prefs_save(&app_lbc, false);
-    });
-    app_settings_drawer.append(&launch_bias_chk);
-    append_recall_settings_section(app, &app_settings_drawer);
+        },
+    );
+    settings_body.append(&launch_bias_sw.row);
+
+    let routine_chime_sw = kit::switch_row(
+        "Routine Cue Chime",
+        app.borrow().routines.routine_cue_chime,
+        None,
+        &ctx,
+        {
+            let app_rc = app.clone();
+            move |on| {
+                {
+                    let mut a = app_rc.borrow_mut();
+                    if a.routines.routine_cue_chime == on {
+                        return;
+                    }
+                    a.routines.routine_cue_chime = on;
+                }
+                schedule_prefs_save(&app_rc, false);
+            }
+        },
+    );
+    settings_body.append(&routine_chime_sw.row);
+
+    let sep3 = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&sep3, kit::UiClass::Divider);
+    settings_body.append(&sep3);
+
+    // Section 4: Recall Buffer (header emitted by recall.rs)
+    append_recall_settings_section(app, &settings_body);
+
+    let settings_sheet = kit::SheetFrame::new("App Settings", &settings_body, &ctx);
+    settings_sheet.set_max_content_height((init_card_h - 96).clamp(180, 720));
+    {
+        let app_sc = app.clone();
+        settings_sheet.set_close_handler(move || {
+            set_app_settings_open(&app_sc, false);
+        });
+    }
+    let app_settings_drawer = settings_sheet.root.clone();
+    app_settings_drawer.set_halign(Align::End);
+    app_settings_drawer.set_valign(Align::Start);
+    app_settings_drawer.set_margin_end(12);
+    app_settings_drawer.set_size_request(292, -1);
+    app_settings_drawer.set_visible(false);
 
     let songs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    songs_drawer.add_css_class("songs-drawer");
+    kit::add_class(&songs_drawer, kit::UiClass::SheetFrame);
     songs_drawer.set_halign(Align::Center);
     songs_drawer.set_valign(Align::Start);
     songs_drawer.set_size_request(songs_drawer_width_for_card(init_card_w), -1);
@@ -2365,7 +2661,7 @@ fn render_song_info(
 
     let catalog_pane = gtk4::Box::new(Orientation::Vertical, 6);
     let songs_scroll = ScrolledWindow::new();
-    songs_scroll.add_css_class("edit-scroll");
+    kit::add_class(&songs_scroll, kit::UiClass::SheetBody);
     songs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     songs_scroll.set_overlay_scrolling(true);
     songs_scroll.set_kinetic_scrolling(false);
@@ -2379,8 +2675,13 @@ fn render_song_info(
     songs_link_box.set_visible(false);
     catalog_pane.append(&songs_link_box);
 
-    let songs_add_btn = Button::with_label("+ Add / Separate Song");
-    songs_add_btn.add_css_class("song-add-btn");
+    let songs_add_btn = kit::action_btn(
+        "Add / Separate Song",
+        Some(icons::UiIcon::Plus),
+        kit::ButtonVariant::Action,
+        None,
+        &ctx,
+    );
     songs_add_btn.set_focusable(false);
     songs_add_btn.set_focus_on_click(false);
     let app_sab = app.clone();
@@ -2407,13 +2708,40 @@ fn render_song_info(
     songs_drawer.append(&playlists_pane);
 
     let player_ov = build_player(app, &song);
+    player_ov.set_vexpand(true);
     root_box.append(&player_ov);
+
+    // 26px bottom Help Mode Info Strip (hidden during normal play)
+    let info_strip = app.borrow().help_ctrl.info_strip.clone();
+    if let Some(parent) = info_strip.parent()
+        && let Ok(bx) = parent.downcast::<gtk4::Box>()
+    {
+        bx.remove(&info_strip);
+    }
+    root_box.append(&info_strip);
+
+    let settings_scrim = gtk4::Box::new(Orientation::Vertical, 0);
+    settings_scrim.set_hexpand(true);
+    settings_scrim.set_vexpand(true);
+    kit::add_class(&settings_scrim, kit::UiClass::Scrim);
+    settings_scrim.set_visible(false);
+    {
+        let click = GestureClick::new();
+        let app_sc = app.clone();
+        click.connect_released(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+            set_app_settings_open(&app_sc, false);
+        });
+        settings_scrim.add_controller(click);
+    }
 
     let playlist_queue_popover = build_playlist_queue_popover(app);
     let session_summary_overlay = build_session_summary_overlay(app);
 
     let card_overlay = Overlay::new();
     card_overlay.set_child(Some(&root_box));
+    card_overlay.add_overlay(&settings_scrim);
+    card_overlay.set_measure_overlay(&settings_scrim, false);
     card_overlay.add_overlay(&songs_drawer);
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
@@ -2422,8 +2750,23 @@ fn render_song_info(
     card_overlay.set_measure_overlay(&playlist_queue_popover, false);
     card_overlay.add_overlay(&session_summary_overlay);
     card_overlay.set_measure_overlay(&session_summary_overlay, false);
+
+    // Mount reusable HelpCard + F1 / Ctrl+? / Esc key handling
+    app.borrow()
+        .help_ctrl
+        .attach_window(&card_overlay, &root_box);
+
+    // Mount CompactOverflow popover onto card_overlay
+    if let Some(ov_drawer) = app.borrow().shell_ui.compact_overflow_drawer.clone() {
+        configure_floating_dropdown(&card_overlay, &ov_drawer, 236, DropdownAlign::Start);
+    }
+
     {
         let mut a = app.borrow_mut();
+        a.shell_ui.header_subtitle = Some(header_subtitle);
+        a.shell_ui.settings_scrim = Some(settings_scrim);
+        a.shell_ui.top_dock = Some(top_dock);
+        a.shell_ui.help_mode_switch = Some(help_mode_sw);
         a.licks.hub_btn = Some(practice_hub_btn);
         a.licks.hub_drawer = Some(practice_hub_drawer);
         a.licks.header_lick_box = Some(header_lick_box);
