@@ -25,20 +25,8 @@ PURE_DOMAIN_MODULES=(
   "src/toolbar_dropdowns.rs"
 )
 
-# Shrinking ratchet of unmigrated legacy UI/Cairo files.
-# Remove entries as each surface migrates onto `src/ui/kit/` and `src/theme.rs`.
-LEGACY_UI_EXEMPTIONS=(
-  "src/icons.rs"
-  "src/ui/legacy_css.rs"
-)
-
 if [[ "${1:-}" == "--list-pure-domain-modules" ]]; then
   printf '%s\n' "${PURE_DOMAIN_MODULES[@]}"
-  exit 0
-fi
-
-if [[ "${1:-}" == "--list-legacy-ui-exemptions" ]]; then
-  printf '%s\n' "${LEGACY_UI_EXEMPTIONS[@]}"
   exit 0
 fi
 
@@ -47,17 +35,13 @@ if [[ ! -d "$TARGET_ROOT" ]]; then
   exit 1
 fi
 
-LEGACY_JOINED="$(IFS=,; echo "${LEGACY_UI_EXEMPTIONS[*]}")"
-
-python3 - "$TARGET_ROOT" "$LEGACY_JOINED" "${PURE_DOMAIN_MODULES[@]}" <<'PY'
+python3 - "$TARGET_ROOT" "${PURE_DOMAIN_MODULES[@]}" <<'PY'
 import pathlib
 import re
 import sys
 
 root = pathlib.Path(sys.argv[1]).resolve()
-legacy_exemptions = [x for x in sys.argv[2].split(",") if x]
-legacy_exemption_set = set(legacy_exemptions)
-modules = sys.argv[3:]
+modules = sys.argv[2:]
 
 FORBIDDEN_PATTERNS = [
     re.compile(r"\bgtk4::"),
@@ -485,16 +469,12 @@ BANNED_UI_GLYPHS_SET = set(BANNED_UI_GLYPHS)
 STRING_LITERAL_RE = re.compile(r'r#*"(?:.|\n)*?"#*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'')
 
 
-def check_banned_unicode_ui_glyphs(
-    repo_root: pathlib.Path, exemptions: set[str], out_errors: list[str]
-) -> None:
+def check_banned_unicode_ui_glyphs(repo_root: pathlib.Path, out_errors: list[str]) -> None:
     ui_dir = repo_root / "src/ui"
     if not ui_dir.is_dir():
         return
     for path in sorted(ui_dir.rglob("*.rs")):
         rel = path.relative_to(repo_root).as_posix()
-        if rel in exemptions:
-            continue
         raw = path.read_text(encoding="utf-8")
         no_comments = strip_rust_comments(raw, mask_literals=False)
         cfg_test = CFG_TEST_RE.search(no_comments)
@@ -527,20 +507,9 @@ PERMANENT_DISALLOWED_FILES = {
 }
 
 
-def check_disallowed_methods_lock(
-    repo_root: pathlib.Path, exemptions: list[str], out_errors: list[str]
-) -> None:
-    exemption_set = set(exemptions)
-    # 1. Bidirectional existence check when repo contains clippy.toml.
-    if (repo_root / "clippy.toml").is_file():
-        for rel in exemptions:
-            if not (repo_root / rel).is_file():
-                out_errors.append(
-                    f"scripts/check-guardrails: LEGACY_UI_EXEMPTIONS entry '{rel}' does not exist; shrink the list."
-                )
-
-    # 2. Enforce that `#[allow(clippy::disallowed_methods)]` only appears in
-    #    permanent seam files or on `mod <name>;` declarations matching LEGACY_UI_EXEMPTIONS.
+def check_disallowed_methods_lock(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    # Enforce that `#[allow(clippy::disallowed_methods)]` only appears in
+    # permanent seam files or on `pub(crate) mod kit;` in `src/ui/mod.rs`.
     src_dir = repo_root / "src"
     if not src_dir.is_dir():
         return
@@ -553,8 +522,8 @@ def check_disallowed_methods_lock(
             start_line = masked.count("\n", 0, match.start()) + 1
             if rel in PERMANENT_DISALLOWED_FILES:
                 continue
-            if rel in ("src/ui/mod.rs", "src/main.rs"):
-                # Inspect the next non-empty line for `mod <name>;`.
+            if rel == "src/ui/mod.rs":
+                # Inspect the next non-empty line for `pub(crate) mod kit;`.
                 next_line = ""
                 for idx in range(start_line, len(lines)):
                     cand = lines[idx].strip()
@@ -562,19 +531,8 @@ def check_disallowed_methods_lock(
                         next_line = cand
                         break
                 mm = MOD_DECL_RE.match(next_line)
-                if mm:
-                    mod_name = mm.group(1)
-                    if mod_name == "kit" and rel == "src/ui/mod.rs":
-                        continue
-                    expected_rel = (
-                        f"src/ui/{mod_name}.rs"
-                        if rel == "src/ui/mod.rs"
-                        else f"src/{mod_name}.rs"
-                    )
-                    if expected_rel in exemption_set:
-                        continue
-                    if mod_name == "ui" and rel == "src/main.rs" and "src/ui/mod.rs" in exemption_set:
-                        continue
+                if mm and mm.group(1) == "kit":
+                    continue
             out_errors.append(
                 f"{rel}:{start_line}: unauthorized #[allow(clippy::disallowed_methods)] — {AMENDMENT_MSG}"
             )
@@ -585,8 +543,8 @@ check_outer_clippy_allows(root, errors)
 check_spawn_parent_death(root, errors)
 check_doc_pointers(root, errors)
 check_css_color_purity(root, errors)
-check_banned_unicode_ui_glyphs(root, legacy_exemption_set, errors)
-check_disallowed_methods_lock(root, legacy_exemptions, errors)
+check_banned_unicode_ui_glyphs(root, errors)
+check_disallowed_methods_lock(root, errors)
 
 if errors:
     for err in errors:

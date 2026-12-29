@@ -4,8 +4,6 @@ mod dropdowns;
 mod edit_drawer;
 #[allow(clippy::disallowed_methods)] // Permanent UI kit implementation seam.
 pub(crate) mod kit;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
-mod legacy_css;
 mod licks;
 mod looper;
 mod playlists_tab;
@@ -27,7 +25,6 @@ use build_player::*;
 use css::*;
 use dropdowns::*;
 use edit_drawer::*;
-use legacy_css::*;
 use licks::*;
 use looper::*;
 use playlists_tab::*;
@@ -2629,13 +2626,7 @@ mod tests {
                     "scene {i} and {j} share identical color"
                 );
             }
-            assert!(
-                LEGACY_APP_CSS.contains(&format!(".loop-scene-dot.sc-on-{i} ")),
-                "LEGACY_APP_CSS missing .loop-scene-dot.sc-on-{i}"
-            );
         }
-        // Amber Sync MIDI warning pill (not red)
-        assert!(LEGACY_APP_CSS.contains(".song-pill-warn { background: rgba(234, 158, 36,"));
     }
 
     #[test]

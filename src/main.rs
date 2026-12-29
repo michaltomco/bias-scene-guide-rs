@@ -6,7 +6,6 @@ mod bias_library;
 mod ffmpeg_decoder;
 mod gp_parser;
 mod hypr;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod icons;
 mod instrument_audio;
 mod lick_library;

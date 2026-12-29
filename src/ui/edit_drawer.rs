@@ -209,14 +209,11 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 let app_dot = app.clone();
                 dot.set_draw_func(move |_da, cr, w, h| {
                     let pal = app_dot.borrow().theme_registry.palette();
-                    let sidx = (sc_cur as usize)
-                        .saturating_sub(1)
-                        .min(pal.scenes.len().saturating_sub(1));
                     icons::draw_numbered_scene_dot(
                         cr,
                         w as f64,
                         h as f64,
-                        pal.scenes[sidx].rgb(),
+                        pal.scene_colors(sc_cur as u8),
                         sc_cur,
                         true,
                         true,
@@ -433,14 +430,11 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 let app_gdot = app.clone();
                 gdot.set_draw_func(move |_da, cr, w, h| {
                     let pal = app_gdot.borrow().theme_registry.palette();
-                    let sidx = (sc_num as usize)
-                        .saturating_sub(1)
-                        .min(pal.scenes.len().saturating_sub(1));
                     icons::draw_numbered_scene_dot(
                         cr,
                         w as f64,
                         h as f64,
-                        pal.scenes[sidx].rgb(),
+                        pal.scene_colors(sc_num as u8),
                         sc_num,
                         selected,
                         true,
