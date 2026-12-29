@@ -144,21 +144,25 @@ fn draw_rec_session_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
 fn draw_practice_hub_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     set_color(cr, col, 1.0);
-    cr.set_line_width(1.55);
+    cr.set_line_width(1.5);
     cr.set_line_cap(LineCap::Round);
     cr.set_line_join(LineJoin::Round);
-    cr.move_to(cx - 6.2, cy - 4.6);
-    cr.line_to(cx + 6.2, cy - 4.6);
-    cr.move_to(cx - 6.2, cy - 0.6);
-    cr.line_to(cx + 6.2, cy - 0.6);
-    cr.move_to(cx - 6.2, cy + 3.6);
-    cr.line_to(cx + 0.6, cy + 3.6);
+    // Center spine
+    cr.move_to(cx, cy - 3.6);
+    cr.line_to(cx, cy + 5.0);
     let _ = cr.stroke();
-    cr.move_to(cx + 2.6, cy + 1.4);
-    cr.line_to(cx + 6.4, cy + 3.6);
-    cr.line_to(cx + 2.6, cy + 5.8);
-    cr.close_path();
-    let _ = cr.fill();
+    // Left open page
+    cr.move_to(cx, cy - 3.6);
+    cr.curve_to(cx - 2.2, cy - 5.2, cx - 5.2, cy - 5.0, cx - 6.8, cy - 4.0);
+    cr.line_to(cx - 6.8, cy + 4.4);
+    cr.curve_to(cx - 5.0, cy + 3.4, cx - 2.2, cy + 3.6, cx, cy + 5.0);
+    let _ = cr.stroke();
+    // Right open page
+    cr.move_to(cx, cy - 3.6);
+    cr.curve_to(cx + 2.2, cy - 5.2, cx + 5.2, cy - 5.0, cx + 6.8, cy - 4.0);
+    cr.line_to(cx + 6.8, cy + 4.4);
+    cr.curve_to(cx + 5.0, cy + 3.4, cx + 2.2, cy + 3.6, cx, cy + 5.0);
+    let _ = cr.stroke();
 }
 
 fn draw_recall_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
@@ -813,7 +817,7 @@ pub fn draw_scene_semaphore_dot(
     let (cx, cy) = (w / 2.0, h / 2.0);
     let s = w.min(h);
     let (alpha, radius) = if !enabled {
-        (0.15, s * 0.225)
+        (0.35, s * 0.225)
     } else if selected {
         (1.0, s * 0.27)
     } else {

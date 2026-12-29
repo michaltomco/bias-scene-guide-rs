@@ -39,6 +39,7 @@ fn make_themed_icon_btn(
     let b = Button::new();
     b.set_focusable(false);
     b.set_focus_on_click(false);
+    b.set_valign(Align::Center);
     kit::add_class(&b, variant.ui_class());
     let ic = DrawingArea::new();
     ic.set_content_width(icon_w);
@@ -404,7 +405,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     kit::add_class(&panel, kit::UiClass::PlayerStrip);
     kit::add_class(&panel, kit::UiClass::PlayerCard);
     panel.set_hexpand(true);
-    panel.set_vexpand(app.borrow().tabs_open);
+    panel.set_vexpand(app.borrow().tabs_open || app.borrow().rec_open());
 
     // Row 1: Single-line 9-icon Audio Mix bar
     let seg = gtk4::Box::new(Orientation::Horizontal, 2);
@@ -816,6 +817,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let transpose_entry = Entry::new();
     kit::add_class(&transpose_entry, kit::UiClass::Input);
     transpose_entry.set_hexpand(true);
+    transpose_entry.set_valign(Align::Center);
     transpose_entry.set_width_chars(3);
     transpose_entry.set_max_width_chars(4);
     EditableExt::set_alignment(&transpose_entry, 0.5);

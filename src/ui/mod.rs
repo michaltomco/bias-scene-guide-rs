@@ -516,6 +516,9 @@ pub struct App {
     loop_end_minus_btn: Option<Button>,
     loop_end_plus_btn: Option<Button>,
     loop_add_btn: Option<Button>,
+    loop_create_open: bool,
+    loop_create_box: Option<gtk4::Box>,
+    loop_ab_bar: Option<gtk4::Box>,
     loop_scene_box: Option<gtk4::Box>,
     loop_scene_row: Option<gtk4::Box>,
     tabs_drawer: Option<gtk4::Box>,
@@ -1226,6 +1229,8 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
         for sc in row_start..=row_end {
             let sb = Button::new();
             kit::add_class(&sb, kit::UiClass::BtnFlatIcon);
+            sb.set_halign(Align::Center);
+            sb.set_valign(Align::Center);
             sb.set_focusable(false);
             sb.set_focus_on_click(false);
             ctx.register_help(
@@ -1237,8 +1242,8 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
                 },
             );
             let dot = DrawingArea::new();
-            dot.set_content_width(24);
-            dot.set_content_height(24);
+            dot.set_content_width(20);
+            dot.set_content_height(20);
             dot.set_halign(Align::Center);
             dot.set_valign(Align::Center);
             let app_di = app.clone();
@@ -1248,12 +1253,11 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
                     let r = a.bias_state != BiasWinState::Stopped;
                     (r, r && a.setup_session.active_scene() == Some(sc))
                 };
-                icons::draw_numbered_scene_dot(
+                icons::draw_scene_semaphore_dot(
                     cr,
                     w as f64,
                     h as f64,
                     scene_color(sc),
-                    sc,
                     selected,
                     running,
                 );
@@ -1386,9 +1390,10 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             sub.set_visible(show_subtitle && !sub.text().is_empty());
         }
         if let Some(ref card) = a.shell_ui.player_card {
-            kit::set_state(card, kit::UiState::TabsCollapsed, !tabs_open);
-            card.set_vexpand(tabs_open);
-            if tabs_open {
+            let expanded = tabs_open || rec_open;
+            kit::set_state(card, kit::UiState::TabsCollapsed, !expanded);
+            card.set_vexpand(expanded);
+            if expanded {
                 card.set_halign(Align::Fill);
                 card.set_valign(Align::Fill);
                 card.set_size_request(-1, -1);
@@ -2099,7 +2104,7 @@ fn render_song_info(
     header_center.append(&songs_btn);
     header_center.append(&header_lick_box);
 
-    let practice_hub_btn = build_practice_hub_btn(app);
+    let (practice_hub_btn, practice_hub_icon) = build_practice_hub_btn(app);
     let practice_hub_drawer = build_practice_hub_drawer(app, &practice_hub_btn);
 
     let app_settings_btn = Button::new();
@@ -2449,6 +2454,7 @@ fn render_song_info(
         a.shell_ui.top_dock = Some(top_dock);
         a.shell_ui.help_mode_switch = Some(help_mode_sw);
         a.licks.hub_btn = Some(practice_hub_btn);
+        a.licks.hub_icon = Some(practice_hub_icon);
         a.licks.hub_drawer = Some(practice_hub_drawer);
         a.licks.header_lick_box = Some(header_lick_box);
         a.licks.header_lick_title = Some(header_lick_title);

@@ -35,7 +35,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .preset-hint { font: 10px sans-serif; color: #9a9a9a; }
 .tcode { font: 600 11px monospace; color: #888888; }
 .vol-box.vol-muted .vol-scale highlight { background: #555555; }
-.auto-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
+.auto-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; min-width: 28px; min-height: 28px; padding: 0; }
 .auto-btn:hover { background: #383838; color: #efefef; }
 .auto-btn:disabled { opacity: 0.38; }
 .auto-btn.auto-on { background: #ea9e24; color: #141414; }
@@ -85,7 +85,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-btn.loop-on:hover { background: #f0ab3a; color: #141414; }
 .loop-drawer { padding: 8px 10px; }
 .loop-hdr { font: 700 10px sans-serif; color: #888888; letter-spacing: 0.6px; }
-.loop-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 30px; min-height: 30px; padding: 0; }
+.loop-power-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 6px; min-width: 28px; min-height: 28px; padding: 0; }
 .loop-power-btn:hover { background: #383838; color: #ffffff; }
 .loop-power-btn.power-on { background: #ea9e24; color: #141414; }
 .loop-power-btn.power-on:hover { background: #f0ab3a; color: #141414; }

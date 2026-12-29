@@ -91,6 +91,7 @@ pub(super) fn dock_show_secondary_text(card_width: i32) -> bool {
     card_width >= DOCK_SECONDARY_MIN_WIDTH
 }
 
+#[cfg(test)]
 pub(super) fn format_routine_header_label(active: Option<(usize, usize)>) -> String {
     match active {
         Some((idx, total)) if total > 0 => format!("☰ {}/{} ▾", idx + 1, total),

@@ -42,6 +42,8 @@ pub fn icon_btn(
 ) -> IconButton {
     let button = Button::new();
     button.set_can_focus(true);
+    button.set_halign(Align::Center);
+    button.set_valign(Align::Center);
     add_class(&button, variant.ui_class());
     let size = if variant == ButtonVariant::TransportPlay {
         22

@@ -436,13 +436,26 @@ pub fn select_active_click_beats<'a>(
 /// Without Tabs, uses 4 beats at the local beat grid tempo (defaulting to 120 BPM if empty).
 /// When `silent_pref` is false and less than 1 full bar exists before `loop_start_s`,
 /// automatically falls back to `LoopCountInMode::Silent`.
+#[cfg(test)]
 pub fn plan_loop_count_in(
     grid: &BeatGrid,
     loop_start_s: f64,
     silent_pref: bool,
 ) -> LoopCountInPlan {
+    plan_loop_count_in_with_beats(grid, &[], loop_start_s, silent_pref)
+}
+
+/// Plan a 1-bar Count-In leading into `loop_start_s`, using the normal metronome's
+/// drum-onset-refined `song_beats` when available so Looper Count-In stays strictly
+/// consistent with the live Play metronome.
+pub fn plan_loop_count_in_with_beats(
+    grid: &BeatGrid,
+    song_beats: &[BeatEvent],
+    loop_start_s: f64,
+    silent_pref: bool,
+) -> LoopCountInPlan {
     let start_s = loop_start_s.max(0.0);
-    let (beat_count, beat_dur_s) = if let Some(start_step) = grid.snap_start(start_s) {
+    let (beat_count, mut beat_dur_s) = if let Some(start_step) = grid.snap_start(start_s) {
         if grid.has_tabs {
             let bc = start_step.beats_in_bar.max(1);
             let bd = match (start_step.bar, start_step.pass) {
@@ -487,7 +500,7 @@ pub fn plan_loop_count_in(
         (4, 0.5)
     };
 
-    let total_dur_s = beat_count as f64 * beat_dur_s;
+    let mut total_dur_s = beat_count as f64 * beat_dur_s;
     let has_full_pre_roll = start_s + 0.001 >= total_dur_s;
     let (mode, auto_fallback_silent) = if silent_pref {
         (LoopCountInMode::Silent, false)
@@ -496,6 +509,44 @@ pub fn plan_loop_count_in(
     } else {
         (LoopCountInMode::PreRoll, false)
     };
+
+    // Align PreRoll beats directly to the normal metronome's refined beat timestamps.
+    if mode == LoopCountInMode::PreRoll && !song_beats.is_empty() {
+        let end_idx = song_beats.partition_point(|b| b.time_s < start_s - 0.04);
+        if end_idx >= beat_count {
+            let pre_beats = song_beats[end_idx - beat_count..end_idx].to_vec();
+            let pre_roll_start_s = (pre_beats[0].time_s - 0.02).max(0.0);
+            let pre_total = (start_s - pre_roll_start_s).max(0.10);
+            let pre_bd = pre_total / pre_beats.len() as f64;
+            return LoopCountInPlan {
+                mode,
+                auto_fallback_silent,
+                loop_start_s: start_s,
+                pre_roll_start_s,
+                beat_count: pre_beats.len(),
+                beat_dur_s: pre_bd,
+                total_dur_s: pre_total,
+                beats: pre_beats,
+            };
+        }
+    }
+
+    // Align Silent Count-In tempo to the local median interval of `song_beats`.
+    if mode == LoopCountInMode::Silent && song_beats.len() >= 2 {
+        let idx = song_beats.partition_point(|b| b.time_s < start_s);
+        let lo = idx.saturating_sub(2);
+        let hi = (idx + 3).min(song_beats.len());
+        let mut dts: Vec<f64> = song_beats[lo..hi]
+            .windows(2)
+            .map(|w| w[1].time_s - w[0].time_s)
+            .filter(|&d| d > 0.05 && d.is_finite())
+            .collect();
+        if !dts.is_empty() {
+            dts.sort_by(|a, b| a.total_cmp(b));
+            beat_dur_s = dts[dts.len() / 2].clamp(0.10, 2.0);
+            total_dur_s = beat_count as f64 * beat_dur_s;
+        }
+    }
 
     let pre_roll_start_s = if mode == LoopCountInMode::PreRoll {
         (start_s - total_dur_s).max(0.0)
@@ -1268,6 +1319,11 @@ impl PlayMetronome {
                             break;
                         }
 
+                        let lead_s = if ci_gen > 0 && plan.total_dur_s >= 0.25 {
+                            LOOKAHEAD_S * speed
+                        } else {
+                            0.0
+                        };
                         let mut finished = false;
                         let mut keep_running = false;
                         {
@@ -1276,7 +1332,7 @@ impl PlayMetronome {
                                 && ci.gen_id == ci_gen
                             {
                                 ci.silent_elapsed_s = win_end;
-                                if win_end >= ci.plan.total_dur_s {
+                                if win_end >= (ci.plan.total_dur_s - lead_s).max(0.0) {
                                     st.count_in = None;
                                     st.count_in_gen = st.count_in_gen.wrapping_add(1);
                                     finished = true;
@@ -1318,11 +1374,9 @@ impl PlayMetronome {
                             }
                             st.enabled
                         };
-                        voices.clear();
-                        stream_pos = None;
-                        clock_rate = 1.0;
                         seen_ci_gen = None;
                         if !keep_running {
+                            voices.clear();
                             break;
                         }
                         continue;
@@ -2055,6 +2109,44 @@ mod tests {
         assert_eq!(p_empty.mode, LoopCountInMode::PreRoll);
         assert_eq!(p_empty.beat_count, 4);
         assert!((p_empty.beat_dur_s - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_plan_loop_count_in_with_beats_uses_refined_song_beats() {
+        let (score, slots) = mk_mixed_meter_score(&[(1, 4, 4, 0.0, 2.0), (2, 4, 4, 2.0, 4.0)]);
+        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 4.0);
+        // Drum-refined beats with realistic slight tempo drift
+        let song_beats = vec![
+            BeatEvent {
+                time_s: 0.05,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 0.52,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 1.01,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 1.49,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 2.02,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 2.50,
+                accent: false,
+            },
+        ];
+
+        let plan = plan_loop_count_in_with_beats(&grid, &song_beats, 2.02, false);
+        assert_eq!(plan.mode, LoopCountInMode::PreRoll);
+        assert_eq!(plan.beats, song_beats[0..4].to_vec());
+        assert!((plan.pre_roll_start_s - 0.03).abs() < 1e-6);
     }
 
     #[test]

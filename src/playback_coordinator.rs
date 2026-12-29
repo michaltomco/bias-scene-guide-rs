@@ -679,8 +679,7 @@ impl PlaybackCoordinator {
                 self.handle_toggle_count_in(&mut plan);
             }
             PlaybackIntent::ToggleSilentCountIn => {
-                self.state.loop_silent_count_in = !self.state.loop_silent_count_in;
-                plan.emit(PlaybackEffect::RefreshLoopUi);
+                self.handle_toggle_silent_count_in(&mut plan);
             }
             PlaybackIntent::CountInFinished { pos_s, playing } => {
                 self.handle_count_in_finished(pos_s, playing, &mut plan);
@@ -1418,13 +1417,14 @@ impl PlaybackCoordinator {
     fn handle_toggle_count_in(&mut self, plan: &mut PlaybackPlan) {
         self.state.last_loop_check_pos = None;
         self.state.loop_count_in = !self.state.loop_count_in;
-        if !self.state.loop_count_in
-            && let Some(LoopCountInMode::Silent) = self.cancel_count_in(plan)
-        {
-            self.state.owner = AudioOwner::Mpv;
-            self.state.playing = true;
-            plan.emit(PlaybackEffect::MpvPlay);
-            plan.emit(PlaybackEffect::EnsureTabAnim);
+        if !self.state.loop_count_in {
+            self.state.loop_silent_count_in = false;
+            if let Some(LoopCountInMode::Silent) = self.cancel_count_in(plan) {
+                self.state.owner = AudioOwner::Mpv;
+                self.state.playing = true;
+                plan.emit(PlaybackEffect::MpvPlay);
+                plan.emit(PlaybackEffect::EnsureTabAnim);
+            }
         }
         self.sync_active_loop(false, plan);
         self.state.last_loop_check_pos = armed_loop_check_pos(
@@ -1432,6 +1432,22 @@ impl PlaybackCoordinator {
             self.state.loop_count_in,
             self.state.loop_range,
         );
+    }
+
+    fn handle_toggle_silent_count_in(&mut self, plan: &mut PlaybackPlan) {
+        let next = !self.state.loop_silent_count_in;
+        self.state.loop_silent_count_in = next;
+        if next && !self.state.loop_count_in {
+            self.state.loop_count_in = true;
+            self.state.last_loop_check_pos = None;
+            self.sync_active_loop(false, plan);
+            self.state.last_loop_check_pos = armed_loop_check_pos(
+                self.state.loop_enabled,
+                self.state.loop_count_in,
+                self.state.loop_range,
+            );
+        }
+        plan.emit(PlaybackEffect::RefreshLoopUi);
     }
 
     fn handle_count_in_finished(&mut self, pos_s: f64, playing: bool, plan: &mut PlaybackPlan) {
@@ -2952,5 +2968,33 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, PlaybackEffect::MaybeAutoSwitchScene { .. }))
         );
+    }
+
+    #[test]
+    fn silent_count_in_invariant_holds_across_toggles() {
+        let mut c = loaded_coord();
+        assert!(!c.state().loop_count_in);
+        assert!(!c.state().loop_silent_count_in);
+
+        // Enabling Silent Count-In while Count-In is off turns both on.
+        let _ = c.handle(PlaybackIntent::ToggleSilentCountIn);
+        assert!(c.state().loop_count_in);
+        assert!(c.state().loop_silent_count_in);
+
+        // Disabling Count-In automatically clears Silent Count-In.
+        let _ = c.handle(PlaybackIntent::ToggleCountIn);
+        assert!(!c.state().loop_count_in);
+        assert!(!c.state().loop_silent_count_in);
+
+        // Enabling Count-In leaves Silent Count-In off; toggling Silent on/off works independently.
+        let _ = c.handle(PlaybackIntent::ToggleCountIn);
+        assert!(c.state().loop_count_in);
+        assert!(!c.state().loop_silent_count_in);
+        let _ = c.handle(PlaybackIntent::ToggleSilentCountIn);
+        assert!(c.state().loop_count_in);
+        assert!(c.state().loop_silent_count_in);
+        let _ = c.handle(PlaybackIntent::ToggleSilentCountIn);
+        assert!(c.state().loop_count_in);
+        assert!(!c.state().loop_silent_count_in);
     }
 }

@@ -54,6 +54,17 @@ pub(super) fn update_loop_controls(a: &App) {
     }
     if let Some(ref w) = a.loop_add_btn {
         w.set_visible(!in_lick);
+        w.set_label(if a.loop_create_open {
+            "Cancel"
+        } else {
+            "+ Create New Loop"
+        });
+    }
+    if let Some(ref w) = a.loop_ab_bar {
+        w.set_visible(in_lick || a.loop_create_open);
+    }
+    if let Some(ref w) = a.loop_create_box {
+        w.set_visible(!in_lick && a.loop_create_open);
     }
     if in_lick && let Some(ref w) = a.loop_scene_box {
         w.set_visible(false);
@@ -203,7 +214,7 @@ pub(super) fn refresh_loop_count_in_btns(a: &App) {
         }
     }
     if let Some(ref b) = a.loop_silent_count_in_btn {
-        if a.pb().loop_silent_count_in {
+        if a.pb().loop_count_in && a.pb().loop_silent_count_in {
             b.add_css_class("loop-toggle-on");
         } else {
             b.remove_css_class("loop-toggle-on");
@@ -305,7 +316,13 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
             (loop_start_s, None)
         };
         let grid = current_beat_grid(&a);
-        let plan = metronome::plan_loop_count_in(&grid, fresh_start_s, a.pb().loop_silent_count_in);
+        let song_beats = a.play_metro.current_beats();
+        let plan = metronome::plan_loop_count_in_with_beats(
+            &grid,
+            &song_beats,
+            fresh_start_s,
+            a.pb().loop_silent_count_in,
+        );
         let mode = plan.mode;
         a.player.clear_ab_loop(false);
         let start_pos = if mode == metronome::LoopCountInMode::PreRoll {
@@ -715,6 +732,7 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
         .loop_pick_ui_state(a.pb().loop_range.is_some());
     if let Some(ref b) = a.tab_loop_btn {
         b.set_label(&ui.label);
+        b.set_visible(ui.pick_mode);
         kit::set_state(b, kit::UiState::Active, ui.active);
     }
     if let Some(ref cb) = a.tab_loop_clear_btn {
@@ -940,6 +958,12 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 let sc_label = m.label.clone();
                 chip.connect_clicked(move |_| {
                     add_loop_from_range(&app_sc, st_t, en_t, true, Some(sc_label.clone()));
+                    {
+                        let mut a = app_sc.borrow_mut();
+                        a.loop_create_open = false;
+                        update_loop_controls(&a);
+                    }
+                    reposition_open_toolbar_dropdowns(&app_sc.borrow());
                 });
                 sr.append(&chip);
             }
@@ -1139,7 +1163,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     ab_bar.append(&col_a);
     ab_bar.append(&dash);
     ab_bar.append(&col_b);
-    loop_drawer.append(&ab_bar);
+    ab_bar.set_visible(false);
 
     for (btn, is_start, delta_beats) in [
         (&am, true, -1isize),
@@ -1196,15 +1220,60 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_scroll.set_child(Some(&loop_rows_box));
     loop_drawer.append(&loop_scroll);
 
-    let loop_add_btn = Button::with_label("+");
+    let loop_add_btn = Button::with_label("+ Create New Loop");
     loop_add_btn.add_css_class("edit-add");
     loop_add_btn.set_focusable(false);
     loop_add_btn.set_focus_on_click(false);
     let app_la = app.clone();
     loop_add_btn.connect_clicked(move |_| {
-        add_loop_at_playhead(&app_la);
+        {
+            let mut a = app_la.borrow_mut();
+            a.loop_create_open = !a.loop_create_open;
+            update_loop_controls(&a);
+        }
+        reposition_open_toolbar_dropdowns(&app_la.borrow());
     });
     loop_drawer.append(&loop_add_btn);
+
+    loop_drawer.append(&ab_bar);
+
+    let loop_create_box = gtk4::Box::new(Orientation::Vertical, 6);
+    loop_create_box.set_visible(false);
+
+    let create_actions = gtk4::Box::new(Orientation::Horizontal, 6);
+    create_actions.set_homogeneous(true);
+    let pick_on_tabs_btn = Button::with_label("Pick on Tabs");
+    pick_on_tabs_btn.add_css_class("loop-toggle-btn");
+    pick_on_tabs_btn.set_focusable(false);
+    pick_on_tabs_btn.set_focus_on_click(false);
+    let app_pot = app.clone();
+    pick_on_tabs_btn.connect_clicked(move |_| {
+        {
+            let mut a = app_pot.borrow_mut();
+            a.loop_create_open = false;
+            let plan = a.tabs_session.toggle_loop_pick();
+            execute_tabs_plan(&mut a, plan);
+            update_loop_controls(&a);
+        }
+        set_toolbar_dropdown_open(&app_pot, ToolbarDropdown::Looper, false);
+    });
+    let add_playhead_btn = Button::with_label("Add at Playhead");
+    add_playhead_btn.add_css_class("loop-toggle-btn");
+    add_playhead_btn.set_focusable(false);
+    add_playhead_btn.set_focus_on_click(false);
+    let app_aph = app.clone();
+    add_playhead_btn.connect_clicked(move |_| {
+        add_loop_at_playhead(&app_aph);
+        {
+            let mut a = app_aph.borrow_mut();
+            a.loop_create_open = false;
+            update_loop_controls(&a);
+        }
+        reposition_open_toolbar_dropdowns(&app_aph.borrow());
+    });
+    create_actions.append(&pick_on_tabs_btn);
+    create_actions.append(&add_playhead_btn);
+    loop_create_box.append(&create_actions);
 
     let loop_scene_box = gtk4::Box::new(Orientation::Vertical, 3);
     loop_scene_box.set_visible(false);
@@ -1219,7 +1288,8 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     let loop_scene_row = gtk4::Box::new(Orientation::Horizontal, 4);
     ls_scroll.set_child(Some(&loop_scene_row));
     loop_scene_box.append(&ls_scroll);
-    loop_drawer.append(&loop_scene_box);
+    loop_create_box.append(&loop_scene_box);
+    loop_drawer.append(&loop_create_box);
 
     let mut a = app.borrow_mut();
     a.loop_drawer = Some(loop_drawer);
@@ -1242,6 +1312,9 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     a.loop_end_minus_btn = Some(bm);
     a.loop_end_plus_btn = Some(bp);
     a.loop_add_btn = Some(loop_add_btn);
+    a.loop_create_open = false;
+    a.loop_create_box = Some(loop_create_box);
+    a.loop_ab_bar = Some(ab_bar);
     a.loop_scene_box = Some(loop_scene_box);
     a.loop_scene_row = Some(loop_scene_row);
     a.licks.looper_ab_row = Some(looper_lick_ab_row);

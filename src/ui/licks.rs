@@ -75,6 +75,7 @@ pub(super) struct LickModeState {
     pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
     // Header & popover widgets
     pub(super) hub_btn: Option<Button>,
+    pub(super) hub_icon: Option<kit::IconView>,
     pub(super) hub_drawer: Option<gtk4::Box>,
     pub(super) tab_routines_btn: Option<Button>,
     pub(super) tab_licks_btn: Option<Button>,
@@ -143,6 +144,7 @@ impl LickModeState {
             saved_song_only_tooltips: None,
             ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
             hub_btn: None,
+            hub_icon: None,
             hub_drawer: None,
             tab_routines_btn: None,
             tab_licks_btn: None,
@@ -226,40 +228,34 @@ pub(super) fn refresh_practice_hub_btn(a: &App) {
     let Some(ref btn) = a.licks.hub_btn else {
         return;
     };
-    let progress = a.routines.active_routine_progress();
-    btn.set_label(&format_routine_header_label(
-        progress.map(|(i, t, _)| (i, t)),
-    ));
-    if let Some((_, _, due)) = progress {
-        btn.add_css_class("active-routine");
-        if due {
-            btn.add_css_class("due");
-        } else {
-            btn.remove_css_class("due");
-        }
-    } else {
-        btn.remove_css_class("active-routine");
-        btn.remove_css_class("due");
-    }
-    if a.dropdowns.is_open(ToolbarDropdown::PracticeHub) {
-        btn.add_css_class("practice-hub-open");
-    } else {
-        btn.remove_css_class("practice-hub-open");
+    let active = a.dropdowns.is_open(ToolbarDropdown::PracticeHub)
+        || a.routines.active_routine_progress().is_some();
+    kit::set_state(btn, kit::UiState::Active, active);
+    if let Some(ref ic) = a.licks.hub_icon {
+        ic.set_active(active);
     }
 }
 
-pub(super) fn build_practice_hub_btn(app: &Rc<RefCell<App>>) -> Button {
-    let btn = Button::with_label("☰ Practice ▾");
-    btn.add_css_class("practice-hub-btn");
-    btn.set_valign(Align::Center);
-    btn.set_focusable(false);
-    btn.set_focus_on_click(false);
-    btn.set_tooltip_text(Some("Practice Routines & Lick Library"));
+pub(super) fn build_practice_hub_btn(app: &Rc<RefCell<App>>) -> (Button, kit::IconView) {
+    let ctx = app.borrow().kit_ctx();
+    let ib = kit::icon_btn(
+        crate::icons::UiIcon::PracticeHub,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Practice Hub",
+            shortcut: None,
+            body: Some("Practice Routines & Lick Library"),
+        },
+        &ctx,
+    );
+    ib.button.set_valign(Align::Center);
+    ib.button.set_focusable(false);
+    ib.button.set_focus_on_click(false);
     let app_c = app.clone();
-    btn.connect_clicked(move |_| {
+    ib.button.connect_clicked(move |_| {
         click_toggle_toolbar_dropdown(&app_c, ToolbarDropdown::PracticeHub);
     });
-    btn
+    (ib.button, ib.icon)
 }
 
 pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Button) -> gtk4::Box {

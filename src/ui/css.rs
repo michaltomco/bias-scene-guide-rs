@@ -85,6 +85,15 @@ pub(crate) const COMPONENT_CSS: &str = r#"
   padding: 8px;
   box-shadow: 0 12px 28px var(--shadow-popover);
 }
+.popover-frame .btn-flat-icon {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+.popover-frame .input {
+  min-height: 26px;
+  padding: 0 6px;
+}
 .popover-zone {
   background: transparent;
 }

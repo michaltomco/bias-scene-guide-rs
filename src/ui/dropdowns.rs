@@ -179,6 +179,7 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
                 a.editing_loop_id = None;
                 a.editing_loop_entry = None;
             }
+            app.borrow_mut().loop_create_open = false;
         }
         ToolbarDropdown::Tuner => {
             let mut a = app.borrow_mut();
