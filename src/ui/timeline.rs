@@ -2,27 +2,31 @@ use super::*;
 use crate::audio_codec::WaveformPeaks;
 use crate::theme::{ThemeColor, ThemePalette};
 use gtk4::cairo::{Format, ImageSurface, SurfaceType};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Condvar;
 
 const TIMELINE_WAVEFORM_BINS: usize = 2400;
-const TIMELINE_WAVEFORM_CACHE_CAP: usize = 24;
+const TIMELINE_WAVEFORM_CACHE_CAP: usize = 64;
 
 type TimelineWfKey = (PathBuf, Option<u64>);
 
 struct TimelineWfJob {
-    job_gen: u64,
     key: TimelineWfKey,
     duration_hint_s: f64,
 }
 
 pub(super) struct TimelineWaveformResult {
-    pub(super) job_gen: u64,
     pub(super) key: TimelineWfKey,
     pub(super) peaks: Arc<WaveformPeaks>,
 }
 
-type TimelineWfQueue = Arc<(Mutex<(Option<TimelineWfJob>, bool)>, Condvar)>;
+struct TimelineWfQueueState {
+    priority: Option<TimelineWfJob>,
+    prefetch: VecDeque<TimelineWfJob>,
+    shutdown: bool,
+}
+
+type TimelineWfQueue = Arc<(Mutex<TimelineWfQueueState>, Condvar)>;
 
 pub(super) struct TimelineWaveformWorker {
     queue: TimelineWfQueue,
@@ -30,7 +34,14 @@ pub(super) struct TimelineWaveformWorker {
 
 impl TimelineWaveformWorker {
     pub(super) fn new(on_done: impl Fn(TimelineWaveformResult) + Send + 'static) -> Self {
-        let queue: TimelineWfQueue = Arc::new((Mutex::new((None, false)), Condvar::new()));
+        let queue: TimelineWfQueue = Arc::new((
+            Mutex::new(TimelineWfQueueState {
+                priority: None,
+                prefetch: VecDeque::new(),
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
         let q_bg = queue.clone();
         let _ = std::thread::Builder::new()
             .name("timeline-wf".to_string())
@@ -39,13 +50,16 @@ impl TimelineWaveformWorker {
                     let job = {
                         let (lock, cv) = &*q_bg;
                         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while guard.0.is_none() && !guard.1 {
+                        while guard.priority.is_none()
+                            && guard.prefetch.is_empty()
+                            && !guard.shutdown
+                        {
                             guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
-                        if guard.1 {
+                        if guard.shutdown {
                             break;
                         }
-                        guard.0.take()
+                        guard.priority.take().or_else(|| guard.prefetch.pop_front())
                     };
                     if let Some(j) = job
                         && let Ok(peaks) = crate::ffmpeg_decoder::compute_audio_file_waveform_peaks(
@@ -55,7 +69,6 @@ impl TimelineWaveformWorker {
                         )
                     {
                         on_done(TimelineWaveformResult {
-                            job_gen: j.job_gen,
                             key: j.key,
                             peaks: Arc::new(peaks),
                         });
@@ -65,10 +78,22 @@ impl TimelineWaveformWorker {
         Self { queue }
     }
 
-    fn submit(&self, job: TimelineWfJob) {
+    fn submit_priority(&self, job: TimelineWfJob, replace_prefetch: Option<Vec<TimelineWfJob>>) {
         let (lock, cv) = &*self.queue;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.0 = Some(job);
+        if let Some(jobs) = replace_prefetch {
+            guard.prefetch = jobs.into_iter().collect();
+        } else {
+            guard.prefetch.retain(|p| p.key != job.key);
+        }
+        guard.priority = Some(job);
+        cv.notify_one();
+    }
+
+    fn set_prefetch(&self, jobs: Vec<TimelineWfJob>) {
+        let (lock, cv) = &*self.queue;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.prefetch = jobs.into_iter().collect();
         cv.notify_one();
     }
 }
@@ -77,8 +102,9 @@ impl Drop for TimelineWaveformWorker {
     fn drop(&mut self) {
         let (lock, cv) = &*self.queue;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.1 = true;
-        guard.0 = None;
+        guard.shutdown = true;
+        guard.priority = None;
+        guard.prefetch.clear();
         cv.notify_all();
     }
 }
@@ -93,7 +119,7 @@ struct TimelineWfCacheSig {
 }
 
 pub(super) struct TimelineWaveformState {
-    job_gen: u64,
+    active_song_slug: Option<String>,
     active_key: Option<TimelineWfKey>,
     peaks: Option<Arc<WaveformPeaks>>,
     peaks_gen: u64,
@@ -105,7 +131,7 @@ pub(super) struct TimelineWaveformState {
 impl TimelineWaveformState {
     pub(super) fn new(worker: TimelineWaveformWorker) -> Self {
         Self {
-            job_gen: 0,
+            active_song_slug: None,
             active_key: None,
             peaks: None,
             peaks_gen: 0,
@@ -135,13 +161,57 @@ fn active_timeline_audio_source(a: &App) -> Option<(PathBuf, f64)> {
     Some((PathBuf::from(path_str), dur.max(0.0)))
 }
 
+fn collect_uncached_song_mix_jobs(
+    a: &App,
+    active_key: &TimelineWfKey,
+    dur_s: f64,
+) -> Vec<TimelineWfJob> {
+    if a.licks.in_lick_mode() {
+        return Vec::new();
+    }
+    let Some(song) = a.setup_session.song() else {
+        return Vec::new();
+    };
+    let mut jobs = Vec::new();
+    let mut seen: Vec<TimelineWfKey> = vec![active_key.clone()];
+    let mut maybe_push = |path_str: &String| {
+        let path = PathBuf::from(path_str);
+        let key: TimelineWfKey = (path.clone(), mtime_secs(&path));
+        if seen.iter().any(|k| k == &key) || a.timeline_wf.cache.contains_key(&key) {
+            return;
+        }
+        seen.push(key.clone());
+        jobs.push(TimelineWfJob {
+            key,
+            duration_hint_s: dur_s,
+        });
+    };
+    for &mk in ALL_TRACK_MODES {
+        if let Some(p) = song.tracks.get(mk) {
+            maybe_push(p);
+        }
+    }
+    for p in song.tracks.values() {
+        maybe_push(p);
+    }
+    jobs
+}
+
 pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
+    let cur_slug = if a.licks.in_lick_mode() {
+        None
+    } else {
+        a.setup_session.song().map(|s| s.slug.clone())
+    };
+    let same_song = cur_slug.is_some() && a.timeline_wf.active_song_slug == cur_slug;
     let Some((path, dur_s)) = active_timeline_audio_source(a) else {
         if a.timeline_wf.active_key.is_some() || a.timeline_wf.peaks.is_some() {
+            a.timeline_wf.active_song_slug = None;
             a.timeline_wf.active_key = None;
             a.timeline_wf.peaks = None;
             a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
             a.timeline_wf.surf_cache.borrow_mut().take();
+            a.timeline_wf.worker.set_prefetch(Vec::new());
             if let Some(ref tl) = a.timeline {
                 tl.queue_draw();
             }
@@ -149,40 +219,52 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
         return;
     };
     let key: TimelineWfKey = (path.clone(), mtime_secs(&path));
-    if a.timeline_wf.active_key.as_ref() == Some(&key) {
+    if a.timeline_wf.active_key.as_ref() == Some(&key) && same_song {
         return;
     }
+    a.timeline_wf.active_song_slug = cur_slug;
     a.timeline_wf.active_key = Some(key.clone());
-    a.timeline_wf.job_gen = a.timeline_wf.job_gen.wrapping_add(1);
+    let prefetch_opt = (!same_song).then(|| collect_uncached_song_mix_jobs(a, &key, dur_s));
     if let Some(cached) = a.timeline_wf.cache.get(&key).cloned() {
         a.timeline_wf.peaks = Some(cached);
         a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
         a.timeline_wf.surf_cache.borrow_mut().take();
+        if let Some(jobs) = prefetch_opt
+            && !jobs.is_empty()
+        {
+            a.timeline_wf.worker.set_prefetch(jobs);
+        }
         if let Some(ref tl) = a.timeline {
             tl.queue_draw();
         }
         return;
     }
-    a.timeline_wf.peaks = None;
-    a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
-    a.timeline_wf.surf_cache.borrow_mut().take();
-    let job_gen = a.timeline_wf.job_gen;
-    a.timeline_wf.worker.submit(TimelineWfJob {
-        job_gen,
-        key,
-        duration_hint_s: dur_s,
-    });
-    if let Some(ref tl) = a.timeline {
-        tl.queue_draw();
+    if !same_song {
+        // Different song or Lick transition: clear old waveform immediately.
+        // Same-song mix switch: keep previous waveform visible until decoded to avoid blanking.
+        a.timeline_wf.peaks = None;
+        a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
+        a.timeline_wf.surf_cache.borrow_mut().take();
+        if let Some(ref tl) = a.timeline {
+            tl.queue_draw();
+        }
     }
+    a.timeline_wf.worker.submit_priority(
+        TimelineWfJob {
+            key,
+            duration_hint_s: dur_s,
+        },
+        prefetch_opt,
+    );
 }
 
 pub(super) fn apply_timeline_waveform_result(a: &mut App, res: TimelineWaveformResult) {
     if a.timeline_wf.cache.len() >= TIMELINE_WAVEFORM_CACHE_CAP {
         a.timeline_wf.cache.clear();
     }
+    let matches_active = a.timeline_wf.active_key.as_ref() == Some(&res.key);
     a.timeline_wf.cache.insert(res.key, res.peaks.clone());
-    if res.job_gen == a.timeline_wf.job_gen {
+    if matches_active {
         a.timeline_wf.peaks = Some(res.peaks);
         a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
         a.timeline_wf.surf_cache.borrow_mut().take();
