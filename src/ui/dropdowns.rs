@@ -183,7 +183,6 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
                 a.editing_loop_id = None;
                 a.editing_loop_entry = None;
             }
-            app.borrow_mut().loop_create_open = false;
         }
         ToolbarDropdown::Tuner => {
             let mut a = app.borrow_mut();
@@ -609,14 +608,9 @@ pub(super) fn position_toolbar_dropdown(a: &App, which: ToolbarDropdown) {
             if a.licks.in_lick_mode() {
                 None
             } else {
-                let scene_h = if a.setup_session.markers().is_empty() {
-                    -42
-                } else {
-                    0
-                };
                 a.loop_scroll
                     .as_ref()
-                    .map(|s| (s, LOOPER_DROPDOWN_EXTRA_H + scene_h, min_h, max_h))
+                    .map(|s| (s, LOOPER_DROPDOWN_EXTRA_H, min_h, max_h))
             }
         }
         _ => None,

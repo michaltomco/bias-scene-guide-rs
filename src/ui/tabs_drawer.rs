@@ -194,18 +194,31 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
     } else {
         song.duration
     };
-    let plan = a.tabs_session.load_for_song(
-        TabsLoadRequest {
-            song_slug: &song.slug,
-            tab_path,
-            mtime_secs: mtime,
-            tabs_cfg: &tcfg,
-            preset_part_pref,
+    let plan = if let Some(tp) = tab_path {
+        a.tabs_session.load_for_song(
+            TabsLoadRequest {
+                song_slug: &song.slug,
+                tab_path: Some(tp),
+                mtime_secs: mtime,
+                tabs_cfg: &tcfg,
+                preset_part_pref,
+                force_reload,
+                duration_s: dur,
+            },
+            sync_loop_player,
+        )
+    } else {
+        a.tabs_session.load_empty_for_song(
+            &song.slug,
+            &song.title,
+            dur,
+            resolve_fallback_bpm(a),
+            &song.default_inst,
+            &tcfg,
+            sync_loop_player,
             force_reload,
-            duration_s: dur,
-        },
-        sync_loop_player,
-    );
+        )
+    };
     execute_tabs_plan(a, plan);
 }
 
@@ -244,11 +257,21 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             .map(|s| a.catalog.song_tabs_cfg(&s.slug))
             .unwrap_or_default();
         let loaded = a.tabs_session.has_score();
+        let real_tab = a.tabs_session.has_real_score();
         if let Some(ref sb) = a.tab_setup_box {
             sb.set_visible(!loaded);
         }
         if let Some(ref lb) = a.tab_loaded_box {
             lb.set_visible(loaded);
+        }
+        if let Some(ref b) = a.shell_ui.tab_import_btn {
+            b.set_visible(!real_tab);
+        }
+        if let Some(ref b) = a.shell_ui.tab_replace_btn {
+            b.set_visible(real_tab);
+        }
+        if let Some(ref b) = a.shell_ui.tab_delete_btn {
+            b.set_visible(real_tab);
         }
         if let Some(ref sbox) = a.tab_settings_box {
             sbox.set_visible(loaded && a.tabs_settings_open);
@@ -617,9 +640,10 @@ pub(super) struct TabToolbarWidgets {
 
 pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
     let show = a.tabs_session.has_score() && !a.rec_open();
+    let show_part = a.tabs_session.has_real_score() && !a.rec_open();
     let show_secondary = show && !a.shell_ui.compact_mode;
     if let Some(ref b) = a.tab_part_btn {
-        b.set_visible(show);
+        b.set_visible(show_part);
     }
     if let Some(ref b) = a.tab_follow_btn {
         b.set_visible(show_secondary);
@@ -841,6 +865,22 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tab_settings_box.append(&ts_scroll);
 
     let sr_a = gtk4::Box::new(Orientation::Horizontal, 6);
+    let import_tab_btn = kit::action_btn(
+        "Import .gp",
+        Some(UiIcon::Folder),
+        ButtonVariant::Action,
+        Some(HelpSpec {
+            title: "Import Guitar Pro tab",
+            shortcut: None,
+            body: Some("Attach a .gp, .gpx, .gp5, .gp4, or .gp3 file to this song."),
+        }),
+        &kit_ctx,
+    );
+    import_tab_btn.set_focusable(false);
+    import_tab_btn.set_focus_on_click(false);
+    let app_imp_s = app.clone();
+    import_tab_btn.connect_clicked(move |_| open_tab_file_dialog(&app_imp_s));
+    sr_a.append(&import_tab_btn);
     let rep_btn = kit::action_btn(
         "Replace .gp",
         Some(UiIcon::Folder),
@@ -1133,6 +1173,9 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.tab_anchors_box = Some(tab_anchors_box);
         a.tab_status_lbl = Some(tab_status_lbl);
         a.tab_loop_btn = Some(tab_loop_btn);
+        a.shell_ui.tab_import_btn = Some(import_tab_btn);
+        a.shell_ui.tab_replace_btn = Some(rep_btn);
+        a.shell_ui.tab_delete_btn = Some(rm_confirm.button);
         refresh_tab_loop_widgets(&a);
         refresh_tab_toolbar_btn_visibility(&a);
     }

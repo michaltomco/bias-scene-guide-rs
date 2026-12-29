@@ -729,10 +729,18 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
         a.setup_session.song().map(|s| s.duration).unwrap_or(180.0)
     };
     let fb_bpm = resolve_fallback_bpm(a);
-    let has_tabs = a.tabs_session.has_score() && !a.tabs_session.timed_slots().is_empty();
+    let has_tabs = a.tabs_session.has_real_score() && !a.tabs_session.timed_slots().is_empty();
     let base_beats = metronome::build_beat_schedule(
-        a.tabs_session.score(),
-        a.tabs_session.timed_slots(),
+        if has_tabs {
+            a.tabs_session.score()
+        } else {
+            None
+        },
+        if has_tabs {
+            a.tabs_session.timed_slots()
+        } else {
+            &[]
+        },
         a.tabs_session.part_idx(),
         fb_bpm,
         dur,

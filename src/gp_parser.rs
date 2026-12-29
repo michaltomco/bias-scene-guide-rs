@@ -1821,6 +1821,85 @@ pub fn pick_slot_for_measure(
     best
 }
 
+/// Synthesizes an empty 4/4 [`TabScore`] covering `duration_s` at `bpm` so songs without
+/// a local Guitar Pro file still support tab playhead dragging and loop picking.
+pub fn build_empty_tab_score(
+    title: &str,
+    duration_s: f64,
+    bpm: f64,
+    default_inst: &str,
+) -> TabScore {
+    let eff_bpm = if bpm.is_finite() && bpm > 0.0 {
+        bpm.clamp(40.0, 240.0)
+    } else {
+        120.0
+    };
+    let bar_dur = 4.0 * 60.0 / eff_bpm;
+    let bar_count = (duration_s.max(bar_dur) / bar_dur)
+        .ceil()
+        .clamp(1.0, 2000.0) as usize;
+    let measures: Vec<TabMeasure> = (0..bar_count)
+        .map(|i| TabMeasure {
+            index: i,
+            bar_number: (i + 1) as i32,
+            time_num: 4,
+            time_den: 4,
+            tempo_bpm: eff_bpm,
+            tempo_changes: Vec::new(),
+            repeat_start: false,
+            repeat_end: 0,
+            alt_endings: Vec::new(),
+            section: String::new(),
+            beats: Vec::new(),
+        })
+        .collect();
+    let (name, string_count, tuning_midi, tuning_labels) =
+        if default_inst.eq_ignore_ascii_case("bass") {
+            (
+                "Bass".to_string(),
+                4,
+                vec![43, 38, 33, 28],
+                vec![
+                    "G".to_string(),
+                    "D".to_string(),
+                    "A".to_string(),
+                    "E".to_string(),
+                ],
+            )
+        } else {
+            (
+                "Guitar".to_string(),
+                6,
+                vec![64, 59, 55, 50, 45, 40],
+                vec![
+                    "E".to_string(),
+                    "B".to_string(),
+                    "G".to_string(),
+                    "D".to_string(),
+                    "A".to_string(),
+                    "E".to_string(),
+                ],
+            )
+        };
+    let part = TabPart {
+        index: 0,
+        name,
+        is_percussion: false,
+        is_fretted: true,
+        string_count,
+        tuning_midi,
+        tuning_labels,
+        measures,
+    };
+    TabScore {
+        title: title.to_string(),
+        artist: String::new(),
+        parts: vec![part],
+        bar_count,
+        source_path: String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

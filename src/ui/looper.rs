@@ -54,20 +54,17 @@ pub(super) fn update_loop_controls(a: &App) {
     }
     if let Some(ref w) = a.loop_add_btn {
         w.set_visible(!in_lick);
-        w.set_label(if a.loop_create_open {
-            "Cancel"
+        w.set_label("+ Create New Loop");
+        let has_score = a.tabs_session.has_score();
+        w.set_sensitive(has_score);
+        w.set_tooltip_text(Some(if has_score {
+            "Click start and end bars on the tab"
         } else {
-            "+ Create New Loop"
-        });
+            "Load a song to create loops"
+        }));
     }
     if let Some(ref w) = a.loop_ab_bar {
-        w.set_visible(in_lick || a.loop_create_open);
-    }
-    if let Some(ref w) = a.loop_create_box {
-        w.set_visible(!in_lick && a.loop_create_open);
-    }
-    if in_lick && let Some(ref w) = a.loop_scene_box {
-        w.set_visible(false);
+        w.set_visible(in_lick);
     }
     if let Some(ref w) = a.licks.looper_ab_row {
         w.set_visible(in_lick);
@@ -113,43 +110,6 @@ pub(super) fn update_loop_controls(a: &App) {
         return;
     }
 
-    let sel = selected_saved_loop(a);
-    let has_sel = sel.is_some();
-    let tab_grid = if sel.is_some_and(|l| l.start_coord.is_some() && l.end_coord.is_some()) {
-        current_tab_beat_grid(a)
-    } else {
-        None
-    };
-    let (start_v, end_v) = sel
-        .map(|l| metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref()))
-        .unwrap_or((0.0, dur));
-    if let Some(ref la) = a.loop_start_lbl {
-        la.set_text(&fmt_time_cs(start_v));
-        if has_sel {
-            la.remove_css_class("dim");
-        } else {
-            la.add_css_class("dim");
-        }
-    }
-    if let Some(ref lb) = a.loop_end_lbl {
-        lb.set_text(&fmt_time_cs(end_v));
-        if has_sel {
-            lb.remove_css_class("dim");
-        } else {
-            lb.add_css_class("dim");
-        }
-    }
-    for b in [
-        &a.loop_start_minus_btn,
-        &a.loop_start_plus_btn,
-        &a.loop_end_minus_btn,
-        &a.loop_end_plus_btn,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        b.set_sensitive(has_sel);
-    }
     if let Some(ref pb) = a.loop_power_btn {
         if a.pb().loop_enabled {
             pb.add_css_class("power-on");
@@ -507,25 +467,6 @@ pub(super) fn add_loop_from_range(
     }
 }
 
-pub(super) fn add_loop_at_playhead(app: &Rc<RefCell<App>>) {
-    let span = {
-        let mut a = app.borrow_mut();
-        ensure_song_tabs_loaded(&mut a);
-        let grid = current_beat_grid(&a);
-        if grid.is_empty() {
-            return;
-        }
-        let Some(s_step) = grid.snap_start(a.pb().position_s) else {
-            return;
-        };
-        let bar_len = s_step.beats_in_bar.max(1);
-        let end_idx = (s_step.index + bar_len - 1).min(grid.steps.len() - 1);
-        let e_step = &grid.steps[end_idx];
-        (s_step.start_s, e_step.end_s)
-    };
-    add_loop_from_range(app, span.0, span.1, false, None);
-}
-
 pub(super) fn compute_nudged_loop(
     cur: &SavedLoop,
     grid: &metronome::BeatGrid,
@@ -765,28 +706,12 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
         update_loop_controls(&a);
         return;
     }
-    let (
-        rows_box,
-        scene_box,
-        scene_row,
-        loops,
-        selected_id,
-        loop_enabled,
-        editing_id,
-        markers,
-        dur,
-        tab_grid,
-    ) = {
+    let (rows_box, loops, selected_id, loop_enabled, editing_id, tab_grid) = {
         let mut a = app.borrow_mut();
         let Some(rb) = a.loop_rows_box.clone() else {
             return;
         };
         ensure_tabs_for_saved_loops(&mut a);
-        let d = if a.pb().duration_s > 0.0 {
-            a.pb().duration_s
-        } else {
-            a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
-        };
         let tg = if has_coord_saved_loops(&a.saved_loops) {
             current_tab_beat_grid(&a)
         } else {
@@ -794,14 +719,10 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
         };
         (
             rb,
-            a.loop_scene_box.clone(),
-            a.loop_scene_row.clone(),
             a.saved_loops.clone(),
             a.pb().selected_loop_id.clone(),
             a.pb().loop_enabled,
             a.editing_loop_id.clone(),
-            a.setup_session.markers().to_vec(),
-            d,
             tg,
         )
     };
@@ -919,45 +840,6 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             });
             rb.append(&del_btn);
             rows_box.append(&rb);
-        }
-    }
-
-    if let (Some(sb), Some(sr)) = (scene_box, scene_row) {
-        clear_box(&sr);
-        let has_scenes = !markers.is_empty();
-        sb.set_visible(has_scenes);
-        if has_scenes {
-            for (idx, m) in markers.iter().enumerate() {
-                let st_t = if idx == 0 { 0.0 } else { m.time };
-                let en_t = markers.get(idx + 1).map(|nm| nm.time).unwrap_or(dur);
-                let chip = Button::new();
-                chip.add_css_class("loop-scene-chip");
-                chip.set_focusable(false);
-                chip.set_focus_on_click(false);
-                let cbox = gtk4::Box::new(Orientation::Horizontal, 4);
-                let dot = Label::builder()
-                    .label(m.scene.to_string())
-                    .xalign(0.5)
-                    .build();
-                dot.add_css_class("loop-scene-dot");
-                dot.add_css_class(&format!("sc-on-{}", m.scene));
-                let t_lbl = Label::builder().label(fmt_time(st_t)).build();
-                cbox.append(&dot);
-                cbox.append(&t_lbl);
-                chip.set_child(Some(&cbox));
-                let app_sc = app.clone();
-                let sc_label = m.label.clone();
-                chip.connect_clicked(move |_| {
-                    add_loop_from_range(&app_sc, st_t, en_t, true, Some(sc_label.clone()));
-                    {
-                        let mut a = app_sc.borrow_mut();
-                        a.loop_create_open = false;
-                        update_loop_controls(&a);
-                    }
-                    reposition_open_toolbar_dropdowns(&app_sc.borrow());
-                });
-                sr.append(&chip);
-            }
         }
     }
 }
@@ -1097,12 +979,9 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_drawer.append(&loop_speed_row);
 
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
-    let col_a = gtk4::Box::new(Orientation::Vertical, 2);
-    col_a.set_hexpand(true);
-    let la_lbl = Label::builder().label("START").xalign(0.5).build();
-    la_lbl.add_css_class("loop-ab-lbl");
-    col_a.append(&la_lbl);
+    ab_bar.set_valign(Align::Center);
     let ra_box = gtk4::Box::new(Orientation::Horizontal, 3);
+    ra_box.set_hexpand(true);
     let am = Button::with_label("−");
     am.add_css_class("loop-nudge");
     am.set_focusable(false);
@@ -1120,18 +999,12 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     ra_box.append(&am);
     ra_box.append(&loop_start_lbl);
     ra_box.append(&ap);
-    col_a.append(&ra_box);
 
-    let dash = Label::builder().label("–").valign(Align::End).build();
+    let dash = Label::builder().label("–").valign(Align::Center).build();
     dash.add_css_class("loop-dash");
-    dash.set_margin_bottom(4);
 
-    let col_b = gtk4::Box::new(Orientation::Vertical, 2);
-    col_b.set_hexpand(true);
-    let lb_lbl = Label::builder().label("END").xalign(0.5).build();
-    lb_lbl.add_css_class("loop-ab-lbl");
-    col_b.append(&lb_lbl);
     let rb_box = gtk4::Box::new(Orientation::Horizontal, 3);
+    rb_box.set_hexpand(true);
     let bm = Button::with_label("−");
     bm.add_css_class("loop-nudge");
     bm.set_focusable(false);
@@ -1149,11 +1022,10 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     rb_box.append(&bm);
     rb_box.append(&loop_end_lbl);
     rb_box.append(&bp);
-    col_b.append(&rb_box);
 
-    ab_bar.append(&col_a);
+    ab_bar.append(&ra_box);
     ab_bar.append(&dash);
-    ab_bar.append(&col_b);
+    ab_bar.append(&rb_box);
     ab_bar.set_visible(false);
 
     for (btn, is_start, delta_beats) in [
@@ -1217,70 +1089,29 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_add_btn.set_focus_on_click(false);
     let app_la = app.clone();
     loop_add_btn.connect_clicked(move |_| {
-        {
+        let started = {
             let mut a = app_la.borrow_mut();
-            a.loop_create_open = !a.loop_create_open;
-            update_loop_controls(&a);
+            ensure_song_tabs_loaded(&mut a);
+            if !a.tabs_session.has_score() {
+                false
+            } else {
+                if !a.tabs_session.loop_pick_ui_state(false).pick_mode {
+                    let plan = a.tabs_session.toggle_loop_pick();
+                    execute_tabs_plan(&mut a, plan);
+                }
+                true
+            }
+        };
+        if started {
+            if !app_la.borrow().tabs_open {
+                set_tabs_open(&app_la, true);
+            }
+            set_toolbar_dropdown_open(&app_la, ToolbarDropdown::Looper, false);
         }
-        reposition_open_toolbar_dropdowns(&app_la.borrow());
     });
     loop_drawer.append(&loop_add_btn);
 
     loop_drawer.append(&ab_bar);
-
-    let loop_create_box = gtk4::Box::new(Orientation::Vertical, 6);
-    loop_create_box.set_visible(false);
-
-    let create_actions = gtk4::Box::new(Orientation::Horizontal, 6);
-    create_actions.set_homogeneous(true);
-    let pick_on_tabs_btn = Button::with_label("Pick on Tabs");
-    pick_on_tabs_btn.add_css_class("loop-toggle-btn");
-    pick_on_tabs_btn.set_focusable(false);
-    pick_on_tabs_btn.set_focus_on_click(false);
-    let app_pot = app.clone();
-    pick_on_tabs_btn.connect_clicked(move |_| {
-        {
-            let mut a = app_pot.borrow_mut();
-            a.loop_create_open = false;
-            let plan = a.tabs_session.toggle_loop_pick();
-            execute_tabs_plan(&mut a, plan);
-            update_loop_controls(&a);
-        }
-        set_toolbar_dropdown_open(&app_pot, ToolbarDropdown::Looper, false);
-    });
-    let add_playhead_btn = Button::with_label("Add at Playhead");
-    add_playhead_btn.add_css_class("loop-toggle-btn");
-    add_playhead_btn.set_focusable(false);
-    add_playhead_btn.set_focus_on_click(false);
-    let app_aph = app.clone();
-    add_playhead_btn.connect_clicked(move |_| {
-        add_loop_at_playhead(&app_aph);
-        {
-            let mut a = app_aph.borrow_mut();
-            a.loop_create_open = false;
-            update_loop_controls(&a);
-        }
-        reposition_open_toolbar_dropdowns(&app_aph.borrow());
-    });
-    create_actions.append(&pick_on_tabs_btn);
-    create_actions.append(&add_playhead_btn);
-    loop_create_box.append(&create_actions);
-
-    let loop_scene_box = gtk4::Box::new(Orientation::Vertical, 3);
-    loop_scene_box.set_visible(false);
-    let ls_hdr = Label::builder().label("ADD FROM SCENE").xalign(0.0).build();
-    ls_hdr.add_css_class("loop-scene-hdr");
-    loop_scene_box.append(&ls_hdr);
-    let ls_scroll = ScrolledWindow::new();
-    ls_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
-    ls_scroll.set_overlay_scrolling(true);
-    ls_scroll.set_kinetic_scrolling(false);
-    ls_scroll.set_focusable(false);
-    let loop_scene_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    ls_scroll.set_child(Some(&loop_scene_row));
-    loop_scene_box.append(&ls_scroll);
-    loop_create_box.append(&loop_scene_box);
-    loop_drawer.append(&loop_create_box);
 
     let mut a = app.borrow_mut();
     a.loop_drawer = Some(loop_drawer);
@@ -1303,11 +1134,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     a.loop_end_minus_btn = Some(bm);
     a.loop_end_plus_btn = Some(bp);
     a.loop_add_btn = Some(loop_add_btn);
-    a.loop_create_open = false;
-    a.loop_create_box = Some(loop_create_box);
     a.loop_ab_bar = Some(ab_bar);
-    a.loop_scene_box = Some(loop_scene_box);
-    a.loop_scene_row = Some(loop_scene_row);
     a.licks.looper_ab_row = Some(looper_lick_ab_row);
     a.licks.looper_set_a_btn = Some(looper_set_a_btn);
     a.licks.looper_set_b_btn = Some(looper_set_b_btn);

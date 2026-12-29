@@ -230,6 +230,7 @@ pub fn map_record_playhead(song_start_s: f64, recorder_pos_s: f64, prefix_s: f64
 #[derive(Clone, Debug, Default)]
 pub struct TabsSession {
     score: Option<TabScore>,
+    is_synthetic: bool,
     score_key: Option<TabsScoreKey>,
     base_slots: Vec<PlaybackSlot>,
     timed_slots: Vec<PlaybackSlot>,
@@ -252,6 +253,10 @@ impl TabsSession {
 
     pub fn has_score(&self) -> bool {
         self.score.is_some()
+    }
+
+    pub fn has_real_score(&self) -> bool {
+        self.score.is_some() && !self.is_synthetic
     }
 
     pub fn active_part(&self) -> Option<&TabPart> {
@@ -340,6 +345,7 @@ impl TabsSession {
         status: Option<String>,
     ) -> TabsUpdatePlan {
         self.score = None;
+        self.is_synthetic = false;
         self.score_key = cached_key;
         self.base_slots.clear();
         self.timed_slots.clear();
@@ -397,6 +403,7 @@ impl TabsSession {
                             req.tabs_cfg.default_part,
                         );
                         self.score = Some(score);
+                        self.is_synthetic = false;
                         self.score_key = Some(next_key);
                         self.base_slots = base_slots;
                         self.part_idx = part_idx;
@@ -413,6 +420,56 @@ impl TabsSession {
                         self.clear(Some(next_key), Some(msg))
                     }
                 }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)] // explicit synthetic-tab inputs matching TabsLoadRequest
+    pub fn load_empty_for_song(
+        &mut self,
+        song_slug: &str,
+        title: &str,
+        duration_s: f64,
+        bpm: f64,
+        default_inst: &str,
+        tabs_cfg: &TabsCfg,
+        sync_loop_player: bool,
+        force_reload: bool,
+    ) -> TabsUpdatePlan {
+        let eff_bpm = if bpm.is_finite() && bpm > 0.0 {
+            bpm.clamp(40.0, 240.0)
+        } else {
+            120.0
+        };
+        let next_key = TabsScoreKey {
+            song_slug: song_slug.to_string(),
+            path: PathBuf::from(format!(
+                "__empty__:{default_inst}:{}:{:.0}",
+                duration_s.max(2.0).round() as u64,
+                eff_bpm
+            )),
+            mtime_secs: None,
+        };
+        match self.plan_load(force_reload, &next_key) {
+            TabsLoadAction::Skip => TabsUpdatePlan::default(),
+            TabsLoadAction::RecomputeSlots => {
+                self.recompute_timings(tabs_cfg, duration_s, sync_loop_player)
+            }
+            TabsLoadAction::ParseFile => {
+                let score =
+                    gp_parser::build_empty_tab_score(title, duration_s, eff_bpm, default_inst);
+                let base_slots = gp_parser::build_playback_slots(&score);
+                self.score = Some(score);
+                self.is_synthetic = true;
+                self.score_key = Some(next_key);
+                self.base_slots = base_slots;
+                self.part_idx = 0;
+                self.view_sig = None;
+                self.cached_beat_grid = None;
+                self.status_message = Some(String::new());
+                let mut plan = self.recompute_timings(tabs_cfg, duration_s, sync_loop_player);
+                plan.refresh_status = true;
+                plan
             }
         }
     }
@@ -837,6 +894,68 @@ mod tests {
         );
         assert_eq!(p5, TabsUpdatePlan::default());
 
+        let _ = fs::remove_file(&gp_path);
+    }
+
+    #[test]
+    fn load_empty_for_song_creates_loopable_synthetic_score_and_replaces_with_real_gp() {
+        let mut sess = TabsSession::new();
+        let cfg = TabsCfg::default();
+        let plan = sess.load_empty_for_song(
+            "no-tab-song",
+            "No Tab Song",
+            16.0,
+            120.0,
+            "bass",
+            &cfg,
+            true,
+            false,
+        );
+        assert!(plan.refresh_play_canvas_data);
+        assert!(sess.has_score());
+        assert!(!sess.has_real_score());
+        assert_eq!(sess.score().unwrap().parts.len(), 1);
+        assert_eq!(sess.score().unwrap().parts[0].string_count, 4);
+        assert_eq!(sess.score().unwrap().bar_count, 8);
+        assert!(!sess.timed_slots().is_empty());
+
+        let _ = sess.toggle_loop_pick();
+        let beat = BeatPick {
+            bar_number: 2,
+            pass_num: 1,
+            beat: 1,
+            beats_in_bar: 4,
+            start_t: 2.0,
+            end_t: 2.5,
+        };
+        let (_, range) = sess.pick_beat(beat);
+        assert!(range.is_none());
+        let (_, range2) = sess.pick_beat(BeatPick {
+            bar_number: 3,
+            pass_num: 1,
+            beat: 4,
+            beats_in_bar: 4,
+            start_t: 5.5,
+            end_t: 6.0,
+        });
+        assert_eq!(range2, Some((2.0, 6.0)));
+
+        let gp_path = tmp_path("replace_empty.gp");
+        write_minimal_gp_fixture(&gp_path);
+        let _ = sess.load_for_song(
+            TabsLoadRequest {
+                song_slug: "no-tab-song",
+                tab_path: Some(gp_path.clone()),
+                mtime_secs: Some(1),
+                tabs_cfg: &cfg,
+                preset_part_pref: None,
+                force_reload: false,
+                duration_s: 16.0,
+            },
+            true,
+        );
+        assert!(sess.has_score());
+        assert!(sess.has_real_score());
         let _ = fs::remove_file(&gp_path);
     }
 
