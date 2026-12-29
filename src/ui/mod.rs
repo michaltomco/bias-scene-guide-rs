@@ -1377,9 +1377,6 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         if let Some(ref b) = a.edit_btn {
             b.set_visible(!is_compact);
         }
-        if let Some(ref b) = a.scene_semaphore_box {
-            b.set_visible(!is_compact);
-        }
         if let Some(ref b) = a.shell_ui.compact_overflow_btn {
             b.set_visible(is_compact);
         }

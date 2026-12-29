@@ -1734,9 +1734,12 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
         }
     }
 
-    // Audio Mix button <-> single-track Lick info strip (preserving A-B quick controls sibling box)
+    // Audio Mix button & Scene Picker <-> single-track Lick info strip (preserving A-B quick controls sibling box)
     if let Some(ref btn) = a.mix_btn {
         btn.set_visible(!in_lick);
+    }
+    if let Some(ref sb) = a.scene_semaphore_box {
+        sb.set_visible(!in_lick);
     }
     if let Some(ref meta) = a.licks.info_meta_box {
         clear_box(meta);

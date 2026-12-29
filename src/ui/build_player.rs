@@ -513,7 +513,14 @@ pub(super) fn build_player(
         mode_icons.insert(mk.to_string(), icon);
     }
 
-    // Compact single-track Lick info strip (replaces Audio Mix bar while in Lick Mode)
+    // Row 1: Scene Picker MixBar centered above the timeline bar
+    let scene_semaphore_box = gtk4::Box::new(Orientation::Horizontal, 2);
+    kit::add_class(&scene_semaphore_box, kit::UiClass::MixBar);
+    scene_semaphore_box.set_halign(Align::Center);
+    scene_semaphore_box.set_valign(Align::Center);
+    panel.append(&scene_semaphore_box);
+
+    // Compact single-track Lick info strip (replaces Scene Picker while in Lick Mode)
     let lick_info_strip = gtk4::Box::new(Orientation::Horizontal, 6);
     kit::add_class(&lick_info_strip, kit::UiClass::TabSubbar);
     lick_info_strip.set_halign(Align::Center);
@@ -635,13 +642,14 @@ pub(super) fn build_player(
     // Build tabs drawer up front so its part/follow/settings controls live in Group 2 of the toolbar
     let (tabs_drawer, tab_w) = build_tabs_drawer(app);
 
-    // Row 4: Unified 3-group studio toolbar (Playback Nav | Playback & Tabs | Input/Effects/Learning/Recording)
+    // Row 4: Unified 3-group studio toolbar (Playback & Tabs | Playback Nav | Input/Effects/Learning/Recording)
     let controls = CenterBox::new();
     kit::add_class(&controls, kit::UiClass::TransportBar);
     let nav_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
+    nav_ctrls.set_halign(Align::Center);
     kit::add_class(&nav_ctrls, kit::UiClass::ToolbarGroup);
     let playback_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
-    playback_ctrls.set_halign(Align::Center);
+    playback_ctrls.set_halign(Align::Start);
     kit::add_class(&playback_ctrls, kit::UiClass::ToolbarGroup);
     let input_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     kit::add_class(&input_ctrls, kit::UiClass::ToolbarGroup);
@@ -1398,12 +1406,6 @@ pub(super) fn build_player(
     );
     left_ctrls.append(&edit_btn);
 
-    let scene_semaphore_box = gtk4::Box::new(Orientation::Horizontal, 2);
-    kit::add_class(&scene_semaphore_box, kit::UiClass::MixBar);
-    scene_semaphore_box.set_valign(Align::Center);
-    scene_semaphore_box.set_visible(!is_compact);
-    left_ctrls.append(&scene_semaphore_box);
-
     let tuner_frame = kit::popover_frame(DropdownAlign::End, 244);
     let tuner_drawer = tuner_frame.root.clone();
     tuner_drawer.set_focusable(false);
@@ -1509,7 +1511,6 @@ pub(super) fn build_player(
     left_ctrls.remove(&bias_btn);
     left_ctrls.remove(&tuner_btn);
     left_ctrls.remove(&edit_btn);
-    left_ctrls.remove(&scene_semaphore_box);
     left_ctrls.remove(&compact_overflow_btn);
 
     // Group 1 (Start): Playback Navigation
@@ -1669,7 +1670,6 @@ pub(super) fn build_player(
     input_ctrls.append(&bias_btn);
     input_ctrls.append(&tuner_btn);
     input_ctrls.append(&edit_btn);
-    input_ctrls.append(&scene_semaphore_box);
     input_ctrls.append(&input_sep);
     input_ctrls.append(practice_hub_btn);
     input_ctrls.append(recall_pill);
@@ -1677,8 +1677,8 @@ pub(super) fn build_player(
     input_ctrls.append(&practice_btn);
     input_ctrls.append(&rec_btn);
 
-    controls.set_start_widget(Some(&nav_ctrls));
-    controls.set_center_widget(Some(&playback_ctrls));
+    controls.set_start_widget(Some(&playback_ctrls));
+    controls.set_center_widget(Some(&nav_ctrls));
     controls.set_end_widget(Some(&input_ctrls));
     panel.append(&controls);
 

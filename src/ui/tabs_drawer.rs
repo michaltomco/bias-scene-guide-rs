@@ -641,7 +641,7 @@ pub(super) fn position_tab_popups(a: &App) {
     if a.tabs_settings_open
         && let (Some(sb), Some(btn)) = (a.tab_settings_box.as_ref(), a.tab_settings_btn.as_ref())
     {
-        position_floating_dropdown(a, sb, btn, DropdownAlign::End, None);
+        position_floating_dropdown(a, sb, btn, DropdownAlign::Start, None);
     }
 }
 

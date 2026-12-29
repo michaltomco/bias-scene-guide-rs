@@ -171,7 +171,7 @@ fn draw_recall_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
     cr.translate(w / 2.0, h / 2.0);
     cr.scale(scale, scale);
     set_color(cr, col, 1.0);
-    cr.set_line_width(1.85);
+    cr.set_line_width(1.3);
     cr.set_line_cap(LineCap::Round);
     let r = 5.3;
     let start = -135.0_f64.to_radians();
@@ -183,14 +183,14 @@ fn draw_recall_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
     let _ = cr.save();
     cr.translate(ax, ay);
     cr.rotate(start - PI / 2.0);
-    cr.move_to(2.8, 0.0);
-    cr.line_to(-2.1, -2.5);
-    cr.line_to(-1.3, 0.0);
-    cr.line_to(-2.1, 2.5);
+    cr.move_to(2.2, 0.0);
+    cr.line_to(-1.6, -1.9);
+    cr.line_to(-1.0, 0.0);
+    cr.line_to(-1.6, 1.9);
     cr.close_path();
     let _ = cr.fill();
     let _ = cr.restore();
-    cr.arc(0.0, 0.0, 2.25, 0.0, 2.0 * PI);
+    cr.arc(0.0, 0.0, 1.8, 0.0, 2.0 * PI);
     let _ = cr.fill();
     let _ = cr.restore();
 }
