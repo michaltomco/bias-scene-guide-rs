@@ -256,45 +256,10 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .stem-cancel-btn:hover { background: rgba(235, 87, 82, 0.30); color: #ffffff; }
 .sound-row.vol-muted .vol-scale highlight { background: #555555; }
 .sound-row.sound-row-disabled .vol-scale highlight { background: #555555; }
-.practice-rec-btn { background: #2c2020; border: 1px solid #4d2c2c; color: #f08a86; border-radius: 8px; min-width: 44px; min-height: 30px; padding: 0 8px; font: 700 11px sans-serif; margin-left: 3px; }
-.practice-rec-btn:hover { background: #3e2828; color: #ffd2d0; }
-.practice-rec-btn.live { background: #eb5752; border-color: #eb5752; color: #ffffff; }
-.practice-rec-btn.has-rec { border-color: #5cbdb8; color: #82d4cf; background: rgba(92, 189, 184, 0.12); }
-.practice-rec-btn:disabled { opacity: 0.45; }
-.practice-toolbar-btn { background: #2c2c2c; border: 1px solid #3c3c3c; color: #b0b0b0; border-radius: 8px; min-height: 30px; padding: 0 8px; font: 700 11px sans-serif; }
-.practice-toolbar-btn:hover { background: #383838; color: #efefef; }
-.practice-toolbar-btn.pinned { background: #ea9e24; border-color: #ea9e24; color: #141414; }
-.practice-toolbar-btn.has-rec { border-color: rgba(92, 189, 184, 0.65); color: #82d4cf; }
-.practice-toolbar-btn.live { background: #eb5752; border-color: #eb5752; color: #ffffff; }
-.practice-drawer { background: #1e1e1e; border: 1px solid #444444; border-radius: 8px; padding: 9px 10px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78); }
-.practice-hdr-title { font: 700 12px sans-serif; color: #efefef; }
-.practice-scope-chip { background: #2a2a2a; border: 1px solid #3a3a3a; border-radius: 5px; padding: 1px 6px; font: 600 10px monospace; color: #b0b0b0; }
-.practice-summary-lbl { font: 600 10px monospace; color: #82d4cf; }
-.practice-bias-banner { background: rgba(235, 87, 82, 0.14); border: 1px solid rgba(235, 87, 82, 0.45); border-radius: 6px; padding: 5px 8px; }
-.practice-bias-banner-lbl { font: 600 10px sans-serif; color: #f08a86; }
-.practice-pass-pill { background: #222222; border: 1px solid #363636; border-radius: 5px; padding: 2px 8px; font: 600 10px sans-serif; color: #b0b0b0; min-height: 22px; }
-.practice-pass-pill:hover { background: #303030; color: #efefef; }
-.practice-pass-pill.on { background: rgba(92, 189, 184, 0.18); border-color: #5cbdb8; color: #82d4cf; }
-.practice-small-btn { background: #262626; border: 1px solid #363636; border-radius: 5px; padding: 2px 8px; font: 600 10px sans-serif; color: #efefef; min-height: 24px; }
-.practice-small-btn:hover { background: #363636; }
-.practice-small-btn.cyan-on { background: rgba(92, 189, 184, 0.22); border-color: #5cbdb8; color: #82d4cf; }
-.practice-small-btn.red-on { background: rgba(235, 87, 82, 0.22); border-color: #eb5752; color: #f08a86; }
-.practice-ghost-btn { background: transparent; border: 1px solid #363636; border-radius: 5px; padding: 2px 7px; font: 600 10px sans-serif; color: #888888; min-height: 24px; }
-.practice-ghost-btn:hover { background: #2a2a2a; color: #efefef; }
-.practice-empty-lbl { font: 11px sans-serif; color: #888888; padding: 14px 8px; background: #121212; border: 1px solid #2b2b2b; border-radius: 5px; }
-.practice-canvas { border: 1px solid #2b2b2b; border-radius: 5px; }
 .practice-seg-group { background: #181818; border: 1px solid #363636; border-radius: 5px; padding: 1px; }
 .practice-seg-btn { background: transparent; color: #888888; border-radius: 4px; padding: 1px 8px; font: 600 10px sans-serif; min-height: 20px; }
 .practice-seg-btn:hover { color: #efefef; }
 .practice-seg-btn.seg-on { background: #333333; color: #efefef; }
-.practice-ab-lbl { font: 600 10px monospace; color: #b0b0b0; }
-.practice-ab-scale trough { background: #262626; border-radius: 3px; min-height: 5px; }
-.practice-ab-scale highlight { background: #ea9e24; border-radius: 3px; min-height: 5px; }
-.practice-ab-scale slider { background: #f6b84a; border-radius: 50%; min-width: 12px; min-height: 12px; }
-.practice-lat-lbl { font: 600 10px sans-serif; color: #888888; }
-.practice-lat-val { font: 700 11px monospace; color: #efefef; }
-.practice-step-btn { background: #262626; border: 1px solid #363636; border-radius: 5px; padding: 1px 6px; font: 700 10px monospace; color: #cfcfcf; min-height: 22px; min-width: 26px; }
-.practice-step-btn:hover { background: #363636; color: #ffffff; }
 .practice-hub-btn { background: #2c2c2c; border: 1px solid #363636; color: #cfcfcf; border-radius: 8px; min-height: 28px; padding: 0 9px; font: 700 11px sans-serif; }
 .practice-hub-btn:hover { background: #383838; color: #efefef; }
 .practice-hub-btn.practice-hub-open { background: rgba(234, 158, 36, 0.16); border-color: #ea9e24; color: #f6b84a; }
