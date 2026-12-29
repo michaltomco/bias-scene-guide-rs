@@ -30,7 +30,6 @@ PURE_DOMAIN_MODULES=(
 LEGACY_UI_EXEMPTIONS=(
   "src/icons.rs"
   "src/ui/legacy_css.rs"
-  "src/ui/licks.rs"
 )
 
 if [[ "${1:-}" == "--list-pure-domain-modules" ]]; then

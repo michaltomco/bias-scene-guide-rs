@@ -6,7 +6,6 @@ mod edit_drawer;
 pub(crate) mod kit;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod legacy_css;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod licks;
 mod looper;
 mod playlists_tab;
