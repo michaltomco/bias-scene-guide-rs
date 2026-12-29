@@ -9,12 +9,10 @@ mod legacy_css;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod licks;
 mod looper;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod playlists_tab;
 mod practice_rec;
 mod recall;
 mod recording;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod repertoire_tab;
 mod routines;
 mod run;
