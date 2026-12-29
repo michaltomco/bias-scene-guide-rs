@@ -138,19 +138,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
 }
 
 fn collapse_bias_presets_dropdown(app: &Rc<RefCell<App>>) {
-    {
-        let a = app.borrow();
-        if let Some(ref m) = a.shell_ui.bias_presets_menu {
-            m.set_visible(false);
-        }
-        if let Some(ref b) = a.shell_ui.bias_preset_btn {
-            kit::set_state(b, kit::UiState::Active, false);
-        }
-        if let Some(ref ic) = a.shell_ui.bias_preset_chev {
-            ic.set_active(false);
-        }
-    }
-    notify_dropdown_focus_leave(app, ToolbarDropdown::BiasSound);
+    set_floating_submenu_open(app, FloatingSubmenu::BiasPresets, false);
 }
 
 pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {

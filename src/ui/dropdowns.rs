@@ -205,13 +205,19 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
         }
         ToolbarDropdown::TabSettings => {
             stop_nudge_repeat(app);
-            let a = app.borrow();
-            set_submenu_active_ui(&a, FloatingSubmenu::TabParts, false);
+            let h = take_submenu_ui_handles(&app.borrow(), FloatingSubmenu::TabParts);
+            apply_submenu_ui_handles(h, false);
         }
         ToolbarDropdown::BiasSound => {
-            let a = app.borrow();
-            set_submenu_active_ui(&a, FloatingSubmenu::BiasPresets, false);
-            set_submenu_active_ui(&a, FloatingSubmenu::BiasSinks, false);
+            let (h1, h2) = {
+                let a = app.borrow();
+                (
+                    take_submenu_ui_handles(&a, FloatingSubmenu::BiasPresets),
+                    take_submenu_ui_handles(&a, FloatingSubmenu::BiasSinks),
+                )
+            };
+            apply_submenu_ui_handles(h1, false);
+            apply_submenu_ui_handles(h2, false);
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::AudioMix
@@ -477,7 +483,11 @@ pub(super) fn click_toggle_toolbar_dropdown(app: &Rc<RefCell<App>>, which: Toolb
 
 pub(super) fn hover_enter_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
     let plan = {
-        let mut a = app.borrow_mut();
+        let Ok(mut a) = app.try_borrow_mut() else {
+            let app_c = app.clone();
+            glib::idle_add_local_once(move || hover_enter_toolbar_dropdown(&app_c, which));
+            return;
+        };
         let ctx = dropdown_context(&a);
         a.dropdowns.on_hover_enter_btn(which, ctx)
     };
@@ -486,7 +496,11 @@ pub(super) fn hover_enter_toolbar_dropdown(app: &Rc<RefCell<App>>, which: Toolba
 
 pub(super) fn hover_leave_btn_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
     let plan = {
-        let mut a = app.borrow_mut();
+        let Ok(mut a) = app.try_borrow_mut() else {
+            let app_c = app.clone();
+            glib::idle_add_local_once(move || hover_leave_btn_toolbar_dropdown(&app_c, which));
+            return;
+        };
         let ctx = dropdown_context(&a);
         a.dropdowns.on_hover_leave_btn(which, ctx)
     };
@@ -494,13 +508,24 @@ pub(super) fn hover_leave_btn_toolbar_dropdown(app: &Rc<RefCell<App>>, which: To
 }
 
 pub(super) fn hover_enter_drawer_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
-    let plan = app.borrow_mut().dropdowns.on_hover_enter_drawer(which);
+    let plan = {
+        let Ok(mut a) = app.try_borrow_mut() else {
+            let app_c = app.clone();
+            glib::idle_add_local_once(move || hover_enter_drawer_toolbar_dropdown(&app_c, which));
+            return;
+        };
+        a.dropdowns.on_hover_enter_drawer(which)
+    };
     execute_dropdown_plan(app, plan);
 }
 
 pub(super) fn hover_leave_drawer_toolbar_dropdown(app: &Rc<RefCell<App>>, which: ToolbarDropdown) {
     let plan = {
-        let mut a = app.borrow_mut();
+        let Ok(mut a) = app.try_borrow_mut() else {
+            let app_c = app.clone();
+            glib::idle_add_local_once(move || hover_leave_drawer_toolbar_dropdown(&app_c, which));
+            return;
+        };
         let ctx = dropdown_context(&a);
         a.dropdowns.on_hover_leave_drawer(which, ctx)
     };
@@ -675,15 +700,21 @@ fn floating_submenu_chev(a: &App, which: FloatingSubmenu) -> Option<kit::IconVie
     }
 }
 
-fn set_submenu_active_ui(a: &App, which: FloatingSubmenu, open: bool) {
+type SubmenuUiHandles = (Option<Button>, Option<gtk4::Box>, Option<kit::IconView>);
+
+fn take_submenu_ui_handles(a: &App, which: FloatingSubmenu) -> SubmenuUiHandles {
     let (btn_opt, menu_opt, _, _) = floating_submenu_widgets(a, which);
+    (btn_opt, menu_opt, floating_submenu_chev(a, which))
+}
+
+fn apply_submenu_ui_handles((btn_opt, menu_opt, chev_opt): SubmenuUiHandles, open: bool) {
     if let Some(m) = menu_opt {
         m.set_visible(open);
     }
     if let Some(b) = btn_opt {
         kit::set_state(&b, kit::UiState::Active, open);
     }
-    if let Some(ic) = floating_submenu_chev(a, which) {
+    if let Some(ic) = chev_opt {
         ic.set_active(open);
     }
 }
@@ -783,23 +814,31 @@ pub(super) fn set_floating_submenu_open(
     open: bool,
 ) {
     if open {
+        let mut to_close: Vec<SubmenuUiHandles> = Vec::new();
         let mut to_notify = Vec::new();
-        {
+        let target_handles = {
             let a = app.borrow();
             for sm in FloatingSubmenu::ALL {
                 if sm != which {
-                    let (_, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
-                    if menu_opt.is_some_and(|m| m.is_visible()) {
-                        set_submenu_active_ui(&a, sm, false);
+                    let h = take_submenu_ui_handles(&a, sm);
+                    if h.1.as_ref().is_some_and(|m| m.is_visible()) {
+                        to_close.push(h);
                         if sm.parent() != which.parent() {
                             to_notify.push(sm.parent());
                         }
                     }
                 }
             }
+            take_submenu_ui_handles(&a, which)
+        };
+        for h in to_close {
+            apply_submenu_ui_handles(h, false);
+        }
+        apply_submenu_ui_handles(target_handles, true);
+        {
+            let a = app.borrow();
             let (btn_opt, menu_opt, scroll_opt, max_h) = floating_submenu_widgets(&a, which);
             if let (Some(btn), Some(menu)) = (btn_opt, menu_opt) {
-                set_submenu_active_ui(&a, which, true);
                 position_floating_submenu(
                     &a,
                     which,
@@ -829,17 +868,21 @@ pub(super) fn set_floating_submenu_open(
             }
         });
     } else {
-        let closed = {
+        let (handles, was_open) = {
             let a = app.borrow();
-            let (_, menu_opt, _, _) = floating_submenu_widgets(&a, which);
-            let was_open = menu_opt.as_ref().is_some_and(|m| m.is_visible());
-            set_submenu_active_ui(&a, which, false);
-            was_open
+            let h = take_submenu_ui_handles(&a, which);
+            let was = h.1.as_ref().is_some_and(|m| m.is_visible());
+            (h, was)
         };
-        if closed {
+        apply_submenu_ui_handles(handles, false);
+        if closed_or(was_open) {
             notify_dropdown_focus_leave(app, which.parent());
         }
     }
+}
+
+fn closed_or(was_open: bool) -> bool {
+    was_open
 }
 
 pub(super) fn toggle_floating_submenu(app: &Rc<RefCell<App>>, which: FloatingSubmenu) {
@@ -853,16 +896,20 @@ pub(super) fn toggle_floating_submenu(app: &Rc<RefCell<App>>, which: FloatingSub
 }
 
 pub(super) fn close_all_floating_submenus(app: &Rc<RefCell<App>>) -> bool {
+    let mut to_close: Vec<SubmenuUiHandles> = Vec::new();
     let mut closed_parents = Vec::new();
     {
         let a = app.borrow();
         for sm in FloatingSubmenu::ALL {
-            let (_, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
-            if menu_opt.is_some_and(|m| m.is_visible()) {
-                set_submenu_active_ui(&a, sm, false);
+            let h = take_submenu_ui_handles(&a, sm);
+            if h.1.as_ref().is_some_and(|m| m.is_visible()) {
+                to_close.push(h);
                 closed_parents.push(sm.parent());
             }
         }
+    }
+    for h in to_close {
+        apply_submenu_ui_handles(h, false);
     }
     let any = !closed_parents.is_empty();
     for p in closed_parents {

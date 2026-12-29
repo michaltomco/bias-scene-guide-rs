@@ -358,18 +358,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 {
                     let mut a = app_c.borrow_mut();
                     select_active_tabs_part(&mut a, pi);
-                    if let Some(ref m) = a.shell_ui.tab_parts_menu {
-                        m.set_visible(false);
-                    }
-                    if let Some(ref tb) = a.shell_ui.tab_part_toggle_btn {
-                        kit::set_state(tb, UiState::Active, false);
-                    }
-                    if let Some(ref ic) = a.shell_ui.tab_part_chev {
-                        ic.set_active(false);
-                    }
                 }
+                set_floating_submenu_open(&app_c, FloatingSubmenu::TabParts, false);
                 refresh_tabs_widgets(&app_c);
-                notify_dropdown_focus_leave(&app_c, ToolbarDropdown::TabSettings);
             });
             list.append(&ib);
         }

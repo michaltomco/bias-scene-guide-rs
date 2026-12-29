@@ -1016,20 +1016,11 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                 if let Some(ref lbl) = a.shell_ui.bias_sink_toggle_lbl {
                     lbl.set_text(&chosen_label);
                 }
-                if let Some(ref m) = a.shell_ui.bias_sinks_menu {
-                    m.set_visible(false);
-                }
-                if let Some(ref tb) = a.shell_ui.bias_sink_toggle_btn {
-                    kit::set_state(tb, kit::UiState::Active, false);
-                }
-                if let Some(ref ic) = a.shell_ui.bias_sink_chev {
-                    ic.set_active(false);
-                }
                 a.bias_route_worker
                     .request_switch_output(target_sink.clone(), true, true);
                 a.inst_audio.request_refresh();
             }
-            notify_dropdown_focus_leave(&app_c, ToolbarDropdown::BiasSound);
+            set_floating_submenu_open(&app_c, FloatingSubmenu::BiasSinks, false);
             schedule_prefs_save(&app_c, true);
         });
         container.append(&btn);
