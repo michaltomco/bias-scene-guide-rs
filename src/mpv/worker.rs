@@ -147,6 +147,76 @@ fn is_load_preempted(shared: &SharedMpv, load_gen: u64) -> bool {
     st.shutdown || st.load_gen != load_gen
 }
 
+fn playlist_entry_is_playing(playlist_res: Option<&Value>, entry_id: i64) -> bool {
+    playlist_res
+        .and_then(|r| r.get("data"))
+        .and_then(|d| d.as_array())
+        .is_some_and(|entries| {
+            entries.iter().any(|e| {
+                e.get("id").and_then(|v| v.as_i64()) == Some(entry_id)
+                    && e.get("playing").and_then(|v| v.as_bool()) == Some(true)
+            })
+        })
+}
+
+fn track_list_has_internal_audio(track_list_res: Option<&Value>) -> bool {
+    track_list_res
+        .and_then(|r| r.get("data"))
+        .and_then(|d| d.as_array())
+        .is_some_and(|tracks| {
+            tracks.iter().any(|t| {
+                t.get("type").and_then(|v| v.as_str()) == Some("audio")
+                    && t.get("external").and_then(|v| v.as_bool()) != Some(true)
+            })
+        })
+}
+
+fn resolve_mode_aids_from_track_list(
+    track_list_res: Option<&Value>,
+    loaded_stems: &[(String, String)],
+) -> Option<HashMap<String, i64>> {
+    let tracks = track_list_res
+        .and_then(|r| r.get("data"))
+        .and_then(|d| d.as_array())?;
+    if tracks.is_empty() {
+        return None;
+    }
+
+    let mut map = HashMap::new();
+    for t in tracks {
+        if t.get("type").and_then(|v| v.as_str()) == Some("audio")
+            && t.get("external").and_then(|v| v.as_bool()) != Some(true)
+            && let Some(id) = t.get("id").and_then(|v| v.as_i64())
+        {
+            map.insert("full".to_string(), id);
+            break;
+        }
+    }
+
+    for (mk, path) in loaded_stems {
+        let title = track_title(mk);
+        let matched = tracks
+            .iter()
+            .find(|t| {
+                t.get("type").and_then(|v| v.as_str()) == Some("audio")
+                    && t.get("external").and_then(|v| v.as_bool()) == Some(true)
+                    && t.get("external-filename").and_then(|v| v.as_str()) == Some(path.as_str())
+            })
+            .or_else(|| {
+                tracks.iter().find(|t| {
+                    t.get("type").and_then(|v| v.as_str()) == Some("audio")
+                        && t.get("external").and_then(|v| v.as_bool()) == Some(true)
+                        && t.get("title").and_then(|v| v.as_str()) == Some(title)
+                })
+            });
+        if let Some(id) = matched.and_then(|t| t.get("id")).and_then(|v| v.as_i64()) {
+            map.insert(mk.clone(), id);
+        }
+    }
+
+    (!map.is_empty()).then_some(map)
+}
+
 fn take_prop_for_load<T>(
     shared: &SharedMpv,
     load_gen: u64,
@@ -291,20 +361,41 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
     if is_load_preempted(shared, load.load_gen) {
         return;
     }
-    transport.send(&json!(["loadfile", full_path, "replace"]), 1500);
+    let loadfile_res = transport.send(&json!(["loadfile", full_path, "replace"]), 1500);
+    let expected_entry_id = loadfile_res
+        .as_ref()
+        .and_then(|r| r.pointer("/data/playlist_entry_id"))
+        .and_then(|v| v.as_i64());
 
     let mut dur = load.fallback_duration;
-    for _ in 0..40 {
+    for _ in 0..80 {
         if is_load_preempted(shared, load.load_gen) {
             return;
         }
-        if let Some(res) = transport.send(&json!(["get_property", "duration"]), 250)
+        let ready_to_check_duration = match expected_entry_id {
+            Some(eid) => {
+                let pl = transport.send(&json!(["get_property", "playlist"]), 250);
+                playlist_entry_is_playing(pl.as_ref(), eid)
+            }
+            None => true,
+        };
+        if ready_to_check_duration
+            && let Some(res) = transport.send(&json!(["get_property", "duration"]), 250)
             && res.get("error").and_then(|v| v.as_str()) == Some("success")
             && let Some(d) = res.get("data").and_then(|v| v.as_f64())
             && d > 0.0
         {
-            dur = d;
-            break;
+            let internal_ready = match expected_entry_id {
+                Some(_) => {
+                    let tl = transport.send(&json!(["get_property", "track-list"]), 250);
+                    track_list_has_internal_audio(tl.as_ref())
+                }
+                None => true,
+            };
+            if internal_ready {
+                dur = d;
+                break;
+            }
         }
         let st = shared.state.lock().unwrap();
         if st.shutdown || st.load_gen != load.load_gen {
@@ -312,7 +403,7 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
         }
         let (st, _) = shared
             .cvar
-            .wait_timeout(st, Duration::from_millis(50))
+            .wait_timeout(st, Duration::from_millis(25))
             .unwrap();
         if st.shutdown || st.load_gen != load.load_gen {
             return;
@@ -320,6 +411,7 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
     }
 
     let mut aid_map = HashMap::from([("full".to_string(), 1i64)]);
+    let mut loaded_stems: Vec<(String, String)> = Vec::new();
     let mut next_aid = 2i64;
     for &mk in ALL_TRACK_MODES {
         if mk == "full" {
@@ -332,8 +424,19 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
             return;
         }
         transport.send(&json!(["audio-add", path, "auto", track_title(mk)]), 1500);
+        loaded_stems.push((mk.to_string(), path.clone()));
         aid_map.insert(mk.to_string(), next_aid);
         next_aid += 1;
+    }
+
+    if is_load_preempted(shared, load.load_gen) {
+        return;
+    }
+    let track_list_res = transport.send(&json!(["get_property", "track-list"]), 300);
+    if let Some(resolved) =
+        resolve_mode_aids_from_track_list(track_list_res.as_ref(), &loaded_stems)
+    {
+        aid_map = resolved;
     }
 
     let aid = {
@@ -347,7 +450,10 @@ fn worker_load_song(shared: &SharedMpv, transport: &mut dyn MpvTransport, load: 
             st.mode = "full".to_string();
         }
         st.dirty_mode = false;
-        *st.mode_aid.get(&st.mode).unwrap_or(&1)
+        *st.mode_aid
+            .get(&st.mode)
+            .or_else(|| st.mode_aid.get("full"))
+            .unwrap_or(&1)
     };
     transport.send(&json!(["set_property", "aid", aid]), 300);
     transport.send(&json!(["set_property", "pause", true]), 300);
@@ -1549,6 +1655,164 @@ mod tests {
         assert!(!alive, "mid-load exit must mark player not alive");
         assert!(!loading, "mid-load exit must clear loading");
         assert!(actions_empty, "mid-load exit must clear actions");
+        p.stop_and_close();
+    }
+
+    #[test]
+    fn test_load_song_waits_for_new_playlist_entry_before_adding_stems() {
+        let (p, fake) = make_fake_player();
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let early_audio_add = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let entry_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let audio_adds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let polls_c = polls.clone();
+        let early_c = early_audio_add.clone();
+        let ready_c = entry_ready.clone();
+        let adds_c = audio_adds.clone();
+        fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
+            if cmd == &json!(["loadfile", "/tmp/pneuma/full.flac", "replace"]) {
+                return Some(Some(json!({
+                    "error": "success",
+                    "data": { "playlist_entry_id": 2 }
+                })));
+            }
+            if cmd == &json!(["get_property", "playlist"]) {
+                let n = polls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n < 2 {
+                    return Some(Some(json!({
+                        "error": "success",
+                        "data": [{ "id": 1, "playing": true, "current": true }]
+                    })));
+                }
+                ready_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Some(Some(json!({
+                    "error": "success",
+                    "data": [{ "id": 2, "playing": true, "current": true }]
+                })));
+            }
+            if cmd == &json!(["get_property", "duration"]) {
+                let dur = if ready_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    714.76
+                } else {
+                    364.59
+                };
+                return Some(Some(json!({
+                    "error": "success",
+                    "data": dur
+                })));
+            }
+            if cmd == &json!(["get_property", "track-list"]) {
+                if ready_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Some(Some(json!({
+                        "error": "success",
+                        "data": [{ "id": 1, "type": "audio", "external": false }]
+                    })));
+                }
+                return Some(Some(json!({
+                    "error": "success",
+                    "data": []
+                })));
+            }
+            if cmd[0] == json!("audio-add") {
+                adds_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if !ready_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    early_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                return Some(Some(json!({ "error": "success", "data": Value::Null })));
+            }
+            None
+        }));
+
+        let mut tracks = BTreeMap::new();
+        tracks.insert("full".to_string(), "/tmp/pneuma/full.flac".to_string());
+        tracks.insert(
+            "no_bass".to_string(),
+            "/tmp/pneuma/no_bass.flac".to_string(),
+        );
+        tracks.insert("bass".to_string(), "/tmp/pneuma/bass.flac".to_string());
+        p.load_song("pneuma", tracks, 714.76);
+        p.flush();
+
+        assert!(
+            !early_audio_add.load(std::sync::atomic::Ordering::SeqCst),
+            "must not send audio-add before playlist_entry_id 2 is actively playing"
+        );
+        assert_eq!(
+            audio_adds.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "all stem audio-add commands must be sent after entry 2 becomes ready"
+        );
+        assert!(
+            (p.snapshot().duration - 714.76).abs() < 0.01,
+            "duration must come from new song (714.76), got {}",
+            p.snapshot().duration
+        );
+        p.stop_and_close();
+    }
+
+    #[test]
+    fn test_load_song_maps_mode_aids_from_actual_mpv_track_list() {
+        let (p, fake) = make_fake_player();
+        let stems_added = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let added_c = stems_added.clone();
+        fake.lock().unwrap().on_send = Some(Box::new(move |cmd, _| {
+            if cmd[0] == json!("loadfile") {
+                return Some(Some(json!({
+                    "error": "success",
+                    "data": { "playlist_entry_id": 1 }
+                })));
+            }
+            if cmd == &json!(["get_property", "playlist"]) {
+                return Some(Some(json!({
+                    "error": "success",
+                    "data": [{ "id": 1, "playing": true, "current": true }]
+                })));
+            }
+            if cmd[0] == json!("audio-add") {
+                added_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Some(Some(json!({ "error": "success", "data": Value::Null })));
+            }
+            if cmd == &json!(["get_property", "track-list"]) {
+                if added_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Some(Some(json!({
+                        "error": "success",
+                        "data": [
+                            { "id": 1, "type": "audio", "external": true, "title": "No Guitar", "external-filename": "/tmp/no_guitar.wav" },
+                            { "id": 2, "type": "audio", "external": false },
+                            { "id": 3, "type": "audio", "external": true, "title": "No Bass", "external-filename": "/tmp/no_bass.wav" },
+                            { "id": 4, "type": "audio", "external": true, "title": "Bass", "external-filename": "/tmp/bass.wav" }
+                        ]
+                    })));
+                }
+                return Some(Some(json!({
+                    "error": "success",
+                    "data": [{ "id": 1, "type": "audio", "external": false }]
+                })));
+            }
+            None
+        }));
+
+        p.load_song("out-of-order", sample_tracks(), 120.0);
+        p.flush();
+        p.set_mode("no_bass");
+        p.flush();
+        p.set_mode("bass");
+        p.flush();
+
+        let aids: Vec<i64> = fake
+            .lock()
+            .unwrap()
+            .commands
+            .iter()
+            .filter(|c| c[0] == json!("set_property") && c[1] == json!("aid"))
+            .filter_map(|c| c[2].as_i64())
+            .collect();
+        assert_eq!(
+            aids,
+            vec![2, 3, 4],
+            "worker must select full=2, no_bass=3, bass=4 from actual track-list instead of hardcoded 1,2,3"
+        );
         p.stop_and_close();
     }
 }
