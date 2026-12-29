@@ -101,10 +101,6 @@ pub(super) struct LickModeState {
     pub(super) strip_set_a_btn: Option<Button>,
     pub(super) strip_set_b_btn: Option<Button>,
     pub(super) strip_clear_ab_btn: Option<Button>,
-    pub(super) looper_ab_row: Option<gtk4::Box>,
-    pub(super) looper_set_a_btn: Option<Button>,
-    pub(super) looper_set_b_btn: Option<Button>,
-    pub(super) looper_clear_ab_btn: Option<Button>,
     pub(super) looper_hint_lbl: Option<Label>,
 }
 
@@ -168,10 +164,6 @@ impl LickModeState {
             strip_set_a_btn: None,
             strip_set_b_btn: None,
             strip_clear_ab_btn: None,
-            looper_ab_row: None,
-            looper_set_a_btn: None,
-            looper_set_b_btn: None,
-            looper_clear_ab_btn: None,
             looper_hint_lbl: None,
         }
     }
@@ -1387,10 +1379,7 @@ pub(super) fn refresh_lick_ab_controls(a: &App) {
     let set_b_tip = "Set ephemeral loop end B at playhead".to_string();
     let clear_tip = "Clear ephemeral A–B loop (full-Lick repeat)".to_string();
 
-    for btn in [&a.licks.strip_set_a_btn, &a.licks.looper_set_a_btn]
-        .into_iter()
-        .flatten()
-    {
+    for btn in [&a.licks.strip_set_a_btn].into_iter().flatten() {
         btn.set_sensitive(in_lick);
         btn.set_tooltip_text(Some(&set_a_tip));
         if has_mark_a {
@@ -1399,10 +1388,7 @@ pub(super) fn refresh_lick_ab_controls(a: &App) {
             btn.remove_css_class("lick-chip-on");
         }
     }
-    for btn in [&a.licks.strip_set_b_btn, &a.licks.looper_set_b_btn]
-        .into_iter()
-        .flatten()
-    {
+    for btn in [&a.licks.strip_set_b_btn].into_iter().flatten() {
         btn.set_sensitive(in_lick);
         btn.set_tooltip_text(Some(&set_b_tip));
         if has_loop {
@@ -1411,10 +1397,7 @@ pub(super) fn refresh_lick_ab_controls(a: &App) {
             btn.remove_css_class("lick-chip-on");
         }
     }
-    for btn in [&a.licks.strip_clear_ab_btn, &a.licks.looper_clear_ab_btn]
-        .into_iter()
-        .flatten()
-    {
+    for btn in [&a.licks.strip_clear_ab_btn].into_iter().flatten() {
         btn.set_sensitive(in_lick && clear_enabled);
         btn.set_tooltip_text(Some(&clear_tip));
     }

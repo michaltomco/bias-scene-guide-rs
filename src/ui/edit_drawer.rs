@@ -83,7 +83,7 @@ pub(super) fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, re
 }
 
 pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, sgs, markers, dur, cap, picker_row, song_slug) = {
+    let (rows_box, sgs, markers, dur, cap, picker_row, song_slug, ctx) = {
         let mut a = app.borrow_mut();
         let (Some(rb), Some(sgs)) = (a.edit_rows_box.clone(), a.edit_sgs.clone()) else {
             return;
@@ -111,6 +111,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 .song()
                 .map(|s| s.slug.clone())
                 .unwrap_or_default(),
+            a.kit_ctx(),
         )
     };
     clear_box(&rows_box);
@@ -120,7 +121,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             .xalign(0.5)
             .hexpand(true)
             .build();
-        empty.add_css_class("edit-empty");
+        kit::add_class(&empty, kit::UiClass::EmptyState);
         rows_box.append(&empty);
         return;
     }
@@ -131,13 +132,13 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             .label(format!("{}.", idx + 1))
             .xalign(1.0)
             .build();
-        ord.add_css_class("edit-ord");
+        kit::add_class(&ord, kit::UiClass::TextMono);
+        kit::add_class(&ord, kit::UiClass::TextMuted);
         ord.set_size_request(20, -1);
         sgs.0.add_widget(&ord);
         row.append(&ord);
 
         let sc_grp = gtk4::Box::new(Orientation::Horizontal, 2);
-        sc_grp.add_css_class("edit-scene-group");
         sc_grp.set_valign(Align::Center);
         sgs.1.add_widget(&sc_grp);
         match picker_mode {
@@ -145,9 +146,12 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 for sc_num in 1..=4 {
                     let selected = m.scene == sc_num;
                     let sb = Button::new();
-                    sb.add_css_class("edit-sc");
+                    kit::add_class(&sb, kit::UiClass::SceneDot);
                     sb.set_focusable(false);
                     sb.set_focus_on_click(false);
+                    sb.update_property(&[gtk4::accessible::Property::Label(&format!(
+                        "Scene {sc_num}"
+                    ))]);
                     let dot = DrawingArea::new();
                     dot.set_content_width(20);
                     dot.set_content_height(20);
@@ -169,6 +173,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                             true,
                         );
                     });
+                    ctx.registry.register_area(&dot);
                     sb.set_child(Some(&dot));
                     let app_c = app.clone();
                     sb.connect_clicked(move |_| {
@@ -186,16 +191,13 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 let is_open = picker_row == Some(idx);
                 let sc_cur = m.scene;
                 let badge = Button::new();
-                badge.add_css_class("edit-sc-badge");
-                if is_open {
-                    badge.add_css_class("edit-sc-badge-open");
-                }
+                kit::add_class(&badge, kit::UiClass::BtnAction);
+                kit::set_state(&badge, kit::UiState::Active, is_open);
                 badge.set_focusable(false);
                 badge.set_focus_on_click(false);
-                badge.set_tooltip_text(Some(&format!(
-                    "Scene {} — click to choose (1–{})",
-                    sc_cur, cap
-                )));
+                badge.update_property(&[gtk4::accessible::Property::Label(&format!(
+                    "Scene {sc_cur}, choose 1 to {cap}"
+                ))]);
                 let inner = gtk4::Box::new(Orientation::Horizontal, 2);
                 inner.set_halign(Align::Center);
                 inner.set_valign(Align::Center);
@@ -204,21 +206,35 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 dot.set_content_height(20);
                 dot.set_halign(Align::Center);
                 dot.set_valign(Align::Center);
+                let app_dot = app.clone();
                 dot.set_draw_func(move |_da, cr, w, h| {
+                    let pal = app_dot.borrow().theme_registry.palette();
+                    let sidx = (sc_cur as usize)
+                        .saturating_sub(1)
+                        .min(pal.scenes.len().saturating_sub(1));
                     icons::draw_numbered_scene_dot(
                         cr,
                         w as f64,
                         h as f64,
-                        scene_color(sc_cur),
+                        pal.scenes[sidx].rgb(),
                         sc_cur,
                         true,
                         true,
                     );
                 });
-                let chev = Label::new(Some(if is_open { "▴" } else { "▾" }));
-                chev.add_css_class("edit-ord");
+                ctx.registry.register_area(&dot);
+                let chev = kit::IconView::new(
+                    if is_open {
+                        icons::UiIcon::Up
+                    } else {
+                        icons::UiIcon::Down
+                    },
+                    10,
+                    &ctx.registry,
+                );
+                chev.set_active(is_open);
                 inner.append(&dot);
-                inner.append(&chev);
+                inner.append(&chev.area);
                 badge.set_child(Some(&inner));
                 let app_b = app.clone();
                 badge.connect_clicked(move |_| {
@@ -240,21 +256,37 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
 
         let tbox = gtk4::Box::new(Orientation::Horizontal, 3);
         tbox.set_hexpand(true);
-        let minus = Button::with_label("−");
-        minus.add_css_class("loop-nudge");
-        minus.set_halign(Align::Center);
-        minus.set_valign(Align::Center);
+        let minus_ib = kit::icon_btn(
+            icons::UiIcon::Minus,
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: "Nudge timestamp earlier",
+                shortcut: None,
+                body: None,
+            },
+            &ctx,
+        );
+        let minus = minus_ib.button;
         minus.set_focusable(false);
         minus.set_focus_on_click(false);
         let entry = Entry::new();
-        entry.add_css_class("edit-time");
+        kit::add_class(&entry, kit::UiClass::Input);
+        kit::add_class(&entry, kit::UiClass::TextMono);
         entry.set_hexpand(true);
+        entry.set_width_chars(7);
         EditableExt::set_alignment(&entry, 0.5);
         entry.set_text(&fmt_time_cs(m.time));
-        let plus = Button::with_label("+");
-        plus.add_css_class("loop-nudge");
-        plus.set_halign(Align::Center);
-        plus.set_valign(Align::Center);
+        let plus_ib = kit::icon_btn(
+            icons::UiIcon::Plus,
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: "Nudge timestamp later",
+                shortcut: None,
+                body: None,
+            },
+            &ctx,
+        );
+        let plus = plus_ib.button;
         plus.set_focusable(false);
         plus.set_focus_on_click(false);
 
@@ -347,8 +379,18 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         tbox.append(&plus);
         row.append(&tbox);
 
-        let del = Button::with_label("×");
-        del.add_css_class("edit-del");
+        let del_ib = kit::icon_btn(
+            icons::UiIcon::Close,
+            kit::ButtonVariant::FlatIcon,
+            kit::HelpSpec {
+                title: "Remove scene switch",
+                shortcut: None,
+                body: None,
+            },
+            &ctx,
+        );
+        let del = del_ib.button;
+        kit::set_state(&del, kit::UiState::Compact, true);
         del.set_focusable(false);
         del.set_focus_on_click(false);
         sgs.2.add_widget(&del);
@@ -366,9 +408,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
 
         if picker_mode == EditScenePickerMode::GridBadge && picker_row == Some(idx) {
             let grid = gtk4::Grid::new();
-            grid.add_css_class("edit-sc-grid");
+            kit::add_class(&grid, kit::UiClass::Card);
             grid.set_row_spacing(3);
             grid.set_column_spacing(3);
+            grid.set_margin_start(25);
             grid.set_halign(Align::Start);
             for sc_num in 1..=cap {
                 let Some((col, gr_row)) = edit_grid_coords(sc_num) else {
@@ -376,26 +419,34 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 };
                 let selected = m.scene == sc_num;
                 let gb = Button::new();
-                gb.add_css_class("edit-sc-grid-btn");
+                kit::add_class(&gb, kit::UiClass::SceneDot);
                 gb.set_focusable(false);
                 gb.set_focus_on_click(false);
-                gb.set_tooltip_text(Some(&format!("Scene {}", sc_num)));
+                gb.update_property(&[gtk4::accessible::Property::Label(&format!(
+                    "Scene {sc_num}"
+                ))]);
                 let gdot = DrawingArea::new();
                 gdot.set_content_width(22);
                 gdot.set_content_height(22);
                 gdot.set_halign(Align::Center);
                 gdot.set_valign(Align::Center);
+                let app_gdot = app.clone();
                 gdot.set_draw_func(move |_da, cr, w, h| {
+                    let pal = app_gdot.borrow().theme_registry.palette();
+                    let sidx = (sc_num as usize)
+                        .saturating_sub(1)
+                        .min(pal.scenes.len().saturating_sub(1));
                     icons::draw_numbered_scene_dot(
                         cr,
                         w as f64,
                         h as f64,
-                        scene_color(sc_num),
+                        pal.scenes[sidx].rgb(),
                         sc_num,
                         selected,
                         true,
                     );
                 });
+                ctx.registry.register_area(&gdot);
                 gb.set_child(Some(&gdot));
                 let app_g = app.clone();
                 gb.connect_clicked(move |_| {
@@ -414,101 +465,63 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
-    // Edit drawer (15 rows before scrolling)
-    let edit_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    edit_drawer.add_css_class("edit-drawer");
+    let frame = kit::popover_frame(DropdownAlign::End, ToolbarDropdown::Edit.spec().width);
+    let edit_drawer = frame.root.clone();
     edit_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Edit, edit_btn, &edit_drawer);
     let ctx = app.borrow().kit_ctx();
+
+    // Zone 1: right-aligned Auto-Switch power toggle (matching toolbar anchor side)
     let edit_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
     edit_ctrl_row.set_valign(Align::Center);
     let edit_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
     edit_spacer.set_hexpand(true);
     edit_ctrl_row.append(&edit_spacer);
-    let auto_btn = Button::new();
-    kit::add_class(&auto_btn, kit::UiClass::BtnFlatIcon);
-    auto_btn.set_halign(Align::End);
-    auto_btn.set_valign(Align::Center);
-    auto_btn.set_focusable(false);
-    auto_btn.set_focus_on_click(false);
-    auto_btn.set_sensitive(!app.borrow().setup_session.markers().is_empty());
-    ctx.register_help(
-        &auto_btn,
+    let auto_ib = kit::icon_btn(
+        icons::UiIcon::Power,
+        kit::ButtonVariant::FlatIcon,
         kit::HelpSpec {
             title: "Auto-switch scenes",
             shortcut: Some("Alt+M"),
             body: Some("Automatically switch BIAS FX 2 scenes during playback"),
         },
+        &ctx,
     );
-    let auto_icon = DrawingArea::new();
-    auto_icon.set_content_width(16);
-    auto_icon.set_content_height(16);
-    auto_icon.set_halign(Align::Center);
-    auto_icon.set_valign(Align::Center);
-    let app_ai = app.clone();
-    auto_icon.set_draw_func(move |_da, cr, w, h| {
-        let a = app_ai.borrow();
-        let act = a.setup_session.auto_switch();
-        let pal = a.theme_registry.palette();
-        icons::draw_ui_icon(cr, w as f64, h as f64, icons::UiIcon::Power, &pal, act);
-    });
-    ctx.registry.register_area(&auto_icon);
-    auto_btn.set_child(Some(&auto_icon));
+    let auto_btn = auto_ib.button;
+    let auto_icon = auto_ib.icon.area;
+    auto_btn.set_halign(Align::End);
+    auto_btn.set_valign(Align::Center);
+    auto_btn.set_focusable(false);
+    auto_btn.set_focus_on_click(false);
+    auto_btn.set_sensitive(!app.borrow().setup_session.markers().is_empty());
     let app_ac = app.clone();
     auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
     edit_ctrl_row.append(&auto_btn);
-    edit_drawer.append(&edit_ctrl_row);
+    frame.zone_1.append(&edit_ctrl_row);
 
-    let edit_set_bar = gtk4::Box::new(Orientation::Horizontal, 6);
-    edit_set_bar.add_css_class("edit-set-bar");
-    edit_set_bar.set_halign(Align::Center);
-    edit_set_bar.set_visible(false);
-    let edit_reset_btn = Button::with_label("Reset to Song default");
-    edit_reset_btn.add_css_class("edit-set-action");
-    edit_reset_btn.set_focusable(false);
-    edit_reset_btn.set_focus_on_click(false);
-    edit_reset_btn.set_tooltip_text(Some(
-        "Discard this Preset Set's timeline override and restore the Song default",
-    ));
-    let app_rst = app.clone();
-    edit_reset_btn.connect_clicked(move |_| {
-        reset_active_set_timeline(&app_rst);
-    });
-    let edit_promote_btn = Button::with_label("Save as Song default");
-    edit_promote_btn.add_css_class("edit-set-promote");
-    edit_promote_btn.set_focusable(false);
-    edit_promote_btn.set_focus_on_click(false);
-    edit_promote_btn.set_visible(false);
-    edit_promote_btn.set_tooltip_text(Some(
-        "Promote this Preset Set's timeline to become the Song's official default",
-    ));
-    let app_prm = app.clone();
-    edit_promote_btn.connect_clicked(move |_| {
-        promote_active_set_timeline(&app_prm);
-    });
-    edit_set_bar.append(&edit_reset_btn);
-    edit_set_bar.append(&edit_promote_btn);
-    edit_drawer.append(&edit_set_bar);
     let edit_err_lbl = Label::builder()
         .label("")
         .xalign(0.5)
         .wrap(true)
         .visible(false)
         .build();
-    edit_err_lbl.add_css_class("pset-err-lbl");
-    edit_drawer.append(&edit_err_lbl);
+    kit::add_class(&edit_err_lbl, kit::UiClass::Banner);
+    kit::set_state(&edit_err_lbl, kit::UiState::Danger, true);
+    frame.zone_1.append(&edit_err_lbl);
+
+    // Zone 2: Scene Change Timestamp rows + full-width `+` button
     let sg_ord = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_sc = SizeGroup::new(SizeGroupMode::Horizontal);
     let sg_del = SizeGroup::new(SizeGroupMode::Horizontal);
     let ehdr = gtk4::Box::new(Orientation::Horizontal, 5);
     ehdr.set_margin_end(12);
     let o_h = Label::builder().label("#").xalign(1.0).build();
-    o_h.add_css_class("edit-hdr");
+    kit::add_class(&o_h, kit::UiClass::TextMicro);
     o_h.set_size_request(20, -1);
     sg_ord.add_widget(&o_h);
     ehdr.append(&o_h);
     let s_h = Label::builder().label("SCENE").xalign(0.5).build();
-    s_h.add_css_class("edit-hdr");
+    kit::add_class(&s_h, kit::UiClass::TextMicro);
     s_h.set_size_request(90, -1);
     sg_sc.add_widget(&s_h);
     ehdr.append(&s_h);
@@ -517,27 +530,41 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
         .xalign(0.5)
         .hexpand(true)
         .build();
-    t_h.add_css_class("edit-hdr");
+    kit::add_class(&t_h, kit::UiClass::TextMicro);
     ehdr.append(&t_h);
     let dsp = gtk4::Box::new(Orientation::Horizontal, 0);
-    dsp.set_size_request(22, -1);
+    dsp.set_size_request(18, -1);
     sg_del.add_widget(&dsp);
     ehdr.append(&dsp);
-    edit_drawer.append(&ehdr);
+    frame.zone_2.append(&ehdr);
+
     let edit_scroll = ScrolledWindow::new();
-    edit_scroll.add_css_class("edit-scroll");
     edit_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     edit_scroll.set_overlay_scrolling(true);
     edit_scroll.set_kinetic_scrolling(false);
     edit_scroll.set_propagate_natural_height(true);
-    edit_scroll.set_max_content_height(460);
+    if let Some((_, max_h)) = ToolbarDropdown::Edit.spec().scroll_bounds {
+        edit_scroll.set_max_content_height(max_h);
+    }
     edit_scroll.set_focusable(false);
     let edit_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
     edit_rows_box.set_margin_end(12);
     edit_scroll.set_child(Some(&edit_rows_box));
-    edit_drawer.append(&edit_scroll);
-    let add_btn = Button::with_label("+");
-    add_btn.add_css_class("edit-add");
+    frame.zone_2.append(&edit_scroll);
+
+    let add_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::Action,
+        kit::HelpSpec {
+            title: "Add scene switch",
+            shortcut: None,
+            body: Some("Insert a scene switch at the current playhead"),
+        },
+        &ctx,
+    );
+    let add_btn = add_ib.button;
+    add_btn.set_hexpand(true);
+    add_btn.set_halign(Align::Fill);
     add_btn.set_focusable(false);
     add_btn.set_focus_on_click(false);
     let app_add = app.clone();
@@ -551,7 +578,56 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
         });
         apply_markers(&app_add, ms, true);
     });
-    edit_drawer.append(&add_btn);
+    frame.zone_2.append(&add_btn);
+
+    // Zone 3 (bottom, behind hairline Divider): Reset Default / Save Default
+    let edit_set_bar = gtk4::Box::new(Orientation::Vertical, 6);
+    edit_set_bar.set_visible(false);
+    let z3_div = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&z3_div, kit::UiClass::Divider);
+    edit_set_bar.append(&z3_div);
+
+    let edit_set_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    edit_set_row.set_halign(Align::Center);
+    let edit_reset_btn = kit::action_btn(
+        "Reset Default",
+        None,
+        kit::ButtonVariant::Action,
+        Some(kit::HelpSpec {
+            title: "Reset Default",
+            shortcut: None,
+            body: Some("Discard this Preset Set timeline override and restore the Song default"),
+        }),
+        &ctx,
+    );
+    edit_reset_btn.set_focusable(false);
+    edit_reset_btn.set_focus_on_click(false);
+    let app_rst = app.clone();
+    edit_reset_btn.connect_clicked(move |_| {
+        reset_active_set_timeline(&app_rst);
+    });
+    let edit_promote_btn = kit::action_btn(
+        "Save Default",
+        None,
+        kit::ButtonVariant::Primary,
+        Some(kit::HelpSpec {
+            title: "Save Default",
+            shortcut: None,
+            body: Some("Save this Preset Set timeline as the Song default"),
+        }),
+        &ctx,
+    );
+    edit_promote_btn.set_focusable(false);
+    edit_promote_btn.set_focus_on_click(false);
+    edit_promote_btn.set_visible(false);
+    let app_prm = app.clone();
+    edit_promote_btn.connect_clicked(move |_| {
+        promote_active_set_timeline(&app_prm);
+    });
+    edit_set_row.append(&edit_reset_btn);
+    edit_set_row.append(&edit_promote_btn);
+    edit_set_bar.append(&edit_set_row);
+    frame.zone_2.append(&edit_set_bar);
 
     let mut a = app.borrow_mut();
     a.auto_btn = Some(auto_btn);
