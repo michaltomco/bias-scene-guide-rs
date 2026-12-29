@@ -10,27 +10,10 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .seg-btn.seg-on { background: #ea9e24; color: #141414; }
 .auto-btn.auto-unlinked { opacity: 0.45; }
 .song-btn.songs-open { background: #262626; border-color: #ea9e24; color: #ea9e24; }
-.song-row { background: #222222; border: 1px solid transparent; border-radius: 6px; padding: 6px 8px; }
-.song-row:hover { background: #2c2c2c; }
-.song-row.song-row-on { background: rgba(234, 158, 36, 0.12); border-color: rgba(234, 158, 36, 0.55); }
 .song-row-title { font: 600 12px sans-serif; color: #efefef; }
 .song-row-dur { font: 600 11px monospace; color: #888888; }
 .song-pill { font: 700 10px sans-serif; border-radius: 4px; padding: 1px 5px; background: #2d2d2d; color: #b0b0b0; }
 .song-pill-warn { background: rgba(234, 158, 36, 0.18); color: #f6b84a; }
-.song-link-btn { background: #2c2c2c; color: #ea9e24; border-radius: 6px; font: 600 11px sans-serif; min-height: 26px; padding: 4px 8px; }
-.song-link-btn:hover { background: #383838; color: #f5b342; }
-.song-presets-sub { background: #161616; border: 1px solid #2e2e2e; border-radius: 6px; padding: 6px 8px; margin-left: 8px; }
-.song-sub-item { background: #222222; border: 1px solid transparent; border-radius: 5px; padding: 4px 7px; min-height: 24px; }
-.song-sub-item:hover { background: #2c2c2c; }
-.song-sub-item.song-row-on { background: rgba(234, 158, 36, 0.12); border-color: rgba(234, 158, 36, 0.55); }
-.song-sub-new { color: #ea9e24; font: 600 11px sans-serif; }
-.pset-row-box { background: transparent; }
-.pset-sel-row { background: #222222; border: 1px solid #323232; border-radius: 6px; padding: 4px 6px; }
-.pset-avail-row { background: #1e1e1e; border: 1px solid #2b2b2b; border-radius: 6px; padding: 4px 6px; }
-.pset-range-pill { font: 700 10px monospace; border-radius: 4px; padding: 1px 5px; background: rgba(234, 158, 36, 0.18); color: #f6b84a; }
-.pset-order-btn { background: #2c2c2c; color: #cfcfcf; border-radius: 4px; font: 700 11px sans-serif; min-width: 22px; min-height: 22px; padding: 0 4px; }
-.pset-order-btn:hover { background: #3c3c3c; color: #ffffff; }
-.pset-order-btn:disabled { opacity: 0.35; }
 .pset-err-lbl { font: 600 11px sans-serif; color: #f08a86; }
 .preset-hint { font: 10px sans-serif; color: #9a9a9a; }
 .tcode { font: 600 11px monospace; color: #888888; }
@@ -241,19 +224,6 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-btn.loop-panel-on:hover { background: #f0ab3a; color: #141414; }
 .tuner-btn.tuner-on { background: #ea9e24; color: #141414; }
 .tuner-btn.tuner-on:hover { background: #f0ab3a; color: #141414; }
-.song-add-btn.stem-running { background: rgba(234, 158, 36, 0.16); border-style: solid; border-color: rgba(234, 158, 36, 0.65); color: #f5b342; }
-.stem-dialog { background: #191919; color: #efefef; }
-.stem-progress trough { background: #262626; border-radius: 5px; min-height: 10px; }
-.stem-progress progress { background: #ea9e24; border-radius: 5px; min-height: 10px; }
-.stem-progress.stem-ok progress { background: #3dc775; }
-.stem-progress.stem-err progress { background: #eb5752; }
-.stem-log-scroll { background: #121212; border: 1px solid #2e2e2e; border-radius: 6px; }
-.stem-log { font: 11px monospace; color: #a8a8a8; padding: 6px 8px; }
-.stem-primary-btn { background: #ea9e24; color: #141414; border-radius: 6px; font: 700 12px sans-serif; min-height: 28px; padding: 0 12px; }
-.stem-primary-btn:hover { background: #f0ab3a; color: #141414; }
-.stem-primary-btn:disabled { background: #2c2c2c; color: #666666; }
-.stem-cancel-btn { background: rgba(235, 87, 82, 0.18); color: #f08a86; border-radius: 6px; font: 700 12px sans-serif; min-height: 28px; padding: 0 12px; }
-.stem-cancel-btn:hover { background: rgba(235, 87, 82, 0.30); color: #ffffff; }
 .sound-row.vol-muted .vol-scale highlight { background: #555555; }
 .sound-row.sound-row-disabled .vol-scale highlight { background: #555555; }
 .practice-rec-btn { background: #2c2020; border: 1px solid #4d2c2c; color: #f08a86; border-radius: 8px; min-width: 44px; min-height: 30px; padding: 0 8px; font: 700 11px sans-serif; margin-left: 3px; }

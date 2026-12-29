@@ -210,11 +210,13 @@ pub fn run(
         app_settings_btn: None,
         app_settings_icon: None,
         app_settings_drawer: None,
+        songs_sheet: None,
         songs_drawer: None,
         songs_scroll: None,
         songs_rows_box: None,
         songs_link_box: None,
         songs_add_btn: None,
+        songs_add_lbl: None,
         playlists_tab: PlaylistsTabState::new(),
         routines: RoutinesUiState::new(prefs.last_routine_id.clone(), prefs.routine_cue_chime),
         stem_runner: StemRunner::new(),
@@ -224,6 +226,7 @@ pub fn run(
         stem_stage: String::new(),
         stem_log_lines: Vec::new(),
         stem_last_finished: None,
+        stem_modal_open: false,
         stem_dialog: None,
         play_btn: None,
         play_icon: None,
@@ -530,6 +533,10 @@ pub fn run(
         let shift = state.contains(ModifierType::SHIFT_MASK);
         let k = keyval.to_lower();
         if k == Key::Escape {
+            if app_k.borrow().stem_modal_open {
+                close_stem_dialog(&app_k);
+                return glib::Propagation::Stop;
+            }
             if app_k.borrow().routines.summary.is_some() {
                 dismiss_session_summary(&app_k);
                 return glib::Propagation::Stop;
@@ -602,7 +609,9 @@ pub fn run(
                 return glib::Propagation::Stop;
             }
             if a_snap.2 {
-                set_songs_open(&app_k, false);
+                if !pop_songs_sheet_view(&app_k) {
+                    set_songs_open(&app_k, false);
+                }
                 return glib::Propagation::Stop;
             }
             if a_snap.4 && !a_snap.5 {
@@ -804,8 +813,9 @@ pub fn run(
                 let _ = crate::instrument_audio::set_stream_mute(id, false);
             }
             a.stem_runner.cancel();
-            if let Some(ref d) = a.stem_dialog {
-                d.win.set_visible(false);
+            a.stem_modal_open = false;
+            if let Some(ref host) = a.shell_ui.sheet_host {
+                host.dismiss();
             }
             stop_count_in_ui_timer(&mut a);
             a.player.stop_and_close();
