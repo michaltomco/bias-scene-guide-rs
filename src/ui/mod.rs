@@ -1,7 +1,6 @@
 mod build_player;
 pub(crate) mod css;
 mod dropdowns;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod edit_drawer;
 #[allow(clippy::disallowed_methods)] // Permanent UI kit implementation seam.
 pub(crate) mod kit;
@@ -9,11 +8,9 @@ pub(crate) mod kit;
 mod legacy_css;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod licks;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod looper;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod playlists_tab;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod practice_rec;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recall;
@@ -30,7 +27,6 @@ mod stem_dialog;
 mod tabs_drawer;
 mod timeline;
 mod transport;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tuner_view;
 
 use build_player::*;
@@ -224,34 +220,6 @@ struct RecUiWidgets {
     scene_picker_list: Option<gtk4::Box>,
     meter_da: Option<DrawingArea>,
     meter_state: Rc<RefCell<(f64, f64)>>,
-}
-
-const SCENE_COLORS: [(f64, f64, f64); 17] = [
-    (0.24, 0.24, 0.24), // 0: inactive
-    (0.92, 0.62, 0.14), // 1: amber     #eb9e24
-    (0.88, 0.46, 0.34), // 2: coral     #e07557
-    (0.36, 0.74, 0.72), // 3: teal      #5cbdb8
-    (0.92, 0.34, 0.32), // 4: red       #eb5752
-    (0.58, 0.78, 0.32), // 5: lime      #94c752
-    (0.36, 0.58, 0.94), // 6: sky       #5c94f0
-    (0.72, 0.48, 0.92), // 7: lavender  #b87aeb
-    (0.94, 0.80, 0.26), // 8: yellow    #f0cc42
-    (0.92, 0.44, 0.70), // 9: pink      #eb70b3
-    (0.28, 0.82, 0.58), // 10: mint     #47d194
-    (0.96, 0.54, 0.24), // 11: tangerine #f58a3d
-    (0.50, 0.66, 0.86), // 12: steel    #80a8db
-    (0.84, 0.66, 0.44), // 13: sand     #d6a870
-    (0.54, 0.86, 0.88), // 14: aqua     #8adbdf
-    (0.80, 0.40, 0.52), // 15: rose     #cc6685
-    (0.66, 0.84, 0.58), // 16: sage     #a8d694
-];
-
-fn scene_color(scene: i32) -> (f64, f64, f64) {
-    if (1..=song_catalog::MAX_SCENES).contains(&scene) {
-        SCENE_COLORS[scene as usize]
-    } else {
-        SCENE_COLORS[0]
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -665,17 +633,19 @@ pub struct App {
     practice_bias_banner: Option<gtk4::Box>,
     practice_pass_pills_box: Option<gtk4::Box>,
     practice_new_pass_btn: Option<Button>,
-    practice_clear_btn: Option<Button>,
+    practice_new_pass_lbl: Option<Label>,
+    practice_clear_btn: Option<kit::ConfirmButton>,
     practice_empty_lbl: Option<Label>,
     practice_plots_box: Option<gtk4::Box>,
     practice_waveform_da: Option<DrawingArea>,
     practice_lollipop_da: Option<DrawingArea>,
     practice_overview_da: Option<DrawingArea>,
     practice_review_btn: Option<Button>,
-    practice_solo_mix_btn: Option<Button>,
-    practice_solo_both_btn: Option<Button>,
-    practice_solo_rec_btn: Option<Button>,
+    practice_review_icon: Option<kit::IconView>,
+    practice_review_lbl: Option<Label>,
+    practice_solo_group: Option<kit::SegmentedGroup<crate::practice_rec::SoloMode>>,
     practice_mute_rec_btn: Option<Button>,
+    practice_mute_rec_icon: Option<kit::IconView>,
     practice_ab_mix_lbl: Option<Label>,
     practice_ab_scale: Option<Scale>,
     practice_lat_val_lbl: Option<Label>,
@@ -2442,7 +2412,20 @@ fn render_song_info(
         let drawer = toolbar_dropdown_widgets(&app.borrow(), dd).1;
         if let Some(d) = drawer {
             let spec = dd.spec();
-            configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align);
+            if OverlayId::from_toolbar_dropdown(dd).tier()
+                == crate::toolbar_dropdowns::OverlayTier::Tier2Sheet
+            {
+                d.set_halign(gtk_halign_for_dropdown(spec.align));
+                d.set_valign(Align::Start);
+                if spec.width > 0 {
+                    d.set_size_request(spec.width, -1);
+                }
+                d.set_visible(false);
+                card_overlay.add_overlay(&d);
+                card_overlay.set_measure_overlay(&d, false);
+            } else {
+                configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align);
+            }
         }
     }
     // Mount floating sub-menus AFTER parent popovers so they stack above them in Z-order.
@@ -2614,24 +2597,15 @@ mod tests {
 
     #[test]
     fn test_scene_color_16_palette_and_css_coverage() {
-        // Scenes 1..=4 preserve original RGB triples
-        assert_eq!(scene_color(0), (0.24, 0.24, 0.24));
-        assert_eq!(scene_color(1), (0.92, 0.62, 0.14));
-        assert_eq!(scene_color(2), (0.88, 0.46, 0.34));
-        assert_eq!(scene_color(3), (0.36, 0.74, 0.72));
-        assert_eq!(scene_color(4), (0.92, 0.34, 0.32));
-        // Out of range falls back to inactive gray
-        assert_eq!(scene_color(-1), scene_color(0));
-        assert_eq!(scene_color(17), scene_color(0));
-
+        let dark = crate::theme::ThemePalette::dark();
         // All 16 scene colors are distinct and bright enough for dark UI
-        for i in 1..=16 {
-            let ci = scene_color(i);
+        for i in 1..=16usize {
+            let ci = dark.scenes[i - 1].rgb();
             assert!(ci.0.max(ci.1).max(ci.2) >= 0.65, "scene {i} color too dark");
-            for j in (i + 1)..=16 {
+            for j in (i + 1)..=16usize {
                 assert_ne!(
                     ci,
-                    scene_color(j),
+                    dark.scenes[j - 1].rgb(),
                     "scene {i} and {j} share identical color"
                 );
             }
