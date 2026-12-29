@@ -1260,7 +1260,7 @@ pub(super) fn rebuild_rec_takes(app: &Rc<RefCell<App>>) {
             Some(kit::HelpSpec {
                 title: "Delete Take",
                 shortcut: None,
-                body: Some("Click again within 4s to permanently delete this take."),
+                body: None,
             }),
             &ctx,
             move || {
@@ -2273,7 +2273,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         Some(kit::HelpSpec {
             title: "Count-In",
             shortcut: None,
-            body: Some("Plays lead-in click beats before recording starts."),
+            body: Some("Plays click beats before recording starts."),
         }),
         &ctx,
         move |active| {

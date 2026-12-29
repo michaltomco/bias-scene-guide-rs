@@ -24,7 +24,7 @@ const PLAY_PLAYLIST_HELP: kit::HelpSpec = kit::HelpSpec {
 const DELETE_PLAYLIST_HELP: kit::HelpSpec = kit::HelpSpec {
     title: "Delete Playlist",
     shortcut: None,
-    body: Some("Click twice to confirm deletion."),
+    body: None,
 };
 
 const PLAY_FROM_SONG_HELP: kit::HelpSpec = kit::HelpSpec {

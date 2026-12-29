@@ -443,7 +443,7 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
         Some(kit::HelpSpec {
             title: "Clear buffer",
             shortcut: None,
-            body: Some("Click twice to discard captured audio"),
+            body: Some("Discard captured audio"),
         }),
         &ctx,
         move || on_recall_clear_confirmed(&app_cb),

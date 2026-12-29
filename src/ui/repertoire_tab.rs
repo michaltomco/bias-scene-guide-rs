@@ -104,10 +104,22 @@ pub(super) fn quick_queue_label(count: usize) -> String {
 }
 
 pub(super) fn set_btn_label_text(btn: &impl IsA<Button>, text: &str) {
-    if let Some(child) = btn.child()
-        && let Ok(lbl) = child.downcast::<Label>()
-    {
+    let Some(child) = btn.child() else {
+        return;
+    };
+    if let Ok(lbl) = child.clone().downcast::<Label>() {
         lbl.set_text(text);
+        return;
+    }
+    if let Ok(bx) = child.downcast::<gtk4::Box>() {
+        let mut cur = bx.first_child();
+        while let Some(w) = cur {
+            if let Ok(lbl) = w.clone().downcast::<Label>() {
+                lbl.set_text(text);
+                return;
+            }
+            cur = w.next_sibling();
+        }
     }
 }
 

@@ -1557,6 +1557,7 @@ pub(super) fn build_player(
         },
         &ctx,
     );
+    kit::set_state(&tuner_ref_minus_ib.button, kit::UiState::Compact, true);
     let app_trm = app.clone();
     tuner_ref_minus_ib.button.connect_clicked(move |_| {
         let hz = app_trm.borrow().tuner_a4_hz - 1.0;
@@ -1594,6 +1595,7 @@ pub(super) fn build_player(
         },
         &ctx,
     );
+    kit::set_state(&tuner_ref_plus_ib.button, kit::UiState::Compact, true);
     let app_trp = app.clone();
     tuner_ref_plus_ib.button.connect_clicked(move |_| {
         let hz = app_trp.borrow().tuner_a4_hz + 1.0;
