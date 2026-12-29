@@ -157,7 +157,6 @@ const PLAYER_CARD_MAX_WIDTH: i32 = 780;
 #[derive(Default)]
 struct ShellUiWidgets {
     player_card: Option<gtk4::Box>,
-    songs_chev: Option<kit::IconView>,
     transpose_reset_btn: Option<Button>,
     bias_preset_chip: Option<Label>,
     compact_overflow_btn: Option<Button>,
@@ -2024,18 +2023,13 @@ fn render_song_info(
     // 36px Header: Recall Buffer (start) | Ellipsized Song (center) | Help pill + Practice Hub + App Settings gear (end)
     let songs_btn = Button::new();
     kit::add_class(&songs_btn, kit::UiClass::BtnGhost);
-    let songs_btn_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    songs_btn_row.set_valign(Align::Center);
     let songs_title_lbl = Label::builder()
         .label(&song.title)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .max_width_chars(32)
         .build();
     kit::add_class(&songs_title_lbl, kit::UiClass::HeaderTitle);
-    let songs_chev = kit::IconView::new(icons::UiIcon::ChevronDown, 12, &ctx.registry);
-    songs_btn_row.append(&songs_title_lbl);
-    songs_btn_row.append(&songs_chev.area);
-    songs_btn.set_child(Some(&songs_btn_row));
+    songs_btn.set_child(Some(&songs_title_lbl));
     songs_btn.set_halign(Align::Center);
     songs_btn.set_focusable(false);
     songs_btn.set_focus_on_click(false);
@@ -2428,7 +2422,6 @@ fn render_song_info(
 
     {
         let mut a = app.borrow_mut();
-        a.shell_ui.songs_chev = Some(songs_chev);
         a.shell_ui.sheet_host = Some(sheet_host);
         a.shell_ui.top_dock = Some(top_dock);
         a.shell_ui.help_mode_switch = Some(help_mode_sw);

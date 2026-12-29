@@ -38,13 +38,6 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
     if let Some(ref btn) = a.songs_btn {
         kit::set_state(btn, kit::UiState::Open, open);
     }
-    if let Some(ref chev) = a.shell_ui.songs_chev {
-        chev.set_icon(if open {
-            icons::UiIcon::Up
-        } else {
-            icons::UiIcon::ChevronDown
-        });
-    }
 }
 
 pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
