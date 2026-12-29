@@ -840,6 +840,44 @@ pub fn draw_scene_semaphore_dot(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecSceneDotState {
+    Selected,
+    HasMain,
+    HasTake,
+    Empty,
+}
+
+pub fn draw_rec_scene_dot(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    scene_col: ThemeColor,
+    on_scene_col: ThemeColor,
+    state: RecSceneDotState,
+) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    if state == RecSceneDotState::Selected {
+        rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 4.0);
+        set_color(cr, scene_col, 1.0);
+        let _ = cr.fill();
+        set_color(cr, on_scene_col, 0.92);
+        cr.arc(cx, cy, 2.6, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    } else {
+        let (alpha, radius) = match state {
+            RecSceneDotState::HasMain => (0.95, (w.min(h) * 0.24).clamp(4.0, 5.2)),
+            RecSceneDotState::HasTake => (0.62, (w.min(h) * 0.23).clamp(3.8, 5.0)),
+            RecSceneDotState::Empty | RecSceneDotState::Selected => {
+                (0.34, (w.min(h) * 0.21).clamp(3.5, 4.6))
+            }
+        };
+        set_color(cr, scene_col, alpha);
+        cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+}
+
 pub fn draw_numbered_scene_dot(
     cr: &Context,
     w: f64,

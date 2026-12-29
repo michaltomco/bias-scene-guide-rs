@@ -248,6 +248,135 @@ pub fn probe_ffprobe_duration_s(path: &Path) -> Result<f64, String> {
     Ok(dur)
 }
 
+const OVERVIEW_SAMPLE_RATE: u32 = 8_000;
+
+fn decode_waveform_via_ffmpeg(
+    path: &Path,
+    duration_hint_s: f64,
+    bins: usize,
+) -> Result<audio_codec::WaveformPeaks, String> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-f", "f32le", "-ac", "2", "-ar", "8000", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_parent_death_sigterm(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ffmpeg waveform launch failed: {e}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "ffmpeg waveform stdout missing".to_string())?;
+    let mut stderr = child.stderr.take();
+
+    let est_frames = if duration_hint_s.is_finite() && duration_hint_s > 0.0 {
+        (duration_hint_s * OVERVIEW_SAMPLE_RATE as f64).round() as u64
+    } else {
+        0
+    };
+    let mut binner = audio_codec::StreamingWaveformBinner::new(bins, est_frames);
+    let mut raw = vec![0u8; 32 * 1024];
+    let mut byte_tail: Vec<u8> = Vec::new();
+    let mut samples: Vec<f32> = Vec::new();
+
+    loop {
+        let n = loop {
+            match stdout.read(&mut raw) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("ffmpeg waveform read error: {e}"));
+                }
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        let slice = if byte_tail.is_empty() {
+            &raw[..n]
+        } else {
+            byte_tail.extend_from_slice(&raw[..n]);
+            byte_tail.as_slice()
+        };
+        let full_bytes = (slice.len() / 8) * 8;
+        samples.clear();
+        samples.reserve(full_bytes / 4);
+        for &chunk in slice[..full_bytes].as_chunks::<4>().0 {
+            samples.push(f32::from_le_bytes(chunk));
+        }
+        binner.push_interleaved_stereo(&samples);
+        if full_bytes < slice.len() {
+            let rem = slice[full_bytes..].to_vec();
+            byte_tail = rem;
+        } else {
+            byte_tail.clear();
+        }
+    }
+
+    drop(stdout);
+    let mut stderr_text = String::new();
+    if let Some(ref mut se) = stderr {
+        let _ = se.read_to_string(&mut stderr_text);
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("ffmpeg waveform wait failed: {e}"))?;
+    if !status.success() {
+        let detail = stderr_text.trim();
+        return if detail.is_empty() {
+            Err(format!("ffmpeg waveform exited with {status}"))
+        } else {
+            Err(format!("ffmpeg waveform exited with {status}: {detail}"))
+        };
+    }
+    Ok(binner.finish())
+}
+
+/// Extract normalized overview waveform peaks from an audio file without buffering
+/// full-song PCM in memory. Uses 8 kHz `ffmpeg` decoding first, with pure-Rust
+/// FLAC/WAV fallbacks if `ffmpeg` is unavailable.
+pub fn compute_audio_file_waveform_peaks(
+    path: &Path,
+    duration_hint_s: f64,
+    bins: usize,
+) -> Result<audio_codec::WaveformPeaks, String> {
+    if bins == 0 {
+        return Ok(audio_codec::WaveformPeaks::default());
+    }
+    match decode_waveform_via_ffmpeg(path, duration_hint_s, bins) {
+        Ok(peaks) => Ok(peaks),
+        Err(ffmpeg_err) => {
+            let ext = path_ext_lower(path);
+            if ext == "flac"
+                && let Ok(Some(mut stream)) = FlacStereoStream::try_open_48k_stereo(path)
+            {
+                let est = if duration_hint_s.is_finite() && duration_hint_s > 0.0 {
+                    (duration_hint_s * SAMPLE_RATE as f64).round() as u64
+                } else {
+                    0
+                };
+                let mut binner = audio_codec::StreamingWaveformBinner::new(bins, est);
+                while let Some(chunk) = stream.next_chunk(STREAM_CHUNK_FRAMES)? {
+                    binner.push_interleaved_stereo(&chunk);
+                }
+                return Ok(binner.finish());
+            }
+            if ext == "wav"
+                && let Ok(pcm) = audio_codec::decode_wav_stereo_f32(path)
+            {
+                return Ok(audio_codec::compute_waveform_peaks(&pcm, bins));
+            }
+            Err(ffmpeg_err)
+        }
+    }
+}
+
 /// Consolidated `LickAudioDecoder` adapter using pure-Rust `audio_codec` first
 /// and falling back to parent-death-safe `ffmpeg` / `ffprobe`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -620,5 +749,34 @@ exit 7
                 "expected stderr detail in '{err}'"
             );
         });
+    }
+
+    #[test]
+    fn compute_audio_file_waveform_peaks_decodes_wav_and_normalizes() {
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tmp_dir("wf-peaks");
+        let wav_path = dir.join("tone.wav");
+        let mut samples = Vec::with_capacity(4800 * 2);
+        for i in 0..4800 {
+            let v = if i < 1200 {
+                0
+            } else {
+                (((i as f64) * 0.08).sin() * 20_000.0) as i16
+            };
+            samples.push(v);
+            samples.push(v);
+        }
+        fs::write(
+            &wav_path,
+            audio_codec::encode_wav_stereo_i16(&samples, SAMPLE_RATE),
+        )
+        .expect("write wav");
+        let peaks = compute_audio_file_waveform_peaks(&wav_path, 0.1, 32).expect("wf peaks");
+        assert_eq!(peaks.peaks.len(), 32);
+        assert_eq!(peaks.rms.len(), 32);
+        let max_p = peaks.peaks.iter().copied().fold(0.0f32, f32::max);
+        assert!(max_p > 0.9, "expected normalized peak > 0.9, got {max_p}");
+        assert!(peaks.peaks[0] < 0.05, "expected leading silence");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

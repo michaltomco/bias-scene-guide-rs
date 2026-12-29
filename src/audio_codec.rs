@@ -84,6 +84,164 @@ pub fn compute_waveform_peaks(stereo_interleaved: &[f32], bins: usize) -> Wavefo
     WaveformPeaks { peaks, rms }
 }
 
+struct SubBlock {
+    start_frame: u64,
+    count: u64,
+    peak: f32,
+    sum_sq: f64,
+}
+
+/// Memory-bounded streaming waveform binner computing normalized peak/RMS bins
+/// without buffering full-song PCM in memory.
+pub struct StreamingWaveformBinner {
+    bins: usize,
+    sub_frames: u64,
+    max_blocks: usize,
+    blocks: Vec<SubBlock>,
+    total_frames: u64,
+    cur_start: u64,
+    cur_count: u64,
+    cur_peak: f32,
+    cur_sum_sq: f64,
+}
+
+impl StreamingWaveformBinner {
+    pub fn new(bins: usize, estimated_total_frames: u64) -> Self {
+        let max_blocks = (bins.saturating_mul(8)).max(64);
+        let sub_frames = if bins == 0 {
+            1
+        } else if estimated_total_frames > 0 {
+            (estimated_total_frames / max_blocks as u64).clamp(1, 256)
+        } else {
+            1
+        };
+        Self {
+            bins,
+            sub_frames,
+            max_blocks,
+            blocks: Vec::new(),
+            total_frames: 0,
+            cur_start: 0,
+            cur_count: 0,
+            cur_peak: 0.0,
+            cur_sum_sq: 0.0,
+        }
+    }
+
+    fn compact_blocks(&mut self) {
+        let mut merged = Vec::with_capacity(self.blocks.len().div_ceil(2));
+        let mut it = std::mem::take(&mut self.blocks).into_iter();
+        while let Some(a) = it.next() {
+            if let Some(b) = it.next() {
+                merged.push(SubBlock {
+                    start_frame: a.start_frame,
+                    count: a.count + b.count,
+                    peak: a.peak.max(b.peak),
+                    sum_sq: a.sum_sq + b.sum_sq,
+                });
+            } else {
+                merged.push(a);
+            }
+        }
+        self.blocks = merged;
+        self.sub_frames = self.sub_frames.saturating_mul(2);
+    }
+
+    pub fn push_interleaved_stereo(&mut self, stereo: &[f32]) {
+        if self.bins == 0 {
+            return;
+        }
+        for &[l, r] in stereo.as_chunks::<2>().0 {
+            let frame_pk = l.abs().max(r.abs());
+            if frame_pk > self.cur_peak {
+                self.cur_peak = frame_pk;
+            }
+            let mono = 0.5 * (l + r) as f64;
+            self.cur_sum_sq += mono * mono;
+            self.cur_count += 1;
+            self.total_frames += 1;
+            if self.cur_count >= self.sub_frames {
+                self.blocks.push(SubBlock {
+                    start_frame: self.cur_start,
+                    count: self.cur_count,
+                    peak: self.cur_peak,
+                    sum_sq: self.cur_sum_sq,
+                });
+                self.cur_start = self.total_frames;
+                self.cur_count = 0;
+                self.cur_peak = 0.0;
+                self.cur_sum_sq = 0.0;
+                if self.blocks.len() >= self.max_blocks {
+                    self.compact_blocks();
+                }
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> WaveformPeaks {
+        if self.cur_count > 0 {
+            self.blocks.push(SubBlock {
+                start_frame: self.cur_start,
+                count: self.cur_count,
+                peak: self.cur_peak,
+                sum_sq: self.cur_sum_sq,
+            });
+        }
+        if self.bins == 0 {
+            return WaveformPeaks::default();
+        }
+        if self.total_frames == 0 || self.blocks.is_empty() {
+            return WaveformPeaks {
+                peaks: vec![0.0; self.bins],
+                rms: vec![0.0; self.bins],
+            };
+        }
+        let mut peaks = vec![0.0f32; self.bins];
+        let mut rms = vec![0.0f32; self.bins];
+        let mut max_pk = 0.0f32;
+        let mut j = 0usize;
+        for b in 0..self.bins {
+            let f0 = (b as u64 * self.total_frames) / self.bins as u64;
+            let f1 = (((b + 1) as u64 * self.total_frames) / self.bins as u64)
+                .max(f0 + 1)
+                .min(self.total_frames);
+            while j < self.blocks.len() && self.blocks[j].start_frame + self.blocks[j].count <= f0 {
+                j += 1;
+            }
+            let mut pk = 0.0f32;
+            let mut sum_sq = 0.0f64;
+            let mut cnt = 0u64;
+            let mut k = j;
+            while k < self.blocks.len() && self.blocks[k].start_frame < f1 {
+                let blk = &self.blocks[k];
+                if blk.peak > pk {
+                    pk = blk.peak;
+                }
+                sum_sq += blk.sum_sq;
+                cnt += blk.count;
+                k += 1;
+            }
+            peaks[b] = pk;
+            if cnt > 0 {
+                rms[b] = (sum_sq / cnt as f64).sqrt() as f32;
+            }
+            if pk > max_pk {
+                max_pk = pk;
+            }
+        }
+        if max_pk > 1e-6 {
+            let inv = 1.0 / max_pk;
+            for p in &mut peaks {
+                *p = (*p * inv).clamp(0.0, 1.0);
+            }
+            for r in &mut rms {
+                *r = (*r * inv).clamp(0.0, 1.0);
+            }
+        }
+        WaveformPeaks { peaks, rms }
+    }
+}
+
 /// Probe total duration in seconds from a FLAC file's STREAMINFO header.
 pub fn probe_flac_duration_s(path: &Path) -> Result<f64, String> {
     let reader = claxon::FlacReader::open(path)
@@ -917,5 +1075,58 @@ mod tests {
         assert!((wp.peaks[1] - 0.0).abs() < 1e-6);
         assert!((wp.rms[0]).abs() < 1e-6);
         assert!((wp.rms[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn streaming_waveform_binner_matches_batch_and_handles_edge_cases() {
+        let mut b_zero = StreamingWaveformBinner::new(0, 100);
+        b_zero.push_interleaved_stereo(&[0.5, 0.5]);
+        assert_eq!(b_zero.finish(), WaveformPeaks::default());
+
+        let b_empty = StreamingWaveformBinner::new(4, 0);
+        let empty = b_empty.finish();
+        assert_eq!(empty.peaks, vec![0.0; 4]);
+        assert_eq!(empty.rms, vec![0.0; 4]);
+
+        let frames = 2048usize;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let (l, r) = if i < 512 {
+                (0.25, 0.25)
+            } else if i < 1024 {
+                (0.5, -0.5)
+            } else if i < 1536 {
+                (0.0, 0.0)
+            } else {
+                let s = ((i as f32) * 0.1).sin() * 0.4;
+                (s, s)
+            };
+            pcm.push(l);
+            pcm.push(r);
+        }
+        let batch = compute_waveform_peaks(&pcm, 16);
+        for est in [frames as u64, 64, 1_000_000] {
+            let mut binner = StreamingWaveformBinner::new(16, est);
+            for chunk in pcm.chunks(130) {
+                binner.push_interleaved_stereo(chunk);
+            }
+            let streamed = binner.finish();
+            assert_eq!(streamed.peaks.len(), 16);
+            assert_eq!(streamed.rms.len(), 16);
+            for i in 0..16 {
+                assert!(
+                    (streamed.peaks[i] - batch.peaks[i]).abs() <= 0.02,
+                    "est={est} bin={i} peak mismatch: {} vs {}",
+                    streamed.peaks[i],
+                    batch.peaks[i]
+                );
+                assert!(
+                    (streamed.rms[i] - batch.rms[i]).abs() <= 0.02,
+                    "est={est} bin={i} rms mismatch: {} vs {}",
+                    streamed.rms[i],
+                    batch.rms[i]
+                );
+            }
+        }
     }
 }

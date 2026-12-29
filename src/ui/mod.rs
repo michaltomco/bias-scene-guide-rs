@@ -130,6 +130,7 @@ use std::time::Instant;
 thread_local! {
     static WATCH_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static INST_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    static TIMELINE_WF_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static BIAS_ROUTE_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static REC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
@@ -139,8 +140,9 @@ thread_local! {
 }
 
 const TIMELINE_PAD: f64 = 5.5;
-const BAR_Y: f64 = 5.5;
-const BAR_H: f64 = 11.0;
+const BAR_Y: f64 = 4.0;
+const BAR_H: f64 = 48.0; // Half of recording WaveformWidget height (96px)
+const BAR_RADIUS: f64 = 6.0;
 const SEEK_STEP: f64 = 5.0;
 const VOL_STEP: f64 = 5.0;
 const LOOP_SPEED_STEP_PCT: f64 = 5.0;
@@ -459,6 +461,7 @@ pub struct App {
     mix_icon: Option<DrawingArea>,
     mix_drawer: Option<gtk4::Box>,
     timeline: Option<DrawingArea>,
+    timeline_wf: TimelineWaveformState,
     tl_hover_lbl: Option<Label>,
     time_cur: Option<Label>,
     count_in_lbl: Option<Label>,

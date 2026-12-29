@@ -130,6 +130,7 @@ pub(super) fn execute_playback_plan_borrowed(
                     a.mix_inst = mix_mode.strip_prefix("no_").unwrap_or(mix_mode).to_string();
                 }
                 a.player.set_mode(mix_mode);
+                sync_timeline_waveform_borrowed(a);
             }
             PlaybackEffect::MpvSetVolume { volume } => {
                 a.player.set_volume(*volume);

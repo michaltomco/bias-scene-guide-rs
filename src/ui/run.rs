@@ -113,6 +113,21 @@ pub fn run(
         }
     });
 
+    let (tl_wf_tx, tl_wf_rx) = std::sync::mpsc::channel::<TimelineWaveformResult>();
+    let tl_wf_pending = Arc::new(AtomicBool::new(false));
+    let tl_wf_pending_tx = tl_wf_pending.clone();
+    let init_tl_wf_worker = TimelineWaveformWorker::new(move |res| {
+        let _ = tl_wf_tx.send(res);
+        if !tl_wf_pending_tx.swap(true, Ordering::AcqRel) {
+            glib::idle_add_once(|| {
+                let cb = TIMELINE_WF_DRAIN.with(|s| s.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+        }
+    });
+
     let app = Rc::new(RefCell::new(App {
         win: win.clone(),
         main_loop: main_loop.clone(),
@@ -217,6 +232,7 @@ pub fn run(
         mix_icon: None,
         mix_drawer: None,
         timeline: None,
+        timeline_wf: TimelineWaveformState::new(init_tl_wf_worker),
         tl_hover_lbl: None,
         time_cur: None,
         count_in_lbl: None,
@@ -1055,6 +1071,17 @@ pub fn run(
     });
     INST_DRAIN.with(|s| *s.borrow_mut() = Some(inst_drain));
 
+    let app_tlwf = app.clone();
+    let tl_wf_pending_d = tl_wf_pending;
+    let tl_wf_drain: Rc<dyn Fn()> = Rc::new(move || {
+        tl_wf_pending_d.store(false, Ordering::Release);
+        while let Ok(res) = tl_wf_rx.try_recv() {
+            let mut a = app_tlwf.borrow_mut();
+            apply_timeline_waveform_result(&mut a, res);
+        }
+    });
+    TIMELINE_WF_DRAIN.with(|s| *s.borrow_mut() = Some(tl_wf_drain));
+
     // Background BIAS FX 2 status watcher -> instant GTK main-thread wakeup via idle_add_once.
     enum BiasWatchMsg {
         State(BiasWinState),
@@ -1259,6 +1286,7 @@ pub fn run(
             "practice" => show_toolbar_dropdown(&app, ToolbarDropdown::Practice, true),
             "practice-hub" => show_toolbar_dropdown(&app, ToolbarDropdown::PracticeHub, true),
             "recall" => show_toolbar_dropdown(&app, ToolbarDropdown::Recall, true),
+            "rec" | "recording" => set_rec_open(&app, true),
             _ => {}
         }
     }

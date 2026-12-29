@@ -280,7 +280,7 @@ pub(super) fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
 }
 
 pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
-    let (box_opt, drop_zone_opt, snap, can_add) = {
+    let (box_opt, drop_zone_opt, snap, can_add, ctx) = {
         let a = app.borrow();
         let snap = a.rec_controller.snapshot();
         let can_add = snap.slug.is_some()
@@ -291,6 +291,7 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             a.rec_slot_drop_zone.clone(),
             snap,
             can_add,
+            a.kit_ctx(),
         )
     };
     let loops = snap.loops;
@@ -305,6 +306,9 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
         dz.remove_css_class("rec-drop-hover");
         dz.set_visible(false);
     }
+    let sem_bar = gtk4::Box::new(Orientation::Horizontal, 2);
+    kit::add_class(&sem_bar, kit::UiClass::MixBar);
+    sem_bar.set_valign(Align::Center);
     let badges = rec_store::loop_badges(&loops);
     for (i, lp) in loops.iter().enumerate() {
         let (has_any_take, has_main) = snap
@@ -314,24 +318,47 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             .unwrap_or((false, false));
         let meta = build_rec_pill_meta(&loops, i, has_any_take, has_main, &badges[i]);
         let is_grouped = rec_store::loop_is_grouped(&loops, i);
-        let b = Button::with_label(&meta.label);
-        b.add_css_class("rec-slot-pill");
+        let b = Button::new();
+        kit::add_class(&b, kit::UiClass::MixBtn);
+        kit::set_state(&b, kit::UiState::Compact, true);
+        b.set_halign(Align::Center);
+        b.set_valign(Align::Center);
         b.set_tooltip_text(Some(&meta.tooltip));
         b.set_focusable(false);
         b.set_focus_on_click(false);
         b.set_sensitive(!is_live);
-        if meta.is_empty {
-            b.add_css_class("rec-slot-empty");
-        }
-        if meta.is_done {
-            b.add_css_class("rec-slot-done");
-        }
-        if let Some(ref gcls) = meta.group_css_class {
-            b.add_css_class(gcls);
-        }
-        if i == cur_idx {
-            b.add_css_class("rec-slot-on");
-        }
+        let target_sc = lp.target_scene.clamp(1, song_catalog::MAX_SCENES);
+        let dot = DrawingArea::new();
+        dot.set_content_width(24);
+        dot.set_content_height(22);
+        dot.set_halign(Align::Center);
+        dot.set_valign(Align::Center);
+        let app_di = app.clone();
+        let dot_state = if i == cur_idx {
+            icons::RecSceneDotState::Selected
+        } else if meta.is_done {
+            icons::RecSceneDotState::HasMain
+        } else if !meta.is_empty {
+            icons::RecSceneDotState::HasTake
+        } else {
+            icons::RecSceneDotState::Empty
+        };
+        dot.set_draw_func(move |_da, cr, w, h| {
+            let pal = app_di.borrow().theme_registry.palette();
+            let idx = (target_sc as usize)
+                .saturating_sub(1)
+                .min(pal.scenes.len().saturating_sub(1));
+            icons::draw_rec_scene_dot(
+                cr,
+                w as f64,
+                h as f64,
+                pal.scenes[idx],
+                pal.on_scenes[idx],
+                dot_state,
+            );
+        });
+        ctx.registry.register_area(&dot);
+        b.set_child(Some(&dot));
         let app_c = app.clone();
         b.connect_clicked(move |_| {
             select_rec_slot(&app_c, i);
@@ -364,44 +391,50 @@ pub(super) fn rebuild_rec_slot_pills(app: &Rc<RefCell<App>>) {
             let drop_t = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
             let b_enter = b.clone();
             drop_t.connect_enter(move |_, _, _| {
-                b_enter.add_css_class("rec-slot-drop-hover");
+                kit::set_state(&b_enter, kit::UiState::Active, true);
                 gdk::DragAction::MOVE
             });
             let b_leave = b.clone();
             drop_t.connect_leave(move |_| {
-                b_leave.remove_css_class("rec-slot-drop-hover");
+                kit::set_state(&b_leave, kit::UiState::Active, false);
             });
             let app_d = app.clone();
             let b_drop = b.clone();
             drop_t.connect_drop(move |_, value, _, _| {
-                b_drop.remove_css_class("rec-slot-drop-hover");
+                kit::set_state(&b_drop, kit::UiState::Active, false);
                 if let Ok(src_idx_i32) = value.get::<i32>()
                     && src_idx_i32 >= 0
                 {
                     let src_idx = src_idx_i32 as usize;
                     if src_idx != i {
                         group_rec_slots(&app_d, src_idx, i);
-                        return true;
                     }
+                    return true;
                 }
                 false
             });
             b.add_controller(drop_t);
         }
-        bx.append(&b);
+        sem_bar.append(&b);
     }
     if can_add {
-        let add_b = Button::with_label("+");
-        add_b.add_css_class("rec-slot-pill");
+        let add_b = Button::new();
+        kit::add_class(&add_b, kit::UiClass::MixBtn);
+        kit::set_state(&add_b, kit::UiState::Compact, true);
+        add_b.set_halign(Align::Center);
+        add_b.set_valign(Align::Center);
         add_b.set_focusable(false);
         add_b.set_focus_on_click(false);
         add_b.set_sensitive(!is_live);
+        let add_ic = kit::IconView::new(icons::UiIcon::Plus, 13, &ctx.registry);
+        add_b.set_child(Some(&add_ic.area));
         let app_a = app.clone();
         add_b.connect_clicked(move |_| {
             add_rec_slot(&app_a);
         });
-        bx.append(&add_b);
+        sem_bar.append(&add_b);
     }
+    bx.append(&sem_bar);
     // Trailing empty space inside the pill strip acts as a drag-out-to-ungroup target
     let empty_drop = gtk4::Box::new(Orientation::Horizontal, 0);
     empty_drop.set_hexpand(true);
@@ -450,6 +483,9 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
         a.rec_controller.add_loop(start, dur, slots).is_ok()
     };
     if added {
+        if let Some(ref tl) = app.borrow().timeline {
+            tl.queue_draw();
+        }
         rebuild_rec_slot_pills(app);
         sync_rec_slot_entries(app);
         refresh_rec_tabs(app);
@@ -1418,6 +1454,20 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     rec_drawer.add_css_class("rec-drawer");
     rec_drawer.set_vexpand(true);
     rec_drawer.set_visible(false);
+    {
+        let bg_ug = DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
+        let app_ug = app.clone();
+        bg_ug.connect_drop(move |_, value, _, _| {
+            if let Ok(src_idx_i32) = value.get::<i32>()
+                && src_idx_i32 >= 0
+            {
+                ungroup_rec_slot(&app_ug, src_idx_i32 as usize);
+                return true;
+            }
+            false
+        });
+        rec_drawer.add_controller(bg_ug);
+    }
 
     // Band 1: Scrollable slot pills (S1-S16, drag-to-group/ungroup) + window Start/End + compact Tabs toggle
     let rec_top_bar = gtk4::Box::new(Orientation::Horizontal, 6);

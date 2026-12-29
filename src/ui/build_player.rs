@@ -548,7 +548,7 @@ pub(super) fn build_player(
 
     // Row 2: Interactive Cairo timeline
     let timeline = DrawingArea::new();
-    timeline.set_content_height(22);
+    timeline.set_content_height(56);
     timeline.set_hexpand(true);
     let app_tl = app.clone();
     timeline.set_draw_func(move |_da, cr, w, _h| draw_timeline(cr, w as f64, &app_tl.borrow()));
@@ -1673,6 +1673,7 @@ pub(super) fn build_player(
         a.mix_icon = Some(mix_icon);
         a.mix_drawer = Some(mix_drawer);
         a.timeline = Some(timeline);
+        sync_timeline_waveform_borrowed(&mut a);
         a.tl_hover_lbl = Some(tl_hover_lbl);
         a.player_overlay = Some(player_overlay.clone());
         a.time_cur = Some(time_cur);

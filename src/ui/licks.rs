@@ -1494,6 +1494,7 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
 
         a.licks.active_lick = Some(lick.clone());
         a.licks.ephemeral_loop_draft.clear();
+        sync_timeline_waveform_borrowed(&mut a);
 
         // Clear persisted song loops view state & use ephemeral session-only A-B loop with full-Lick repeat default.
         a.saved_loops.clear();
@@ -1670,6 +1671,7 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
             position_s: clamped_pos,
         });
         let follow = execute_playback_plan_borrowed(&mut a, &coord_plan);
+        sync_timeline_waveform_borrowed(&mut a);
         if let Some(ref ab) = a.auto_btn {
             ab.set_sensitive(plan.auto_btn_sensitive);
         }
@@ -1821,23 +1823,37 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
 }
 
 pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
+    let pal = a.theme_registry.palette();
     let dur = a.pb().duration_s.max(0.1);
     let pos = a.display_pos().clamp(0.0, dur);
     let track_w = (width - 2.0 * TIMELINE_PAD).max(1.0);
     let play_x = TIMELINE_PAD + (pos / dur) * track_w;
 
     let _ = cr.save();
-    icons::rounded_rect(cr, TIMELINE_PAD, BAR_Y, track_w, BAR_H, BAR_H / 2.0);
+    icons::rounded_rect(cr, TIMELINE_PAD, BAR_Y, track_w, BAR_H, BAR_RADIUS);
     cr.clip();
     // Unplayed base track
-    cr.set_source_rgba(0.92, 0.62, 0.14, 0.28);
+    icons::set_color(cr, pal.accent, 0.48);
     cr.rectangle(TIMELINE_PAD, BAR_Y, track_w, BAR_H);
     let _ = cr.fill();
     // Played portion
-    cr.set_source_rgba(0.92, 0.62, 0.14, 0.96);
+    icons::set_color(cr, pal.accent, 0.96);
     cr.rectangle(TIMELINE_PAD, BAR_Y, (play_x - TIMELINE_PAD).max(0.0), BAR_H);
     let _ = cr.fill();
+    draw_timeline_waveform_overlay(cr, track_w, a, &pal);
     let _ = cr.restore();
+
+    icons::rounded_rect(
+        cr,
+        TIMELINE_PAD + 0.5,
+        BAR_Y + 0.5,
+        (track_w - 1.0).max(1.0),
+        BAR_H - 1.0,
+        BAR_RADIUS,
+    );
+    icons::set_color(cr, pal.border, 0.85);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
 
     // Ephemeral session-only A-B loop bracket or pending A marker
     if let Some((la, lb)) = a.pb().loop_range
@@ -1851,21 +1867,21 @@ pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
             BAR_Y - 1.0,
             (lx1 - lx0).max(3.0),
             BAR_H + 2.0,
-            (BAR_H + 2.0) / 2.0,
+            BAR_RADIUS + 1.0,
         );
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+        icons::set_color(cr, pal.fg, 0.18);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+        icons::set_color(cr, pal.fg, 0.96);
         cr.set_line_width(1.8);
         let _ = cr.stroke();
     } else if let Some(ma) = a.licks.ephemeral_loop_draft.mark_a {
         let ax = TIMELINE_PAD + (ma.clamp(0.0, dur) / dur) * track_w;
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+        icons::set_color(cr, pal.fg, 0.95);
         cr.set_line_width(1.8);
-        cr.move_to(ax, BAR_Y - 2.5);
-        cr.line_to(ax, BAR_Y + BAR_H + 2.5);
+        cr.move_to(ax, BAR_Y - 2.0);
+        cr.line_to(ax, BAR_Y + BAR_H + 2.0);
         let _ = cr.stroke();
-        cr.arc(ax, BAR_Y - 3.0, 2.2, 0.0, std::f64::consts::TAU);
+        cr.arc(ax, BAR_Y + 2.5, 2.5, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
     }
 
@@ -1874,17 +1890,14 @@ pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
         && hx >= TIMELINE_PAD
         && hx <= width - TIMELINE_PAD
     {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
+        icons::set_color(cr, pal.fg, 0.40);
         cr.set_line_width(1.0);
-        cr.move_to(hx, BAR_Y - 3.0);
-        cr.line_to(hx, BAR_Y + BAR_H + 3.0);
+        cr.move_to(hx, BAR_Y - 2.0);
+        cr.line_to(hx, BAR_Y + BAR_H + 2.0);
         let _ = cr.stroke();
     }
 
-    // Playhead cap
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
-    cr.arc(play_x, BAR_Y + BAR_H / 2.0, 5.5, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill();
+    draw_timeline_playhead(cr, play_x, &pal);
 }
 
 pub(super) fn build_lick_ab_buttons(app: &Rc<RefCell<App>>) -> (Button, Button, Button) {
