@@ -1,0 +1,3049 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE (throwaway, ticket #139, parent map #131):
+  "Explore Visual Directions and Layout Architectures (Stage 1 Visual Comparison)"
+  Three genuinely distinct visual & layout directions for Fretline, switchable via ?variant=A|B|C (default A):
+
+    A — Silent Studio Strip (Ultra-Minimalist Flat DAW)
+        Razor-thin 1px borders, matte low-contrast chrome, 6px radii, borderless resting toolbar icons,
+        slim 36px header + compact Player strip (~80% height to Tab Timeline), narrow overflow menu,
+        centered floating Player card when Tabs are collapsed, Ableton-style bottom Info Strip for ? help.
+
+    B — Hardware Deck (High-Contrast Pedalboard / Studio Console)
+        Tactile sculpted deck (10px radius, recessed timeline trough, illuminated LED borders, tabular-nums
+        readouts >= 7:1 contrast, generous 36-38px hit targets for arm's-length legibility), prominent 44px
+        header badge, direct hardware Scene 1-5 footswitch LED pads, 2-row narrow layout, Stage Focus HUD
+        when Tabs are collapsed, floating contextual ToolClip cards for ? help.
+
+    C — Command-First Adaptive Shell (GNOME/Libadwaita Hygiene + Ctrl+K Palette)
+        Airy modern shell (999px pills, soft 10px cards, radical toolbar restraint), unified 42px header
+        with Command (Ctrl+K) + Practice Hub + ? + Gear, minimal Player bar with unified Tools popover
+        gliding cleanly to 540px with zero wrapping, live fuzzy Ctrl+K Command Palette, calm centered Player
+        + Quick Launch pills when Tabs are collapsed, Logic-style Quick Help top banner for ? help.
+
+  Zero external dependencies. All state lives in memory only.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fretline Stage 1 Visual Directions (#139) — A / B / C</title>
+<style>
+  /* ── Theme Tokens (aligned with #137 ThemePalette & locked musical semantics) ── */
+  :root,
+  [data-theme="dark"] {
+    --canvas: #161616;
+    --bg-win: #191919;
+    --surface: #222222;
+    --surface-raised: #292929;
+    --surface-hover: #333333;
+    --surface-well: #151515;
+    --border: #323232;
+    --border-strong: #464646;
+    --fg: #f0f0f0;
+    --fg-secondary: #b5b5b5;
+    --fg-muted: #8a8a8a;
+    --accent: #ea9e24;
+    --accent-hi: #f6b84a;
+    --accent-soft: rgba(234, 158, 36, 0.14);
+    --on-accent: #141414;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.62);
+    --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.44);
+    /* Locked ANSI-immune musical semantics (dark) */
+    --sem-red: #eb5752;
+    --sem-red-soft: rgba(235, 87, 82, 0.16);
+    --sem-green: #3dc775;
+    --sem-green-soft: rgba(61, 199, 117, 0.15);
+    --sem-amber: #ea9e24;
+    --sem-amber-soft: rgba(234, 158, 36, 0.15);
+    --sc-1: #5cbdb8;
+    --sc-2: #ea9e24;
+    --sc-3: #b87aeb;
+    --sc-4: #3dc775;
+    --sc-5: #f58a3d;
+    --on-scene: #141414;
+    /* Tab canvas (dark) */
+    --tab-bg: #121212;
+    --tab-band: #171717;
+    --tab-string: #363636;
+    --tab-barline: #4d4d4d;
+    --tab-fret-bg: #121212;
+    --tab-fret-fg: #f2f2f2;
+    --tab-gutter: #969696;
+    --tab-loop-bg: rgba(234, 158, 36, 0.08);
+    --is-light: 0;
+  }
+
+  [data-theme="light"] {
+    --canvas: #f7f6f2;
+    --bg-win: #eeece6;
+    --surface: #ffffff;
+    --surface-raised: #f4f2ec;
+    --surface-hover: #e7e4dc;
+    --surface-well: #e6e3da;
+    --border: #d2cec2;
+    --border-strong: #b6b1a2;
+    --fg: #1b1a17;
+    --fg-secondary: #4c4940;
+    --fg-muted: #696559;
+    --accent: #b86e00;
+    --accent-hi: #9e5e00;
+    --accent-soft: rgba(184, 110, 0, 0.12);
+    --on-accent: #fafafa;
+    --shadow: 0 12px 30px rgba(32, 28, 18, 0.16);
+    --shadow-sm: 0 4px 12px rgba(32, 28, 18, 0.11);
+    /* Locked ANSI-immune musical semantics (light) */
+    --sem-red: #c93834;
+    --sem-red-soft: rgba(201, 56, 52, 0.11);
+    --sem-green: #1d8a4b;
+    --sem-green-soft: rgba(29, 138, 75, 0.11);
+    --sem-amber: #a86400;
+    --sem-amber-soft: rgba(168, 100, 0, 0.12);
+    --sc-1: #0f7f7a;
+    --sc-2: #b86e00;
+    --sc-3: #7f3fb8;
+    --sc-4: #1d8a4b;
+    --sc-5: #c45311;
+    --on-scene: #fafafa;
+    /* Tab canvas (light paper) */
+    --tab-bg: #faf9f5;
+    --tab-band: #f1efe8;
+    --tab-string: #bdb8aa;
+    --tab-barline: #8f897a;
+    --tab-fret-bg: #faf9f5;
+    --tab-fret-fg: #181714;
+    --tab-gutter: #555147;
+    --tab-loop-bg: rgba(184, 110, 0, 0.08);
+    --is-light: 1;
+  }
+
+  [data-theme="lupine"] {
+    /* Live host Omarchy theme (~/.local/state/omarchy/current/theme/colors.toml):
+       NOTE: Lupine maps ANSI red=#c900c4 (magenta) & green=#4a2fd0 (purple).
+       Fretline keeps Recording Red (#c93834), Route-OK Green (#1d8a4b), and Scene 1-5 locked! */
+    --canvas: #fafafa;
+    --bg-win: #f2f2f4;
+    --surface: #ffffff;
+    --surface-raised: #f5f5f5;
+    --surface-hover: #e8e9ee;
+    --surface-well: #ececef;
+    --border: #d5d7df;
+    --border-strong: #b4b9c8;
+    --fg: #212121;
+    --fg-secondary: #4a4c52;
+    --fg-muted: #666973;
+    --accent: #3264eb;
+    --accent-hi: #2451c9;
+    --accent-soft: rgba(50, 100, 235, 0.11);
+    --on-accent: #fafafa;
+    --shadow: 0 12px 30px rgba(24, 32, 60, 0.15);
+    --shadow-sm: 0 4px 12px rgba(24, 32, 60, 0.10);
+    /* Locked ANSI-immune musical semantics (light) */
+    --sem-red: #c93834;
+    --sem-red-soft: rgba(201, 56, 52, 0.11);
+    --sem-green: #1d8a4b;
+    --sem-green-soft: rgba(29, 138, 75, 0.11);
+    --sem-amber: #a86400;
+    --sem-amber-soft: rgba(168, 100, 0, 0.12);
+    --sc-1: #0f7f7a;
+    --sc-2: #b86e00;
+    --sc-3: #7f3fb8;
+    --sc-4: #1d8a4b;
+    --sc-5: #c45311;
+    --on-scene: #fafafa;
+    /* Tab canvas (light paper) */
+    --tab-bg: #ffffff;
+    --tab-band: #f4f5f8;
+    --tab-string: #c0c4ce;
+    --tab-barline: #8c92a2;
+    --tab-fret-bg: #ffffff;
+    --tab-fret-fg: #1b1d22;
+    --tab-gutter: #555966;
+    --tab-loop-bg: rgba(50, 100, 235, 0.08);
+    --is-light: 1;
+  }
+
+  [data-theme="tokyo-night"] {
+    --canvas: #161720;
+    --bg-win: #1a1b26;
+    --surface: #222433;
+    --surface-raised: #292c3e;
+    --surface-hover: #33374d;
+    --surface-well: #15161f;
+    --border: #33384f;
+    --border-strong: #495070;
+    --fg: #c0caf5;
+    --fg-secondary: #9aa5ce;
+    --fg-muted: #7882a8;
+    --accent: #7aa2f7;
+    --accent-hi: #9bb8fb;
+    --accent-soft: rgba(122, 162, 247, 0.15);
+    --on-accent: #141414;
+    --shadow: 0 12px 32px rgba(7, 8, 14, 0.65);
+    --shadow-sm: 0 4px 12px rgba(7, 8, 14, 0.48);
+    /* Locked ANSI-immune musical semantics (dark) */
+    --sem-red: #eb5752;
+    --sem-red-soft: rgba(235, 87, 82, 0.16);
+    --sem-green: #3dc775;
+    --sem-green-soft: rgba(61, 199, 117, 0.15);
+    --sem-amber: #ea9e24;
+    --sem-amber-soft: rgba(234, 158, 36, 0.15);
+    --sc-1: #5cbdb8;
+    --sc-2: #ea9e24;
+    --sc-3: #b87aeb;
+    --sc-4: #3dc775;
+    --sc-5: #f58a3d;
+    --on-scene: #141414;
+    /* Tab canvas */
+    --tab-bg: #13141c;
+    --tab-band: #181a24;
+    --tab-string: #343950;
+    --tab-barline: #4e5676;
+    --tab-fret-bg: #13141c;
+    --tab-fret-fg: #dce3ff;
+    --tab-gutter: #8792ba;
+    --tab-loop-bg: rgba(122, 162, 247, 0.10);
+    --is-light: 0;
+  }
+
+  [data-theme="vantablack"] {
+    /* Stress-test monochrome dark (#000000 bg / #ffffff fg / deterministic ramp) */
+    --canvas: #080808;
+    --bg-win: #000000;
+    --surface: #0e0e0e;
+    --surface-raised: #171717;
+    --surface-hover: #242424;
+    --surface-well: #060606;
+    --border: #2a2a2a;
+    --border-strong: #444444;
+    --fg: #ffffff;
+    --fg-secondary: #c2c2c2;
+    --fg-muted: #8f8f8f;
+    --accent: #d4d4d4;
+    --accent-hi: #f0f0f0;
+    --accent-soft: rgba(212, 212, 212, 0.14);
+    --on-accent: #141414;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.85);
+    --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.72);
+    /* Locked ANSI-immune musical semantics (dark) */
+    --sem-red: #eb5752;
+    --sem-red-soft: rgba(235, 87, 82, 0.16);
+    --sem-green: #3dc775;
+    --sem-green-soft: rgba(61, 199, 117, 0.15);
+    --sem-amber: #ea9e24;
+    --sem-amber-soft: rgba(234, 158, 36, 0.15);
+    --sc-1: #5cbdb8;
+    --sc-2: #ea9e24;
+    --sc-3: #b87aeb;
+    --sc-4: #3dc775;
+    --sc-5: #f58a3d;
+    --on-scene: #141414;
+    /* Tab canvas */
+    --tab-bg: #040404;
+    --tab-band: #0b0b0b;
+    --tab-string: #2c2c2c;
+    --tab-barline: #494949;
+    --tab-fret-bg: #040404;
+    --tab-fret-fg: #ffffff;
+    --tab-gutter: #9e9e9e;
+    --tab-loop-bg: rgba(212, 212, 212, 0.08);
+    --is-light: 0;
+  }
+
+  :root {
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, system-ui, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #0c0e13;
+    color: #e6ebf2;
+    font: 13px/1.35 var(--sans);
+    min-height: 100vh;
+  }
+  body {
+    padding: 0 14px 86px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  button, input { font-family: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  /* ── Prototype Harness Bar (clearly outside simulated app) ─────────────── */
+  .harness {
+    width: 100%;
+    max-width: 1320px;
+    background: #131823;
+    border: 1px solid #263147;
+    border-top: none;
+    border-radius: 0 0 10px 10px;
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11px;
+    color: #b7c4d9;
+  }
+  .h-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  .h-badge {
+    background: #27416b;
+    color: #ebf3ff;
+    font: 700 10px var(--mono);
+    letter-spacing: 0.45px;
+    padding: 3px 7px;
+    border-radius: 4px;
+    text-transform: uppercase;
+  }
+  .h-group {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+  .h-lbl {
+    color: #7c8da8;
+    font: 700 10px var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.35px;
+    margin-right: 3px;
+  }
+  .h-btn {
+    background: #1c2435;
+    color: #c7d2e4;
+    border: 1px solid #2e3b55;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font: 600 11px var(--sans);
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .h-btn:hover { background: #263249; color: #fff; }
+  .h-btn.active {
+    background: #3b63a8;
+    border-color: #5b86cf;
+    color: #ffffff;
+  }
+  .h-btn.warn-active {
+    background: #7c2d2a;
+    border-color: #c95a55;
+    color: #ffe8e7;
+  }
+  .h-btn.ok-active {
+    background: #1d5937;
+    border-color: #3da066;
+    color: #e4ffee;
+  }
+  .h-bp {
+    font: 700 10px var(--mono);
+    color: #8fb4f0;
+    background: #1a2840;
+    border: 1px solid #2b446d;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .h-state {
+    font: 500 10px/1.4 var(--mono);
+    color: #8c9db8;
+    background: #0e121a;
+    border: 1px solid #20293b;
+    border-radius: 5px;
+    padding: 4px 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .h-state b { color: #d6e2f5; font-weight: 700; }
+
+  /* ── Simulated Fretline Window Frame ───────────────────────────────────── */
+  .stage {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+  }
+  .app-window {
+    position: relative;
+    width: 1040px;
+    max-width: 100%;
+    height: 620px;
+    background: var(--bg-win);
+    color: var(--fg);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.16s, color 0.16s;
+  }
+  .app-window.tabs-collapsed {
+    height: 460px;
+  }
+
+  /* Icon baseline */
+  .ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    line-height: 0;
+  }
+  .ico svg { display: block; }
+
+  /* Base button inside simulated Fretline */
+  .f-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0;
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
+    transition: background 0.12s, color 0.12s, border-color 0.12s, box-shadow 0.12s;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .f-btn:hover { background: var(--surface-hover); color: var(--fg); }
+  .f-btn.is-active {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: transparent;
+  }
+  .f-btn.is-active:hover { background: var(--accent-hi); color: var(--on-accent); }
+  .f-btn.is-pinned {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: transparent;
+  }
+  .f-btn.is-alert {
+    border-color: var(--sem-red);
+    background: var(--sem-red-soft);
+    color: var(--sem-red);
+  }
+  .f-btn.is-rec-live {
+    background: var(--sem-red-soft);
+    border-color: var(--sem-red);
+    color: var(--sem-red);
+    animation: rec-pulse 1.1s ease-in-out infinite;
+  }
+  @keyframes rec-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(235, 87, 82, 0.36); }
+    50% { box-shadow: 0 0 0 4px rgba(235, 87, 82, 0); }
+  }
+  .rec-dot-svg { color: var(--sem-red); }
+  .f-btn.is-rec-live .rec-dot-svg { color: var(--sem-red); }
+
+  /* Compact scroll-wheel toast pill inside app */
+  .scroll-toast {
+    position: absolute;
+    bottom: 14px;
+    right: 14px;
+    background: var(--surface-raised);
+    color: var(--fg);
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font: 700 11px var(--mono);
+    font-variant-numeric: tabular-nums;
+    box-shadow: var(--shadow-sm);
+    z-index: 90;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.14s, transform 0.14s;
+  }
+  .scroll-toast.show { opacity: 1; transform: translateY(0); }
+
+  /* ── Common Header & Player Regions ────────────────────────────────────── */
+  .f-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    position: relative;
+    z-index: 20;
+  }
+  .f-header-left, .f-header-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .f-header-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    flex: 1;
+  }
+  .song-trigger {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 700;
+    color: var(--fg);
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .song-trigger .song-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .song-trigger .song-artist {
+    color: var(--fg-muted);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .song-trigger:hover { background: var(--surface-hover); border-color: var(--border); }
+  .song-trigger.is-open { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+
+  .recall-badge-time {
+    font: 700 10px var(--mono);
+    font-variant-numeric: tabular-nums;
+    padding-left: 2px;
+  }
+  .recall-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--sem-amber);
+    display: inline-block;
+  }
+
+  /* ── Audio Mix 9-icon Bar (Pillar #2) ──────────────────────────────────── */
+  .mix-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    background: var(--surface-well);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .mix-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--border);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+  .mix-btn {
+    width: 42px;
+    height: 26px;
+    border-radius: 6px;
+    color: var(--fg-secondary);
+    flex-shrink: 1;
+    min-width: 28px;
+  }
+  .mix-btn.is-active {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .app-window[data-bp="compact"] .mix-btn {
+    width: 32px;
+    min-width: 26px;
+  }
+
+  /* ── Playback Timeline (SVG/Div interactive) ───────────────────────────── */
+  .tl-wrap {
+    position: relative;
+    width: 100%;
+    cursor: pointer;
+    user-select: none;
+    touch-action: none;
+  }
+  .tl-track {
+    position: relative;
+    width: 100%;
+    border-radius: 5px;
+    background: var(--surface-well);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .tl-seg {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-right: 1px solid rgba(0, 0, 0, 0.28);
+    display: flex;
+    align-items: center;
+    padding-left: 5px;
+    font: 700 9px var(--mono);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .tl-loop-span {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-top: 2px solid var(--accent);
+    border-bottom: 2px solid var(--accent);
+    background: var(--accent-soft);
+    pointer-events: none;
+  }
+  .tl-playhead {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 2px;
+    background: var(--fg);
+    box-shadow: 0 0 0 1px var(--canvas);
+    pointer-events: none;
+    z-index: 4;
+  }
+  .tl-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font: 600 10px var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-muted);
+    margin-top: 2px;
+  }
+  .count-in-pill {
+    background: var(--accent);
+    color: var(--on-accent);
+    font: 700 10px var(--mono);
+    padding: 0 6px;
+    border-radius: 4px;
+  }
+
+  /* ── Player Body Container ─────────────────────────────────────────────── */
+  .player-area {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 10;
+  }
+  .app-window.tabs-collapsed .player-area {
+    flex: 1;
+    justify-content: center;
+    align-items: center;
+    padding: 20px;
+  }
+  .player-card {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .app-window.tabs-collapsed .player-card {
+    max-width: 780px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .ctrl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ctrl-group {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+  }
+  .ctrl-val {
+    font: 700 10px var(--mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.2px;
+  }
+  .scene-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-well);
+    color: var(--fg);
+    font: 700 11px var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .scene-chip-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 99px;
+    flex-shrink: 0;
+  }
+
+  /* ── Variant A: Silent Studio Strip ────────────────────────────────────── */
+  .app-window[data-variant="A"] .f-header {
+    height: 36px;
+    padding: 0 10px;
+    background: var(--bg-win);
+    border-bottom: 1px solid var(--border);
+  }
+  .app-window[data-variant="A"] .song-trigger { font-size: 13px; }
+  .app-window[data-variant="A"] .player-area {
+    padding: 6px 12px 6px;
+    background: var(--bg-win);
+    border-bottom: 1px solid var(--border);
+  }
+  .app-window[data-variant="A"] .player-card { gap: 5px; }
+  .app-window[data-variant="A"] .f-btn {
+    min-width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: transparent;
+    border-color: transparent;
+  }
+  .app-window[data-variant="A"] .f-btn:hover { background: var(--surface-hover); }
+  .app-window[data-variant="A"] .f-btn.is-active,
+  .app-window[data-variant="A"] .f-btn.is-pinned {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .app-window[data-variant="A"] .btn-play-main {
+    min-width: 34px;
+    height: 28px;
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+  }
+  .app-window[data-variant="A"] .btn-play-main.is-active {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--on-accent);
+  }
+  .app-window[data-variant="A"] .tl-track { height: 14px; border-radius: 3px; }
+  .app-window[data-variant="A"] .tl-seg { font-size: 0; } /* ultra-calm hairline */
+  .app-window[data-variant="A"] .mix-bar { background: transparent; border-color: var(--border); border-radius: 6px; padding: 1px; }
+  .app-window[data-variant="A"] .mix-btn { height: 22px; width: 38px; border-radius: 4px; }
+  .app-window[data-variant="A"][data-bp="compact"] .mix-btn { width: 28px; }
+  .app-window[data-variant="A"] .hide-a-compact { display: inline-flex; }
+  .app-window[data-variant="A"][data-bp="compact"] .hide-a-compact { display: none; }
+  .app-window[data-variant="A"] .show-a-compact { display: none; }
+  .app-window[data-variant="A"][data-bp="compact"] .show-a-compact { display: inline-flex; }
+
+  /* ── Variant B: Hardware Deck ──────────────────────────────────────────── */
+  .app-window[data-variant="B"] .f-header {
+    height: 44px;
+    padding: 0 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border-strong);
+  }
+  .app-window[data-variant="B"] .song-trigger { font-size: 14px; }
+  .app-window[data-variant="B"] .player-area {
+    padding: 10px 12px;
+    background: var(--surface);
+    border-bottom: 2px solid var(--border-strong);
+  }
+  .app-window[data-variant="B"] .player-card { gap: 8px; }
+  .app-window[data-variant="B"] .deck-well {
+    background: var(--surface-well);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+  }
+  .app-window[data-variant="B"] .f-btn {
+    min-width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    color: var(--fg);
+  }
+  .app-window[data-variant="B"] .f-btn:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+  .app-window[data-variant="B"] .f-btn.is-active,
+  .app-window[data-variant="B"] .f-btn.is-pinned {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: var(--accent-hi);
+    box-shadow: 0 0 0 1px var(--accent-soft);
+  }
+  .app-window[data-variant="B"] .btn-play-main {
+    min-width: 44px;
+    height: 36px;
+  }
+  .app-window[data-variant="B"] .tl-track {
+    height: 28px;
+    border-radius: 8px;
+    border-color: var(--border-strong);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+  .app-window[data-variant="B"] .tl-meta {
+    font-size: 12px;
+    color: var(--fg);
+    font-weight: 700;
+  }
+  .deck-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface-well);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 4px 9px;
+    font: 700 11px var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+    white-space: nowrap;
+  }
+  .deck-footswitches {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--surface-well);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 3px;
+  }
+  .footswitch {
+    min-width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    color: var(--fg-secondary);
+    font: 800 12px var(--mono);
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 0;
+  }
+  .footswitch .led {
+    width: 12px;
+    height: 3px;
+    border-radius: 2px;
+    opacity: 0.45;
+  }
+  .footswitch.is-on {
+    border-color: var(--fg);
+    color: var(--fg);
+    background: var(--surface-hover);
+  }
+  .footswitch.is-on .led {
+    opacity: 1;
+    box-shadow: 0 0 6px currentColor;
+  }
+  .app-window[data-variant="B"][data-bp="compact"] .b-row-desktop { display: none; }
+  .app-window[data-variant="B"] .b-row-compact { display: none; }
+  .app-window[data-variant="B"][data-bp="compact"] .b-row-compact { display: flex; flex-direction: column; gap: 6px; }
+  .app-window[data-variant="B"][data-bp="compact"] .deck-status-pill { display: none; }
+  .app-window[data-variant="B"] .mix-bar { border-radius: 9px; padding: 3px; }
+  .app-window[data-variant="B"] .mix-btn { height: 28px; width: 42px; }
+  .app-window[data-variant="B"][data-bp="compact"] .mix-btn { width: 30px; height: 26px; }
+
+  /* Stage Focus HUD (Variant B when Tabs collapsed) */
+  .stage-hud {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    align-items: center;
+    background: var(--surface-well);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-top: 4px;
+  }
+  .stage-hud-time {
+    font: 800 32px/1 var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+    letter-spacing: -1px;
+  }
+  .stage-hud-meta {
+    display: flex;
+    gap: 12px;
+    margin-top: 6px;
+    font: 700 12px var(--mono);
+    color: var(--fg-secondary);
+  }
+  .stage-hud-pads {
+    display: flex;
+    gap: 6px;
+  }
+  .stage-pad {
+    width: 48px;
+    height: 48px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--fg-secondary);
+    font: 800 15px var(--mono);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .stage-pad .led { width: 22px; height: 4px; border-radius: 2px; opacity: 0.4; }
+  .stage-pad.is-on { background: var(--surface-hover); color: var(--fg); border-color: var(--fg); }
+  .stage-pad.is-on .led { opacity: 1; }
+
+  /* ── Variant C: Command-First Adaptive Shell ───────────────────────────── */
+  .app-window[data-variant="C"] .f-header {
+    height: 42px;
+    padding: 0 12px;
+    background: var(--bg-win);
+    border-bottom: 1px solid var(--border);
+  }
+  .app-window[data-variant="C"] .song-trigger {
+    font-size: 13px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    padding: 4px 12px;
+  }
+  .app-window[data-variant="C"] .player-area {
+    padding: 8px 14px;
+    background: var(--bg-win);
+    border-bottom: 1px solid var(--border);
+  }
+  .app-window[data-variant="C"] .player-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 8px 12px;
+    gap: 7px;
+    box-shadow: var(--shadow-sm);
+  }
+  .app-window[data-variant="C"] .f-btn {
+    min-width: 32px;
+    height: 32px;
+    border-radius: 99px;
+    background: transparent;
+    border: 1px solid transparent;
+  }
+  .app-window[data-variant="C"] .f-btn:hover { background: var(--surface-hover); }
+  .app-window[data-variant="C"] .f-btn.is-active,
+  .app-window[data-variant="C"] .f-btn.is-pinned {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .app-window[data-variant="C"] .btn-play-main {
+    min-width: 38px;
+    height: 32px;
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+  }
+  .app-window[data-variant="C"] .tl-track { height: 16px; border-radius: 99px; }
+  .app-window[data-variant="C"] .tl-seg { font-size: 0; }
+  .app-window[data-variant="C"] .mix-bar { border-radius: 99px; padding: 2px 4px; }
+  .app-window[data-variant="C"] .mix-btn { border-radius: 99px; height: 24px; width: 38px; }
+  .app-window[data-variant="C"][data-bp="compact"] .mix-btn { width: 28px; }
+  .quick-launch-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .ql-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    padding: 5px 12px;
+    font: 600 11px var(--sans);
+    color: var(--fg-secondary);
+  }
+  .ql-pill:hover { border-color: var(--accent); color: var(--fg); background: var(--surface-raised); }
+  .kbd {
+    font: 700 9px var(--mono);
+    background: var(--surface-well);
+    border: 1px solid var(--border-strong);
+    color: var(--fg-muted);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+
+  /* ── Help Bars / ToolClips (Variant A / B / C) ─────────────────────────── */
+  .help-strip-a {
+    height: 26px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--fg-secondary);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .help-strip-a b { color: var(--fg); }
+  .help-banner-c {
+    flex-shrink: 0;
+    background: var(--accent-soft);
+    border-bottom: 1px solid var(--accent);
+    padding: 5px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--fg);
+  }
+  .help-banner-c .help-desc { color: var(--fg-secondary); }
+  .help-popover {
+    position: absolute;
+    z-index: 80;
+    max-width: 260px;
+    background: var(--surface-raised);
+    color: var(--fg);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 8px 10px;
+    box-shadow: var(--shadow);
+    pointer-events: none;
+    font-size: 11px;
+    line-height: 1.38;
+  }
+  .help-popover-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 700;
+    color: var(--fg);
+    margin-bottom: 3px;
+  }
+  .help-popover-body { color: var(--fg-secondary); }
+  .help-popover-meta {
+    margin-top: 5px;
+    font: 600 9px var(--mono);
+    color: var(--fg-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.35px;
+  }
+
+  /* ── Tab Timeline (Pillar #1: Player above, Tabs below) ────────────────── */
+  .tabs-area {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--tab-bg);
+    position: relative;
+    overflow: hidden;
+  }
+  .tabs-subbar {
+    height: 28px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font: 600 10px var(--mono);
+    color: var(--fg-muted);
+  }
+  .tabs-subbar-left { display: flex; align-items: center; gap: 10px; }
+  .part-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--fg);
+    font: 700 10px var(--sans);
+  }
+  .tabs-svg-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 8px 12px;
+  }
+  .tabs-svg-wrap svg {
+    width: 100%;
+    height: 100%;
+    max-height: 360px;
+    display: block;
+  }
+
+  /* ── Floating Popovers (Tier 1) with 4px Hit-Bridge ────────────────────── */
+  .popover {
+    position: absolute;
+    z-index: 40;
+    background: var(--surface-raised);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+    color: var(--fg);
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: calc(100% - 96px);
+    overflow-y: auto;
+  }
+  /* Invisible 10px upward hit-bridge eliminates Steering Law gap drop */
+  .popover::before {
+    content: "";
+    position: absolute;
+    top: -12px;
+    left: 0;
+    right: 0;
+    height: 12px;
+    background: transparent;
+  }
+  .pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 6px;
+  }
+  .pop-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: 700 12px var(--sans);
+    color: var(--fg);
+  }
+  .pin-tag {
+    font: 700 9px var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.35px;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: var(--surface-well);
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+  }
+  .pin-tag.pinned {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .pop-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .pop-sec-lbl {
+    font: 700 9px var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.45px;
+    color: var(--fg-muted);
+  }
+  .pop-act-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+    font: 600 11px var(--sans);
+  }
+  .pop-act-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .pop-act-btn.on { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  .pop-act-btn.ok { background: var(--sem-green-soft); color: var(--sem-green); border-color: var(--sem-green); }
+  .pop-act-btn.danger { background: var(--sem-red-soft); color: var(--sem-red); border-color: var(--sem-red); }
+  .pop-act-btn.flex1 { flex: 1; }
+  .status-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font: 600 11px var(--sans);
+    border: 1px solid var(--border);
+    background: var(--surface-well);
+  }
+  .status-banner.ok {
+    border-color: var(--sem-green);
+    background: var(--sem-green-soft);
+    color: var(--sem-green);
+  }
+  .status-banner.warn {
+    border-color: var(--sem-red);
+    background: var(--sem-red-soft);
+    color: var(--sem-red);
+  }
+
+  /* Custom design-system sliders */
+  .f-range {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 5px;
+    border-radius: 99px;
+    background: var(--surface-well);
+    border: 1px solid var(--border);
+    outline: none;
+    flex: 1;
+    cursor: pointer;
+  }
+  .f-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  }
+  .f-range::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface);
+  }
+
+  /* Custom design-system toggle switch (zero browser/GTK blue checkboxes) */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .switch-row:hover { border-color: var(--border-strong); }
+  .switch-track {
+    width: 34px;
+    height: 18px;
+    border-radius: 99px;
+    background: var(--surface-well);
+    border: 1px solid var(--border-strong);
+    position: relative;
+    flex-shrink: 0;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--fg-muted);
+    transition: transform 0.14s, background 0.14s;
+  }
+  .switch-track.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .switch-track.on::after {
+    transform: translateX(16px);
+    background: var(--on-accent);
+  }
+
+  /* Looper Add from Scene strip — ALL 5 Scenes fit cleanly with ZERO clipping */
+  .scene-add-strip {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+    width: 100%;
+  }
+  .scene-add-btn {
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+    font: 700 11px var(--mono);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .scene-add-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+
+  /* Looper saved loops */
+  .loop-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    color: var(--fg);
+  }
+  .loop-item:hover { background: var(--surface-hover); }
+  .loop-item.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .loop-item-meta { font: 600 10px var(--mono); color: var(--fg-muted); }
+  .mastery-pill {
+    font: 700 9px var(--mono);
+    text-transform: uppercase;
+    padding: 2px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-well);
+    color: var(--fg-secondary);
+  }
+  .mastery-pill.learned { color: var(--sem-green); border-color: var(--sem-green); background: var(--sem-green-soft); }
+  .mastery-pill.in_progress { color: var(--sem-amber); border-color: var(--sem-amber); background: var(--sem-amber-soft); }
+
+  /* ── Tier 2 Click-Only Structured Drawers (Unified Anatomy) ────────────── */
+  .sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.36);
+    z-index: 45;
+  }
+  .tier2-sheet {
+    position: absolute;
+    top: 46px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(560px, calc(100% - 24px));
+    max-height: calc(100% - 62px);
+    background: var(--surface-raised);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .app-window[data-variant="A"] .tier2-sheet { top: 40px; border-radius: 8px; }
+  .tier2-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .tier2-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    background: var(--surface-well);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+  }
+  .tier2-tab {
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 5px;
+    border: none;
+    background: transparent;
+    color: var(--fg-secondary);
+    font: 700 11px var(--sans);
+  }
+  .tier2-tab:hover { color: var(--fg); }
+  .tier2-tab.active { background: var(--accent); color: var(--on-accent); }
+  .tier2-body {
+    padding: 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+    min-height: 0;
+  }
+  .tier2-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+  .list-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .list-card.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .seg-ctrl {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 3px;
+    background: var(--surface-well);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 3px;
+  }
+  .seg-ctrl button {
+    height: 28px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg-secondary);
+    font: 700 11px var(--sans);
+  }
+  .seg-ctrl button.active {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  /* ── Ctrl+K Command Palette (Variant C / global hotkey) ────────────────── */
+  .cmd-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 65;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding-top: 64px;
+  }
+  .cmd-box {
+    width: min(480px, calc(100% - 28px));
+    background: var(--surface-raised);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .cmd-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .cmd-input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    font: 600 13px var(--sans);
+    outline: none;
+  }
+  .cmd-list {
+    max-height: 290px;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cmd-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    text-align: left;
+    font: 600 12px var(--sans);
+    width: 100%;
+  }
+  .cmd-item:hover, .cmd-item.selected {
+    background: var(--accent-soft);
+    color: var(--fg);
+  }
+  .cmd-item-sub { font: 500 10px var(--mono); color: var(--fg-muted); }
+
+  /* ── Floating Bottom Variant Switcher (per prototype/UI.md §4) ─────────── */
+  .proto-switcher {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 200;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #101828;
+    border: 1px solid #35507d;
+    border-radius: 999px;
+    padding: 5px 8px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.58);
+    color: #f1f5fb;
+  }
+  .sw-arrow {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 1px solid #2d4268;
+    background: #182338;
+    color: #d9e5f8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+  }
+  .sw-arrow:hover { background: #26395b; color: #fff; }
+  .sw-pills {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .sw-pill {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #9cb2d4;
+    font: 700 11px var(--sans);
+  }
+  .sw-pill:hover { color: #fff; background: #1d2b44; }
+  .sw-pill.active {
+    background: #3f72cf;
+    color: #ffffff;
+    border-color: #6a97ea;
+  }
+  .sw-label {
+    font: 700 11px var(--mono);
+    color: #d8e6fc;
+    padding: 0 8px 0 4px;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Prototype Harness Bar (outside simulated Fretline window) -->
+  <header class="harness" aria-label="Prototype harness controls">
+    <div class="h-row">
+      <span class="h-badge">Stage 1 Prototype · #139</span>
+      <div class="h-group">
+        <span class="h-lbl">Width</span>
+        <button class="h-btn" data-width="1240">Wide 1240</button>
+        <button class="h-btn" data-width="1040">Default 1040</button>
+        <button class="h-btn" data-width="720">Tiled 720</button>
+        <button class="h-btn" data-width="540">Narrow 540</button>
+        <span class="h-bp" id="bp-readout">Expanded ≥960px</span>
+      </div>
+      <div class="h-group">
+        <span class="h-lbl">Theme</span>
+        <button class="h-btn" data-theme-pick="dark">Dark</button>
+        <button class="h-btn" data-theme-pick="light">Light</button>
+        <button class="h-btn" data-theme-pick="lupine">Omarchy: Lupine</button>
+        <button class="h-btn" data-theme-pick="tokyo-night">Tokyo Night</button>
+        <button class="h-btn" data-theme-pick="vantablack">Vantablack</button>
+      </div>
+    </div>
+    <div class="h-row">
+      <div class="h-group">
+        <span class="h-lbl">View</span>
+        <button class="h-btn" data-view="player-tabs">Player + Tabs</button>
+        <button class="h-btn" data-view="no-tabs">No Tabs</button>
+        <button class="h-btn" data-view="bias">BIAS Popover</button>
+        <button class="h-btn" data-view="looper">Looper Popover</button>
+        <button class="h-btn" data-view="practice-hub">Practice Hub</button>
+        <button class="h-btn" data-view="songs">Songs Drawer</button>
+        <button class="h-btn" data-view="settings">App Settings</button>
+        <button class="h-btn" data-view="cmd">Cmd Palette</button>
+      </div>
+      <div class="h-group">
+        <span class="h-lbl">Help Dwell</span>
+        <button class="h-btn" data-dwell="5000">5.0s (real)</button>
+        <button class="h-btn" data-dwell="1200">1.2s (demo)</button>
+      </div>
+      <div class="h-group">
+        <span class="h-lbl">BIAS Route</span>
+        <button class="h-btn" data-route="ok">Route OK</button>
+        <button class="h-btn" data-route="warn">Route Warn</button>
+      </div>
+    </div>
+    <div class="h-state" id="state-readout"></div>
+  </header>
+
+  <!-- Simulated Fretline Desktop Window -->
+  <main class="stage">
+    <div class="app-window" id="app-window" data-variant="A" data-theme="dark" data-bp="expanded"></div>
+  </main>
+
+  <!-- Floating Bottom Variant Switcher -->
+  <nav class="proto-switcher" aria-label="Visual direction switcher">
+    <button class="sw-arrow" id="sw-prev" title="Previous variant (Left arrow)" aria-label="Previous variant">&larr;</button>
+    <div class="sw-pills">
+      <button class="sw-pill" data-var="A">A</button>
+      <button class="sw-pill" data-var="B">B</button>
+      <button class="sw-pill" data-var="C">C</button>
+    </div>
+    <span class="sw-label" id="sw-label">A · Silent Studio Strip</span>
+    <button class="sw-arrow" id="sw-next" title="Next variant (Right arrow)" aria-label="Next variant">&rarr;</button>
+  </nav>
+
+<script>
+(() => {
+  'use strict';
+
+  const VARIANTS = [
+    { key: 'A', name: 'Silent Studio Strip' },
+    { key: 'B', name: 'Hardware Deck' },
+    { key: 'C', name: 'Command-First Adaptive Shell' },
+  ];
+
+  const SCENES = [
+    { n: 1, name: 'Clean Intro', t: 0, colorVar: '--sc-1' },
+    { n: 2, name: 'Main Fuzz', t: 18, colorVar: '--sc-2' },
+    { n: 3, name: 'Chorus Synth', t: 62, colorVar: '--sc-3' },
+    { n: 4, name: 'Bridge Oct', t: 130, colorVar: '--sc-4' },
+    { n: 5, name: 'Outro Sub', t: 185, colorVar: '--sc-5' },
+  ];
+
+  const LOOPS = [
+    { id: 'intro', name: 'Intro Riff', a: 4, b: 18, bars: '1–4', mastery: 'learned', best: '100%' },
+    { id: 'verse', name: 'Main Verse', a: 18, b: 36, bars: '5–8', mastery: 'in_progress', best: '92%' },
+    { id: 'chorus', name: 'Chorus Run', a: 62, b: 84, bars: '17–22', mastery: 'not_started', best: '—' },
+    { id: 'bridge', name: 'Bridge Fill', a: 130, b: 148, bars: '35–39', mastery: 'in_progress', best: '85%' },
+  ];
+
+  const SONGS = [
+    { slug: 'hysteria', title: 'Hysteria', artist: 'Muse', dur: 227, bpm: 93, preset: 'Muse Bass Rig (5 Scenes)', mastery: 'In Progress', parts: 'Bass, Guitar, Drums' },
+    { slug: 'dean-town', title: 'Dean Town', artist: 'Vulfpeck', dur: 274, bpm: 112, preset: 'Jazz P-Bass Dry', mastery: 'In Progress', parts: 'Bass' },
+    { slug: 'schism', title: 'Schism', artist: 'Tool', dur: 407, bpm: 108, preset: 'Wal Pick Bass (4 Scenes)', mastery: 'Learned', parts: 'Bass, Guitar' },
+    { slug: 'sir-duke', title: 'Sir Duke', artist: 'Stevie Wonder', dur: 234, bpm: 107, preset: 'Motown Flatwound', mastery: 'Not Started', parts: 'Bass, Brass' },
+  ];
+
+  const ROUTINES = [
+    { name: 'Morning Tone Warmup', items: 3, target: '12 min', active: true },
+    { name: 'Muse Setlist Run', items: 4, target: 'No timer', active: false },
+    { name: 'Fast Fingerwork Drills', items: 5, target: '20 min', active: false },
+  ];
+
+  const LICKS = [
+    { name: 'Hysteria Pre-Chorus Walk', dur: '0:06', song: 'Hysteria', tag: 'Fuzz' },
+    { name: 'Dean Town 16th Ghost', dur: '0:04', song: 'Dean Town', tag: 'Groove' },
+    { name: 'Motown Unison Break', dur: '0:08', song: 'Sir Duke', tag: 'Syncopation' },
+  ];
+
+  const MIX_MODES = [
+    { key: 'full', label: 'Full Mix' },
+    { key: 'no_bass', label: 'No Bass' },
+    { key: 'bass', label: 'Isolated Bass' },
+    { key: 'no_guitar', label: 'No Guitar' },
+    { key: 'guitar', label: 'Isolated Guitar' },
+    { key: 'no_vocals', label: 'No Vocals' },
+    { key: 'vocals', label: 'Isolated Vocals' },
+    { key: 'no_drums', label: 'No Drums' },
+    { key: 'drums', label: 'Isolated Drums' },
+  ];
+
+  const HELP_DOCS = {
+    mix: { title: 'Audio Mix Bar', key: '1–9', desc: 'Switch between Full Mix, No <Instrument>, and Isolated <Instrument> pre-rendered stems.' },
+    sound: { title: 'Playback Volume', key: 'Scroll', desc: 'Hover to preview volume fader, scroll wheel to adjust ±5%, click to lock open.' },
+    transpose: { title: 'Transpose', key: 'Scroll · [ / ]', desc: 'Session-only semitone shift (-12 to +12) across Song playback. Right-click resets to 0.' },
+    bias: { title: 'BIAS FX 2', key: 'B', desc: 'Power, show/hide, and audio route status placed right below this trigger.' },
+    metronome: { title: 'Metronome', key: 'M', desc: 'Hover to tweak click sound & BPM, scroll wheel adjusts ±5 BPM.' },
+    tuner: { title: 'Chromatic Tuner', key: 'T', desc: 'Live pitch needle calibrated to A4 (scroll trigger to adjust reference pitch).' },
+    scenes: { title: 'Scene Editor', key: 'E', desc: 'Edit Scene Change Timestamps for Bass/Guitar automation in the current Preset Set.' },
+    looper: { title: 'Looper & Speed Ramp', key: 'L', desc: 'Toggle Loop, Count-In, playback speed, and add Loops straight from Scenes 1–5.' },
+    tabs: { title: 'Toggle Tab Timeline', key: 'Tab', desc: 'Show or collapse notation. Player collapses into a calm focus layout when hidden.' },
+    direc: { title: 'Dry DI Recording Session', key: 'R', desc: 'Opens the multi-loop dry DI Take capture studio for tone-matching & re-amping.' },
+    pracrec: { title: 'Wet Practice Recording', key: 'Shift+R', desc: 'Click to record/stop post-BIAS stereo capture; hover/open to blend against the Song mix.' },
+    recall: { title: 'Recall Buffer', key: 'Shift+Space', desc: 'Always-on rolling buffer of recent wet playing for quick trim, export, or Save as Lick.' },
+    hub: { title: 'Practice Hub', key: 'P', desc: 'Click-only structured drawer hosting Practice Routines and the Lick Library.' },
+    songs: { title: 'Songs Drawer', key: 'O', desc: 'Click-only sheet for Song Catalog, Repertoire readiness, and continuous Playlists.' },
+    settings: { title: 'App Settings', key: ',', desc: 'Theme mode (System / Dark / Light), Omarchy sync status, and studio preferences.' },
+    help: { title: 'Quick Help Mode', key: '?', desc: 'Toggles instant contextual help for every control. Turn off for silent arm’s-length practice.' },
+    cmd: { title: 'Command Palette', key: 'Ctrl+K', desc: 'Fuzzy-search any action, Scene, Loop, drawer, or theme without leaving the keyboard.' },
+    more: { title: 'Secondary Tools', key: '.', desc: 'Compact overflow housing Transpose, Metronome, Tuner, and Scene Editor.' },
+    prev: { title: 'Previous Song', key: 'PgUp', desc: 'Jump to the previous Song in the current Playlist or Catalog.' },
+    next: { title: 'Next Song', key: 'PgDn', desc: 'Jump to the next Song in the current Playlist or Catalog.' },
+    back5: { title: 'Seek -5s', key: '←', desc: 'Step playback back five seconds.' },
+    fwd5: { title: 'Seek +5s', key: '→', desc: 'Step playback forward five seconds.' },
+    play: { title: 'Play / Pause', key: 'Space', desc: 'Start or pause Song playback. Loop wraps bars 5–8 automatically when active.' },
+  };
+
+  /* ── Custom Inline SVG Silhouette Library (modeled after src/icons.rs) ──── */
+  function svg(inner, size = 16, vb = '0 0 20 20', cls = '') {
+    return `<span class="ico ${cls}" aria-hidden="true"><svg width="${size}" height="${size}" viewBox="${vb}" fill="none" xmlns="http://www.w3.org/2000/svg">${inner}</svg></span>`;
+  }
+
+  function mixGlyphPath(kind) {
+    switch (kind) {
+      case 'full':
+        return `<circle cx="10" cy="10" r="7.2" fill="currentColor"/><circle cx="10" cy="10" r="2.2" fill="var(--canvas)"/>`;
+      case 'bass':
+        return `<path d="M9.1 17.2V9.8C9.1 6.7 8.2 4.8 9.4 2.8C10.1 1.6 12.8 1.6 13.5 3.1C14.2 4.6 13.8 6.4 14.5 8.5C15.2 10.4 13.7 12.6 13.1 14.3L12.9 17.2Z" fill="currentColor"/>
+                <line x1="6.6" y1="3.8" x2="9.3" y2="3.8" stroke="currentColor" stroke-width="1.35"/><circle cx="5.4" cy="3.8" r="1.7" fill="currentColor"/>
+                <line x1="6.6" y1="7.2" x2="9.3" y2="7.2" stroke="currentColor" stroke-width="1.35"/><circle cx="5.4" cy="7.2" r="1.7" fill="currentColor"/>
+                <line x1="6.6" y1="10.6" x2="9.3" y2="10.6" stroke="currentColor" stroke-width="1.35"/><circle cx="5.4" cy="10.6" r="1.7" fill="currentColor"/>
+                <line x1="6.6" y1="14.0" x2="9.3" y2="14.0" stroke="currentColor" stroke-width="1.35"/><circle cx="5.4" cy="14.0" r="1.7" fill="currentColor"/>`;
+      case 'guitar':
+        return `<path d="M7.8 17.3L6.8 12.2L6.2 3.4C7.5 2.4 8.8 2.3 10 3.0C11.2 2.3 12.5 2.4 13.8 3.4L13.2 12.2L12.2 17.3Z" fill="currentColor"/>
+                <line x1="4.7" y1="4.8" x2="6.9" y2="4.8" stroke="currentColor" stroke-width="1.1"/><circle cx="3.8" cy="4.8" r="1.2" fill="currentColor"/>
+                <line x1="4.7" y1="8.4" x2="6.9" y2="8.4" stroke="currentColor" stroke-width="1.1"/><circle cx="3.8" cy="8.4" r="1.2" fill="currentColor"/>
+                <line x1="4.7" y1="12.0" x2="6.9" y2="12.0" stroke="currentColor" stroke-width="1.1"/><circle cx="3.8" cy="12.0" r="1.2" fill="currentColor"/>
+                <line x1="13.1" y1="4.8" x2="15.3" y2="4.8" stroke="currentColor" stroke-width="1.1"/><circle cx="16.2" cy="4.8" r="1.2" fill="currentColor"/>
+                <line x1="13.1" y1="8.4" x2="15.3" y2="8.4" stroke="currentColor" stroke-width="1.1"/><circle cx="16.2" cy="8.4" r="1.2" fill="currentColor"/>
+                <line x1="13.1" y1="12.0" x2="15.3" y2="12.0" stroke="currentColor" stroke-width="1.1"/><circle cx="16.2" cy="12.0" r="1.2" fill="currentColor"/>`;
+      case 'vocals':
+        return `<rect x="7.3" y="2.8" width="5.4" height="8.6" rx="2.7" fill="currentColor"/>
+                <path d="M5.4 9.0C5.4 12.1 7.4 13.7 10 13.7C12.6 13.7 14.6 12.1 14.6 9.0" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+                <line x1="10" y1="13.7" x2="10" y2="16.8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+                <line x1="6.7" y1="16.8" x2="13.3" y2="16.8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>`;
+      case 'drums':
+        return `<line x1="4.2" y1="2.9" x2="14.1" y2="7.9" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+                <line x1="15.8" y1="2.9" x2="5.9" y2="7.9" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+                <ellipse cx="10" cy="9.4" rx="6.4" ry="1.9" fill="currentColor"/>
+                <path d="M3.6 9.4V14.6C3.6 16.0 6.5 17.1 10 17.1C13.5 17.1 16.4 16.0 16.4 14.6V9.4C16.4 10.6 13.5 11.4 10 11.4C6.5 11.4 3.6 10.6 3.6 9.4Z" fill="currentColor"/>`;
+      default: return '';
+    }
+  }
+
+  function iconMix(modeKey) {
+    const crossed = modeKey.startsWith('no_');
+    const kind = crossed ? modeKey.slice(3) : modeKey;
+    const slash = crossed
+      ? `<line x1="2.2" y1="3.8" x2="17.8" y2="16.2" stroke="var(--surface-well)" stroke-width="3.6" stroke-linecap="round"/>
+         <line x1="2.2" y1="3.8" x2="17.8" y2="16.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>`
+      : '';
+    return svg(mixGlyphPath(kind) + slash, 17);
+  }
+
+  const ICONS = {
+    play: (s = 15) => svg(`<path d="M6.2 4.2L15.6 10L6.2 15.8Z" fill="currentColor" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`, s),
+    pause: (s = 15) => svg(`<rect x="5.2" y="4.2" width="3.6" height="11.6" rx="1.1" fill="currentColor"/><rect x="11.2" y="4.2" width="3.6" height="11.6" rx="1.1" fill="currentColor"/>`, s),
+    prev: (s = 14) => svg(`<rect x="4.5" y="5" width="2.2" height="10" rx="0.8" fill="currentColor"/><path d="M8.1 10L15.2 5V15Z" fill="currentColor"/>`, s),
+    next: (s = 14) => svg(`<path d="M4.8 5L11.9 10L4.8 15Z" fill="currentColor"/><rect x="13.3" y="5" width="2.2" height="10" rx="0.8" fill="currentColor"/>`, s),
+    back5: (s = 14) => svg(`<path d="M4 10L10.4 5.5V14.5Z" fill="currentColor"/><path d="M9.6 10L16 5.5V14.5Z" fill="currentColor"/>`, s),
+    fwd5: (s = 14) => svg(`<path d="M4 5.5L10.4 10L4 14.5Z" fill="currentColor"/><path d="M9.6 5.5L16 10L9.6 14.5Z" fill="currentColor"/>`, s),
+    vol: (muted, s = 16) => svg(
+      `<path d="M2.6 7.8H5.6L9.2 4.6V15.4L5.6 12.2H2.6Z" fill="currentColor"/>` +
+      (muted
+        ? `<line x1="12.2" y1="7.4" x2="16.8" y2="12.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><line x1="16.8" y1="7.4" x2="12.2" y2="12.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`
+        : `<path d="M11.6 7.1A4.1 4.1 0 0 1 11.6 12.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M14.1 4.8A7.2 7.2 0 0 1 14.1 15.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`),
+      s
+    ),
+    transpose: (s = 16) => svg(
+      `<path d="M4.6 4.4V14.1C8.1 12.3 8.5 8.8 4.6 9.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+       <line x1="12.1" y1="5.2" x2="12.1" y2="15.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+       <line x1="15.2" y1="4.4" x2="15.2" y2="14.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+       <line x1="10.2" y1="9.1" x2="17.1" y2="7.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+       <line x1="10.2" y1="12.3" x2="17.1" y2="10.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>`,
+      s
+    ),
+    bias: (powered, alert, s = 16) => svg(
+      `<rect x="4.8" y="3.4" width="10.4" height="13.2" rx="2" fill="currentColor"/>
+       <rect x="3.5" y="8.4" width="1.5" height="2.6" rx="0.5" fill="currentColor"/>
+       <rect x="15" y="8.4" width="1.5" height="2.6" rx="0.5" fill="currentColor"/>
+       <circle cx="7.8" cy="6.6" r="1.3" fill="var(--bg-win)"/>
+       <circle cx="12.2" cy="6.6" r="1.3" fill="var(--bg-win)"/>
+       <rect x="6.4" y="10.2" width="7.2" height="4.8" rx="1" fill="var(--bg-win)"/>
+       <rect x="7.6" y="11.3" width="4.8" height="2.6" rx="0.5" fill="currentColor"/>` +
+      (!powered ? `<line x1="3.2" y1="3.8" x2="16.8" y2="16.2" stroke="var(--bg-win)" stroke-width="3.2" stroke-linecap="round"/><line x1="3.2" y1="3.8" x2="16.8" y2="16.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>` : '') +
+      (alert ? `<circle cx="15.8" cy="4.6" r="2.7" fill="var(--sem-red)"/>` : ''),
+      s
+    ),
+    power: (s = 15) => svg(`<path d="M6.8 5.2A5.6 5.6 0 1 0 13.2 5.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><line x1="10" y1="3.2" x2="10" y2="9.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>`, s),
+    eye: (open, s = 15) => svg(
+      `<path d="M2.6 10C5.1 5.6 7.8 4.4 10 4.4C12.2 4.4 14.9 5.6 17.4 10C14.9 14.4 12.2 15.6 10 15.6C7.8 15.6 5.1 14.4 2.6 10Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+       <circle cx="10" cy="10" r="2.2" fill="currentColor"/>` +
+      (!open ? `<line x1="3.4" y1="3.8" x2="16.6" y2="16.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>` : ''),
+      s
+    ),
+    metronome: (s = 16) => svg(
+      `<path d="M4.8 15.8L8.2 4.6H11.8L15.2 15.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+       <line x1="6.3" y1="12.6" x2="13.7" y2="12.6" stroke="currentColor" stroke-width="1.4"/>
+       <line x1="10" y1="14.2" x2="14.6" y2="5.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+       <circle cx="12.8" cy="9.0" r="1.5" fill="currentColor"/>`,
+      s
+    ),
+    tuner: (s = 16) => svg(
+      `<path d="M6.8 3.6V9.6A3.2 3.2 0 0 0 13.2 9.6V3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+       <line x1="10" y1="12.8" x2="10" y2="16.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+       <circle cx="10" cy="16.4" r="1.2" fill="currentColor"/>`,
+      s
+    ),
+    scenes: (s = 16) => svg(`<circle cx="6.8" cy="6.4" r="2.2" fill="currentColor"/><circle cx="6.8" cy="13.6" r="2.2" fill="currentColor"/><circle cx="13.6" cy="10" r="2.2" fill="currentColor"/>`, s),
+    loop: (s = 16) => svg(
+      `<path d="M5.4 7.8A5.4 5.4 0 0 1 14.9 7.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+       <path d="M15.4 9.0L12.1 7.6L15.2 4.9Z" fill="currentColor"/>
+       <path d="M14.6 12.2A5.4 5.4 0 0 1 5.1 12.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+       <path d="M4.6 11.0L7.9 12.4L4.8 15.1Z" fill="currentColor"/>`,
+      s
+    ),
+    tabs: (s = 16) => svg(
+      `<line x1="2.5" y1="4.4" x2="17.5" y2="4.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+       <line x1="2.5" y1="8.1" x2="17.5" y2="8.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+       <line x1="2.5" y1="11.8" x2="17.5" y2="11.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+       <line x1="2.5" y1="15.5" x2="17.5" y2="15.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+       <circle cx="5.8" cy="8.1" r="2.0" fill="currentColor"/><circle cx="10.2" cy="4.4" r="2.0" fill="currentColor"/><circle cx="14.5" cy="11.8" r="2.0" fill="currentColor"/>`,
+      s
+    ),
+    /* Distinct wet Practice Recording icon-only red circle (●) */
+    pracRec: (live, s = 16) => svg(
+      `<circle cx="10" cy="10" r="${live ? 5.8 : 5.2}" fill="var(--sem-red)"/>` +
+      (live ? `<circle cx="10" cy="10" r="8" stroke="var(--sem-red)" stroke-width="1.3" opacity="0.5"/>` : ''),
+      s, '0 0 20 20', 'rec-dot-svg'
+    ),
+    /* Distinct dry DI Recording Session silhouette (waveform-in-frame — NOT a plain circle!) */
+    diRec: (s = 16) => svg(
+      `<rect x="2.6" y="4.2" width="14.8" height="11.6" rx="2.4" stroke="currentColor" stroke-width="1.5"/>
+       <line x1="5.6" y1="10" x2="5.6" y2="10.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+       <line x1="8.2" y1="7.4" x2="8.2" y2="12.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+       <line x1="10.8" y1="6.4" x2="10.8" y2="13.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+       <line x1="13.4" y1="8.2" x2="13.4" y2="11.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`,
+      s
+    ),
+    /* Distinct icon-only Practice Hub silhouette (stacked checklist + star/spark) */
+    practiceHub: (s = 16) => svg(
+      `<line x1="3.4" y1="5.5" x2="12.4" y2="5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+       <line x1="3.4" y1="10" x2="10.8" y2="10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+       <line x1="3.4" y1="14.5" x2="12.4" y2="14.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+       <path d="M15.1 6.5L15.9 8.7L18.1 9.5L15.9 10.3L15.1 12.5L14.3 10.3L12.1 9.5L14.3 8.7Z" fill="currentColor"/>`,
+      s
+    ),
+    /* Distinct icon-only Recall Buffer silhouette (rewind arc + waveform bars) */
+    recall: (s = 16) => svg(
+      `<path d="M4.2 10A5.9 5.9 0 1 0 6.1 5.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+       <path d="M3.2 4.6L4.0 8.0L7.3 7.2Z" fill="currentColor"/>
+       <line x1="8.5" y1="8.2" x2="8.5" y2="11.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+       <line x1="11.2" y1="6.8" x2="11.2" y2="13.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+       <line x1="13.9" y1="8.6" x2="13.9" y2="11.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`,
+      s
+    ),
+    help: (s = 15) => svg(
+      `<circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.5"/>
+       <path d="M7.8 8.0A2.3 2.3 0 0 1 12.3 8.2C12.3 9.7 10 10.1 10 11.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+       <circle cx="10" cy="14.2" r="1.05" fill="currentColor"/>`,
+      s
+    ),
+    gear: (s = 16) => svg(
+      `<circle cx="10" cy="10" r="3.4" stroke="currentColor" stroke-width="1.5"/>
+       <path d="M10 3.2V5.2M10 14.8V16.8M3.2 10H5.2M14.8 10H16.8M5.2 5.2L6.6 6.6M13.4 13.4L14.8 14.8M14.8 5.2L13.4 6.6M6.6 13.4L5.2 14.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>`,
+      s
+    ),
+    search: (s = 15) => svg(`<circle cx="8.8" cy="8.8" r="5" stroke="currentColor" stroke-width="1.6"/><line x1="12.6" y1="12.6" x2="16.4" y2="16.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>`, s),
+    more: (s = 16) => svg(`<circle cx="5.2" cy="10" r="1.5" fill="currentColor"/><circle cx="10" cy="10" r="1.5" fill="currentColor"/><circle cx="14.8" cy="10" r="1.5" fill="currentColor"/>`, s),
+    close: (s = 14) => svg(`<line x1="5" y1="5" x2="15" y2="15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><line x1="15" y1="5" x2="5" y2="15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>`, s),
+    chevron: (s = 13) => svg(`<path d="M5.5 7.5L10 12L14.5 7.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`, s),
+    plus: (s = 14) => svg(`<line x1="10" y1="4.5" x2="10" y2="15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="4.5" y1="10" x2="15.5" y2="10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>`, s),
+    trash: (s = 14) => svg(`<path d="M4.5 6H15.5M7 6V4.5H13V6M6 6L6.7 15.5H13.3L14 6" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>`, s),
+  };
+
+  /* ── Mutable In-Memory Prototype State ─────────────────────────────────── */
+  const params = new URLSearchParams(window.location.search);
+  const initialVar = ['A', 'B', 'C'].includes((params.get('variant') || '').toUpperCase())
+    ? params.get('variant').toUpperCase()
+    : 'A';
+
+  const state = {
+    variant: initialVar,
+    width: 1040,
+    theme: 'dark',
+    themeModeSetting: 'dark', // 'system' | 'dark' | 'light'
+    tabsOpen: true,
+    playing: false,
+    pos: 24.5, // seconds into Hysteria (227s)
+    dur: 227,
+    mix: 'no_bass',
+    scene: 2,
+    loopOn: true,
+    activeLoopId: 'verse',
+    countIn: true,
+    silentCountIn: false,
+    speed: 100,
+    speedRamp: false,
+    vol: 82,
+    muted: false,
+    transpose: 0,
+    bpm: 93,
+    biasPowered: true,
+    biasVisible: true,
+    biasRoute: 'ok', // 'ok' | 'warn'
+    pracRecLive: false,
+    pracRecHasTake: true,
+    recallActiveSec: 18,
+    recallEnabled: true,
+    biasOnStart: true,
+    calmHelpPref: true,
+    helpMode: false,
+    helpDwellMs: 5000,
+    hoverHelp: null, // { id, x, y }
+    openPopover: null, // 'sound'|'transpose'|'bias'|'metronome'|'tuner'|'edit'|'looper'|'pracrec'|'more'|null
+    popoverPinned: false,
+    openSheet: null, // 'songs'|'practice-hub'|'recall'|'settings'|null
+    songsTab: 'catalog', // 'catalog'|'repertoire'|'playlists'
+    hubTab: 'routines', // 'routines'|'licks'
+    cmdOpen: false,
+    cmdQuery: '',
+    cmdIdx: 0,
+    activeSong: 'hysteria',
+  };
+
+  let hoverCloseTimer = null;
+  let helpDwellTimer = null;
+  let toastTimer = null;
+  let rafLast = 0;
+
+  const winEl = document.getElementById('app-window');
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function bpForWidth(w) {
+    if (w >= 960) return { key: 'expanded', label: 'Expanded ≥960px' };
+    if (w >= 680) return { key: 'medium', label: 'Medium 680–959px' };
+    return { key: 'compact', label: 'Compact 520–679px' };
+  }
+
+  function sceneForTime(t) {
+    let sc = SCENES[0];
+    for (const s of SCENES) {
+      if (t >= s.t) sc = s;
+    }
+    return sc;
+  }
+
+  function activeLoop() {
+    return LOOPS.find(l => l.id === state.activeLoopId) || LOOPS[1];
+  }
+
+  function showToast(msg) {
+    let el = winEl.querySelector('.scroll-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'scroll-toast';
+      winEl.appendChild(el);
+    }
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 1050);
+  }
+
+  function setVariant(key) {
+    state.variant = key;
+    const url = new URL(window.location.href);
+    url.searchParams.set('variant', key);
+    history.replaceState(null, '', url.toString());
+    render();
+  }
+
+  function cycleVariant(dir) {
+    const idx = VARIANTS.findIndex(v => v.key === state.variant);
+    const next = VARIANTS[(idx + dir + VARIANTS.length) % VARIANTS.length];
+    setVariant(next.key);
+  }
+
+  function updateHarness() {
+    const bp = bpForWidth(state.width);
+    winEl.dataset.variant = state.variant;
+    winEl.dataset.theme = state.theme;
+    winEl.dataset.bp = bp.key;
+    winEl.style.width = `${state.width}px`;
+    winEl.classList.toggle('tabs-collapsed', !state.tabsOpen);
+
+    document.getElementById('bp-readout').textContent = bp.label;
+    document.querySelectorAll('[data-width]').forEach(b => b.classList.toggle('active', Number(b.dataset.width) === state.width));
+    document.querySelectorAll('[data-theme-pick]').forEach(b => b.classList.toggle('active', b.dataset.themePick === state.theme));
+    document.querySelectorAll('[data-dwell]').forEach(b => b.classList.toggle('active', Number(b.dataset.dwell) === state.helpDwellMs));
+    document.querySelectorAll('[data-route]').forEach(b => {
+      b.classList.toggle('ok-active', b.dataset.route === 'ok' && state.biasRoute === 'ok');
+      b.classList.toggle('warn-active', b.dataset.route === 'warn' && state.biasRoute === 'warn');
+    });
+    const curView = state.cmdOpen ? 'cmd'
+      : state.openSheet ? state.openSheet
+      : state.openPopover === 'bias' ? 'bias'
+      : state.openPopover === 'looper' ? 'looper'
+      : state.tabsOpen ? 'player-tabs' : 'no-tabs';
+    document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === curView));
+
+    const vObj = VARIANTS.find(v => v.key === state.variant);
+    document.getElementById('sw-label').textContent = `${vObj.key} · ${vObj.name}`;
+    document.querySelectorAll('.sw-pill').forEach(p => p.classList.toggle('active', p.dataset.var === state.variant));
+
+    document.getElementById('state-readout').innerHTML =
+      `variant=<b>${state.variant}</b>  width=<b>${state.width}px</b>  theme=<b>${state.theme}</b>  ` +
+      `playing=<b>${state.playing}</b>  mix=<b>${state.mix}</b>  scene=<b>S${state.scene}</b>  ` +
+      `loop=<b>${state.loopOn ? state.activeLoopId : 'off'}</b>  speed=<b>${state.speed}%</b>  ` +
+      `transpose=<b>${state.transpose > 0 ? '+' : ''}${state.transpose}</b>  vol=<b>${state.muted ? 'mute' : state.vol + '%'}</b>  ` +
+      `surface=<b>${state.cmdOpen ? 'cmd-palette' : state.openSheet || state.openPopover || 'none'}</b>  ` +
+      `help=<b>${state.helpMode ? 'ON' : state.helpDwellMs + 'ms'}</b>  tabs=<b>${state.tabsOpen}</b>`;
+  }
+
+  /* ── Shared Sub-Renderers ──────────────────────────────────────────────── */
+  function renderMixBar() {
+    const parts = MIX_MODES.map((m, i) => {
+      const sep = (i === 1 || i === 3 || i === 5 || i === 7) ? `<span class="mix-sep"></span>` : '';
+      const act = state.mix === m.key ? 'is-active' : '';
+      return `${sep}<button class="f-btn mix-btn ${act}" data-mix="${m.key}" data-help="mix" aria-label="${m.label}">${iconMix(m.key)}</button>`;
+    }).join('');
+    return `<div class="mix-bar" role="group" aria-label="Audio Mix">${parts}</div>`;
+  }
+
+  function renderTimeline() {
+    const segs = SCENES.map((s, i) => {
+      const nextT = SCENES[i + 1] ? SCENES[i + 1].t : state.dur;
+      const left = (s.t / state.dur) * 100;
+      const width = ((nextT - s.t) / state.dur) * 100;
+      const isCur = s.n === state.scene;
+      return `<div class="tl-seg" style="left:${left}%;width:${width}%;background:var(${s.colorVar});opacity:${isCur ? 0.42 : 0.18};color:var(--fg);">S${s.n}</div>`;
+    }).join('');
+
+    const lp = activeLoop();
+    const loopHtml = state.loopOn
+      ? `<div class="tl-loop-span" style="left:${(lp.a / state.dur) * 100}%;width:${((lp.b - lp.a) / state.dur) * 100}%;"></div>`
+      : '';
+
+    const phLeft = Math.min(99.7, (state.pos / state.dur) * 100);
+    const countIn = state.playing && state.loopOn && state.pos < lp.a + 1.5
+      ? `<span class="count-in-pill">COUNT-IN · 1</span>` : `<span>${state.loopOn ? `Loop ${lp.bars} · ${state.speed}%` : ''}</span>`;
+
+    return `
+      <div class="tl-wrap" id="tl-scrub" data-help="play">
+        <div class="tl-track">
+          ${segs}
+          ${loopHtml}
+          <div class="tl-playhead" id="tl-playhead" style="left:${phLeft}%;"></div>
+        </div>
+        <div class="tl-meta">
+          <span id="tl-cur">${fmtTime(state.pos)}</span>
+          ${countIn}
+          <span>${fmtTime(state.dur)}</span>
+        </div>
+      </div>`;
+  }
+
+  function renderTabTimeline() {
+    if (!state.tabsOpen) return '';
+    // Realistic 4-string Bass Tab SVG for Hysteria (bars 5-8 highlighted by active Loop)
+    const strings = [
+      { n: 'G', y: 42 },
+      { n: 'D', y: 66 },
+      { n: 'A', y: 90 },
+      { n: 'E', y: 114 },
+    ];
+    const bars = [
+      { num: 5, x: 52, w: 196, notes: [[2, '0'], [2, '0'], [0, '5'], [2, '0'], [2, '0'], [0, '7'], [2, '0'], [1, '5']] },
+      { num: 6, x: 248, w: 196, notes: [[2, '0'], [2, '0'], [1, '4'], [2, '0'], [2, '0'], [1, '5'], [2, '0'], [1, '4']] },
+      { num: 7, x: 444, w: 196, notes: [[3, '3'], [3, '3'], [1, '5'], [3, '3'], [3, '3'], [1, '7'], [3, '3'], [2, '5']] },
+      { num: 8, x: 640, w: 196, notes: [[3, '1'], [3, '1'], [1, '3'], [3, '1'], [3, '1'], [1, '5'], [3, '1'], [2, '3']] },
+    ];
+    const bars2 = [
+      { num: 9, x: 52, w: 196, notes: [[2, '0'], [2, '0'], [0, '5'], [2, '0'], [2, '0'], [0, '7'], [2, '0'], [0, '8']] },
+      { num: 10, x: 248, w: 196, notes: [[2, '0'], [2, '0'], [0, '5'], [2, '0'], [1, '7'], [1, '5'], [1, '4'], [2, '7']] },
+      { num: 11, x: 444, w: 196, notes: [[3, '3'], [3, '3'], [2, '5'], [3, '3'], [3, '3'], [2, '7'], [3, '3'], [2, '8']] },
+      { num: 12, x: 640, w: 196, notes: [[3, '1'], [3, '1'], [2, '3'], [3, '1'], [2, '5'], [2, '3'], [3, '3'], [3, '1']] },
+    ];
+
+    const renderSystem = (sysBars, yOff, loopHighlight) => {
+      const strLines = strings.map(st =>
+        `<line x1="48" y1="${yOff + st.y}" x2="836" y2="${yOff + st.y}" stroke="var(--tab-string)" stroke-width="1"/>` +
+        `<text x="26" y="${yOff + st.y + 4}" fill="var(--tab-gutter)" font-family="ui-monospace, monospace" font-size="11" font-weight="700" text-anchor="middle">${st.n}</text>`
+      ).join('');
+
+      const band = `<rect x="48" y="${yOff + 30}" width="788" height="96" rx="4" fill="var(--tab-band)" opacity="0.55"/>`;
+      const loopBg = loopHighlight && state.loopOn
+        ? `<rect x="50" y="${yOff + 28}" width="784" height="100" rx="4" fill="var(--tab-loop-bg)" stroke="var(--accent)" stroke-width="1.5" opacity="0.9"/>
+           <line x1="56" y1="${yOff + 28}" x2="56" y2="${yOff + 128}" stroke="var(--accent)" stroke-width="3"/>
+           <circle cx="66" cy="${yOff + 68}" r="3" fill="var(--accent)"/><circle cx="66" cy="${yOff + 88}" r="3" fill="var(--accent)"/>
+           <line x1="828" y1="${yOff + 28}" x2="828" y2="${yOff + 128}" stroke="var(--accent)" stroke-width="3"/>
+           <circle cx="818" cy="${yOff + 68}" r="3" fill="var(--accent)"/><circle cx="818" cy="${yOff + 88}" r="3" fill="var(--accent)"/>`
+        : '';
+
+      const bHtml = sysBars.map(b => {
+        const line = `<line x1="${b.x}" y1="${yOff + 42}" x2="${b.x}" y2="${yOff + 114}" stroke="var(--tab-barline)" stroke-width="1.2"/>` +
+                     `<text x="${b.x + 4}" y="${yOff + 24}" fill="var(--tab-gutter)" font-family="ui-monospace, monospace" font-size="10" font-weight="700">${b.num}</text>`;
+        const notes = b.notes.map(([si, fret], idx) => {
+          const nx = b.x + 22 + idx * 21;
+          const ny = yOff + strings[si].y;
+          return `<rect x="${nx - 7}" y="${ny - 8}" width="14" height="16" rx="3" fill="var(--tab-fret-bg)"/>` +
+                 `<text x="${nx}" y="${ny + 4.5}" fill="var(--tab-fret-fg)" font-family="ui-monospace, monospace" font-size="13" font-weight="700" text-anchor="middle">${fret}</text>`;
+        }).join('');
+        return line + notes;
+      }).join('');
+      return band + loopBg + strLines + bHtml + `<line x1="836" y1="${yOff + 42}" x2="836" y2="${yOff + 114}" stroke="var(--tab-barline)" stroke-width="1.5"/>`;
+    };
+
+    const lp = activeLoop();
+    const frac = Math.max(0, Math.min(1, (state.pos - lp.a) / Math.max(1, lp.b - lp.a)));
+    const phX = 64 + frac * 760;
+    const playhead = `<line id="tab-ph" x1="${phX}" y1="22" x2="${phX}" y2="146" stroke="var(--accent)" stroke-width="2.2"/>
+                      <polygon points="${phX - 5},18 ${phX + 5},18 ${phX},26" fill="var(--accent)"/>`;
+
+    return `
+      <section class="tabs-area" aria-label="Tab Timeline">
+        <div class="tabs-subbar">
+          <div class="tabs-subbar-left">
+            <span class="part-badge">${ICONS.tabs(13)} Bass · E A D G (Standard)</span>
+            <span>${state.bpm} BPM</span>
+            <span>${state.transpose ? `Transpose ${state.transpose > 0 ? '+' : ''}${state.transpose} st` : 'Key: Dm'}</span>
+          </div>
+          <span>${state.loopOn ? `Loop ${lp.bars} (${lp.name})` : 'Full Song'}</span>
+        </div>
+        <div class="tabs-svg-wrap">
+          <svg viewBox="0 0 856 300" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bass tablature for Hysteria">
+            ${renderSystem(bars, 0, true)}
+            ${playhead}
+            ${renderSystem(bars2, 150, false)}
+          </svg>
+        </div>
+      </section>`;
+  }
+
+  /* ── Shared Tier 1 Floating Popovers (hover-preview + click-lock) ──────── */
+  function renderPopover() {
+    if (!state.openPopover) return '';
+    const p = state.openPopover;
+    const pinnedBadge = `<span class="pin-tag ${state.popoverPinned ? 'pinned' : ''}">${state.popoverPinned ? 'Pinned' : 'Preview'}</span>`;
+    const isEnd = ['edit', 'looper', 'pracrec', 'more'].includes(p);
+    const topPx = state.variant === 'A' ? 114 : state.variant === 'B' ? 156 : 136;
+    const sideStyle = isEnd ? `right: 12px;` : `left: 12px;`;
+
+    if (p === 'bias') {
+      const ok = state.biasRoute === 'ok';
+      return `
+        <div class="popover" data-popover="bias" style="top:${topPx}px;${sideStyle}width:286px;">
+          <div class="pop-head">
+            <span class="pop-title">${ICONS.bias(state.biasPowered, !ok, 15)} BIAS FX 2</span>
+            ${pinnedBadge}
+          </div>
+          <!-- Proximity-placed primary actions directly beneath trigger -->
+          <div class="pop-row">
+            <button class="pop-act-btn flex1 ${state.biasPowered ? 'on' : ''}" data-act="bias-power">${ICONS.power(14)} ${state.biasPowered ? 'Power On' : 'Power Off'}</button>
+            <button class="pop-act-btn flex1 ${state.biasVisible ? 'on' : ''}" data-act="bias-eye">${ICONS.eye(state.biasVisible, 14)} ${state.biasVisible ? 'Visible' : 'Hidden'}</button>
+          </div>
+          <div class="status-banner ${ok ? 'ok' : 'warn'}">
+            <span>${ok ? 'Route OK · Focusrite Scarlett' : 'Route Alert · Output detached'}</span>
+            ${ok ? '' : `<button class="pop-act-btn danger" style="height:22px;padding:0 7px;font-size:10px;" data-act="fix-route">Fix</button>`}
+          </div>
+          <div class="pop-sec-lbl">Active Preset Set</div>
+          <div style="font-size:12px;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:6px 8px;">
+            Muse Bass Rig · <b>5 Scenes</b> (S${state.scene} active)
+          </div>
+          <div class="pop-sec-lbl">Output Sink</div>
+          <div class="pop-row">
+            <button class="pop-act-btn flex1 ok" data-act="fix-route">Focusrite</button>
+            <button class="pop-act-btn flex1" data-act="noop">Headphones</button>
+          </div>
+        </div>`;
+    }
+
+    if (p === 'looper') {
+      const lp = activeLoop();
+      const sceneBtns = SCENES.map(s =>
+        `<button class="scene-add-btn" data-act="add-loop-scene" data-sc="${s.n}">
+          <span class="scene-chip-dot" style="background:var(${s.colorVar});"></span>${s.n}
+        </button>`
+      ).join('');
+      const loopRows = LOOPS.map(l => {
+        const mLabel = l.mastery === 'learned' ? 'Learned' : l.mastery === 'in_progress' ? 'In Prog' : 'New';
+        return `<button class="loop-item ${l.id === state.activeLoopId ? 'active' : ''}" data-act="select-loop" data-loop="${l.id}">
+          <div>
+            <div style="font-weight:700;font-size:12px;">${l.name}</div>
+            <div class="loop-item-meta">Bars ${l.bars} · ${fmtTime(l.a)}–${fmtTime(l.b)} · Best ${l.best}</div>
+          </div>
+          <span class="mastery-pill ${l.mastery}">${mLabel}</span>
+        </button>`;
+      }).join('');
+      return `
+        <div class="popover" data-popover="looper" style="top:${topPx}px;${sideStyle}width:min(340px, calc(100% - 24px));">
+          <div class="pop-head">
+            <span class="pop-title">${ICONS.loop(15)} Looper</span>
+            ${pinnedBadge}
+          </div>
+          <!-- Proximity-placed primary toggles directly under trigger -->
+          <div class="pop-row">
+            <button class="pop-act-btn flex1 ${state.loopOn ? 'on' : ''}" data-act="toggle-loop">${ICONS.power(14)} ${state.loopOn ? 'On' : 'Off'}</button>
+            <button class="pop-act-btn flex1 ${state.countIn ? 'on' : ''}" data-act="toggle-countin">Count-In</button>
+            <button class="pop-act-btn flex1 ${state.silentCountIn ? 'on' : ''}" data-act="toggle-silent">Silent</button>
+          </div>
+          <div class="pop-row" style="padding:2px 0;">
+            <span class="pop-sec-lbl">Speed</span>
+            <input type="range" class="f-range" min="50" max="125" step="1" value="${state.speed}" id="speed-slider" aria-label="Loop speed">
+            <span class="ctrl-val" style="min-width:36px;text-align:right;">${state.speed}%</span>
+          </div>
+          <div class="pop-row">
+            <span class="pop-sec-lbl">Range · ${fmtTime(lp.a)} – ${fmtTime(lp.b)}</span>
+            <button class="pop-act-btn ${state.speedRamp ? 'on' : ''}" style="height:24px;font-size:10px;" data-act="toggle-ramp">Speed Ramp</button>
+          </div>
+          <!-- Fixed: All 5 Scenes fit cleanly with ZERO right-edge clipping -->
+          <div class="pop-sec-lbl">Add From Scene (1–5, zero clip)</div>
+          <div class="scene-add-strip">${sceneBtns}</div>
+          <div class="pop-sec-lbl">Saved Loops</div>
+          <div style="display:flex;flex-direction:column;gap:4px;">${loopRows}</div>
+        </div>`;
+    }
+
+    if (p === 'sound') {
+      return `
+        <div class="popover" data-popover="sound" style="top:${topPx}px;${sideStyle}width:240px;">
+          <div class="pop-head"><span class="pop-title">${ICONS.vol(state.muted, 15)} Playback Sound</span>${pinnedBadge}</div>
+          <div class="pop-row">
+            <button class="pop-act-btn ${state.muted ? 'danger' : ''}" data-act="toggle-mute">${ICONS.vol(state.muted, 14)}</button>
+            <input type="range" class="f-range" min="0" max="100" value="${state.vol}" id="vol-slider" aria-label="Playback volume">
+            <span class="ctrl-val" style="min-width:34px;text-align:right;">${state.vol}%</span>
+          </div>
+          <div style="font-size:10px;color:var(--fg-muted);">Tip: Scroll wheel over speaker icon steps ±5%.</div>
+        </div>`;
+    }
+
+    if (p === 'transpose') {
+      return `
+        <div class="popover" data-popover="transpose" style="top:${topPx}px;${sideStyle}width:186px;">
+          <div class="pop-head"><span class="pop-title">${ICONS.transpose(15)} Transpose</span>${pinnedBadge}</div>
+          <div class="pop-row">
+            <button class="pop-act-btn" data-act="tr-step" data-d="-1">-1</button>
+            <span class="ctrl-val" style="font-size:14px;">${state.transpose > 0 ? '+' : ''}${state.transpose} st</span>
+            <button class="pop-act-btn" data-act="tr-step" data-d="1">+1</button>
+          </div>
+          <button class="pop-act-btn" data-act="tr-reset">Reset to 0</button>
+        </div>`;
+    }
+
+    if (p === 'metronome') {
+      return `
+        <div class="popover" data-popover="metronome" style="top:${topPx}px;${sideStyle}width:236px;">
+          <div class="pop-head"><span class="pop-title">${ICONS.metronome(15)} Metronome</span>${pinnedBadge}</div>
+          <div class="pop-row">
+            <button class="pop-act-btn" data-act="bpm-step" data-d="-5">-5</button>
+            <span class="ctrl-val" style="font-size:15px;">${state.bpm} BPM</span>
+            <button class="pop-act-btn" data-act="bpm-step" data-d="5">+5</button>
+          </div>
+          <div class="pop-sec-lbl">Sound</div>
+          <div class="pop-row">
+            <button class="pop-act-btn flex1 on">Wood</button>
+            <button class="pop-act-btn flex1">Rim</button>
+            <button class="pop-act-btn flex1">Dig</button>
+          </div>
+        </div>`;
+    }
+
+    if (p === 'tuner') {
+      return `
+        <div class="popover" data-popover="tuner" style="top:${topPx}px;${sideStyle}width:248px;">
+          <div class="pop-head"><span class="pop-title">${ICONS.tuner(15)} Chromatic Tuner</span>${pinnedBadge}</div>
+          <div style="text-align:center;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;">
+            <div style="font:800 28px/1 var(--mono);color:var(--sem-green);">E1</div>
+            <svg viewBox="0 0 180 34" width="180" height="34" style="margin:6px auto 0;display:block;">
+              <line x1="20" y1="22" x2="160" y2="22" stroke="var(--border-strong)" stroke-width="2" stroke-linecap="round"/>
+              <line x1="90" y1="10" x2="90" y2="30" stroke="var(--sem-green)" stroke-width="2.5"/>
+              <circle cx="93" cy="22" r="5" fill="var(--sem-green)"/>
+            </svg>
+            <div style="font:700 10px var(--mono);color:var(--sem-green);">+2 cents · In Tune · A4 = 440 Hz</div>
+          </div>
+        </div>`;
+    }
+
+    if (p === 'edit') {
+      const rows = SCENES.map(s =>
+        `<div class="pop-row" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:4px 7px;">
+          <span style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;">
+            <span class="scene-chip-dot" style="background:var(${s.colorVar});"></span>S${s.n} ${s.name}
+          </span>
+          <span class="ctrl-val">${fmtTime(s.t)}</span>
+        </div>`
+      ).join('');
+      return `
+        <div class="popover" data-popover="edit" style="top:${topPx}px;${sideStyle}width:280px;">
+          <div class="pop-head"><span class="pop-title">${ICONS.scenes(15)} Scene Editor</span>${pinnedBadge}</div>
+          <div style="display:flex;flex-direction:column;gap:4px;">${rows}</div>
+        </div>`;
+    }
+
+    if (p === 'pracrec') {
+      return `
+        <div class="popover" data-popover="pracrec" style="top:${topPx}px;${sideStyle}width:296px;">
+          <div class="pop-head"><span class="pop-title">${ICONS.pracRec(state.pracRecLive, 15)} Practice Recording</span>${pinnedBadge}</div>
+          <div class="pop-row">
+            <button class="pop-act-btn flex1 ${state.pracRecLive ? 'danger' : 'on'}" data-act="toggle-pracrec">${state.pracRecLive ? 'Stop Capture' : 'New Pass'}</button>
+            <button class="pop-act-btn flex1" data-act="noop">Both</button>
+            <button class="pop-act-btn flex1" data-act="noop">Rec</button>
+          </div>
+          <div class="pop-row">
+            <span class="pop-sec-lbl">Blend</span>
+            <input type="range" class="f-range" min="0" max="100" value="60" aria-label="Blend">
+            <span class="ctrl-val">60%</span>
+          </div>
+          <div style="font-size:10px;color:var(--fg-muted);">Wet post-BIAS stereo self-review pass (Pass 2 saved).</div>
+        </div>`;
+    }
+
+    if (p === 'more') {
+      return `
+        <div class="popover" data-popover="more" style="top:${topPx}px;${sideStyle}width:210px;">
+          <div class="pop-head"><span class="pop-title">${ICONS.more(15)} Tools</span>${pinnedBadge}</div>
+          <button class="pop-act-btn" style="justify-content:space-between;" data-act="open-pop" data-pop="transpose"><span>${ICONS.transpose(14)} Transpose</span><span class="ctrl-val">${state.transpose > 0 ? '+' : ''}${state.transpose}</span></button>
+          <button class="pop-act-btn" style="justify-content:space-between;" data-act="open-pop" data-pop="metronome"><span>${ICONS.metronome(14)} Metronome</span><span class="ctrl-val">${state.bpm}</span></button>
+          <button class="pop-act-btn" style="justify-content:space-between;" data-act="open-pop" data-pop="tuner"><span>${ICONS.tuner(14)} Tuner</span><span class="ctrl-val">440</span></button>
+          <button class="pop-act-btn" style="justify-content:space-between;" data-act="open-pop" data-pop="edit"><span>${ICONS.scenes(14)} Scene Editor</span><span class="ctrl-val">5</span></button>
+        </div>`;
+    }
+    return '';
+  }
+
+  /* ── Tier 2 Click-Only Structured Drawers (Unified Header / Body / Footer) ── */
+  function renderSheet() {
+    if (!state.openSheet) return '';
+    let headTabs = '';
+    let body = '';
+    let foot = 'Click outside or press Esc to close';
+
+    if (state.openSheet === 'songs') {
+      headTabs = `<div class="tier2-tabs">
+        <button class="tier2-tab ${state.songsTab === 'catalog' ? 'active' : ''}" data-act="songs-tab" data-tab="catalog">Catalog</button>
+        <button class="tier2-tab ${state.songsTab === 'repertoire' ? 'active' : ''}" data-act="songs-tab" data-tab="repertoire">Repertoire</button>
+        <button class="tier2-tab ${state.songsTab === 'playlists' ? 'active' : ''}" data-act="songs-tab" data-tab="playlists">Playlists</button>
+      </div>`;
+      if (state.songsTab === 'catalog') {
+        body = SONGS.map(s => `
+          <div class="list-card ${s.slug === state.activeSong ? 'active' : ''}">
+            <div>
+              <div style="font-weight:700;font-size:13px;">${s.title} <span style="color:var(--fg-muted);font-weight:500;">— ${s.artist}</span></div>
+              <div class="loop-item-meta">${fmtTime(s.dur)} · ${s.bpm} BPM · ${s.preset}</div>
+            </div>
+            <button class="pop-act-btn ${s.slug === state.activeSong ? 'on' : ''}" data-act="load-song" data-slug="${s.slug}">${s.slug === state.activeSong ? 'Loaded' : 'Load'}</button>
+          </div>`).join('');
+        foot = 'Anchored below header (no overlap with Audio Mix bar) · Tab renamed from Parts to Repertoire';
+      } else if (state.songsTab === 'repertoire') {
+        body = SONGS.map(s => `
+          <div class="list-card">
+            <div>
+              <div style="font-weight:700;font-size:12px;">${s.title}</div>
+              <div class="loop-item-meta">Parts: ${s.parts} · ${s.artist}</div>
+            </div>
+            <span class="mastery-pill ${s.mastery === 'Learned' ? 'learned' : s.mastery === 'In Progress' ? 'in_progress' : ''}">${s.mastery}</span>
+          </div>`).join('');
+        foot = 'Catalog-wide readiness across Songs & Loops (GLOSSARY: Repertoire)';
+      } else {
+        body = `<div class="list-card"><div><div style="font-weight:700;">Live Setlist #1</div><div class="loop-item-meta">3 Songs · Auto Preset Switching</div></div><button class="pop-act-btn">Start</button></div>
+                <div class="list-card"><div><div style="font-weight:700;">Bass Groove Warmup</div><div class="loop-item-meta">2 Songs · Continuous Playback</div></div><button class="pop-act-btn">Start</button></div>`;
+      }
+    } else if (state.openSheet === 'practice-hub') {
+      headTabs = `<div class="tier2-tabs">
+        <button class="tier2-tab ${state.hubTab === 'routines' ? 'active' : ''}" data-act="hub-tab" data-tab="routines">Routines</button>
+        <button class="tier2-tab ${state.hubTab === 'licks' ? 'active' : ''}" data-act="hub-tab" data-tab="licks">Licks</button>
+      </div>`;
+      if (state.hubTab === 'routines') {
+        body = ROUTINES.map(r => `
+          <div class="list-card ${r.active ? 'active' : ''}">
+            <div>
+              <div style="font-weight:700;font-size:12px;">${r.name}</div>
+              <div class="loop-item-meta">${r.items} items · ${r.target}</div>
+            </div>
+            <button class="pop-act-btn ${r.active ? 'on' : ''}">${r.active ? 'Active' : 'Start'}</button>
+          </div>`).join('');
+      } else {
+        body = LICKS.map(l => `
+          <div class="list-card">
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:700;font-size:12px;">${l.name}</div>
+              <div class="loop-item-meta">${l.song} · ${l.dur} · ${l.tag}</div>
+              <svg viewBox="0 0 180 18" width="180" height="18" style="margin-top:4px;display:block;">
+                <rect x="0" y="7" width="180" height="4" rx="2" fill="var(--surface-well)"/>
+                <path d="M4 9V4M12 9V2M20 9V6M28 9V1M36 9V5M44 9V3M52 9V7M60 9V2M68 9V6M76 9V4M84 9V1M92 9V5M100 9V3M108 9V7M116 9V2M124 9V6M132 9V4M140 9V1M148 9V6M156 9V3M164 9V7" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <button class="pop-act-btn" style="padding:0 8px;">${ICONS.play(13)}</button>
+          </div>`).join('');
+      }
+      foot = 'Tier 2 click-only Practice Hub (zero Unicode glyphs · custom toggles)';
+    } else if (state.openSheet === 'recall') {
+      headTabs = `<span class="pop-title">${ICONS.recall(15)} Recall Buffer · ${fmtTime(state.recallActiveSec)}</span>`;
+      body = `
+        <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;">
+          <svg viewBox="0 0 420 44" width="100%" height="44" style="display:block;">
+            <rect x="0" y="0" width="420" height="44" rx="6" fill="var(--surface-well)"/>
+            <rect x="90" y="2" width="230" height="40" rx="4" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5"/>
+            <path d="M18 22V18M28 22V14M38 22V20M48 22V11M58 22V16M68 22V9M78 22V15M100 22V6M110 22V12M120 22V4M130 22V11M140 22V8M150 22V14M160 22V5M170 22V13M180 22V9M190 22V15M200 22V7M210 22V12M220 22V4M230 22V10M240 22V13M250 22V6M260 22V11M270 22V14M280 22V7M290 22V12M300 22V10M310 22V16M336 22V19M352 22V14M368 22V18M388 22V15" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="pop-row">
+          <button class="pop-act-btn flex1 on">Save Lick</button>
+          <button class="pop-act-btn flex1">Export</button>
+          <button class="pop-act-btn danger">${ICONS.trash(14)}</button>
+        </div>`;
+      foot = 'Rolling post-BIAS capture · prose-free header trigger';
+    } else if (state.openSheet === 'settings') {
+      headTabs = `<span class="pop-title">${ICONS.gear(15)} App Settings</span>`;
+      body = `
+        <div class="pop-sec-lbl">Theme Mode (live synced)</div>
+        <div class="seg-ctrl">
+          <button class="${state.themeModeSetting === 'system' ? 'active' : ''}" data-act="set-theme-mode" data-mode="system">System</button>
+          <button class="${state.themeModeSetting === 'dark' ? 'active' : ''}" data-act="set-theme-mode" data-mode="dark">Dark</button>
+          <button class="${state.themeModeSetting === 'light' ? 'active' : ''}" data-act="set-theme-mode" data-mode="light">Light</button>
+        </div>
+        <div class="status-banner ok" style="font-size:11px;">
+          <span>${state.themeModeSetting === 'system' ? 'Omarchy live sync active (lupine · light)' : `Manual override: ${state.themeModeSetting}`}</span>
+        </div>
+        <div class="pop-sec-lbl" style="margin-top:4px;">Studio Preferences (custom toggles)</div>
+        <div class="switch-row" data-act="toggle-pref" data-pref="biasOnStart">
+          <span>Launch BIAS FX 2 on start</span>
+          <span class="switch-track ${state.biasOnStart ? 'on' : ''}"></span>
+        </div>
+        <div class="switch-row" data-act="toggle-pref" data-pref="recallEnabled">
+          <span>Enable Recall Buffer</span>
+          <span class="switch-track ${state.recallEnabled ? 'on' : ''}"></span>
+        </div>
+        <div class="switch-row" data-act="toggle-pref" data-pref="calmHelpPref">
+          <span>Calm 5s Hover Help</span>
+          <span class="switch-track ${state.calmHelpPref ? 'on' : ''}"></span>
+        </div>`;
+      foot = 'Zero native GTK blue CheckButtons · locked musical semantics';
+    }
+
+    return `
+      <div class="sheet-backdrop" data-act="close-all"></div>
+      <div class="tier2-sheet" role="dialog" aria-modal="true">
+        <div class="tier2-head">
+          ${headTabs}
+          <button class="f-btn" style="width:28px;height:28px;" data-act="close-all" aria-label="Close">${ICONS.close(14)}</button>
+        </div>
+        <div class="tier2-body">${body}</div>
+        <div class="tier2-foot"><span>${foot}</span></div>
+      </div>`;
+  }
+
+  /* ── Ctrl+K Command Palette ────────────────────────────────────────────── */
+  function getCommands() {
+    const base = [
+      { id: 'play', label: state.playing ? 'Pause Playback' : 'Play Song', key: 'Space', run: () => { state.playing = !state.playing; } },
+      { id: 'loop', label: `Toggle Loop (${state.loopOn ? 'On' : 'Off'})`, key: 'L', run: () => { state.loopOn = !state.loopOn; } },
+      { id: 'tabs', label: state.tabsOpen ? 'Collapse Tab Timeline' : 'Show Tab Timeline', key: 'Tab', run: () => { state.tabsOpen = !state.tabsOpen; } },
+      { id: 'looper', label: 'Open Looper Popover', key: 'Shift+L', run: () => { state.openPopover = 'looper'; state.popoverPinned = true; } },
+      { id: 'bias', label: 'Open BIAS FX 2 Popover', key: 'B', run: () => { state.openPopover = 'bias'; state.popoverPinned = true; } },
+      { id: 'tuner', label: 'Open Chromatic Tuner', key: 'T', run: () => { state.openPopover = 'tuner'; state.popoverPinned = true; } },
+      { id: 'metronome', label: 'Open Metronome', key: 'M', run: () => { state.openPopover = 'metronome'; state.popoverPinned = true; } },
+      { id: 'edit', label: 'Open Scene Editor', key: 'E', run: () => { state.openPopover = 'edit'; state.popoverPinned = true; } },
+      { id: 'songs', label: 'Open Songs Drawer (Catalog / Repertoire)', key: 'O', run: () => { state.openSheet = 'songs'; } },
+      { id: 'hub', label: 'Open Practice Hub (Routines / Licks)', key: 'P', run: () => { state.openSheet = 'practice-hub'; } },
+      { id: 'settings', label: 'Open App Settings & Theme', key: ',', run: () => { state.openSheet = 'settings'; } },
+      { id: 'help', label: `Toggle Quick Help Mode (${state.helpMode ? 'ON' : 'OFF'})`, key: '?', run: () => { state.helpMode = !state.helpMode; } },
+      { id: 'theme-dark', label: 'Theme: Dark (Curated Studio)', key: '', run: () => { state.theme = 'dark'; state.themeModeSetting = 'dark'; } },
+      { id: 'theme-lupine', label: 'Theme: Omarchy Lupine (Light)', key: '', run: () => { state.theme = 'lupine'; state.themeModeSetting = 'system'; } },
+      { id: 'theme-tokyo', label: 'Theme: Omarchy Tokyo Night', key: '', run: () => { state.theme = 'tokyo-night'; state.themeModeSetting = 'system'; } },
+      ...SCENES.map(s => ({
+        id: `sc-${s.n}`,
+        label: `Switch to Scene ${s.n} · ${s.name}`,
+        key: `${s.n}`,
+        run: () => { state.scene = s.n; state.pos = s.t + 1; },
+      })),
+    ];
+    const q = state.cmdQuery.trim().toLowerCase();
+    return q ? base.filter(c => c.label.toLowerCase().includes(q)) : base;
+  }
+
+  function renderCmdPalette() {
+    if (!state.cmdOpen) return '';
+    const cmds = getCommands();
+    const sel = Math.min(state.cmdIdx, Math.max(0, cmds.length - 1));
+    const list = cmds.map((c, i) => `
+      <button class="cmd-item ${i === sel ? 'selected' : ''}" data-act="run-cmd" data-cmd="${c.id}">
+        <span>${c.label}</span>
+        ${c.key ? `<span class="kbd">${c.key}</span>` : ''}
+      </button>`).join('') || `<div style="padding:12px;text-align:center;color:var(--fg-muted);font-size:12px;">No matching commands</div>`;
+    return `
+      <div class="cmd-overlay" data-act="close-all">
+        <div class="cmd-box" id="cmd-box">
+          <div class="cmd-input-row">
+            ${ICONS.search(15)}
+            <input class="cmd-input" id="cmd-input" placeholder="Search actions, Scenes, Loops, themes..." value="${state.cmdQuery.replace(/"/g, '&quot;')}" autofocus>
+            <span class="kbd">Esc</span>
+          </div>
+          <div class="cmd-list">${list}</div>
+        </div>
+      </div>`;
+  }
+
+  /* ── Help UI (Variant-Specific) ────────────────────────────────────────── */
+  function renderHelpUi() {
+    const doc = state.hoverHelp ? HELP_DOCS[state.hoverHelp.id] : null;
+    if (state.variant === 'A' && state.helpMode) {
+      return `<div class="help-strip-a">
+        <span class="kbd">? INFO</span>
+        ${doc
+          ? `<b>${doc.title}</b> <span class="kbd">${doc.key}</span> <span>${doc.desc}</span>`
+          : `<span>Hover any control to inspect its name, shortcut, and purpose. Click ? again to return to silent mode.</span>`}
+      </div>`;
+    }
+    if (doc && (state.helpMode || state.hoverHelp.delayed)) {
+      const left = Math.min(Math.max(12, state.hoverHelp.x - 90), state.width - 274);
+      const top = Math.min(Math.max(44, state.hoverHelp.y + 16), (state.tabsOpen ? 500 : 340));
+      return `<div class="help-popover" style="left:${left}px;top:${top}px;">
+        <div class="help-popover-title"><span>${doc.title}</span><span class="kbd">${doc.key}</span></div>
+        <div class="help-popover-body">${doc.desc}</div>
+        <div class="help-popover-meta">${state.helpMode ? 'Quick Help · ?' : `Delayed Help · ${(state.helpDwellMs / 1000).toFixed(1)}s dwell`}</div>
+      </div>`;
+    }
+    return '';
+  }
+
+  /* ── Full Header + Player Templates per Variant ────────────────────────── */
+  function renderHeader() {
+    const song = SONGS.find(s => s.slug === state.activeSong) || SONGS[0];
+    const recallHtml = `<button class="f-btn ${state.openSheet === 'recall' ? 'is-pinned' : ''}" data-act="open-sheet" data-sheet="recall" data-help="recall" aria-label="Recall Buffer">
+      ${ICONS.recall(15)}${state.recallActiveSec > 0 ? `<span class="recall-dot"></span><span class="recall-badge-time">${fmtTime(state.recallActiveSec)}</span>` : ''}
+    </button>`;
+    const songHtml = `<button class="song-trigger ${state.openSheet === 'songs' ? 'is-open' : ''}" data-act="open-sheet" data-sheet="songs" data-help="songs">
+      <span class="song-name">${song.title}</span>
+      <span class="song-artist">${state.width >= 680 ? `— ${song.artist}` : ''}</span>
+      ${ICONS.chevron(12)}
+    </button>`;
+    const cmdBtn = state.variant === 'C'
+      ? `<button class="f-btn ${state.cmdOpen ? 'is-active' : ''}" data-act="open-cmd" data-help="cmd" aria-label="Command Palette">${ICONS.search(15)}</button>`
+      : '';
+    const deckBadge = state.variant === 'B'
+      ? `<span class="deck-status-pill"><span class="scene-chip-dot" style="background:var(${SCENES[state.scene - 1].colorVar});"></span>S${state.scene} · ${state.bpm} BPM</span>`
+      : '';
+
+    return `
+      <header class="f-header">
+        <div class="f-header-left">${recallHtml}${deckBadge}</div>
+        <div class="f-header-center">${songHtml}</div>
+        <div class="f-header-right">
+          ${cmdBtn}
+          <button class="f-btn ${state.openSheet === 'practice-hub' ? 'is-pinned' : ''}" data-act="open-sheet" data-sheet="practice-hub" data-help="hub" aria-label="Practice Hub">${ICONS.practiceHub(15)}</button>
+          <button class="f-btn ${state.helpMode ? 'is-active' : ''}" data-act="toggle-help" data-help="help" aria-label="Quick Help">${ICONS.help(15)}</button>
+          <button class="f-btn ${state.openSheet === 'settings' ? 'is-pinned' : ''}" data-act="open-sheet" data-sheet="settings" data-help="settings" aria-label="App Settings">${ICONS.gear(15)}</button>
+        </div>
+      </header>`;
+  }
+
+  function renderPlayerControls() {
+    const biasAlert = state.biasRoute === 'warn';
+    const popCls = (k) => state.openPopover === k ? (state.popoverPinned ? 'is-pinned' : 'is-active') : '';
+
+    const volBtn = `<button class="f-btn ${popCls('sound')}" data-pop-btn="sound" data-help="sound" data-scroll="vol" aria-label="Sound">${ICONS.vol(state.muted, 15)}</button>`;
+    const trBtn = `<button class="f-btn ${popCls('transpose')}" data-pop-btn="transpose" data-help="transpose" data-scroll="transpose" aria-label="Transpose">${ICONS.transpose(15)}${state.transpose !== 0 ? `<span class="ctrl-val">${state.transpose > 0 ? '+' : ''}${state.transpose}</span>` : ''}</button>`;
+    const biasBtn = `<button class="f-btn ${biasAlert ? 'is-alert' : ''} ${popCls('bias')}" data-pop-btn="bias" data-help="bias" aria-label="BIAS FX 2">${ICONS.bias(state.biasPowered, biasAlert, 16)}</button>`;
+    const metBtn = `<button class="f-btn ${popCls('metronome')}" data-pop-btn="metronome" data-help="metronome" data-scroll="bpm" aria-label="Metronome">${ICONS.metronome(15)}</button>`;
+    const tunBtn = `<button class="f-btn ${popCls('tuner')}" data-pop-btn="tuner" data-help="tuner" aria-label="Tuner">${ICONS.tuner(15)}</button>`;
+    const editBtn = `<button class="f-btn ${popCls('edit')}" data-pop-btn="edit" data-help="scenes" aria-label="Scene Editor">${ICONS.scenes(15)}</button>`;
+    const loopBtn = `<button class="f-btn ${state.loopOn && !state.openPopover ? 'is-active' : ''} ${popCls('looper')}" data-pop-btn="looper" data-help="looper" aria-label="Looper">${ICONS.loop(15)}</button>`;
+    const tabsBtn = `<button class="f-btn ${state.tabsOpen ? 'is-active' : ''}" data-act="toggle-tabs" data-help="tabs" aria-label="Tabs">${ICONS.tabs(15)}</button>`;
+    const diBtn = `<button class="f-btn" data-act="noop-di" data-help="direc" aria-label="Recording Session">${ICONS.diRec(15)}</button>`;
+    const moreBtn = `<button class="f-btn ${popCls('more')}" data-pop-btn="more" data-help="more" aria-label="More tools">${ICONS.more(15)}</button>`;
+
+    const prevBtn = `<button class="f-btn" data-act="seek-rel" data-d="-20" data-help="prev" aria-label="Previous">${ICONS.prev(14)}</button>`;
+    const backBtn = `<button class="f-btn" data-act="seek-rel" data-d="-5" data-help="back5" aria-label="Back 5s">${ICONS.back5(14)}</button>`;
+    const playBtn = `<button class="f-btn btn-play-main ${state.playing ? 'is-active' : ''}" data-act="toggle-play" data-help="play" aria-label="Play or Pause">${state.playing ? ICONS.pause(15) : ICONS.play(15)}</button>`;
+    const pracRecBtn = `<button class="f-btn ${state.pracRecLive ? 'is-rec-live' : ''} ${popCls('pracrec')}" data-act="click-pracrec" data-pop-hover="pracrec" data-help="pracrec" aria-label="Practice Recording">${ICONS.pracRec(state.pracRecLive, 15)}</button>`;
+    const fwdBtn = `<button class="f-btn" data-act="seek-rel" data-d="5" data-help="fwd5" aria-label="Forward 5s">${ICONS.fwd5(14)}</button>`;
+    const nextBtn = `<button class="f-btn" data-act="seek-rel" data-d="20" data-help="next" aria-label="Next">${ICONS.next(14)}</button>`;
+
+    if (state.variant === 'A') {
+      return `
+        <div class="ctrl-row">
+          <div class="ctrl-group">
+            ${volBtn}
+            <span class="hide-a-compact">${trBtn}</span>
+            ${biasBtn}
+            <span class="hide-a-compact">${metBtn}${tunBtn}</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="hide-a-compact">${prevBtn}${backBtn}</span>
+            ${playBtn}${pracRecBtn}
+            <span class="hide-a-compact">${fwdBtn}${nextBtn}</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="hide-a-compact">${editBtn}</span>
+            <span class="show-a-compact">${moreBtn}</span>
+            ${loopBtn}${tabsBtn}${diBtn}
+          </div>
+        </div>`;
+    }
+
+    if (state.variant === 'B') {
+      const fs = SCENES.map(s => `
+        <button class="footswitch ${s.n === state.scene ? 'is-on' : ''}" data-act="set-scene" data-sc="${s.n}" aria-label="Scene ${s.n}">
+          <span>${s.n}</span>
+          <span class="led" style="background:var(${s.colorVar});color:var(${s.colorVar});"></span>
+        </button>`).join('');
+      const stageHud = !state.tabsOpen ? `
+        <div class="stage-hud">
+          <div>
+            <div class="stage-hud-time" id="hud-time">${fmtTime(state.pos)}</div>
+            <div class="stage-hud-meta">
+              <span>S${state.scene} · ${SCENES[state.scene - 1].name}</span>
+              <span>${state.speed}%</span>
+              <span>${state.loopOn ? `Loop ${activeLoop().bars}` : 'Free Play'}</span>
+            </div>
+          </div>
+          <div class="stage-hud-pads">
+            ${SCENES.map(s => `<button class="stage-pad ${s.n === state.scene ? 'is-on' : ''}" data-act="set-scene" data-sc="${s.n}"><span>${s.n}</span><span class="led" style="background:var(${s.colorVar});"></span></button>`).join('')}
+          </div>
+        </div>` : '';
+      return `
+        <div class="ctrl-row b-row-desktop">
+          <div class="deck-well">${volBtn}${trBtn}${biasBtn}${metBtn}${tunBtn}</div>
+          <div class="deck-well">${prevBtn}${playBtn}${pracRecBtn}${nextBtn}</div>
+          <div class="deck-footswitches" aria-label="Scene footswitches">${fs}</div>
+          <div class="deck-well">${editBtn}${loopBtn}${tabsBtn}${diBtn}</div>
+        </div>
+        <div class="b-row-compact">
+          <div class="ctrl-row">
+            <div class="deck-well">${playBtn}${pracRecBtn}${loopBtn}</div>
+            <div class="deck-footswitches">${fs}</div>
+          </div>
+          <div class="ctrl-row">
+            <div class="deck-well">${volBtn}${biasBtn}${moreBtn}</div>
+            <div class="deck-well">${tabsBtn}${diBtn}</div>
+          </div>
+        </div>
+        ${stageHud}`;
+    }
+
+    // Variant C — Command-First Adaptive Shell (glides down to 540px with zero wrap)
+    const scColor = SCENES[state.scene - 1].colorVar;
+    const sceneChip = `<button class="scene-chip" data-pop-btn="edit" data-help="scenes">
+      <span class="scene-chip-dot" style="background:var(${scColor});"></span>S${state.scene}
+    </button>`;
+    const ql = !state.tabsOpen ? `
+      <div class="quick-launch-strip">
+        <button class="ql-pill" data-act="open-cmd">${ICONS.search(13)} Command Palette <span class="kbd">Ctrl+K</span></button>
+        <button class="ql-pill" data-act="open-sheet" data-sheet="practice-hub">${ICONS.practiceHub(13)} Continue: Morning Warmup</button>
+        <button class="ql-pill" data-act="toggle-tabs">${ICONS.tabs(13)} Show Tabs</button>
+      </div>` : '';
+    return `
+      <div class="ctrl-row">
+        <div class="ctrl-group">${volBtn}${biasBtn}${sceneChip}</div>
+        <div class="ctrl-group">${prevBtn}${playBtn}${pracRecBtn}${nextBtn}</div>
+        <div class="ctrl-group">${loopBtn}${moreBtn}${tabsBtn}${diBtn}</div>
+      </div>${ql}`;
+  }
+
+  function render() {
+    const helpBannerC = (state.variant === 'C' && state.helpMode) ? (() => {
+      const doc = state.hoverHelp ? HELP_DOCS[state.hoverHelp.id] : null;
+      return `<div class="help-banner-c">
+        <span class="kbd">QUICK HELP</span>
+        ${doc
+          ? `<b>${doc.title}</b> <span class="kbd">${doc.key}</span> <span class="help-desc">${doc.desc}</span>`
+          : `<span class="help-desc">Hover any control for instant guidance, or press Ctrl+K to jump straight to any command.</span>`}
+      </div>`;
+    })() : '';
+
+    winEl.innerHTML = `
+      ${renderHeader()}
+      ${helpBannerC}
+      <section class="player-area">
+        <div class="player-card">
+          <div style="display:flex;justify-content:center;">${renderMixBar()}</div>
+          ${renderTimeline()}
+          ${renderPlayerControls()}
+        </div>
+      </section>
+      ${renderTabTimeline()}
+      ${renderHelpUi()}
+      ${renderPopover()}
+      ${renderSheet()}
+      ${renderCmdPalette()}
+      <div class="scroll-toast" aria-live="polite"></div>
+    `;
+
+    updateHarness();
+    wireAppEvents();
+  }
+
+  function wireAppEvents() {
+    // Mix bar
+    winEl.querySelectorAll('[data-mix]').forEach(btn => {
+      btn.addEventListener('click', () => { state.mix = btn.dataset.mix; render(); });
+    });
+
+    // Direct actions
+    winEl.querySelectorAll('[data-act]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const act = el.dataset.act;
+        if (act === 'toggle-play') state.playing = !state.playing;
+        else if (act === 'seek-rel') {
+          state.pos = Math.max(0, Math.min(state.dur, state.pos + Number(el.dataset.d)));
+          state.scene = sceneForTime(state.pos).n;
+        }
+        else if (act === 'toggle-tabs') state.tabsOpen = !state.tabsOpen;
+        else if (act === 'toggle-help') state.helpMode = !state.helpMode;
+        else if (act === 'open-cmd') { state.cmdOpen = !state.cmdOpen; state.openPopover = null; state.openSheet = null; state.cmdQuery = ''; state.cmdIdx = 0; }
+        else if (act === 'open-sheet') {
+          const sh = el.dataset.sheet;
+          state.openSheet = state.openSheet === sh ? null : sh;
+          state.openPopover = null; state.popoverPinned = false; state.cmdOpen = false;
+        }
+        else if (act === 'close-all') { state.openSheet = null; state.openPopover = null; state.popoverPinned = false; state.cmdOpen = false; }
+        else if (act === 'songs-tab') state.songsTab = el.dataset.tab;
+        else if (act === 'hub-tab') state.hubTab = el.dataset.tab;
+        else if (act === 'load-song') { state.activeSong = el.dataset.slug; state.pos = 0; state.scene = 1; state.openSheet = null; }
+        else if (act === 'set-scene') { const s = SCENES.find(x => x.n === Number(el.dataset.sc)); if (s) { state.scene = s.n; state.pos = s.t + 1; } }
+        else if (act === 'bias-power') state.biasPowered = !state.biasPowered;
+        else if (act === 'bias-eye') state.biasVisible = !state.biasVisible;
+        else if (act === 'fix-route') { state.biasRoute = 'ok'; showToast('BIAS route fixed → Focusrite'); }
+        else if (act === 'toggle-loop') state.loopOn = !state.loopOn;
+        else if (act === 'toggle-countin') state.countIn = !state.countIn;
+        else if (act === 'toggle-silent') state.silentCountIn = !state.silentCountIn;
+        else if (act === 'toggle-ramp') state.speedRamp = !state.speedRamp;
+        else if (act === 'select-loop') { state.activeLoopId = el.dataset.loop; state.loopOn = true; const lp = activeLoop(); state.pos = lp.a; }
+        else if (act === 'add-loop-scene') { showToast(`Added Loop from Scene ${el.dataset.sc}`); }
+        else if (act === 'toggle-mute') state.muted = !state.muted;
+        else if (act === 'tr-step') state.transpose = Math.max(-12, Math.min(12, state.transpose + Number(el.dataset.d)));
+        else if (act === 'tr-reset') state.transpose = 0;
+        else if (act === 'bpm-step') state.bpm = Math.max(40, Math.min(220, state.bpm + Number(el.dataset.d)));
+        else if (act === 'click-pracrec') { state.pracRecLive = !state.pracRecLive; showToast(state.pracRecLive ? 'Practice Recording started' : 'Pass saved to review popover'); }
+        else if (act === 'toggle-pracrec') state.pracRecLive = !state.pracRecLive;
+        else if (act === 'open-pop') { state.openPopover = el.dataset.pop; state.popoverPinned = true; }
+        else if (act === 'noop-di') showToast('Dry DI Recording Session view');
+        else if (act === 'set-theme-mode') {
+          state.themeModeSetting = el.dataset.mode;
+          state.theme = el.dataset.mode === 'system' ? 'lupine' : el.dataset.mode;
+        }
+        else if (act === 'toggle-pref') { state[el.dataset.pref] = !state[el.dataset.pref]; }
+        else if (act === 'run-cmd') {
+          const cmd = getCommands().find(c => c.id === el.dataset.cmd);
+          if (cmd) { cmd.run(); state.cmdOpen = false; }
+        }
+        render();
+      });
+    });
+
+    // Tier 1 Hover-preview + Click-lock popover triggers
+    winEl.querySelectorAll('[data-pop-btn]').forEach(btn => {
+      const popKey = btn.dataset.popBtn;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (state.openPopover === popKey && state.popoverPinned) {
+          state.openPopover = null; state.popoverPinned = false;
+        } else {
+          state.openPopover = popKey; state.popoverPinned = true; state.openSheet = null;
+        }
+        render();
+      });
+      btn.addEventListener('contextmenu', (e) => {
+        if (popKey === 'transpose') { e.preventDefault(); state.transpose = 0; showToast('Transpose reset to 0'); render(); }
+      });
+      btn.addEventListener('mouseenter', () => {
+        clearTimeout(hoverCloseTimer);
+        if (!state.popoverPinned && !state.openSheet && !state.cmdOpen && state.openPopover !== popKey) {
+          state.openPopover = popKey;
+          render();
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (!state.popoverPinned) {
+          clearTimeout(hoverCloseTimer);
+          hoverCloseTimer = setTimeout(() => {
+            if (!state.popoverPinned && state.openPopover === popKey) {
+              state.openPopover = null;
+              render();
+            }
+          }, 220);
+        }
+      });
+    });
+
+    // Hovering Practice Recording red circle previews review popover
+    winEl.querySelectorAll('[data-pop-hover]').forEach(btn => {
+      const popKey = btn.dataset.popHover;
+      btn.addEventListener('mouseenter', () => {
+        clearTimeout(hoverCloseTimer);
+        if (!state.popoverPinned && !state.openSheet && !state.cmdOpen && state.pracRecHasTake) {
+          state.openPopover = popKey;
+          render();
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (!state.popoverPinned) {
+          hoverCloseTimer = setTimeout(() => {
+            if (!state.popoverPinned && state.openPopover === popKey) { state.openPopover = null; render(); }
+          }, 220);
+        }
+      });
+    });
+
+    // Keep open Tier 1 popover alive while hovered
+    const popEl = winEl.querySelector('.popover');
+    if (popEl) {
+      popEl.addEventListener('mouseenter', () => clearTimeout(hoverCloseTimer));
+      popEl.addEventListener('mouseleave', () => {
+        if (!state.popoverPinned) {
+          hoverCloseTimer = setTimeout(() => {
+            if (!state.popoverPinned) { state.openPopover = null; render(); }
+          }, 200);
+        }
+      });
+      popEl.addEventListener('click', (e) => e.stopPropagation());
+    }
+
+    // Scroll-wheel micro-adjustments (Pillar #6)
+    winEl.querySelectorAll('[data-scroll]').forEach(btn => {
+      btn.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const dir = e.deltaY < 0 ? 1 : -1;
+        const kind = btn.dataset.scroll;
+        if (kind === 'vol') {
+          state.vol = Math.max(0, Math.min(100, state.vol + dir * 5));
+          state.muted = state.vol === 0;
+          showToast(`Volume ${state.vol}%`);
+        } else if (kind === 'transpose') {
+          state.transpose = Math.max(-12, Math.min(12, state.transpose + dir));
+          showToast(`Transpose ${state.transpose > 0 ? '+' : ''}${state.transpose} st`);
+        } else if (kind === 'bpm') {
+          state.bpm = Math.max(40, Math.min(220, state.bpm + dir * 5));
+          showToast(`Metronome ${state.bpm} BPM`);
+        }
+        render();
+      }, { passive: false });
+    });
+
+    // Sliders inside popovers
+    const speedSlider = winEl.querySelector('#speed-slider');
+    if (speedSlider) {
+      speedSlider.addEventListener('input', () => { state.speed = Number(speedSlider.value); render(); });
+    }
+    const volSlider = winEl.querySelector('#vol-slider');
+    if (volSlider) {
+      volSlider.addEventListener('input', () => { state.vol = Number(volSlider.value); state.muted = state.vol === 0; render(); });
+    }
+
+    // Timeline scrub
+    const tl = winEl.querySelector('#tl-scrub');
+    if (tl) {
+      tl.addEventListener('click', (e) => {
+        const rect = tl.getBoundingClientRect();
+        const f = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        state.pos = f * state.dur;
+        state.scene = sceneForTime(state.pos).n;
+        render();
+      });
+    }
+
+    // Command Palette input
+    const cmdInput = winEl.querySelector('#cmd-input');
+    if (cmdInput) {
+      cmdInput.focus();
+      cmdInput.setSelectionRange(cmdInput.value.length, cmdInput.value.length);
+      cmdInput.addEventListener('input', () => {
+        state.cmdQuery = cmdInput.value;
+        state.cmdIdx = 0;
+        render();
+      });
+      cmdInput.addEventListener('keydown', (e) => {
+        const cmds = getCommands();
+        if (e.key === 'ArrowDown') { e.preventDefault(); state.cmdIdx = Math.min(cmds.length - 1, state.cmdIdx + 1); render(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); state.cmdIdx = Math.max(0, state.cmdIdx - 1); render(); }
+        else if (e.key === 'Enter' && cmds[state.cmdIdx]) { e.preventDefault(); cmds[state.cmdIdx].run(); state.cmdOpen = false; render(); }
+      });
+    }
+    const cmdBox = winEl.querySelector('#cmd-box');
+    if (cmdBox) cmdBox.addEventListener('click', (e) => e.stopPropagation());
+
+    // Delayed Help (5.0s calm dwell / 1.2s demo) & Instant ? Quick Help
+    winEl.querySelectorAll('[data-help]').forEach(el => {
+      const id = el.dataset.help;
+      el.addEventListener('mouseenter', () => {
+        const wr = winEl.getBoundingClientRect();
+        const er = el.getBoundingClientRect();
+        const x = er.left - wr.left + er.width / 2;
+        const y = er.bottom - wr.top;
+        clearTimeout(helpDwellTimer);
+        if (state.helpMode) {
+          state.hoverHelp = { id, x, y, delayed: false };
+          if (state.variant === 'A') {
+            const strip = winEl.querySelector('.help-strip-a');
+            const d = HELP_DOCS[id];
+            if (strip && d) strip.innerHTML = `<span class="kbd">? INFO</span><b>${d.title}</b> <span class="kbd">${d.key}</span> <span>${d.desc}</span>`;
+          } else if (state.variant === 'C') {
+            const banner = winEl.querySelector('.help-banner-c');
+            const d = HELP_DOCS[id];
+            if (banner && d) banner.innerHTML = `<span class="kbd">QUICK HELP</span><b>${d.title}</b> <span class="kbd">${d.key}</span> <span class="help-desc">${d.desc}</span>`;
+          } else {
+            showHelpPopoverOnly(id, x, y, false);
+          }
+        } else {
+          helpDwellTimer = setTimeout(() => {
+            showHelpPopoverOnly(id, x, y, true);
+          }, state.helpDwellMs);
+        }
+      });
+      el.addEventListener('mouseleave', () => {
+        clearTimeout(helpDwellTimer);
+        const existing = winEl.querySelector('.help-popover');
+        if (existing) existing.remove();
+        state.hoverHelp = null;
+      });
+    });
+
+    // Click outside popovers inside window closes them
+    winEl.onclick = () => {
+      if (state.openPopover || state.cmdOpen) {
+        state.openPopover = null;
+        state.popoverPinned = false;
+        state.cmdOpen = false;
+        render();
+      }
+    };
+  }
+
+  function showHelpPopoverOnly(id, x, y, delayed) {
+    const prev = winEl.querySelector('.help-popover');
+    if (prev) prev.remove();
+    const doc = HELP_DOCS[id];
+    if (!doc) return;
+    const div = document.createElement('div');
+    div.className = 'help-popover';
+    const left = Math.min(Math.max(12, x - 90), state.width - 274);
+    const top = Math.min(Math.max(44, y + 12), (state.tabsOpen ? 490 : 340));
+    div.style.left = `${left}px`;
+    div.style.top = `${top}px`;
+    div.innerHTML = `<div class="help-popover-title"><span>${doc.title}</span><span class="kbd">${doc.key}</span></div>
+                     <div class="help-popover-body">${doc.desc}</div>
+                     <div class="help-popover-meta">${delayed ? `Delayed Help · ${(state.helpDwellMs / 1000).toFixed(1)}s dwell` : 'Quick Help · ?'}</div>`;
+    winEl.appendChild(div);
+  }
+
+  /* ── Harness Controls ──────────────────────────────────────────────────── */
+  document.querySelectorAll('[data-width]').forEach(b => b.addEventListener('click', () => { state.width = Number(b.dataset.width); render(); }));
+  document.querySelectorAll('[data-theme-pick]').forEach(b => b.addEventListener('click', () => {
+    state.theme = b.dataset.themePick;
+    state.themeModeSetting = state.theme === 'dark' ? 'dark' : state.theme === 'light' ? 'light' : 'system';
+    render();
+  }));
+  document.querySelectorAll('[data-dwell]').forEach(b => b.addEventListener('click', () => { state.helpDwellMs = Number(b.dataset.dwell); render(); }));
+  document.querySelectorAll('[data-route]').forEach(b => b.addEventListener('click', () => { state.biasRoute = b.dataset.route; render(); }));
+  document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => {
+    const v = b.dataset.view;
+    state.openPopover = null; state.popoverPinned = false; state.openSheet = null; state.cmdOpen = false;
+    if (v === 'player-tabs') state.tabsOpen = true;
+    else if (v === 'no-tabs') state.tabsOpen = false;
+    else if (v === 'bias') { state.openPopover = 'bias'; state.popoverPinned = true; }
+    else if (v === 'looper') { state.openPopover = 'looper'; state.popoverPinned = true; }
+    else if (v === 'practice-hub') state.openSheet = 'practice-hub';
+    else if (v === 'songs') state.openSheet = 'songs';
+    else if (v === 'settings') state.openSheet = 'settings';
+    else if (v === 'cmd') state.cmdOpen = true;
+    render();
+  }));
+
+  document.getElementById('sw-prev').addEventListener('click', () => cycleVariant(-1));
+  document.getElementById('sw-next').addEventListener('click', () => cycleVariant(1));
+  document.querySelectorAll('.sw-pill').forEach(p => p.addEventListener('click', () => setVariant(p.dataset.var)));
+
+  /* ── Keyboard Shortcuts ────────────────────────────────────────────────── */
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable);
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      state.cmdOpen = !state.cmdOpen;
+      state.cmdQuery = ''; state.cmdIdx = 0;
+      state.openPopover = null; state.openSheet = null;
+      render();
+      return;
+    }
+    if (e.key === 'Escape') {
+      state.cmdOpen = false; state.openSheet = null; state.openPopover = null; state.popoverPinned = false;
+      render();
+      return;
+    }
+    if (typing) return;
+    if (e.key === 'ArrowLeft') cycleVariant(-1);
+    else if (e.key === 'ArrowRight') cycleVariant(1);
+    else if (e.key === ' ') { e.preventDefault(); state.playing = !state.playing; render(); }
+    else if (e.key === '?') { state.helpMode = !state.helpMode; render(); }
+  });
+
+  /* ── Smooth Playback Animation Loop ────────────────────────────────────── */
+  function tick(ts) {
+    if (!rafLast) rafLast = ts;
+    const dt = (ts - rafLast) / 1000;
+    rafLast = ts;
+    if (state.playing) {
+      const rate = state.speed / 100;
+      state.pos += dt * rate;
+      const lp = activeLoop();
+      if (state.loopOn && state.pos >= lp.b) state.pos = lp.a;
+      if (state.pos >= state.dur) state.pos = 0;
+      const sc = sceneForTime(state.pos).n;
+      const ph = winEl.querySelector('#tl-playhead');
+      if (ph) ph.style.left = `${Math.min(99.7, (state.pos / state.dur) * 100)}%`;
+      const cur = winEl.querySelector('#tl-cur');
+      if (cur) cur.textContent = fmtTime(state.pos);
+      const hud = winEl.querySelector('#hud-time');
+      if (hud) hud.textContent = fmtTime(state.pos);
+      const tph = winEl.querySelector('#tab-ph');
+      if (tph) {
+        const f = Math.max(0, Math.min(1, (state.pos - lp.a) / Math.max(1, lp.b - lp.a)));
+        const px = 64 + f * 760;
+        tph.setAttribute('x1', String(px));
+        tph.setAttribute('x2', String(px));
+        const tri = tph.nextElementSibling;
+        if (tri) tri.setAttribute('points', `${px - 5},18 ${px + 5},18 ${px},26`);
+      }
+      if (sc !== state.scene) {
+        state.scene = sc;
+        render();
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  render();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
