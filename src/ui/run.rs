@@ -1332,7 +1332,7 @@ pub fn run(
             "looper" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Looper, true),
             "practice" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Practice, true),
             "practice-hub" => show_toolbar_dropdown(&app, ToolbarDropdown::PracticeHub, true),
-            "recall" => show_toolbar_dropdown(&app, ToolbarDropdown::Recall, true),
+            "recall" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Recall, true),
             "rec" | "recording" => set_rec_open(&app, true),
             _ => {}
         }
