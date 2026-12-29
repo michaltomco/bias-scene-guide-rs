@@ -1,27 +1,50 @@
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod build_player;
-mod css;
+pub(crate) mod css;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod dropdowns;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod edit_drawer;
+#[allow(clippy::disallowed_methods)] // Permanent UI kit implementation seam.
+pub(crate) mod kit;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
+mod legacy_css;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod licks;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod looper;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod playlists_tab;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod practice_rec;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recall;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recording;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod repertoire_tab;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod routines;
 mod run;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod songs_dialog;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod stem_dialog;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tabs_drawer;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod timeline;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod transport;
+#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tuner_view;
 
 use build_player::*;
+#[allow(unused_imports)] // Loaded via theme::build_app_css in run.rs.
 use css::*;
 use dropdowns::*;
 use edit_drawer::*;
+use legacy_css::*;
 use licks::*;
 use looper::*;
 use playlists_tab::*;
@@ -1336,6 +1359,7 @@ fn flush_prefs_save(app: &Rc<RefCell<App>>) {
 fn save_current_prefs(a: &App) {
     let state_file = state_file_path();
     let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
+    let existing = prefs::load_prefs(&state_file);
     if let Err(e) = prefs::save_prefs(
         &state_file,
         &prefs::UserPrefs {
@@ -1360,6 +1384,9 @@ fn save_current_prefs(a: &App) {
             recall_duration_mins: a.recall.duration_mins,
             recall_export_format: a.recall.export_format,
             recall_export_dir: a.recall.export_dir.clone(),
+            theme_mode: existing.theme_mode,
+            hover_help_delay: existing.hover_help_delay,
+            practice_hub_tab: existing.practice_hub_tab,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -2591,12 +2618,12 @@ mod tests {
                 );
             }
             assert!(
-                APP_CSS.contains(&format!(".loop-scene-dot.sc-on-{i} ")),
-                "APP_CSS missing .loop-scene-dot.sc-on-{i}"
+                LEGACY_APP_CSS.contains(&format!(".loop-scene-dot.sc-on-{i} ")),
+                "LEGACY_APP_CSS missing .loop-scene-dot.sc-on-{i}"
             );
         }
         // Amber Sync MIDI warning pill (not red)
-        assert!(APP_CSS.contains(".song-pill-warn { background: rgba(234, 158, 36,"));
+        assert!(LEGACY_APP_CSS.contains(".song-pill-warn { background: rgba(234, 158, 36,"));
     }
 
     #[test]

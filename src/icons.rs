@@ -1,5 +1,440 @@
+use crate::rec_audio::MetronomeSound;
+use crate::theme::{ThemeColor, ThemePalette};
 use gtk4::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
 use std::f64::consts::PI;
+
+fn set_color(cr: &Context, color: ThemeColor, alpha: f64) {
+    let (r, g, b, a) = color.rgba(alpha);
+    cr.set_source_rgba(r, g, b, a);
+}
+
+#[allow(dead_code)] // Consumed by Phase 2 migrated UI surfaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixIconKind {
+    Full,
+    Bass,
+    Guitar,
+    Vocals,
+    Drums,
+}
+
+impl MixIconKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Bass => "bass",
+            Self::Guitar => "guitar",
+            Self::Vocals => "vocals",
+            Self::Drums => "drums",
+        }
+    }
+}
+
+/// Closed icon inventory for all UI buttons and indicators (`src/ui/kit/`).
+#[allow(dead_code)] // Full variant set populated for Phase 2 migrations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiIcon {
+    // Static UI chrome
+    Close,
+    Plus,
+    Minus,
+    Gear,
+    Reset,
+    Back,
+    ChevronDown,
+    ChevronRight,
+    Up,
+    Down,
+    Edit,
+    Trash,
+    Star {
+        filled: bool,
+    },
+    ExtLink,
+    Folder,
+    More,
+    // Primary dock & navigation
+    RecSession,
+    PracticeHub,
+    Recall,
+    // Transport & tools
+    SeekBack,
+    SeekFwd,
+    Prev,
+    Next,
+    AutoSwitch,
+    Loop,
+    Tabs,
+    Follow,
+    Metronome,
+    Tuner,
+    Transpose,
+    Power,
+    // Stateful variants
+    Play {
+        playing: bool,
+    },
+    Volume {
+        vol: u8,
+        muted: bool,
+    },
+    Bias(BiasIconState),
+    AudioMix {
+        kind: MixIconKind,
+        crossed: bool,
+        active: bool,
+        enabled: bool,
+    },
+    PracticeRec {
+        live: bool,
+        disabled: bool,
+    },
+    Eye {
+        visible: bool,
+        enabled: bool,
+    },
+    EditScene {
+        scene: Option<u8>,
+        pinned: bool,
+    },
+    MetronomeSound(MetronomeSound),
+}
+
+fn draw_practice_rec_icon_themed(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    live: bool,
+    disabled: bool,
+    palette: &ThemePalette,
+    active: bool,
+) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let col = if disabled {
+        palette.fg_muted
+    } else if active {
+        palette.on_accent
+    } else {
+        palette.sem_red
+    };
+    let alpha = if disabled {
+        0.40
+    } else if live {
+        1.0
+    } else {
+        0.92
+    };
+    let radius = if live { 5.2 } else { 4.4 };
+    set_color(cr, col, alpha);
+    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+}
+
+fn draw_rec_session_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.5);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    rounded_rect(cr, cx - 6.8, cy - 5.2, 13.6, 10.4, 2.2);
+    let _ = cr.stroke();
+    let heights = [2.2, 4.4, 6.4, 3.6, 2.0];
+    for (i, bh) in heights.iter().enumerate() {
+        let bx = cx - 4.0 + i as f64 * 2.0;
+        cr.move_to(bx, cy - bh / 2.0);
+        cr.line_to(bx, cy + bh / 2.0);
+        let _ = cr.stroke();
+    }
+}
+
+fn draw_practice_hub_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.55);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    cr.move_to(cx - 6.2, cy - 4.6);
+    cr.line_to(cx + 6.2, cy - 4.6);
+    cr.move_to(cx - 6.2, cy - 0.6);
+    cr.line_to(cx + 6.2, cy - 0.6);
+    cr.move_to(cx - 6.2, cy + 3.6);
+    cr.line_to(cx + 0.6, cy + 3.6);
+    let _ = cr.stroke();
+    cr.move_to(cx + 2.6, cy + 1.4);
+    cr.line_to(cx + 6.4, cy + 3.6);
+    cr.line_to(cx + 2.6, cy + 5.8);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
+fn draw_recall_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.55);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    let start = -0.75 * PI + 0.42;
+    cr.arc(cx, cy, 5.4, start, 1.25 * PI - 0.12);
+    let _ = cr.stroke();
+    let ax = cx + 5.4 * start.cos();
+    let ay = cy + 5.4 * start.sin();
+    cr.move_to(ax - 2.9, ay + 0.2);
+    cr.line_to(ax, ay);
+    cr.line_to(ax + 0.8, ay - 2.9);
+    let _ = cr.stroke();
+    cr.arc(cx, cy, 1.6, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+}
+
+fn draw_close_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.65);
+    cr.set_line_cap(LineCap::Round);
+    cr.move_to(cx - 4.2, cy - 4.2);
+    cr.line_to(cx + 4.2, cy + 4.2);
+    cr.move_to(cx + 4.2, cy - 4.2);
+    cr.line_to(cx - 4.2, cy + 4.2);
+    let _ = cr.stroke();
+}
+
+fn draw_plus_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.65);
+    cr.set_line_cap(LineCap::Round);
+    cr.move_to(cx - 4.6, cy);
+    cr.line_to(cx + 4.6, cy);
+    cr.move_to(cx, cy - 4.6);
+    cr.line_to(cx, cy + 4.6);
+    let _ = cr.stroke();
+}
+
+fn draw_minus_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.65);
+    cr.set_line_cap(LineCap::Round);
+    cr.move_to(cx - 4.6, cy);
+    cr.line_to(cx + 4.6, cy);
+    let _ = cr.stroke();
+}
+
+fn draw_chevron_themed(cr: &Context, w: f64, h: f64, col: ThemeColor, dir: &str) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    match dir {
+        "left" => {
+            cr.move_to(cx + 2.2, cy - 4.2);
+            cr.line_to(cx - 2.2, cy);
+            cr.line_to(cx + 2.2, cy + 4.2);
+        }
+        "right" => {
+            cr.move_to(cx - 2.2, cy - 4.2);
+            cr.line_to(cx + 2.2, cy);
+            cr.line_to(cx - 2.2, cy + 4.2);
+        }
+        "up" => {
+            cr.move_to(cx - 4.2, cy + 2.2);
+            cr.line_to(cx, cy - 2.2);
+            cr.line_to(cx + 4.2, cy + 2.2);
+        }
+        _ => {
+            cr.move_to(cx - 4.2, cy - 2.2);
+            cr.line_to(cx, cy + 2.2);
+            cr.line_to(cx + 4.2, cy - 2.2);
+        }
+    }
+    let _ = cr.stroke();
+}
+
+fn draw_reset_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.55);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    let r = 4.9;
+    let start = -0.8 * PI;
+    cr.arc(cx, cy, r, start, 0.85 * PI);
+    let _ = cr.stroke();
+    let ax = cx + r * start.cos();
+    let ay = cy + r * start.sin();
+    cr.move_to(ax - 0.6, ay - 2.8);
+    cr.line_to(ax, ay);
+    cr.line_to(ax + 2.8, ay + 0.4);
+    let _ = cr.stroke();
+}
+
+fn draw_pencil_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.45);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    cr.move_to(cx - 4.8, cy + 4.8);
+    cr.line_to(cx - 3.8, cy + 1.4);
+    cr.line_to(cx + 2.8, cy - 5.2);
+    cr.line_to(cx + 5.2, cy - 2.8);
+    cr.line_to(cx - 1.4, cy + 3.8);
+    cr.close_path();
+    let _ = cr.stroke();
+}
+
+fn draw_trash_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.4);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    cr.move_to(cx - 5.2, cy - 3.4);
+    cr.line_to(cx + 5.2, cy - 3.4);
+    cr.move_to(cx - 2.0, cy - 3.4);
+    cr.line_to(cx - 2.0, cy - 5.2);
+    cr.line_to(cx + 2.0, cy - 5.2);
+    cr.line_to(cx + 2.0, cy - 3.4);
+    let _ = cr.stroke();
+    cr.move_to(cx - 3.9, cy - 3.2);
+    cr.line_to(cx - 3.2, cy + 5.4);
+    cr.line_to(cx + 3.2, cy + 5.4);
+    cr.line_to(cx + 3.9, cy - 3.2);
+    let _ = cr.stroke();
+}
+
+fn draw_star_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor, filled: bool) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.4);
+    cr.set_line_join(LineJoin::Round);
+    let outer = 5.6;
+    let inner = 2.5;
+    for i in 0..10 {
+        let ang = -PI / 2.0 + i as f64 * (PI / 5.0);
+        let r = if i % 2 == 0 { outer } else { inner };
+        let px = cx + r * ang.cos();
+        let py = cy + r * ang.sin();
+        if i == 0 {
+            cr.move_to(px, py);
+        } else {
+            cr.line_to(px, py);
+        }
+    }
+    cr.close_path();
+    if filled {
+        let _ = cr.fill();
+    } else {
+        let _ = cr.stroke();
+    }
+}
+
+fn draw_folder_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    cr.set_line_width(1.45);
+    cr.set_line_join(LineJoin::Round);
+    cr.move_to(cx - 6.0, cy - 4.2);
+    cr.line_to(cx - 1.6, cy - 4.2);
+    cr.line_to(cx - 0.2, cy - 2.4);
+    cr.line_to(cx + 6.0, cy - 2.4);
+    cr.line_to(cx + 6.0, cy + 4.8);
+    cr.line_to(cx - 6.0, cy + 4.8);
+    cr.close_path();
+    let _ = cr.stroke();
+}
+
+fn draw_more_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    set_color(cr, col, 1.0);
+    for dx in [-4.4, 0.0, 4.4] {
+        cr.arc(cx + dx, cy, 1.45, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+}
+
+/// Theme-aware entry point for rendering any [`UiIcon`] variant onto Cairo.
+#[allow(dead_code)] // Called by `src/ui/kit/` `IconView` and Phase 2 migrations.
+pub fn draw_ui_icon(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    icon: UiIcon,
+    palette: &ThemePalette,
+    active: bool,
+) {
+    let col = if active {
+        palette.on_accent
+    } else {
+        palette.fg_secondary
+    };
+    match icon {
+        UiIcon::Close => draw_close_icon_themed(cr, w, h, col),
+        UiIcon::Plus => draw_plus_icon_themed(cr, w, h, col),
+        UiIcon::Minus => draw_minus_icon_themed(cr, w, h, col),
+        UiIcon::Gear => draw_gear_icon(cr, w, h, active),
+        UiIcon::Reset => draw_reset_icon_themed(cr, w, h, col),
+        UiIcon::Back => draw_chevron_themed(cr, w, h, col, "left"),
+        UiIcon::ChevronDown => draw_chevron_themed(cr, w, h, col, "down"),
+        UiIcon::ChevronRight => draw_chevron_themed(cr, w, h, col, "right"),
+        UiIcon::Up => draw_chevron_themed(cr, w, h, col, "up"),
+        UiIcon::Down => draw_chevron_themed(cr, w, h, col, "down"),
+        UiIcon::Edit => draw_pencil_icon_themed(cr, w, h, col),
+        UiIcon::Trash => draw_trash_icon_themed(cr, w, h, col),
+        UiIcon::Star { filled } => {
+            let star_col = if filled && !active {
+                palette.accent
+            } else {
+                col
+            };
+            draw_star_icon_themed(cr, w, h, star_col, filled);
+        }
+        UiIcon::ExtLink => draw_extlink_icon(cr, w, h, true),
+        UiIcon::Folder => draw_folder_icon_themed(cr, w, h, col),
+        UiIcon::More => draw_more_icon_themed(cr, w, h, col),
+        UiIcon::RecSession => draw_rec_session_icon_themed(cr, w, h, col),
+        UiIcon::PracticeHub => draw_practice_hub_icon_themed(cr, w, h, col),
+        UiIcon::Recall => draw_recall_icon_themed(cr, w, h, col),
+        UiIcon::SeekBack => draw_seek_icon(cr, w, h, -1),
+        UiIcon::SeekFwd => draw_seek_icon(cr, w, h, 1),
+        UiIcon::Prev => draw_step_icon(cr, w, h, -1),
+        UiIcon::Next => draw_step_icon(cr, w, h, 1),
+        UiIcon::AutoSwitch => draw_auto_icon(cr, w, h, active),
+        UiIcon::Loop => draw_loop_icon(cr, w, h, active),
+        UiIcon::Tabs => draw_tabs_icon(cr, w, h, active),
+        UiIcon::Follow => draw_follow_icon(cr, w, h, active),
+        UiIcon::Metronome => draw_metronome_icon(cr, w, h, active),
+        UiIcon::Tuner => draw_tuner_icon(cr, w, h, active),
+        UiIcon::Transpose => draw_transpose_icon(cr, w, h, active),
+        UiIcon::Power => draw_power_icon(cr, w, h, active),
+        UiIcon::Play { playing } => draw_play_icon(cr, w, h, playing),
+        UiIcon::Volume { vol, muted } => draw_vol_icon(cr, w, h, vol as f64, muted, active),
+        UiIcon::Bias(state) => draw_bias_icon(cr, w, h, state),
+        UiIcon::AudioMix {
+            kind,
+            crossed,
+            active: mix_active,
+            enabled,
+        } => {
+            let key = if crossed {
+                format!("no_{}", kind.as_str())
+            } else {
+                kind.as_str().to_string()
+            };
+            draw_mix_icon(cr, w, h, &key, mix_active, enabled);
+        }
+        UiIcon::PracticeRec { live, disabled } => {
+            draw_practice_rec_icon_themed(cr, w, h, live, disabled, palette, active);
+        }
+        UiIcon::Eye { visible, enabled } => draw_eye_icon(cr, w, h, visible, enabled),
+        UiIcon::EditScene { scene, pinned } => {
+            let sc = scene.map(|s| palette.scene_colors(s).0.rgb());
+            draw_edit_icon(cr, w, h, sc, pinned);
+        }
+        UiIcon::MetronomeSound(sound) => draw_metronome_sound_icon(cr, w, h, sound, active),
+    }
+}
 
 pub fn rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
@@ -498,7 +933,7 @@ pub fn draw_gear_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BiasIconState {
     pub visible: bool,
     pub hidden: bool,

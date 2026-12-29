@@ -4,6 +4,7 @@ use crate::recall_buffer::{
     normalize_recall_duration_mins,
 };
 use crate::repertoire::RepertoireSort;
+use crate::theme::ThemeMode;
 use crate::util::atomic_write_json;
 use serde_json::{Value, json};
 use std::fs;
@@ -20,6 +21,81 @@ pub const DEFAULT_METRO_VOL: i32 = 60;
 pub const MIN_PRACTICE_LATENCY_MS: i32 = -100;
 pub const DEFAULT_PRACTICE_LATENCY_MS: i32 = 0;
 pub const MAX_PRACTICE_LATENCY_MS: i32 = 100;
+#[allow(dead_code)] // Consumed by Ticket #151 HelpController.
+pub const DEFAULT_HOVER_HELP_DELAY_MS: u32 = 5000;
+
+/// Passive delayed-help dwell preset (`5s | 2s | Off`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HoverHelpDelay {
+    #[default]
+    FiveSeconds,
+    TwoSeconds,
+    Off,
+}
+
+impl HoverHelpDelay {
+    #[allow(dead_code)] // Consumed by Ticket #151 HelpController.
+    pub const fn as_ms(self) -> u32 {
+        match self {
+            Self::FiveSeconds => DEFAULT_HOVER_HELP_DELAY_MS,
+            Self::TwoSeconds => 2000,
+            Self::Off => 0,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FiveSeconds => "5s",
+            Self::TwoSeconds => "2s",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_json_value(v: &Value) -> Self {
+        if let Some(ms) = v.as_u64() {
+            return match ms {
+                0 => Self::Off,
+                1..=2500 => Self::TwoSeconds,
+                _ => Self::FiveSeconds,
+            };
+        }
+        match v
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "off" | "0" => Self::Off,
+            "2s" | "2000" => Self::TwoSeconds,
+            _ => Self::FiveSeconds,
+        }
+    }
+}
+
+/// Active tab inside the unified **Practice Hub**.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PracticeHubTab {
+    #[default]
+    Routines,
+    Licks,
+}
+
+impl PracticeHubTab {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Routines => "routines",
+            Self::Licks => "licks",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "licks" => Self::Licks,
+            _ => Self::Routines,
+        }
+    }
+}
 
 pub fn clamp_practice_latency_ms(ms: i32) -> i32 {
     ms.clamp(MIN_PRACTICE_LATENCY_MS, MAX_PRACTICE_LATENCY_MS)
@@ -57,6 +133,9 @@ pub struct UserPrefs {
     pub recall_duration_mins: u16,
     pub recall_export_format: RecallExportFormat,
     pub recall_export_dir: String,
+    pub theme_mode: ThemeMode,
+    pub hover_help_delay: HoverHelpDelay,
+    pub practice_hub_tab: PracticeHubTab,
 }
 
 impl UserPrefs {
@@ -106,6 +185,9 @@ impl Default for UserPrefs {
             recall_duration_mins: DEFAULT_RECALL_DURATION_MINS,
             recall_export_format: RecallExportFormat::Flac,
             recall_export_dir: String::new(),
+            theme_mode: ThemeMode::default(),
+            hover_help_delay: HoverHelpDelay::default(),
+            practice_hub_tab: PracticeHubTab::default(),
         }
     }
 }
@@ -216,6 +298,20 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let theme_mode = raw
+        .get("theme_mode")
+        .and_then(|v| v.as_str())
+        .map(ThemeMode::from_str_lossy)
+        .unwrap_or_default();
+    let hover_help_delay = raw
+        .get("hover_help_delay")
+        .map(HoverHelpDelay::from_json_value)
+        .unwrap_or_default();
+    let practice_hub_tab = raw
+        .get("practice_hub_tab")
+        .and_then(|v| v.as_str())
+        .map(PracticeHubTab::from_str_lossy)
+        .unwrap_or_default();
     UserPrefs {
         auto_switch,
         card_width,
@@ -238,6 +334,9 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         recall_duration_mins,
         recall_export_format,
         recall_export_dir,
+        theme_mode,
+        hover_help_delay,
+        practice_hub_tab,
     }
 }
 
@@ -270,6 +369,9 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "recall_duration_mins": normalize_recall_duration_mins(prefs.recall_duration_mins),
             "recall_export_format": prefs.recall_export_format.as_str(),
             "recall_export_dir": prefs.recall_export_dir,
+            "theme_mode": prefs.theme_mode.as_str(),
+            "hover_help_delay": prefs.hover_help_delay.as_str(),
+            "practice_hub_tab": prefs.practice_hub_tab.as_str(),
         }),
     )
 }
@@ -316,6 +418,50 @@ mod tests {
         p.launch_bias_on_start = true;
         save_prefs(&state_file, &p).unwrap();
         assert!(load_prefs(&state_file).launch_bias_on_start);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_design_system_prefs_defaults_and_roundtrip() {
+        let defaults = UserPrefs::default();
+        assert_eq!(defaults.theme_mode, ThemeMode::System);
+        assert_eq!(defaults.hover_help_delay, HoverHelpDelay::FiveSeconds);
+        assert_eq!(defaults.hover_help_delay.as_ms(), 5000);
+        assert_eq!(defaults.practice_hub_tab, PracticeHubTab::Routines);
+
+        let dir = mk_temp_dir("design_system_prefs");
+        let state_file = dir.join("state.json");
+
+        // Legacy file without new keys gets defaults
+        fs::write(&state_file, r#"{"auto_switch":true}"#).unwrap();
+        let legacy = load_prefs(&state_file);
+        assert_eq!(legacy.theme_mode, ThemeMode::System);
+        assert_eq!(legacy.hover_help_delay, HoverHelpDelay::FiveSeconds);
+        assert_eq!(legacy.practice_hub_tab, PracticeHubTab::Routines);
+
+        // Numeric ms values are also accepted
+        fs::write(&state_file, r#"{"hover_help_delay":2000}"#).unwrap();
+        assert_eq!(
+            load_prefs(&state_file).hover_help_delay,
+            HoverHelpDelay::TwoSeconds
+        );
+        fs::write(&state_file, r#"{"hover_help_delay":0}"#).unwrap();
+        assert_eq!(
+            load_prefs(&state_file).hover_help_delay,
+            HoverHelpDelay::Off
+        );
+
+        // Explicit round-trip
+        let mut p = legacy;
+        p.theme_mode = ThemeMode::Light;
+        p.hover_help_delay = HoverHelpDelay::TwoSeconds;
+        p.practice_hub_tab = PracticeHubTab::Licks;
+        save_prefs(&state_file, &p).unwrap();
+        let loaded = load_prefs(&state_file);
+        assert_eq!(loaded.theme_mode, ThemeMode::Light);
+        assert_eq!(loaded.hover_help_delay, HoverHelpDelay::TwoSeconds);
+        assert_eq!(loaded.practice_hub_tab, PracticeHubTab::Licks);
 
         let _ = fs::remove_dir_all(&dir);
     }

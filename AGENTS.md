@@ -21,10 +21,11 @@ For code review and standards audits, read `CODING_STANDARDS.md` (review-only ju
 - **Checks**: Use `./scripts/check --check` for fast typechecks, `./scripts/check --test <filter>` for targeted TDD runs, and `./scripts/check` (or `--fix-fmt`) before pushing (fresh clones: `git config core.hooksPath .githooks`).
 - **`src/ui/` layout**: Split into cohesive submodules under `src/ui/`; inspect the directory directly rather than caching filenames here.
 
-## UI rules
+## UI Design System & Guardrails
 
-### Floating toolbar dropdown alignment
-
-- **Left-side toolbar dropdowns** MUST align their **left edge** to the anchor button's left edge (`DropdownAlign::Start`, GTK `Align::Start` + `margin_start`) and expand rightward.
-- **Right-side toolbar dropdowns** MUST align their **right edge** to the anchor button's right edge (`DropdownAlign::End`, GTK `Align::End` + `margin_end`) and expand leftward — never approximate right-edge alignment via `Align::Start` + `margin_start`.
-- The authoritative dropdown inventory lives in `src/toolbar_dropdowns.rs` and its unit tests.
+- **Authoritative files**: `src/theme.rs` (tokens & `ThemeColor`), `src/ui/kit/` (typed widgets, `UiClass`/`UiState`/`UiIcon`, delayed help & `SheetHost`), `src/ui/css.rs` (token-only component CSS), `src/toolbar_dropdowns.rs` (overlay state machine, alignment & policy), and `docs/adr/0007-ui-design-system-and-agent-enforcement.md`.
+- **Floating toolbar dropdown alignment**:
+  - **Left-side toolbar dropdowns** MUST align their **left edge** to the anchor button's left edge (`DropdownAlign::Start`, GTK `Align::Start` + `margin_start`) and expand rightward.
+  - **Right-side toolbar dropdowns** MUST align their **right edge** to the anchor button's right edge (`DropdownAlign::End`, GTK `Align::End` + `margin_end`) and expand leftward — never approximate right-edge alignment via `Align::Start` + `margin_start`.
+- **Stop-and-Ask Amendment Rule**: Never silently modify `clippy.toml`, `scripts/check-guardrails`, `src/ui/css.rs` selectors, or add variants to `UiClass`, `UiState`, `UiIcon`, `ButtonVariant`, or `ThemeColor` just to make a feature compile or pass checks. Stop, explain which constraint was hit and why, and wait for explicit user approval of a Design System amendment.
+- **Visual verification**: Whenever modifying `src/ui/`, `src/icons.rs`, `src/theme.rs`, or `src/toolbar_dropdowns.rs`, run `./scripts/capture-ui` (`--components` for widget/theme changes; full-window wide `1260×780` + compact `560×720` for layout/toolbar/overlay changes) and visually inspect the generated PNGs in `target/ui-snapshots/`.
