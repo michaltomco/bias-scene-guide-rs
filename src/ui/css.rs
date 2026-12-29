@@ -402,23 +402,43 @@ pub(crate) const COMPONENT_CSS: &str = r#"
 }
 .slider {
   background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  padding: 6px 0;
+}
+.slider contents {
+  border: none;
+  outline: none;
+  box-shadow: none;
 }
 .slider trough {
   background: var(--surface-well);
-  border: 1px solid var(--border);
+  border: none;
+  outline: none;
+  box-shadow: none;
   border-radius: 99px;
   min-height: 4px;
+  margin: 0;
 }
 .slider highlight {
   background: var(--accent);
+  border: none;
+  outline: none;
+  box-shadow: none;
   border-radius: 99px;
+  min-height: 4px;
+  margin: 0;
 }
 .slider slider {
   background: var(--fg);
   border: 2px solid var(--accent);
   border-radius: 99px;
+  outline: none;
+  box-shadow: none;
   min-width: 12px;
   min-height: 12px;
+  margin: -4px 0;
 }
 .input {
   background: var(--surface-well);
