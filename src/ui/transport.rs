@@ -773,7 +773,57 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
         kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
         icon.queue_draw();
     }
+    if let Some(ref oe) = a.shell_ui.metro_offset_entry
+        && RootExt::focus(&a.win)
+            .as_ref()
+            .map(|w| !is_descendant(Some(w), Some(oe.upcast_ref())))
+            .unwrap_or(true)
+    {
+        oe.set_text(&fmt_offset(a.metronome_offset_ms as f64 / 1000.0));
+    }
     refresh_compact_overflow_widgets(a);
+}
+
+pub(super) const METRO_OFFSET_STEP_MS: i32 = 10;
+
+pub(super) fn set_metronome_offset_ms(app: &Rc<RefCell<App>>, ms: i32) {
+    let clamped = crate::audio_settings::clamp_metronome_offset_ms(ms);
+    {
+        let mut a = app.borrow_mut();
+        a.metronome_offset_ms = clamped;
+        a.audio_settings.set_metronome_offset_ms(clamped);
+        if let Some(ref oe) = a.shell_ui.metro_offset_entry {
+            oe.set_text(&fmt_offset(clamped as f64 / 1000.0));
+        }
+    }
+    schedule_prefs_save(app, true);
+}
+
+pub(super) fn nudge_metronome_offset(app: &Rc<RefCell<App>>, delta_ms: i32) {
+    let next = app.borrow().metronome_offset_ms + delta_ms;
+    set_metronome_offset_ms(app, next);
+}
+
+pub(super) fn commit_metronome_offset(app: &Rc<RefCell<App>>, raw: &str) {
+    if let Some(sec) = parse_offset(raw) {
+        set_metronome_offset_ms(app, (sec * 1000.0).round() as i32);
+    } else {
+        let a = app.borrow();
+        if let Some(ref oe) = a.shell_ui.metro_offset_entry {
+            oe.set_text(&fmt_offset(a.metronome_offset_ms as f64 / 1000.0));
+        }
+    }
+}
+
+pub(super) fn anchor_metronome_offset_at_playhead(app: &Rc<RefCell<App>>) {
+    let next_opt = {
+        let a = app.borrow();
+        let beats = a.play_metro.current_beats();
+        metronome::snap_metronome_offset_ms(a.metronome_offset_ms, a.display_pos(), &beats)
+    };
+    if let Some(next_ms) = next_opt {
+        set_metronome_offset_ms(app, next_ms);
+    }
 }
 
 pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {

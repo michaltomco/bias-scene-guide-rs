@@ -219,10 +219,12 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
             apply_submenu_ui_handles(h1, false);
             apply_submenu_ui_handles(h2, false);
         }
+        ToolbarDropdown::Metronome => {
+            stop_nudge_repeat(app);
+        }
         ToolbarDropdown::Sound
         | ToolbarDropdown::AudioMix
         | ToolbarDropdown::Transpose
-        | ToolbarDropdown::Metronome
         | ToolbarDropdown::Practice => {}
     }
 }

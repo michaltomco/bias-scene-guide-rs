@@ -1388,6 +1388,7 @@ impl PlayMetronome {
                             .unwrap_or(&[]);
                     let (win_start, win_end) = advance_pll_window(
                         target_pos,
+                        0.0,
                         chunk_s,
                         speed,
                         &mut stream_pos,
@@ -1427,12 +1428,14 @@ impl PlayMetronome {
                 }
                 let audio_now = snap.extrapolated_pos();
                 let speed = crate::mpv::clamp_speed(snap.speed);
+                let offset_s = audio_settings.metronome_offset_s();
                 let target_pos = audio_now + LOOKAHEAD_S * speed;
                 let cur_sound_idx = (audio_settings.metronome_sound().as_u8() as usize)
                     .min(click_bank.len().saturating_sub(1));
 
                 let (win_start, win_end) = advance_pll_window(
                     target_pos,
+                    offset_s,
                     chunk_s,
                     speed,
                     &mut stream_pos,
@@ -1443,8 +1446,8 @@ impl PlayMetronome {
                 );
                 schedule_beats_in_window(
                     active_beats,
-                    win_start,
-                    win_end,
+                    win_start - offset_s,
+                    win_end - offset_s,
                     cur_sound_idx,
                     &mut voices,
                 );
@@ -1469,6 +1472,7 @@ impl PlayMetronome {
 #[allow(clippy::too_many_arguments)] // mechanical internal PLL step helper
 fn advance_pll_window(
     target_pos: f64,
+    offset_s: f64,
     chunk_s: f64,
     speed: f64,
     stream_pos: &mut Option<f64>,
@@ -1481,9 +1485,10 @@ fn advance_pll_window(
     let win = if stream_pos.is_none_or(|sp| (target_pos - sp).abs() > 0.08 * base_speed.max(0.5)) {
         voices.clear();
         *clock_rate = base_speed;
-        let lo_idx = beats.partition_point(|b| b.time_s < target_pos - 0.010);
+        let beat_target = target_pos - offset_s;
+        let lo_idx = beats.partition_point(|b| b.time_s < beat_target - 0.010);
         if let Some(b) = beats.get(lo_idx)
-            && b.time_s <= target_pos + 0.008
+            && b.time_s <= beat_target + 0.008
         {
             voices.push(ClickVoice {
                 sound_idx: cur_sound_idx,
@@ -1505,6 +1510,37 @@ fn advance_pll_window(
     };
     *stream_pos = Some(win.1);
     win
+}
+
+/// Compute a 10ms-quantized metronome offset (clamped to `-2000..=+2000 ms`)
+/// that snaps the nearest beat to `pos_s`.
+pub fn snap_metronome_offset_ms(
+    cur_offset_ms: i32,
+    pos_s: f64,
+    beats: &[BeatEvent],
+) -> Option<i32> {
+    if beats.is_empty() || !pos_s.is_finite() {
+        return None;
+    }
+    let cur_s = cur_offset_ms as f64 / 1000.0;
+    let raw_target = pos_s - cur_s;
+    let idx = beats.partition_point(|b| b.time_s < raw_target);
+    let cand_next = beats.get(idx);
+    let cand_prev = idx.checked_sub(1).and_then(|i| beats.get(i));
+    let nearest = match (cand_prev, cand_next) {
+        (Some(p), Some(n)) => {
+            if (p.time_s - raw_target).abs() <= (n.time_s - raw_target).abs() {
+                p
+            } else {
+                n
+            }
+        }
+        (Some(p), None) => p,
+        (None, Some(n)) => n,
+        (None, None) => return None,
+    };
+    let raw_ms = (((pos_s - nearest.time_s) * 100.0).round() as i32) * 10;
+    Some(crate::audio_settings::clamp_metronome_offset_ms(raw_ms))
 }
 
 fn schedule_beats_in_window(
@@ -2274,6 +2310,7 @@ mod tests {
             let mut rate = 1.0;
             let (s0, e0) = advance_pll_window(
                 10.0,
+                0.0,
                 chunk_s,
                 speed,
                 &mut sp,
@@ -2287,8 +2324,17 @@ mod tests {
             assert!((rate - speed).abs() < 1e-9);
 
             // Follow-up chunk stays locked smoothly around `speed` without resetting
-            let (s1, e1) =
-                advance_pll_window(e0, chunk_s, speed, &mut sp, &mut rate, &mut voices, &[], 0);
+            let (s1, e1) = advance_pll_window(
+                e0,
+                0.0,
+                chunk_s,
+                speed,
+                &mut sp,
+                &mut rate,
+                &mut voices,
+                &[],
+                0,
+            );
             assert!((s1 - e0).abs() < 1e-9);
             assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);
             assert!((rate - speed).abs() < 1e-4);
@@ -2312,6 +2358,32 @@ mod tests {
         stereo[lo..hi]
             .iter()
             .fold(0.0f32, |acc, &s| acc.max(s.abs()))
+    }
+
+    #[test]
+    fn snap_metronome_offset_snaps_nearest_beat_and_clamps() {
+        assert_eq!(snap_metronome_offset_ms(0, 1.0, &[]), None);
+        let beats = vec![
+            BeatEvent {
+                time_s: 1.0,
+                accent: true,
+            },
+            BeatEvent {
+                time_s: 1.5,
+                accent: false,
+            },
+            BeatEvent {
+                time_s: 2.0,
+                accent: false,
+            },
+        ];
+        // Playhead 120ms late relative to beat at 1.0s -> +120ms offset
+        assert_eq!(snap_metronome_offset_ms(0, 1.12, &beats), Some(120));
+        // Playhead 80ms early relative to beat at 1.5s -> -80ms offset
+        assert_eq!(snap_metronome_offset_ms(0, 1.42, &beats), Some(-80));
+        // Clamps to +/-2000ms
+        assert_eq!(snap_metronome_offset_ms(0, 5.5, &beats), Some(2000));
+        assert_eq!(snap_metronome_offset_ms(0, -2.5, &beats), Some(-2000));
     }
 
     #[test]

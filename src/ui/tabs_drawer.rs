@@ -496,6 +496,48 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
     refresh_tabs_widgets(app);
 }
 
+fn snap_tab_offset_for_slot(cur_offset: f64, pos_s: f64, slot_start: f64, slot_end: f64) -> f64 {
+    let nearest = if (pos_s - slot_start).abs() <= (pos_s - slot_end).abs() {
+        slot_start
+    } else {
+        slot_end
+    };
+    let delta = pos_s - nearest;
+    ((cur_offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0
+}
+
+pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
+    let shown_off = {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+            return;
+        };
+        let Some(sl) = a.tab_canvas.as_ref().and_then(|tc| tc.get_active_slot()) else {
+            return;
+        };
+        let cur = a.catalog.song_tabs_cfg(&slug);
+        let off = snap_tab_offset_for_slot(cur.offset, a.display_pos(), sl.start_time, sl.end_time);
+        match a.catalog.update_tabs_offset(&slug, off) {
+            Ok(updated) => {
+                if let Some(sm) = a.setup_session.song_mut() {
+                    sm.tabs = updated.clone();
+                }
+                set_tab_status(&a, "");
+                recompute_tab_slots(&mut a);
+                updated.offset
+            }
+            Err(e) => {
+                eprintln!("failed to save Tabs offset for '{}': {e}", slug);
+                set_tab_status(&a, &format!("Failed to save offset: {e}"));
+                cur.offset
+            }
+        }
+    };
+    if let Some(ref oe) = app.borrow().tab_offset_entry {
+        oe.set_text(&fmt_offset(shown_off));
+    }
+}
+
 pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
     let shown_off = {
         let mut a = app.borrow_mut();
@@ -810,7 +852,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     sr_a.append(&rm_btn);
     ts_inner.append(&sr_a);
 
-    let sr_b = gtk4::Box::new(Orientation::Horizontal, 6);
+    let sr_b = gtk4::Box::new(Orientation::Horizontal, 4);
     let off_lbl = kit::section_header("OFFSET");
     off_lbl.set_xalign(0.0);
     off_lbl.set_hexpand(true);
@@ -873,9 +915,25 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         app.clone(),
         |a| a.tabs_open && a.dropdowns.is_open(ToolbarDropdown::TabSettings),
     );
+    let off_anchor = kit::icon_btn(
+        UiIcon::Follow,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Sync offset to playhead",
+            shortcut: None,
+            body: Some("Snap nearest bar start to current playback time."),
+        },
+        &kit_ctx,
+    )
+    .button;
+    off_anchor.set_focusable(false);
+    off_anchor.set_focus_on_click(false);
+    let app_oa = app.clone();
+    off_anchor.connect_clicked(move |_| anchor_tab_offset_at_playhead(&app_oa));
     sr_b.append(&off_minus);
     sr_b.append(&tab_offset_entry);
     sr_b.append(&off_plus);
+    sr_b.append(&off_anchor);
     ts_inner.append(&sr_b);
 
     let tab_frame = gtk4::Box::new(Orientation::Vertical, 0);

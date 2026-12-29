@@ -1357,7 +1357,110 @@ pub(super) fn build_player(
         md_c.set_value(nv);
         glib::Propagation::Stop
     });
-    metro_drawer.add_controller(md_scroll);
+    metro_vol_row.add_controller(md_scroll);
+
+    let metro_off_sep = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&metro_off_sep, kit::UiClass::Divider);
+    metro_frame.zone_2.append(&metro_off_sep);
+
+    let metro_off_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let mo_lbl = kit::section_header("OFFSET");
+    mo_lbl.set_xalign(0.0);
+    mo_lbl.set_hexpand(true);
+    metro_off_row.append(&mo_lbl);
+    let mo_minus = kit::icon_btn(
+        UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Decrease metronome offset",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    )
+    .button;
+    mo_minus.set_focusable(false);
+    mo_minus.set_focus_on_click(false);
+    let metro_offset_entry = Entry::new();
+    kit::add_class(&metro_offset_entry, kit::UiClass::Input);
+    kit::add_class(&metro_offset_entry, kit::UiClass::TextMono);
+    metro_offset_entry.set_width_chars(7);
+    EditableExt::set_alignment(&metro_offset_entry, 0.5);
+    metro_offset_entry.set_text(&fmt_offset(
+        app.borrow().metronome_offset_ms as f64 / 1000.0,
+    ));
+    let app_moe = app.clone();
+    metro_offset_entry.connect_activate(move |e| {
+        commit_metronome_offset(&app_moe, &e.text());
+        RootExt::set_focus(&app_moe.borrow().win, None::<&Widget>);
+    });
+    connect_dropdown_entry_focus_leave(
+        &metro_offset_entry,
+        app,
+        ToolbarDropdown::Metronome,
+        |app_c, txt| {
+            commit_metronome_offset(app_c, txt);
+        },
+    );
+    let mo_plus = kit::icon_btn(
+        UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Increase metronome offset",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    )
+    .button;
+    mo_plus.set_focusable(false);
+    mo_plus.set_focus_on_click(false);
+    let app_mom = app.clone();
+    attach_hold_repeat(
+        &mo_minus,
+        Rc::new(move || nudge_metronome_offset(&app_mom, -METRO_OFFSET_STEP_MS)),
+        app.clone(),
+        |a| a.dropdowns.is_open(ToolbarDropdown::Metronome),
+    );
+    let app_mop = app.clone();
+    attach_hold_repeat(
+        &mo_plus,
+        Rc::new(move || nudge_metronome_offset(&app_mop, METRO_OFFSET_STEP_MS)),
+        app.clone(),
+        |a| a.dropdowns.is_open(ToolbarDropdown::Metronome),
+    );
+    let mo_anchor = kit::icon_btn(
+        UiIcon::Follow,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Sync offset to playhead",
+            shortcut: None,
+            body: Some("Snap nearest metronome beat to current playback time."),
+        },
+        &ctx,
+    )
+    .button;
+    mo_anchor.set_focusable(false);
+    mo_anchor.set_focus_on_click(false);
+    let app_moa = app.clone();
+    mo_anchor.connect_clicked(move |_| anchor_metronome_offset_at_playhead(&app_moa));
+    let mo_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_mos = app.clone();
+    mo_scroll.connect_scroll(move |_c, _dx, dy| {
+        let delta = if dy > 0.0 {
+            -METRO_OFFSET_STEP_MS
+        } else {
+            METRO_OFFSET_STEP_MS
+        };
+        nudge_metronome_offset(&app_mos, delta);
+        glib::Propagation::Stop
+    });
+    metro_off_row.add_controller(mo_scroll);
+    metro_off_row.append(&mo_minus);
+    metro_off_row.append(&metro_offset_entry);
+    metro_off_row.append(&mo_plus);
+    metro_off_row.append(&mo_anchor);
+    metro_frame.zone_2.append(&metro_off_row);
 
     let ms_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let ms_c = metro_scale.clone();
@@ -1720,6 +1823,7 @@ pub(super) fn build_player(
         a.shell_ui.tab_ctrl_sep = Some(tab_ctrl_sep);
         a.shell_ui.metro_power_btn = Some(metro_power_btn);
         a.shell_ui.metro_power_icon = Some(metro_power_icon);
+        a.shell_ui.metro_offset_entry = Some(metro_offset_entry);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
         a.shell_ui.bias_preset_btn = Some(bias_preset_btn);
         a.shell_ui.bias_preset_chev = Some(bp_chev);

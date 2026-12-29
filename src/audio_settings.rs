@@ -4,7 +4,14 @@
 //! dependencies.
 
 use crate::rec_audio::MetronomeSound;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
+
+pub const MIN_METRO_OFFSET_MS: i32 = -2000;
+pub const MAX_METRO_OFFSET_MS: i32 = 2000;
+
+pub fn clamp_metronome_offset_ms(ms: i32) -> i32 {
+    ms.clamp(MIN_METRO_OFFSET_MS, MAX_METRO_OFFSET_MS)
+}
 
 /// Convert a metronome volume percentage (`0.0..=100.0`) into linear click gain.
 pub fn pct_to_click_gain(pct: f32) -> f32 {
@@ -23,6 +30,7 @@ pub struct AudioMixSettings {
     click_gain_bits: AtomicU32,
     click_muted: AtomicBool,
     metronome_sound_id: AtomicU8,
+    metronome_offset_ms: AtomicI32,
 }
 
 impl AudioMixSettings {
@@ -38,6 +46,7 @@ impl AudioMixSettings {
             click_gain_bits: AtomicU32::new(pct_to_click_gain(click_pct).to_bits()),
             click_muted: AtomicBool::new(false),
             metronome_sound_id: AtomicU8::new(MetronomeSound::Woodblock.as_u8()),
+            metronome_offset_ms: AtomicI32::new(0),
         }
     }
 
@@ -100,6 +109,19 @@ impl AudioMixSettings {
         self.metronome_sound_id
             .store(sound.as_u8(), Ordering::Relaxed);
     }
+
+    pub fn metronome_offset_ms(&self) -> i32 {
+        self.metronome_offset_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn metronome_offset_s(&self) -> f64 {
+        self.metronome_offset_ms() as f64 / 1000.0
+    }
+
+    pub fn set_metronome_offset_ms(&self, ms: i32) {
+        self.metronome_offset_ms
+            .store(clamp_metronome_offset_ms(ms), Ordering::Relaxed);
+    }
 }
 
 impl Default for AudioMixSettings {
@@ -143,6 +165,14 @@ mod tests {
         settings.set_click_muted(true);
         assert!(settings.is_click_muted());
         assert_eq!(settings.effective_click_gain(), 0.0);
+        assert_eq!(settings.metronome_offset_ms(), 0);
+        settings.set_metronome_offset_ms(125);
+        assert_eq!(settings.metronome_offset_ms(), 125);
+        assert!((settings.metronome_offset_s() - 0.125).abs() < 1e-6);
+        settings.set_metronome_offset_ms(9999);
+        assert_eq!(settings.metronome_offset_ms(), MAX_METRO_OFFSET_MS);
+        settings.set_metronome_offset_ms(-9999);
+        assert_eq!(settings.metronome_offset_ms(), MIN_METRO_OFFSET_MS);
         settings.set_click_muted(false);
         assert!(!settings.is_click_muted());
         assert!((settings.effective_click_gain() - 6.0).abs() < 1e-5);

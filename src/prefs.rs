@@ -121,6 +121,7 @@ pub struct UserPrefs {
     pub metronome_volume: i32,
     pub launch_bias_on_start: bool,
     pub metronome_sound: MetronomeSound,
+    pub metronome_offset_ms: i32,
     pub loop_count_in: bool,
     pub loop_silent_count_in: bool,
     pub practice_latency_ms: i32,
@@ -173,6 +174,7 @@ impl Default for UserPrefs {
             metronome_volume: DEFAULT_METRO_VOL,
             launch_bias_on_start: true,
             metronome_sound: MetronomeSound::Woodblock,
+            metronome_offset_ms: 0,
             loop_count_in: false,
             loop_silent_count_in: false,
             practice_latency_ms: DEFAULT_PRACTICE_LATENCY_MS,
@@ -250,6 +252,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .map(MetronomeSound::from_id)
         .unwrap_or(MetronomeSound::Woodblock);
+    let metronome_offset_ms = raw
+        .get("metronome_offset_ms")
+        .and_then(|v| v.as_i64())
+        .map(|v| crate::audio_settings::clamp_metronome_offset_ms(v as i32))
+        .unwrap_or(0);
     let loop_count_in = raw
         .get("loop_count_in")
         .and_then(|v| v.as_bool())
@@ -322,6 +329,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         metronome_volume,
         launch_bias_on_start,
         metronome_sound,
+        metronome_offset_ms,
         loop_count_in,
         loop_silent_count_in,
         practice_latency_ms,
@@ -357,6 +365,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "metronome_volume": mv,
             "launch_bias_on_start": prefs.launch_bias_on_start,
             "metronome_sound": prefs.metronome_sound.id(),
+            "metronome_offset_ms": crate::audio_settings::clamp_metronome_offset_ms(prefs.metronome_offset_ms),
             "loop_count_in": prefs.loop_count_in,
             "loop_silent_count_in": prefs.loop_silent_count_in,
             "practice_latency_ms": pl,
@@ -710,6 +719,43 @@ mod tests {
         assert!(p.apply_auto_practice_latency(150));
         assert_eq!(p.practice_latency_ms, 100);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_metronome_offset_ms_roundtrip_legacy_and_clamp() {
+        let dir = mk_temp_dir("metro_offset");
+        let state_file = dir.join("state.json");
+        assert_eq!(UserPrefs::default().metronome_offset_ms, 0);
+        assert_eq!(load_prefs(&state_file).metronome_offset_ms, 0);
+
+        fs::write(&state_file, r#"{"metronome_volume":50}"#).unwrap();
+        assert_eq!(load_prefs(&state_file).metronome_offset_ms, 0);
+
+        for ms in [-2000, -120, 0, 80, 2000] {
+            save_prefs(
+                &state_file,
+                &UserPrefs {
+                    metronome_offset_ms: ms,
+                    ..UserPrefs::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(load_prefs(&state_file).metronome_offset_ms, ms);
+        }
+
+        save_prefs(
+            &state_file,
+            &UserPrefs {
+                metronome_offset_ms: 5000,
+                ..UserPrefs::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(load_prefs(&state_file).metronome_offset_ms, 2000);
+
+        fs::write(&state_file, r#"{"metronome_offset_ms":-5000}"#).unwrap();
+        assert_eq!(load_prefs(&state_file).metronome_offset_ms, -2000);
         let _ = fs::remove_dir_all(&dir);
     }
 

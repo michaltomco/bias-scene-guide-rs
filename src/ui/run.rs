@@ -43,6 +43,7 @@ pub fn run(
         false,
     ));
     audio_settings.set_metronome_sound(prefs.metronome_sound);
+    audio_settings.set_metronome_offset_ms(prefs.metronome_offset_ms);
     let init_metro = PlayMetronome::new(player.clone(), audio_settings.clone());
 
     let practice_audio_io = Arc::new(crate::audio_io::PipeWireAudioIo::new());
@@ -302,6 +303,7 @@ pub fn run(
         rec_input_port_shared,
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
+        metronome_offset_ms: prefs.metronome_offset_ms,
         play_metro: init_metro,
         audio_settings: audio_settings.clone(),
         rec_controller: RecordingController::new(audio_settings.clone(), None),
