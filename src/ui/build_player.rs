@@ -403,7 +403,12 @@ fn build_compact_overflow_popover(
     )
 }
 
-pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
+pub(super) fn build_player(
+    app: &Rc<RefCell<App>>,
+    song: &SongInfo,
+    practice_hub_btn: &Button,
+    recall_pill: &Button,
+) -> (Overlay, gtk4::Box, gtk4::Box) {
     let player = app.borrow().player.clone();
     let ctx = app.borrow().kit_ctx();
     player.load_song(&song.slug, song.tracks.clone(), song.duration);
@@ -627,11 +632,20 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     meta.set_end_widget(Some(&time_tot));
     panel.append(&meta);
 
-    // Row 4: Strictly icon-only transport & toolbar (28×28px, Play/Pause 34×28px)
+    // Build tabs drawer up front so its part/follow/settings controls live in Group 2 of the toolbar
+    let (tabs_drawer, tab_w) = build_tabs_drawer(app);
+
+    // Row 4: Unified 3-group studio toolbar (Playback Nav | Playback & Tabs | Input/Effects/Learning/Recording)
     let controls = CenterBox::new();
     kit::add_class(&controls, kit::UiClass::TransportBar);
-    let left_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
-    kit::add_class(&left_ctrls, kit::UiClass::ToolbarGroup);
+    let nav_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
+    kit::add_class(&nav_ctrls, kit::UiClass::ToolbarGroup);
+    let playback_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
+    playback_ctrls.set_halign(Align::Center);
+    kit::add_class(&playback_ctrls, kit::UiClass::ToolbarGroup);
+    let input_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
+    kit::add_class(&input_ctrls, kit::UiClass::ToolbarGroup);
+    let left_ctrls = &playback_ctrls;
 
     // Sound trigger + Tier 1 Popover (Start, 220px)
     let (vol_btn, vol_icon) = make_themed_icon_btn(
@@ -982,7 +996,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     bias_btn.add_controller(bias_sc);
     left_ctrls.append(&bias_btn);
 
-    let bias_frame = kit::popover_frame(DropdownAlign::Start, 268);
+    let bias_frame = kit::popover_frame(DropdownAlign::End, 268);
     bias_frame.show_zone_3(true);
     let bias_drawer = bias_frame.root.clone();
     bias_drawer.set_visible(false);
@@ -1390,7 +1404,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     scene_semaphore_box.set_visible(!is_compact);
     left_ctrls.append(&scene_semaphore_box);
 
-    let tuner_frame = kit::popover_frame(DropdownAlign::Start, 244);
+    let tuner_frame = kit::popover_frame(DropdownAlign::End, 244);
     let tuner_drawer = tuner_frame.root.clone();
     tuner_drawer.set_focusable(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Tuner, &tuner_btn, &tuner_drawer);
@@ -1491,11 +1505,14 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         compact_overflow_met_sound_btns,
     ) = build_compact_overflow_popover(app, &compact_overflow_btn, &ctx);
 
-    // Center transport controls
-    let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
-    mid_ctrls.set_halign(Align::Center);
-    kit::add_class(&mid_ctrls, kit::UiClass::ToolbarGroup);
+    // Remove stray appends — widgets are arranged explicitly into the 3 groups below
+    left_ctrls.remove(&bias_btn);
+    left_ctrls.remove(&tuner_btn);
+    left_ctrls.remove(&edit_btn);
+    left_ctrls.remove(&scene_semaphore_box);
+    left_ctrls.remove(&compact_overflow_btn);
 
+    // Group 1 (Start): Playback Navigation
     let (prev_btn, _) = make_themed_icon_btn(
         app,
         kit::ButtonVariant::FlatIcon,
@@ -1580,20 +1597,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             move || jump_marker(&app_next, 1)
         },
     );
-    for b in [
-        &prev_btn,
-        &rew_btn,
-        &play_btn,
-        &practice_rec_btn,
-        &fwd_btn,
-        &next_btn,
-    ] {
-        mid_ctrls.append(b);
+    for b in [&prev_btn, &rew_btn, &play_btn, &fwd_btn, &next_btn] {
+        nav_ctrls.append(b);
     }
 
-    // Right toolbar controls
-    let right_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
-    kit::add_class(&right_ctrls, kit::UiClass::ToolbarGroup);
     let (loop_btn, loop_icon) = make_themed_icon_btn(
         app,
         kit::ButtonVariant::FlatIcon,
@@ -1643,17 +1650,40 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_btn.set_visible(!is_compact);
     edit_btn.set_visible(!is_compact);
 
-    right_ctrls.append(&loop_btn);
-    right_ctrls.append(&practice_btn);
-    right_ctrls.append(&rec_btn);
+    // Group 2 (Center): Playback & Tab Modifiers
+    // Reorder vol_btn, mix_btn, loop_btn, transpose_btn, metro_btn, compact_overflow_btn | part, follow, settings
+    playback_ctrls.reorder_child_after(&transpose_btn, Some(&mix_btn));
+    playback_ctrls.insert_child_after(&loop_btn, Some(&mix_btn));
+    playback_ctrls.reorder_child_after(&metro_btn, Some(&transpose_btn));
+    playback_ctrls.append(&compact_overflow_btn);
+    let tab_ctrl_sep = gtk4::Separator::new(Orientation::Vertical);
+    kit::add_class(&tab_ctrl_sep, kit::UiClass::Divider);
+    playback_ctrls.append(&tab_ctrl_sep);
+    playback_ctrls.append(&tab_w.part_btn);
+    playback_ctrls.append(&tab_w.follow_btn);
+    playback_ctrls.append(&tab_w.settings_btn);
 
-    controls.set_start_widget(Some(&left_ctrls));
-    controls.set_center_widget(Some(&mid_ctrls));
-    controls.set_end_widget(Some(&right_ctrls));
+    // Group 3 (End): Input, Effects, Learning & Recording
+    let input_sep = gtk4::Separator::new(Orientation::Vertical);
+    kit::add_class(&input_sep, kit::UiClass::Divider);
+    input_ctrls.append(&bias_btn);
+    input_ctrls.append(&tuner_btn);
+    input_ctrls.append(&edit_btn);
+    input_ctrls.append(&scene_semaphore_box);
+    input_ctrls.append(&input_sep);
+    input_ctrls.append(practice_hub_btn);
+    input_ctrls.append(recall_pill);
+    input_ctrls.append(&practice_rec_btn);
+    input_ctrls.append(&practice_btn);
+    input_ctrls.append(&rec_btn);
+
+    controls.set_start_widget(Some(&nav_ctrls));
+    controls.set_center_widget(Some(&playback_ctrls));
+    controls.set_end_widget(Some(&input_ctrls));
     panel.append(&controls);
 
     build_edit_drawer(app, &edit_btn);
-    panel.append(&build_tabs_drawer(app));
+    panel.append(&tabs_drawer);
     build_looper_drawer(app, &loop_btn);
     panel.append(&build_rec_drawer(app));
 
@@ -1672,6 +1702,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     {
         let mut a = app.borrow_mut();
         a.shell_ui.player_card = Some(panel);
+        a.shell_ui.tab_ctrl_sep = Some(tab_ctrl_sep);
         a.shell_ui.transpose_reset_btn = Some(transpose_reset_btn);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
         a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);
@@ -1756,9 +1787,10 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.tuner_canvas = Some(tuner_canvas);
         a.tuner_ref_lbl = Some(tuner_ref_lbl);
         refresh_play_metronome_beats(&a);
+        refresh_tab_toolbar_btn_visibility(&a);
         refresh_player_widgets(&a);
     }
     ensure_timer(app);
     rebuild_bias_presets(app);
-    player_overlay
+    (player_overlay, tab_w.parts_box, tab_w.settings_box)
 }

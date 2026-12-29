@@ -1254,6 +1254,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
                 d.set_visible(true);
             }
             refresh_rec_btn(&a);
+            refresh_tab_toolbar_btn_visibility(&a);
         }
         load_rec_slots_for_song(app, None);
         let send_sc = {
@@ -1298,6 +1299,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             tl.queue_draw();
         }
         refresh_rec_btn(&a);
+        refresh_tab_toolbar_btn_visibility(&a);
         drop(a);
         if !app.borrow().tabs_open {
             set_tabs_open(app, true);

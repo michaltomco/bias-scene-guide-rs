@@ -429,7 +429,7 @@ impl ToolbarDropdown {
             },
             // BiasSound
             ToolbarDropdownSpec {
-                align: DropdownAlign::Start,
+                align: DropdownAlign::End,
                 width: 260,
                 scroll_bounds: None,
                 focus_protected: false,
@@ -449,7 +449,7 @@ impl ToolbarDropdown {
             },
             // Tuner
             ToolbarDropdownSpec {
-                align: DropdownAlign::Start,
+                align: DropdownAlign::End,
                 width: 248,
                 scroll_bounds: None,
                 focus_protected: false,
@@ -459,7 +459,7 @@ impl ToolbarDropdown {
             },
             // Edit
             ToolbarDropdownSpec {
-                align: DropdownAlign::Start,
+                align: DropdownAlign::End,
                 width: 310,
                 scroll_bounds: Some((84, 460)),
                 focus_protected: true,
@@ -469,7 +469,7 @@ impl ToolbarDropdown {
             },
             // Looper
             ToolbarDropdownSpec {
-                align: DropdownAlign::End,
+                align: DropdownAlign::Start,
                 width: 328,
                 scroll_bounds: Some((84, 340)),
                 focus_protected: true,
@@ -497,9 +497,9 @@ impl ToolbarDropdown {
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
             },
-            // Recall (header start-slot Recall Buffer status pill -> wide trim/export popover)
+            // Recall (Group 3 Recall Buffer popover)
             ToolbarDropdownSpec {
-                align: DropdownAlign::Start,
+                align: DropdownAlign::End,
                 width: 480,
                 scroll_bounds: None,
                 focus_protected: true,
@@ -954,7 +954,7 @@ mod tests {
             (
                 ToolbarDropdown::BiasSound,
                 ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
+                    align: DropdownAlign::End,
                     width: 260,
                     scroll_bounds: None,
                     focus_protected: false,
@@ -978,7 +978,7 @@ mod tests {
             (
                 ToolbarDropdown::Tuner,
                 ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
+                    align: DropdownAlign::End,
                     width: 248,
                     scroll_bounds: None,
                     focus_protected: false,
@@ -990,7 +990,7 @@ mod tests {
             (
                 ToolbarDropdown::Edit,
                 ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
+                    align: DropdownAlign::End,
                     width: 310,
                     scroll_bounds: Some((84, 460)),
                     focus_protected: true,
@@ -1002,7 +1002,7 @@ mod tests {
             (
                 ToolbarDropdown::Looper,
                 ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
+                    align: DropdownAlign::Start,
                     width: 328,
                     scroll_bounds: Some((84, 340)),
                     focus_protected: true,
@@ -1038,7 +1038,7 @@ mod tests {
             (
                 ToolbarDropdown::Recall,
                 ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
+                    align: DropdownAlign::End,
                     width: 480,
                     scroll_bounds: None,
                     focus_protected: true,
@@ -1077,11 +1077,11 @@ mod tests {
             assert_eq!(dd.spec(), &expected, "spec mismatch for {dd:?}");
         }
 
-        // Recall Start-aligned popover clamps cleanly inside the minimum 520px card width.
+        // Recall End-aligned popover clamps cleanly inside the minimum 520px card width.
         let pos_520 = compute_floating_dropdown_pos(
+            460.0,
             16.0,
-            16.0,
-            80.0,
+            28.0,
             28.0,
             ToolbarDropdown::Recall.spec().width,
             520,
@@ -1091,10 +1091,10 @@ mod tests {
             420,
             ToolbarDropdown::Recall.spec().align,
         );
-        assert_eq!(pos_520.margin_start, 16);
-        assert_eq!(pos_520.margin_end, 0);
+        assert_eq!(pos_520.margin_start, 0);
+        assert!(pos_520.margin_end >= DROPDOWN_EDGE_PAD);
         assert!(
-            pos_520.margin_start + ToolbarDropdown::Recall.spec().width <= 520 - DROPDOWN_EDGE_PAD
+            pos_520.margin_end + ToolbarDropdown::Recall.spec().width <= 520 - DROPDOWN_EDGE_PAD
         );
     }
 
@@ -1117,7 +1117,7 @@ mod tests {
             62,
             84,
             460,
-            ToolbarDropdown::Looper.spec().align,
+            ToolbarDropdown::Edit.spec().align,
         );
         assert_eq!(
             pos,

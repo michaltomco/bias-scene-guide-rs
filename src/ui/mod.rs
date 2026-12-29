@@ -157,6 +157,7 @@ const PLAYER_CARD_MAX_WIDTH: i32 = 780;
 #[derive(Default)]
 struct ShellUiWidgets {
     player_card: Option<gtk4::Box>,
+    tab_ctrl_sep: Option<gtk4::Separator>,
     transpose_reset_btn: Option<Button>,
     bias_preset_chip: Option<Label>,
     compact_overflow_btn: Option<Button>,
@@ -1385,6 +1386,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         if !is_compact && a.shell_ui.compact_overflow_open {
             close_overflow = true;
         }
+        refresh_tab_toolbar_btn_visibility(&a);
         if let Some(ref card) = a.shell_ui.player_card {
             let expanded = tabs_open || rec_open;
             kit::set_state(card, kit::UiState::TabsCollapsed, !expanded);
@@ -2105,7 +2107,6 @@ fn render_song_info(
     let header_end = gtk4::Box::new(Orientation::Horizontal, 4);
     header_end.set_valign(Align::Center);
     header_end.append(&help_pill);
-    header_end.append(&practice_hub_btn);
     header_end.append(&app_settings_btn);
 
     let (recall_pill, recall_icon) = build_recall_pill(app);
@@ -2114,7 +2115,6 @@ fn render_song_info(
     let header_row = CenterBox::new();
     kit::add_class(&header_row, kit::UiClass::Header);
     header_row.set_hexpand(true);
-    header_row.set_start_widget(Some(&recall_pill));
     header_row.set_center_widget(Some(&header_center));
     header_row.set_end_widget(Some(&header_end));
     root_box.append(&header_row);
@@ -2355,7 +2355,8 @@ fn render_song_info(
     let playlists_pane = build_playlists_tab(app);
     songs_drawer.append(&playlists_pane);
 
-    let player_ov = build_player(app, &song);
+    let (player_ov, tab_parts_box, tab_settings_box) =
+        build_player(app, &song, &practice_hub_btn, &recall_pill);
     player_ov.set_vexpand(true);
     root_box.append(&player_ov);
 
@@ -2381,6 +2382,10 @@ fn render_song_info(
     let session_summary_overlay = build_session_summary_overlay(app);
 
     let card_overlay = sheet_host.overlay.clone();
+    card_overlay.add_overlay(&tab_parts_box);
+    card_overlay.set_measure_overlay(&tab_parts_box, false);
+    card_overlay.add_overlay(&tab_settings_box);
+    card_overlay.set_measure_overlay(&tab_settings_box, false);
     card_overlay.add_overlay(&songs_drawer);
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&playlist_queue_popover);
@@ -2655,7 +2660,7 @@ mod tests {
     fn test_edit_dropdown_extra_h_and_right_align_with_multi_row_semaphore() {
         let spec = ToolbarDropdown::Edit.spec();
         let (min_h, max_h) = spec.scroll_bounds.expect("Edit scroll bounds");
-        assert_eq!(spec.align, DropdownAlign::Start);
+        assert_eq!(spec.align, DropdownAlign::End);
         assert_eq!(edit_dropdown_extra_h(1, false), 100);
         assert_eq!(edit_dropdown_extra_h(2, false), 130);
         assert_eq!(edit_dropdown_extra_h(3, false), 160);
@@ -2665,7 +2670,7 @@ mod tests {
         assert_eq!(edit_dropdown_extra_h(8, false), 190);
 
         let pos = compute_floating_dropdown_pos(
-            180.0,
+            750.0,
             96.0,
             26.0,
             30.0,
@@ -2677,8 +2682,8 @@ mod tests {
             max_h,
             spec.align,
         );
-        assert_eq!(pos.margin_start, 180);
-        assert_eq!(pos.margin_end, 0);
+        assert_eq!(pos.margin_start, 0);
+        assert_eq!(pos.margin_end, 84);
     }
 
     #[test]
@@ -2723,13 +2728,13 @@ mod tests {
         assert_eq!(edit_set_actions_visibility(true, false), (true, false));
         assert_eq!(edit_set_actions_visibility(true, true), (true, true));
 
-        // Edit dropdown stays left-aligned (DropdownAlign::Start) at expanded multi-Preset heights with set bar
+        // Edit dropdown stays right-aligned (DropdownAlign::End) at expanded multi-Preset heights with set bar
         let spec = ToolbarDropdown::Edit.spec();
         let (min_h, max_h) = spec.scroll_bounds.expect("Edit scroll bounds");
         let extra_with_bar = edit_dropdown_extra_h(4, true);
         assert!(extra_with_bar > edit_dropdown_extra_h(4, false));
         let pos = compute_floating_dropdown_pos(
-            180.0,
+            750.0,
             96.0,
             26.0,
             30.0,
@@ -2741,9 +2746,9 @@ mod tests {
             max_h,
             spec.align,
         );
-        assert_eq!(spec.align, DropdownAlign::Start);
-        assert_eq!(pos.margin_start, 180);
-        assert_eq!(pos.margin_end, 0);
+        assert_eq!(spec.align, DropdownAlign::End);
+        assert_eq!(pos.margin_start, 0);
+        assert_eq!(pos.margin_end, 84);
         assert!(pos.max_height >= min_h);
         assert!(pos.max_height <= max_h);
     }

@@ -666,6 +666,7 @@ pub(super) fn reposition_open_toolbar_dropdowns(a: &App) {
             position_toolbar_dropdown(a, dd);
         }
     }
+    position_tab_popups(a);
 }
 
 pub(super) fn schedule_reposition_toolbar_dropdowns(app: &Rc<RefCell<App>>) {

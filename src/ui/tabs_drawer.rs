@@ -286,6 +286,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         if let Some(ref si) = a.tab_settings_icon {
             si.set_active(a.tabs_settings_open);
         }
+        refresh_tab_toolbar_btn_visibility(&a);
+        position_tab_popups(&a);
         refresh_tab_follow_btn(&a);
         (
             loaded,
@@ -605,7 +607,45 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
     }
 }
 
-pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
+pub(super) struct TabToolbarWidgets {
+    pub(super) part_btn: Button,
+    pub(super) follow_btn: Button,
+    pub(super) settings_btn: Button,
+    pub(super) parts_box: gtk4::Box,
+    pub(super) settings_box: gtk4::Box,
+}
+
+pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
+    let show = a.tabs_session.has_score() && !a.rec_open();
+    let show_secondary = show && !a.shell_ui.compact_mode;
+    if let Some(ref b) = a.tab_part_btn {
+        b.set_visible(show);
+    }
+    if let Some(ref b) = a.tab_follow_btn {
+        b.set_visible(show_secondary);
+    }
+    if let Some(ref b) = a.tab_settings_btn {
+        b.set_visible(show_secondary);
+    }
+    if let Some(ref s) = a.shell_ui.tab_ctrl_sep {
+        s.set_visible(show_secondary);
+    }
+}
+
+pub(super) fn position_tab_popups(a: &App) {
+    if a.tab_parts_open
+        && let (Some(pb), Some(btn)) = (a.tab_parts_box.as_ref(), a.tab_part_btn.as_ref())
+    {
+        position_floating_dropdown(a, pb, btn, DropdownAlign::Start, None);
+    }
+    if a.tabs_settings_open
+        && let (Some(sb), Some(btn)) = (a.tab_settings_box.as_ref(), a.tab_settings_btn.as_ref())
+    {
+        position_floating_dropdown(a, sb, btn, DropdownAlign::End, None);
+    }
+}
+
+pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolbarWidgets) {
     let (kit_ctx, init_palette) = {
         let a = app.borrow();
         (make_kit_ctx(&a), a.theme_registry.palette())
@@ -645,8 +685,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     tabs_drawer.append(&tab_setup_box);
 
     let tab_loaded_box = gtk4::Box::new(Orientation::Vertical, 6);
-    let tab_toolbar = gtk4::Box::new(Orientation::Horizontal, 6);
-    kit::add_class(&tab_toolbar, UiClass::TabSubbar);
 
     let tab_part_btn = Button::new();
     kit::add_class(&tab_part_btn, UiClass::BtnPill);
@@ -657,7 +695,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let part_name_lbl = Label::builder()
         .label("Part")
         .ellipsize(EllipsizeMode::End)
-        .max_width_chars(24)
+        .max_width_chars(18)
         .xalign(0.0)
         .build();
     kit::add_class(&part_name_lbl, UiClass::TextBody);
@@ -685,7 +723,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         }
         refresh_tabs_widgets(&app_ptb);
     });
-    tab_toolbar.append(&tab_part_btn);
 
     let tab_loop_btn = kit::action_btn(
         "Pick Loop",
@@ -698,6 +735,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         }),
         &kit_ctx,
     );
+    tab_loop_btn.set_halign(Align::Start);
     tab_loop_btn.set_focusable(false);
     tab_loop_btn.set_focus_on_click(false);
     let app_tlb = app.clone();
@@ -706,11 +744,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         let plan = a.tabs_session.toggle_loop_pick();
         execute_tabs_plan(&mut a, plan);
     });
-    tab_toolbar.append(&tab_loop_btn);
-
-    let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    tab_toolbar.append(&spacer);
+    tab_loaded_box.append(&tab_loop_btn);
 
     let follow_ib = kit::icon_btn(
         UiIcon::Follow,
@@ -734,7 +768,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             refresh_tab_follow_btn(&a);
         }
     });
-    tab_toolbar.append(&tab_follow_btn);
 
     let settings_ib = kit::icon_btn(
         UiIcon::Gear,
@@ -765,8 +798,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         }
         refresh_tabs_widgets(&app_sc_b);
     });
-    tab_toolbar.append(&tab_settings_btn);
-    tab_loaded_box.append(&tab_toolbar);
 
     // Floating Part picker overlay
     let tab_parts_box = gtk4::Box::new(Orientation::Vertical, 0);
@@ -1071,16 +1102,17 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     tabs_scroll.set_child(Some(&tab_canvas.widget()));
     tab_frame.append(&tabs_scroll);
 
-    let tab_overlay = Overlay::new();
-    tab_overlay.set_vexpand(true);
-    tab_overlay.set_child(Some(&tab_frame));
-    tab_overlay.add_overlay(&tab_parts_box);
-    tab_overlay.set_measure_overlay(&tab_parts_box, false);
-    tab_overlay.add_overlay(&tab_settings_box);
-    tab_overlay.set_measure_overlay(&tab_settings_box, false);
-    tab_loaded_box.append(&tab_overlay);
+    tab_frame.set_vexpand(true);
+    tab_loaded_box.append(&tab_frame);
     tabs_drawer.append(&tab_loaded_box);
 
+    let toolbar_widgets = TabToolbarWidgets {
+        part_btn: tab_part_btn.clone(),
+        follow_btn: tab_follow_btn.clone(),
+        settings_btn: tab_settings_btn.clone(),
+        parts_box: tab_parts_box.clone(),
+        settings_box: tab_settings_box.clone(),
+    };
     {
         let mut a = app.borrow_mut();
         a.tabs_drawer = Some(tabs_drawer.clone());
@@ -1102,6 +1134,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.tab_status_lbl = Some(tab_status_lbl);
         a.tab_loop_btn = Some(tab_loop_btn);
         refresh_tab_loop_widgets(&a);
+        refresh_tab_toolbar_btn_visibility(&a);
     }
-    tabs_drawer
+    (tabs_drawer, toolbar_widgets)
 }
