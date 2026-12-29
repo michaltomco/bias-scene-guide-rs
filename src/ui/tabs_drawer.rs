@@ -1214,6 +1214,15 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         },
     );
     tab_canvas.set_palette(init_palette);
+    let app_dp = app.clone();
+    tab_canvas.set_drag_preview_handler(move |preview_opt| {
+        if let Ok(mut a) = app_dp.try_borrow_mut()
+            && !a.dragging
+        {
+            a.drag_preview_pos = preview_opt;
+            refresh_player_widgets(&a);
+        }
+    });
     let app_bp = app.clone();
     tab_canvas.set_beat_pick_handler(move |pick| {
         handle_tab_beat_pick(&app_bp, pick);

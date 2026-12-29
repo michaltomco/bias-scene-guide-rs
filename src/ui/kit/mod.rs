@@ -45,6 +45,7 @@ pub fn cairo_set_rgb(cr: &CairoContext, color: ThemeColor) {
 }
 
 /// Adds a [`ThemeColor`] stop with opacity to a Cairo linear gradient.
+#[allow(dead_code)] // Kit Cairo gradient helper retained for upcoming canvas surfaces.
 pub fn cairo_color_stop(grad: &LinearGradient, offset: f64, color: ThemeColor, alpha: f64) {
     let (r, g, b, a) = color.rgba(alpha);
     grad.add_color_stop_rgba(offset, r, g, b, a);

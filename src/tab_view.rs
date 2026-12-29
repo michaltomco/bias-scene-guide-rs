@@ -3,16 +3,15 @@ use crate::gp_parser::{
 };
 use crate::metronome::metric_beats_per_bar;
 use crate::theme::{ThemeColor, ThemePalette};
-use crate::ui::kit::{cairo_color_stop, cairo_set_color};
+use crate::ui::kit::cairo_set_color;
 use gtk4::cairo::{
-    Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, LinearGradient,
-    SurfaceType,
+    Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, SurfaceType,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     DrawingArea, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags,
-    GestureClick, PropagationPhase, ScrolledWindow, StateFlags,
+    GestureDrag, PropagationPhase, ScrolledWindow, StateFlags,
 };
 use pangocairo::functions::{create_layout, show_layout};
 use pangocairo::pango::{FontDescription, Layout};
@@ -124,6 +123,11 @@ struct TabCanvasInner {
     fonts: RowFonts,
     bar_pick_mode: bool,
     pending_pick_range: Option<(f64, f64)>,
+    dragging_playhead: bool,
+    drag_start_x: f64,
+    drag_start_y: f64,
+    drag_target: Option<f64>,
+    on_drag_preview: Option<Rc<dyn Fn(Option<f64>)>>,
     on_beat_pick: Option<Rc<dyn Fn(BeatPick)>>,
     on_seek: Option<Rc<dyn Fn(f64)>>,
     on_follow_changed: Option<Rc<dyn Fn(bool)>>,
@@ -145,16 +149,6 @@ fn non_fretted_line(label: &str, midi: Option<i32>) -> usize {
             _ => 2,
         },
     }
-}
-
-fn rounded_bar(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -PI / 2.0, 0.0);
-    cr.arc(x + w - r, y + h - r, r, 0.0, PI / 2.0);
-    cr.arc(x + r, y + h - r, r, PI / 2.0, PI);
-    cr.arc(x + r, y + r, r, PI, 1.5 * PI);
-    cr.close_path();
 }
 
 fn measure_text(layout: &Layout, text: &str, font: &FontDescription) -> (i32, i32) {
@@ -525,32 +519,17 @@ fn draw_fret_note(
 }
 
 fn draw_playhead(cr: &Context, px: f64, y0: f64, bar_h: f64, pal: &ThemePalette) {
-    // Layer 1: Soft luminous horizontal wash
-    let wash = LinearGradient::new(px - 14.0, 0.0, px + 10.0, 0.0);
-    cairo_color_stop(&wash, 0.0, pal.playhead, 0.0);
-    cairo_color_stop(&wash, 0.583, pal.playhead, 0.22);
-    cairo_color_stop(&wash, 1.0, pal.playhead, 0.0);
-    let _ = cr.set_source(&wash);
-    cr.rectangle(px - 14.0, y0, 24.0, bar_h);
+    cairo_set_color(cr, pal.playhead, 1.0);
+
+    // Solid 2px vertical playhead line spanning the full staff band height
+    cr.rectangle(px - 1.0, y0, 2.0, bar_h);
     let _ = cr.fill();
 
-    // Layer 2: Crisp 2.4px vertical playhead needle spanning full band height
-    let needle = LinearGradient::new(0.0, y0, 0.0, y0 + bar_h);
-    cairo_color_stop(&needle, 0.0, pal.playhead_rim, 0.96);
-    cairo_color_stop(&needle, 0.5, pal.playhead, 0.92);
-    cairo_color_stop(&needle, 1.0, pal.playhead, 0.82);
-    rounded_bar(cr, px - 1.2, y0, 2.4, bar_h, 1.2);
-    let _ = cr.set_source(&needle);
-    let _ = cr.fill();
-
-    // Layer 3: Sleek downward-pointing DAW playhead cap flush on top edge
-    cr.move_to(px - 4.5, y0 - 1.0);
-    cr.line_to(px + 4.5, y0 - 1.0);
-    cr.line_to(px + 4.5, y0 + 1.0);
-    cr.line_to(px, y0 + 3.5);
-    cr.line_to(px - 4.5, y0 + 1.0);
+    // Solid downward-pointing triangle cap sitting cleanly above the top edge
+    cr.move_to(px - 4.5, y0 - 4.0);
+    cr.line_to(px + 4.5, y0 - 4.0);
+    cr.line_to(px, y0 + 2.0);
     cr.close_path();
-    cairo_set_color(cr, pal.playhead_rim, 0.98);
     let _ = cr.fill();
 }
 
@@ -1269,6 +1248,96 @@ impl TabCanvasInner {
             .find(|c| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h)
     }
 
+    fn active_playhead_geom(&self) -> Option<(f64, f64, f64)> {
+        let vis = self.active_visual_idx?;
+        let cell = self.cells.iter().copied().find(|c| c.visual_idx == vis)?;
+        let row = self.rows.get(cell.row_idx)?;
+        let idx_r = row.iter().position(|c| c.visual_idx == vis)?;
+        let nxt = row.get(idx_r + 1);
+        let px = clamped_playhead_x(self.unroll, &cell, self.active_frac, nxt);
+        let y0 = cell.staff_y - BAND_PAD;
+        let bar_h = cell.staff_h + BAND_PAD * 2.0;
+        Some((px, y0, bar_h))
+    }
+
+    fn is_near_playhead(&self, x: f64, y: f64) -> bool {
+        let Some((px, y0, bar_h)) = self.active_playhead_geom() else {
+            return false;
+        };
+        (x - px).abs() <= 8.0 && y >= y0 - 6.0 && y <= y0 + bar_h + 4.0
+    }
+
+    fn cell_at_or_nearest(&self, x: f64, y: f64, snap_nearest: bool) -> Option<CellBox> {
+        if let Some(cell) = self.hit_test(x, y) {
+            return Some(cell);
+        }
+        if !snap_nearest {
+            return None;
+        }
+        let row = self.rows.iter().filter(|r| !r.is_empty()).min_by(|a, b| {
+            let da = {
+                let top = a[0].y;
+                let bot = a[0].y + a[0].h;
+                if y >= top && y <= bot {
+                    0.0
+                } else {
+                    (top - y).max(y - bot)
+                }
+            };
+            let db = {
+                let top = b[0].y;
+                let bot = b[0].y + b[0].h;
+                if y >= top && y <= bot {
+                    0.0
+                } else {
+                    (top - y).max(y - bot)
+                }
+            };
+            da.total_cmp(&db)
+        })?;
+        let first = row.first()?;
+        let last = row.last()?;
+        let clamped_x = x.clamp(first.x, last.x + last.w);
+        row.iter()
+            .copied()
+            .find(|c| clamped_x >= c.x && clamped_x <= c.x + c.w)
+            .or(Some(*last))
+    }
+
+    fn time_at_point(&self, x: f64, y: f64, snap_nearest: bool) -> Option<f64> {
+        let cell = self.cell_at_or_nearest(x, y, snap_nearest)?;
+        let (st_t, en_t) = if self.unroll && cell.slot_idx.is_some() {
+            (cell.slot_start, cell.slot_end)
+        } else {
+            let sl = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)?;
+            (sl.start_time, sl.end_time)
+        };
+        let row = self.rows.get(cell.row_idx)?;
+        let idx_r = row
+            .iter()
+            .position(|c| c.visual_idx == cell.visual_idx)
+            .unwrap_or(0);
+        let nxt = row.get(idx_r + 1);
+        let (x0, x1) = bar_x_span(self.unroll, &cell, nxt);
+        let frac = ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 0.999);
+        Some((st_t + frac * (en_t - st_t).max(0.0)).max(0.0))
+    }
+
+    fn update_cursor(&self, x: Option<f64>, y: Option<f64>) {
+        let name = if self.bar_pick_mode {
+            "crosshair"
+        } else if self.dragging_playhead {
+            "grabbing"
+        } else if let (Some(x), Some(y)) = (x, y)
+            && self.is_near_playhead(x, y)
+        {
+            "grab"
+        } else {
+            "default"
+        };
+        self.area.set_cursor_from_name(Some(name));
+    }
+
     fn hit_test_beat_idx(&self, cell: &CellBox, x: f64) -> Option<(usize, usize)> {
         let part = self.part.as_deref()?;
         let bpb = cell_metric_beats(part, cell);
@@ -1660,6 +1729,11 @@ impl TabCanvas {
             },
             bar_pick_mode: false,
             pending_pick_range: None,
+            dragging_playhead: false,
+            drag_start_x: 0.0,
+            drag_start_y: 0.0,
+            drag_target: None,
+            on_drag_preview: None,
             on_beat_pick: None,
             on_seek: Some(Rc::new(on_seek)),
             on_follow_changed: Some(Rc::new(on_follow_changed)),
@@ -1670,14 +1744,14 @@ impl TabCanvas {
             d_inner.borrow_mut().draw(cr, w, h);
         });
 
-        let click = GestureClick::new();
-        click.set_button(1);
-        let c_inner = inner.clone();
-        click.connect_pressed(move |_g, _n, x, y| {
+        let drag = GestureDrag::new();
+        drag.set_button(1);
+        let db_inner = inner.clone();
+        drag.connect_drag_begin(move |_g, sx, sy| {
             let pick_evt = {
-                let st = c_inner.borrow();
+                let st = db_inner.borrow();
                 if st.bar_pick_mode {
-                    st.hit_test_beat_inner(x, y)
+                    st.hit_test_beat_inner(sx, sy)
                         .map(|pick| (pick, st.on_beat_pick.clone()))
                 } else {
                     None
@@ -1689,43 +1763,105 @@ impl TabCanvas {
                 }
                 return;
             }
-            if c_inner.borrow().bar_pick_mode {
+            if db_inner.borrow().bar_pick_mode {
                 return;
             }
-            let (seek_target, on_seek, on_follow) = {
-                let mut st = c_inner.borrow_mut();
-                let Some(cell) = st.hit_test(x, y) else {
+            let (target, on_preview) = {
+                let mut st = db_inner.borrow_mut();
+                let Some(target) = st
+                    .time_at_point(sx, sy, false)
+                    .or_else(|| st.is_near_playhead(sx, sy).then_some(st.pos))
+                else {
                     return;
                 };
-                let (st_t, en_t) = if st.unroll && cell.slot_idx.is_some() {
-                    (cell.slot_start, cell.slot_end)
-                } else if let Some(sl) = pick_slot_for_measure(&st.slots, cell.measure_idx, st.pos)
-                {
-                    (sl.start_time, sl.end_time)
-                } else {
-                    return;
-                };
-                let row = &st.rows[cell.row_idx];
-                let idx_r = row
-                    .iter()
-                    .position(|c| c.visual_idx == cell.visual_idx)
-                    .unwrap_or(0);
-                let nxt = row.get(idx_r + 1);
-                let (x0, x1) = bar_x_span(st.unroll, &cell, nxt);
-                let frac = ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 0.999);
-                let target = (st_t + frac * (en_t - st_t).max(0.0)).max(0.0);
-                st.auto_follow = true;
-                st.last_scrolled_row = None;
-                (target, st.on_seek.clone(), st.on_follow_changed.clone())
+                st.dragging_playhead = true;
+                st.drag_start_x = sx;
+                st.drag_start_y = sy;
+                st.drag_target = Some(target);
+                st.pos = target;
+                st.recompute_active();
+                st.update_cursor(Some(sx), Some(sy));
+                st.area.queue_draw();
+                (target, st.on_drag_preview.clone())
             };
-            if let Some(cb) = on_follow {
-                cb(true);
-            }
-            if let Some(cb) = on_seek {
-                cb(seek_target);
+            if let Some(cb) = on_preview {
+                cb(Some(target));
             }
         });
-        area.add_controller(click);
+        let du_inner = inner.clone();
+        drag.connect_drag_update(move |_g, ox, oy| {
+            let (target, on_preview) = {
+                let mut st = du_inner.borrow_mut();
+                if !st.dragging_playhead {
+                    return;
+                }
+                let (x, y) = (st.drag_start_x + ox, st.drag_start_y + oy);
+                let Some(target) = st.time_at_point(x, y, true) else {
+                    return;
+                };
+                st.drag_target = Some(target);
+                st.pos = target;
+                st.recompute_active();
+                st.hover_visual_idx = st.hit_test(x, y).map(|c| c.visual_idx);
+                st.area.queue_draw();
+                (target, st.on_drag_preview.clone())
+            };
+            if let Some(cb) = on_preview {
+                cb(Some(target));
+            }
+        });
+        let de_inner = inner.clone();
+        drag.connect_drag_end(move |_g, ox, oy| {
+            let (target, on_preview, on_follow, on_seek) = {
+                let mut st = de_inner.borrow_mut();
+                if !st.dragging_playhead {
+                    return;
+                }
+                st.dragging_playhead = false;
+                let (x, y) = (st.drag_start_x + ox, st.drag_start_y + oy);
+                let target = st.time_at_point(x, y, true).or(st.drag_target.take());
+                st.drag_target = None;
+                st.auto_follow = true;
+                st.last_scrolled_row = None;
+                st.update_cursor(Some(x), Some(y));
+                st.area.queue_draw();
+                (
+                    target,
+                    st.on_drag_preview.clone(),
+                    st.on_follow_changed.clone(),
+                    st.on_seek.clone(),
+                )
+            };
+            if let Some(cb) = on_preview {
+                cb(None);
+            }
+            if let Some(t) = target {
+                if let Some(cb) = on_follow {
+                    cb(true);
+                }
+                if let Some(cb) = on_seek {
+                    cb(t);
+                }
+            }
+        });
+        let dc_inner = inner.clone();
+        drag.connect_cancel(move |_g, _seq| {
+            let on_preview = {
+                let mut st = dc_inner.borrow_mut();
+                if !st.dragging_playhead {
+                    return;
+                }
+                st.dragging_playhead = false;
+                st.drag_target = None;
+                st.update_cursor(None, None);
+                st.area.queue_draw();
+                st.on_drag_preview.clone()
+            };
+            if let Some(cb) = on_preview {
+                cb(None);
+            }
+        });
+        area.add_controller(drag);
 
         let motion = EventControllerMotion::new();
         let m_inner = inner.clone();
@@ -1743,6 +1879,7 @@ impl TabCanvas {
                 st.hover_beat = nh_beat;
                 st.area.queue_draw();
             }
+            st.update_cursor(Some(x), Some(y));
         });
         let l_inner = inner.clone();
         motion.connect_leave(move |_c| {
@@ -1752,6 +1889,7 @@ impl TabCanvas {
                 st.hover_beat = None;
                 st.area.queue_draw();
             }
+            st.update_cursor(None, None);
         });
         area.add_controller(motion);
 
@@ -1835,6 +1973,8 @@ impl TabCanvas {
         st.row_cache.clear();
         st.hover_visual_idx = None;
         st.hover_beat = None;
+        st.dragging_playhead = false;
+        st.drag_target = None;
         st.last_scrolled_row = None;
         st.recompute_active();
         if st.part.is_some() {
@@ -1851,6 +1991,9 @@ impl TabCanvas {
 
     pub fn set_state(&self, pos: f64) {
         let mut st = self.inner.borrow_mut();
+        if st.dragging_playhead {
+            return;
+        }
         st.pos = pos;
         let old_vis = st.active_visual_idx;
         st.recompute_active();
@@ -1928,6 +2071,10 @@ impl TabCanvas {
         st.area.queue_draw();
     }
 
+    pub fn set_drag_preview_handler(&self, cb: impl Fn(Option<f64>) + 'static) {
+        self.inner.borrow_mut().on_drag_preview = Some(Rc::new(cb));
+    }
+
     pub fn set_beat_pick_handler(&self, cb: impl Fn(BeatPick) + 'static) {
         self.inner.borrow_mut().on_beat_pick = Some(Rc::new(cb));
     }
@@ -1936,11 +2083,13 @@ impl TabCanvas {
         let mut st = self.inner.borrow_mut();
         st.bar_pick_mode = active;
         st.pending_pick_range = pending_start;
-        if !active {
+        if active {
+            st.dragging_playhead = false;
+            st.drag_target = None;
+        } else {
             st.hover_beat = None;
         }
-        st.area
-            .set_cursor_from_name(Some(if active { "crosshair" } else { "default" }));
+        st.update_cursor(None, None);
         st.area.queue_draw();
     }
 }
@@ -2804,6 +2953,96 @@ pub(crate) mod tests {
             assert_ne!(
                 dark_px, light_px,
                 "dark studio and light paper polarities must render distinct canvas backgrounds"
+            );
+        });
+    }
+
+    #[test]
+    fn tab_playhead_drag_maps_across_bars_and_rows_and_blocks_set_state() {
+        with_gtk_thread(|| {
+            let (part, slots) = make_fretted_part_with_notes();
+            let tc = TabCanvas::new(|_| {}, |_| {});
+            tc.set_data(Some(part), slots, false);
+            tc.inner.borrow_mut().ensure_layout(340);
+
+            let (rows_len, first_cell, second_cell, row1_cell, ph_px, ph_y0, ph_h) = {
+                let mut st = tc.inner.borrow_mut();
+                st.pos = 1.0;
+                st.recompute_active();
+                let (px, y0, bh) = st
+                    .active_playhead_geom()
+                    .expect("active playhead geometry should exist");
+                assert!(
+                    st.is_near_playhead(px, y0 - 3.0),
+                    "triangle cap above playhead should be grabbable"
+                );
+                assert!(
+                    st.is_near_playhead(px + 4.0, y0 + bh * 0.5),
+                    "vertical playhead line should be grabbable"
+                );
+                assert!(
+                    !st.is_near_playhead(px + 20.0, y0 + bh * 0.5),
+                    "far away coordinates should not count as near playhead"
+                );
+                let r0_0 = st.rows[0][0];
+                let r0_1 = *st.rows[0].get(1).unwrap_or(&r0_0);
+                let r1_0 = *st.rows.get(1).and_then(|r| r.first()).unwrap_or(&r0_0);
+                (st.rows.len(), r0_0, r0_1, r1_0, px, y0, bh)
+            };
+
+            let _ = (ph_px, ph_y0, ph_h);
+            {
+                let st = tc.inner.borrow();
+                let t0 = st
+                    .time_at_point(first_cell.x + first_cell.w * 0.5, first_cell.y + 8.0, true)
+                    .expect("first bar mid should resolve to time");
+                let t1 = st
+                    .time_at_point(
+                        second_cell.x + second_cell.w * 0.5,
+                        second_cell.y + 8.0,
+                        true,
+                    )
+                    .expect("second bar mid should resolve to time");
+                assert!(
+                    t1 >= t0,
+                    "dragging rightward across bars should advance time"
+                );
+                if rows_len > 1 {
+                    let gap_y = (first_cell.y + first_cell.h + row1_cell.y) * 0.5;
+                    let t_gap = st
+                        .time_at_point(row1_cell.x + row1_cell.w * 0.5, gap_y, true)
+                        .expect("gap between rows should snap to nearest row");
+                    assert!(
+                        t_gap >= t0,
+                        "snapping across row gap should return valid non-negative time"
+                    );
+                    let t_row1 = st
+                        .time_at_point(row1_cell.x + row1_cell.w * 0.5, row1_cell.y + 8.0, true)
+                        .expect("row 1 should resolve to time");
+                    assert!(
+                        t_row1 > t1,
+                        "dragging downward to row 1 should advance past row 0"
+                    );
+                }
+            }
+
+            {
+                let mut st = tc.inner.borrow_mut();
+                st.dragging_playhead = true;
+                st.pos = 1.25;
+                st.recompute_active();
+            }
+            tc.set_state(3.5);
+            assert!(
+                (tc.inner.borrow().pos - 1.25).abs() < 1e-6,
+                "set_state must not overwrite playhead position while dragging"
+            );
+
+            tc.inner.borrow_mut().dragging_playhead = false;
+            tc.set_state(3.5);
+            assert!(
+                (tc.inner.borrow().pos - 3.5).abs() < 1e-6,
+                "set_state must resume updating once drag ends"
             );
         });
     }
