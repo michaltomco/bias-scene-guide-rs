@@ -367,6 +367,17 @@ pub struct App {
     syncing_width: bool,
     syncing_height: bool,
     width_save_timer: Option<SourceId>,
+    capture_mode: bool,
+    #[allow(dead_code)] // Consumed by Phase 2 App Settings theme picker.
+    theme_mode: crate::theme::ThemeMode,
+    theme_registry: kit::ThemeRegistry,
+    help_ctrl: kit::HelpController,
+    #[allow(dead_code)] // Kept alive for live Omarchy file monitoring.
+    omarchy_monitor: Option<gtk4::gio::FileMonitor>,
+    omarchy_debounce: Option<SourceId>,
+    last_omarchy_gen: String,
+    live_theme_slug: String,
+    css_provider: Option<CssProvider>,
     dropdowns: ToolbarDropdownManager,
     dropdown_hover_timers: [Option<SourceId>; ToolbarDropdown::COUNT],
     syncing_loop_speed: Cell<bool>,
@@ -1357,6 +1368,9 @@ fn flush_prefs_save(app: &Rc<RefCell<App>>) {
 }
 
 fn save_current_prefs(a: &App) {
+    if a.capture_mode {
+        return;
+    }
     let state_file = state_file_path();
     let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
     let existing = prefs::load_prefs(&state_file);

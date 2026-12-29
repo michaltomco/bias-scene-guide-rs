@@ -54,14 +54,91 @@ pub struct RecordLaunchRequest {
     pub explicit_dir: Option<PathBuf>,
 }
 
+/// Non-persisting runtime flags used by `./scripts/capture-ui`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptureOptions {
+    pub theme: Option<theme::ThemeMode>,
+    pub size: Option<(i32, i32)>,
+    pub open_surface: Option<String>,
+    pub tabs_collapsed: bool,
+}
+
+impl CaptureOptions {
+    pub fn is_active(&self) -> bool {
+        self.theme.is_some()
+            || self.size.is_some()
+            || self.open_surface.is_some()
+            || self.tabs_collapsed
+    }
+
+    pub fn parse_from_args(args: &[String]) -> Self {
+        let mut opts = Self::default();
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--capture-theme" => {
+                    if let Some(val) = args.get(i + 1) {
+                        opts.theme = Some(theme::ThemeMode::from_str_lossy(val));
+                        i += 1;
+                    }
+                }
+                "--capture-size" => {
+                    if let Some(val) = args.get(i + 1)
+                        && let Some((w, h)) = parse_capture_size(val)
+                    {
+                        opts.size = Some((w, h));
+                        i += 1;
+                    }
+                }
+                "--capture-open" => {
+                    if let Some(val) = args.get(i + 1) {
+                        opts.open_surface = Some(val.trim().to_ascii_lowercase());
+                        i += 1;
+                    }
+                }
+                "--capture-tabs-collapsed" => {
+                    opts.tabs_collapsed = true;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        opts
+    }
+}
+
+fn parse_capture_size(raw: &str) -> Option<(i32, i32)> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let (ws, hs) = lower.split_once('x')?;
+    let w: i32 = ws.trim().parse().ok()?;
+    let h: i32 = hs.trim().parse().ok()?;
+    if w >= 200 && h >= 200 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
 enum CliAction {
-    RunGui { record: Option<RecordLaunchRequest> },
+    RunGui {
+        record: Option<RecordLaunchRequest>,
+        capture: CaptureOptions,
+    },
     SyncExport,
     SyncRestore,
-    SyncMidi { write_live: bool, force: bool },
-    Separate { args: Vec<String> },
-    TabSync { args: Vec<String> },
-    Audio { args: Vec<String> },
+    SyncMidi {
+        write_live: bool,
+        force: bool,
+    },
+    Separate {
+        args: Vec<String>,
+    },
+    TabSync {
+        args: Vec<String>,
+    },
+    Audio {
+        args: Vec<String>,
+    },
 }
 
 fn parse_record_target(raw: &str) -> RecordLaunchRequest {
@@ -107,6 +184,7 @@ fn parse_args() -> CliAction {
                 let target = args.get(1).map(|s| s.as_str()).unwrap_or("");
                 return CliAction::RunGui {
                     record: Some(parse_record_target(target)),
+                    capture: CaptureOptions::parse_from_args(&args),
                 };
             }
             "separate" | "--separate" => {
@@ -127,7 +205,10 @@ fn parse_args() -> CliAction {
             _ => {}
         }
     }
-    CliAction::RunGui { record: None }
+    CliAction::RunGui {
+        record: None,
+        capture: CaptureOptions::parse_from_args(&args),
+    }
 }
 
 fn forward_record_request(req: &RecordLaunchRequest) -> bool {
@@ -178,7 +259,7 @@ fn main() {
         CliAction::Audio { args } => {
             std::process::exit(bias_audio::cmd_audio(&args));
         }
-        CliAction::RunGui { record } => {
+        CliAction::RunGui { record, capture } => {
             let lock_path = util::runtime_dir().join("fretline.lock");
             let lock_file = OpenOptions::new()
                 .create(true)
@@ -202,7 +283,7 @@ fn main() {
 
             let _ = practice_rec::sweep_stale_temp_files(&practice_rec::practice_temp_dir());
             let player = mpv::MpvPlayer::new();
-            let main_loop = ui::run(player.clone(), record);
+            let main_loop = ui::run(player.clone(), record, capture);
             main_loop.run();
             player.stop_and_close();
             let _ = fs::remove_file(util::ctl_sock_path());
@@ -255,5 +336,27 @@ mod tests {
         assert_eq!(util::parse_time("3:18.25", 500.0), Some(198.25));
         assert_eq!(util::fmt_offset(0.78), "+0.78s");
         assert_eq!(util::parse_offset("-1.25s"), Some(-1.25));
+    }
+
+    #[test]
+    fn test_capture_options_parse_and_active() {
+        let empty = CaptureOptions::parse_from_args(&[]);
+        assert!(!empty.is_active());
+
+        let args = vec![
+            "--capture-theme".to_string(),
+            "light".to_string(),
+            "--capture-size".to_string(),
+            "560x720".to_string(),
+            "--capture-open".to_string(),
+            "Songs".to_string(),
+            "--capture-tabs-collapsed".to_string(),
+        ];
+        let parsed = CaptureOptions::parse_from_args(&args);
+        assert!(parsed.is_active());
+        assert_eq!(parsed.theme, Some(theme::ThemeMode::Light));
+        assert_eq!(parsed.size, Some((560, 720)));
+        assert_eq!(parsed.open_surface.as_deref(), Some("songs"));
+        assert!(parsed.tabs_collapsed);
     }
 }

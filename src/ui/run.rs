@@ -1,6 +1,10 @@
 use super::*;
 
-pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> glib::MainLoop {
+pub fn run(
+    player: MpvPlayer,
+    initial_record: Option<RecordLaunchRequest>,
+    capture: crate::CaptureOptions,
+) -> glib::MainLoop {
     gtk4::init().expect("Failed to initialize GTK4");
     let win = Window::new();
     win.set_title(Some("Fretline"));
@@ -8,7 +12,12 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     win.set_decorated(false);
 
     let prefs = prefs::load_prefs(&state_file_path());
-    let (init_palette, _live_slug, _omarchy_gen) = crate::theme::resolve_palette(prefs.theme_mode);
+    let capture_mode = capture.is_active();
+    let active_theme_mode = capture.theme.unwrap_or(prefs.theme_mode);
+    let (init_palette, init_live_slug, init_omarchy_gen) =
+        crate::theme::resolve_palette(active_theme_mode);
+    let theme_registry = kit::ThemeRegistry::new(init_palette.clone());
+    let help_ctrl = kit::HelpController::new(prefs.hover_help_delay);
     let mut combined_css = crate::theme::build_app_css(&init_palette);
     combined_css.push('\n');
     combined_css.push_str(LEGACY_APP_CSS);
@@ -22,8 +31,9 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
 
     let main_loop = glib::MainLoop::new(None, false);
     let auto_switch = prefs.auto_switch;
-    let init_card_w = prefs.card_width;
-    let init_card_h = prefs.card_height;
+    let (init_card_w, init_card_h) = capture
+        .size
+        .unwrap_or((prefs.card_width, prefs.card_height));
     let init_bias_state = hypr::query_bias_state();
     win.set_default_size(init_card_w, init_card_h);
 
@@ -140,6 +150,15 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         syncing_width: false,
         syncing_height: false,
         width_save_timer: None,
+        capture_mode,
+        theme_mode: active_theme_mode,
+        theme_registry,
+        help_ctrl,
+        omarchy_monitor: None,
+        omarchy_debounce: None,
+        last_omarchy_gen: init_omarchy_gen,
+        live_theme_slug: init_live_slug,
+        css_provider: Some(css),
         dropdowns: ToolbarDropdownManager::default(),
         dropdown_hover_timers: std::array::from_fn(|_| None),
         syncing_loop_speed: Cell::new(false),
@@ -1205,6 +1224,56 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
         });
     }
 
+    // Live Omarchy parent-directory watcher (`$XDG_STATE_HOME/omarchy/current/`),
+    // keyed on `theme.generation` with 80 ms debounce.
+    let cur_dir = crate::theme::omarchy_current_dir();
+    if cur_dir.is_dir() {
+        let gfile = gtk4::gio::File::for_path(&cur_dir);
+        if let Ok(monitor) = gfile.monitor_directory(
+            gtk4::gio::FileMonitorFlags::NONE,
+            gtk4::gio::Cancellable::NONE,
+        ) {
+            let app_m = app.clone();
+            monitor.connect_changed(move |_mon, file, _other, _ev| {
+                let fname = file
+                    .basename()
+                    .and_then(|n| n.to_str().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                if fname != "theme.generation" && fname != "theme.name" && fname != "theme" {
+                    return;
+                }
+                if let Some(old) = app_m.borrow_mut().omarchy_debounce.take() {
+                    old.remove();
+                }
+                let app_d = app_m.clone();
+                let src =
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
+                        app_d.borrow_mut().omarchy_debounce = None;
+                        let is_sys = app_d.borrow().theme_mode == crate::theme::ThemeMode::System;
+                        let (slug, omarchy_gen, maybe_pal) =
+                            crate::theme::read_omarchy_live_theme();
+                        let next_pal = {
+                            let mut a = app_d.borrow_mut();
+                            let changed =
+                                !omarchy_gen.is_empty() && omarchy_gen != a.last_omarchy_gen;
+                            if !slug.is_empty() {
+                                a.live_theme_slug = slug;
+                            }
+                            if changed {
+                                a.last_omarchy_gen = omarchy_gen;
+                            }
+                            if is_sys && changed { maybe_pal } else { None }
+                        };
+                        if let Some(pal) = next_pal {
+                            apply_live_theme_palette(&app_d, pal);
+                        }
+                    });
+                app_m.borrow_mut().omarchy_debounce = Some(src);
+            });
+            app.borrow_mut().omarchy_monitor = Some(monitor);
+        }
+    }
+
     // Immediately load last played song (or first playable song) and show window.
     let startup_plan = {
         let mut a = app.borrow_mut();
@@ -1221,9 +1290,66 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);
     }
+    if capture.tabs_collapsed {
+        set_tabs_open(&app, false);
+    }
+    if let Some(surface) = capture.open_surface.as_deref() {
+        match surface {
+            "songs" => set_songs_open(&app, true),
+            "settings" | "app-settings" => set_app_settings_open(&app, true),
+            "sound" => show_toolbar_dropdown(&app, ToolbarDropdown::Sound, true),
+            "transpose" => show_toolbar_dropdown(&app, ToolbarDropdown::Transpose, true),
+            "bias" | "bias-sound" => show_toolbar_dropdown(&app, ToolbarDropdown::BiasSound, true),
+            "metronome" => show_toolbar_dropdown(&app, ToolbarDropdown::Metronome, true),
+            "tuner" => show_toolbar_dropdown(&app, ToolbarDropdown::Tuner, true),
+            "edit" => show_toolbar_dropdown(&app, ToolbarDropdown::Edit, true),
+            "looper" => show_toolbar_dropdown(&app, ToolbarDropdown::Looper, true),
+            "practice" => show_toolbar_dropdown(&app, ToolbarDropdown::Practice, true),
+            "practice-hub" => show_toolbar_dropdown(&app, ToolbarDropdown::PracticeHub, true),
+            "recall" => show_toolbar_dropdown(&app, ToolbarDropdown::Recall, true),
+            _ => {}
+        }
+    }
     app.borrow().inst_audio.request_refresh();
     app.borrow().bias_route_worker.request_refresh();
     win.present();
 
     main_loop
+}
+
+/// Applies a new [`crate::theme::ThemePalette`] to the live `CssProvider` and notifies
+/// all registered theme-reactive Cairo widgets.
+pub(super) fn apply_live_theme_palette(
+    app: &Rc<RefCell<App>>,
+    palette: crate::theme::ThemePalette,
+) {
+    let mut combined_css = crate::theme::build_app_css(&palette);
+    combined_css.push('\n');
+    combined_css.push_str(LEGACY_APP_CSS);
+    let (provider, registry) = {
+        let a = app.borrow();
+        (a.css_provider.clone(), a.theme_registry.clone())
+    };
+    if let Some(css) = provider {
+        #[allow(clippy::disallowed_methods, deprecated)] // Sole runtime CssProvider seam.
+        css.load_from_data(&combined_css);
+    }
+    registry.set_palette(palette);
+}
+
+/// Switches the active [`crate::theme::ThemeMode`] and immediately updates CSS + Cairo widgets.
+#[allow(dead_code)] // Consumed by Phase 2 App Settings theme picker.
+pub(super) fn apply_theme_mode(app: &Rc<RefCell<App>>, mode: crate::theme::ThemeMode) {
+    let (palette, slug, omarchy_gen) = crate::theme::resolve_palette(mode);
+    {
+        let mut a = app.borrow_mut();
+        a.theme_mode = mode;
+        if !slug.is_empty() {
+            a.live_theme_slug = slug;
+        }
+        if !omarchy_gen.is_empty() {
+            a.last_omarchy_gen = omarchy_gen;
+        }
+    }
+    apply_live_theme_palette(app, palette);
 }

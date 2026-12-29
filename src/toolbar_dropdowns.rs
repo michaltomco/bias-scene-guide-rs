@@ -1,10 +1,280 @@
 //! Headless coordinator, declarative descriptor table, and placement geometry
-//! for the eight floating toolbar dropdowns.
+//! for floating toolbar dropdowns, Tier 2 sheets, and modals.
 
 pub const HOVER_CLOSE_DELAY_MS: u64 = 160;
 pub const DROPDOWN_GAP_Y: f64 = 4.0;
 pub const DROPDOWN_EDGE_PAD: i32 = 12;
 pub const DROPDOWN_BOTTOM_PAD: i32 = 16;
+
+/// Visual & interaction tier for every overlay surface in Fretline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayTier {
+    /// Small floating tool popover anchored directly to its toolbar button (no scrim).
+    Tier1Popover,
+    /// Workspace drawer/sheet mounted in `SheetHost` with a click-to-dismiss scrim.
+    Tier2Sheet,
+    /// Blocking dialog mounted over a scrim (optionally dismissible on scrim click).
+    Modal,
+}
+
+/// Closed identifier enum covering every overlay surface across all three tiers.
+#[allow(dead_code)] // Full set consumed by Phase 2/3 surface migrations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayId {
+    // Tier 1 Popovers
+    Sound,
+    Transpose,
+    BiasSound,
+    Metronome,
+    Tuner,
+    Edit,
+    Looper,
+    CompactOverflow,
+    // Tier 2 Sheets
+    Songs,
+    PracticeHub,
+    Recall,
+    Practice,
+    AppSettings,
+    // Modals
+    SeparateAudioMixes,
+    SessionSummary,
+}
+
+/// Declarative policy descriptor for an [`OverlayId`].
+#[allow(dead_code)] // Consumed by SheetHost and Phase 2/3 surface migrations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlaySpec {
+    pub tier: OverlayTier,
+    pub open_on_hover: bool,
+    pub scrim_visible: bool,
+    pub dismiss_on_scrim_click: bool,
+    pub compact_only: bool,
+    pub width: i32,
+}
+
+#[allow(dead_code)] // Full API consumed by SheetHost and Phase 2/3 surface migrations.
+impl OverlayId {
+    pub const COUNT: usize = 15;
+
+    pub const ALL: &'static [OverlayId] = &[
+        Self::Sound,
+        Self::Transpose,
+        Self::BiasSound,
+        Self::Metronome,
+        Self::Tuner,
+        Self::Edit,
+        Self::Looper,
+        Self::CompactOverflow,
+        Self::Songs,
+        Self::PracticeHub,
+        Self::Recall,
+        Self::Practice,
+        Self::AppSettings,
+        Self::SeparateAudioMixes,
+        Self::SessionSummary,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Sound => 0,
+            Self::Transpose => 1,
+            Self::BiasSound => 2,
+            Self::Metronome => 3,
+            Self::Tuner => 4,
+            Self::Edit => 5,
+            Self::Looper => 6,
+            Self::CompactOverflow => 7,
+            Self::Songs => 8,
+            Self::PracticeHub => 9,
+            Self::Recall => 10,
+            Self::Practice => 11,
+            Self::AppSettings => 12,
+            Self::SeparateAudioMixes => 13,
+            Self::SessionSummary => 14,
+        }
+    }
+
+    pub const fn tier(self) -> OverlayTier {
+        self.spec().tier
+    }
+
+    pub const fn spec(self) -> &'static OverlaySpec {
+        const SPECS: [OverlaySpec; OverlayId::COUNT] = [
+            // Sound
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 220,
+            },
+            // Transpose
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 128,
+            },
+            // BiasSound
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 260,
+            },
+            // Metronome
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 232,
+            },
+            // Tuner (click-only: never opens on hover)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 248,
+            },
+            // Edit
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 310,
+            },
+            // Looper
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 328,
+            },
+            // CompactOverflow (< 680px swap-in-place)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: true,
+                width: 240,
+            },
+            // Songs
+            OverlaySpec {
+                tier: OverlayTier::Tier2Sheet,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                width: 560,
+            },
+            // PracticeHub
+            OverlaySpec {
+                tier: OverlayTier::Tier2Sheet,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                width: 440,
+            },
+            // Recall
+            OverlaySpec {
+                tier: OverlayTier::Tier2Sheet,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                width: 480,
+            },
+            // Practice (hover preview + auto-pin on click inside)
+            OverlaySpec {
+                tier: OverlayTier::Tier2Sheet,
+                open_on_hover: true,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                width: 430,
+            },
+            // AppSettings
+            OverlaySpec {
+                tier: OverlayTier::Tier2Sheet,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                width: 420,
+            },
+            // SeparateAudioMixes (modal, click outside dismisses)
+            OverlaySpec {
+                tier: OverlayTier::Modal,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                width: 420,
+            },
+            // SessionSummary (modal, explicit button required)
+            OverlaySpec {
+                tier: OverlayTier::Modal,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 460,
+            },
+        ];
+        &SPECS[self.index()]
+    }
+
+    pub const fn from_toolbar_dropdown(dd: ToolbarDropdown) -> Self {
+        match dd {
+            ToolbarDropdown::Sound => Self::Sound,
+            ToolbarDropdown::Transpose => Self::Transpose,
+            ToolbarDropdown::BiasSound => Self::BiasSound,
+            ToolbarDropdown::Metronome => Self::Metronome,
+            ToolbarDropdown::Tuner => Self::Tuner,
+            ToolbarDropdown::Edit => Self::Edit,
+            ToolbarDropdown::Looper => Self::Looper,
+            ToolbarDropdown::Practice => Self::Practice,
+            ToolbarDropdown::PracticeHub => Self::PracticeHub,
+            ToolbarDropdown::Recall => Self::Recall,
+        }
+    }
+
+    pub const fn to_toolbar_dropdown(self) -> Option<ToolbarDropdown> {
+        match self {
+            Self::Sound => Some(ToolbarDropdown::Sound),
+            Self::Transpose => Some(ToolbarDropdown::Transpose),
+            Self::BiasSound => Some(ToolbarDropdown::BiasSound),
+            Self::Metronome => Some(ToolbarDropdown::Metronome),
+            Self::Tuner => Some(ToolbarDropdown::Tuner),
+            Self::Edit => Some(ToolbarDropdown::Edit),
+            Self::Looper => Some(ToolbarDropdown::Looper),
+            Self::Practice => Some(ToolbarDropdown::Practice),
+            Self::PracticeHub => Some(ToolbarDropdown::PracticeHub),
+            Self::Recall => Some(ToolbarDropdown::Recall),
+            Self::CompactOverflow
+            | Self::Songs
+            | Self::AppSettings
+            | Self::SeparateAudioMixes
+            | Self::SessionSummary => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropdownAlign {
@@ -226,6 +496,7 @@ pub struct DropdownContext {
     pub external_modal_open: bool,
     pub rec_open: bool,
     pub rec_running: bool,
+    pub help_mode_active: bool,
     pub focused_or_editing_dropdown: Option<ToolbarDropdown>,
 }
 
@@ -238,6 +509,8 @@ pub struct DropdownPlan {
     pub close_app_settings: bool,
     pub close_tab_popups: bool,
     pub close_recording: bool,
+    pub scrim_visible: bool,
+    pub scrim_dismisses: bool,
     pub timers_to_cancel: Vec<ToolbarDropdown>,
     pub timers_to_start: Vec<ToolbarDropdown>,
     pub clear_focus_if_inside: Vec<ToolbarDropdown>,
@@ -254,6 +527,8 @@ struct EntryState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolbarDropdownManager {
     states: [EntryState; ToolbarDropdown::COUNT],
+    active_overlay: Option<OverlayId>,
+    active_overlay_pinned: bool,
 }
 
 fn push_unique(list: &mut Vec<ToolbarDropdown>, dd: ToolbarDropdown) {
@@ -278,6 +553,106 @@ impl ToolbarDropdownManager {
             .find(|&dd| self.is_open(dd))
     }
 
+    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    pub fn active_overlay(&self) -> Option<OverlayId> {
+        self.active_overlay
+    }
+
+    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    pub fn is_overlay_pinned(&self, id: OverlayId) -> bool {
+        self.active_overlay == Some(id) && self.active_overlay_pinned
+    }
+
+    /// Returns `(scrim_visible, scrim_dismisses)` for the currently active overlay.
+    pub fn scrim_state(&self) -> (bool, bool) {
+        match self.active_overlay {
+            Some(id) => {
+                let spec = id.spec();
+                (spec.scrim_visible, spec.dismiss_on_scrim_click)
+            }
+            None => (false, false),
+        }
+    }
+
+    fn sync_plan_scrim(&self, plan: &mut DropdownPlan) {
+        let (vis, dismiss) = self.scrim_state();
+        plan.scrim_visible = vis;
+        plan.scrim_dismisses = dismiss;
+    }
+
+    /// Opens an [`OverlayId`] with strict mutual exclusion across all tiers.
+    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    pub fn open_overlay(&mut self, id: OverlayId, ctx: DropdownContext) -> DropdownPlan {
+        if let Some(dd) = id.to_toolbar_dropdown() {
+            return self.set_open(dd, true, ctx);
+        }
+        let mut plan = self.force_close_all();
+        plan.close_songs = id != OverlayId::Songs;
+        plan.close_app_settings = id != OverlayId::AppSettings;
+        plan.close_tab_popups = true;
+        self.active_overlay = Some(id);
+        self.active_overlay_pinned = true;
+        self.sync_plan_scrim(&mut plan);
+        plan
+    }
+
+    /// Closes the specified [`OverlayId`] if it is currently active.
+    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    pub fn close_overlay(&mut self, id: OverlayId) -> DropdownPlan {
+        if let Some(dd) = id.to_toolbar_dropdown() {
+            let mut plan = DropdownPlan::default();
+            if self.states[dd.index()].open {
+                self.close_entry(dd, &mut plan);
+            }
+            self.sync_plan_scrim(&mut plan);
+            return plan;
+        }
+        let mut plan = DropdownPlan::default();
+        if self.active_overlay == Some(id) {
+            self.active_overlay = None;
+            self.active_overlay_pinned = false;
+            plan.close_songs = id == OverlayId::Songs;
+            plan.close_app_settings = id == OverlayId::AppSettings;
+        }
+        self.sync_plan_scrim(&mut plan);
+        plan
+    }
+
+    /// Handles pointer hover-enter for an [`OverlayId`] (honors `open_on_hover` and `help_mode_active`).
+    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    pub fn hover_enter_overlay(&mut self, id: OverlayId, ctx: DropdownContext) -> DropdownPlan {
+        if let Some(dd) = id.to_toolbar_dropdown() {
+            return self.on_hover_enter_btn(dd, ctx);
+        }
+        let mut plan = DropdownPlan::default();
+        self.sync_plan_scrim(&mut plan);
+        plan
+    }
+
+    /// Auto-pins a hover-preview overlay (such as `Practice`) when the user clicks inside it.
+    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    pub fn click_inside_overlay(&mut self, id: OverlayId) {
+        if self.active_overlay == Some(id) {
+            self.active_overlay_pinned = true;
+            if let Some(dd) = id.to_toolbar_dropdown() {
+                self.states[dd.index()].pinned = true;
+            }
+        }
+    }
+
+    /// Dismisses the active overlay only if its policy allows scrim-click dismissal.
+    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    pub fn on_scrim_click(&mut self) -> DropdownPlan {
+        let mut plan = DropdownPlan::default();
+        if let Some(id) = self.active_overlay
+            && id.spec().dismiss_on_scrim_click
+        {
+            return self.close_overlay(id);
+        }
+        self.sync_plan_scrim(&mut plan);
+        plan
+    }
+
     pub fn dropdown_to_close_on_outside_click(
         &self,
         is_inside_anchor_or_drawer: impl Fn(ToolbarDropdown) -> bool,
@@ -294,6 +669,10 @@ impl ToolbarDropdownManager {
         st.pinned = false;
         st.btn_hovered = false;
         st.drawer_hovered = false;
+        if self.active_overlay == Some(OverlayId::from_toolbar_dropdown(dd)) {
+            self.active_overlay = None;
+            self.active_overlay_pinned = false;
+        }
         push_unique(&mut plan.to_close, dd);
         push_unique(&mut plan.timers_to_cancel, dd);
         push_unique(&mut plan.clear_focus_if_inside, dd);
@@ -333,9 +712,11 @@ impl ToolbarDropdownManager {
             if self.states[which.index()].open {
                 self.close_entry(which, &mut plan);
             }
+            self.sync_plan_scrim(&mut plan);
             return plan;
         }
         if ctx.rec_running && which.spec().blocked_while_recording {
+            self.sync_plan_scrim(&mut plan);
             return plan;
         }
         plan.close_songs = true;
@@ -351,10 +732,13 @@ impl ToolbarDropdownManager {
         let was_open = self.states[which.index()].open;
         self.states[which.index()].open = true;
         self.states[which.index()].pinned = true;
+        self.active_overlay = Some(OverlayId::from_toolbar_dropdown(which));
+        self.active_overlay_pinned = true;
         if !was_open {
             plan.to_open = Some(which);
         }
         push_unique(&mut plan.refresh_buttons, which);
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -366,15 +750,19 @@ impl ToolbarDropdownManager {
         let mut plan = DropdownPlan::default();
         self.states[which.index()].btn_hovered = true;
         push_unique(&mut plan.timers_to_cancel, which);
+        let overlay_id = OverlayId::from_toolbar_dropdown(which);
         let blocked_by_policy = ctx.external_modal_open
+            || ctx.help_mode_active
+            || !overlay_id.spec().open_on_hover
             || (ctx.rec_running && which.spec().blocked_while_recording)
             || (ctx.rec_open && which.spec().blocks_hover_when_rec_open);
         let blocked_by_other = ToolbarDropdown::ALL.iter().copied().any(|other| {
             other != which
                 && self.states[other.index()].open
                 && (self.states[other.index()].pinned || Self::is_focus_protected(other, ctx))
-        });
+        }) || matches!(self.active_overlay, Some(active) if active != overlay_id && active.tier() != OverlayTier::Tier1Popover && self.active_overlay_pinned);
         if blocked_by_policy || blocked_by_other {
+            self.sync_plan_scrim(&mut plan);
             return plan;
         }
         if !self.states[which.index()].open {
@@ -385,9 +773,12 @@ impl ToolbarDropdownManager {
             }
             self.states[which.index()].open = true;
             self.states[which.index()].pinned = false;
+            self.active_overlay = Some(overlay_id);
+            self.active_overlay_pinned = false;
             plan.to_open = Some(which);
             push_unique(&mut plan.refresh_buttons, which);
         }
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -467,6 +858,11 @@ impl ToolbarDropdownManager {
                 push_unique(&mut plan.timers_to_cancel, dd);
             }
         }
+        if keep.is_none() {
+            self.active_overlay = None;
+            self.active_overlay_pinned = false;
+        }
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -1035,7 +1431,11 @@ mod tests {
         ] {
             let mut mgr = ToolbarDropdownManager::default();
             let p = mgr.on_hover_enter_btn(dd, rec_idle);
-            assert_eq!(p.to_open, Some(dd));
+            if dd == ToolbarDropdown::Tuner {
+                assert_eq!(p.to_open, None, "Tuner is click-only");
+            } else {
+                assert_eq!(p.to_open, Some(dd));
+            }
             let p = mgr.on_click_toggle_pin(dd, rec_idle);
             assert!(
                 !p.close_recording,
@@ -1162,5 +1562,110 @@ mod tests {
                 .to_close,
             Vec::<ToolbarDropdown>::new()
         );
+    }
+
+    #[test]
+    fn overlay_tier_table_and_tuner_click_only() {
+        assert_eq!(OverlayId::COUNT, 15);
+        assert_eq!(OverlayId::ALL.len(), OverlayId::COUNT);
+        for (i, &id) in OverlayId::ALL.iter().enumerate() {
+            assert_eq!(id.index(), i);
+        }
+
+        // Tuner is click-only (never opens on hover).
+        assert_eq!(OverlayId::Tuner.tier(), OverlayTier::Tier1Popover);
+        assert!(!OverlayId::Tuner.spec().open_on_hover);
+        let mut mgr = ToolbarDropdownManager::default();
+        let idle = DropdownContext::default();
+        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Tuner, idle);
+        assert_eq!(p.to_open, None);
+        assert!(!mgr.is_open(ToolbarDropdown::Tuner));
+        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Tuner, idle);
+        assert_eq!(p.to_open, Some(ToolbarDropdown::Tuner));
+        assert!(!p.scrim_visible);
+        assert!(!p.scrim_dismisses);
+
+        // CompactOverflow is Tier 1 compact-only.
+        assert_eq!(OverlayId::CompactOverflow.tier(), OverlayTier::Tier1Popover);
+        assert!(OverlayId::CompactOverflow.spec().compact_only);
+        assert!(!OverlayId::CompactOverflow.spec().open_on_hover);
+    }
+
+    #[test]
+    fn help_mode_pauses_tier1_hover_open() {
+        let mut mgr = ToolbarDropdownManager::default();
+        let help_ctx = DropdownContext {
+            help_mode_active: true,
+            ..Default::default()
+        };
+        for dd in [
+            ToolbarDropdown::Sound,
+            ToolbarDropdown::Transpose,
+            ToolbarDropdown::BiasSound,
+            ToolbarDropdown::Metronome,
+            ToolbarDropdown::Edit,
+            ToolbarDropdown::Looper,
+            ToolbarDropdown::Practice,
+        ] {
+            let p = mgr.on_hover_enter_btn(dd, help_ctx);
+            assert_eq!(
+                p.to_open, None,
+                "help mode must block hover-open for {dd:?}"
+            );
+            assert!(!mgr.is_open(dd));
+        }
+        // Explicit click still works during Help Mode.
+        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Sound, help_ctx);
+        assert_eq!(p.to_open, Some(ToolbarDropdown::Sound));
+    }
+
+    #[test]
+    fn scrim_policy_and_mutual_exclusion_across_all_tiers() {
+        let mut mgr = ToolbarDropdownManager::default();
+        let idle = DropdownContext::default();
+
+        // Tier 1 popover: no scrim.
+        let p = mgr.open_overlay(OverlayId::Sound, idle);
+        assert!(!p.scrim_visible && !p.scrim_dismisses);
+        assert_eq!(mgr.active_overlay(), Some(OverlayId::Sound));
+
+        // Opening Tier 2 sheet (Songs) closes Tier 1 Sound and shows dismissible scrim.
+        let p = mgr.open_overlay(OverlayId::Songs, idle);
+        assert_eq!(p.to_close, vec![ToolbarDropdown::Sound]);
+        assert!(p.scrim_visible && p.scrim_dismisses);
+        assert_eq!(mgr.active_overlay(), Some(OverlayId::Songs));
+        assert!(!mgr.is_open(ToolbarDropdown::Sound));
+
+        // Scrim click dismisses Songs.
+        let p = mgr.on_scrim_click();
+        assert!(!p.scrim_visible && !p.scrim_dismisses);
+        assert_eq!(mgr.active_overlay(), None);
+
+        // Practice supports hover preview + auto-pin on click inside.
+        let p = mgr.hover_enter_overlay(OverlayId::Practice, idle);
+        assert_eq!(p.to_open, Some(ToolbarDropdown::Practice));
+        assert!(p.scrim_visible && p.scrim_dismisses);
+        assert!(!mgr.is_overlay_pinned(OverlayId::Practice));
+        mgr.click_inside_overlay(OverlayId::Practice);
+        assert!(mgr.is_overlay_pinned(OverlayId::Practice));
+        assert!(mgr.is_pinned(ToolbarDropdown::Practice));
+
+        // SeparateAudioMixes modal: scrim visible + dismisses on scrim click.
+        let p = mgr.open_overlay(OverlayId::SeparateAudioMixes, idle);
+        assert_eq!(p.to_close, vec![ToolbarDropdown::Practice]);
+        assert!(p.scrim_visible && p.scrim_dismisses);
+        assert_eq!(mgr.active_overlay(), Some(OverlayId::SeparateAudioMixes));
+        let p = mgr.on_scrim_click();
+        assert_eq!(mgr.active_overlay(), None);
+        assert!(!p.scrim_visible);
+
+        // SessionSummary modal: scrim visible + does NOT dismiss on scrim click.
+        let p = mgr.open_overlay(OverlayId::SessionSummary, idle);
+        assert!(p.scrim_visible && !p.scrim_dismisses);
+        let p = mgr.on_scrim_click();
+        assert_eq!(mgr.active_overlay(), Some(OverlayId::SessionSummary));
+        assert!(p.scrim_visible && !p.scrim_dismisses);
+        let _ = mgr.close_overlay(OverlayId::SessionSummary);
+        assert_eq!(mgr.active_overlay(), None);
     }
 }

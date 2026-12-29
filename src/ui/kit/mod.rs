@@ -1,5 +1,7 @@
 mod buttons;
 mod classes;
+mod help;
+mod sheet;
 mod switch;
 
 #[allow(unused_imports)] // Re-exported kit API consumed by Ticket #151 and Phase 2 migrations.
@@ -11,6 +13,12 @@ pub use buttons::{
 pub use classes::{
     ButtonVariant, Tone, UiClass, UiState, add_class, set_class, set_scene_class, set_state,
     set_tone,
+};
+#[allow(unused_imports)]
+pub use help::HelpController;
+#[allow(unused_imports)]
+pub use sheet::{
+    SHEET_BOTTOM_PAD, SHEET_EDGE_MARGIN_X, SheetFrame, SheetHost, compute_sheet_bounds,
 };
 #[allow(unused_imports)]
 pub use switch::{SwitchRow, switch_row};
@@ -152,6 +160,248 @@ impl IconView {
         if self.active.get() != active {
             self.active.set(active);
             self.area.queue_draw();
+        }
+    }
+}
+
+#[cfg(test)]
+mod snapshots {
+    use super::*;
+    use crate::icons::UiIcon;
+    use crate::prefs::HoverHelpDelay;
+    use crate::theme::{ThemePalette, build_app_css, load_named_omarchy_theme};
+    use gtk4::gdk;
+    use gtk4::glib;
+    use gtk4::graphene;
+    use gtk4::gsk;
+    use gtk4::{
+        Align, Box as GtkBox, CssProvider, Label, Orientation, Snapshot, WidgetPaintable, Window,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn snapshots_dir() -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("ui-snapshots")
+            .join("components");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn build_showcase(pal: &ThemePalette) -> (Window, GtkBox) {
+        let registry = ThemeRegistry::new(pal.clone());
+        let help = HelpController::new(HoverHelpDelay::FiveSeconds);
+        let ctx = UiKitContext::new(registry);
+        ctx.set_help_hook(help.as_hook());
+
+        let win = Window::new();
+        win.set_decorated(false);
+        win.set_default_size(640, 420);
+        add_class(&win, UiClass::Win);
+
+        let root = GtkBox::new(Orientation::Vertical, 10);
+        root.set_margin_top(12);
+        root.set_margin_bottom(12);
+        root.set_margin_start(12);
+        root.set_margin_end(12);
+        add_class(&root, UiClass::Win);
+
+        let hdr = GtkBox::new(Orientation::Horizontal, 8);
+        add_class(&hdr, UiClass::Header);
+        let title = Label::new(Some(&format!("Fretline Kit — {}", pal.name)));
+        title.set_xalign(0.0);
+        title.set_hexpand(true);
+        add_class(&title, UiClass::HeaderTitle);
+        let pill = Label::new(Some("Help · Esc"));
+        add_class(&pill, UiClass::HelpPill);
+        hdr.append(&title);
+        hdr.append(&pill);
+        root.append(&hdr);
+
+        let icons_row = GtkBox::new(Orientation::Horizontal, 6);
+        add_class(&icons_row, UiClass::Card);
+        let play = icon_btn(
+            UiIcon::Play { playing: true },
+            ButtonVariant::TransportPlay,
+            HelpSpec {
+                title: "Play / Pause",
+                shortcut: Some("Space"),
+                body: None,
+            },
+            &ctx,
+        );
+        play.set_active(true);
+        icons_row.append(&play.button);
+        for (ic, label) in [
+            (UiIcon::Metronome, "Metronome"),
+            (UiIcon::Tuner, "Tuner"),
+            (
+                UiIcon::PracticeRec {
+                    live: true,
+                    disabled: false,
+                },
+                "Practice Rec",
+            ),
+            (UiIcon::RecSession, "Recording Session"),
+            (UiIcon::PracticeHub, "Practice Hub"),
+            (UiIcon::Recall, "Recall Buffer"),
+            (UiIcon::Loop, "Loop"),
+            (UiIcon::Gear, "Settings"),
+        ] {
+            let ib = icon_btn(
+                ic,
+                ButtonVariant::FlatIcon,
+                HelpSpec {
+                    title: label,
+                    shortcut: None,
+                    body: None,
+                },
+                &ctx,
+            );
+            icons_row.append(&ib.button);
+        }
+        root.append(&icons_row);
+
+        let btn_row = GtkBox::new(Orientation::Horizontal, 6);
+        btn_row.append(&action_btn(
+            "Action",
+            Some(UiIcon::Folder),
+            ButtonVariant::Action,
+            None,
+            &ctx,
+        ));
+        btn_row.append(&action_btn(
+            "Primary",
+            None,
+            ButtonVariant::Primary,
+            None,
+            &ctx,
+        ));
+        btn_row.append(&action_btn("Ghost", None, ButtonVariant::Ghost, None, &ctx));
+        let confirm = confirm_btn("Delete", "Confirm?", Some(UiIcon::Trash), None, &ctx, || {});
+        btn_row.append(&confirm.button);
+        root.append(&btn_row);
+
+        let controls_row = GtkBox::new(Orientation::Horizontal, 12);
+        let seg = segmented_group(
+            &[(0, "System", None), (1, "Dark", None), (2, "Light", None)],
+            1,
+            &ctx,
+            |_| {},
+        );
+        controls_row.append(&seg.widget);
+        let sw_on = switch_row("Auto-switch", true, None, &ctx, |_| {});
+        let sw_off = switch_row("Silent count-in", false, None, &ctx, |_| {});
+        controls_row.append(&sw_on.row);
+        controls_row.append(&sw_off.row);
+        root.append(&controls_row);
+
+        let chips_row = GtkBox::new(Orientation::Horizontal, 6);
+        for (txt, tone) in [
+            ("Neutral", Tone::Neutral),
+            ("Accent", Tone::Accent),
+            ("Route OK", Tone::Ok),
+            ("Warning", Tone::Warn),
+            ("Danger", Tone::Danger),
+        ] {
+            chips_row.append(&pill_label(txt, tone, None, &ctx));
+        }
+        for sc in 1..=6u8 {
+            let dot = Label::new(Some(&sc.to_string()));
+            dot.set_halign(Align::Center);
+            dot.set_valign(Align::Center);
+            add_class(&dot, UiClass::SceneDot);
+            set_scene_class(&dot, Some(sc));
+            chips_row.append(&dot);
+        }
+        root.append(&chips_row);
+
+        let sheet_body = Label::new(Some(
+            "Tier 2 SheetFrame body content with push-view navigation.",
+        ));
+        sheet_body.set_xalign(0.0);
+        add_class(&sheet_body, UiClass::TextBody);
+        let sheet = SheetFrame::new("Songs", &sheet_body, &ctx);
+        sheet.set_footer_visible(true);
+        let footer_lbl = Label::new(Some("Footer slot · 12 songs"));
+        add_class(&footer_lbl, UiClass::TextMono);
+        sheet.footer.append(&footer_lbl);
+        root.append(&sheet.root);
+
+        help.set_help_mode(true);
+        root.append(&help.info_strip);
+
+        win.set_child(Some(&root));
+        (win, root)
+    }
+
+    fn render_theme_png(filename: &str, pal: ThemePalette) -> PathBuf {
+        let out_path = snapshots_dir().join(filename);
+        let out_c = out_path.clone();
+
+        crate::tab_view::tests::with_gtk_thread(move || {
+            #[allow(clippy::disallowed_methods)] // Tier 1 snapshot test applies per-theme CSS.
+            let css = CssProvider::new();
+            #[allow(clippy::disallowed_methods, deprecated)] // Per-theme snapshot CSS.
+            css.load_from_data(&build_app_css(&pal));
+            if let Some(display) = gdk::Display::default() {
+                gtk4::style_context_add_provider_for_display(&display, &css, 810);
+            }
+
+            let (win, root) = build_showcase(&pal);
+            win.present();
+            let main_ctx = glib::MainContext::default();
+            for _ in 0..40 {
+                main_ctx.iteration(false);
+            }
+
+            let paintable = WidgetPaintable::new(Some(&root));
+            let w = root.width().max(1);
+            let h = root.height().max(1);
+            let snapshot = Snapshot::new();
+            paintable.snapshot(&snapshot, w as f64, h as f64);
+            let node = snapshot.to_node().expect("widget snapshot node");
+            let renderer = win
+                .renderer()
+                .or_else(|| Some(gsk::CairoRenderer::new().upcast::<gsk::Renderer>()))
+                .expect("gsk renderer");
+            if !renderer.is_realized() {
+                let _ = renderer.realize(win.surface().as_ref());
+            }
+            let rect = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+            let texture = renderer.render_texture(&node, Some(&rect));
+            texture
+                .save_to_png(&out_c)
+                .expect("save component snapshot PNG");
+
+            win.close();
+            if let Some(display) = gdk::Display::default() {
+                gtk4::style_context_remove_provider_for_display(&display, &css);
+            }
+            for _ in 0..10 {
+                main_ctx.iteration(false);
+            }
+        });
+
+        out_path
+    }
+
+    #[test]
+    #[ignore]
+    fn snapshot_kit_controls() {
+        let dark = render_theme_png("dark.png", ThemePalette::dark());
+        let light = render_theme_png("light.png", ThemePalette::light());
+        let tokyo = render_theme_png(
+            "tokyo-night.png",
+            load_named_omarchy_theme(
+                "tokyo-night",
+                "mode = \"dark\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\naccent = \"#7aa2f7\"\n",
+            ),
+        );
+        for p in [&dark, &light, &tokyo] {
+            assert!(p.is_file(), "missing snapshot PNG: {}", p.display());
+            println!("wrote {}", p.display());
         }
     }
 }

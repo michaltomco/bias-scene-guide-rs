@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+OUT_DIR="$REPO_ROOT/target/ui-snapshots"
+MODE="window"
+THEME="dark"
+SIZE_OVERRIDE=""
+SURFACE=""
+TABS_COLLAPSED=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/capture-ui [OPTIONS]
+
+Tier 1 (component/theme snapshots):
+  --components              Render Dark, Light, and tokyo-night kit controls into
+                            target/ui-snapshots/components/ via #[ignore] tests.
+
+Tier 2 (full-window captures, default):
+  --theme <dark|light|system>   Theme override (default: dark)
+  --size <WxH>                  Single window size (default: wide 1260x780 + compact 560x720)
+  --surface <name>              Open surface (songs, settings, sound, transpose, bias,
+                                metronome, tuner, edit, looper, practice, practice-hub, recall)
+  --tabs-collapsed              Collapse the Tabs drawer
+  --out <dir>                   Output directory (default: target/ui-snapshots)
+  -h, --help                    Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --components)
+      MODE="components"
+      shift
+      ;;
+    --theme)
+      THEME="$2"
+      shift 2
+      ;;
+    --size)
+      SIZE_OVERRIDE="$2"
+      shift 2
+      ;;
+    --surface)
+      SURFACE="$2"
+      shift 2
+      ;;
+    --tabs-collapsed)
+      TABS_COLLAPSED=1
+      shift
+      ;;
+    --out)
+      OUT_DIR="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+mkdir -p "$OUT_DIR"
+
+if [[ "$MODE" == "components" ]]; then
+  mkdir -p "$OUT_DIR/components"
+  cd "$REPO_ROOT"
+  if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+    cargo test --bin fretline snapshot_kit_controls -- --ignored --nocapture
+  elif command -v xvfb-run >/dev/null 2>&1; then
+    xvfb-run -a cargo test --bin fretline snapshot_kit_controls -- --ignored --nocapture
+  else
+    echo "error: no display available and xvfb-run is not installed" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+cd "$REPO_ROOT"
+cargo build --bin fretline
+BIN="$REPO_ROOT/target/debug/fretline"
+if [[ -n "${CARGO_TARGET_DIR:-}" && -x "$CARGO_TARGET_DIR/debug/fretline" ]]; then
+  BIN="$CARGO_TARGET_DIR/debug/fretline"
+fi
+
+if [[ -n "$SIZE_OVERRIDE" ]]; then
+  SIZES=("$SIZE_OVERRIDE")
+else
+  SIZES=("1260x780" "560x720")
+fi
+
+suffix=""
+if [[ -n "$SURFACE" ]]; then
+  suffix="${suffix}-${SURFACE}"
+fi
+if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
+  suffix="${suffix}-tabs-collapsed"
+fi
+
+capture_with_sway() {
+  local size="$1"
+  local out_png="$2"
+  local w="${size%x*}"
+  local h="${size#*x}"
+  local out_w=$(( w > 1280 ? w : 1280 ))
+  local out_h=$(( h > 820 ? h : 820 ))
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/fretline-capture-XXXXXX")"
+  local sway_cfg="$tmp_dir/sway.conf"
+  local runner="$tmp_dir/run-capture.sh"
+  local capture_xdg="$tmp_dir/xdg"
+  mkdir -p "$capture_xdg"
+  chmod 700 "$capture_xdg"
+
+  local app_args=("--capture-theme" "$THEME" "--capture-size" "$size")
+  if [[ -n "$SURFACE" ]]; then
+    app_args+=("--capture-open" "$SURFACE")
+  fi
+  if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
+    app_args+=("--capture-tabs-collapsed")
+  fi
+
+  cat >"$runner" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+export XDG_RUNTIME_DIR="$capture_xdg"
+"$BIN" ${app_args[*]} &
+APP_PID=\$!
+sleep 2.2
+grim -g "0,0 ${w}x${h}" "$out_png"
+kill "\$APP_PID" 2>/dev/null || true
+wait "\$APP_PID" 2>/dev/null || true
+swaymsg exit || true
+EOF
+  chmod +x "$runner"
+
+  cat >"$sway_cfg" <<EOF
+output HEADLESS-1 resolution ${out_w}x${out_h} position 0,0
+default_border none
+gaps inner 0
+gaps outer 0
+for_window [app_id=".*"] floating enable, resize set ${w} ${h}, move position 0 0
+exec "$runner"
+EOF
+
+  XDG_RUNTIME_DIR="$capture_xdg" \
+  WLR_BACKENDS=headless \
+  WLR_RENDERER=pixman \
+  WLR_LIBINPUT_NO_DEVICES=1 \
+  GDK_BACKEND=wayland \
+  sway -c "$sway_cfg" >/dev/null 2>&1 || true
+
+  rm -rf "$tmp_dir"
+  if [[ ! -s "$out_png" ]]; then
+    echo "error: headless sway failed to capture $out_png" >&2
+    return 1
+  fi
+  echo "wrote $out_png"
+}
+
+capture_with_cage() {
+  local size="$1"
+  local out_png="$2"
+  local tmp_dir
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/fretline-cage-XXXXXX")"
+  local capture_xdg="$tmp_dir/xdg"
+  mkdir -p "$capture_xdg"
+  chmod 700 "$capture_xdg"
+
+  local app_args=("--capture-theme" "$THEME" "--capture-size" "$size")
+  if [[ -n "$SURFACE" ]]; then
+    app_args+=("--capture-open" "$SURFACE")
+  fi
+  if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
+    app_args+=("--capture-tabs-collapsed")
+  fi
+
+  XDG_RUNTIME_DIR="$capture_xdg" \
+  WLR_BACKENDS=headless \
+  WLR_RENDERER=pixman \
+  cage -- "$BIN" "${app_args[@]}" &
+  local cage_pid=$!
+  sleep 2.2
+  XDG_RUNTIME_DIR="$capture_xdg" grim "$out_png" || true
+  kill "$cage_pid" 2>/dev/null || true
+  wait "$cage_pid" 2>/dev/null || true
+  rm -rf "$tmp_dir"
+  [[ -s "$out_png" ]] && echo "wrote $out_png"
+}
+
+capture_with_hyprland() {
+  local size="$1"
+  local out_png="$2"
+  local app_args=("--capture-theme" "$THEME" "--capture-size" "$size")
+  if [[ -n "$SURFACE" ]]; then
+    app_args+=("--capture-open" "$SURFACE")
+  fi
+  if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
+    app_args+=("--capture-tabs-collapsed")
+  fi
+
+  "$BIN" "${app_args[@]}" &
+  local app_pid=$!
+  sleep 2.2
+  local geom
+  geom="$(hyprctl clients -j | python3 -c '
+import json, sys
+for c in json.load(sys.stdin):
+    if c.get("pid") == int(sys.argv[1]) or "fretline" in (c.get("class") or "").lower():
+        x, y = c["at"]
+        w, h = c["size"]
+        print(f"{x},{y} {w}x{h}")
+        break
+' "$app_pid")"
+  if [[ -n "$geom" ]]; then
+    grim -g "$geom" "$out_png"
+  else
+    grim "$out_png"
+  fi
+  kill "$app_pid" 2>/dev/null || true
+  wait "$app_pid" 2>/dev/null || true
+  [[ -s "$out_png" ]] && echo "wrote $out_png"
+}
+
+for size in "${SIZES[@]}"; do
+  out_png="$OUT_DIR/fretline-${THEME}-${size}${suffix}.png"
+  if command -v sway >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
+    capture_with_sway "$size" "$out_png"
+  elif command -v cage >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
+    capture_with_cage "$size" "$out_png"
+  elif command -v hyprctl >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
+    capture_with_hyprland "$size" "$out_png"
+  else
+    echo "error: no supported compositor found (need sway, cage, or hyprctl+grim)" >&2
+    exit 1
+  fi
+done
