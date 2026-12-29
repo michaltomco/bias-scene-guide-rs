@@ -36,14 +36,14 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         drawer.set_visible(open);
     }
     if let Some(ref btn) = a.songs_btn {
-        if let Some(s) = a.setup_session.song() {
-            btn.set_label(&format!("{} {}", s.title, if open { "▴" } else { "▾" }));
-        }
-        if open {
-            btn.add_css_class("songs-open");
+        kit::set_state(btn, kit::UiState::Open, open);
+    }
+    if let Some(ref chev) = a.shell_ui.songs_chev {
+        chev.set_icon(if open {
+            icons::UiIcon::Up
         } else {
-            btn.remove_css_class("songs-open");
-        }
+            icons::UiIcon::ChevronDown
+        });
     }
 }
 

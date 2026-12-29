@@ -152,13 +152,12 @@ const EDIT_DROPDOWN_ROW_H: i32 = 30;
 const EDIT_DROPDOWN_SET_BAR_H: i32 = 34;
 const LOOPER_DROPDOWN_EXTRA_H: i32 = 234;
 const COMPACT_WIDTH_THRESHOLD: i32 = 680;
-const WIDE_HEADER_SUBTITLE_THRESHOLD: i32 = 960;
 const PLAYER_CARD_MAX_WIDTH: i32 = 780;
 
 #[derive(Default)]
 struct ShellUiWidgets {
     player_card: Option<gtk4::Box>,
-    header_subtitle: Option<Label>,
+    songs_chev: Option<kit::IconView>,
     transpose_reset_btn: Option<Button>,
     bias_preset_chip: Option<Label>,
     compact_overflow_btn: Option<Button>,
@@ -1361,7 +1360,6 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         ts.set_max_content_height(-1);
     }
     let is_compact = card_w < COMPACT_WIDTH_THRESHOLD;
-    let show_subtitle = card_w >= WIDE_HEADER_SUBTITLE_THRESHOLD;
     let mut close_overflow = false;
     {
         let mut a = app.borrow_mut();
@@ -1386,9 +1384,6 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         }
         if !is_compact && a.shell_ui.compact_overflow_open {
             close_overflow = true;
-        }
-        if let Some(ref sub) = a.shell_ui.header_subtitle {
-            sub.set_visible(show_subtitle && !sub.text().is_empty());
         }
         if let Some(ref card) = a.shell_ui.player_card {
             let expanded = tabs_open || rec_open;
@@ -2026,7 +2021,7 @@ fn render_song_info(
     root_box.set_hexpand(true);
     root_box.set_vexpand(true);
 
-    // 36px Header: Recall Buffer (start) | Ellipsized Song · Preset/Set (center) | Help pill + Practice Hub + App Settings gear (end)
+    // 36px Header: Recall Buffer (start) | Ellipsized Song (center) | Help pill + Practice Hub + App Settings gear (end)
     let songs_btn = Button::new();
     kit::add_class(&songs_btn, kit::UiClass::BtnGhost);
     let songs_btn_row = gtk4::Box::new(Orientation::Horizontal, 4);
@@ -2037,24 +2032,8 @@ fn render_song_info(
         .max_width_chars(32)
         .build();
     kit::add_class(&songs_title_lbl, kit::UiClass::HeaderTitle);
-    let active_preset_suffix = {
-        let a = app.borrow();
-        active_preset_display_label(&a)
-            .map(|n| format!("· {n}"))
-            .unwrap_or_default()
-    };
-    let header_subtitle = Label::builder()
-        .label(&active_preset_suffix)
-        .ellipsize(gtk4::pango::EllipsizeMode::End)
-        .max_width_chars(24)
-        .build();
-    kit::add_class(&header_subtitle, kit::UiClass::HeaderSubtitle);
-    header_subtitle.set_visible(
-        init_card_w >= WIDE_HEADER_SUBTITLE_THRESHOLD && !active_preset_suffix.is_empty(),
-    );
     let songs_chev = kit::IconView::new(icons::UiIcon::ChevronDown, 12, &ctx.registry);
     songs_btn_row.append(&songs_title_lbl);
-    songs_btn_row.append(&header_subtitle);
     songs_btn_row.append(&songs_chev.area);
     songs_btn.set_child(Some(&songs_btn_row));
     songs_btn.set_halign(Align::Center);
@@ -2449,7 +2428,7 @@ fn render_song_info(
 
     {
         let mut a = app.borrow_mut();
-        a.shell_ui.header_subtitle = Some(header_subtitle);
+        a.shell_ui.songs_chev = Some(songs_chev);
         a.shell_ui.sheet_host = Some(sheet_host);
         a.shell_ui.top_dock = Some(top_dock);
         a.shell_ui.help_mode_switch = Some(help_mode_sw);
