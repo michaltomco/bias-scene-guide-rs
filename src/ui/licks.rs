@@ -25,13 +25,6 @@ thread_local! {
 
 pub(super) type LickPreviewEmit = Arc<dyn Fn(LickPreviewEvent) + Send + Sync>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum LickHubTab {
-    Routines,
-    #[default]
-    Licks,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SongOnlyActionGate {
     pub enabled: bool,
@@ -59,7 +52,7 @@ pub(super) struct LickModeState {
     pub(super) reconcile: ReconcileReport,
     pub(super) filter: LickFilter,
     pub(super) sort: LickSort,
-    pub(super) tab: LickHubTab,
+    pub(super) tab: prefs::PracticeHubTab,
     pub(super) expanded_edit_id: Option<String>,
     pub(super) confirm_delete_id: Option<String>,
     pub(super) confirm_delete_timer: Option<SourceId>,
@@ -77,8 +70,8 @@ pub(super) struct LickModeState {
     pub(super) hub_btn: Option<Button>,
     pub(super) hub_icon: Option<kit::IconView>,
     pub(super) hub_drawer: Option<gtk4::Box>,
-    pub(super) tab_routines_btn: Option<Button>,
-    pub(super) tab_licks_btn: Option<Button>,
+    pub(super) hub_sheet: Option<kit::SheetFrame>,
+    pub(super) tab_seg: Option<kit::SegmentedGroup<prefs::PracticeHubTab>>,
     pub(super) routines_pane: Option<gtk4::Box>,
     pub(super) licks_pane: Option<gtk4::Box>,
     pub(super) search_entry: Option<Entry>,
@@ -128,7 +121,7 @@ impl LickModeState {
             reconcile,
             filter: LickFilter::default(),
             sort: LickSort::default(),
-            tab: LickHubTab::Licks,
+            tab: prefs::PracticeHubTab::default(),
             expanded_edit_id: None,
             confirm_delete_id: None,
             confirm_delete_timer: None,
@@ -145,8 +138,8 @@ impl LickModeState {
             hub_btn: None,
             hub_icon: None,
             hub_drawer: None,
-            tab_routines_btn: None,
-            tab_licks_btn: None,
+            hub_sheet: None,
+            tab_seg: None,
             routines_pane: None,
             licks_pane: None,
             search_entry: None,
@@ -257,50 +250,14 @@ pub(super) fn build_practice_hub_btn(app: &Rc<RefCell<App>>) -> (Button, kit::Ic
 }
 
 pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button) -> gtk4::Box {
-    let drawer = gtk4::Box::new(Orientation::Vertical, 8);
-    drawer.add_css_class("practice-hub-drawer");
-    drawer.set_visible(false);
+    let ctx = app.borrow().kit_ctx();
+    let initial_tab = app.borrow().licks.tab;
 
-    // Top header: segmented strip [Routines | Licks] + × close button
-    let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let seg = gtk4::Box::new(Orientation::Horizontal, 2);
-    seg.add_css_class("seg-group");
-    seg.set_hexpand(true);
-
-    let tab_routines = Button::with_label("Routines");
-    tab_routines.add_css_class("seg-btn");
-    tab_routines.add_css_class("lick-tab-btn");
-    tab_routines.set_hexpand(true);
-    tab_routines.set_focusable(false);
-    tab_routines.set_focus_on_click(false);
-
-    let tab_licks = Button::with_label("Licks");
-    tab_licks.add_css_class("seg-btn");
-    tab_licks.add_css_class("lick-tab-btn");
-    tab_licks.add_css_class("seg-on");
-    tab_licks.set_hexpand(true);
-    tab_licks.set_focusable(false);
-    tab_licks.set_focus_on_click(false);
-
-    seg.append(&tab_routines);
-    seg.append(&tab_licks);
-
-    let close_btn = Button::with_label("×");
-    close_btn.add_css_class("edit-del");
-    close_btn.set_focusable(false);
-    close_btn.set_focus_on_click(false);
-    close_btn.set_tooltip_text(Some("Close"));
-    let app_cl = app.clone();
-    close_btn.connect_clicked(move |_| {
-        set_toolbar_dropdown_open(&app_cl, ToolbarDropdown::PracticeHub, false);
-    });
-    hdr.append(&seg);
-    hdr.append(&close_btn);
-    drawer.append(&hdr);
+    let body = gtk4::Box::new(Orientation::Vertical, 6);
 
     // Routines CRUD pane
     let routines_pane = build_routines_pane(app);
-    drawer.append(&routines_pane);
+    body.append(&routines_pane);
 
     // Licks pane
     let licks_pane = gtk4::Box::new(Orientation::Vertical, 6);
@@ -430,42 +387,57 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
     error_lbl.set_visible(false);
     licks_pane.append(&error_lbl);
 
-    // Scrollable Lick rows container
-    let rows_scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .max_content_height(380)
-        .propagate_natural_height(true)
-        .build();
+    // Lick rows container (scrolling owned by parent SheetFrame)
     let rows_box = gtk4::Box::new(Orientation::Vertical, 5);
-    rows_scroll.set_child(Some(&rows_box));
-    licks_pane.append(&rows_scroll);
-    drawer.append(&licks_pane);
+    licks_pane.append(&rows_box);
+    body.append(&licks_pane);
 
-    // Tab switching
-    let app_tr = app.clone();
-    tab_routines.connect_clicked(move |_| {
-        let follow = {
-            let mut a = app_tr.borrow_mut();
-            let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
-            a.licks.tab = LickHubTab::Routines;
-            follow
-        };
-        run_playback_followups(&app_tr, follow);
-        sync_practice_hub_tabs(&app_tr.borrow());
-        rebuild_routines_pane(&app_tr);
-    });
-    let app_tl = app.clone();
-    tab_licks.connect_clicked(move |_| {
-        app_tl.borrow_mut().licks.tab = LickHubTab::Licks;
-        sync_practice_hub_tabs(&app_tl.borrow());
-        rebuild_lick_rows(&app_tl);
+    let sheet = kit::SheetFrame::new("Practice", &body, &ctx);
+    sheet.set_max_content_height(460);
+    sheet.root.set_visible(false);
+
+    let app_tab = app.clone();
+    let seg = kit::segmented_group(
+        &[
+            (prefs::PracticeHubTab::Routines, "Routines", None),
+            (prefs::PracticeHubTab::Licks, "Licks", None),
+        ],
+        initial_tab,
+        &ctx,
+        move |next_tab| {
+            pop_practice_hub_push_views(&app_tab);
+            let follow = {
+                let mut a = app_tab.borrow_mut();
+                a.licks.tab = next_tab;
+                if next_tab == prefs::PracticeHubTab::Routines {
+                    Some(dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview).1)
+                } else {
+                    None
+                }
+            };
+            if let Some(f) = follow {
+                run_playback_followups(&app_tab, f);
+            }
+            schedule_prefs_save(&app_tab, false);
+            sync_practice_hub_tabs(&app_tab.borrow());
+            match next_tab {
+                prefs::PracticeHubTab::Routines => rebuild_routines_pane(&app_tab),
+                prefs::PracticeHubTab::Licks => rebuild_lick_rows(&app_tab),
+            }
+        },
+    );
+    sheet.action_slot.append(&seg.widget);
+
+    let app_cl = app.clone();
+    sheet.set_close_handler(move || {
+        set_toolbar_dropdown_open(&app_cl, ToolbarDropdown::PracticeHub, false);
     });
 
+    let drawer = sheet.root.clone();
     {
         let mut a = app.borrow_mut();
-        a.licks.tab_routines_btn = Some(tab_routines);
-        a.licks.tab_licks_btn = Some(tab_licks);
+        a.licks.hub_sheet = Some(sheet);
+        a.licks.tab_seg = Some(seg);
         a.licks.routines_pane = Some(routines_pane);
         a.licks.licks_pane = Some(licks_pane);
         a.licks.search_entry = Some(search);
@@ -481,25 +453,18 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
         a.licks.rows_box = Some(rows_box);
     }
 
+    sync_practice_hub_tabs(&app.borrow());
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::PracticeHub, anchor_btn, &drawer);
     drawer
 }
 
 fn sync_practice_hub_tabs(a: &App) {
-    let is_licks = a.licks.tab == LickHubTab::Licks;
-    if let Some(ref b) = a.licks.tab_routines_btn {
-        if !is_licks {
-            b.add_css_class("seg-on");
-        } else {
-            b.remove_css_class("seg-on");
-        }
-    }
-    if let Some(ref b) = a.licks.tab_licks_btn {
-        if is_licks {
-            b.add_css_class("seg-on");
-        } else {
-            b.remove_css_class("seg-on");
-        }
+    let tab = a.licks.tab;
+    let is_licks = tab == prefs::PracticeHubTab::Licks;
+    if let Some(ref seg) = a.licks.tab_seg
+        && seg.active() != tab
+    {
+        seg.set_active(tab);
     }
     if let Some(ref p) = a.licks.routines_pane {
         p.set_visible(!is_licks);
@@ -510,15 +475,20 @@ fn sync_practice_hub_tabs(a: &App) {
 }
 
 pub(super) fn on_practice_hub_open(app: &Rc<RefCell<App>>) {
-    {
+    let tab = {
         let mut a = app.borrow_mut();
         a.licks.reload_from_disk();
         sync_practice_hub_tabs(&a);
+        a.licks.tab
+    };
+    match tab {
+        prefs::PracticeHubTab::Routines => rebuild_routines_pane(app),
+        prefs::PracticeHubTab::Licks => rebuild_lick_rows(app),
     }
-    rebuild_lick_rows(app);
 }
 
 pub(super) fn on_practice_hub_close(app: &Rc<RefCell<App>>) {
+    pop_practice_hub_push_views(app);
     let follow = {
         let mut a = app.borrow_mut();
         a.licks.cancel_delete_timer();

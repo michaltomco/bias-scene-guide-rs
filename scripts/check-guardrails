@@ -38,7 +38,6 @@ LEGACY_UI_EXEMPTIONS=(
   "src/ui/recall.rs"
   "src/ui/recording.rs"
   "src/ui/repertoire_tab.rs"
-  "src/ui/routines.rs"
   "src/ui/songs_dialog.rs"
   "src/ui/stem_dialog.rs"
   "src/ui/tuner_view.rs"

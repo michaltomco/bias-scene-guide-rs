@@ -399,7 +399,11 @@ pub fn run(
         practice_ab_scale: None,
         practice_lat_val_lbl: None,
         practice_auto_lat_btn: None,
-        licks: LickModeState::new(practice_audio_io.clone()),
+        licks: {
+            let mut l = LickModeState::new(practice_audio_io.clone());
+            l.tab = prefs.practice_hub_tab;
+            l
+        },
         recall: init_recall,
     }));
 
@@ -1319,7 +1323,7 @@ pub fn run(
             "edit" => show_toolbar_dropdown(&app, ToolbarDropdown::Edit, true),
             "looper" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Looper, true),
             "practice" => show_toolbar_dropdown(&app, ToolbarDropdown::Practice, true),
-            "practice-hub" => show_toolbar_dropdown(&app, ToolbarDropdown::PracticeHub, true),
+            "practice-hub" => set_toolbar_dropdown_open(&app, ToolbarDropdown::PracticeHub, true),
             "recall" => show_toolbar_dropdown(&app, ToolbarDropdown::Recall, true),
             "rec" | "recording" => set_rec_open(&app, true),
             _ => {}
