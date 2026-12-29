@@ -35,7 +35,6 @@ LEGACY_UI_EXEMPTIONS=(
   "src/ui/looper.rs"
   "src/ui/playlists_tab.rs"
   "src/ui/practice_rec.rs"
-  "src/ui/recall.rs"
   "src/ui/recording.rs"
   "src/ui/repertoire_tab.rs"
   "src/ui/routines.rs"

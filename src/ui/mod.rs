@@ -15,7 +15,6 @@ mod looper;
 mod playlists_tab;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod practice_rec;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recall;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recording;
