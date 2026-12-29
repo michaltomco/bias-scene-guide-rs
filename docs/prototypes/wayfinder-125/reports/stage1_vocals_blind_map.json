@@ -1,0 +1,136 @@
+{
+  "round_id": "stage1_vocals",
+  "title": "Round 1 \u2014 Stage 1 Vocal Mini-Bakeoff",
+  "seed": 1251,
+  "instruments": [
+    "vocals"
+  ],
+  "clips": [
+    "forty-six-and-2__loud_climax",
+    "my-medicine__loud_chorus",
+    "periphery-marigold__loud",
+    "the-weeknd-blinding-lights__loud"
+  ],
+  "option_slots": [
+    "opt_1",
+    "opt_2",
+    "opt_3",
+    "opt_4",
+    "opt_5",
+    "opt_6",
+    "opt_7",
+    "opt_8"
+  ],
+  "candidates": [
+    {
+      "id": "s1_baseline_viperx_kim",
+      "label": "Baseline pair: Viperx-1297 + Kim FT2 Bleedless (avg)",
+      "models": [
+        "viperx_1297",
+        "kim_ft2"
+      ],
+      "tier": "sota"
+    },
+    {
+      "id": "s1_gabox",
+      "label": "Single: BS-Roformer Vocals Gabox",
+      "models": [
+        "gabox"
+      ],
+      "tier": "fast_or_sota"
+    },
+    {
+      "id": "s1_big_beta6x",
+      "label": "Single: MelBand Roformer Big Beta 6X",
+      "models": [
+        "big_beta6x"
+      ],
+      "tier": "fast_or_sota"
+    },
+    {
+      "id": "s1_resurrection",
+      "label": "Single: BS-Roformer Vocals Resurrection",
+      "models": [
+        "resurrection"
+      ],
+      "tier": "fast_or_sota"
+    },
+    {
+      "id": "s1_revive_v3e",
+      "label": "Single: BS-Roformer Vocals Revive V3e",
+      "models": [
+        "revive_v3e"
+      ],
+      "tier": "fast_or_sota"
+    },
+    {
+      "id": "s1_pair_gabox_beta6x",
+      "label": "Pair: Gabox + Big Beta 6X (avg)",
+      "models": [
+        "gabox",
+        "big_beta6x"
+      ],
+      "tier": "sota"
+    },
+    {
+      "id": "s1_pair_gabox_resurrection",
+      "label": "Pair: Gabox + Resurrection (avg)",
+      "models": [
+        "gabox",
+        "resurrection"
+      ],
+      "tier": "sota"
+    },
+    {
+      "id": "s1_pair_beta6x_resurrection",
+      "label": "Pair: Big Beta 6X + Resurrection (avg)",
+      "models": [
+        "big_beta6x",
+        "resurrection"
+      ],
+      "tier": "sota"
+    }
+  ],
+  "per_clip_slot_to_candidate": {
+    "forty-six-and-2__loud_climax": {
+      "opt_1": "s1_pair_beta6x_resurrection",
+      "opt_2": "s1_pair_gabox_beta6x",
+      "opt_3": "s1_revive_v3e",
+      "opt_4": "s1_resurrection",
+      "opt_5": "s1_gabox",
+      "opt_6": "s1_pair_gabox_resurrection",
+      "opt_7": "s1_big_beta6x",
+      "opt_8": "s1_baseline_viperx_kim"
+    },
+    "my-medicine__loud_chorus": {
+      "opt_1": "s1_revive_v3e",
+      "opt_2": "s1_pair_gabox_resurrection",
+      "opt_3": "s1_baseline_viperx_kim",
+      "opt_4": "s1_gabox",
+      "opt_5": "s1_resurrection",
+      "opt_6": "s1_pair_gabox_beta6x",
+      "opt_7": "s1_pair_beta6x_resurrection",
+      "opt_8": "s1_big_beta6x"
+    },
+    "periphery-marigold__loud": {
+      "opt_1": "s1_pair_beta6x_resurrection",
+      "opt_2": "s1_baseline_viperx_kim",
+      "opt_3": "s1_gabox",
+      "opt_4": "s1_resurrection",
+      "opt_5": "s1_revive_v3e",
+      "opt_6": "s1_pair_gabox_resurrection",
+      "opt_7": "s1_big_beta6x",
+      "opt_8": "s1_pair_gabox_beta6x"
+    },
+    "the-weeknd-blinding-lights__loud": {
+      "opt_1": "s1_revive_v3e",
+      "opt_2": "s1_pair_beta6x_resurrection",
+      "opt_3": "s1_baseline_viperx_kim",
+      "opt_4": "s1_big_beta6x",
+      "opt_5": "s1_resurrection",
+      "opt_6": "s1_pair_gabox_beta6x",
+      "opt_7": "s1_gabox",
+      "opt_8": "s1_pair_gabox_resurrection"
+    }
+  }
+}

@@ -1,0 +1,2948 @@
+{
+  "round_id": "stage1_vocals",
+  "title": "Round 1 \u2014 Stage 1 Vocal Mini-Bakeoff",
+  "overlap": 4,
+  "clip_ids": [
+    "forty-six-and-2__loud_climax",
+    "my-medicine__loud_chorus",
+    "periphery-marigold__loud",
+    "the-weeknd-blinding-lights__loud"
+  ],
+  "all_gates_ok": true,
+  "model_telemetry": {
+    "forty-six-and-2__loud_climax": {
+      "viperx_1297": {
+        "clip_id": "forty-six-and-2__loud_climax",
+        "input_key": "full_prescaled",
+        "model_key": "viperx_1297",
+        "ckpt": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+        "overlap": 4,
+        "elapsed_s": 13.0,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7602.6,
+        "vocals_rms_dbfs": -24.7,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "kim_ft2": {
+        "clip_id": "forty-six-and-2__loud_climax",
+        "input_key": "full_prescaled",
+        "model_key": "kim_ft2",
+        "ckpt": "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 7.29,
+        "peak_vram_alloc_gb": 1.708,
+        "peak_vram_reserved_gb": 1.986,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -24.88,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "gabox": {
+        "clip_id": "forty-six-and-2__loud_climax",
+        "input_key": "full_prescaled",
+        "model_key": "gabox",
+        "ckpt": "bs_roformer_vocals_gabox.ckpt",
+        "overlap": 4,
+        "elapsed_s": 35.04,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -24.7,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "big_beta6x": {
+        "clip_id": "forty-six-and-2__loud_climax",
+        "input_key": "full_prescaled",
+        "model_key": "big_beta6x",
+        "ckpt": "melband_roformer_big_beta6x.ckpt",
+        "overlap": 4,
+        "elapsed_s": 80.84,
+        "peak_vram_alloc_gb": 3.19,
+        "peak_vram_reserved_gb": 3.762,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -24.82,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "resurrection": {
+        "clip_id": "forty-six-and-2__loud_climax",
+        "input_key": "full_prescaled",
+        "model_key": "resurrection",
+        "ckpt": "bs_roformer_vocals_resurrection_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 11.52,
+        "peak_vram_alloc_gb": 1.691,
+        "peak_vram_reserved_gb": 1.854,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -25.55,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "revive_v3e": {
+        "clip_id": "forty-six-and-2__loud_climax",
+        "input_key": "full_prescaled",
+        "model_key": "revive_v3e",
+        "ckpt": "bs_roformer_vocals_revive_v3e_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 35.89,
+        "peak_vram_alloc_gb": 1.929,
+        "peak_vram_reserved_gb": 2.393,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -24.75,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      }
+    },
+    "my-medicine__loud_chorus": {
+      "viperx_1297": {
+        "clip_id": "my-medicine__loud_chorus",
+        "input_key": "full_prescaled",
+        "model_key": "viperx_1297",
+        "ckpt": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+        "overlap": 4,
+        "elapsed_s": 10.58,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7500.5,
+        "vocals_rms_dbfs": -16.83,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "kim_ft2": {
+        "clip_id": "my-medicine__loud_chorus",
+        "input_key": "full_prescaled",
+        "model_key": "kim_ft2",
+        "ckpt": "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 6.71,
+        "peak_vram_alloc_gb": 1.708,
+        "peak_vram_reserved_gb": 1.986,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -16.89,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "gabox": {
+        "clip_id": "my-medicine__loud_chorus",
+        "input_key": "full_prescaled",
+        "model_key": "gabox",
+        "ckpt": "bs_roformer_vocals_gabox.ckpt",
+        "overlap": 4,
+        "elapsed_s": 10.71,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7500.5,
+        "vocals_rms_dbfs": -16.84,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "big_beta6x": {
+        "clip_id": "my-medicine__loud_chorus",
+        "input_key": "full_prescaled",
+        "model_key": "big_beta6x",
+        "ckpt": "melband_roformer_big_beta6x.ckpt",
+        "overlap": 4,
+        "elapsed_s": 13.7,
+        "peak_vram_alloc_gb": 3.19,
+        "peak_vram_reserved_gb": 3.762,
+        "gpu_free_before_mb": 7500.5,
+        "vocals_rms_dbfs": -16.88,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "resurrection": {
+        "clip_id": "my-medicine__loud_chorus",
+        "input_key": "full_prescaled",
+        "model_key": "resurrection",
+        "ckpt": "bs_roformer_vocals_resurrection_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 6.1,
+        "peak_vram_alloc_gb": 1.691,
+        "peak_vram_reserved_gb": 1.854,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -16.95,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "revive_v3e": {
+        "clip_id": "my-medicine__loud_chorus",
+        "input_key": "full_prescaled",
+        "model_key": "revive_v3e",
+        "ckpt": "bs_roformer_vocals_revive_v3e_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 11.43,
+        "peak_vram_alloc_gb": 1.929,
+        "peak_vram_reserved_gb": 2.393,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -16.86,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      }
+    },
+    "periphery-marigold__loud": {
+      "viperx_1297": {
+        "clip_id": "periphery-marigold__loud",
+        "input_key": "full_prescaled",
+        "model_key": "viperx_1297",
+        "ckpt": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+        "overlap": 4,
+        "elapsed_s": 11.22,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -18.44,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "kim_ft2": {
+        "clip_id": "periphery-marigold__loud",
+        "input_key": "full_prescaled",
+        "model_key": "kim_ft2",
+        "ckpt": "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 6.41,
+        "peak_vram_alloc_gb": 1.708,
+        "peak_vram_reserved_gb": 1.986,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -18.74,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "gabox": {
+        "clip_id": "periphery-marigold__loud",
+        "input_key": "full_prescaled",
+        "model_key": "gabox",
+        "ckpt": "bs_roformer_vocals_gabox.ckpt",
+        "overlap": 4,
+        "elapsed_s": 11.21,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -18.45,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "big_beta6x": {
+        "clip_id": "periphery-marigold__loud",
+        "input_key": "full_prescaled",
+        "model_key": "big_beta6x",
+        "ckpt": "melband_roformer_big_beta6x.ckpt",
+        "overlap": 4,
+        "elapsed_s": 14.96,
+        "peak_vram_alloc_gb": 3.19,
+        "peak_vram_reserved_gb": 3.762,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -18.66,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "resurrection": {
+        "clip_id": "periphery-marigold__loud",
+        "input_key": "full_prescaled",
+        "model_key": "resurrection",
+        "ckpt": "bs_roformer_vocals_resurrection_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 6.63,
+        "peak_vram_alloc_gb": 1.691,
+        "peak_vram_reserved_gb": 1.854,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -14.34,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "revive_v3e": {
+        "clip_id": "periphery-marigold__loud",
+        "input_key": "full_prescaled",
+        "model_key": "revive_v3e",
+        "ckpt": "bs_roformer_vocals_revive_v3e_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 10.73,
+        "peak_vram_alloc_gb": 1.929,
+        "peak_vram_reserved_gb": 2.393,
+        "gpu_free_before_mb": 7500.5,
+        "vocals_rms_dbfs": -18.46,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      }
+    },
+    "the-weeknd-blinding-lights__loud": {
+      "viperx_1297": {
+        "clip_id": "the-weeknd-blinding-lights__loud",
+        "input_key": "full_prescaled",
+        "model_key": "viperx_1297",
+        "ckpt": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+        "overlap": 4,
+        "elapsed_s": 10.44,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7500.5,
+        "vocals_rms_dbfs": -17.27,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "kim_ft2": {
+        "clip_id": "the-weeknd-blinding-lights__loud",
+        "input_key": "full_prescaled",
+        "model_key": "kim_ft2",
+        "ckpt": "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 6.18,
+        "peak_vram_alloc_gb": 1.708,
+        "peak_vram_reserved_gb": 1.986,
+        "gpu_free_before_mb": 7500.5,
+        "vocals_rms_dbfs": -17.25,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "gabox": {
+        "clip_id": "the-weeknd-blinding-lights__loud",
+        "input_key": "full_prescaled",
+        "model_key": "gabox",
+        "ckpt": "bs_roformer_vocals_gabox.ckpt",
+        "overlap": 4,
+        "elapsed_s": 11.08,
+        "peak_vram_alloc_gb": 1.568,
+        "peak_vram_reserved_gb": 2.061,
+        "gpu_free_before_mb": 7393.9,
+        "vocals_rms_dbfs": -17.27,
+        "raw_stems": [
+          "instrumental",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "big_beta6x": {
+        "clip_id": "the-weeknd-blinding-lights__loud",
+        "input_key": "full_prescaled",
+        "model_key": "big_beta6x",
+        "ckpt": "melband_roformer_big_beta6x.ckpt",
+        "overlap": 4,
+        "elapsed_s": 13.54,
+        "peak_vram_alloc_gb": 3.19,
+        "peak_vram_reserved_gb": 3.762,
+        "gpu_free_before_mb": 7500.5,
+        "vocals_rms_dbfs": -17.26,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "resurrection": {
+        "clip_id": "the-weeknd-blinding-lights__loud",
+        "input_key": "full_prescaled",
+        "model_key": "resurrection",
+        "ckpt": "bs_roformer_vocals_resurrection_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 5.79,
+        "peak_vram_alloc_gb": 1.691,
+        "peak_vram_reserved_gb": 1.854,
+        "gpu_free_before_mb": 7493.0,
+        "vocals_rms_dbfs": -16.45,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      },
+      "revive_v3e": {
+        "clip_id": "the-weeknd-blinding-lights__loud",
+        "input_key": "full_prescaled",
+        "model_key": "revive_v3e",
+        "ckpt": "bs_roformer_vocals_revive_v3e_unwa.ckpt",
+        "overlap": 4,
+        "elapsed_s": 10.69,
+        "peak_vram_alloc_gb": 1.929,
+        "peak_vram_reserved_gb": 2.393,
+        "gpu_free_before_mb": 7493.0,
+        "vocals_rms_dbfs": -17.2,
+        "raw_stems": [
+          "other",
+          "vocals"
+        ],
+        "cache_hit": true
+      }
+    }
+  },
+  "candidates": {
+    "s1_baseline_viperx_kim": {
+      "id": "s1_baseline_viperx_kim",
+      "label": "Baseline pair: Viperx-1297 + Kim FT2 Bleedless (avg)",
+      "models": [
+        "viperx_1297",
+        "kim_ft2"
+      ],
+      "tier": "sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_baseline_viperx_kim/full.flac",
+              "size_mb": 6.276,
+              "rms_dbfs": -11.97,
+              "peak_dbfs": -1.48,
+              "true_peak_dbtp": -1.38,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.07,
+                "120-500Hz": -18.76,
+                "500-2kHz": -20.44,
+                "2k-6kHz": -20.63,
+                "6k-20kHz": -30.99
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_baseline_viperx_kim/vocals.flac",
+              "size_mb": 4.115,
+              "rms_dbfs": -23.3,
+              "peak_dbfs": -4.61,
+              "true_peak_dbtp": -4.39,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -89.22,
+                "120-500Hz": -32.57,
+                "500-2kHz": -22.89,
+                "2k-6kHz": -31.48,
+                "6k-20kHz": -34.35
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_baseline_viperx_kim/no_vocals.flac",
+              "size_mb": 6.095,
+              "rms_dbfs": -12.39,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.07,
+                "120-500Hz": -18.99,
+                "500-2kHz": -24.86,
+                "2k-6kHz": -21.42,
+                "6k-20kHz": -34.83
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": -0.28,
+            "shared_gain_db": -0.7323,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 20.29,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 4.06,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.0
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_baseline_viperx_kim/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_baseline_viperx_kim/vocals.flac",
+              "size_mb": 4.06,
+              "rms_dbfs": -16.44,
+              "peak_dbfs": -3.67,
+              "true_peak_dbtp": -3.65,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -81.35,
+                "120-500Hz": -31.24,
+                "500-2kHz": -18.21,
+                "2k-6kHz": -22.55,
+                "6k-20kHz": -32.32
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_baseline_viperx_kim/no_vocals.flac",
+              "size_mb": 5.694,
+              "rms_dbfs": -15.07,
+              "peak_dbfs": -1.65,
+              "true_peak_dbtp": -1.64,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -22.33,
+                "500-2kHz": -26.65,
+                "2k-6kHz": -24.83,
+                "6k-20kHz": -28.44
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -1.64,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.64,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 17.29,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 4.15,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.0
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_baseline_viperx_kim/full.flac",
+              "size_mb": 5.592,
+              "rms_dbfs": -12.78,
+              "peak_dbfs": -4.05,
+              "true_peak_dbtp": -3.37,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.96,
+                "120-500Hz": -20.46,
+                "500-2kHz": -19.87,
+                "2k-6kHz": -23.11,
+                "6k-20kHz": -29.55
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_baseline_viperx_kim/vocals.flac",
+              "size_mb": 5.032,
+              "rms_dbfs": -19.67,
+              "peak_dbfs": -6.18,
+              "true_peak_dbtp": -6.07,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -71.28,
+                "120-500Hz": -27.79,
+                "500-2kHz": -23.18,
+                "2k-6kHz": -29.8,
+                "6k-20kHz": -32.52
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_baseline_viperx_kim/no_vocals.flac",
+              "size_mb": 5.386,
+              "rms_dbfs": -14.43,
+              "peak_dbfs": -1.06,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.96,
+                "120-500Hz": -21.89,
+                "500-2kHz": -23.96,
+                "2k-6kHz": -25.42,
+                "6k-20kHz": -35.1
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 3.04,
+            "shared_gain_db": -4.0492,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 17.63,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 4.23,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.0
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_baseline_viperx_kim/full.flac",
+              "size_mb": 5.234,
+              "rms_dbfs": -11.26,
+              "peak_dbfs": -3.81,
+              "true_peak_dbtp": -3.03,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.89,
+                "120-500Hz": -19.74,
+                "500-2kHz": -19.02,
+                "2k-6kHz": -24.24,
+                "6k-20kHz": -30.68
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_baseline_viperx_kim/vocals.flac",
+              "size_mb": 4.654,
+              "rms_dbfs": -18.1,
+              "peak_dbfs": -3.85,
+              "true_peak_dbtp": -3.84,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -82.99,
+                "120-500Hz": -29.13,
+                "500-2kHz": -20.09,
+                "2k-6kHz": -28.85,
+                "6k-20kHz": -35.12
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_baseline_viperx_kim/no_vocals.flac",
+              "size_mb": 4.961,
+              "rms_dbfs": -12.48,
+              "peak_dbfs": -1.3,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.89,
+                "120-500Hz": -20.35,
+                "500-2kHz": -27.55,
+                "2k-6kHz": -26.81,
+                "6k-20kHz": -33.31
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.8,
+            "shared_gain_db": -3.8102,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 16.62,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 3.99,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.0
+        }
+      }
+    },
+    "s1_gabox": {
+      "id": "s1_gabox",
+      "label": "Single: BS-Roformer Vocals Gabox",
+      "models": [
+        "gabox"
+      ],
+      "tier": "fast_or_sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_gabox/full.flac",
+              "size_mb": 6.276,
+              "rms_dbfs": -11.95,
+              "peak_dbfs": -1.47,
+              "true_peak_dbtp": -1.37,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.06,
+                "120-500Hz": -18.74,
+                "500-2kHz": -20.43,
+                "2k-6kHz": -20.62,
+                "6k-20kHz": -30.98
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_gabox/vocals.flac",
+              "size_mb": 4.171,
+              "rms_dbfs": -23.17,
+              "peak_dbfs": -4.31,
+              "true_peak_dbtp": -4.12,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -85.59,
+                "120-500Hz": -32.38,
+                "500-2kHz": -22.84,
+                "2k-6kHz": -31.22,
+                "6k-20kHz": -34.33
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_gabox/no_vocals.flac",
+              "size_mb": 6.081,
+              "rms_dbfs": -12.38,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.06,
+                "120-500Hz": -18.97,
+                "500-2kHz": -24.77,
+                "2k-6kHz": -21.42,
+                "6k-20kHz": -34.82
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": -0.29,
+            "shared_gain_db": -0.7196,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 35.04,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 7.01,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.13
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_gabox/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_gabox/vocals.flac",
+              "size_mb": 4.092,
+              "rms_dbfs": -16.41,
+              "peak_dbfs": -3.68,
+              "true_peak_dbtp": -3.65,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -75.8,
+                "120-500Hz": -31.09,
+                "500-2kHz": -18.17,
+                "2k-6kHz": -22.56,
+                "6k-20kHz": -32.27
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_gabox/no_vocals.flac",
+              "size_mb": 5.69,
+              "rms_dbfs": -15.07,
+              "peak_dbfs": -1.64,
+              "true_peak_dbtp": -1.63,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -22.32,
+                "500-2kHz": -26.59,
+                "2k-6kHz": -24.75,
+                "6k-20kHz": -28.43
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -1.63,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.63,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 10.71,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 2.57,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.03
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_gabox/full.flac",
+              "size_mb": 5.583,
+              "rms_dbfs": -12.96,
+              "peak_dbfs": -4.23,
+              "true_peak_dbtp": -3.55,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.14,
+                "120-500Hz": -20.65,
+                "500-2kHz": -20.05,
+                "2k-6kHz": -23.29,
+                "6k-20kHz": -29.73
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_gabox/vocals.flac",
+              "size_mb": 5.031,
+              "rms_dbfs": -19.68,
+              "peak_dbfs": -5.98,
+              "true_peak_dbtp": -5.98,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -68.42,
+                "120-500Hz": -27.65,
+                "500-2kHz": -23.22,
+                "2k-6kHz": -29.91,
+                "6k-20kHz": -32.71
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_gabox/no_vocals.flac",
+              "size_mb": 5.378,
+              "rms_dbfs": -14.63,
+              "peak_dbfs": -1.06,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.14,
+                "120-500Hz": -22.11,
+                "500-2kHz": -24.16,
+                "2k-6kHz": -25.59,
+                "6k-20kHz": -35.29
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 3.22,
+            "shared_gain_db": -4.2321,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 11.21,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 2.69,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.01
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_gabox/full.flac",
+              "size_mb": 5.228,
+              "rms_dbfs": -11.37,
+              "peak_dbfs": -3.93,
+              "true_peak_dbtp": -3.15,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -14.01,
+                "120-500Hz": -19.86,
+                "500-2kHz": -19.14,
+                "2k-6kHz": -24.35,
+                "6k-20kHz": -30.8
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_gabox/vocals.flac",
+              "size_mb": 4.655,
+              "rms_dbfs": -18.2,
+              "peak_dbfs": -3.87,
+              "true_peak_dbtp": -3.87,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -77.54,
+                "120-500Hz": -29.12,
+                "500-2kHz": -20.19,
+                "2k-6kHz": -28.97,
+                "6k-20kHz": -35.25
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_gabox/no_vocals.flac",
+              "size_mb": 4.958,
+              "rms_dbfs": -12.57,
+              "peak_dbfs": -1.3,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -14.01,
+                "120-500Hz": -20.47,
+                "500-2kHz": -27.35,
+                "2k-6kHz": -26.9,
+                "6k-20kHz": -33.42
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.92,
+            "shared_gain_db": -3.9282,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 11.08,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 2.66,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.1
+        }
+      }
+    },
+    "s1_big_beta6x": {
+      "id": "s1_big_beta6x",
+      "label": "Single: MelBand Roformer Big Beta 6X",
+      "models": [
+        "big_beta6x"
+      ],
+      "tier": "fast_or_sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_big_beta6x/full.flac",
+              "size_mb": 6.273,
+              "rms_dbfs": -12.01,
+              "peak_dbfs": -1.52,
+              "true_peak_dbtp": -1.42,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.11,
+                "120-500Hz": -18.8,
+                "500-2kHz": -20.49,
+                "2k-6kHz": -20.67,
+                "6k-20kHz": -31.03
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_big_beta6x/vocals.flac",
+              "size_mb": 4.888,
+              "rms_dbfs": -23.35,
+              "peak_dbfs": -4.85,
+              "true_peak_dbtp": -4.6,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -83.86,
+                "120-500Hz": -32.63,
+                "500-2kHz": -22.97,
+                "2k-6kHz": -31.39,
+                "6k-20kHz": -34.36
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_big_beta6x/no_vocals.flac",
+              "size_mb": 6.178,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.11,
+                "120-500Hz": -19.04,
+                "500-2kHz": -24.96,
+                "2k-6kHz": -21.55,
+                "6k-20kHz": -34.98
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": -0.24,
+            "shared_gain_db": -0.7729,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 80.84,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 16.17,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.05
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_big_beta6x/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_big_beta6x/vocals.flac",
+              "size_mb": 4.546,
+              "rms_dbfs": -16.45,
+              "peak_dbfs": -3.75,
+              "true_peak_dbtp": -3.74,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -82.64,
+                "120-500Hz": -31.28,
+                "500-2kHz": -18.22,
+                "2k-6kHz": -22.48,
+                "6k-20kHz": -32.37
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_big_beta6x/no_vocals.flac",
+              "size_mb": 5.744,
+              "rms_dbfs": -15.1,
+              "peak_dbfs": -1.7,
+              "true_peak_dbtp": -1.69,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -22.33,
+                "500-2kHz": -26.77,
+                "2k-6kHz": -25.04,
+                "6k-20kHz": -28.48
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -1.69,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.69,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 13.7,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 3.29,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.01
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_big_beta6x/full.flac",
+              "size_mb": 5.61,
+              "rms_dbfs": -12.39,
+              "peak_dbfs": -3.66,
+              "true_peak_dbtp": -2.98,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.57,
+                "120-500Hz": -20.07,
+                "500-2kHz": -19.48,
+                "2k-6kHz": -22.72,
+                "6k-20kHz": -29.16
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_big_beta6x/vocals.flac",
+              "size_mb": 5.165,
+              "rms_dbfs": -19.32,
+              "peak_dbfs": -5.44,
+              "true_peak_dbtp": -5.19,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -63.69,
+                "120-500Hz": -27.47,
+                "500-2kHz": -22.8,
+                "2k-6kHz": -29.2,
+                "6k-20kHz": -32.08
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_big_beta6x/no_vocals.flac",
+              "size_mb": 5.42,
+              "rms_dbfs": -14.11,
+              "peak_dbfs": -1.08,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.57,
+                "120-500Hz": -21.53,
+                "500-2kHz": -23.74,
+                "2k-6kHz": -25.25,
+                "6k-20kHz": -34.84
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.65,
+            "shared_gain_db": -3.66,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 14.96,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 3.59,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.35
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_big_beta6x/full.flac",
+              "size_mb": 5.235,
+              "rms_dbfs": -11.23,
+              "peak_dbfs": -3.78,
+              "true_peak_dbtp": -3.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.87,
+                "120-500Hz": -19.72,
+                "500-2kHz": -18.99,
+                "2k-6kHz": -24.21,
+                "6k-20kHz": -30.65
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_big_beta6x/vocals.flac",
+              "size_mb": 4.923,
+              "rms_dbfs": -18.05,
+              "peak_dbfs": -3.82,
+              "true_peak_dbtp": -3.81,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -90.13,
+                "120-500Hz": -29.18,
+                "500-2kHz": -20.06,
+                "2k-6kHz": -28.75,
+                "6k-20kHz": -35.03
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_big_beta6x/no_vocals.flac",
+              "size_mb": 5.052,
+              "rms_dbfs": -12.47,
+              "peak_dbfs": -1.31,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.87,
+                "120-500Hz": -20.33,
+                "500-2kHz": -27.74,
+                "2k-6kHz": -26.85,
+                "6k-20kHz": -33.36
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.78,
+            "shared_gain_db": -3.7845,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 13.54,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 3.25,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.05
+        }
+      }
+    },
+    "s1_resurrection": {
+      "id": "s1_resurrection",
+      "label": "Single: BS-Roformer Vocals Resurrection",
+      "models": [
+        "resurrection"
+      ],
+      "tier": "fast_or_sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_resurrection/full.flac",
+              "size_mb": 6.253,
+              "rms_dbfs": -12.37,
+              "peak_dbfs": -1.89,
+              "true_peak_dbtp": -1.79,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.48,
+                "120-500Hz": -19.16,
+                "500-2kHz": -20.85,
+                "2k-6kHz": -21.04,
+                "6k-20kHz": -31.4
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_resurrection/vocals.flac",
+              "size_mb": 4.137,
+              "rms_dbfs": -24.45,
+              "peak_dbfs": -5.78,
+              "true_peak_dbtp": -5.77,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -106.15,
+                "120-500Hz": -40.24,
+                "500-2kHz": -23.98,
+                "2k-6kHz": -32.19,
+                "6k-20kHz": -34.95
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_resurrection/no_vocals.flac",
+              "size_mb": 6.077,
+              "rms_dbfs": -12.83,
+              "peak_dbfs": -1.04,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.48,
+                "120-500Hz": -19.28,
+                "500-2kHz": -25.89,
+                "2k-6kHz": -22.12,
+                "6k-20kHz": -35.02
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": 0.13,
+            "shared_gain_db": -1.1394,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 11.52,
+            "peak_vram_gb": 1.854,
+            "projected_6min_min": 2.3,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -1.15
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_resurrection/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_resurrection/vocals.flac",
+              "size_mb": 4.05,
+              "rms_dbfs": -16.52,
+              "peak_dbfs": -3.13,
+              "true_peak_dbtp": -3.09,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -77.49,
+                "120-500Hz": -38.13,
+                "500-2kHz": -18.3,
+                "2k-6kHz": -22.71,
+                "6k-20kHz": -32.48
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_resurrection/no_vocals.flac",
+              "size_mb": 5.732,
+              "rms_dbfs": -15.29,
+              "peak_dbfs": -2.04,
+              "true_peak_dbtp": -2.0,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -22.03,
+                "500-2kHz": -27.96,
+                "2k-6kHz": -25.2,
+                "6k-20kHz": -28.32
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -2.0,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -2.0,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 6.1,
+            "peak_vram_gb": 1.854,
+            "projected_6min_min": 1.46,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.08
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_resurrection/full.flac",
+              "size_mb": 5.615,
+              "rms_dbfs": -12.28,
+              "peak_dbfs": -3.55,
+              "true_peak_dbtp": -2.87,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.46,
+                "120-500Hz": -19.96,
+                "500-2kHz": -19.37,
+                "2k-6kHz": -22.6,
+                "6k-20kHz": -29.05
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_resurrection/vocals.flac",
+              "size_mb": 5.587,
+              "rms_dbfs": -14.89,
+              "peak_dbfs": -1.07,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -73.22,
+                "120-500Hz": -25.43,
+                "500-2kHz": -19.4,
+                "2k-6kHz": -22.8,
+                "6k-20kHz": -29.34
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_resurrection/no_vocals.flac",
+              "size_mb": 3.983,
+              "rms_dbfs": -16.32,
+              "peak_dbfs": -3.6,
+              "true_peak_dbtp": -3.55,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.46,
+                "120-500Hz": -23.22,
+                "500-2kHz": -55.78,
+                "2k-6kHz": -42.89,
+                "6k-20kHz": -46.44
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.54,
+            "shared_gain_db": -3.5479,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 6.63,
+            "peak_vram_gb": 1.854,
+            "projected_6min_min": 1.59,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 4.78
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_resurrection/full.flac",
+              "size_mb": 5.236,
+              "rms_dbfs": -11.21,
+              "peak_dbfs": -3.76,
+              "true_peak_dbtp": -2.98,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.84,
+                "120-500Hz": -19.69,
+                "500-2kHz": -18.97,
+                "2k-6kHz": -24.19,
+                "6k-20kHz": -30.63
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_resurrection/vocals.flac",
+              "size_mb": 4.941,
+              "rms_dbfs": -17.22,
+              "peak_dbfs": -2.96,
+              "true_peak_dbtp": -2.96,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -112.41,
+                "120-500Hz": -32.87,
+                "500-2kHz": -19.18,
+                "2k-6kHz": -26.47,
+                "6k-20kHz": -33.75
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_resurrection/no_vocals.flac",
+              "size_mb": 4.615,
+              "rms_dbfs": -12.61,
+              "peak_dbfs": -1.33,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.84,
+                "120-500Hz": -20.2,
+                "500-2kHz": -37.66,
+                "2k-6kHz": -29.18,
+                "6k-20kHz": -34.4
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.75,
+            "shared_gain_db": -3.7619,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 5.79,
+            "peak_vram_gb": 1.854,
+            "projected_6min_min": 1.39,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.88
+        }
+      }
+    },
+    "s1_revive_v3e": {
+      "id": "s1_revive_v3e",
+      "label": "Single: BS-Roformer Vocals Revive V3e",
+      "models": [
+        "revive_v3e"
+      ],
+      "tier": "fast_or_sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_revive_v3e/full.flac",
+              "size_mb": 6.278,
+              "rms_dbfs": -11.92,
+              "peak_dbfs": -1.44,
+              "true_peak_dbtp": -1.34,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.03,
+                "120-500Hz": -18.71,
+                "500-2kHz": -20.4,
+                "2k-6kHz": -20.59,
+                "6k-20kHz": -30.95
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_revive_v3e/vocals.flac",
+              "size_mb": 5.19,
+              "rms_dbfs": -23.19,
+              "peak_dbfs": -4.45,
+              "true_peak_dbtp": -4.23,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -72.54,
+                "120-500Hz": -32.44,
+                "500-2kHz": -22.86,
+                "2k-6kHz": -31.11,
+                "6k-20kHz": -34.2
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_revive_v3e/no_vocals.flac",
+              "size_mb": 6.295,
+              "rms_dbfs": -12.4,
+              "peak_dbfs": -1.02,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.03,
+                "120-500Hz": -18.97,
+                "500-2kHz": -24.99,
+                "2k-6kHz": -21.68,
+                "6k-20kHz": -35.46
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": -0.32,
+            "shared_gain_db": -0.6891,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 35.89,
+            "peak_vram_gb": 2.393,
+            "projected_6min_min": 7.18,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.11
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_revive_v3e/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_revive_v3e/vocals.flac",
+              "size_mb": 4.91,
+              "rms_dbfs": -16.43,
+              "peak_dbfs": -3.73,
+              "true_peak_dbtp": -3.72,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -69.39,
+                "120-500Hz": -31.19,
+                "500-2kHz": -18.19,
+                "2k-6kHz": -22.56,
+                "6k-20kHz": -32.35
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_revive_v3e/no_vocals.flac",
+              "size_mb": 5.772,
+              "rms_dbfs": -15.21,
+              "peak_dbfs": -1.71,
+              "true_peak_dbtp": -1.7,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.55,
+                "120-500Hz": -22.39,
+                "500-2kHz": -26.98,
+                "2k-6kHz": -25.28,
+                "6k-20kHz": -28.79
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -1.7,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.7,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 11.43,
+            "peak_vram_gb": 2.393,
+            "projected_6min_min": 2.74,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.01
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_revive_v3e/full.flac",
+              "size_mb": 5.608,
+              "rms_dbfs": -12.43,
+              "peak_dbfs": -3.7,
+              "true_peak_dbtp": -3.02,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.61,
+                "120-500Hz": -20.12,
+                "500-2kHz": -19.52,
+                "2k-6kHz": -22.76,
+                "6k-20kHz": -29.2
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_revive_v3e/vocals.flac",
+              "size_mb": 5.368,
+              "rms_dbfs": -19.16,
+              "peak_dbfs": -5.45,
+              "true_peak_dbtp": -5.41,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -60.45,
+                "120-500Hz": -27.29,
+                "500-2kHz": -22.71,
+                "2k-6kHz": -29.1,
+                "6k-20kHz": -32.12
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_revive_v3e/no_vocals.flac",
+              "size_mb": 5.473,
+              "rms_dbfs": -14.35,
+              "peak_dbfs": -1.12,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.63,
+                "120-500Hz": -21.76,
+                "500-2kHz": -24.2,
+                "2k-6kHz": -25.76,
+                "6k-20kHz": -35.68
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.69,
+            "shared_gain_db": -3.7019,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 10.73,
+            "peak_vram_gb": 2.393,
+            "projected_6min_min": 2.58,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.51
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_revive_v3e/full.flac",
+              "size_mb": 5.23,
+              "rms_dbfs": -11.33,
+              "peak_dbfs": -3.88,
+              "true_peak_dbtp": -3.1,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.96,
+                "120-500Hz": -19.81,
+                "500-2kHz": -19.09,
+                "2k-6kHz": -24.31,
+                "6k-20kHz": -30.75
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_revive_v3e/vocals.flac",
+              "size_mb": 5.062,
+              "rms_dbfs": -18.08,
+              "peak_dbfs": -3.86,
+              "true_peak_dbtp": -3.85,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -72.68,
+                "120-500Hz": -29.2,
+                "500-2kHz": -20.16,
+                "2k-6kHz": -28.82,
+                "6k-20kHz": -35.07
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_revive_v3e/no_vocals.flac",
+              "size_mb": 5.085,
+              "rms_dbfs": -12.58,
+              "peak_dbfs": -1.3,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.97,
+                "120-500Hz": -20.48,
+                "500-2kHz": -27.79,
+                "2k-6kHz": -27.22,
+                "6k-20kHz": -33.8
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.87,
+            "shared_gain_db": -3.882,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 10.69,
+            "peak_vram_gb": 2.393,
+            "projected_6min_min": 2.57,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.02
+        }
+      }
+    },
+    "s1_pair_gabox_beta6x": {
+      "id": "s1_pair_gabox_beta6x",
+      "label": "Pair: Gabox + Big Beta 6X (avg)",
+      "models": [
+        "gabox",
+        "big_beta6x"
+      ],
+      "tier": "sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_gabox_beta6x/full.flac",
+              "size_mb": 6.275,
+              "rms_dbfs": -11.98,
+              "peak_dbfs": -1.5,
+              "true_peak_dbtp": -1.4,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.09,
+                "120-500Hz": -18.77,
+                "500-2kHz": -20.46,
+                "2k-6kHz": -20.64,
+                "6k-20kHz": -31.0
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_gabox_beta6x/vocals.flac",
+              "size_mb": 4.834,
+              "rms_dbfs": -23.29,
+              "peak_dbfs": -4.58,
+              "true_peak_dbtp": -4.36,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -86.38,
+                "120-500Hz": -32.53,
+                "500-2kHz": -22.92,
+                "2k-6kHz": -31.37,
+                "6k-20kHz": -34.36
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_gabox_beta6x/no_vocals.flac",
+              "size_mb": 6.137,
+              "rms_dbfs": -12.42,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.09,
+                "120-500Hz": -19.0,
+                "500-2kHz": -24.89,
+                "2k-6kHz": -21.49,
+                "6k-20kHz": -34.91
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": -0.26,
+            "shared_gain_db": -0.7463,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 115.88,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 23.18,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.01
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_gabox_beta6x/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_gabox_beta6x/vocals.flac",
+              "size_mb": 4.421,
+              "rms_dbfs": -16.44,
+              "peak_dbfs": -3.71,
+              "true_peak_dbtp": -3.69,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -80.18,
+                "120-500Hz": -31.21,
+                "500-2kHz": -18.2,
+                "2k-6kHz": -22.54,
+                "6k-20kHz": -32.34
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_gabox_beta6x/no_vocals.flac",
+              "size_mb": 5.74,
+              "rms_dbfs": -15.09,
+              "peak_dbfs": -1.67,
+              "true_peak_dbtp": -1.66,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -22.33,
+                "500-2kHz": -26.71,
+                "2k-6kHz": -24.92,
+                "6k-20kHz": -28.46
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -1.66,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.66,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 24.41,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 5.86,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.0
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_gabox_beta6x/full.flac",
+              "size_mb": 5.597,
+              "rms_dbfs": -12.67,
+              "peak_dbfs": -3.94,
+              "true_peak_dbtp": -3.26,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.85,
+                "120-500Hz": -20.35,
+                "500-2kHz": -19.76,
+                "2k-6kHz": -23.0,
+                "6k-20kHz": -29.44
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_gabox_beta6x/vocals.flac",
+              "size_mb": 5.106,
+              "rms_dbfs": -19.53,
+              "peak_dbfs": -5.83,
+              "true_peak_dbtp": -5.66,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -66.98,
+                "120-500Hz": -27.6,
+                "500-2kHz": -23.03,
+                "2k-6kHz": -29.59,
+                "6k-20kHz": -32.4
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_gabox_beta6x/no_vocals.flac",
+              "size_mb": 5.396,
+              "rms_dbfs": -14.37,
+              "peak_dbfs": -1.06,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.85,
+                "120-500Hz": -21.83,
+                "500-2kHz": -23.97,
+                "2k-6kHz": -25.43,
+                "6k-20kHz": -35.09
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.93,
+            "shared_gain_db": -3.9394,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 26.17,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 6.28,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.14
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_gabox_beta6x/full.flac",
+              "size_mb": 5.231,
+              "rms_dbfs": -11.3,
+              "peak_dbfs": -3.86,
+              "true_peak_dbtp": -3.08,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.94,
+                "120-500Hz": -19.79,
+                "500-2kHz": -19.06,
+                "2k-6kHz": -24.28,
+                "6k-20kHz": -30.73
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_gabox_beta6x/vocals.flac",
+              "size_mb": 4.856,
+              "rms_dbfs": -18.15,
+              "peak_dbfs": -3.89,
+              "true_peak_dbtp": -3.88,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -83.05,
+                "120-500Hz": -29.18,
+                "500-2kHz": -20.14,
+                "2k-6kHz": -28.88,
+                "6k-20kHz": -35.15
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_gabox_beta6x/no_vocals.flac",
+              "size_mb": 5.027,
+              "rms_dbfs": -12.53,
+              "peak_dbfs": -1.3,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.94,
+                "120-500Hz": -20.4,
+                "500-2kHz": -27.61,
+                "2k-6kHz": -26.89,
+                "6k-20kHz": -33.4
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.85,
+            "shared_gain_db": -3.8566,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 24.62,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 5.91,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.05
+        }
+      }
+    },
+    "s1_pair_gabox_resurrection": {
+      "id": "s1_pair_gabox_resurrection",
+      "label": "Pair: Gabox + Resurrection (avg)",
+      "models": [
+        "gabox",
+        "resurrection"
+      ],
+      "tier": "sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_gabox_resurrection/full.flac",
+              "size_mb": 6.27,
+              "rms_dbfs": -12.06,
+              "peak_dbfs": -1.58,
+              "true_peak_dbtp": -1.48,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.17,
+                "120-500Hz": -18.85,
+                "500-2kHz": -20.54,
+                "2k-6kHz": -20.73,
+                "6k-20kHz": -31.09
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_gabox_resurrection/vocals.flac",
+              "size_mb": 4.375,
+              "rms_dbfs": -23.94,
+              "peak_dbfs": -5.17,
+              "true_peak_dbtp": -4.95,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -91.5,
+                "120-500Hz": -35.99,
+                "500-2kHz": -23.47,
+                "2k-6kHz": -32.01,
+                "6k-20kHz": -34.57
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_gabox_resurrection/no_vocals.flac",
+              "size_mb": 6.083,
+              "rms_dbfs": -12.53,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.17,
+                "120-500Hz": -19.05,
+                "500-2kHz": -25.49,
+                "2k-6kHz": -21.7,
+                "6k-20kHz": -34.85
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": -0.18,
+            "shared_gain_db": -0.8289,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 46.56,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 9.31,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.64
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_gabox_resurrection/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_gabox_resurrection/vocals.flac",
+              "size_mb": 4.086,
+              "rms_dbfs": -16.56,
+              "peak_dbfs": -3.5,
+              "true_peak_dbtp": -3.47,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -79.56,
+                "120-500Hz": -34.57,
+                "500-2kHz": -18.28,
+                "2k-6kHz": -22.69,
+                "6k-20kHz": -32.39
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_gabox_resurrection/no_vocals.flac",
+              "size_mb": 5.734,
+              "rms_dbfs": -15.25,
+              "peak_dbfs": -1.84,
+              "true_peak_dbtp": -1.83,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -22.26,
+                "500-2kHz": -27.55,
+                "2k-6kHz": -25.06,
+                "6k-20kHz": -28.38
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -1.83,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.83,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 16.81,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 4.03,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.12
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_gabox_resurrection/full.flac",
+              "size_mb": 5.702,
+              "rms_dbfs": -10.42,
+              "peak_dbfs": -1.69,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.6,
+                "120-500Hz": -18.1,
+                "500-2kHz": -17.51,
+                "2k-6kHz": -20.75,
+                "6k-20kHz": -27.19
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_gabox_resurrection/vocals.flac",
+              "size_mb": 5.51,
+              "rms_dbfs": -15.43,
+              "peak_dbfs": -1.27,
+              "true_peak_dbtp": -1.25,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -70.73,
+                "120-500Hz": -25.13,
+                "500-2kHz": -19.44,
+                "2k-6kHz": -24.22,
+                "6k-20kHz": -28.99
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_gabox_resurrection/no_vocals.flac",
+              "size_mb": 5.258,
+              "rms_dbfs": -13.67,
+              "peak_dbfs": -1.49,
+              "true_peak_dbtp": -1.48,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.6,
+                "120-500Hz": -20.7,
+                "500-2kHz": -27.59,
+                "2k-6kHz": -28.67,
+                "6k-20kHz": -37.67
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 0.68,
+            "shared_gain_db": -1.6909,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 17.84,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 4.28,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 4.24
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_gabox_resurrection/full.flac",
+              "size_mb": 5.232,
+              "rms_dbfs": -11.29,
+              "peak_dbfs": -3.85,
+              "true_peak_dbtp": -3.07,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.93,
+                "120-500Hz": -19.78,
+                "500-2kHz": -19.05,
+                "2k-6kHz": -24.27,
+                "6k-20kHz": -30.72
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_gabox_resurrection/vocals.flac",
+              "size_mb": 4.844,
+              "rms_dbfs": -17.96,
+              "peak_dbfs": -3.77,
+              "true_peak_dbtp": -3.76,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -83.47,
+                "120-500Hz": -31.35,
+                "500-2kHz": -19.83,
+                "2k-6kHz": -28.03,
+                "6k-20kHz": -34.69
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_gabox_resurrection/no_vocals.flac",
+              "size_mb": 4.857,
+              "rms_dbfs": -12.67,
+              "peak_dbfs": -1.31,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.93,
+                "120-500Hz": -20.4,
+                "500-2kHz": -32.03,
+                "2k-6kHz": -28.37,
+                "6k-20kHz": -34.08
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.84,
+            "shared_gain_db": -3.8455,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 16.87,
+            "peak_vram_gb": 2.061,
+            "projected_6min_min": 4.05,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.14
+        }
+      }
+    },
+    "s1_pair_beta6x_resurrection": {
+      "id": "s1_pair_beta6x_resurrection",
+      "label": "Pair: Big Beta 6X + Resurrection (avg)",
+      "models": [
+        "big_beta6x",
+        "resurrection"
+      ],
+      "tier": "sota",
+      "clips": {
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_beta6x_resurrection/full.flac",
+              "size_mb": 6.278,
+              "rms_dbfs": -11.92,
+              "peak_dbfs": -1.44,
+              "true_peak_dbtp": -1.33,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.03,
+                "120-500Hz": -18.71,
+                "500-2kHz": -20.4,
+                "2k-6kHz": -20.58,
+                "6k-20kHz": -30.94
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_beta6x_resurrection/vocals.flac",
+              "size_mb": 4.796,
+              "rms_dbfs": -23.84,
+              "peak_dbfs": -5.26,
+              "true_peak_dbtp": -5.04,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -89.45,
+                "120-500Hz": -35.97,
+                "500-2kHz": -23.35,
+                "2k-6kHz": -31.88,
+                "6k-20kHz": -34.41
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/forty-six-and-2__loud_climax/s1_pair_beta6x_resurrection/no_vocals.flac",
+              "size_mb": 6.146,
+              "rms_dbfs": -12.38,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.03,
+                "120-500Hz": -18.91,
+                "500-2kHz": -25.4,
+                "2k-6kHz": -21.6,
+                "6k-20kHz": -34.76
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": -0.32,
+            "shared_gain_db": -0.6852,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 92.36,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 18.47,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.54
+        },
+        "my-medicine__loud_chorus": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_beta6x_resurrection/full.flac",
+              "size_mb": 3.522,
+              "rms_dbfs": -12.44,
+              "peak_dbfs": -2.57,
+              "true_peak_dbtp": -2.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -21.7,
+                "500-2kHz": -17.36,
+                "2k-6kHz": -19.84,
+                "6k-20kHz": -26.58
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_beta6x_resurrection/vocals.flac",
+              "size_mb": 4.388,
+              "rms_dbfs": -16.58,
+              "peak_dbfs": -3.54,
+              "true_peak_dbtp": -3.51,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -82.24,
+                "120-500Hz": -34.7,
+                "500-2kHz": -18.3,
+                "2k-6kHz": -22.65,
+                "6k-20kHz": -32.45
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/my-medicine__loud_chorus/s1_pair_beta6x_resurrection/no_vocals.flac",
+              "size_mb": 5.737,
+              "rms_dbfs": -15.27,
+              "peak_dbfs": -1.87,
+              "true_peak_dbtp": -1.86,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.54,
+                "120-500Hz": -22.26,
+                "500-2kHz": -27.63,
+                "2k-6kHz": -25.21,
+                "6k-20kHz": -28.41
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -0.4299,
+            "global_tp_before_dbtp": -1.86,
+            "shared_gain_db": 0.0,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.86,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 19.8,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 4.75,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": -0.14
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_beta6x_resurrection/full.flac",
+              "size_mb": 5.702,
+              "rms_dbfs": -10.42,
+              "peak_dbfs": -1.69,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.6,
+                "120-500Hz": -18.1,
+                "500-2kHz": -17.51,
+                "2k-6kHz": -20.75,
+                "6k-20kHz": -27.19
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_beta6x_resurrection/vocals.flac",
+              "size_mb": 5.525,
+              "rms_dbfs": -15.47,
+              "peak_dbfs": -1.19,
+              "true_peak_dbtp": -1.18,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -67.17,
+                "120-500Hz": -25.29,
+                "500-2kHz": -19.48,
+                "2k-6kHz": -24.12,
+                "6k-20kHz": -28.96
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/periphery-marigold__loud/s1_pair_beta6x_resurrection/no_vocals.flac",
+              "size_mb": 5.266,
+              "rms_dbfs": -13.69,
+              "peak_dbfs": -1.53,
+              "true_peak_dbtp": -1.49,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.6,
+                "120-500Hz": -20.68,
+                "500-2kHz": -27.73,
+                "2k-6kHz": -28.89,
+                "6k-20kHz": -37.77
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 0.68,
+            "shared_gain_db": -1.6909,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 21.59,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 5.18,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 4.2
+        },
+        "the-weeknd-blinding-lights__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_beta6x_resurrection/full.flac",
+              "size_mb": 5.235,
+              "rms_dbfs": -11.22,
+              "peak_dbfs": -3.77,
+              "true_peak_dbtp": -3.0,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.86,
+                "120-500Hz": -19.71,
+                "500-2kHz": -18.98,
+                "2k-6kHz": -24.2,
+                "6k-20kHz": -30.64
+              }
+            },
+            "vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_beta6x_resurrection/vocals.flac",
+              "size_mb": 4.998,
+              "rms_dbfs": -17.85,
+              "peak_dbfs": -3.7,
+              "true_peak_dbtp": -3.69,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -96.07,
+                "120-500Hz": -31.39,
+                "500-2kHz": -19.74,
+                "2k-6kHz": -27.9,
+                "6k-20kHz": -34.56
+              }
+            },
+            "no_vocals": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/stage1_vocals/the-weeknd-blinding-lights__loud/s1_pair_beta6x_resurrection/no_vocals.flac",
+              "size_mb": 4.921,
+              "rms_dbfs": -12.61,
+              "peak_dbfs": -1.32,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -13.86,
+                "120-500Hz": -20.33,
+                "500-2kHz": -32.36,
+                "2k-6kHz": -28.34,
+                "6k-20kHz": -34.04
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.76,
+            "shared_gain_db": -3.7732,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "vocals": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "vocals": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 19.33,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 4.64,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          },
+          "vocals_rms_delta_vs_baseline_db": 0.25
+        }
+      }
+    }
+  }
+}

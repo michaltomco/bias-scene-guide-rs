@@ -1,0 +1,97 @@
+{
+  "round_id": "round3a_blends",
+  "title": "Round 3A \u2014 Blend Sweep & Asymmetric Probe (3-Stage)",
+  "seed": 1254,
+  "instruments": [
+    "bass",
+    "guitar",
+    "drums"
+  ],
+  "clips": [
+    "pneuma__loud_climax",
+    "forty-six-and-2__loud_climax",
+    "periphery-marigold__loud",
+    "daft-punk-get-lucky__loud"
+  ],
+  "option_slots": [
+    "opt_1",
+    "opt_2",
+    "opt_3",
+    "opt_4",
+    "opt_5",
+    "opt_6"
+  ],
+  "candidates": [
+    {
+      "id": "blend_sub_bs4_softmax",
+      "label": "Sub+BS4 softmax(+3) bass | Sub+BS4 avg drums | 3-model avg guitar",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "blend_3m_avg",
+      "label": "Sub+SCNet+SW avg bass & drums | 3-model avg guitar",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "blend_3m_softmax_med",
+      "label": "Sub+SCNet+SW softmax(+3) bass | mag-median drums & guitar",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "blend_xover150_med",
+      "label": "150 Hz FIR bass (Sub+SW < 150, SCNet+SW > 150) | med drums | 2m avg gtr",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "blend_sub_bs4_sw_softmax",
+      "label": "Sub+BS4+SW softmax(+3) bass (no SCNet) | avg drums | mag-median gtr",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "blend_asym_probe",
+      "label": "Asymmetric probe: soft-min(-3) Iso vs Full - soft-max(+3) No",
+      "tier": "sota",
+      "is_raw_control": true,
+      "is_asymmetric_probe": true
+    }
+  ],
+  "per_clip_slot_to_candidate": {
+    "pneuma__loud_climax": {
+      "opt_1": "blend_sub_bs4_softmax",
+      "opt_2": "blend_sub_bs4_sw_softmax",
+      "opt_3": "blend_asym_probe",
+      "opt_4": "blend_3m_softmax_med",
+      "opt_5": "blend_3m_avg",
+      "opt_6": "blend_xover150_med"
+    },
+    "forty-six-and-2__loud_climax": {
+      "opt_1": "blend_sub_bs4_sw_softmax",
+      "opt_2": "blend_sub_bs4_softmax",
+      "opt_3": "blend_3m_softmax_med",
+      "opt_4": "blend_3m_avg",
+      "opt_5": "blend_xover150_med",
+      "opt_6": "blend_asym_probe"
+    },
+    "periphery-marigold__loud": {
+      "opt_1": "blend_3m_avg",
+      "opt_2": "blend_3m_softmax_med",
+      "opt_3": "blend_sub_bs4_softmax",
+      "opt_4": "blend_asym_probe",
+      "opt_5": "blend_sub_bs4_sw_softmax",
+      "opt_6": "blend_xover150_med"
+    },
+    "daft-punk-get-lucky__loud": {
+      "opt_1": "blend_sub_bs4_softmax",
+      "opt_2": "blend_xover150_med",
+      "opt_3": "blend_3m_avg",
+      "opt_4": "blend_asym_probe",
+      "opt_5": "blend_sub_bs4_sw_softmax",
+      "opt_6": "blend_3m_softmax_med"
+    }
+  }
+}

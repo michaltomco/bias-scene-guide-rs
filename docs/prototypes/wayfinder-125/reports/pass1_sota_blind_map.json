@@ -1,0 +1,110 @@
+{
+  "round_id": "pass1_sota",
+  "title": "Round 2A \u2014 Pass 1 SOTA Topologies (4 Instruments)",
+  "seed": 1252,
+  "instruments": [
+    "bass",
+    "guitar",
+    "vocals",
+    "drums"
+  ],
+  "clips": [
+    "pneuma__loud_climax",
+    "pneuma__ambient_bridge",
+    "forty-six-and-2__loud_climax",
+    "periphery-marigold__loud",
+    "daft-punk-get-lucky__loud",
+    "john-mayer-neon__loud",
+    "the-weeknd-blinding-lights__loud"
+  ],
+  "option_slots": [
+    "opt_1",
+    "opt_2",
+    "opt_3",
+    "opt_4",
+    "opt_5"
+  ],
+  "candidates": [
+    {
+      "id": "ref0_raw",
+      "label": "Ref 0: Current Phase 2 (raw, untouched)",
+      "tier": "sota",
+      "is_raw_control": true
+    },
+    {
+      "id": "baseline_a",
+      "label": "Baseline A: Current Phase 2 + Unified DSP floor",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "cand_b_vocal_scrub",
+      "label": "Candidate B: Single-Stage Vocal-Scrub (3-model avg_wave)",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "cand_c_direct_full",
+      "label": "Candidate C: Direct Full-Mix (3-model avg_wave)",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "cand_d_3stage_cascade",
+      "label": "Candidate D: Upgraded 3-Stage Cascade (3-model avg_wave)",
+      "tier": "sota",
+      "is_raw_control": false
+    }
+  ],
+  "per_clip_slot_to_candidate": {
+    "pneuma__loud_climax": {
+      "opt_1": "cand_d_3stage_cascade",
+      "opt_2": "baseline_a",
+      "opt_3": "ref0_raw",
+      "opt_4": "cand_c_direct_full",
+      "opt_5": "cand_b_vocal_scrub"
+    },
+    "pneuma__ambient_bridge": {
+      "opt_1": "cand_d_3stage_cascade",
+      "opt_2": "baseline_a",
+      "opt_3": "cand_b_vocal_scrub",
+      "opt_4": "cand_c_direct_full",
+      "opt_5": "ref0_raw"
+    },
+    "forty-six-and-2__loud_climax": {
+      "opt_1": "ref0_raw",
+      "opt_2": "cand_d_3stage_cascade",
+      "opt_3": "cand_c_direct_full",
+      "opt_4": "baseline_a",
+      "opt_5": "cand_b_vocal_scrub"
+    },
+    "periphery-marigold__loud": {
+      "opt_1": "cand_d_3stage_cascade",
+      "opt_2": "ref0_raw",
+      "opt_3": "baseline_a",
+      "opt_4": "cand_b_vocal_scrub",
+      "opt_5": "cand_c_direct_full"
+    },
+    "daft-punk-get-lucky__loud": {
+      "opt_1": "ref0_raw",
+      "opt_2": "cand_c_direct_full",
+      "opt_3": "baseline_a",
+      "opt_4": "cand_b_vocal_scrub",
+      "opt_5": "cand_d_3stage_cascade"
+    },
+    "john-mayer-neon__loud": {
+      "opt_1": "ref0_raw",
+      "opt_2": "cand_d_3stage_cascade",
+      "opt_3": "cand_b_vocal_scrub",
+      "opt_4": "baseline_a",
+      "opt_5": "cand_c_direct_full"
+    },
+    "the-weeknd-blinding-lights__loud": {
+      "opt_1": "cand_b_vocal_scrub",
+      "opt_2": "ref0_raw",
+      "opt_3": "baseline_a",
+      "opt_4": "cand_d_3stage_cascade",
+      "opt_5": "cand_c_direct_full"
+    }
+  }
+}

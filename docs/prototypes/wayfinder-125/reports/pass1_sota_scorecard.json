@@ -1,0 +1,1615 @@
+{
+  "round_id": "pass1_sota",
+  "clips": {
+    "pneuma__loud_climax": {
+      "by_instrument": {
+        "bass": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 3,
+            "bleedless": 2
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 3
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 3
+          }
+        },
+        "guitar": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          }
+        },
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          }
+        },
+        "drums": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 5,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 5,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 5,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 5,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          }
+        }
+      },
+      "notes": "no vocals in the part"
+    },
+    "pneuma__ambient_bridge": {
+      "by_instrument": {
+        "bass": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          }
+        },
+        "guitar": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          }
+        },
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": null,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": ""
+          }
+        },
+        "drums": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          }
+        }
+      },
+      "notes": "there was almost nothing isolated, therefore the no guitar parts are all fine, no vocals in the part, can hear a drum in the no drum part on all, but not a big deal"
+    },
+    "forty-six-and-2__loud_climax": {
+      "by_instrument": {
+        "bass": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4
+          }
+        },
+        "guitar": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 3,
+            "bleedless": 3
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 2,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 2
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 2,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 2
+          }
+        },
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 3
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          }
+        },
+        "drums": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          }
+        }
+      },
+      "notes": "the no vocals all lower their volume when vocals a bit"
+    },
+    "periphery-marigold__loud": {
+      "by_instrument": {
+        "bass": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "the high tones bleed out are are a bit unpleasant, but otherwise very clear",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          }
+        },
+        "guitar": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          }
+        },
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          }
+        },
+        "drums": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 3
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 3
+          }
+        }
+      },
+      "notes": ""
+    },
+    "daft-punk-get-lucky__loud": {
+      "by_instrument": {
+        "bass": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "weird high sounds",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "bleeds",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "weird high sounds",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "works nice a bit of bleedover",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "bleeds a bit, otherwise nice",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          }
+        },
+        "guitar": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 5,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "a bit bleed, but sounds the best",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 5,
+            "fullness": 4
+          }
+        },
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          }
+        },
+        "drums": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          }
+        }
+      },
+      "notes": ""
+    },
+    "john-mayer-neon__loud": {
+      "by_instrument": {
+        "bass": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          }
+        },
+        "guitar": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          }
+        },
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          }
+        },
+        "drums": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          }
+        }
+      },
+      "notes": ""
+    },
+    "the-weeknd-blinding-lights__loud": {
+      "by_instrument": {
+        "bass": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          }
+        },
+        "guitar": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 4
+          }
+        },
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 3
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          }
+        },
+        "drums": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 5,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 5,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          }
+        }
+      },
+      "notes": ""
+    }
+  }
+}

@@ -1,0 +1,3404 @@
+{
+  "round_id": "round3a_blends",
+  "title": "Round 3A \u2014 Blend Sweep & Asymmetric Probe (3-Stage)",
+  "clip_ids": [
+    "pneuma__loud_climax",
+    "forty-six-and-2__loud_climax",
+    "periphery-marigold__loud",
+    "daft-punk-get-lucky__loud"
+  ],
+  "all_non_raw_gates_ok": true,
+  "candidates": {
+    "blend_sub_bs4_softmax": {
+      "id": "blend_sub_bs4_softmax",
+      "label": "Sub+BS4 softmax(+3) bass | Sub+BS4 avg drums | 3-model avg guitar",
+      "tier": "sota",
+      "is_raw_control": false,
+      "clips": {
+        "pneuma__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_softmax/full.flac",
+              "size_mb": 6.013,
+              "rms_dbfs": -13.33,
+              "peak_dbfs": -1.94,
+              "true_peak_dbtp": -1.93,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.17,
+                "120-500Hz": -21.94,
+                "500-2kHz": -21.54,
+                "2k-6kHz": -21.79,
+                "6k-20kHz": -34.02
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_softmax/bass.flac",
+              "size_mb": 3.501,
+              "rms_dbfs": -18.05,
+              "peak_dbfs": -8.65,
+              "true_peak_dbtp": -8.62,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.96,
+                "120-500Hz": -27.19,
+                "500-2kHz": -36.96,
+                "2k-6kHz": -43.56,
+                "6k-20kHz": -92.23
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_softmax/no_bass.flac",
+              "size_mb": 6.018,
+              "rms_dbfs": -15.36,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.92,
+                "120-500Hz": -23.87,
+                "500-2kHz": -21.8,
+                "2k-6kHz": -21.98,
+                "6k-20kHz": -34.02
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_softmax/drums.flac",
+              "size_mb": 5.623,
+              "rms_dbfs": -19.46,
+              "peak_dbfs": -1.88,
+              "true_peak_dbtp": -1.84,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.98,
+                "120-500Hz": -25.26,
+                "500-2kHz": -35.69,
+                "2k-6kHz": -29.24,
+                "6k-20kHz": -34.17
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_softmax/no_drums.flac",
+              "size_mb": 5.054,
+              "rms_dbfs": -14.86,
+              "peak_dbfs": -2.09,
+              "true_peak_dbtp": -2.08,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.78,
+                "120-500Hz": -25.02,
+                "500-2kHz": -21.94,
+                "2k-6kHz": -23.9,
+                "6k-20kHz": -58.96
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_softmax/guitar.flac",
+              "size_mb": 5.17,
+              "rms_dbfs": -17.97,
+              "peak_dbfs": -3.67,
+              "true_peak_dbtp": -3.67,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.41,
+                "120-500Hz": -30.19,
+                "500-2kHz": -22.23,
+                "2k-6kHz": -24.21,
+                "6k-20kHz": -59.71
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_softmax/no_guitar.flac",
+              "size_mb": 5.694,
+              "rms_dbfs": -15.62,
+              "peak_dbfs": -2.17,
+              "true_peak_dbtp": -2.16,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.29,
+                "120-500Hz": -23.05,
+                "500-2kHz": -33.27,
+                "2k-6kHz": -29.07,
+                "6k-20kHz": -34.18
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.6996,
+            "global_tp_before_dbtp": 0.63,
+            "shared_gain_db": -1.6361,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 74.82,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 14.96,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_softmax/full.flac",
+              "size_mb": 6.229,
+              "rms_dbfs": -12.79,
+              "peak_dbfs": -2.31,
+              "true_peak_dbtp": -2.2,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.9,
+                "120-500Hz": -19.58,
+                "500-2kHz": -21.27,
+                "2k-6kHz": -21.45,
+                "6k-20kHz": -31.81
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_softmax/bass.flac",
+              "size_mb": 3.36,
+              "rms_dbfs": -16.87,
+              "peak_dbfs": -7.12,
+              "true_peak_dbtp": -7.11,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.02,
+                "120-500Hz": -22.43,
+                "500-2kHz": -51.44,
+                "2k-6kHz": -57.43,
+                "6k-20kHz": -93.04
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_softmax/no_bass.flac",
+              "size_mb": 6.236,
+              "rms_dbfs": -15.29,
+              "peak_dbfs": -1.05,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.16,
+                "120-500Hz": -24.36,
+                "500-2kHz": -21.3,
+                "2k-6kHz": -21.47,
+                "6k-20kHz": -31.81
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_softmax/drums.flac",
+              "size_mb": 5.758,
+              "rms_dbfs": -18.86,
+              "peak_dbfs": -2.32,
+              "true_peak_dbtp": -2.09,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.33,
+                "120-500Hz": -29.34,
+                "500-2kHz": -38.23,
+                "2k-6kHz": -36.58,
+                "6k-20kHz": -35.93
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_softmax/no_drums.flac",
+              "size_mb": 5.616,
+              "rms_dbfs": -14.28,
+              "peak_dbfs": -2.56,
+              "true_peak_dbtp": -2.55,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.89,
+                "120-500Hz": -20.38,
+                "500-2kHz": -21.48,
+                "2k-6kHz": -21.97,
+                "6k-20kHz": -35.04
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_softmax/guitar.flac",
+              "size_mb": 5.02,
+              "rms_dbfs": -19.77,
+              "peak_dbfs": -4.4,
+              "true_peak_dbtp": -4.39,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -38.89,
+                "120-500Hz": -27.2,
+                "500-2kHz": -26.43,
+                "2k-6kHz": -23.07,
+                "6k-20kHz": -60.2
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_softmax/no_guitar.flac",
+              "size_mb": 6.07,
+              "rms_dbfs": -14.31,
+              "peak_dbfs": -1.54,
+              "true_peak_dbtp": -1.51,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.06,
+                "120-500Hz": -21.3,
+                "500-2kHz": -23.47,
+                "2k-6kHz": -30.39,
+                "6k-20kHz": -31.92
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": 0.55,
+            "shared_gain_db": -1.5553,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 161.22,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 32.24,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_softmax/full.flac",
+              "size_mb": 5.625,
+              "rms_dbfs": -12.08,
+              "peak_dbfs": -3.35,
+              "true_peak_dbtp": -2.66,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.25,
+                "120-500Hz": -19.76,
+                "500-2kHz": -19.16,
+                "2k-6kHz": -22.4,
+                "6k-20kHz": -28.85
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_softmax/bass.flac",
+              "size_mb": 2.806,
+              "rms_dbfs": -20.9,
+              "peak_dbfs": -11.24,
+              "true_peak_dbtp": -11.24,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.02,
+                "120-500Hz": -28.45,
+                "500-2kHz": -53.34,
+                "2k-6kHz": -58.73,
+                "6k-20kHz": -97.48
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_softmax/no_bass.flac",
+              "size_mb": 5.623,
+              "rms_dbfs": -12.86,
+              "peak_dbfs": -1.04,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.28,
+                "120-500Hz": -20.93,
+                "500-2kHz": -19.19,
+                "2k-6kHz": -22.43,
+                "6k-20kHz": -28.85
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_softmax/drums.flac",
+              "size_mb": 5.154,
+              "rms_dbfs": -18.61,
+              "peak_dbfs": -2.24,
+              "true_peak_dbtp": -2.16,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.36,
+                "120-500Hz": -27.07,
+                "500-2kHz": -39.77,
+                "2k-6kHz": -35.51,
+                "6k-20kHz": -34.75
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_softmax/no_drums.flac",
+              "size_mb": 5.318,
+              "rms_dbfs": -13.53,
+              "peak_dbfs": -1.15,
+              "true_peak_dbtp": -1.08,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.8,
+                "120-500Hz": -21.08,
+                "500-2kHz": -19.33,
+                "2k-6kHz": -23.36,
+                "6k-20kHz": -31.67
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_softmax/guitar.flac",
+              "size_mb": 4.424,
+              "rms_dbfs": -18.39,
+              "peak_dbfs": -4.62,
+              "true_peak_dbtp": -4.51,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.39,
+                "120-500Hz": -26.66,
+                "500-2kHz": -24.21,
+                "2k-6kHz": -26.42,
+                "6k-20kHz": -54.92
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_softmax/no_guitar.flac",
+              "size_mb": 5.523,
+              "rms_dbfs": -14.35,
+              "peak_dbfs": -1.13,
+              "true_peak_dbtp": -1.12,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.4,
+                "120-500Hz": -22.15,
+                "500-2kHz": -22.13,
+                "2k-6kHz": -27.59,
+                "6k-20kHz": -29.0
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.34,
+            "shared_gain_db": -3.3455,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 66.32,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 15.92,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "daft-punk-get-lucky__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_softmax/full.flac",
+              "size_mb": 5.251,
+              "rms_dbfs": -13.89,
+              "peak_dbfs": -3.05,
+              "true_peak_dbtp": -2.41,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.18,
+                "120-500Hz": -19.56,
+                "500-2kHz": -19.91,
+                "2k-6kHz": -28.8,
+                "6k-20kHz": -31.63
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_softmax/bass.flac",
+              "size_mb": 2.432,
+              "rms_dbfs": -20.31,
+              "peak_dbfs": -3.65,
+              "true_peak_dbtp": -3.65,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.05,
+                "120-500Hz": -25.44,
+                "500-2kHz": -59.43,
+                "2k-6kHz": -69.32,
+                "6k-20kHz": -96.65
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_softmax/no_bass.flac",
+              "size_mb": 5.259,
+              "rms_dbfs": -15.2,
+              "peak_dbfs": -1.08,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.2,
+                "120-500Hz": -21.03,
+                "500-2kHz": -19.92,
+                "2k-6kHz": -28.8,
+                "6k-20kHz": -31.63
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_softmax/drums.flac",
+              "size_mb": 4.81,
+              "rms_dbfs": -18.34,
+              "peak_dbfs": -1.19,
+              "true_peak_dbtp": -1.16,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.19,
+                "120-500Hz": -29.3,
+                "500-2kHz": -37.11,
+                "2k-6kHz": -36.54,
+                "6k-20kHz": -33.61
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_softmax/no_drums.flac",
+              "size_mb": 4.748,
+              "rms_dbfs": -16.08,
+              "peak_dbfs": -1.39,
+              "true_peak_dbtp": -1.38,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.1,
+                "120-500Hz": -20.11,
+                "500-2kHz": -20.08,
+                "2k-6kHz": -30.15,
+                "6k-20kHz": -37.56
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_softmax/guitar.flac",
+              "size_mb": 2.997,
+              "rms_dbfs": -29.44,
+              "peak_dbfs": -7.82,
+              "true_peak_dbtp": -7.77,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -61.05,
+                "120-500Hz": -31.28,
+                "500-2kHz": -36.06,
+                "2k-6kHz": -36.38,
+                "6k-20kHz": -81.48
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_softmax/no_guitar.flac",
+              "size_mb": 5.232,
+              "rms_dbfs": -14.28,
+              "peak_dbfs": -2.04,
+              "true_peak_dbtp": -2.03,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.18,
+                "120-500Hz": -20.63,
+                "500-2kHz": -20.32,
+                "2k-6kHz": -30.81,
+                "6k-20kHz": -31.64
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.04,
+            "shared_gain_db": -3.0485,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 70.13,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 16.83,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        }
+      },
+      "median_projected_6min_min": 16.38
+    },
+    "blend_3m_avg": {
+      "id": "blend_3m_avg",
+      "label": "Sub+SCNet+SW avg bass & drums | 3-model avg guitar",
+      "tier": "sota",
+      "is_raw_control": false,
+      "clips": {
+        "pneuma__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_avg/full.flac",
+              "size_mb": 6.016,
+              "rms_dbfs": -13.28,
+              "peak_dbfs": -1.88,
+              "true_peak_dbtp": -1.88,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.11,
+                "120-500Hz": -21.89,
+                "500-2kHz": -21.49,
+                "2k-6kHz": -21.74,
+                "6k-20kHz": -33.97
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_avg/bass.flac",
+              "size_mb": 4.086,
+              "rms_dbfs": -18.08,
+              "peak_dbfs": -9.07,
+              "true_peak_dbtp": -9.06,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.96,
+                "120-500Hz": -27.19,
+                "500-2kHz": -37.38,
+                "2k-6kHz": -45.91,
+                "6k-20kHz": -87.37
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_avg/no_bass.flac",
+              "size_mb": 6.016,
+              "rms_dbfs": -15.29,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.8,
+                "120-500Hz": -23.78,
+                "500-2kHz": -21.76,
+                "2k-6kHz": -21.91,
+                "6k-20kHz": -33.97
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_avg/drums.flac",
+              "size_mb": 5.65,
+              "rms_dbfs": -19.38,
+              "peak_dbfs": -2.1,
+              "true_peak_dbtp": -2.02,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.87,
+                "120-500Hz": -25.2,
+                "500-2kHz": -35.64,
+                "2k-6kHz": -29.23,
+                "6k-20kHz": -34.14
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_avg/no_drums.flac",
+              "size_mb": 5.228,
+              "rms_dbfs": -14.84,
+              "peak_dbfs": -1.92,
+              "true_peak_dbtp": -1.91,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.76,
+                "120-500Hz": -24.99,
+                "500-2kHz": -21.93,
+                "2k-6kHz": -23.98,
+                "6k-20kHz": -59.44
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_avg/guitar.flac",
+              "size_mb": 5.172,
+              "rms_dbfs": -17.92,
+              "peak_dbfs": -3.62,
+              "true_peak_dbtp": -3.62,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.35,
+                "120-500Hz": -30.14,
+                "500-2kHz": -22.18,
+                "2k-6kHz": -24.16,
+                "6k-20kHz": -59.66
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_avg/no_guitar.flac",
+              "size_mb": 5.697,
+              "rms_dbfs": -15.57,
+              "peak_dbfs": -2.11,
+              "true_peak_dbtp": -2.1,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.24,
+                "120-500Hz": -23.0,
+                "500-2kHz": -33.22,
+                "2k-6kHz": -29.02,
+                "6k-20kHz": -34.13
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.6996,
+            "global_tp_before_dbtp": 0.58,
+            "shared_gain_db": -1.5845,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 83.05,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 16.61,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_avg/full.flac",
+              "size_mb": 6.236,
+              "rms_dbfs": -12.65,
+              "peak_dbfs": -2.17,
+              "true_peak_dbtp": -2.07,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.76,
+                "120-500Hz": -19.44,
+                "500-2kHz": -21.13,
+                "2k-6kHz": -21.32,
+                "6k-20kHz": -31.68
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_avg/bass.flac",
+              "size_mb": 4.043,
+              "rms_dbfs": -17.03,
+              "peak_dbfs": -7.06,
+              "true_peak_dbtp": -7.06,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.96,
+                "120-500Hz": -22.55,
+                "500-2kHz": -53.08,
+                "2k-6kHz": -58.3,
+                "6k-20kHz": -89.07
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_avg/no_bass.flac",
+              "size_mb": 6.237,
+              "rms_dbfs": -15.08,
+              "peak_dbfs": -1.05,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.05,
+                "120-500Hz": -24.05,
+                "500-2kHz": -21.19,
+                "2k-6kHz": -21.37,
+                "6k-20kHz": -31.68
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_avg/drums.flac",
+              "size_mb": 5.811,
+              "rms_dbfs": -18.75,
+              "peak_dbfs": -2.26,
+              "true_peak_dbtp": -2.21,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.2,
+                "120-500Hz": -29.52,
+                "500-2kHz": -37.6,
+                "2k-6kHz": -36.12,
+                "6k-20kHz": -35.78
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_avg/no_drums.flac",
+              "size_mb": 5.662,
+              "rms_dbfs": -14.18,
+              "peak_dbfs": -2.52,
+              "true_peak_dbtp": -2.52,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.76,
+                "120-500Hz": -20.22,
+                "500-2kHz": -21.39,
+                "2k-6kHz": -21.98,
+                "6k-20kHz": -34.94
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_avg/guitar.flac",
+              "size_mb": 5.028,
+              "rms_dbfs": -19.63,
+              "peak_dbfs": -4.27,
+              "true_peak_dbtp": -4.26,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -38.76,
+                "120-500Hz": -27.06,
+                "500-2kHz": -26.3,
+                "2k-6kHz": -22.93,
+                "6k-20kHz": -60.06
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_avg/no_guitar.flac",
+              "size_mb": 6.078,
+              "rms_dbfs": -14.18,
+              "peak_dbfs": -1.41,
+              "true_peak_dbtp": -1.37,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.92,
+                "120-500Hz": -21.17,
+                "500-2kHz": -23.33,
+                "2k-6kHz": -30.26,
+                "6k-20kHz": -31.79
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": 0.41,
+            "shared_gain_db": -1.4207,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 170.76,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 34.15,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_avg/full.flac",
+              "size_mb": 5.623,
+              "rms_dbfs": -12.12,
+              "peak_dbfs": -3.39,
+              "true_peak_dbtp": -2.71,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.3,
+                "120-500Hz": -19.8,
+                "500-2kHz": -19.21,
+                "2k-6kHz": -22.45,
+                "6k-20kHz": -28.89
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_avg/bass.flac",
+              "size_mb": 3.449,
+              "rms_dbfs": -21.01,
+              "peak_dbfs": -11.4,
+              "true_peak_dbtp": -11.4,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.14,
+                "120-500Hz": -28.33,
+                "500-2kHz": -51.52,
+                "2k-6kHz": -61.91,
+                "6k-20kHz": -88.1
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_avg/no_bass.flac",
+              "size_mb": 5.62,
+              "rms_dbfs": -12.92,
+              "peak_dbfs": -1.13,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.33,
+                "120-500Hz": -21.03,
+                "500-2kHz": -19.28,
+                "2k-6kHz": -22.49,
+                "6k-20kHz": -28.89
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_avg/drums.flac",
+              "size_mb": 5.148,
+              "rms_dbfs": -18.67,
+              "peak_dbfs": -2.36,
+              "true_peak_dbtp": -2.26,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.42,
+                "120-500Hz": -27.05,
+                "500-2kHz": -39.59,
+                "2k-6kHz": -35.71,
+                "6k-20kHz": -34.86
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_avg/no_drums.flac",
+              "size_mb": 5.329,
+              "rms_dbfs": -13.61,
+              "peak_dbfs": -1.37,
+              "true_peak_dbtp": -1.31,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.82,
+                "120-500Hz": -21.16,
+                "500-2kHz": -19.41,
+                "2k-6kHz": -23.46,
+                "6k-20kHz": -31.69
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_avg/guitar.flac",
+              "size_mb": 4.422,
+              "rms_dbfs": -18.43,
+              "peak_dbfs": -4.67,
+              "true_peak_dbtp": -4.55,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.43,
+                "120-500Hz": -26.71,
+                "500-2kHz": -24.25,
+                "2k-6kHz": -26.47,
+                "6k-20kHz": -54.97
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_avg/no_guitar.flac",
+              "size_mb": 5.521,
+              "rms_dbfs": -14.39,
+              "peak_dbfs": -1.17,
+              "true_peak_dbtp": -1.17,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.44,
+                "120-500Hz": -22.19,
+                "500-2kHz": -22.17,
+                "2k-6kHz": -27.64,
+                "6k-20kHz": -29.05
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.38,
+            "shared_gain_db": -3.389,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 75.04,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 18.01,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "daft-punk-get-lucky__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_avg/full.flac",
+              "size_mb": 5.257,
+              "rms_dbfs": -13.77,
+              "peak_dbfs": -2.92,
+              "true_peak_dbtp": -2.28,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.05,
+                "120-500Hz": -19.43,
+                "500-2kHz": -19.78,
+                "2k-6kHz": -28.67,
+                "6k-20kHz": -31.51
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_avg/bass.flac",
+              "size_mb": 3.287,
+              "rms_dbfs": -20.23,
+              "peak_dbfs": -3.71,
+              "true_peak_dbtp": -3.7,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.92,
+                "120-500Hz": -25.36,
+                "500-2kHz": -61.35,
+                "2k-6kHz": -80.9,
+                "6k-20kHz": -88.18
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_avg/no_bass.flac",
+              "size_mb": 5.26,
+              "rms_dbfs": -15.1,
+              "peak_dbfs": -1.08,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.11,
+                "120-500Hz": -20.97,
+                "500-2kHz": -19.79,
+                "2k-6kHz": -28.67,
+                "6k-20kHz": -31.51
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_avg/drums.flac",
+              "size_mb": 4.843,
+              "rms_dbfs": -18.31,
+              "peak_dbfs": -1.38,
+              "true_peak_dbtp": -1.32,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.14,
+                "120-500Hz": -29.28,
+                "500-2kHz": -36.9,
+                "2k-6kHz": -36.38,
+                "6k-20kHz": -33.47
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_avg/no_drums.flac",
+              "size_mb": 4.823,
+              "rms_dbfs": -15.94,
+              "peak_dbfs": -1.3,
+              "true_peak_dbtp": -1.29,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.84,
+                "120-500Hz": -20.0,
+                "500-2kHz": -19.96,
+                "2k-6kHz": -30.12,
+                "6k-20kHz": -37.43
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_avg/guitar.flac",
+              "size_mb": 3.003,
+              "rms_dbfs": -29.32,
+              "peak_dbfs": -7.69,
+              "true_peak_dbtp": -7.64,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -60.93,
+                "120-500Hz": -31.15,
+                "500-2kHz": -35.94,
+                "2k-6kHz": -36.25,
+                "6k-20kHz": -81.35
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_avg/no_guitar.flac",
+              "size_mb": 5.238,
+              "rms_dbfs": -14.15,
+              "peak_dbfs": -1.91,
+              "true_peak_dbtp": -1.91,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.06,
+                "120-500Hz": -20.5,
+                "500-2kHz": -20.19,
+                "2k-6kHz": -30.69,
+                "6k-20kHz": -31.51
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 1.91,
+            "shared_gain_db": -2.923,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 77.95,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 18.71,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        }
+      },
+      "median_projected_6min_min": 18.36
+    },
+    "blend_3m_softmax_med": {
+      "id": "blend_3m_softmax_med",
+      "label": "Sub+SCNet+SW softmax(+3) bass | mag-median drums & guitar",
+      "tier": "sota",
+      "is_raw_control": false,
+      "clips": {
+        "pneuma__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_softmax_med/full.flac",
+              "size_mb": 6.017,
+              "rms_dbfs": -13.26,
+              "peak_dbfs": -1.87,
+              "true_peak_dbtp": -1.86,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.1,
+                "120-500Hz": -21.87,
+                "500-2kHz": -21.47,
+                "2k-6kHz": -21.73,
+                "6k-20kHz": -33.95
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_softmax_med/bass.flac",
+              "size_mb": 4.571,
+              "rms_dbfs": -18.02,
+              "peak_dbfs": -8.42,
+              "true_peak_dbtp": -8.4,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.93,
+                "120-500Hz": -27.09,
+                "500-2kHz": -36.51,
+                "2k-6kHz": -43.46,
+                "6k-20kHz": -78.18
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_softmax_med/no_bass.flac",
+              "size_mb": 6.039,
+              "rms_dbfs": -15.31,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.78,
+                "120-500Hz": -23.79,
+                "500-2kHz": -21.79,
+                "2k-6kHz": -21.98,
+                "6k-20kHz": -33.96
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_softmax_med/drums.flac",
+              "size_mb": 5.651,
+              "rms_dbfs": -19.35,
+              "peak_dbfs": -1.98,
+              "true_peak_dbtp": -1.89,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.85,
+                "120-500Hz": -25.19,
+                "500-2kHz": -35.56,
+                "2k-6kHz": -29.15,
+                "6k-20kHz": -34.09
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_softmax_med/no_drums.flac",
+              "size_mb": 5.119,
+              "rms_dbfs": -14.81,
+              "peak_dbfs": -1.85,
+              "true_peak_dbtp": -1.85,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.73,
+                "120-500Hz": -24.97,
+                "500-2kHz": -21.9,
+                "2k-6kHz": -23.94,
+                "6k-20kHz": -59.67
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_softmax_med/guitar.flac",
+              "size_mb": 5.17,
+              "rms_dbfs": -17.91,
+              "peak_dbfs": -3.62,
+              "true_peak_dbtp": -3.61,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.36,
+                "120-500Hz": -30.13,
+                "500-2kHz": -22.17,
+                "2k-6kHz": -24.15,
+                "6k-20kHz": -59.65
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_3m_softmax_med/no_guitar.flac",
+              "size_mb": 5.697,
+              "rms_dbfs": -15.55,
+              "peak_dbfs": -2.1,
+              "true_peak_dbtp": -2.09,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.23,
+                "120-500Hz": -22.98,
+                "500-2kHz": -33.2,
+                "2k-6kHz": -29.0,
+                "6k-20kHz": -34.11
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.6996,
+            "global_tp_before_dbtp": 0.56,
+            "shared_gain_db": -1.5698,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 83.05,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 16.61,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_softmax_med/full.flac",
+              "size_mb": 6.238,
+              "rms_dbfs": -12.62,
+              "peak_dbfs": -2.14,
+              "true_peak_dbtp": -2.04,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.73,
+                "120-500Hz": -19.41,
+                "500-2kHz": -21.1,
+                "2k-6kHz": -21.29,
+                "6k-20kHz": -31.64
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_softmax_med/bass.flac",
+              "size_mb": 4.532,
+              "rms_dbfs": -16.84,
+              "peak_dbfs": -6.93,
+              "true_peak_dbtp": -6.93,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.9,
+                "120-500Hz": -22.32,
+                "500-2kHz": -47.3,
+                "2k-6kHz": -49.0,
+                "6k-20kHz": -79.9
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_softmax_med/no_bass.flac",
+              "size_mb": 6.254,
+              "rms_dbfs": -15.17,
+              "peak_dbfs": -1.05,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.03,
+                "120-500Hz": -24.25,
+                "500-2kHz": -21.21,
+                "2k-6kHz": -21.43,
+                "6k-20kHz": -31.65
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_softmax_med/drums.flac",
+              "size_mb": 5.813,
+              "rms_dbfs": -18.71,
+              "peak_dbfs": -2.31,
+              "true_peak_dbtp": -2.26,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.16,
+                "120-500Hz": -29.49,
+                "500-2kHz": -37.43,
+                "2k-6kHz": -36.01,
+                "6k-20kHz": -35.72
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_softmax_med/no_drums.flac",
+              "size_mb": 5.658,
+              "rms_dbfs": -14.13,
+              "peak_dbfs": -2.45,
+              "true_peak_dbtp": -2.45,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.73,
+                "120-500Hz": -20.17,
+                "500-2kHz": -21.34,
+                "2k-6kHz": -21.92,
+                "6k-20kHz": -34.91
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_softmax_med/guitar.flac",
+              "size_mb": 5.05,
+              "rms_dbfs": -19.6,
+              "peak_dbfs": -4.23,
+              "true_peak_dbtp": -4.22,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -38.73,
+                "120-500Hz": -27.02,
+                "500-2kHz": -26.27,
+                "2k-6kHz": -22.91,
+                "6k-20kHz": -59.87
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_3m_softmax_med/no_guitar.flac",
+              "size_mb": 6.079,
+              "rms_dbfs": -14.15,
+              "peak_dbfs": -1.38,
+              "true_peak_dbtp": -1.34,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.89,
+                "120-500Hz": -21.13,
+                "500-2kHz": -23.3,
+                "2k-6kHz": -30.22,
+                "6k-20kHz": -31.75
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": 0.38,
+            "shared_gain_db": -1.3886,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 170.76,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 34.15,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_softmax_med/full.flac",
+              "size_mb": 5.621,
+              "rms_dbfs": -12.16,
+              "peak_dbfs": -3.43,
+              "true_peak_dbtp": -2.75,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.34,
+                "120-500Hz": -19.85,
+                "500-2kHz": -19.25,
+                "2k-6kHz": -22.49,
+                "6k-20kHz": -28.93
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_softmax_med/bass.flac",
+              "size_mb": 3.856,
+              "rms_dbfs": -20.95,
+              "peak_dbfs": -11.37,
+              "true_peak_dbtp": -11.36,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.13,
+                "120-500Hz": -28.16,
+                "500-2kHz": -45.67,
+                "2k-6kHz": -55.07,
+                "6k-20kHz": -78.73
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_softmax_med/no_bass.flac",
+              "size_mb": 5.616,
+              "rms_dbfs": -13.01,
+              "peak_dbfs": -1.12,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.37,
+                "120-500Hz": -21.15,
+                "500-2kHz": -19.39,
+                "2k-6kHz": -22.59,
+                "6k-20kHz": -28.94
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_softmax_med/drums.flac",
+              "size_mb": 5.147,
+              "rms_dbfs": -18.71,
+              "peak_dbfs": -2.31,
+              "true_peak_dbtp": -2.23,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.46,
+                "120-500Hz": -27.04,
+                "500-2kHz": -39.62,
+                "2k-6kHz": -35.75,
+                "6k-20kHz": -34.87
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_softmax_med/no_drums.flac",
+              "size_mb": 5.327,
+              "rms_dbfs": -13.64,
+              "peak_dbfs": -1.39,
+              "true_peak_dbtp": -1.39,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.85,
+                "120-500Hz": -21.19,
+                "500-2kHz": -19.44,
+                "2k-6kHz": -23.48,
+                "6k-20kHz": -31.74
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_softmax_med/guitar.flac",
+              "size_mb": 4.432,
+              "rms_dbfs": -18.47,
+              "peak_dbfs": -4.71,
+              "true_peak_dbtp": -4.59,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.46,
+                "120-500Hz": -26.68,
+                "500-2kHz": -24.25,
+                "2k-6kHz": -26.52,
+                "6k-20kHz": -54.98
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_3m_softmax_med/no_guitar.flac",
+              "size_mb": 5.519,
+              "rms_dbfs": -14.43,
+              "peak_dbfs": -1.2,
+              "true_peak_dbtp": -1.2,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.48,
+                "120-500Hz": -22.22,
+                "500-2kHz": -22.21,
+                "2k-6kHz": -27.68,
+                "6k-20kHz": -29.09
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.42,
+            "shared_gain_db": -3.4324,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 75.04,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 18.01,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "daft-punk-get-lucky__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_softmax_med/full.flac",
+              "size_mb": 5.259,
+              "rms_dbfs": -13.72,
+              "peak_dbfs": -2.87,
+              "true_peak_dbtp": -2.23,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.0,
+                "120-500Hz": -19.38,
+                "500-2kHz": -19.74,
+                "2k-6kHz": -28.62,
+                "6k-20kHz": -31.46
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_softmax_med/bass.flac",
+              "size_mb": 3.709,
+              "rms_dbfs": -20.06,
+              "peak_dbfs": -3.52,
+              "true_peak_dbtp": -3.52,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.73,
+                "120-500Hz": -25.2,
+                "500-2kHz": -58.34,
+                "2k-6kHz": -71.93,
+                "6k-20kHz": -78.75
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_softmax_med/no_bass.flac",
+              "size_mb": 5.274,
+              "rms_dbfs": -15.1,
+              "peak_dbfs": -1.08,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.16,
+                "120-500Hz": -20.96,
+                "500-2kHz": -19.75,
+                "2k-6kHz": -28.63,
+                "6k-20kHz": -31.47
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_softmax_med/drums.flac",
+              "size_mb": 4.841,
+              "rms_dbfs": -18.24,
+              "peak_dbfs": -1.26,
+              "true_peak_dbtp": -1.25,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.06,
+                "120-500Hz": -29.19,
+                "500-2kHz": -36.79,
+                "2k-6kHz": -36.31,
+                "6k-20kHz": -33.43
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_softmax_med/no_drums.flac",
+              "size_mb": 4.811,
+              "rms_dbfs": -15.88,
+              "peak_dbfs": -1.27,
+              "true_peak_dbtp": -1.26,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.77,
+                "120-500Hz": -19.95,
+                "500-2kHz": -19.91,
+                "2k-6kHz": -30.04,
+                "6k-20kHz": -37.38
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_softmax_med/guitar.flac",
+              "size_mb": 2.762,
+              "rms_dbfs": -29.44,
+              "peak_dbfs": -7.55,
+              "true_peak_dbtp": -7.5,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -64.79,
+                "120-500Hz": -31.19,
+                "500-2kHz": -35.81,
+                "2k-6kHz": -36.34,
+                "6k-20kHz": -80.42
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_3m_softmax_med/no_guitar.flac",
+              "size_mb": 5.242,
+              "rms_dbfs": -14.02,
+              "peak_dbfs": -1.74,
+              "true_peak_dbtp": -1.73,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.01,
+                "120-500Hz": -20.25,
+                "500-2kHz": -20.08,
+                "2k-6kHz": -30.28,
+                "6k-20kHz": -31.46
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 1.87,
+            "shared_gain_db": -2.8749,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 77.95,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 18.71,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        }
+      },
+      "median_projected_6min_min": 18.36
+    },
+    "blend_xover150_med": {
+      "id": "blend_xover150_med",
+      "label": "150 Hz FIR bass (Sub+SW < 150, SCNet+SW > 150) | med drums | 2m avg gtr",
+      "tier": "sota",
+      "is_raw_control": false,
+      "clips": {
+        "pneuma__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_xover150_med/full.flac",
+              "size_mb": 6.016,
+              "rms_dbfs": -13.28,
+              "peak_dbfs": -1.89,
+              "true_peak_dbtp": -1.88,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.12,
+                "120-500Hz": -21.89,
+                "500-2kHz": -21.49,
+                "2k-6kHz": -21.75,
+                "6k-20kHz": -33.97
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_xover150_med/bass.flac",
+              "size_mb": 4.253,
+              "rms_dbfs": -18.08,
+              "peak_dbfs": -9.08,
+              "true_peak_dbtp": -9.07,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.98,
+                "120-500Hz": -27.2,
+                "500-2kHz": -36.99,
+                "2k-6kHz": -45.39,
+                "6k-20kHz": -84.08
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_xover150_med/no_bass.flac",
+              "size_mb": 6.02,
+              "rms_dbfs": -15.3,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.8,
+                "120-500Hz": -23.78,
+                "500-2kHz": -21.78,
+                "2k-6kHz": -21.94,
+                "6k-20kHz": -33.97
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_xover150_med/drums.flac",
+              "size_mb": 5.63,
+              "rms_dbfs": -19.4,
+              "peak_dbfs": -1.91,
+              "true_peak_dbtp": -1.86,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.91,
+                "120-500Hz": -25.2,
+                "500-2kHz": -35.58,
+                "2k-6kHz": -29.22,
+                "6k-20kHz": -34.12
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_xover150_med/no_drums.flac",
+              "size_mb": 5.038,
+              "rms_dbfs": -14.82,
+              "peak_dbfs": -1.98,
+              "true_peak_dbtp": -1.97,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.75,
+                "120-500Hz": -24.97,
+                "500-2kHz": -21.9,
+                "2k-6kHz": -23.88,
+                "6k-20kHz": -58.84
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_xover150_med/guitar.flac",
+              "size_mb": 5.191,
+              "rms_dbfs": -17.94,
+              "peak_dbfs": -3.66,
+              "true_peak_dbtp": -3.65,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.39,
+                "120-500Hz": -30.15,
+                "500-2kHz": -22.2,
+                "2k-6kHz": -24.18,
+                "6k-20kHz": -59.67
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_xover150_med/no_guitar.flac",
+              "size_mb": 5.704,
+              "rms_dbfs": -15.57,
+              "peak_dbfs": -2.12,
+              "true_peak_dbtp": -2.11,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.25,
+                "120-500Hz": -23.0,
+                "500-2kHz": -33.21,
+                "2k-6kHz": -29.01,
+                "6k-20kHz": -34.13
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.6996,
+            "global_tp_before_dbtp": 0.58,
+            "shared_gain_db": -1.5875,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 71.43,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 14.29,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_xover150_med/full.flac",
+              "size_mb": 6.24,
+              "rms_dbfs": -12.59,
+              "peak_dbfs": -2.11,
+              "true_peak_dbtp": -2.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.7,
+                "120-500Hz": -19.38,
+                "500-2kHz": -21.07,
+                "2k-6kHz": -21.26,
+                "6k-20kHz": -31.62
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_xover150_med/bass.flac",
+              "size_mb": 4.213,
+              "rms_dbfs": -16.95,
+              "peak_dbfs": -6.96,
+              "true_peak_dbtp": -6.96,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.91,
+                "120-500Hz": -22.36,
+                "500-2kHz": -50.76,
+                "2k-6kHz": -54.73,
+                "6k-20kHz": -85.7
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_xover150_med/no_bass.flac",
+              "size_mb": 6.244,
+              "rms_dbfs": -15.04,
+              "peak_dbfs": -1.04,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.96,
+                "120-500Hz": -24.08,
+                "500-2kHz": -21.14,
+                "2k-6kHz": -21.33,
+                "6k-20kHz": -31.62
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_xover150_med/drums.flac",
+              "size_mb": 5.783,
+              "rms_dbfs": -18.65,
+              "peak_dbfs": -2.02,
+              "true_peak_dbtp": -1.79,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.11,
+                "120-500Hz": -29.23,
+                "500-2kHz": -37.69,
+                "2k-6kHz": -36.03,
+                "6k-20kHz": -35.68
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_xover150_med/no_drums.flac",
+              "size_mb": 5.644,
+              "rms_dbfs": -14.08,
+              "peak_dbfs": -2.43,
+              "true_peak_dbtp": -2.42,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.69,
+                "120-500Hz": -20.15,
+                "500-2kHz": -21.29,
+                "2k-6kHz": -21.82,
+                "6k-20kHz": -34.88
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_xover150_med/guitar.flac",
+              "size_mb": 5.033,
+              "rms_dbfs": -19.58,
+              "peak_dbfs": -4.21,
+              "true_peak_dbtp": -4.2,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -38.7,
+                "120-500Hz": -27.0,
+                "500-2kHz": -26.24,
+                "2k-6kHz": -22.89,
+                "6k-20kHz": -60.1
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_xover150_med/no_guitar.flac",
+              "size_mb": 6.086,
+              "rms_dbfs": -14.12,
+              "peak_dbfs": -1.35,
+              "true_peak_dbtp": -1.31,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.86,
+                "120-500Hz": -21.1,
+                "500-2kHz": -23.27,
+                "2k-6kHz": -30.18,
+                "6k-20kHz": -31.72
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": 0.35,
+            "shared_gain_db": -1.3591,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 157.73,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 31.55,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_xover150_med/full.flac",
+              "size_mb": 5.623,
+              "rms_dbfs": -12.12,
+              "peak_dbfs": -3.39,
+              "true_peak_dbtp": -2.71,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.3,
+                "120-500Hz": -19.8,
+                "500-2kHz": -19.21,
+                "2k-6kHz": -22.45,
+                "6k-20kHz": -28.89
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_xover150_med/bass.flac",
+              "size_mb": 3.593,
+              "rms_dbfs": -20.99,
+              "peak_dbfs": -11.48,
+              "true_peak_dbtp": -11.48,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.14,
+                "120-500Hz": -28.25,
+                "500-2kHz": -49.24,
+                "2k-6kHz": -59.47,
+                "6k-20kHz": -84.63
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_xover150_med/no_bass.flac",
+              "size_mb": 5.619,
+              "rms_dbfs": -12.94,
+              "peak_dbfs": -1.13,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.3,
+                "120-500Hz": -21.07,
+                "500-2kHz": -19.3,
+                "2k-6kHz": -22.51,
+                "6k-20kHz": -28.89
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_xover150_med/drums.flac",
+              "size_mb": 5.147,
+              "rms_dbfs": -18.65,
+              "peak_dbfs": -2.36,
+              "true_peak_dbtp": -2.25,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.4,
+                "120-500Hz": -26.99,
+                "500-2kHz": -39.72,
+                "2k-6kHz": -35.91,
+                "6k-20kHz": -34.8
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_xover150_med/no_drums.flac",
+              "size_mb": 5.322,
+              "rms_dbfs": -13.57,
+              "peak_dbfs": -1.29,
+              "true_peak_dbtp": -1.21,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.82,
+                "120-500Hz": -21.14,
+                "500-2kHz": -19.38,
+                "2k-6kHz": -23.34,
+                "6k-20kHz": -31.71
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_xover150_med/guitar.flac",
+              "size_mb": 4.458,
+              "rms_dbfs": -18.43,
+              "peak_dbfs": -4.67,
+              "true_peak_dbtp": -4.56,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.45,
+                "120-500Hz": -26.71,
+                "500-2kHz": -24.26,
+                "2k-6kHz": -26.48,
+                "6k-20kHz": -55.01
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_xover150_med/no_guitar.flac",
+              "size_mb": 5.52,
+              "rms_dbfs": -14.39,
+              "peak_dbfs": -1.17,
+              "true_peak_dbtp": -1.16,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.44,
+                "120-500Hz": -22.19,
+                "500-2kHz": -22.18,
+                "2k-6kHz": -27.63,
+                "6k-20kHz": -29.05
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.38,
+            "shared_gain_db": -3.3907,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 63.57,
+            "peak_vram_gb": 3.762,
+            "projected_6min_min": 15.26,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "daft-punk-get-lucky__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_xover150_med/full.flac",
+              "size_mb": 5.256,
+              "rms_dbfs": -13.78,
+              "peak_dbfs": -2.93,
+              "true_peak_dbtp": -2.29,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.06,
+                "120-500Hz": -19.44,
+                "500-2kHz": -19.8,
+                "2k-6kHz": -28.68,
+                "6k-20kHz": -31.52
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_xover150_med/bass.flac",
+              "size_mb": 3.435,
+              "rms_dbfs": -20.19,
+              "peak_dbfs": -3.68,
+              "true_peak_dbtp": -3.67,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.87,
+                "120-500Hz": -25.33,
+                "500-2kHz": -60.9,
+                "2k-6kHz": -77.47,
+                "6k-20kHz": -84.75
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_xover150_med/no_bass.flac",
+              "size_mb": 5.263,
+              "rms_dbfs": -15.14,
+              "peak_dbfs": -1.08,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.21,
+                "120-500Hz": -21.02,
+                "500-2kHz": -19.8,
+                "2k-6kHz": -28.69,
+                "6k-20kHz": -31.53
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_xover150_med/drums.flac",
+              "size_mb": 4.82,
+              "rms_dbfs": -18.28,
+              "peak_dbfs": -1.21,
+              "true_peak_dbtp": -1.12,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.13,
+                "120-500Hz": -29.24,
+                "500-2kHz": -36.85,
+                "2k-6kHz": -36.37,
+                "6k-20kHz": -33.49
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_xover150_med/no_drums.flac",
+              "size_mb": 4.785,
+              "rms_dbfs": -15.94,
+              "peak_dbfs": -1.28,
+              "true_peak_dbtp": -1.28,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.86,
+                "120-500Hz": -20.01,
+                "500-2kHz": -19.97,
+                "2k-6kHz": -30.06,
+                "6k-20kHz": -37.44
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_xover150_med/guitar.flac",
+              "size_mb": 3.072,
+              "rms_dbfs": -29.2,
+              "peak_dbfs": -7.93,
+              "true_peak_dbtp": -7.87,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -58.84,
+                "120-500Hz": -31.09,
+                "500-2kHz": -36.23,
+                "2k-6kHz": -36.08,
+                "6k-20kHz": -81.65
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_xover150_med/no_guitar.flac",
+              "size_mb": 5.237,
+              "rms_dbfs": -14.18,
+              "peak_dbfs": -2.13,
+              "true_peak_dbtp": -2.13,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.07,
+                "120-500Hz": -20.57,
+                "500-2kHz": -20.17,
+                "2k-6kHz": -30.83,
+                "6k-20kHz": -31.52
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 1.92,
+            "shared_gain_db": -2.9336,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 66.36,
+            "peak_vram_gb": 3.742,
+            "projected_6min_min": 15.93,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        }
+      },
+      "median_projected_6min_min": 15.59
+    },
+    "blend_sub_bs4_sw_softmax": {
+      "id": "blend_sub_bs4_sw_softmax",
+      "label": "Sub+BS4+SW softmax(+3) bass (no SCNet) | avg drums | mag-median gtr",
+      "tier": "sota",
+      "is_raw_control": false,
+      "clips": {
+        "pneuma__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_sw_softmax/full.flac",
+              "size_mb": 6.015,
+              "rms_dbfs": -13.3,
+              "peak_dbfs": -1.91,
+              "true_peak_dbtp": -1.9,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.14,
+                "120-500Hz": -21.91,
+                "500-2kHz": -21.51,
+                "2k-6kHz": -21.77,
+                "6k-20kHz": -33.99
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_sw_softmax/bass.flac",
+              "size_mb": 3.52,
+              "rms_dbfs": -18.05,
+              "peak_dbfs": -8.7,
+              "true_peak_dbtp": -8.68,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.97,
+                "120-500Hz": -27.15,
+                "500-2kHz": -36.54,
+                "2k-6kHz": -43.17,
+                "6k-20kHz": -92.24
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_sw_softmax/no_bass.flac",
+              "size_mb": 6.02,
+              "rms_dbfs": -15.35,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.88,
+                "120-500Hz": -23.85,
+                "500-2kHz": -21.8,
+                "2k-6kHz": -21.98,
+                "6k-20kHz": -33.99
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_sw_softmax/drums.flac",
+              "size_mb": 5.634,
+              "rms_dbfs": -19.43,
+              "peak_dbfs": -1.94,
+              "true_peak_dbtp": -1.9,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.94,
+                "120-500Hz": -25.23,
+                "500-2kHz": -35.62,
+                "2k-6kHz": -29.23,
+                "6k-20kHz": -34.15
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_sw_softmax/no_drums.flac",
+              "size_mb": 5.058,
+              "rms_dbfs": -14.85,
+              "peak_dbfs": -2.01,
+              "true_peak_dbtp": -2.0,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.77,
+                "120-500Hz": -25.0,
+                "500-2kHz": -21.92,
+                "2k-6kHz": -23.91,
+                "6k-20kHz": -58.89
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_sw_softmax/guitar.flac",
+              "size_mb": 5.168,
+              "rms_dbfs": -17.95,
+              "peak_dbfs": -3.66,
+              "true_peak_dbtp": -3.65,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.39,
+                "120-500Hz": -30.17,
+                "500-2kHz": -22.21,
+                "2k-6kHz": -24.19,
+                "6k-20kHz": -59.69
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_sub_bs4_sw_softmax/no_guitar.flac",
+              "size_mb": 5.695,
+              "rms_dbfs": -15.59,
+              "peak_dbfs": -2.14,
+              "true_peak_dbtp": -2.13,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.27,
+                "120-500Hz": -23.02,
+                "500-2kHz": -33.24,
+                "2k-6kHz": -29.04,
+                "6k-20kHz": -34.15
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.6996,
+            "global_tp_before_dbtp": 0.6,
+            "shared_gain_db": -1.6085,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 81.91,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 16.38,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_sw_softmax/full.flac",
+              "size_mb": 6.236,
+              "rms_dbfs": -12.66,
+              "peak_dbfs": -2.18,
+              "true_peak_dbtp": -2.08,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.77,
+                "120-500Hz": -19.45,
+                "500-2kHz": -21.14,
+                "2k-6kHz": -21.33,
+                "6k-20kHz": -31.69
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_sw_softmax/bass.flac",
+              "size_mb": 3.374,
+              "rms_dbfs": -16.79,
+              "peak_dbfs": -7.05,
+              "true_peak_dbtp": -7.04,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.92,
+                "120-500Hz": -22.34,
+                "500-2kHz": -48.18,
+                "2k-6kHz": -56.74,
+                "6k-20kHz": -92.96
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_sw_softmax/no_bass.flac",
+              "size_mb": 6.243,
+              "rms_dbfs": -15.17,
+              "peak_dbfs": -1.05,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.04,
+                "120-500Hz": -24.21,
+                "500-2kHz": -21.2,
+                "2k-6kHz": -21.36,
+                "6k-20kHz": -31.69
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_sw_softmax/drums.flac",
+              "size_mb": 5.779,
+              "rms_dbfs": -18.73,
+              "peak_dbfs": -2.26,
+              "true_peak_dbtp": -2.04,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.19,
+                "120-500Hz": -29.3,
+                "500-2kHz": -37.87,
+                "2k-6kHz": -36.19,
+                "6k-20kHz": -35.78
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_sw_softmax/no_drums.flac",
+              "size_mb": 5.633,
+              "rms_dbfs": -14.16,
+              "peak_dbfs": -2.49,
+              "true_peak_dbtp": -2.49,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.77,
+                "120-500Hz": -20.24,
+                "500-2kHz": -21.36,
+                "2k-6kHz": -21.89,
+                "6k-20kHz": -34.94
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_sw_softmax/guitar.flac",
+              "size_mb": 5.047,
+              "rms_dbfs": -19.64,
+              "peak_dbfs": -4.27,
+              "true_peak_dbtp": -4.27,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -38.77,
+                "120-500Hz": -27.06,
+                "500-2kHz": -26.31,
+                "2k-6kHz": -22.95,
+                "6k-20kHz": -59.91
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_sub_bs4_sw_softmax/no_guitar.flac",
+              "size_mb": 6.076,
+              "rms_dbfs": -14.19,
+              "peak_dbfs": -1.42,
+              "true_peak_dbtp": -1.39,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.93,
+                "120-500Hz": -21.18,
+                "500-2kHz": -23.34,
+                "2k-6kHz": -30.26,
+                "6k-20kHz": -31.8
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": 0.42,
+            "shared_gain_db": -1.4314,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 168.74,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 33.75,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_sw_softmax/full.flac",
+              "size_mb": 5.626,
+              "rms_dbfs": -12.06,
+              "peak_dbfs": -3.33,
+              "true_peak_dbtp": -2.65,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.24,
+                "120-500Hz": -19.74,
+                "500-2kHz": -19.15,
+                "2k-6kHz": -22.39,
+                "6k-20kHz": -28.83
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_sw_softmax/bass.flac",
+              "size_mb": 2.962,
+              "rms_dbfs": -20.84,
+              "peak_dbfs": -11.18,
+              "true_peak_dbtp": -11.18,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.02,
+                "120-500Hz": -28.13,
+                "500-2kHz": -45.75,
+                "2k-6kHz": -54.81,
+                "6k-20kHz": -97.14
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_sw_softmax/no_bass.flac",
+              "size_mb": 5.623,
+              "rms_dbfs": -12.91,
+              "peak_dbfs": -1.11,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.26,
+                "120-500Hz": -21.06,
+                "500-2kHz": -19.28,
+                "2k-6kHz": -22.49,
+                "6k-20kHz": -28.83
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_sw_softmax/drums.flac",
+              "size_mb": 5.148,
+              "rms_dbfs": -18.6,
+              "peak_dbfs": -2.21,
+              "true_peak_dbtp": -2.12,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.34,
+                "120-500Hz": -26.99,
+                "500-2kHz": -39.69,
+                "2k-6kHz": -35.75,
+                "6k-20kHz": -34.75
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_sw_softmax/no_drums.flac",
+              "size_mb": 5.324,
+              "rms_dbfs": -13.52,
+              "peak_dbfs": -1.17,
+              "true_peak_dbtp": -1.09,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.77,
+                "120-500Hz": -21.08,
+                "500-2kHz": -19.32,
+                "2k-6kHz": -23.32,
+                "6k-20kHz": -31.65
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_sw_softmax/guitar.flac",
+              "size_mb": 4.437,
+              "rms_dbfs": -18.37,
+              "peak_dbfs": -4.6,
+              "true_peak_dbtp": -4.49,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.35,
+                "120-500Hz": -26.58,
+                "500-2kHz": -24.15,
+                "2k-6kHz": -26.42,
+                "6k-20kHz": -54.88
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_sub_bs4_sw_softmax/no_guitar.flac",
+              "size_mb": 5.523,
+              "rms_dbfs": -14.32,
+              "peak_dbfs": -1.1,
+              "true_peak_dbtp": -1.1,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.38,
+                "120-500Hz": -22.12,
+                "500-2kHz": -22.1,
+                "2k-6kHz": -27.58,
+                "6k-20kHz": -28.99
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.32,
+            "shared_gain_db": -3.3304,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 72.98,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 17.52,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        },
+        "daft-punk-get-lucky__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_sw_softmax/full.flac",
+              "size_mb": 5.253,
+              "rms_dbfs": -13.84,
+              "peak_dbfs": -3.0,
+              "true_peak_dbtp": -2.36,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.12,
+                "120-500Hz": -19.5,
+                "500-2kHz": -19.86,
+                "2k-6kHz": -28.75,
+                "6k-20kHz": -31.58
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_sw_softmax/bass.flac",
+              "size_mb": 2.436,
+              "rms_dbfs": -20.17,
+              "peak_dbfs": -3.58,
+              "true_peak_dbtp": -3.57,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.88,
+                "120-500Hz": -25.29,
+                "500-2kHz": -59.33,
+                "2k-6kHz": -69.22,
+                "6k-20kHz": -96.58
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_sw_softmax/no_bass.flac",
+              "size_mb": 5.261,
+              "rms_dbfs": -15.2,
+              "peak_dbfs": -1.08,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.26,
+                "120-500Hz": -21.07,
+                "500-2kHz": -19.87,
+                "2k-6kHz": -28.75,
+                "6k-20kHz": -31.58
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_sw_softmax/drums.flac",
+              "size_mb": 4.81,
+              "rms_dbfs": -18.35,
+              "peak_dbfs": -1.24,
+              "true_peak_dbtp": -1.23,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.21,
+                "120-500Hz": -29.34,
+                "500-2kHz": -37.0,
+                "2k-6kHz": -36.45,
+                "6k-20kHz": -33.56
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_sw_softmax/no_drums.flac",
+              "size_mb": 4.767,
+              "rms_dbfs": -16.02,
+              "peak_dbfs": -1.34,
+              "true_peak_dbtp": -1.34,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.97,
+                "120-500Hz": -20.07,
+                "500-2kHz": -20.03,
+                "2k-6kHz": -30.13,
+                "6k-20kHz": -37.5
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_sw_softmax/guitar.flac",
+              "size_mb": 2.756,
+              "rms_dbfs": -29.56,
+              "peak_dbfs": -7.67,
+              "true_peak_dbtp": -7.62,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -64.91,
+                "120-500Hz": -31.31,
+                "500-2kHz": -35.93,
+                "2k-6kHz": -36.46,
+                "6k-20kHz": -80.55
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_sub_bs4_sw_softmax/no_guitar.flac",
+              "size_mb": 5.236,
+              "rms_dbfs": -14.14,
+              "peak_dbfs": -1.87,
+              "true_peak_dbtp": -1.85,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.13,
+                "120-500Hz": -20.38,
+                "500-2kHz": -20.2,
+                "2k-6kHz": -30.4,
+                "6k-20kHz": -31.59
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 1.99,
+            "shared_gain_db": -2.9974,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -120.0,
+              "guitar": -120.0,
+              "drums": -120.0
+            },
+            "max_recon_err_dbfs": -120.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": true,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 77.46,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 18.59,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": true
+          }
+        }
+      },
+      "median_projected_6min_min": 18.05
+    },
+    "blend_asym_probe": {
+      "id": "blend_asym_probe",
+      "label": "Asymmetric probe: soft-min(-3) Iso vs Full - soft-max(+3) No",
+      "tier": "sota",
+      "is_raw_control": true,
+      "is_asymmetric_probe": true,
+      "clips": {
+        "pneuma__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_asym_probe/full.flac",
+              "size_mb": 6.015,
+              "rms_dbfs": -13.3,
+              "peak_dbfs": -1.91,
+              "true_peak_dbtp": -1.9,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.14,
+                "120-500Hz": -21.91,
+                "500-2kHz": -21.51,
+                "2k-6kHz": -21.77,
+                "6k-20kHz": -33.99
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_asym_probe/bass.flac",
+              "size_mb": 2.514,
+              "rms_dbfs": -18.14,
+              "peak_dbfs": -9.01,
+              "true_peak_dbtp": -9.0,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.03,
+                "120-500Hz": -27.35,
+                "500-2kHz": -37.83,
+                "2k-6kHz": -47.06,
+                "6k-20kHz": -106.87
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_asym_probe/no_bass.flac",
+              "size_mb": 6.02,
+              "rms_dbfs": -15.35,
+              "peak_dbfs": -1.01,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.88,
+                "120-500Hz": -23.85,
+                "500-2kHz": -21.8,
+                "2k-6kHz": -21.98,
+                "6k-20kHz": -33.99
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_asym_probe/drums.flac",
+              "size_mb": 5.589,
+              "rms_dbfs": -19.48,
+              "peak_dbfs": -1.97,
+              "true_peak_dbtp": -1.94,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.96,
+                "120-500Hz": -25.26,
+                "500-2kHz": -35.87,
+                "2k-6kHz": -29.46,
+                "6k-20kHz": -34.15
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_asym_probe/no_drums.flac",
+              "size_mb": 5.091,
+              "rms_dbfs": -14.87,
+              "peak_dbfs": -2.01,
+              "true_peak_dbtp": -2.0,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -18.77,
+                "120-500Hz": -25.02,
+                "500-2kHz": -21.95,
+                "2k-6kHz": -24.05,
+                "6k-20kHz": -59.16
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_asym_probe/guitar.flac",
+              "size_mb": 5.132,
+              "rms_dbfs": -17.95,
+              "peak_dbfs": -3.65,
+              "true_peak_dbtp": -3.64,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.38,
+                "120-500Hz": -30.17,
+                "500-2kHz": -22.21,
+                "2k-6kHz": -24.18,
+                "6k-20kHz": -59.71
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/pneuma__loud_climax/blend_asym_probe/no_guitar.flac",
+              "size_mb": 5.709,
+              "rms_dbfs": -15.59,
+              "peak_dbfs": -2.14,
+              "true_peak_dbtp": -2.13,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -16.27,
+                "120-500Hz": -23.02,
+                "500-2kHz": -33.24,
+                "2k-6kHz": -29.04,
+                "6k-20kHz": -34.16
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.6996,
+            "global_tp_before_dbtp": 0.6,
+            "shared_gain_db": -1.6085,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -41.0,
+              "guitar": -71.12,
+              "drums": -43.77
+            },
+            "max_recon_err_dbfs": -41.0,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": false,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 81.91,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 16.38,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": false
+          }
+        },
+        "forty-six-and-2__loud_climax": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_asym_probe/full.flac",
+              "size_mb": 6.236,
+              "rms_dbfs": -12.66,
+              "peak_dbfs": -2.18,
+              "true_peak_dbtp": -2.08,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.77,
+                "120-500Hz": -19.45,
+                "500-2kHz": -21.14,
+                "2k-6kHz": -21.33,
+                "6k-20kHz": -31.69
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_asym_probe/bass.flac",
+              "size_mb": 2.34,
+              "rms_dbfs": -17.12,
+              "peak_dbfs": -7.21,
+              "true_peak_dbtp": -7.2,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.97,
+                "120-500Hz": -22.75,
+                "500-2kHz": -65.46,
+                "2k-6kHz": -92.51,
+                "6k-20kHz": -108.82
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_asym_probe/no_bass.flac",
+              "size_mb": 6.243,
+              "rms_dbfs": -15.17,
+              "peak_dbfs": -1.05,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.04,
+                "120-500Hz": -24.21,
+                "500-2kHz": -21.2,
+                "2k-6kHz": -21.36,
+                "6k-20kHz": -31.69
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_asym_probe/drums.flac",
+              "size_mb": 5.731,
+              "rms_dbfs": -18.79,
+              "peak_dbfs": -2.29,
+              "true_peak_dbtp": -2.11,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -20.22,
+                "120-500Hz": -29.43,
+                "500-2kHz": -38.15,
+                "2k-6kHz": -36.64,
+                "6k-20kHz": -35.8
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_asym_probe/no_drums.flac",
+              "size_mb": 5.652,
+              "rms_dbfs": -14.19,
+              "peak_dbfs": -2.51,
+              "true_peak_dbtp": -2.5,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.77,
+                "120-500Hz": -20.25,
+                "500-2kHz": -21.37,
+                "2k-6kHz": -21.96,
+                "6k-20kHz": -34.95
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_asym_probe/guitar.flac",
+              "size_mb": 4.924,
+              "rms_dbfs": -19.65,
+              "peak_dbfs": -4.28,
+              "true_peak_dbtp": -4.27,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -38.77,
+                "120-500Hz": -27.07,
+                "500-2kHz": -26.31,
+                "2k-6kHz": -22.95,
+                "6k-20kHz": -60.27
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/forty-six-and-2__loud_climax/blend_asym_probe/no_guitar.flac",
+              "size_mb": 6.086,
+              "rms_dbfs": -14.19,
+              "peak_dbfs": -1.42,
+              "true_peak_dbtp": -1.38,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -15.93,
+                "120-500Hz": -21.18,
+                "500-2kHz": -23.35,
+                "2k-6kHz": -30.27,
+                "6k-20kHz": -31.8
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -2.2479,
+            "global_tp_before_dbtp": 0.42,
+            "shared_gain_db": -1.4314,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -31.24,
+              "guitar": -67.37,
+              "drums": -42.17
+            },
+            "max_recon_err_dbfs": -31.24,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": false,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 168.74,
+            "peak_vram_gb": 6.66,
+            "projected_6min_min": 33.75,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": false
+          }
+        },
+        "periphery-marigold__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_asym_probe/full.flac",
+              "size_mb": 5.626,
+              "rms_dbfs": -12.06,
+              "peak_dbfs": -3.33,
+              "true_peak_dbtp": -2.65,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.24,
+                "120-500Hz": -19.74,
+                "500-2kHz": -19.15,
+                "2k-6kHz": -22.39,
+                "6k-20kHz": -28.83
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_asym_probe/bass.flac",
+              "size_mb": 2.004,
+              "rms_dbfs": -21.03,
+              "peak_dbfs": -11.44,
+              "true_peak_dbtp": -11.44,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.11,
+                "120-500Hz": -28.63,
+                "500-2kHz": -57.0,
+                "2k-6kHz": -73.28,
+                "6k-20kHz": -111.51
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_asym_probe/no_bass.flac",
+              "size_mb": 5.623,
+              "rms_dbfs": -12.91,
+              "peak_dbfs": -1.11,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.26,
+                "120-500Hz": -21.06,
+                "500-2kHz": -19.28,
+                "2k-6kHz": -22.49,
+                "6k-20kHz": -28.83
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_asym_probe/drums.flac",
+              "size_mb": 5.124,
+              "rms_dbfs": -18.66,
+              "peak_dbfs": -2.29,
+              "true_peak_dbtp": -2.19,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.36,
+                "120-500Hz": -27.07,
+                "500-2kHz": -40.12,
+                "2k-6kHz": -36.14,
+                "6k-20kHz": -34.77
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_asym_probe/no_drums.flac",
+              "size_mb": 5.314,
+              "rms_dbfs": -13.57,
+              "peak_dbfs": -1.2,
+              "true_peak_dbtp": -1.12,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -21.79,
+                "120-500Hz": -21.11,
+                "500-2kHz": -19.35,
+                "2k-6kHz": -23.43,
+                "6k-20kHz": -31.66
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_asym_probe/guitar.flac",
+              "size_mb": 4.25,
+              "rms_dbfs": -18.44,
+              "peak_dbfs": -4.61,
+              "true_peak_dbtp": -4.5,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -41.38,
+                "120-500Hz": -26.88,
+                "500-2kHz": -24.3,
+                "2k-6kHz": -26.41,
+                "6k-20kHz": -54.95
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/periphery-marigold__loud/blend_asym_probe/no_guitar.flac",
+              "size_mb": 5.52,
+              "rms_dbfs": -14.35,
+              "peak_dbfs": -1.12,
+              "true_peak_dbtp": -1.11,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.38,
+                "120-500Hz": -22.19,
+                "500-2kHz": -22.15,
+                "2k-6kHz": -27.58,
+                "6k-20kHz": -28.99
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 2.32,
+            "shared_gain_db": -3.3304,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -39.99,
+              "guitar": -38.34,
+              "drums": -41.17
+            },
+            "max_recon_err_dbfs": -38.34,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": false,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 72.98,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 17.52,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": false
+          }
+        },
+        "daft-punk-get-lucky__loud": {
+          "mixes": {
+            "full": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_asym_probe/full.flac",
+              "size_mb": 5.253,
+              "rms_dbfs": -13.84,
+              "peak_dbfs": -3.0,
+              "true_peak_dbtp": -2.36,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.12,
+                "120-500Hz": -19.5,
+                "500-2kHz": -19.86,
+                "2k-6kHz": -28.75,
+                "6k-20kHz": -31.58
+              }
+            },
+            "bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_asym_probe/bass.flac",
+              "size_mb": 1.681,
+              "rms_dbfs": -20.46,
+              "peak_dbfs": -3.73,
+              "true_peak_dbtp": -3.72,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.18,
+                "120-500Hz": -25.52,
+                "500-2kHz": -63.45,
+                "2k-6kHz": -107.58,
+                "6k-20kHz": -111.12
+              }
+            },
+            "no_bass": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_asym_probe/no_bass.flac",
+              "size_mb": 5.261,
+              "rms_dbfs": -15.2,
+              "peak_dbfs": -1.08,
+              "true_peak_dbtp": -1.01,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.26,
+                "120-500Hz": -21.07,
+                "500-2kHz": -19.87,
+                "2k-6kHz": -28.75,
+                "6k-20kHz": -31.58
+              }
+            },
+            "drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_asym_probe/drums.flac",
+              "size_mb": 4.799,
+              "rms_dbfs": -18.43,
+              "peak_dbfs": -1.27,
+              "true_peak_dbtp": -1.27,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -19.29,
+                "120-500Hz": -29.44,
+                "500-2kHz": -37.17,
+                "2k-6kHz": -36.56,
+                "6k-20kHz": -33.56
+              }
+            },
+            "no_drums": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_asym_probe/no_drums.flac",
+              "size_mb": 4.781,
+              "rms_dbfs": -16.06,
+              "peak_dbfs": -1.36,
+              "true_peak_dbtp": -1.35,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -22.08,
+                "120-500Hz": -20.08,
+                "500-2kHz": -20.04,
+                "2k-6kHz": -30.17,
+                "6k-20kHz": -37.51
+              }
+            },
+            "guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_asym_probe/guitar.flac",
+              "size_mb": 2.531,
+              "rms_dbfs": -30.88,
+              "peak_dbfs": -7.88,
+              "true_peak_dbtp": -7.82,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -68.25,
+                "120-500Hz": -32.8,
+                "500-2kHz": -37.44,
+                "2k-6kHz": -37.23,
+                "6k-20kHz": -87.51
+              }
+            },
+            "no_guitar": {
+              "path": "/home/mito/.local/share/bias-stems/benchmarks/wayfinder-124/shootout/renders/round3a_blends/daft-punk-get-lucky__loud/blend_asym_probe/no_guitar.flac",
+              "size_mb": 5.228,
+              "rms_dbfs": -14.39,
+              "peak_dbfs": -1.71,
+              "true_peak_dbtp": -1.68,
+              "clips": 0,
+              "band_rms_dbfs": {
+                "20-120Hz": -17.14,
+                "120-500Hz": -21.03,
+                "500-2kHz": -20.43,
+                "2k-6kHz": -31.48,
+                "6k-20kHz": -31.59
+              }
+            }
+          },
+          "gates": {
+            "pre_scale_db": -3.0,
+            "global_tp_before_dbtp": 1.99,
+            "shared_gain_db": -2.9974,
+            "per_file_gain_mismatch_db": 0.0,
+            "max_true_peak_dbtp": -1.01,
+            "total_clips": 0,
+            "recon_err_dbfs": {
+              "bass": -35.95,
+              "guitar": -29.93,
+              "drums": -39.59
+            },
+            "max_recon_err_dbfs": -29.93,
+            "lags": {
+              "bass": 0,
+              "guitar": 0,
+              "drums": 0
+            },
+            "max_abs_lag": 0,
+            "res4": null,
+            "gate1_true_peak_ok": true,
+            "gate2_complement_ok": false,
+            "gate3_uniform_gain_ok": true,
+            "elapsed_s": 77.46,
+            "peak_vram_gb": 6.562,
+            "projected_6min_min": 18.59,
+            "gate4_vram_ok": true,
+            "gate5_runtime_ok": true,
+            "all_gates_ok": false
+          }
+        }
+      },
+      "median_projected_6min_min": 18.05
+    }
+  }
+}

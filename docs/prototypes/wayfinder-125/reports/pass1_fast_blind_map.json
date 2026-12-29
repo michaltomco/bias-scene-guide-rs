@@ -1,0 +1,82 @@
+{
+  "round_id": "pass1_fast",
+  "title": "Round 2B \u2014 Pass 1 Fast Modes (4 Instruments)",
+  "seed": 1253,
+  "instruments": [
+    "bass",
+    "guitar",
+    "vocals",
+    "drums"
+  ],
+  "clips": [
+    "pneuma__loud_climax",
+    "pneuma__ambient_bridge",
+    "forty-six-and-2__loud_climax",
+    "periphery-marigold__loud",
+    "daft-punk-get-lucky__loud",
+    "john-mayer-neon__loud",
+    "the-weeknd-blinding-lights__loud"
+  ],
+  "option_slots": [
+    "opt_1",
+    "opt_2",
+    "opt_3"
+  ],
+  "candidates": [
+    {
+      "id": "fast0_current_dsp",
+      "label": "Fast-0: Current Fast (Viperx -> SubRoformer -> SW, ov=2) + DSP",
+      "tier": "fast",
+      "is_raw_control": false
+    },
+    {
+      "id": "fast1_vocal_scrub",
+      "label": "Fast-1: 2-Model Vocal-Scrub (Big Beta 6X -> SW, ov=2) + DSP",
+      "tier": "fast",
+      "is_raw_control": false
+    },
+    {
+      "id": "fast2_direct_sw",
+      "label": "Fast-2: 1-Model Direct Full-Mix (SW only, ov=2) + DSP",
+      "tier": "fast",
+      "is_raw_control": false
+    }
+  ],
+  "per_clip_slot_to_candidate": {
+    "pneuma__loud_climax": {
+      "opt_1": "fast1_vocal_scrub",
+      "opt_2": "fast0_current_dsp",
+      "opt_3": "fast2_direct_sw"
+    },
+    "pneuma__ambient_bridge": {
+      "opt_1": "fast1_vocal_scrub",
+      "opt_2": "fast0_current_dsp",
+      "opt_3": "fast2_direct_sw"
+    },
+    "forty-six-and-2__loud_climax": {
+      "opt_1": "fast2_direct_sw",
+      "opt_2": "fast0_current_dsp",
+      "opt_3": "fast1_vocal_scrub"
+    },
+    "periphery-marigold__loud": {
+      "opt_1": "fast2_direct_sw",
+      "opt_2": "fast1_vocal_scrub",
+      "opt_3": "fast0_current_dsp"
+    },
+    "daft-punk-get-lucky__loud": {
+      "opt_1": "fast2_direct_sw",
+      "opt_2": "fast0_current_dsp",
+      "opt_3": "fast1_vocal_scrub"
+    },
+    "john-mayer-neon__loud": {
+      "opt_1": "fast1_vocal_scrub",
+      "opt_2": "fast0_current_dsp",
+      "opt_3": "fast2_direct_sw"
+    },
+    "the-weeknd-blinding-lights__loud": {
+      "opt_1": "fast2_direct_sw",
+      "opt_2": "fast1_vocal_scrub",
+      "opt_3": "fast0_current_dsp"
+    }
+  }
+}

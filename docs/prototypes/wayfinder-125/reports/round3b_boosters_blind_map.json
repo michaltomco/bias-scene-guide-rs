@@ -1,0 +1,78 @@
+{
+  "round_id": "round3b_boosters",
+  "title": "Round 3B \u2014 Pass 2 Inference Booster Ablations",
+  "seed": 1255,
+  "instruments": [
+    "bass",
+    "guitar",
+    "drums"
+  ],
+  "clips": [
+    "pneuma__loud_climax",
+    "periphery-marigold__loud"
+  ],
+  "option_slots": [
+    "opt_1",
+    "opt_2",
+    "opt_3",
+    "opt_4",
+    "opt_5",
+    "opt_6"
+  ],
+  "candidates": [
+    {
+      "id": "boost0_base_ov4",
+      "label": "Base: overlap=4, no TTA, bigshifts=1, sub=bf16",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "boost1_ov8",
+      "label": "Booster: overlap=8 (all Stage 2 & 3 models)",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "boost2_tta",
+      "label": "Booster: use_tta=True (3x L/R + polarity)",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "boost3_bigshifts2",
+      "label": "Booster: bigshifts=2 (2x cyclic shift)",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "boost4_sub_fp16",
+      "label": "Precision: sub_roformer_4stem float16",
+      "tier": "sota",
+      "is_raw_control": false
+    },
+    {
+      "id": "boost5_sub_fp32",
+      "label": "Precision: sub_roformer_4stem float32 (no AMP)",
+      "tier": "sota",
+      "is_raw_control": false
+    }
+  ],
+  "per_clip_slot_to_candidate": {
+    "pneuma__loud_climax": {
+      "opt_1": "boost4_sub_fp16",
+      "opt_2": "boost0_base_ov4",
+      "opt_3": "boost5_sub_fp32",
+      "opt_4": "boost1_ov8",
+      "opt_5": "boost2_tta",
+      "opt_6": "boost3_bigshifts2"
+    },
+    "periphery-marigold__loud": {
+      "opt_1": "boost2_tta",
+      "opt_2": "boost4_sub_fp16",
+      "opt_3": "boost0_base_ov4",
+      "opt_4": "boost1_ov8",
+      "opt_5": "boost5_sub_fp32",
+      "opt_6": "boost3_bigshifts2"
+    }
+  }
+}

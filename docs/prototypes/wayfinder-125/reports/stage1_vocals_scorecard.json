@@ -1,0 +1,384 @@
+{
+  "round_id": "stage1_vocals",
+  "clips": {
+    "forty-six-and-2__loud_climax": {
+      "by_instrument": {
+        "vocals": {
+          "opt_1": {
+            "overall": 1,
+            "iso_rating": 2,
+            "no_rating": 2,
+            "clarity": 2,
+            "iso_notes": "bleed",
+            "no_notes": "has some silenced parts where vocals were",
+            "notes": "mid",
+            "bleedless": 2,
+            "fullness": 2
+          },
+          "opt_2": {
+            "overall": 3,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": 3,
+            "iso_notes": "almost no bleed, just some light highhats, good quality",
+            "no_notes": "has more silencing than option 1",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": 1,
+            "iso_rating": 1,
+            "no_rating": 2,
+            "clarity": 3,
+            "iso_notes": "static",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 2
+          },
+          "opt_4": {
+            "overall": 1,
+            "iso_rating": 3,
+            "no_rating": 3,
+            "clarity": 1,
+            "iso_notes": "",
+            "no_notes": "a lot of bleed",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 3
+          },
+          "opt_5": {
+            "overall": 2,
+            "iso_rating": 3,
+            "no_rating": 3,
+            "clarity": 3,
+            "iso_notes": "nice, light high hat bleeds",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 3
+          },
+          "opt_6": {
+            "overall": 1,
+            "iso_rating": 1,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 3,
+            "bleedless": 1
+          },
+          "opt_7": {
+            "overall": 2,
+            "iso_rating": 2,
+            "no_rating": 2,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 2,
+            "bleedless": 2
+          },
+          "opt_8": {
+            "overall": 3,
+            "iso_rating": 4,
+            "no_rating": 2,
+            "clarity": 2,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 2,
+            "bleedless": 4
+          }
+        }
+      },
+      "notes": ""
+    },
+    "my-medicine__loud_chorus": {
+      "by_instrument": {
+        "vocals": {
+          "opt_1": {
+            "overall": 4,
+            "iso_rating": 5,
+            "no_rating": 3,
+            "clarity": 5,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 3,
+            "bleedless": 5
+          },
+          "opt_2": {
+            "overall": 4,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "bleed guitar",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_3": {
+            "overall": 3,
+            "iso_rating": 5,
+            "no_rating": 3,
+            "clarity": 3,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 5,
+            "fullness": 3
+          },
+          "opt_4": {
+            "overall": 3,
+            "iso_rating": 4,
+            "no_rating": 2,
+            "clarity": 2,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 2,
+            "bleedless": 4
+          },
+          "opt_5": {
+            "overall": 2,
+            "iso_rating": 2,
+            "no_rating": 2,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 2
+          },
+          "opt_6": {
+            "overall": 3,
+            "iso_rating": 5,
+            "no_rating": 3,
+            "clarity": 4,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 5,
+            "fullness": 3
+          },
+          "opt_7": {
+            "overall": 4,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": 4,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 3,
+            "fullness": 4
+          },
+          "opt_8": {
+            "overall": 4,
+            "iso_rating": 5,
+            "no_rating": 4,
+            "clarity": 4,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 4,
+            "bleedless": 5
+          }
+        }
+      },
+      "notes": ""
+    },
+    "periphery-marigold__loud": {
+      "by_instrument": {
+        "vocals": {
+          "opt_1": {
+            "overall": 2,
+            "iso_rating": 2,
+            "no_rating": 2,
+            "clarity": 3,
+            "iso_notes": "",
+            "no_notes": "too bass",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 2
+          },
+          "opt_2": {
+            "overall": 4,
+            "iso_rating": 4,
+            "no_rating": 5,
+            "clarity": 4,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 5
+          },
+          "opt_3": {
+            "overall": 4,
+            "iso_rating": 4,
+            "no_rating": 5,
+            "clarity": 4,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 5
+          },
+          "opt_4": {
+            "overall": 1,
+            "iso_rating": 2,
+            "no_rating": 1,
+            "clarity": null,
+            "iso_notes": "bleed",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 1,
+            "bleedless": 2
+          },
+          "opt_5": {
+            "overall": 3,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "static",
+            "notes": "",
+            "fullness": 4,
+            "bleedless": 2
+          },
+          "opt_6": {
+            "overall": 2,
+            "iso_rating": 2,
+            "no_rating": null,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "too much bass",
+            "notes": "",
+            "bleedless": 2
+          },
+          "opt_7": {
+            "overall": 4,
+            "iso_rating": 4,
+            "no_rating": 5,
+            "clarity": 4,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 5
+          },
+          "opt_8": {
+            "overall": 4,
+            "iso_rating": 4,
+            "no_rating": 5,
+            "clarity": 4,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 5
+          }
+        }
+      },
+      "notes": ""
+    },
+    "the-weeknd-blinding-lights__loud": {
+      "by_instrument": {
+        "vocals": {
+          "opt_1": {
+            "overall": null,
+            "iso_rating": 3,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 4,
+            "bleedless": 3
+          },
+          "opt_2": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 4,
+            "bleedless": 1
+          },
+          "opt_3": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 4,
+            "bleedless": 2
+          },
+          "opt_4": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_5": {
+            "overall": null,
+            "iso_rating": 1,
+            "no_rating": 1,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 1,
+            "fullness": 1
+          },
+          "opt_6": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 4,
+            "fullness": 4
+          },
+          "opt_7": {
+            "overall": null,
+            "iso_rating": 4,
+            "no_rating": 4,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "fullness": 4,
+            "bleedless": 4
+          },
+          "opt_8": {
+            "overall": null,
+            "iso_rating": 2,
+            "no_rating": 3,
+            "clarity": null,
+            "iso_notes": "",
+            "no_notes": "",
+            "notes": "",
+            "bleedless": 2,
+            "fullness": 3
+          }
+        }
+      },
+      "notes": ""
+    }
+  }
+}
