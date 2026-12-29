@@ -161,19 +161,19 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         && hx >= TIMELINE_PAD
         && hx <= width - TIMELINE_PAD
     {
-        set_tl_color(cr, pal.playhead, 0.35);
+        set_tl_color(cr, pal.fg, 0.38);
         cr.set_line_width(1.0);
         cr.move_to(hx, BAR_Y - 3.0);
         cr.line_to(hx, BAR_Y + BAR_H + 3.0);
         let _ = cr.stroke();
     }
-    set_tl_color(cr, pal.playhead, 0.98);
+    set_tl_color(cr, pal.fg, 0.96);
     cr.set_line_width(2.0);
     cr.move_to(play_x, BAR_Y - 3.0);
     cr.line_to(play_x, BAR_Y + BAR_H + 3.0);
     let _ = cr.stroke();
     cr.arc(play_x, BAR_Y + BAR_H / 2.0, 4.5, 0.0, 2.0 * PI);
-    set_tl_color(cr, pal.playhead, 1.0);
+    set_tl_color(cr, pal.fg, 1.0);
     let _ = cr.fill_preserve();
     set_tl_color(cr, pal.playhead_rim, 0.9);
     cr.set_line_width(1.2);
