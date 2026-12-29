@@ -146,6 +146,9 @@ fn collapse_bias_presets_dropdown(app: &Rc<RefCell<App>>) {
         if let Some(ref b) = a.shell_ui.bias_preset_btn {
             kit::set_state(b, kit::UiState::Active, false);
         }
+        if let Some(ref ic) = a.shell_ui.bias_preset_chev {
+            ic.set_active(false);
+        }
     }
     notify_dropdown_focus_leave(app, ToolbarDropdown::BiasSound);
 }

@@ -1031,6 +1031,7 @@ pub(super) fn build_player(
     wire_floating_submenu_motion(app, ToolbarDropdown::BiasSound, &bias_presets_menu);
     let bias_presets_scroll = ScrolledWindow::new();
     bias_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    bias_presets_scroll.set_propagate_natural_width(false);
     bias_presets_scroll.set_propagate_natural_height(true);
     bias_presets_scroll.set_max_content_height(210);
     let bias_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
@@ -1167,6 +1168,7 @@ pub(super) fn build_player(
     wire_floating_submenu_motion(app, ToolbarDropdown::BiasSound, &bias_sinks_menu);
     let bias_sinks_scroll = ScrolledWindow::new();
     bias_sinks_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    bias_sinks_scroll.set_propagate_natural_width(false);
     bias_sinks_scroll.set_propagate_natural_height(true);
     bias_sinks_scroll.set_max_content_height(160);
     let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 3);
@@ -1720,10 +1722,12 @@ pub(super) fn build_player(
         a.shell_ui.metro_power_icon = Some(metro_power_icon);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
         a.shell_ui.bias_preset_btn = Some(bias_preset_btn);
+        a.shell_ui.bias_preset_chev = Some(bp_chev);
         a.shell_ui.bias_presets_menu = Some(bias_presets_menu);
         a.shell_ui.bias_presets_scroll = Some(bias_presets_scroll);
         a.shell_ui.bias_sink_toggle_btn = Some(bias_sink_toggle_btn);
         a.shell_ui.bias_sink_toggle_lbl = Some(bias_sink_toggle_lbl);
+        a.shell_ui.bias_sink_chev = Some(bs_chev);
         a.shell_ui.bias_sinks_menu = Some(bias_sinks_menu);
         a.shell_ui.bias_sinks_scroll = Some(bias_sinks_scroll);
         a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);

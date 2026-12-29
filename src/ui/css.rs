@@ -259,6 +259,12 @@ pub(crate) const COMPONENT_CSS: &str = r#"
   background: var(--accent-hi);
   border-color: var(--accent-hi);
 }
+.btn-action.is-active .text-body,
+.btn-action.is-active .text-muted,
+.btn-action.is-active .text-secondary,
+.btn-action.is-active .text-mono {
+  color: var(--on-accent);
+}
 .btn-action:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;

@@ -364,6 +364,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                     if let Some(ref tb) = a.shell_ui.tab_part_toggle_btn {
                         kit::set_state(tb, UiState::Active, false);
                     }
+                    if let Some(ref ic) = a.shell_ui.tab_part_chev {
+                        ic.set_active(false);
+                    }
                 }
                 refresh_tabs_widgets(&app_c);
                 notify_dropdown_focus_leave(&app_c, ToolbarDropdown::TabSettings);
@@ -702,6 +705,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tp_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     tp_scroll.set_overlay_scrolling(true);
     tp_scroll.set_kinetic_scrolling(false);
+    tp_scroll.set_propagate_natural_width(false);
     tp_scroll.set_propagate_natural_height(true);
     tp_scroll.set_max_content_height(180);
     tp_scroll.set_focusable(false);
@@ -941,6 +945,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.shell_ui.tab_parts_menu = Some(tab_parts_menu);
         a.shell_ui.tab_parts_scroll = Some(tp_scroll);
         a.shell_ui.tab_part_toggle_btn = Some(tab_part_toggle_btn);
+        a.shell_ui.tab_part_chev = Some(tp_chev);
         a.shell_ui.tab_part_lbl = Some(tab_part_lbl);
         a.shell_ui.tab_part_tuning_lbl = Some(tab_part_tuning_lbl);
         a.tab_parts_list = Some(tab_parts_list);

@@ -206,27 +206,12 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
         ToolbarDropdown::TabSettings => {
             stop_nudge_repeat(app);
             let a = app.borrow();
-            if let Some(ref m) = a.shell_ui.tab_parts_menu {
-                m.set_visible(false);
-            }
-            if let Some(ref tb) = a.shell_ui.tab_part_toggle_btn {
-                kit::set_state(tb, kit::UiState::Active, false);
-            }
+            set_submenu_active_ui(&a, FloatingSubmenu::TabParts, false);
         }
         ToolbarDropdown::BiasSound => {
             let a = app.borrow();
-            if let Some(ref m) = a.shell_ui.bias_presets_menu {
-                m.set_visible(false);
-            }
-            if let Some(ref tb) = a.shell_ui.bias_preset_btn {
-                kit::set_state(tb, kit::UiState::Active, false);
-            }
-            if let Some(ref m) = a.shell_ui.bias_sinks_menu {
-                m.set_visible(false);
-            }
-            if let Some(ref tb) = a.shell_ui.bias_sink_toggle_btn {
-                kit::set_state(tb, kit::UiState::Active, false);
-            }
+            set_submenu_active_ui(&a, FloatingSubmenu::BiasPresets, false);
+            set_submenu_active_ui(&a, FloatingSubmenu::BiasSinks, false);
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::AudioMix
@@ -682,8 +667,30 @@ fn is_descendant_of_dropdown_submenu(
     })
 }
 
+fn floating_submenu_chev(a: &App, which: FloatingSubmenu) -> Option<kit::IconView> {
+    match which {
+        FloatingSubmenu::BiasPresets => a.shell_ui.bias_preset_chev.clone(),
+        FloatingSubmenu::BiasSinks => a.shell_ui.bias_sink_chev.clone(),
+        FloatingSubmenu::TabParts => a.shell_ui.tab_part_chev.clone(),
+    }
+}
+
+fn set_submenu_active_ui(a: &App, which: FloatingSubmenu, open: bool) {
+    let (btn_opt, menu_opt, _, _) = floating_submenu_widgets(a, which);
+    if let Some(m) = menu_opt {
+        m.set_visible(open);
+    }
+    if let Some(b) = btn_opt {
+        kit::set_state(&b, kit::UiState::Active, open);
+    }
+    if let Some(ic) = floating_submenu_chev(a, which) {
+        ic.set_active(open);
+    }
+}
+
 pub(super) fn position_floating_submenu(
     a: &App,
+    which: FloatingSubmenu,
     menu: &gtk4::Box,
     anchor: &Button,
     scroll: Option<(&ScrolledWindow, i32)>,
@@ -712,11 +719,29 @@ pub(super) fn position_floating_submenu(
         (DROPDOWN_EDGE_PAD as f64, 80.0, 200.0, 28.0)
     };
     let max_ov_w = (ov_w - 2 * DROPDOWN_EDGE_PAD).max(180);
-    let nat_w = menu.measure(Orientation::Horizontal, -1).1;
-    let target_w = (aw.round() as i32).max(nat_w).clamp(180, max_ov_w);
+    let (raw_x, target_w) = match which {
+        FloatingSubmenu::BiasPresets => {
+            if let Some(ref pd) = a.bias_drawer
+                && let Some(pb) = pd.compute_bounds(ov)
+            {
+                let pw = (pb.width().round() as i32).clamp(200, max_ov_w.min(280));
+                (pb.x() as f64, pw)
+            } else {
+                (ax, 268.min(max_ov_w))
+            }
+        }
+        FloatingSubmenu::BiasSinks => {
+            let w = (aw.round() as i32).clamp(180, max_ov_w.min(268));
+            (ax, w)
+        }
+        FloatingSubmenu::TabParts => {
+            let w = (aw.round() as i32).clamp(220, max_ov_w.min(280));
+            (ax, w)
+        }
+    };
     menu.set_size_request(target_w, -1);
 
-    let margin_start = (ax.round() as i32).clamp(
+    let margin_start = (raw_x.round() as i32).clamp(
         DROPDOWN_EDGE_PAD,
         (ov_w - target_w - DROPDOWN_EDGE_PAD).max(DROPDOWN_EDGE_PAD),
     );
@@ -763,14 +788,9 @@ pub(super) fn set_floating_submenu_open(
             let a = app.borrow();
             for sm in FloatingSubmenu::ALL {
                 if sm != which {
-                    let (btn_opt, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
-                    if let Some(m) = menu_opt
-                        && m.is_visible()
-                    {
-                        m.set_visible(false);
-                        if let Some(b) = btn_opt {
-                            kit::set_state(&b, kit::UiState::Active, false);
-                        }
+                    let (_, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
+                    if menu_opt.is_some_and(|m| m.is_visible()) {
+                        set_submenu_active_ui(&a, sm, false);
                         if sm.parent() != which.parent() {
                             to_notify.push(sm.parent());
                         }
@@ -779,9 +799,14 @@ pub(super) fn set_floating_submenu_open(
             }
             let (btn_opt, menu_opt, scroll_opt, max_h) = floating_submenu_widgets(&a, which);
             if let (Some(btn), Some(menu)) = (btn_opt, menu_opt) {
-                menu.set_visible(true);
-                kit::set_state(&btn, kit::UiState::Active, true);
-                position_floating_submenu(&a, &menu, &btn, scroll_opt.as_ref().map(|s| (s, max_h)));
+                set_submenu_active_ui(&a, which, true);
+                position_floating_submenu(
+                    &a,
+                    which,
+                    &menu,
+                    &btn,
+                    scroll_opt.as_ref().map(|s| (s, max_h)),
+                );
             }
         }
         for p in to_notify {
@@ -794,20 +819,21 @@ pub(super) fn set_floating_submenu_open(
             if let (Some(btn), Some(menu)) = (btn_opt, menu_opt)
                 && menu.is_visible()
             {
-                position_floating_submenu(&a, &menu, &btn, scroll_opt.as_ref().map(|s| (s, max_h)));
+                position_floating_submenu(
+                    &a,
+                    which,
+                    &menu,
+                    &btn,
+                    scroll_opt.as_ref().map(|s| (s, max_h)),
+                );
             }
         });
     } else {
         let closed = {
             let a = app.borrow();
-            let (btn_opt, menu_opt, _, _) = floating_submenu_widgets(&a, which);
+            let (_, menu_opt, _, _) = floating_submenu_widgets(&a, which);
             let was_open = menu_opt.as_ref().is_some_and(|m| m.is_visible());
-            if let Some(m) = menu_opt {
-                m.set_visible(false);
-            }
-            if let Some(b) = btn_opt {
-                kit::set_state(&b, kit::UiState::Active, false);
-            }
+            set_submenu_active_ui(&a, which, false);
             was_open
         };
         if closed {
@@ -831,14 +857,9 @@ pub(super) fn close_all_floating_submenus(app: &Rc<RefCell<App>>) -> bool {
     {
         let a = app.borrow();
         for sm in FloatingSubmenu::ALL {
-            let (btn_opt, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
-            if let Some(m) = menu_opt
-                && m.is_visible()
-            {
-                m.set_visible(false);
-                if let Some(b) = btn_opt {
-                    kit::set_state(&b, kit::UiState::Active, false);
-                }
+            let (_, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
+            if menu_opt.is_some_and(|m| m.is_visible()) {
+                set_submenu_active_ui(&a, sm, false);
                 closed_parents.push(sm.parent());
             }
         }
@@ -856,7 +877,7 @@ pub(super) fn reposition_open_floating_submenus(a: &App) {
         if let (Some(btn), Some(menu)) = (btn_opt, menu_opt)
             && menu.is_visible()
         {
-            position_floating_submenu(a, &menu, &btn, scroll_opt.as_ref().map(|s| (s, max_h)));
+            position_floating_submenu(a, sm, &menu, &btn, scroll_opt.as_ref().map(|s| (s, max_h)));
         }
     }
 }

@@ -166,15 +166,18 @@ struct ShellUiWidgets {
     metro_power_icon: Option<kit::IconView>,
     bias_preset_chip: Option<Label>,
     bias_preset_btn: Option<Button>,
+    bias_preset_chev: Option<kit::IconView>,
     bias_presets_menu: Option<gtk4::Box>,
     bias_presets_scroll: Option<ScrolledWindow>,
     bias_sink_toggle_btn: Option<Button>,
     bias_sink_toggle_lbl: Option<Label>,
+    bias_sink_chev: Option<kit::IconView>,
     bias_sinks_menu: Option<gtk4::Box>,
     bias_sinks_scroll: Option<ScrolledWindow>,
     tab_parts_menu: Option<gtk4::Box>,
     tab_parts_scroll: Option<ScrolledWindow>,
     tab_part_toggle_btn: Option<Button>,
+    tab_part_chev: Option<kit::IconView>,
     tab_part_lbl: Option<Label>,
     tab_part_tuning_lbl: Option<Label>,
     compact_overflow_btn: Option<Button>,
@@ -1018,6 +1021,9 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                 }
                 if let Some(ref tb) = a.shell_ui.bias_sink_toggle_btn {
                     kit::set_state(tb, kit::UiState::Active, false);
+                }
+                if let Some(ref ic) = a.shell_ui.bias_sink_chev {
+                    ic.set_active(false);
                 }
                 a.bias_route_worker
                     .request_switch_output(target_sink.clone(), true, true);
