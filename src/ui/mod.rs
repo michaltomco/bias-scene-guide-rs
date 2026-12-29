@@ -2412,15 +2412,10 @@ fn render_song_info(
         }
     }
     // Mount floating sub-menus AFTER parent popovers so they stack above them in Z-order.
-    for menu in [
-        app.borrow().shell_ui.bias_presets_menu.clone(),
-        app.borrow().shell_ui.bias_sinks_menu.clone(),
-        app.borrow().shell_ui.tab_parts_menu.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        configure_floating_dropdown(&card_overlay, &menu, 0, DropdownAlign::Start);
+    for sm in FloatingSubmenu::ALL {
+        if let Some(menu) = floating_submenu_widgets(&app.borrow(), sm).1 {
+            configure_floating_dropdown(&card_overlay, &menu, 0, sm.parent().spec().align);
+        }
     }
 
     {

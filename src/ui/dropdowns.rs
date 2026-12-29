@@ -750,48 +750,34 @@ pub(super) fn position_floating_submenu(
         (DROPDOWN_EDGE_PAD as f64, 80.0, 200.0, 28.0)
     };
     let max_ov_w = (ov_w - 2 * DROPDOWN_EDGE_PAD).max(180);
-    let (raw_x, target_w) = match which {
-        FloatingSubmenu::BiasPresets => {
-            if let Some(ref pd) = a.bias_drawer
-                && let Some(pb) = pd.compute_bounds(ov)
-            {
-                let pw = (pb.width().round() as i32).clamp(200, max_ov_w.min(280));
-                (pb.x() as f64, pw)
-            } else {
-                (ax, 268.min(max_ov_w))
-            }
-        }
-        FloatingSubmenu::BiasSinks => {
-            let w = (aw.round() as i32).clamp(180, max_ov_w.min(268));
-            (ax, w)
-        }
-        FloatingSubmenu::TabParts => {
-            let w = (aw.round() as i32).clamp(220, max_ov_w.min(280));
-            (ax, w)
-        }
+    let align = which.parent().spec().align;
+    let target_w = match which {
+        FloatingSubmenu::BiasPresets => 268.min(max_ov_w),
+        FloatingSubmenu::BiasSinks => (aw.round() as i32).clamp(180, max_ov_w.min(268)),
+        FloatingSubmenu::TabParts => (aw.round() as i32).clamp(240, max_ov_w.min(280)),
     };
     menu.set_size_request(target_w, -1);
 
-    let margin_start = (raw_x.round() as i32).clamp(
-        DROPDOWN_EDGE_PAD,
-        (ov_w - target_w - DROPDOWN_EDGE_PAD).max(DROPDOWN_EDGE_PAD),
+    let (extra_h, min_h, max_h) = scroll.map(|(_, mh)| (16, 80, mh)).unwrap_or((0, 0, ov_h));
+    let pos = compute_floating_dropdown_pos(
+        ax, ay, aw, ah, target_w, ov_w, ov_h, extra_h, min_h, max_h, align,
     );
+    let halign = gtk_halign_for_dropdown(align);
     let margin_top = ((ay + ah + 2.0).round() as i32).max(4);
-    if menu.halign() != Align::Start {
-        menu.set_halign(Align::Start);
+    if menu.halign() != halign {
+        menu.set_halign(halign);
     }
-    if menu.margin_start() != margin_start {
-        menu.set_margin_start(margin_start);
+    if menu.margin_start() != pos.margin_start {
+        menu.set_margin_start(pos.margin_start);
     }
-    if menu.margin_end() != 0 {
-        menu.set_margin_end(0);
+    if menu.margin_end() != pos.margin_end {
+        menu.set_margin_end(pos.margin_end);
     }
     if menu.margin_top() != margin_top {
         menu.set_margin_top(margin_top);
     }
-    if let Some((sw, max_h)) = scroll {
-        let avail_h = (ov_h - margin_top - 16 - 16).clamp(80, max_h);
-        sw.set_max_content_height(avail_h);
+    if let Some((sw, _)) = scroll {
+        sw.set_max_content_height(pos.max_height);
     }
 }
 

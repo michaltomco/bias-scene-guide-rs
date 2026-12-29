@@ -1312,7 +1312,7 @@ pub fn run(
                     reposition_open_toolbar_dropdowns(&app_sub.borrow());
                 });
             }
-            "metronome" => show_toolbar_dropdown(&app, ToolbarDropdown::Metronome, true),
+            "metronome" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Metronome, true),
             "tuner" => show_toolbar_dropdown(&app, ToolbarDropdown::Tuner, true),
             "edit" => show_toolbar_dropdown(&app, ToolbarDropdown::Edit, true),
             "looper" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Looper, true),

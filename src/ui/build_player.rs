@@ -1021,9 +1021,9 @@ pub(super) fn build_player(
             body: Some("Click to choose a preset or preset set for this song"),
         },
     );
-    bias_ctrl_row.append(&bias_power_btn);
-    bias_ctrl_row.append(&bias_win_btn);
     bias_ctrl_row.append(&bias_preset_btn);
+    bias_ctrl_row.append(&bias_win_btn);
+    bias_ctrl_row.append(&bias_power_btn);
     bias_frame.zone_1.append(&bias_ctrl_row);
 
     let bias_presets_menu = gtk4::Box::new(Orientation::Vertical, 0);
@@ -1298,10 +1298,10 @@ pub(super) fn build_player(
     let metro_power_icon = metro_power_ib.icon;
     let app_mpw = app.clone();
     metro_power_btn.connect_clicked(move |_| toggle_global_metronome(&app_mpw));
+    metro_vol_row.append(&metro_power_btn);
     metro_vol_row.append(&metro_mute_btn);
     metro_vol_row.append(&metro_scale);
     metro_vol_row.append(&metro_pct);
-    metro_vol_row.append(&metro_power_btn);
     metro_frame.zone_1.append(&metro_vol_row);
 
     let metro_presets_box = gtk4::Box::new(Orientation::Horizontal, 2);
