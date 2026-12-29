@@ -242,8 +242,8 @@ pub(super) struct RecallUiState {
     pub(super) toast_lbl: Option<Label>,
     pub(super) toast_undo_btn: Option<Button>,
     // Settings drawer widget handles
-    pub(super) settings_enable_chk: Option<CheckButton>,
-    pub(super) settings_dur_btns: Vec<(u16, Button)>,
+    pub(super) settings_enable_sw: Option<kit::SwitchRow>,
+    pub(super) settings_dur_seg: Option<kit::SegmentedGroup<u16>>,
     pub(super) settings_dir_entry: Option<Entry>,
 }
 
@@ -322,8 +322,8 @@ impl RecallUiState {
             toast_box: None,
             toast_lbl: None,
             toast_undo_btn: None,
-            settings_enable_chk: None,
-            settings_dur_btns: Vec::new(),
+            settings_enable_sw: None,
+            settings_dur_seg: None,
             settings_dir_entry: None,
         }
     }
@@ -800,13 +800,8 @@ impl RecallUiState {
 }
 
 pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: &gtk4::Box) {
-    let sep = gtk4::Box::new(Orientation::Horizontal, 0);
-    sep.add_css_class("settings-sep");
-    container.append(&sep);
-
-    let hdr = Label::builder().label("RECALL BUFFER").xalign(0.0).build();
-    hdr.add_css_class("edit-hdr");
-    container.append(&hdr);
+    let ctx = app.borrow().kit_ctx();
+    container.append(&kit::section_header("RECALL BUFFER"));
 
     let (init_enabled, init_dur, init_dir) = {
         let a = app.borrow();
@@ -817,75 +812,68 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
         )
     };
 
-    let enable_chk = CheckButton::with_label("Enable Recall Buffer");
-    enable_chk.add_css_class("rec-toggle-chk");
-    enable_chk.set_active(init_enabled);
-    enable_chk.set_focusable(false);
     let app_ec = app.clone();
-    enable_chk.connect_toggled(move |chk| {
-        let on = chk.is_active();
-        let (should_close, follow) = {
-            let mut a = app_ec.borrow_mut();
-            if a.recall.syncing_settings || a.recall.enabled == on {
-                return;
-            }
-            a.recall.enabled = on;
-            a.recall.engine.set_enabled(on);
-            let follow = if !on {
-                let (_, follow) =
-                    dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
-                a.recall.snapshot = None;
-                follow
-            } else {
-                PlaybackFollowUps::default()
+    let enable_sw = kit::switch_row(
+        "Enable Recall Buffer",
+        init_enabled,
+        None,
+        &ctx,
+        move |on| {
+            let (should_close, follow) = {
+                let mut a = app_ec.borrow_mut();
+                if a.recall.syncing_settings || a.recall.enabled == on {
+                    return;
+                }
+                a.recall.enabled = on;
+                a.recall.engine.set_enabled(on);
+                let follow = if !on {
+                    let (_, follow) =
+                        dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
+                    a.recall.snapshot = None;
+                    follow
+                } else {
+                    PlaybackFollowUps::default()
+                };
+                (!on && a.dropdowns.is_open(ToolbarDropdown::Recall), follow)
             };
-            (!on && a.dropdowns.is_open(ToolbarDropdown::Recall), follow)
-        };
-        run_playback_followups(&app_ec, follow);
-        if should_close {
-            set_toolbar_dropdown_open(&app_ec, ToolbarDropdown::Recall, false);
-        }
-        refresh_recall_ui(&app_ec.borrow());
-        schedule_prefs_save(&app_ec, true);
-    });
-    container.append(&enable_chk);
+            run_playback_followups(&app_ec, follow);
+            if should_close {
+                set_toolbar_dropdown_open(&app_ec, ToolbarDropdown::Recall, false);
+            }
+            refresh_recall_ui(&app_ec.borrow());
+            schedule_prefs_save(&app_ec, true);
+        },
+    );
+    container.append(&enable_sw.row);
 
-    let dur_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    dur_row.set_homogeneous(true);
-    let mut dur_btns = Vec::new();
-    for mins in DURATION_PRESETS_MINS {
-        let b = Button::with_label(&format!("{mins}m"));
-        b.add_css_class("width-preset");
-        if mins == init_dur {
-            b.add_css_class("width-preset-on");
-        }
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        let app_db = app.clone();
-        b.connect_clicked(move |_| {
+    let app_db = app.clone();
+    let dur_seg = kit::segmented_group(
+        &[
+            (DURATION_PRESETS_MINS[0], "2m", None),
+            (DURATION_PRESETS_MINS[1], "5m", None),
+            (DURATION_PRESETS_MINS[2], "10m", None),
+        ],
+        init_dur,
+        &ctx,
+        move |mins| {
             {
                 let mut a = app_db.borrow_mut();
                 let norm = a.recall.engine.set_duration_mins(mins);
                 a.recall.duration_mins = norm;
             }
-            refresh_recall_settings_widgets(&app_db.borrow());
             refresh_recall_ui(&app_db.borrow());
             schedule_prefs_save(&app_db, true);
-        });
-        dur_row.append(&b);
-        dur_btns.push((mins, b));
-    }
-    container.append(&dur_row);
+        },
+    );
+    container.append(&dur_seg.widget);
 
-    let dir_hdr = Label::builder()
-        .label("RECALL EXPORT DIR")
-        .xalign(0.0)
-        .build();
-    dir_hdr.add_css_class("edit-hdr");
-    container.append(&dir_hdr);
+    container.append(&kit::section_header("RECALL EXPORT DIR"));
 
+    let dir_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    dir_row.set_valign(Align::Center);
     let dir_entry = Entry::new();
-    dir_entry.add_css_class("tab-setup-entry");
+    kit::add_class(&dir_entry, kit::UiClass::Input);
+    dir_entry.set_hexpand(true);
     dir_entry.set_placeholder_text(Some("~/Documents/BIAS-FX2/recalls"));
     dir_entry.set_text(&init_dir);
     let app_de = app.clone();
@@ -904,22 +892,46 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
             schedule_prefs_save(&app_de, false);
         }
     });
-    container.append(&dir_entry);
+    let browse_btn = kit::icon_btn(
+        icons::UiIcon::Folder,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Choose export folder",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    browse_btn.button.set_focusable(false);
+    browse_btn.button.set_focus_on_click(false);
+    let app_br = app.clone();
+    let dir_entry_br = dir_entry.clone();
+    browse_btn.button.connect_clicked(move |_| {
+        let win = app_br.borrow().win.clone();
+        let dialog = FileDialog::builder()
+            .title("Choose Recall Export Folder")
+            .build();
+        let entry_c = dir_entry_br.clone();
+        let app_c = app_br.clone();
+        dialog.select_folder(Some(&win), gtk4::gio::Cancellable::NONE, move |res| {
+            if let Ok(file) = res
+                && let Some(path) = file.path()
+            {
+                let path_str = path.to_string_lossy().to_string();
+                entry_c.set_text(&path_str);
+                app_c.borrow_mut().recall.export_dir = path_str;
+                schedule_prefs_save(&app_c, true);
+            }
+        });
+    });
+    dir_row.append(&dir_entry);
+    dir_row.append(&browse_btn.button);
+    container.append(&dir_row);
 
     let mut a = app.borrow_mut();
-    a.recall.settings_enable_chk = Some(enable_chk);
-    a.recall.settings_dur_btns = dur_btns;
+    a.recall.settings_enable_sw = Some(enable_sw);
+    a.recall.settings_dur_seg = Some(dur_seg);
     a.recall.settings_dir_entry = Some(dir_entry);
-}
-
-fn refresh_recall_settings_widgets(a: &App) {
-    for (mins, btn) in &a.recall.settings_dur_btns {
-        if *mins == a.recall.duration_mins {
-            btn.add_css_class("width-preset-on");
-        } else {
-            btn.remove_css_class("width-preset-on");
-        }
-    }
 }
 
 pub(super) fn refresh_recall_btn(a: &App) {
