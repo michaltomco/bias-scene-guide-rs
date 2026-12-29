@@ -106,7 +106,12 @@ pub(super) fn toolbar_dropdown_widgets(
         ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
         ToolbarDropdown::Looper => (a.loop_btn.clone(), a.loop_drawer.clone()),
-        ToolbarDropdown::Practice => (a.practice_btn.clone(), a.practice_drawer.clone()),
+        ToolbarDropdown::Practice => (
+            a.practice_rec_btn
+                .clone()
+                .or_else(|| a.practice_btn.clone()),
+            a.practice_drawer.clone(),
+        ),
         ToolbarDropdown::PracticeHub => (a.licks.hub_btn.clone(), a.licks.hub_drawer.clone()),
         ToolbarDropdown::Recall => (a.recall.pill_btn.clone(), a.recall.drawer.clone()),
         ToolbarDropdown::AppSettings => (a.app_settings_btn.clone(), a.app_settings_drawer.clone()),

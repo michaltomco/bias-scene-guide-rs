@@ -13,7 +13,6 @@ mod licks;
 mod looper;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod playlists_tab;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod practice_rec;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recall;
@@ -636,17 +635,19 @@ pub struct App {
     practice_bias_banner: Option<gtk4::Box>,
     practice_pass_pills_box: Option<gtk4::Box>,
     practice_new_pass_btn: Option<Button>,
-    practice_clear_btn: Option<Button>,
+    practice_new_pass_lbl: Option<Label>,
+    practice_clear_btn: Option<kit::ConfirmButton>,
     practice_empty_lbl: Option<Label>,
     practice_plots_box: Option<gtk4::Box>,
     practice_waveform_da: Option<DrawingArea>,
     practice_lollipop_da: Option<DrawingArea>,
     practice_overview_da: Option<DrawingArea>,
     practice_review_btn: Option<Button>,
-    practice_solo_mix_btn: Option<Button>,
-    practice_solo_both_btn: Option<Button>,
-    practice_solo_rec_btn: Option<Button>,
+    practice_review_icon: Option<kit::IconView>,
+    practice_review_lbl: Option<Label>,
+    practice_solo_group: Option<kit::SegmentedGroup<crate::practice_rec::SoloMode>>,
     practice_mute_rec_btn: Option<Button>,
+    practice_mute_rec_icon: Option<kit::IconView>,
     practice_ab_mix_lbl: Option<Label>,
     practice_ab_scale: Option<Scale>,
     practice_lat_val_lbl: Option<Label>,
@@ -2412,7 +2413,20 @@ fn render_song_info(
         let drawer = toolbar_dropdown_widgets(&app.borrow(), dd).1;
         if let Some(d) = drawer {
             let spec = dd.spec();
-            configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align);
+            if OverlayId::from_toolbar_dropdown(dd).tier()
+                == crate::toolbar_dropdowns::OverlayTier::Tier2Sheet
+            {
+                d.set_halign(gtk_halign_for_dropdown(spec.align));
+                d.set_valign(Align::Start);
+                if spec.width > 0 {
+                    d.set_size_request(spec.width, -1);
+                }
+                d.set_visible(false);
+                card_overlay.add_overlay(&d);
+                card_overlay.set_measure_overlay(&d, false);
+            } else {
+                configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align);
+            }
         }
     }
     // Mount floating sub-menus AFTER parent popovers so they stack above them in Z-order.
