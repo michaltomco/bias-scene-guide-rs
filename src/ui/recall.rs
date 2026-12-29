@@ -130,18 +130,6 @@ fn refresh_ctx_chip(
     }
 }
 
-pub(super) fn format_recall_pill_label(status: RecallStatus, duration_s: f64) -> String {
-    let ts = fmt_time(duration_s);
-    match status {
-        RecallStatus::Capturing => format!("● {ts}"),
-        RecallStatus::Idle => format!("⏸ {ts} · Idle"),
-        RecallStatus::Paused => format!("⏸ {ts} · Paused"),
-        RecallStatus::SuppressedReamp => format!("⏸ {ts} · Re-amp"),
-        RecallStatus::NoBias => "⊘ No BIAS".to_string(),
-        RecallStatus::Empty => "○ 0:00".to_string(),
-    }
-}
-
 pub(super) fn format_frozen_badge_label(snapshot_dur_s: f64, live_added_s: u64) -> String {
     let ts = fmt_time(snapshot_dur_s);
     if live_added_s > 0 {
@@ -213,6 +201,7 @@ pub(super) struct RecallUiState {
     pub(super) syncing_settings: bool,
     // Header & popover widget handles (replaced on song layout rebuilds)
     pub(super) pill_btn: Option<Button>,
+    pub(super) pill_icon: Option<kit::IconView>,
     pub(super) drawer: Option<gtk4::Box>,
     pub(super) refresh_badge_btn: Option<Button>,
     pub(super) pause_btn: Option<Button>,
@@ -294,6 +283,7 @@ impl RecallUiState {
             drag_orig_end: 0.0,
             syncing_settings: false,
             pill_btn: None,
+            pill_icon: None,
             drawer: None,
             refresh_badge_btn: None,
             pause_btn: None,
@@ -362,18 +352,26 @@ impl RecallUiState {
     }
 }
 
-pub(super) fn build_recall_pill(app: &Rc<RefCell<App>>) -> Button {
-    let btn = Button::with_label("○ 0:00");
-    btn.add_css_class("recall-pill");
-    btn.set_valign(Align::Center);
-    btn.set_focusable(false);
-    btn.set_focus_on_click(false);
-    btn.set_tooltip_text(Some("Recall Buffer (wet post-BIAS FX 2)"));
+pub(super) fn build_recall_pill(app: &Rc<RefCell<App>>) -> (Button, kit::IconView) {
+    let ctx = app.borrow().kit_ctx();
+    let ib = kit::icon_btn(
+        crate::icons::UiIcon::Recall,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Recall Buffer",
+            shortcut: None,
+            body: Some("Rewind & capture recent wet BIAS FX 2 audio"),
+        },
+        &ctx,
+    );
+    ib.button.set_valign(Align::Center);
+    ib.button.set_focusable(false);
+    ib.button.set_focus_on_click(false);
     let app_c = app.clone();
-    btn.connect_clicked(move |_| {
+    ib.button.connect_clicked(move |_| {
         click_toggle_toolbar_dropdown(&app_c, ToolbarDropdown::Recall);
     });
-    btn
+    (ib.button, ib.icon)
 }
 
 pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallDrawerWidgets) {
@@ -764,10 +762,12 @@ impl RecallUiState {
     pub(super) fn attach_header_widgets(
         &mut self,
         pill_btn: Button,
+        pill_icon: kit::IconView,
         drawer: gtk4::Box,
         w: RecallDrawerWidgets,
     ) {
         self.pill_btn = Some(pill_btn);
+        self.pill_icon = Some(pill_icon);
         self.drawer = Some(drawer);
         self.refresh_badge_btn = Some(w.refresh_badge_btn);
         self.pause_btn = Some(w.pause_btn);
@@ -942,23 +942,11 @@ pub(super) fn refresh_recall_btn(a: &App) {
     if !a.recall.enabled {
         return;
     }
-    let snap = a.recall.engine.ui_snapshot();
-    btn.set_label(&format_recall_pill_label(snap.status, snap.duration_s));
     btn.set_sensitive(!a.rec_running());
-
-    btn.remove_css_class("recall-pill-open");
-    btn.remove_css_class("recall-pill-paused");
-    btn.remove_css_class("recall-pill-bias-off");
-    if a.dropdowns.is_open(ToolbarDropdown::Recall) {
-        btn.add_css_class("recall-pill-open");
-    } else {
-        match snap.status {
-            RecallStatus::NoBias => btn.add_css_class("recall-pill-bias-off"),
-            RecallStatus::Idle | RecallStatus::Paused | RecallStatus::SuppressedReamp => {
-                btn.add_css_class("recall-pill-paused");
-            }
-            RecallStatus::Capturing | RecallStatus::Empty => {}
-        }
+    let open = a.dropdowns.is_open(ToolbarDropdown::Recall);
+    kit::set_state(btn, kit::UiState::Open, open);
+    if let Some(ref ic) = a.recall.pill_icon {
+        ic.set_active(open);
     }
 }
 
@@ -1942,28 +1930,6 @@ mod tests {
 
     #[test]
     fn recall_pill_and_frozen_badge_labels_match_spec() {
-        assert_eq!(
-            format_recall_pill_label(RecallStatus::Capturing, 252.0),
-            "● 4:12"
-        );
-        assert_eq!(
-            format_recall_pill_label(RecallStatus::Idle, 252.0),
-            "⏸ 4:12 · Idle"
-        );
-        assert_eq!(
-            format_recall_pill_label(RecallStatus::Paused, 252.0),
-            "⏸ 4:12 · Paused"
-        );
-        assert_eq!(
-            format_recall_pill_label(RecallStatus::SuppressedReamp, 252.0),
-            "⏸ 4:12 · Re-amp"
-        );
-        assert_eq!(
-            format_recall_pill_label(RecallStatus::NoBias, 252.0),
-            "⊘ No BIAS"
-        );
-        assert_eq!(format_recall_pill_label(RecallStatus::Empty, 0.0), "○ 0:00");
-
         assert_eq!(format_frozen_badge_label(252.0, 0), "FROZEN 4:12");
         assert_eq!(
             format_frozen_badge_label(252.0, 14),

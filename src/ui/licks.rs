@@ -96,7 +96,6 @@ pub(super) struct LickModeState {
     pub(super) header_lick_box: Option<gtk4::Box>,
     pub(super) header_lick_title: Option<Label>,
     pub(super) header_return_btn: Option<Button>,
-    pub(super) mix_bar: Option<gtk4::Box>,
     pub(super) info_strip: Option<gtk4::Box>,
     pub(super) info_meta_box: Option<gtk4::Box>,
     pub(super) strip_set_a_btn: Option<Button>,
@@ -164,7 +163,6 @@ impl LickModeState {
             header_lick_box: None,
             header_lick_title: None,
             header_return_btn: None,
-            mix_bar: None,
             info_strip: None,
             info_meta_box: None,
             strip_set_a_btn: None,
@@ -1736,9 +1734,9 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
         }
     }
 
-    // Audio Mix bar <-> single-track Lick info strip (preserving A-B quick controls sibling box)
-    if let Some(ref mix) = a.licks.mix_bar {
-        mix.set_visible(!in_lick);
+    // Audio Mix button <-> single-track Lick info strip (preserving A-B quick controls sibling box)
+    if let Some(ref btn) = a.mix_btn {
+        btn.set_visible(!in_lick);
     }
     if let Some(ref meta) = a.licks.info_meta_box {
         clear_box(meta);

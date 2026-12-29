@@ -507,7 +507,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         mode_btns.insert(mk.to_string(), b);
         mode_icons.insert(mk.to_string(), icon);
     }
-    panel.append(&seg);
 
     // Compact single-track Lick info strip (replaces Audio Mix bar while in Lick Mode)
     let lick_info_strip = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -528,7 +527,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     panel.append(&lick_info_strip);
     {
         let mut a = app.borrow_mut();
-        a.licks.mix_bar = Some(seg.clone());
         a.licks.info_strip = Some(lick_info_strip);
         a.licks.info_meta_box = Some(lick_info_meta_box);
         a.licks.strip_set_a_btn = Some(strip_set_a_btn);
@@ -669,6 +667,43 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     });
     vol_btn.add_controller(vol_sc);
     left_ctrls.append(&vol_btn);
+
+    let (mix_btn, mix_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Audio mix",
+            shortcut: None,
+            body: Some("Solo or mute bass, guitar, vocals & drums"),
+        },
+        20,
+        16,
+        |a| {
+            let mk = a.pb().mix_mode.as_str();
+            let (kind, crossed, _) = mix_icon_spec(mk);
+            let active = mk != "full" || a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
+            (
+                UiIcon::AudioMix {
+                    kind,
+                    crossed,
+                    active,
+                    enabled: true,
+                },
+                active,
+            )
+        },
+        {
+            let app_mc = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_mc, ToolbarDropdown::AudioMix)
+        },
+    );
+    left_ctrls.append(&mix_btn);
+
+    let mix_frame = kit::popover_frame(DropdownAlign::Start, 0);
+    let mix_drawer = mix_frame.root.clone();
+    mix_drawer.set_visible(false);
+    mix_frame.zone_1.append(&seg);
+    wire_toolbar_dropdown_motion(app, ToolbarDropdown::AudioMix, &mix_btn, &mix_drawer);
 
     let sound_frame = kit::popover_frame(DropdownAlign::Start, 220);
     let sound_drawer = sound_frame.root.clone();
@@ -1653,6 +1688,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.play_icon = Some(play_icon);
         a.mode_btns = mode_btns;
         a.mode_icons = mode_icons;
+        a.mix_btn = Some(mix_btn);
+        a.mix_icon = Some(mix_icon);
+        a.mix_drawer = Some(mix_drawer);
         a.timeline = Some(timeline);
         a.tl_hover_lbl = Some(tl_hover_lbl);
         a.player_overlay = Some(player_overlay.clone());

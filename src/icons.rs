@@ -166,22 +166,33 @@ fn draw_practice_hub_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) 
 }
 
 fn draw_recall_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
-    let (cx, cy) = (w / 2.0, h / 2.0);
+    let scale = w.min(h) / 16.0;
+    let _ = cr.save();
+    cr.translate(w / 2.0, h / 2.0);
+    cr.scale(scale, scale);
     set_color(cr, col, 1.0);
-    cr.set_line_width(1.55);
+    cr.set_line_width(1.85);
     cr.set_line_cap(LineCap::Round);
-    cr.set_line_join(LineJoin::Round);
-    let start = -0.75 * PI + 0.42;
-    cr.arc(cx, cy, 5.4, start, 1.25 * PI - 0.12);
+    let r = 5.3;
+    let start = -135.0_f64.to_radians();
+    let end = 145.0_f64.to_radians();
+    cr.arc(0.0, 0.0, r, start, end);
     let _ = cr.stroke();
-    let ax = cx + 5.4 * start.cos();
-    let ay = cy + 5.4 * start.sin();
-    cr.move_to(ax - 2.9, ay + 0.2);
-    cr.line_to(ax, ay);
-    cr.line_to(ax + 0.8, ay - 2.9);
-    let _ = cr.stroke();
-    cr.arc(cx, cy, 1.6, 0.0, 2.0 * PI);
+    let ax = r * start.cos();
+    let ay = r * start.sin();
+    let _ = cr.save();
+    cr.translate(ax, ay);
+    cr.rotate(start - PI / 2.0);
+    cr.move_to(2.8, 0.0);
+    cr.line_to(-2.1, -2.5);
+    cr.line_to(-1.3, 0.0);
+    cr.line_to(-2.1, 2.5);
+    cr.close_path();
     let _ = cr.fill();
+    let _ = cr.restore();
+    cr.arc(0.0, 0.0, 2.25, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    let _ = cr.restore();
 }
 
 fn draw_close_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {

@@ -101,6 +101,7 @@ pub(super) fn toolbar_dropdown_widgets(
         ToolbarDropdown::Metronome => (a.metro_btn.clone(), a.metro_drawer.clone()),
         ToolbarDropdown::Tuner => (a.tuner_btn.clone(), a.tuner_drawer.clone()),
         ToolbarDropdown::Sound => (a.vol_btn.clone(), a.sound_drawer.clone()),
+        ToolbarDropdown::AudioMix => (a.mix_btn.clone(), a.mix_drawer.clone()),
         ToolbarDropdown::Transpose => (a.transpose_btn.clone(), a.transpose_drawer.clone()),
         ToolbarDropdown::BiasSound => (a.bias_btn.clone(), a.bias_drawer.clone()),
         ToolbarDropdown::Edit => (a.edit_btn.clone(), a.edit_drawer.clone()),
@@ -143,6 +144,7 @@ pub(super) fn dropdown_context(a: &App) -> DropdownContext {
 pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: ToolbarDropdown) {
     match which {
         ToolbarDropdown::Sound => refresh_sound_btn_style(a),
+        ToolbarDropdown::AudioMix => refresh_mix_btn(a),
         ToolbarDropdown::Transpose => refresh_transpose_btn_style(a),
         ToolbarDropdown::BiasSound => refresh_bias_btn(a),
         ToolbarDropdown::Metronome => refresh_metro_dropdown_widgets(a),
@@ -200,6 +202,7 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
             flush_prefs_save(app);
         }
         ToolbarDropdown::Sound
+        | ToolbarDropdown::AudioMix
         | ToolbarDropdown::Transpose
         | ToolbarDropdown::BiasSound
         | ToolbarDropdown::Metronome
@@ -258,7 +261,10 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
         ToolbarDropdown::Recall => {
             on_recall_open(app);
         }
-        ToolbarDropdown::Sound | ToolbarDropdown::Transpose | ToolbarDropdown::AppSettings => {}
+        ToolbarDropdown::Sound
+        | ToolbarDropdown::AudioMix
+        | ToolbarDropdown::Transpose
+        | ToolbarDropdown::AppSettings => {}
     }
 }
 

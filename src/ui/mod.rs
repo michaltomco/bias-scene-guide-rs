@@ -453,6 +453,9 @@ pub struct App {
     play_icon: Option<DrawingArea>,
     mode_btns: BTreeMap<String, Button>,
     mode_icons: BTreeMap<String, DrawingArea>,
+    mix_btn: Option<Button>,
+    mix_icon: Option<DrawingArea>,
+    mix_drawer: Option<gtk4::Box>,
     timeline: Option<DrawingArea>,
     tl_hover_lbl: Option<Label>,
     time_cur: Option<Label>,
@@ -1682,6 +1685,16 @@ fn update_hover_pill(a: &App) {
     }
 }
 
+fn refresh_mix_btn(a: &App) {
+    let active = a.pb().mix_mode != "full" || a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
+    if let Some(ref btn) = a.mix_btn {
+        kit::set_state(btn, kit::UiState::Active, active);
+    }
+    if let Some(ref ic) = a.mix_icon {
+        ic.queue_draw();
+    }
+}
+
 fn refresh_player_widgets(a: &App) {
     let Some(song) = a.setup_session.song() else {
         return;
@@ -1704,6 +1717,7 @@ fn refresh_player_widgets(a: &App) {
     for ic in a.mode_icons.values() {
         ic.queue_draw();
     }
+    refresh_mix_btn(a);
     if let Some(ref ab) = a.auto_btn {
         ab.set_sensitive(!a.setup_session.markers().is_empty());
         kit::set_state(ab, kit::UiState::Muted, !preset_connected_for_auto(a));
@@ -2094,7 +2108,7 @@ fn render_song_info(
     header_end.append(&practice_hub_btn);
     header_end.append(&app_settings_btn);
 
-    let recall_pill = build_recall_pill(app);
+    let (recall_pill, recall_icon) = build_recall_pill(app);
     let (recall_drawer, recall_widgets) = build_recall_drawer(app);
 
     let header_row = CenterBox::new();
@@ -2399,7 +2413,7 @@ fn render_song_info(
         a.licks.header_lick_title = Some(header_lick_title);
         a.licks.header_return_btn = Some(header_return_btn);
         a.recall
-            .attach_header_widgets(recall_pill, recall_drawer, recall_widgets);
+            .attach_header_widgets(recall_pill, recall_icon, recall_drawer, recall_widgets);
     }
     for &dd in ToolbarDropdown::ALL {
         let drawer = toolbar_dropdown_widgets(&app.borrow(), dd).1;
