@@ -390,6 +390,7 @@ pub fn run(
         practice_error_msg: None,
         syncing_practice_ui: Rc::new(Cell::new(false)),
         practice_rec_btn: None,
+        practice_rec_icon: None,
         practice_btn: None,
         practice_drawer: None,
         practice_scope_chip: None,

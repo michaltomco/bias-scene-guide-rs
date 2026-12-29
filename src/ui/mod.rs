@@ -637,6 +637,7 @@ pub struct App {
     practice_error_msg: Option<String>,
     syncing_practice_ui: Rc<Cell<bool>>,
     practice_rec_btn: Option<Button>,
+    practice_rec_icon: Option<kit::IconView>,
     practice_btn: Option<Button>,
     practice_drawer: Option<gtk4::Box>,
     practice_scope_chip: Option<Label>,

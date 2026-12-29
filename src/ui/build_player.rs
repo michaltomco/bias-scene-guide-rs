@@ -1422,7 +1422,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             move || toggle_play(&app_pc)
         },
     );
-    let practice_rec_btn = build_practice_rec_btn(app);
+    let (practice_rec_btn, practice_rec_icon) = build_practice_rec_btn(app);
     let (fwd_btn, _) = make_themed_icon_btn(
         app,
         kit::ButtonVariant::FlatIcon,
@@ -1658,6 +1658,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.loop_btn = Some(loop_btn);
         a.loop_icon = Some(loop_icon);
         a.practice_rec_btn = Some(practice_rec_btn);
+        a.practice_rec_icon = Some(practice_rec_icon);
         a.practice_btn = Some(practice_btn);
         a.practice_drawer = Some(practice_drawer);
         refresh_practice_ui(&a);

@@ -916,15 +916,28 @@ fn draw_practice_overview(a: &App, cr: &Context, w: f64, h: f64) {
 // Variant D GTK4 widget construction & refresh
 // ---------------------------------------------------------------------------
 
-pub(super) fn build_practice_rec_btn(app: &Rc<RefCell<App>>) -> Button {
-    let btn = Button::with_label("Rec");
-    btn.add_css_class("practice-rec-btn");
-    btn.set_focusable(false);
-    btn.set_focus_on_click(false);
-    btn.set_valign(Align::Center);
+pub(super) fn build_practice_rec_btn(app: &Rc<RefCell<App>>) -> (Button, kit::IconView) {
+    let ctx = app.borrow().kit_ctx();
+    let ib = kit::icon_btn(
+        crate::icons::UiIcon::PracticeRec {
+            live: false,
+            disabled: false,
+        },
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Practice recording",
+            shortcut: Some("Shift+R"),
+            body: Some("Wet take over active Loop or Full Song"),
+        },
+        &ctx,
+    );
+    ib.button.set_focusable(false);
+    ib.button.set_focus_on_click(false);
+    ib.button.set_valign(Align::Center);
     let app_c = app.clone();
-    btn.connect_clicked(move |_| toggle_practice_capture(&app_c));
-    btn
+    ib.button
+        .connect_clicked(move |_| toggle_practice_capture(&app_c));
+    (ib.button, ib.icon)
 }
 
 pub(super) fn build_practice_toolbar_btn(app: &Rc<RefCell<App>>) -> Button {
@@ -1240,15 +1253,13 @@ pub(super) fn refresh_practice_ui(a: &App) {
     // Center transport Rec button
     if let Some(ref btn) = a.practice_rec_btn {
         let st = practice_rec_btn_state(capturing, has_passes, bias_running);
-        btn.set_label(st.label);
         btn.set_sensitive(st.sensitive);
-        btn.set_tooltip_text(Some(st.tooltip));
-        btn.remove_css_class("live");
-        btn.remove_css_class("has-rec");
-        if st.is_live {
-            btn.add_css_class("live");
-        } else if has_passes {
-            btn.add_css_class("has-rec");
+        kit::set_state(btn, kit::UiState::RecLive, st.is_live);
+        if let Some(ref ic) = a.practice_rec_icon {
+            ic.set_icon(crate::icons::UiIcon::PracticeRec {
+                live: st.is_live,
+                disabled: false,
+            });
         }
     }
 
