@@ -24,12 +24,31 @@ pub use sheet::{
 pub use switch::{SwitchRow, switch_row};
 
 use crate::icons::{UiIcon, draw_ui_icon};
-use crate::theme::ThemePalette;
+use crate::theme::{ThemeColor, ThemePalette};
+use gtk4::cairo::{Context as CairoContext, LinearGradient};
 use gtk4::glib::WeakRef;
 use gtk4::prelude::*;
 use gtk4::{DrawingArea, Widget};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// Applies a [`ThemeColor`] with opacity to a Cairo context.
+pub fn cairo_set_color(cr: &CairoContext, color: ThemeColor, alpha: f64) {
+    let (r, g, b, a) = color.rgba(alpha);
+    cr.set_source_rgba(r, g, b, a);
+}
+
+/// Applies an opaque [`ThemeColor`] to a Cairo context.
+pub fn cairo_set_rgb(cr: &CairoContext, color: ThemeColor) {
+    let (r, g, b) = color.rgb();
+    cr.set_source_rgb(r, g, b);
+}
+
+/// Adds a [`ThemeColor`] stop with opacity to a Cairo linear gradient.
+pub fn cairo_color_stop(grad: &LinearGradient, offset: f64, color: ThemeColor, alpha: f64) {
+    let (r, g, b, a) = color.rgba(alpha);
+    grad.add_color_stop_rgba(offset, r, g, b, a);
+}
 
 /// Musician-facing help specification required on every icon-only button.
 #[allow(dead_code)] // Full HelpController lands in Ticket #151.

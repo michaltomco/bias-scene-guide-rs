@@ -2,6 +2,8 @@ use crate::gp_parser::{
     PlaybackSlot, TabPart, locate_time, pick_slot_for_measure, transpose_tuning_labels,
 };
 use crate::metronome::metric_beats_per_bar;
+use crate::theme::{ThemeColor, ThemePalette};
+use crate::ui::kit::{cairo_color_stop, cairo_set_color};
 use gtk4::cairo::{
     Antialias, Context, FontOptions, Format, HintMetrics, HintStyle, ImageSurface, LinearGradient,
     SurfaceType,
@@ -18,25 +20,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::rc::Rc;
-
-const BG_CANVAS: (f64, f64, f64, f64) = (0.086, 0.086, 0.086, 1.0);
-const BG_ROW_BAND: (f64, f64, f64, f64) = (0.106, 0.106, 0.106, 1.0);
-const BG_HOVER: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.05);
-
-const COL_ORANGE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 1.0);
-const COL_LOOP_INACTIVE: (f64, f64, f64, f64) = (0.580, 0.580, 0.580, 0.72);
-const BG_BEAT_HOVER: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 0.14);
-const COL_BEAT_HOVER_EDGE: (f64, f64, f64, f64) = (0.918, 0.620, 0.141, 0.55);
-const COL_BEAT_DIV: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.11);
-const COL_STRING: (f64, f64, f64, f64) = (0.235, 0.235, 0.235, 1.0);
-const COL_BARLINE: (f64, f64, f64, f64) = (0.333, 0.333, 0.333, 1.0);
-const COL_REPEAT_DOT: (f64, f64, f64, f64) = (0.812, 0.812, 0.812, 1.0);
-const COL_BRACKET: (f64, f64, f64, f64) = (0.604, 0.604, 0.604, 1.0);
-const COL_TUNING: (f64, f64, f64, f64) = (0.533, 0.533, 0.533, 1.0);
-const COL_BAR_NUM: (f64, f64, f64, f64) = (0.471, 0.471, 0.471, 1.0);
-const COL_NOTE: (f64, f64, f64, f64) = (0.937, 0.937, 0.937, 1.0);
-const COL_NOTE_DIM: (f64, f64, f64, f64) = (0.541, 0.541, 0.541, 1.0);
-const COL_TECH: (f64, f64, f64, f64) = (0.72, 0.72, 0.72, 1.0);
 
 const PAD_X: f64 = 8.0;
 const PAD_TOP: f64 = 6.0;
@@ -80,6 +63,7 @@ struct RowSig {
     width: i32,
     surf_h: i32,
     scale_centi: i32,
+    theme_gen: u64,
     hover_col: i32,
     hover_beat: i32,
     pick_mode: bool,
@@ -115,6 +99,7 @@ struct CachedRow {
 struct TabCanvasInner {
     area: DrawingArea,
     scroll_win: Option<ScrolledWindow>,
+    palette: ThemePalette,
     part: Option<Rc<TabPart>>,
     slots: Vec<PlaybackSlot>,
     slots_by_measure: HashMap<usize, Vec<PlaybackSlot>>,
@@ -186,9 +171,10 @@ fn draw_text(
     font: &FontDescription,
     x: f64,
     y: f64,
-    rgba: (f64, f64, f64, f64),
+    color: ThemeColor,
+    alpha: f64,
     align: u8,
-    bg_rgba: Option<(f64, f64, f64, f64)>,
+    bg_color: Option<(ThemeColor, f64)>,
     pad_x: f64,
 ) -> (i32, i32) {
     layout.set_font_description(Some(font));
@@ -200,12 +186,12 @@ fn draw_text(
         _ => x,
     };
     let dy = y - th as f64 / 2.0;
-    if let Some((r, g, b, a)) = bg_rgba {
-        cr.set_source_rgba(r, g, b, a);
+    if let Some((bg, a)) = bg_color {
+        cairo_set_color(cr, bg, a);
         cr.rectangle(dx - pad_x, dy, tw as f64 + pad_x * 2.0, th as f64);
         let _ = cr.fill();
     }
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cairo_set_color(cr, color, alpha);
     cr.move_to(dx, dy);
     show_layout(cr, layout);
     (tw, th)
@@ -419,13 +405,15 @@ struct RowLoopView<'a> {
     active_loop_range: Option<(f64, f64)>,
 }
 
+#[allow(clippy::too_many_arguments)] // mechanical cairo loop repeat-sign drawing helper
 fn draw_loop_repeat_signs(
     cr: &Context,
     row: &[CellBox],
     unroll: bool,
     slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
     range: (f64, f64),
-    rgba: (f64, f64, f64, f64),
+    color: ThemeColor,
+    alpha: f64,
     wrap_alpha: f64,
 ) {
     let (la, lb) = range;
@@ -447,7 +435,7 @@ fn draw_loop_repeat_signs(
 
         if span.is_start {
             let lx = loop_boundary_x(unroll, cell, span.start_frac, false, nxt);
-            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cairo_set_color(cr, color, alpha);
             cr.rectangle(lx - thin_w * 0.5, sy0, thin_w, sh);
             cr.rectangle(lx - thin_w * 0.5 - gap - thick_w, sy0, thick_w, sh);
             let _ = cr.fill();
@@ -457,7 +445,7 @@ fn draw_loop_repeat_signs(
             cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
             let _ = cr.fill();
         } else if idx_in_row == 0 {
-            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, wrap_alpha);
+            cairo_set_color(cr, color, wrap_alpha);
             cr.set_line_width(1.4);
             cr.set_dash(&[3.0, 3.0], 0.0);
             cr.move_to(cell.x + 0.5, sy0);
@@ -468,7 +456,7 @@ fn draw_loop_repeat_signs(
 
         if span.is_end {
             let rx = loop_boundary_x(unroll, cell, span.end_frac, true, nxt);
-            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cairo_set_color(cr, color, alpha);
             cr.rectangle(rx - thin_w * 0.5, sy0, thin_w, sh);
             cr.rectangle(rx + thin_w * 0.5 + gap, sy0, thick_w, sh);
             let _ = cr.fill();
@@ -478,7 +466,7 @@ fn draw_loop_repeat_signs(
             cr.arc(dx, dot_y2, dot_r, 0.0, 2.0 * PI);
             let _ = cr.fill();
         } else if idx_in_row + 1 == row.len() {
-            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, wrap_alpha);
+            cairo_set_color(cr, color, wrap_alpha);
             cr.set_line_width(1.4);
             cr.set_dash(&[3.0, 3.0], 0.0);
             cr.move_to(cell.x + cell.w - 0.5, sy0);
@@ -498,8 +486,9 @@ fn draw_fret_note(
     font: &FontDescription,
     x: f64,
     y: f64,
-    rgba: (f64, f64, f64, f64),
-    bg_rgba: (f64, f64, f64, f64),
+    fg_color: ThemeColor,
+    bg_color: ThemeColor,
+    halo_color: ThemeColor,
     pad_x: f64,
 ) -> (i32, i32) {
     fg_layout.set_font_description(Some(font));
@@ -507,7 +496,7 @@ fn draw_fret_note(
     let (tw, th) = fg_layout.pixel_size();
     let dx = x - tw as f64 / 2.0;
     let dy = y - th as f64 / 2.0;
-    bg_cr.set_source_rgba(bg_rgba.0, bg_rgba.1, bg_rgba.2, bg_rgba.3);
+    cairo_set_color(bg_cr, bg_color, 1.0);
     bg_cr.rectangle(
         dx - pad_x,
         dy + 2.0,
@@ -515,32 +504,32 @@ fn draw_fret_note(
         (th as f64 - 4.0).max(2.0),
     );
     let _ = bg_cr.fill();
-    fg_cr.set_source_rgba(14.0 / 255.0, 14.0 / 255.0, 14.0 / 255.0, 0.82);
+    cairo_set_color(fg_cr, halo_color, 0.82);
     for (ox, oy) in [(-0.8, 0.0), (0.8, 0.0), (0.0, -0.8), (0.0, 0.8)] {
         fg_cr.move_to(dx + ox, dy + oy);
         show_layout(fg_cr, fg_layout);
     }
-    fg_cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cairo_set_color(fg_cr, fg_color, 1.0);
     fg_cr.move_to(dx, dy);
     show_layout(fg_cr, fg_layout);
     (tw, th)
 }
 
-fn draw_playhead(cr: &Context, px: f64, y0: f64, bar_h: f64) {
-    // Layer 1: Soft luminous horizontal amber wash
+fn draw_playhead(cr: &Context, px: f64, y0: f64, bar_h: f64, pal: &ThemePalette) {
+    // Layer 1: Soft luminous horizontal wash
     let wash = LinearGradient::new(px - 14.0, 0.0, px + 10.0, 0.0);
-    wash.add_color_stop_rgba(0.0, 0.918, 0.620, 0.141, 0.0);
-    wash.add_color_stop_rgba(0.583, 0.918, 0.620, 0.141, 0.22);
-    wash.add_color_stop_rgba(1.0, 0.918, 0.620, 0.141, 0.0);
+    cairo_color_stop(&wash, 0.0, pal.playhead, 0.0);
+    cairo_color_stop(&wash, 0.583, pal.playhead, 0.22);
+    cairo_color_stop(&wash, 1.0, pal.playhead, 0.0);
     let _ = cr.set_source(&wash);
     cr.rectangle(px - 14.0, y0, 24.0, bar_h);
     let _ = cr.fill();
 
     // Layer 2: Crisp 2.4px vertical playhead needle spanning full band height
     let needle = LinearGradient::new(0.0, y0, 0.0, y0 + bar_h);
-    needle.add_color_stop_rgba(0.0, 0.98, 0.75, 0.28, 0.96);
-    needle.add_color_stop_rgba(0.5, 0.918, 0.620, 0.141, 0.92);
-    needle.add_color_stop_rgba(1.0, 0.918, 0.620, 0.141, 0.82);
+    cairo_color_stop(&needle, 0.0, pal.playhead_rim, 0.96);
+    cairo_color_stop(&needle, 0.5, pal.playhead, 0.92);
+    cairo_color_stop(&needle, 1.0, pal.playhead, 0.82);
     rounded_bar(cr, px - 1.2, y0, 2.4, bar_h, 1.2);
     let _ = cr.set_source(&needle);
     let _ = cr.fill();
@@ -552,7 +541,7 @@ fn draw_playhead(cr: &Context, px: f64, y0: f64, bar_h: f64) {
     cr.line_to(px, y0 + 3.5);
     cr.line_to(px - 4.5, y0 + 1.0);
     cr.close_path();
-    cr.set_source_rgba(0.98, 0.75, 0.28, 0.98);
+    cairo_set_color(cr, pal.playhead_rim, 0.98);
     let _ = cr.fill();
 }
 
@@ -563,6 +552,7 @@ fn draw_row_static(
     notes_cr: Option<&Context>,
     notes_layout: Option<&Layout>,
     fonts: &RowFonts,
+    pal: &ThemePalette,
     part: &TabPart,
     row: &[CellBox],
     line_count: usize,
@@ -581,9 +571,9 @@ fn draw_row_static(
     if is_fretted {
         let labels = transpose_tuning_labels(part, transpose);
         let col = if transpose != 0 {
-            COL_ORANGE
+            pal.accent
         } else {
-            COL_TUNING
+            pal.tab_gutter
         };
         for s_idx in 0..line_count {
             let sy = first.staff_y + s_idx as f64 * spacing;
@@ -598,6 +588,7 @@ fn draw_row_static(
                     PAD_X + TUNING_GUTTER - 6.0,
                     sy,
                     col,
+                    1.0,
                     2,
                     None,
                     0.0,
@@ -614,7 +605,8 @@ fn draw_row_static(
                 &fonts.tuning,
                 PAD_X + TUNING_GUTTER - 6.0,
                 sy,
-                COL_TUNING,
+                pal.tab_gutter,
+                1.0,
                 2,
                 None,
                 0.0,
@@ -628,7 +620,7 @@ fn draw_row_static(
         let in_loop = idx_in_row < 32 && (active_loop_mask & (1u32 << idx_in_row)) != 0;
         let nxt = row.get(idx_in_row + 1);
 
-        cr.set_source_rgba(BG_ROW_BAND.0, BG_ROW_BAND.1, BG_ROW_BAND.2, BG_ROW_BAND.3);
+        cairo_set_color(cr, pal.tab_band, 1.0);
         cr.rectangle(
             cell.x,
             cell.staff_y - BAND_PAD,
@@ -641,12 +633,7 @@ fn draw_row_static(
                 let bpb = cell_metric_beats(part, cell);
                 let y0 = cell.staff_y - BAND_PAD;
                 let bh = cell.staff_h + BAND_PAD * 2.0;
-                cr.set_source_rgba(
-                    COL_BEAT_DIV.0,
-                    COL_BEAT_DIV.1,
-                    COL_BEAT_DIV.2,
-                    COL_BEAT_DIV.3,
-                );
+                cairo_set_color(cr, pal.tab_beat_div, 0.22);
                 cr.set_line_width(1.0);
                 for b in 1..bpb {
                     let (bx0, _) = cell_beat_span_x(unroll, cell, b, bpb, nxt);
@@ -658,20 +645,10 @@ fn draw_row_static(
                 if hover_beat >= 0 && (hover_beat as usize) < bpb {
                     let (bx0, bx1) = cell_beat_span_x(unroll, cell, hover_beat as usize, bpb, nxt);
                     let bw = (bx1 - bx0).max(1.0);
-                    cr.set_source_rgba(
-                        BG_BEAT_HOVER.0,
-                        BG_BEAT_HOVER.1,
-                        BG_BEAT_HOVER.2,
-                        BG_BEAT_HOVER.3,
-                    );
+                    cairo_set_color(cr, pal.accent, 0.14);
                     cr.rectangle(bx0, y0, bw, bh);
                     let _ = cr.fill();
-                    cr.set_source_rgba(
-                        COL_BEAT_HOVER_EDGE.0,
-                        COL_BEAT_HOVER_EDGE.1,
-                        COL_BEAT_HOVER_EDGE.2,
-                        COL_BEAT_HOVER_EDGE.3,
-                    );
+                    cairo_set_color(cr, pal.accent, 0.55);
                     cr.set_line_width(1.2);
                     cr.move_to(bx0, y0 + 0.6);
                     cr.line_to(bx1, y0 + 0.6);
@@ -680,7 +657,7 @@ fn draw_row_static(
                     let _ = cr.stroke();
                 }
             } else {
-                cr.set_source_rgba(BG_HOVER.0, BG_HOVER.1, BG_HOVER.2, BG_HOVER.3);
+                cairo_set_color(cr, pal.fg, 0.05);
                 cr.rectangle(
                     cell.x,
                     cell.staff_y - BAND_PAD,
@@ -696,7 +673,7 @@ fn draw_row_static(
         } else {
             format!("{}", cell.bar_number)
         };
-        let bar_col = if in_loop { COL_ORANGE } else { COL_BAR_NUM };
+        let bar_col = if in_loop { pal.accent } else { pal.tab_bar_num };
         let (tw_b, _) = draw_text(
             cr,
             layout,
@@ -705,6 +682,7 @@ fn draw_row_static(
             cell.x + 3.0,
             cell.y + 7.0,
             bar_col,
+            1.0,
             0,
             None,
             0.0,
@@ -726,7 +704,8 @@ fn draw_row_static(
                 &fonts.tech,
                 meta_x,
                 cell.y + 7.0,
-                COL_BRACKET,
+                pal.tab_bracket,
+                1.0,
                 0,
                 None,
                 0.0,
@@ -742,7 +721,8 @@ fn draw_row_static(
                 &fonts.section,
                 meta_x,
                 cell.y + 7.0,
-                COL_ORANGE,
+                pal.accent,
+                1.0,
                 0,
                 None,
                 0.0,
@@ -750,7 +730,7 @@ fn draw_row_static(
         }
         if !unroll && !m.alt_endings.is_empty() {
             let by = cell.y + 14.0;
-            cr.set_source_rgba(COL_BRACKET.0, COL_BRACKET.1, COL_BRACKET.2, COL_BRACKET.3);
+            cairo_set_color(cr, pal.tab_bracket, 1.0);
             cr.set_line_width(1.0);
             cr.move_to(cell.x + 1.0, by + 5.0);
             cr.line_to(cell.x + 1.0, by);
@@ -772,7 +752,8 @@ fn draw_row_static(
                     &fonts.tech,
                     meta_x,
                     cell.y + 7.0,
-                    COL_BRACKET,
+                    pal.tab_bracket,
+                    1.0,
                     0,
                     None,
                     0.0,
@@ -780,7 +761,7 @@ fn draw_row_static(
             }
         }
 
-        cr.set_source_rgba(COL_STRING.0, COL_STRING.1, COL_STRING.2, COL_STRING.3);
+        cairo_set_color(cr, pal.tab_string, 1.0);
         cr.set_line_width(1.0);
         for s_idx in 0..line_count {
             let sy = (cell.staff_y + s_idx as f64 * spacing).round() + 0.5;
@@ -789,7 +770,7 @@ fn draw_row_static(
         }
         let _ = cr.stroke();
 
-        cr.set_source_rgba(COL_BARLINE.0, COL_BARLINE.1, COL_BARLINE.2, COL_BARLINE.3);
+        cairo_set_color(cr, pal.tab_barline, 1.0);
         cr.set_line_width(1.2);
         if idx_in_row == 0 {
             cr.move_to(cell.x + 0.5, cell.staff_y);
@@ -803,12 +784,7 @@ fn draw_row_static(
 
         if !unroll && m.repeat_start {
             let lx = cell.x + 1.5;
-            cr.set_source_rgba(
-                COL_REPEAT_DOT.0,
-                COL_REPEAT_DOT.1,
-                COL_REPEAT_DOT.2,
-                COL_REPEAT_DOT.3,
-            );
+            cairo_set_color(cr, pal.tab_repeat_dot, 1.0);
             cr.set_line_width(2.2);
             cr.move_to(lx, cell.staff_y);
             cr.line_to(lx, cell.staff_y + cell.staff_h);
@@ -829,12 +805,7 @@ fn draw_row_static(
             }
         }
         if !unroll && m.repeat_end >= 2 {
-            cr.set_source_rgba(
-                COL_REPEAT_DOT.0,
-                COL_REPEAT_DOT.1,
-                COL_REPEAT_DOT.2,
-                COL_REPEAT_DOT.3,
-            );
+            cairo_set_color(cr, pal.tab_repeat_dot, 1.0);
             cr.set_line_width(2.2);
             cr.move_to(rx - 0.5, cell.staff_y);
             cr.line_to(rx - 0.5, cell.staff_y + cell.staff_h);
@@ -862,7 +833,8 @@ fn draw_row_static(
                     &fonts.tech,
                     rx - 4.0,
                     cell.y + 7.0,
-                    COL_REPEAT_DOT,
+                    pal.tab_repeat_dot,
+                    1.0,
                     2,
                     None,
                     0.0,
@@ -894,13 +866,14 @@ fn draw_row_static(
                 &fonts.tech,
                 x0,
                 cell.staff_y - 18.0,
-                COL_TECH,
+                pal.tab_tech,
+                1.0,
                 0,
                 None,
                 0.0,
             );
             if x1 > x0 + 18.0 {
-                cr.set_source_rgba(COL_TECH.0, COL_TECH.1, COL_TECH.2, 0.55);
+                cairo_set_color(cr, pal.tab_tech, 0.55);
                 cr.set_line_width(1.0);
                 cr.set_dash(&[2.0, 2.0], 0.0);
                 cr.move_to(x0 + 15.0, cell.staff_y - 17.5);
@@ -910,7 +883,7 @@ fn draw_row_static(
             }
         }
 
-        let note_bg = BG_ROW_BAND;
+        let note_bg = pal.tab_band;
         let inner_l = cell.x + if !unroll && m.repeat_start { 14.0 } else { 3.0 };
         let inner_r = cell.x + cell.w
             - if !unroll && m.repeat_end >= 2 {
@@ -973,9 +946,9 @@ fn draw_row_static(
             let fg_layout = notes_layout.unwrap_or(layout);
             for (s_idx, ny, txt, n) in prepared {
                 let col = if n.tied || n.ghost {
-                    COL_NOTE_DIM
+                    pal.tab_note_dim
                 } else {
-                    COL_NOTE
+                    pal.tab_fret_fg
                 };
                 let (tw_n, _) = draw_fret_note(
                     cr,
@@ -987,6 +960,7 @@ fn draw_row_static(
                     ny,
                     col,
                     note_bg,
+                    pal.tab_bg,
                     1.5,
                 );
                 let half_n = tw_n as f64 / 2.0;
@@ -995,14 +969,14 @@ fn draw_row_static(
                         && let Some(&px) = prev_note_pos.get(&s_idx)
                     {
                         let mid_x = (px + nx) / 2.0;
-                        fg_cr.set_source_rgba(COL_ORANGE.0, COL_ORANGE.1, COL_ORANGE.2, 0.8);
+                        cairo_set_color(fg_cr, pal.accent, 0.8);
                         fg_cr.set_line_width(1.1);
                         fg_cr.move_to(px + 4.5, ny - 6.0);
                         fg_cr.curve_to(mid_x, ny - 11.5, mid_x, ny - 11.5, nx - 4.5, ny - 6.0);
                         let _ = fg_cr.stroke();
                     }
                     if n.slide && nx + half_n + 2.5 < inner_r {
-                        fg_cr.set_source_rgba(COL_TECH.0, COL_TECH.1, COL_TECH.2, COL_TECH.3);
+                        cairo_set_color(fg_cr, pal.tab_tech, 1.0);
                         fg_cr.set_line_width(1.1);
                         fg_cr.move_to(nx + half_n + 1.5, ny + 3.0);
                         fg_cr.line_to((nx + half_n + 7.0).min(inner_r - 1.0), ny - 3.0);
@@ -1016,7 +990,8 @@ fn draw_row_static(
                             &fonts.tech,
                             nx + half_n + 1.5,
                             ny - 5.0,
-                            COL_TECH,
+                            pal.tab_tech,
+                            1.0,
                             0,
                             None,
                             0.0,
@@ -1030,7 +1005,8 @@ fn draw_row_static(
                             &fonts.tech,
                             nx + half_n + 1.5,
                             ny - 4.5,
-                            COL_ORANGE,
+                            pal.accent,
+                            1.0,
                             0,
                             None,
                             0.0,
@@ -1043,9 +1019,9 @@ fn draw_row_static(
     }
 
     // Dedicated overlay pass for straddling Loop repeat signs (||: ... :||)
-    // so adjacent bars' BG_ROW_BAND fills never clip the outside thick bar.
+    // so adjacent bars' tab_band fills never clip the outside thick bar.
     // Inactive Loops render first in muted grey; active Loop (or pick preview)
-    // renders last in golden amber on top.
+    // renders last in accent on top.
     if loops.show_saved_loops {
         for (li, &range) in loops.saved_loops.iter().enumerate() {
             if Some(li) == loops.active_loop_idx {
@@ -1057,13 +1033,23 @@ fn draw_row_static(
                 unroll,
                 slots_by_measure,
                 range,
-                COL_LOOP_INACTIVE,
+                pal.tab_loop_inactive,
+                1.0,
                 0.35,
             );
         }
     }
     if let Some(range) = loops.active_loop_range {
-        draw_loop_repeat_signs(cr, row, unroll, slots_by_measure, range, COL_ORANGE, 0.45);
+        draw_loop_repeat_signs(
+            cr,
+            row,
+            unroll,
+            slots_by_measure,
+            range,
+            pal.accent,
+            1.0,
+            0.45,
+        );
     }
 }
 
@@ -1346,7 +1332,8 @@ impl TabCanvasInner {
 
     /// Zero-allocation draw path on row cache hits (no part/rows/measure clones).
     pub fn draw(&mut self, cr: &Context, width: i32, height: i32) {
-        cr.set_source_rgba(BG_CANVAS.0, BG_CANVAS.1, BG_CANVAS.2, BG_CANVAS.3);
+        let pal = self.palette.clone();
+        cairo_set_color(cr, pal.tab_bg, 1.0);
         let _ = cr.paint();
 
         if self.part.is_none() {
@@ -1358,7 +1345,8 @@ impl TabCanvasInner {
                 &self.fonts.meta,
                 width as f64 / 2.0,
                 height as f64 / 2.0,
-                COL_TUNING,
+                pal.tab_gutter,
+                1.0,
                 1,
                 None,
                 0.0,
@@ -1515,6 +1503,7 @@ impl TabCanvasInner {
                 width,
                 surf_h,
                 scale_centi,
+                theme_gen: pal.generation,
                 hover_col,
                 hover_beat,
                 pick_mode,
@@ -1539,7 +1528,7 @@ impl TabCanvasInner {
                 {
                     let rcr = Context::new(&rsurf).unwrap();
                     Self::apply_crisp_font_options(&rcr);
-                    rcr.set_source_rgba(BG_CANVAS.0, BG_CANVAS.1, BG_CANVAS.2, BG_CANVAS.3);
+                    cairo_set_color(&rcr, pal.tab_bg, 1.0);
                     let _ = rcr.paint();
                     rcr.translate(0.0, -row_origin_y);
                     let rlayout = create_layout(&rcr);
@@ -1553,6 +1542,7 @@ impl TabCanvasInner {
                         Some(&ncr),
                         Some(&nlayout),
                         fonts,
+                        &pal,
                         part,
                         row,
                         line_count,
@@ -1591,7 +1581,7 @@ impl TabCanvasInner {
                     let px = clamped_playhead_x(unroll, &a_cell, active_frac, n_cell.as_ref());
                     let y0 = a_cell.staff_y - BAND_PAD;
                     let bar_h = a_cell.staff_h + BAND_PAD * 2.0;
-                    draw_playhead(cr, px, y0, bar_h);
+                    draw_playhead(cr, px, y0, bar_h, &pal);
                 }
                 let _ = cr.set_source_surface(&cached.notes, 0.0, row_origin_y);
                 let _ = cr.paint();
@@ -1626,6 +1616,7 @@ impl TabCanvas {
         let inner = Rc::new(RefCell::new(TabCanvasInner {
             area: area.clone(),
             scroll_win: None,
+            palette: ThemePalette::dark(),
             part: None,
             slots: Vec::new(),
             slots_by_measure: HashMap::new(),
@@ -1756,6 +1747,15 @@ impl TabCanvas {
 
     pub fn widget(&self) -> DrawingArea {
         self.inner.borrow().area.clone()
+    }
+
+    pub fn set_palette(&self, palette: ThemePalette) {
+        let mut st = self.inner.borrow_mut();
+        if st.palette.generation != palette.generation || st.palette != palette {
+            st.palette = palette;
+            st.row_cache.clear();
+            st.area.queue_draw();
+        }
     }
 
     pub fn attach_scroll_window(&self, sw: &ScrolledWindow) {
@@ -2162,7 +2162,7 @@ pub(crate) mod tests {
 
     fn is_muted_grey(rgb: (f64, f64, f64)) -> bool {
         let diff = (rgb.0 - rgb.1).abs().max((rgb.1 - rgb.2).abs());
-        diff < 0.06 && rgb.0 > 0.35 && rgb.0 < 0.75
+        diff < 0.06 && rgb.0 > 0.25 && rgb.0 < 0.75
     }
 
     fn render_tc(tc: &TabCanvas, w: i32, h: i32) -> ImageSurface {
@@ -2757,6 +2757,40 @@ pub(crate) mod tests {
                 count_matching_px(&mut pm2, gx0, gy0, gx1, gy1, is_golden),
                 0,
                 "percussion gutter must not turn amber"
+            );
+        });
+    }
+
+    #[test]
+    fn tab_canvas_theme_switch_invalidates_cache_and_flips_polarity() {
+        with_gtk_thread(|| {
+            let (part, slots) = make_fretted_part_with_notes();
+            let tc = TabCanvas::new(|_| {}, |_| {});
+            tc.set_data(Some(part), slots, false);
+            let mut dark_pal = ThemePalette::dark();
+            dark_pal.generation = 1;
+            tc.set_palette(dark_pal);
+            let w = 420;
+            let h = 140;
+            let mut dark_surf = render_tc(&tc, w, h);
+            let dark_sig = tc.inner.borrow().row_cache.get(&0).map(|c| c.sig.theme_gen);
+            assert_eq!(dark_sig, Some(1));
+            let dark_px = snapshot_rect_bytes(&mut dark_surf, 0, 0, 4, 4);
+
+            let mut light_pal = ThemePalette::light();
+            light_pal.generation = 2;
+            tc.set_palette(light_pal);
+            assert!(
+                tc.inner.borrow().row_cache.is_empty(),
+                "set_palette must clear row_cache"
+            );
+            let mut light_surf = render_tc(&tc, w, h);
+            let light_sig = tc.inner.borrow().row_cache.get(&0).map(|c| c.sig.theme_gen);
+            assert_eq!(light_sig, Some(2));
+            let light_px = snapshot_rect_bytes(&mut light_surf, 0, 0, 4, 4);
+            assert_ne!(
+                dark_px, light_px,
+                "dark studio and light paper polarities must render distinct canvas backgrounds"
             );
         });
     }

@@ -29,8 +29,6 @@ PURE_DOMAIN_MODULES=(
 # Remove entries as each surface migrates onto `src/ui/kit/` and `src/theme.rs`.
 LEGACY_UI_EXEMPTIONS=(
   "src/icons.rs"
-  "src/tab_view.rs"
-  "src/waveform.rs"
   "src/ui/legacy_css.rs"
   "src/ui/build_player.rs"
   "src/ui/dropdowns.rs"
@@ -46,7 +44,6 @@ LEGACY_UI_EXEMPTIONS=(
   "src/ui/routines.rs"
   "src/ui/songs_dialog.rs"
   "src/ui/stem_dialog.rs"
-  "src/ui/tabs_drawer.rs"
   "src/ui/timeline.rs"
   "src/ui/transport.rs"
   "src/ui/tuner_view.rs"

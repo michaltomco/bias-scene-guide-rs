@@ -30,7 +30,6 @@ mod run;
 mod songs_dialog;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod stem_dialog;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tabs_drawer;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod timeline;
