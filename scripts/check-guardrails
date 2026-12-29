@@ -30,9 +30,7 @@ PURE_DOMAIN_MODULES=(
 LEGACY_UI_EXEMPTIONS=(
   "src/icons.rs"
   "src/ui/legacy_css.rs"
-  "src/ui/edit_drawer.rs"
   "src/ui/licks.rs"
-  "src/ui/looper.rs"
   "src/ui/playlists_tab.rs"
   "src/ui/practice_rec.rs"
   "src/ui/recall.rs"
@@ -41,7 +39,6 @@ LEGACY_UI_EXEMPTIONS=(
   "src/ui/routines.rs"
   "src/ui/songs_dialog.rs"
   "src/ui/stem_dialog.rs"
-  "src/ui/tuner_view.rs"
 )
 
 if [[ "${1:-}" == "--list-pure-domain-modules" ]]; then
