@@ -45,8 +45,15 @@ pub fn icon_btn(
     button.set_halign(Align::Center);
     button.set_valign(Align::Center);
     add_class(&button, variant.ui_class());
+    let is_compact_stepper =
+        variant == ButtonVariant::FlatIcon && matches!(icon, UiIcon::Plus | UiIcon::Minus);
+    if is_compact_stepper {
+        set_state(&button, UiState::Compact, true);
+    }
     let size = if variant == ButtonVariant::TransportPlay {
         22
+    } else if is_compact_stepper {
+        14
     } else {
         18
     };

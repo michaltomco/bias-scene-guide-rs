@@ -275,8 +275,6 @@ pub fn run(
         loop_drawer: None,
         loop_scroll: None,
         loop_rows_box: None,
-        loop_power_btn: None,
-        loop_power_icon: None,
         loop_speed_row: None,
         loop_speed_scale: None,
         loop_speed_reset_btn: None,

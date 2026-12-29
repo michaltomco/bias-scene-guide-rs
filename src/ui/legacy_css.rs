@@ -106,7 +106,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .loop-time-val { background: #222222; border: 1px solid #363636; border-radius: 5px; font: 600 12px monospace; color: #efefef; min-height: 24px; padding: 0 6px; }
 .loop-time-val.dim { color: #6e6e6e; }
 .loop-dash { font: 600 12px monospace; color: #6e6e6e; }
-.loop-nudge { background: #2c2c2c; color: #b0b0b0; border-radius: 5px; font-size: 13px; font-weight: bold; min-width: 22px; min-height: 24px; padding: 0; }
+.loop-nudge { background: #2c2c2c; color: #b0b0b0; border-radius: 4px; font-size: 13px; font-weight: bold; min-width: 18px; min-height: 18px; padding: 0; }
 .loop-nudge:hover { background: #383838; color: #efefef; }
 .loop-nudge:disabled { background: #222222; color: #505050; }
 .loop-row-box { background: #222222; border: 1px solid transparent; border-radius: 6px; padding: 3px 6px; }
@@ -220,6 +220,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .rec-toggle-chk { font: 600 11px sans-serif; color: #cfcfcf; }
 .rec-bpm-spin { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 600 11px monospace; min-height: 24px; }
 .rec-bpm-spin > text { min-width: 44px; padding: 0 4px; }
+.rec-bpm-spin > button { min-width: 18px; min-height: 18px; padding: 0; }
 .rec-status-lbl { font: 600 11px monospace; color: #a8a8a8; }
 .rec-meter trough { background: #222222; border-radius: 4px; min-height: 8px; }
 .rec-meter progress { background: #3dc775; border-radius: 4px; min-height: 8px; }

@@ -504,8 +504,6 @@ pub struct App {
     loop_drawer: Option<gtk4::Box>,
     loop_scroll: Option<ScrolledWindow>,
     loop_rows_box: Option<gtk4::Box>,
-    loop_power_btn: Option<Button>,
-    loop_power_icon: Option<kit::IconView>,
     loop_speed_row: Option<gtk4::Box>,
     loop_speed_scale: Option<Scale>,
     loop_speed_reset_btn: Option<Button>,

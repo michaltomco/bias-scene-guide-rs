@@ -242,6 +242,8 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         tbox.set_hexpand(true);
         let minus = Button::with_label("−");
         minus.add_css_class("loop-nudge");
+        minus.set_halign(Align::Center);
+        minus.set_valign(Align::Center);
         minus.set_focusable(false);
         minus.set_focus_on_click(false);
         let entry = Entry::new();
@@ -251,6 +253,8 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         entry.set_text(&fmt_time_cs(m.time));
         let plus = Button::with_label("+");
         plus.add_css_class("loop-nudge");
+        plus.set_halign(Align::Center);
+        plus.set_valign(Align::Center);
         plus.set_focusable(false);
         plus.set_focus_on_click(false);
 

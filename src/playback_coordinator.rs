@@ -1304,6 +1304,7 @@ impl PlaybackCoordinator {
         if self.state.loop_enabled && self.state.selected_loop_id.as_deref() == Some(loop_id) {
             self.cancel_count_in(&mut plan);
             self.state.selected_loop_id = None;
+            self.state.loop_enabled = false;
             self.sync_active_loop(false, &mut plan);
             return plan;
         }
@@ -1346,6 +1347,7 @@ impl PlaybackCoordinator {
             self.cancel_count_in(plan);
             self.state.last_loop_check_pos = None;
             self.state.selected_loop_id = None;
+            self.state.loop_enabled = false;
             self.sync_active_loop(false, plan);
         } else {
             plan.emit(PlaybackEffect::RefreshLoopUi);
@@ -1368,6 +1370,7 @@ impl PlaybackCoordinator {
             self.cancel_count_in(plan);
             self.state.last_loop_check_pos = None;
             self.state.selected_loop_id = None;
+            self.state.loop_enabled = false;
             self.sync_active_loop(false, plan);
             return;
         }
@@ -2683,12 +2686,50 @@ mod tests {
             loop_id: "l1".to_string(),
         });
         assert_eq!(c.state().selected_loop_id, None);
+        assert!(!c.state().loop_enabled);
         assert_eq!(c.state().loop_range, None);
         assert_eq!(c.state().owner, AudioOwner::Idle);
         assert!(del.effects.contains(&PlaybackEffect::CancelLoopCountIn));
         assert!(del.effects.contains(&PlaybackEffect::MpvClearAbLoop {
-            resume_if_paused: true
+            resume_if_paused: false
         }));
+    }
+
+    #[test]
+    fn selecting_active_loop_again_deselects_and_disables_looper() {
+        let mut c = loaded_coord();
+        let _ = c.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l1".to_string(),
+        });
+        assert!(c.state().loop_enabled);
+        assert_eq!(c.state().selected_loop_id.as_deref(), Some("l1"));
+        assert_eq!(c.state().loop_range, Some((20.0, 30.0)));
+
+        let _ = c.handle(PlaybackIntent::SetLoopSpeed {
+            speed: 0.75,
+            source: SpeedChangeSource::Slider,
+        });
+        assert_eq!(c.state().loop_speed, 0.75);
+
+        let off = c.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l1".to_string(),
+        });
+        assert!(!c.state().loop_enabled);
+        assert_eq!(c.state().selected_loop_id, None);
+        assert_eq!(c.state().loop_range, None);
+        assert!(off.effects.contains(&PlaybackEffect::MpvClearAbLoop {
+            resume_if_paused: false
+        }));
+        assert!(
+            off.effects
+                .contains(&PlaybackEffect::MpvSetSpeed { speed: 1.0 })
+        );
+
+        let _ = c.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l2".to_string(),
+        });
+        assert!(c.state().loop_enabled);
+        assert_eq!(c.state().selected_loop_id.as_deref(), Some("l2"));
     }
 
     #[test]

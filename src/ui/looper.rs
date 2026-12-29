@@ -43,9 +43,6 @@ pub(super) fn update_loop_controls(a: &App) {
     };
 
     // Toggle Song-only vs Lick Mode Looper sections
-    if let Some(ref w) = a.loop_power_btn {
-        w.set_visible(!in_lick);
-    }
     if let Some(ref w) = a.loop_scroll {
         w.set_visible(!in_lick);
     }
@@ -107,14 +104,7 @@ pub(super) fn update_loop_controls(a: &App) {
         return;
     }
 
-    let on = a.pb().loop_enabled;
-    if let Some(ref pb) = a.loop_power_btn {
-        kit::set_state(pb, kit::UiState::Active, on);
-    }
     refresh_loop_speed_widgets(a);
-    if let Some(ref pi) = a.loop_power_icon {
-        pi.set_active(on);
-    }
 }
 
 pub(super) fn refresh_loop_speed_widgets(a: &App) {
@@ -804,33 +794,13 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Looper, loop_btn, &loop_drawer);
 
-    let ctx = app.borrow().kit_ctx();
-    let loop_power_ib = kit::icon_btn(
-        icons::UiIcon::Power,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Toggle looper",
-            shortcut: None,
-            body: Some("Enable or disable A-B looping"),
-        },
-        &ctx,
-    );
-    let loop_power_btn = loop_power_ib.button;
-    let loop_power_icon = loop_power_ib.icon;
-    loop_power_btn.set_valign(Align::Center);
-    loop_power_btn.set_focusable(false);
-    loop_power_btn.set_focus_on_click(false);
-    let app_lpc = app.clone();
-    loop_power_btn.connect_clicked(move |_| {
-        let next = !app_lpc.borrow().pb().loop_enabled;
-        set_looper_enabled(&app_lpc, next);
-    });
-
     let loop_speed_row = gtk4::Box::new(Orientation::Horizontal, 4);
     loop_speed_row.add_css_class("loop-speed-row");
     loop_speed_row.set_valign(Align::Center);
     let sp_minus = Button::with_label("−");
     sp_minus.add_css_class("loop-nudge");
+    sp_minus.set_halign(Align::Center);
+    sp_minus.set_valign(Align::Center);
     sp_minus.set_focusable(false);
     sp_minus.set_focus_on_click(false);
     let app_spm = app.clone();
@@ -874,6 +844,8 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     });
     let sp_plus = Button::with_label("+");
     sp_plus.add_css_class("loop-nudge");
+    sp_plus.set_halign(Align::Center);
+    sp_plus.set_valign(Align::Center);
     sp_plus.set_focusable(false);
     sp_plus.set_focus_on_click(false);
     let app_spp = app.clone();
@@ -897,7 +869,6 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_speed_row.append(&loop_speed_scale);
     loop_speed_row.append(&sp_plus);
     loop_speed_row.append(&loop_speed_reset_btn);
-    loop_speed_row.append(&loop_power_btn);
     loop_drawer.append(&loop_speed_row);
 
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -906,6 +877,8 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     ra_box.set_hexpand(true);
     let am = Button::with_label("−");
     am.add_css_class("loop-nudge");
+    am.set_halign(Align::Center);
+    am.set_valign(Align::Center);
     am.set_focusable(false);
     am.set_focus_on_click(false);
     let loop_start_lbl = Label::builder()
@@ -916,6 +889,8 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_start_lbl.add_css_class("loop-time-val");
     let ap = Button::with_label("+");
     ap.add_css_class("loop-nudge");
+    ap.set_halign(Align::Center);
+    ap.set_valign(Align::Center);
     ap.set_focusable(false);
     ap.set_focus_on_click(false);
     ra_box.append(&am);
@@ -929,6 +904,8 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     rb_box.set_hexpand(true);
     let bm = Button::with_label("−");
     bm.add_css_class("loop-nudge");
+    bm.set_halign(Align::Center);
+    bm.set_valign(Align::Center);
     bm.set_focusable(false);
     bm.set_focus_on_click(false);
     let loop_end_lbl = Label::builder()
@@ -939,6 +916,8 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_end_lbl.add_css_class("loop-time-val");
     let bp = Button::with_label("+");
     bp.add_css_class("loop-nudge");
+    bp.set_halign(Align::Center);
+    bp.set_valign(Align::Center);
     bp.set_focusable(false);
     bp.set_focus_on_click(false);
     rb_box.append(&bm);
@@ -1039,8 +1018,6 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     a.loop_drawer = Some(loop_drawer);
     a.loop_scroll = Some(loop_scroll);
     a.loop_rows_box = Some(loop_rows_box);
-    a.loop_power_btn = Some(loop_power_btn);
-    a.loop_power_icon = Some(loop_power_icon);
     a.loop_speed_row = Some(loop_speed_row);
     a.loop_speed_scale = Some(loop_speed_scale);
     a.loop_speed_reset_btn = Some(loop_speed_reset_btn);

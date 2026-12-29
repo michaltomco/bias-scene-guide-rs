@@ -90,6 +90,13 @@ pub(crate) const COMPONENT_CSS: &str = r#"
   min-height: 28px;
   padding: 0;
 }
+.btn-flat-icon.is-compact,
+.popover-frame .btn-flat-icon.is-compact {
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 4px;
+  padding: 0;
+}
 .popover-frame .input {
   min-height: 26px;
   padding: 0 6px;

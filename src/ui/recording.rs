@@ -1542,6 +1542,8 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     rs_lbl.add_css_class("loop-ab-lbl");
     let rs_m = Button::with_label("−");
     rs_m.add_css_class("loop-nudge");
+    rs_m.set_halign(Align::Center);
+    rs_m.set_valign(Align::Center);
     rs_m.set_focusable(false);
     rs_m.set_focus_on_click(false);
     let rec_start_entry = Entry::new();
@@ -1552,6 +1554,8 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     EditableExt::set_alignment(&rec_start_entry, 0.5);
     let rs_p = Button::with_label("+");
     rs_p.add_css_class("loop-nudge");
+    rs_p.set_halign(Align::Center);
+    rs_p.set_valign(Align::Center);
     rs_p.set_focusable(false);
     rs_p.set_focus_on_click(false);
 
@@ -1560,6 +1564,8 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     re_lbl.set_margin_start(4);
     let re_m = Button::with_label("−");
     re_m.add_css_class("loop-nudge");
+    re_m.set_halign(Align::Center);
+    re_m.set_valign(Align::Center);
     re_m.set_focusable(false);
     re_m.set_focus_on_click(false);
     let rec_end_entry = Entry::new();
@@ -1570,6 +1576,8 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     EditableExt::set_alignment(&rec_end_entry, 0.5);
     let re_p = Button::with_label("+");
     re_p.add_css_class("loop-nudge");
+    re_p.set_halign(Align::Center);
+    re_p.set_valign(Align::Center);
     re_p.set_focusable(false);
     re_p.set_focus_on_click(false);
 
