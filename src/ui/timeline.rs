@@ -418,23 +418,10 @@ pub(super) fn draw_timeline_waveform_overlay(
 }
 
 pub(super) fn draw_timeline_playhead(cr: &Context, play_x: f64, pal: &ThemePalette) {
-    set_tl_color(cr, pal.playhead_rim, 0.75);
-    cr.set_line_width(3.2);
-    cr.move_to(play_x, BAR_Y - 2.0);
-    cr.line_to(play_x, BAR_Y + BAR_H + 2.0);
-    let _ = cr.stroke();
-
     set_tl_color(cr, pal.fg, 0.98);
     cr.set_line_width(2.0);
-    cr.move_to(play_x, BAR_Y - 2.0);
-    cr.line_to(play_x, BAR_Y + BAR_H + 2.0);
-    let _ = cr.stroke();
-
-    cr.arc(play_x, BAR_Y + 2.5, 3.2, 0.0, 2.0 * PI);
-    set_tl_color(cr, pal.fg, 1.0);
-    let _ = cr.fill_preserve();
-    set_tl_color(cr, pal.playhead_rim, 0.9);
-    cr.set_line_width(1.1);
+    cr.move_to(play_x, BAR_Y - 1.0);
+    cr.line_to(play_x, BAR_Y + BAR_H + 1.0);
     let _ = cr.stroke();
 }
 

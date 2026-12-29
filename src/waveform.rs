@@ -8,7 +8,6 @@ use gtk4::cairo::{
 use gtk4::prelude::*;
 use gtk4::{DrawingArea, GestureDrag};
 use std::cell::RefCell;
-use std::f64::consts::PI;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -520,23 +519,10 @@ impl WaveformInner {
             } else {
                 pal.fg
             };
-            cairo_set_color(cr, pal.playhead_rim, 0.75);
-            cr.set_line_width(3.2);
-            cr.move_to(px, 0.0);
-            cr.line_to(px, hf);
-            let _ = cr.stroke();
-
             cairo_set_color(cr, line_col, 0.98);
             cr.set_line_width(2.0);
             cr.move_to(px, 0.0);
             cr.line_to(px, hf);
-            let _ = cr.stroke();
-
-            cr.arc(px, 4.0, 3.2, 0.0, 2.0 * PI);
-            cairo_set_color(cr, line_col, 1.0);
-            let _ = cr.fill_preserve();
-            cairo_set_color(cr, pal.playhead_rim, 0.9);
-            cr.set_line_width(1.1);
             let _ = cr.stroke();
         }
     }
