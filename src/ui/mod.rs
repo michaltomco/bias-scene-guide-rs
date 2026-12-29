@@ -151,8 +151,6 @@ const EDIT_DROPDOWN_BASE_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_ROW_H: i32 = 30;
 const EDIT_DROPDOWN_SET_BAR_H: i32 = 34;
 const LOOPER_DROPDOWN_EXTRA_H: i32 = 234;
-const WIDTH_PRESETS: [i32; 4] = [520, 720, 1040, 1260];
-const HEIGHT_PRESETS: [i32; 4] = [480, 600, 720, 840];
 const COMPACT_WIDTH_THRESHOLD: i32 = 680;
 const WIDE_HEADER_SUBTITLE_THRESHOLD: i32 = 960;
 const PLAYER_CARD_MAX_WIDTH: i32 = 780;
@@ -385,8 +383,6 @@ pub struct App {
     card_width: i32,
     card_height: i32,
     app_settings_open: bool,
-    syncing_width: bool,
-    syncing_height: bool,
     width_save_timer: Option<SourceId>,
     capture_mode: bool,
     #[allow(dead_code)] // Consumed by Phase 2 App Settings theme picker.
@@ -440,12 +436,6 @@ pub struct App {
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
     app_settings_drawer: Option<gtk4::Box>,
-    width_scale: Option<Scale>,
-    width_val_lbl: Option<Label>,
-    width_preset_btns: Vec<(i32, Button)>,
-    height_scale: Option<Scale>,
-    height_val_lbl: Option<Label>,
-    height_preset_btns: Vec<(i32, Button)>,
     songs_drawer: Option<gtk4::Box>,
     songs_scroll: Option<ScrolledWindow>,
     songs_rows_box: Option<gtk4::Box>,
@@ -528,8 +518,6 @@ pub struct App {
     loop_add_btn: Option<Button>,
     loop_scene_box: Option<gtk4::Box>,
     loop_scene_row: Option<gtk4::Box>,
-    tabs_btn: Option<Button>,
-    tabs_icon: Option<DrawingArea>,
     tabs_drawer: Option<gtk4::Box>,
     tabs_scroll: Option<ScrolledWindow>,
     tab_canvas: Option<TabCanvas>,
@@ -1516,76 +1504,8 @@ fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
     }
 }
 
-fn refresh_size_widgets(app: &Rc<RefCell<App>>) {
-    let (w, h, wl_opt, ws_opt, w_presets, hl_opt, hs_opt, h_presets) = {
-        let mut a = app.borrow_mut();
-        a.syncing_width = true;
-        a.syncing_height = true;
-        (
-            a.card_width,
-            a.card_height,
-            a.width_val_lbl.clone(),
-            a.width_scale.clone(),
-            a.width_preset_btns.clone(),
-            a.height_val_lbl.clone(),
-            a.height_scale.clone(),
-            a.height_preset_btns.clone(),
-        )
-    };
-    if let Some(lbl) = wl_opt {
-        lbl.set_text(&format!("{} px", w));
-    }
-    if let Some(sc) = ws_opt
-        && (sc.value() - w as f64).abs() > 0.5
-    {
-        sc.set_value(w as f64);
-    }
-    for (pw, btn) in w_presets {
-        kit::set_state(&btn, kit::UiState::Active, pw == w);
-    }
-    if let Some(lbl) = hl_opt {
-        lbl.set_text(&format!("{} px", h));
-    }
-    if let Some(sc) = hs_opt
-        && (sc.value() - h as f64).abs() > 0.5
-    {
-        sc.set_value(h as f64);
-    }
-    for (ph, btn) in h_presets {
-        kit::set_state(&btn, kit::UiState::Active, ph == h);
-    }
-    let mut a = app.borrow_mut();
-    a.syncing_width = false;
-    a.syncing_height = false;
-}
-
-fn set_card_width(app: &Rc<RefCell<App>>, new_w: i32, save_now: bool) {
-    let snapped = ((new_w + 5) / 10 * 10).clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W);
-    {
-        let mut a = app.borrow_mut();
-        a.card_width = snapped;
-    }
-    refresh_size_widgets(app);
-    refresh_top_dock(&app.borrow());
-    update_window_geometry(app);
-    schedule_prefs_save(app, save_now);
-}
-
-fn set_card_height(app: &Rc<RefCell<App>>, new_h: i32, save_now: bool) {
-    let snapped = ((new_h + 5) / 10 * 10).clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
-    {
-        let mut a = app.borrow_mut();
-        a.card_height = snapped;
-    }
-    refresh_size_widgets(app);
-    update_window_geometry(app);
-    schedule_prefs_save(app, save_now);
-}
-
 fn apply_app_settings_visible(app: &Rc<RefCell<App>>, open: bool) {
-    if open {
-        refresh_size_widgets(app);
-    } else {
+    if !open {
         stop_nudge_repeat(app);
         flush_prefs_save(app);
     }
@@ -2329,229 +2249,6 @@ fn render_song_info(
     kit::add_class(&sep0, kit::UiClass::Divider);
     settings_body.append(&sep0);
 
-    // Section 2: Window Size
-    settings_body.append(&kit::section_header("WINDOW SIZE"));
-    let width_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
-    let width_title = Label::builder()
-        .label("Width")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    kit::add_class(&width_title, kit::UiClass::TextBody);
-    let width_val_lbl = Label::builder()
-        .label(format!("{} px", init_card_w))
-        .xalign(1.0)
-        .width_chars(7)
-        .build();
-    kit::add_class(&width_val_lbl, kit::UiClass::TextMono);
-    width_hdr.append(&width_title);
-    width_hdr.append(&width_val_lbl);
-    settings_body.append(&width_hdr);
-
-    let width_ctrl = gtk4::Box::new(Orientation::Horizontal, 4);
-    let w_minus_ib = kit::icon_btn(
-        icons::UiIcon::Minus,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Narrower window",
-            shortcut: None,
-            body: None,
-        },
-        &ctx,
-    );
-    let w_minus = w_minus_ib.button;
-    let app_wm = app.clone();
-    attach_hold_repeat(
-        &w_minus,
-        Rc::new(move || {
-            let nw = app_wm.borrow().card_width - 20;
-            set_card_width(&app_wm, nw, false);
-        }),
-        app.clone(),
-        |a| a.app_settings_open,
-    );
-    let width_scale = Scale::with_range(
-        Orientation::Horizontal,
-        prefs::MIN_CARD_W as f64,
-        prefs::MAX_CARD_W as f64,
-        10.0,
-    );
-    kit::add_class(&width_scale, kit::UiClass::Slider);
-    width_scale.set_hexpand(true);
-    width_scale.set_draw_value(false);
-    width_scale.set_focusable(false);
-    width_scale.set_value(init_card_w as f64);
-    let app_ws = app.clone();
-    width_scale.connect_value_changed(move |sc| {
-        let syncing = app_ws.try_borrow().map(|a| a.syncing_width).unwrap_or(true);
-        if syncing {
-            return;
-        }
-        set_card_width(&app_ws, sc.value().round() as i32, false);
-    });
-    let w_plus_ib = kit::icon_btn(
-        icons::UiIcon::Plus,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Wider window",
-            shortcut: None,
-            body: None,
-        },
-        &ctx,
-    );
-    let w_plus = w_plus_ib.button;
-    let app_wp = app.clone();
-    attach_hold_repeat(
-        &w_plus,
-        Rc::new(move || {
-            let nw = app_wp.borrow().card_width + 20;
-            set_card_width(&app_wp, nw, false);
-        }),
-        app.clone(),
-        |a| a.app_settings_open,
-    );
-    width_ctrl.append(&w_minus);
-    width_ctrl.append(&width_scale);
-    width_ctrl.append(&w_plus);
-    settings_body.append(&width_ctrl);
-
-    let preset_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    preset_row.set_homogeneous(true);
-    let mut width_preset_btns = Vec::new();
-    for pw in WIDTH_PRESETS {
-        let pb = kit::action_btn(
-            &format!("{}", pw),
-            None,
-            kit::ButtonVariant::Segmented,
-            None,
-            &ctx,
-        );
-        kit::set_state(&pb, kit::UiState::Active, pw == init_card_w);
-        pb.set_focusable(false);
-        pb.set_focus_on_click(false);
-        let app_pb = app.clone();
-        pb.connect_clicked(move |_| {
-            set_card_width(&app_pb, pw, true);
-        });
-        preset_row.append(&pb);
-        width_preset_btns.push((pw, pb));
-    }
-    settings_body.append(&preset_row);
-
-    let height_hdr = gtk4::Box::new(Orientation::Horizontal, 8);
-    let height_title = Label::builder()
-        .label("Height")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    kit::add_class(&height_title, kit::UiClass::TextBody);
-    let height_val_lbl = Label::builder()
-        .label(format!("{} px", init_card_h))
-        .xalign(1.0)
-        .width_chars(7)
-        .build();
-    kit::add_class(&height_val_lbl, kit::UiClass::TextMono);
-    height_hdr.append(&height_title);
-    height_hdr.append(&height_val_lbl);
-    settings_body.append(&height_hdr);
-
-    let height_ctrl = gtk4::Box::new(Orientation::Horizontal, 4);
-    let h_minus_ib = kit::icon_btn(
-        icons::UiIcon::Minus,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Shorter window",
-            shortcut: None,
-            body: None,
-        },
-        &ctx,
-    );
-    let h_minus = h_minus_ib.button;
-    let app_hm = app.clone();
-    attach_hold_repeat(
-        &h_minus,
-        Rc::new(move || {
-            let nh = app_hm.borrow().card_height - 20;
-            set_card_height(&app_hm, nh, false);
-        }),
-        app.clone(),
-        |a| a.app_settings_open,
-    );
-    let height_scale = Scale::with_range(
-        Orientation::Horizontal,
-        prefs::MIN_CARD_H as f64,
-        prefs::MAX_CARD_H as f64,
-        10.0,
-    );
-    kit::add_class(&height_scale, kit::UiClass::Slider);
-    height_scale.set_hexpand(true);
-    height_scale.set_draw_value(false);
-    height_scale.set_focusable(false);
-    height_scale.set_value(init_card_h as f64);
-    let app_hs = app.clone();
-    height_scale.connect_value_changed(move |sc| {
-        let syncing = app_hs
-            .try_borrow()
-            .map(|a| a.syncing_height)
-            .unwrap_or(true);
-        if syncing {
-            return;
-        }
-        set_card_height(&app_hs, sc.value().round() as i32, false);
-    });
-    let h_plus_ib = kit::icon_btn(
-        icons::UiIcon::Plus,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Taller window",
-            shortcut: None,
-            body: None,
-        },
-        &ctx,
-    );
-    let h_plus = h_plus_ib.button;
-    let app_hp = app.clone();
-    attach_hold_repeat(
-        &h_plus,
-        Rc::new(move || {
-            let nh = app_hp.borrow().card_height + 20;
-            set_card_height(&app_hp, nh, false);
-        }),
-        app.clone(),
-        |a| a.app_settings_open,
-    );
-    height_ctrl.append(&h_minus);
-    height_ctrl.append(&height_scale);
-    height_ctrl.append(&h_plus);
-    settings_body.append(&height_ctrl);
-
-    let h_preset_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    h_preset_row.set_homogeneous(true);
-    let mut height_preset_btns = Vec::new();
-    for ph in HEIGHT_PRESETS {
-        let pb = kit::action_btn(
-            &format!("{}", ph),
-            None,
-            kit::ButtonVariant::Segmented,
-            None,
-            &ctx,
-        );
-        kit::set_state(&pb, kit::UiState::Active, ph == init_card_h);
-        pb.set_focusable(false);
-        pb.set_focus_on_click(false);
-        let app_pb = app.clone();
-        pb.connect_clicked(move |_| {
-            set_card_height(&app_pb, ph, true);
-        });
-        h_preset_row.append(&pb);
-        height_preset_btns.push((ph, pb));
-    }
-    settings_body.append(&h_preset_row);
-
-    let sep2 = gtk4::Separator::new(Orientation::Horizontal);
-    kit::add_class(&sep2, kit::UiClass::Divider);
-    settings_body.append(&sep2);
-
     // Section 3: Audio & BIAS FX 2
     settings_body.append(&kit::section_header("AUDIO & BIAS FX 2"));
     let port_hdr = Label::builder().label("DI Input Port").xalign(0.0).build();
@@ -2775,12 +2472,6 @@ fn render_song_info(
         a.app_settings_btn = Some(app_settings_btn);
         a.app_settings_icon = Some(app_settings_icon);
         a.app_settings_drawer = Some(app_settings_drawer);
-        a.width_scale = Some(width_scale);
-        a.width_val_lbl = Some(width_val_lbl);
-        a.width_preset_btns = width_preset_btns;
-        a.height_scale = Some(height_scale);
-        a.height_val_lbl = Some(height_val_lbl);
-        a.height_preset_btns = height_preset_btns;
         a.rec_port_entry = Some(rec_port_entry);
         a.songs_drawer = Some(songs_drawer);
         a.songs_scroll = Some(songs_scroll);
@@ -2810,6 +2501,7 @@ fn render_song_info(
         a.win.set_child(Some(&card_overlay));
     }
     rebuild_scene_semaphore(app);
+    set_tabs_open(app, true);
 }
 
 #[cfg(test)]

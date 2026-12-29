@@ -1299,7 +1299,11 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         refresh_rec_btn(&a);
         drop(a);
-        update_window_geometry(app);
+        if !app.borrow().tabs_open {
+            set_tabs_open(app, true);
+        } else {
+            update_window_geometry(app);
+        }
     }
 }
 

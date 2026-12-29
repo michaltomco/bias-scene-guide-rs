@@ -565,12 +565,6 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if let Some(ref d) = a.tabs_drawer {
             d.set_visible(open);
         }
-        if let Some(ref b) = a.tabs_btn {
-            kit::set_state(b, UiState::Active, open);
-        }
-        if let Some(ref i) = a.tabs_icon {
-            i.queue_draw();
-        }
     }
     update_window_geometry(app);
 }

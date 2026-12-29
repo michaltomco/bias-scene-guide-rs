@@ -148,8 +148,6 @@ pub fn run(
         card_width: init_card_w,
         card_height: init_card_h,
         app_settings_open: false,
-        syncing_width: false,
-        syncing_height: false,
         width_save_timer: None,
         capture_mode,
         theme_mode: active_theme_mode,
@@ -198,12 +196,6 @@ pub fn run(
         app_settings_btn: None,
         app_settings_icon: None,
         app_settings_drawer: None,
-        width_scale: None,
-        width_val_lbl: None,
-        width_preset_btns: Vec::new(),
-        height_scale: None,
-        height_val_lbl: None,
-        height_preset_btns: Vec::new(),
         songs_drawer: None,
         songs_scroll: None,
         songs_rows_box: None,
@@ -286,8 +278,6 @@ pub fn run(
         loop_add_btn: None,
         loop_scene_box: None,
         loop_scene_row: None,
-        tabs_btn: None,
-        tabs_icon: None,
         tabs_drawer: None,
         tabs_scroll: None,
         tab_canvas: None,
@@ -640,10 +630,6 @@ pub fn run(
                 set_songs_open(&app_k, false);
                 return glib::Propagation::Stop;
             }
-            if a_snap.6 {
-                set_tabs_open(&app_k, false);
-                return glib::Propagation::Stop;
-            }
             if a_snap.7 && !a_snap.8 {
                 set_rec_open(&app_k, false);
                 return glib::Propagation::Stop;
@@ -771,8 +757,9 @@ pub fn run(
                 glib::Propagation::Stop
             }
             Key::t => {
-                let op = !app_k.borrow().tabs_open;
-                set_tabs_open(&app_k, op);
+                if rec_open_now && !app_k.borrow().rec_running() {
+                    set_rec_open(&app_k, false);
+                }
                 glib::Propagation::Stop
             }
             Key::u => {

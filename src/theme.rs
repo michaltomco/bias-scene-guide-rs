@@ -347,13 +347,13 @@ impl ThemePalette {
             canvas: ThemeColor::from_rgb8(0xf7, 0xf6, 0xf2),
             bg_win: ThemeColor::from_rgb8(0xee, 0xec, 0xe6),
             surface: ThemeColor::from_rgb8(0xff, 0xff, 0xff),
-            surface_raised: ThemeColor::from_rgb8(0xf4, 0xf2, 0xec),
-            surface_hover: ThemeColor::from_rgb8(0xe7, 0xe4, 0xdc),
-            surface_well: ThemeColor::from_rgb8(0xe5, 0xe2, 0xd9),
-            border: ThemeColor::from_rgb8(0xd1, 0xcd, 0xc0),
-            border_strong: ThemeColor::from_rgb8(0xb4, 0xaf, 0xa0),
+            surface_raised: ThemeColor::from_rgb8(0xeb, 0xe8, 0xe0),
+            surface_hover: ThemeColor::from_rgb8(0xdf, 0xdb, 0xd0),
+            surface_well: ThemeColor::from_rgb8(0xe0, 0xdd, 0xd3),
+            border: ThemeColor::from_rgb8(0xc5, 0xc0, 0xb2),
+            border_strong: ThemeColor::from_rgb8(0xa6, 0xa0, 0x90),
             fg: ThemeColor::from_rgb8(0x1b, 0x1a, 0x17),
-            fg_secondary: ThemeColor::from_rgb8(0x4b, 0x48, 0x3f),
+            fg_secondary: ThemeColor::from_rgb8(0x3b, 0x38, 0x31),
             fg_muted: ThemeColor::from_rgb8(0x64, 0x60, 0x55),
             accent,
             accent_hi: ThemeColor::from_rgb8(0x85, 0x4e, 0x00),
@@ -419,11 +419,11 @@ impl ThemePalette {
                 bg.mix(BLACK, 0.02),
                 bg.mix(BLACK, 0.05),
                 bg.mix(WHITE, 0.45),
-                bg.mix(BLACK, 0.03),
                 bg.mix(BLACK, 0.08),
-                bg.mix(BLACK, 0.09),
-                bg.mix(raw_fg, 0.16),
-                bg.mix(raw_fg, 0.28),
+                bg.mix(BLACK, 0.14),
+                bg.mix(BLACK, 0.11),
+                bg.mix(raw_fg, 0.22),
+                bg.mix(raw_fg, 0.34),
             )
         } else {
             (
@@ -439,7 +439,11 @@ impl ThemePalette {
         };
 
         let fg = ensure_contrast(raw_fg, surface, 7.0);
-        let fg_secondary = ensure_contrast(raw_fg.mix(surface, 0.26), surface, 4.5);
+        let fg_secondary = if is_light {
+            ensure_contrast(raw_fg.mix(surface, 0.16), surface, 5.5)
+        } else {
+            ensure_contrast(raw_fg.mix(surface, 0.26), surface, 4.5)
+        };
         let fg_muted = ensure_contrast(raw_fg.mix(surface, 0.46), surface, 3.0);
         let accent = ensure_contrast(raw_accent, surface, 3.0);
         let accent_hi = if is_light {

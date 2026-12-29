@@ -1516,28 +1516,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
             move || click_toggle_toolbar_dropdown(&app_lc, ToolbarDropdown::Looper)
         },
     );
-    let (tabs_btn, tabs_icon) = make_themed_icon_btn(
-        app,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Tabs",
-            shortcut: Some("T"),
-            body: Some("Toggle synchronized Tabs drawer"),
-        },
-        18,
-        16,
-        |a| {
-            let open = a.tabs_open;
-            (UiIcon::Tabs, open)
-        },
-        {
-            let app_tc = app.clone();
-            move || {
-                let op = !app_tc.borrow().tabs_open;
-                set_tabs_open(&app_tc, op);
-            }
-        },
-    );
     let (rec_btn, rec_icon) = make_themed_icon_btn(
         app,
         kit::ButtonVariant::FlatIcon,
@@ -1571,7 +1549,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     right_ctrls.append(&edit_btn);
     right_ctrls.append(&loop_btn);
     right_ctrls.append(&practice_btn);
-    right_ctrls.append(&tabs_btn);
     right_ctrls.append(&rec_btn);
 
     controls.set_start_widget(Some(&left_ctrls));
@@ -1662,8 +1639,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.practice_btn = Some(practice_btn);
         a.practice_drawer = Some(practice_drawer);
         refresh_practice_ui(&a);
-        a.tabs_btn = Some(tabs_btn);
-        a.tabs_icon = Some(tabs_icon);
         a.rec_btn = Some(rec_btn);
         a.rec_icon = Some(rec_icon);
         a.metro_btn = Some(metro_btn);

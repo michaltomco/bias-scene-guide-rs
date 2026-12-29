@@ -431,14 +431,20 @@ pub(crate) const COMPONENT_CSS: &str = r#"
   margin: 0;
 }
 .slider slider {
-  background: var(--fg);
-  border: 2px solid var(--accent);
+  background: var(--fg-secondary);
+  border: none;
   border-radius: 99px;
   outline: none;
   box-shadow: none;
-  min-width: 12px;
-  min-height: 12px;
-  margin: -4px 0;
+  min-width: 10px;
+  min-height: 10px;
+  margin: -3px 0;
+}
+.slider:hover slider {
+  background: var(--fg);
+}
+.slider:active slider {
+  background: var(--accent-hi);
 }
 .input {
   background: var(--surface-well);

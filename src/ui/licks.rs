@@ -71,7 +71,7 @@ pub(super) struct LickModeState {
     pub(super) preset_tracker: LickPresetTracker,
     pub(super) return_context: Option<LickReturnContext>,
     pub(super) saved_song_mode_before_lick: Option<String>,
-    pub(super) saved_song_only_tooltips: Option<[Option<String>; 5]>,
+    pub(super) saved_song_only_tooltips: Option<[Option<String>; 4]>,
     pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
     // Header & popover widgets
     pub(super) hub_btn: Option<Button>,
@@ -1773,9 +1773,6 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     if in_lick {
         if a.licks.saved_song_only_tooltips.is_none() {
             a.licks.saved_song_only_tooltips = Some([
-                a.tabs_btn
-                    .as_ref()
-                    .and_then(|b| b.tooltip_text().map(|s| s.to_string())),
                 a.edit_btn
                     .as_ref()
                     .and_then(|b| b.tooltip_text().map(|s| s.to_string())),
@@ -1791,7 +1788,6 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
             ]);
         }
         for btn in [
-            &a.tabs_btn,
             &a.edit_btn,
             &a.rec_btn,
             &a.practice_rec_btn,
@@ -1806,7 +1802,6 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     } else {
         let saved = a.licks.saved_song_only_tooltips.take();
         let btns = [
-            &a.tabs_btn,
             &a.edit_btn,
             &a.rec_btn,
             &a.practice_rec_btn,

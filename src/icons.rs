@@ -367,7 +367,7 @@ pub fn draw_ui_icon(
         UiIcon::Close => draw_close_icon_themed(cr, w, h, col),
         UiIcon::Plus => draw_plus_icon_themed(cr, w, h, col),
         UiIcon::Minus => draw_minus_icon_themed(cr, w, h, col),
-        UiIcon::Gear => draw_gear_icon(cr, w, h, active),
+        UiIcon::Gear => draw_gear_icon_themed(cr, w, h, col),
         UiIcon::Reset => draw_reset_icon_themed(cr, w, h, col),
         UiIcon::Back => draw_chevron_themed(cr, w, h, col, "left"),
         UiIcon::ChevronDown => draw_chevron_themed(cr, w, h, col, "down"),
@@ -384,27 +384,54 @@ pub fn draw_ui_icon(
             };
             draw_star_icon_themed(cr, w, h, star_col, filled);
         }
-        UiIcon::ExtLink => draw_extlink_icon(cr, w, h, true),
+        UiIcon::ExtLink => draw_extlink_icon_with_color(cr, w, h, col.rgba(1.0)),
         UiIcon::Folder => draw_folder_icon_themed(cr, w, h, col),
         UiIcon::More => draw_more_icon_themed(cr, w, h, col),
         UiIcon::RecSession => draw_rec_session_icon_themed(cr, w, h, col),
         UiIcon::PracticeHub => draw_practice_hub_icon_themed(cr, w, h, col),
         UiIcon::Recall => draw_recall_icon_themed(cr, w, h, col),
-        UiIcon::SeekBack => draw_seek_icon(cr, w, h, -1),
-        UiIcon::SeekFwd => draw_seek_icon(cr, w, h, 1),
-        UiIcon::Prev => draw_step_icon(cr, w, h, -1),
-        UiIcon::Next => draw_step_icon(cr, w, h, 1),
-        UiIcon::AutoSwitch => draw_auto_icon(cr, w, h, active),
-        UiIcon::Loop => draw_loop_icon(cr, w, h, active),
-        UiIcon::Tabs => draw_tabs_icon(cr, w, h, active),
-        UiIcon::Follow => draw_follow_icon(cr, w, h, active),
-        UiIcon::Metronome => draw_metronome_icon(cr, w, h, active),
-        UiIcon::Tuner => draw_tuner_icon(cr, w, h, active),
-        UiIcon::Transpose => draw_transpose_icon(cr, w, h, active),
-        UiIcon::Power => draw_power_icon(cr, w, h, active),
-        UiIcon::Play { playing } => draw_play_icon(cr, w, h, playing),
-        UiIcon::Volume { vol, muted } => draw_vol_icon(cr, w, h, vol as f64, muted, active),
-        UiIcon::Bias(state) => draw_bias_icon(cr, w, h, state),
+        UiIcon::SeekBack => draw_seek_icon_with_color(cr, w, h, -1, col.rgba(1.0)),
+        UiIcon::SeekFwd => draw_seek_icon_with_color(cr, w, h, 1, col.rgba(1.0)),
+        UiIcon::Prev => draw_step_icon_with_color(cr, w, h, -1, col.rgba(1.0)),
+        UiIcon::Next => draw_step_icon_with_color(cr, w, h, 1, col.rgba(1.0)),
+        UiIcon::AutoSwitch => draw_auto_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Loop => draw_loop_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Tabs => draw_tabs_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Follow => draw_follow_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Metronome => draw_metronome_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Tuner => draw_tuner_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Transpose => draw_transpose_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Power => draw_power_icon_with_color(cr, w, h, col.rgba(1.0)),
+        UiIcon::Play { playing } => {
+            let play_col = if playing || active {
+                palette.on_accent
+            } else {
+                palette.fg_secondary
+            };
+            draw_play_icon_with_color(cr, w, h, playing, play_col.rgba(1.0));
+        }
+        UiIcon::Volume { vol, muted } => {
+            let vol_col = if active {
+                palette.on_accent
+            } else if muted || vol == 0 {
+                palette.fg_muted
+            } else {
+                palette.fg_secondary
+            };
+            draw_vol_icon_with_color(cr, w, h, vol as f64, muted, vol_col.rgba(1.0));
+        }
+        UiIcon::Bias(state) => {
+            let bias_col = if state.pinned || active {
+                palette.on_accent.rgba(1.0)
+            } else if state.launching {
+                palette.fg_secondary.rgba(0.50)
+            } else if state.visible || state.hidden {
+                palette.fg_secondary.rgba(1.0)
+            } else {
+                palette.fg_muted.rgba(1.0)
+            };
+            draw_bias_icon_with_color(cr, w, h, state, bias_col, palette.sem_red.rgba(1.0));
+        }
         UiIcon::AudioMix {
             kind,
             crossed,
@@ -416,17 +443,41 @@ pub fn draw_ui_icon(
             } else {
                 kind.as_str().to_string()
             };
-            draw_mix_icon(cr, w, h, &key, mix_active, enabled);
+            let mix_col = if mix_active || active {
+                palette.on_accent.rgba(1.0)
+            } else if enabled {
+                palette.fg_secondary.rgba(1.0)
+            } else {
+                palette.fg_muted.rgba(0.45)
+            };
+            draw_mix_icon_with_color(cr, w, h, &key, mix_col);
         }
         UiIcon::PracticeRec { live, disabled } => {
             draw_practice_rec_icon_themed(cr, w, h, live, disabled, palette, active);
         }
-        UiIcon::Eye { visible, enabled } => draw_eye_icon(cr, w, h, visible, enabled),
-        UiIcon::EditScene { scene, pinned } => {
-            let sc = scene.map(|s| palette.scene_colors(s).0.rgb());
-            draw_edit_icon(cr, w, h, sc, pinned);
+        UiIcon::Eye { visible, enabled } => {
+            let eye_col = if !enabled {
+                palette.fg_muted.rgba(0.55)
+            } else if visible || active {
+                palette.on_accent.rgba(1.0)
+            } else {
+                palette.fg_secondary.rgba(1.0)
+            };
+            draw_eye_icon_with_color(cr, w, h, visible, eye_col);
         }
-        UiIcon::MetronomeSound(sound) => draw_metronome_sound_icon(cr, w, h, sound, active),
+        UiIcon::EditScene { scene, pinned } => {
+            let edit_col = if pinned || active {
+                palette.on_accent.rgba(1.0)
+            } else if let Some(s) = scene {
+                palette.scene_colors(s).0.rgba(1.0)
+            } else {
+                palette.fg_secondary.rgba(1.0)
+            };
+            draw_edit_icon_with_color(cr, w, h, edit_col);
+        }
+        UiIcon::MetronomeSound(sound) => {
+            draw_metronome_sound_icon_with_color(cr, w, h, sound, col.rgba(1.0));
+        }
     }
 }
 
@@ -552,16 +603,15 @@ pub fn draw_mix_glyph(cr: &Context, w: f64, h: f64, kind: &str, col: (f64, f64, 
     let _ = cr.restore();
 }
 
-pub fn draw_mix_icon(cr: &Context, w: f64, h: f64, mode_key: &str, active: bool, enabled: bool) {
+fn draw_mix_icon_with_color(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    mode_key: &str,
+    col: (f64, f64, f64, f64),
+) {
     let crossed = mode_key.starts_with("no_");
     let kind = mode_key.strip_prefix("no_").unwrap_or(mode_key);
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else if enabled {
-        (0.69, 0.69, 0.69, 1.0)
-    } else {
-        (0.33, 0.33, 0.33, 1.0)
-    };
     let _ = cr.save();
     cr.push_group();
     draw_mix_glyph(cr, w, h, kind, col);
@@ -586,9 +636,15 @@ pub fn draw_mix_icon(cr: &Context, w: f64, h: f64, mode_key: &str, active: bool,
     let _ = cr.restore();
 }
 
-pub fn draw_play_icon(cr: &Context, w: f64, h: f64, playing: bool) {
+fn draw_play_icon_with_color(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    playing: bool,
+    col: (f64, f64, f64, f64),
+) {
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
     if playing {
-        cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
         let (bw, bh, gap, r) = (3.8, 11.4, 3.2, 1.1);
         let x0 = (w - (bw * 2.0 + gap)) / 2.0;
         let y0 = (h - bh) / 2.0;
@@ -597,7 +653,6 @@ pub fn draw_play_icon(cr: &Context, w: f64, h: f64, playing: bool) {
         rounded_rect(cr, x0 + bw + gap, y0, bw, bh, r);
         let _ = cr.fill();
     } else {
-        cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
         let (tw, th) = (9.6, 11.4);
         let cy = h / 2.0;
         let x0 = w / 2.0 - tw * 0.43;
@@ -612,8 +667,14 @@ pub fn draw_play_icon(cr: &Context, w: f64, h: f64, playing: bool) {
     }
 }
 
-pub fn draw_step_icon(cr: &Context, w: f64, h: f64, direction: i32) {
-    cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+fn draw_step_icon_with_color(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    direction: i32,
+    col: (f64, f64, f64, f64),
+) {
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
     let (bw, bh, gap, tw, th) = (2.2, 9.6, 1.4, 7.2, 9.6);
     let total_w = bw + gap + tw;
     let x0 = (w - total_w) / 2.0;
@@ -641,8 +702,14 @@ pub fn draw_step_icon(cr: &Context, w: f64, h: f64, direction: i32) {
     }
 }
 
-pub fn draw_seek_icon(cr: &Context, w: f64, h: f64, direction: i32) {
-    cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
+fn draw_seek_icon_with_color(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    direction: i32,
+    col: (f64, f64, f64, f64),
+) {
+    cr.set_source_rgba(col.0, col.1, col.2, col.3);
     let (tw, th, overlap) = (6.6, 9.0, 5.4);
     let total_w = tw + overlap;
     let x0 = (w - total_w) / 2.0;
@@ -665,15 +732,15 @@ pub fn draw_seek_icon(cr: &Context, w: f64, h: f64, direction: i32) {
     }
 }
 
-pub fn draw_vol_icon(cr: &Context, w: f64, h: f64, vol: f64, muted: bool, active: bool) {
+fn draw_vol_icon_with_color(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    vol: f64,
+    muted: bool,
+    col: (f64, f64, f64, f64),
+) {
     let is_muted = muted || vol <= 0.5;
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else if is_muted {
-        (0.55, 0.55, 0.55, 1.0)
-    } else {
-        (0.74, 0.74, 0.74, 1.0)
-    };
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     let (ox, oy) = ((w - 16.0) / 2.0, (h - 14.0) / 2.0);
     cr.move_to(ox + 1.0, oy + 4.8);
@@ -702,12 +769,7 @@ pub fn draw_vol_icon(cr: &Context, w: f64, h: f64, vol: f64, muted: bool, active
     }
 }
 
-pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_auto_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.move_to(cx + 1.4, cy - 6.8);
@@ -720,22 +782,17 @@ pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
-pub fn draw_edit_icon(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    scene_color: Option<(f64, f64, f64)>,
-    pinned: bool,
-) {
-    // Matches BIAS FX 2's SCENE icon: three filled dots in a right-pointing triangle
-    let col = if pinned {
+pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
         (0.08, 0.08, 0.08, 1.0)
     } else {
-        match scene_color {
-            Some((r, g, b)) => (r, g, b, 1.0),
-            None => (0.69, 0.69, 0.69, 1.0),
-        }
+        (0.69, 0.69, 0.69, 1.0)
     };
+    draw_auto_icon_with_color(cr, w, h, col);
+}
+
+fn draw_edit_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
+    // Matches BIAS FX 2's SCENE icon: three filled dots in a right-pointing triangle
     let (cx, cy) = (w / 2.0, h / 2.0);
     let r = 2.05;
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
@@ -808,12 +865,7 @@ pub fn draw_numbered_scene_dot(
     }
 }
 
-pub fn draw_loop_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_loop_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     let r = 5.6;
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
@@ -837,12 +889,7 @@ pub fn draw_loop_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
-pub fn draw_tabs_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_tabs_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (ox, oy) = ((w - 16.0) / 2.0, (h - 12.0) / 2.0);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_width(1.3);
@@ -859,12 +906,7 @@ pub fn draw_tabs_icon(cr: &Context, w: f64, h: f64, active: bool) {
     }
 }
 
-pub fn draw_follow_icon(cr: &Context, w: f64, h: f64, detached: bool) {
-    let col = if detached {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_follow_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_width(1.5);
@@ -880,12 +922,7 @@ pub fn draw_follow_icon(cr: &Context, w: f64, h: f64, detached: bool) {
     let _ = cr.stroke();
 }
 
-pub fn draw_extlink_icon(cr: &Context, w: f64, h: f64, enabled: bool) {
-    let col = if enabled {
-        (0.69, 0.69, 0.69, 1.0)
-    } else {
-        (0.35, 0.35, 0.35, 1.0)
-    };
+fn draw_extlink_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_width(1.5);
@@ -906,25 +943,32 @@ pub fn draw_extlink_icon(cr: &Context, w: f64, h: f64, enabled: bool) {
     let _ = cr.stroke();
 }
 
-pub fn draw_gear_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_gear_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
     let (cx, cy) = (w / 2.0, h / 2.0);
-    cr.set_source_rgba(col.0, col.1, col.2, col.3);
-    cr.set_line_width(1.5);
-    cr.arc(cx, cy, 3.6, 0.0, 2.0 * PI);
-    let _ = cr.stroke();
-    cr.set_line_cap(LineCap::Round);
-    cr.set_line_width(1.8);
-    for i in 0..6 {
-        let ang = i as f64 * (PI / 3.0);
-        cr.move_to(cx + ang.cos() * 4.4, cy + ang.sin() * 4.4);
-        cr.line_to(cx + ang.cos() * 6.0, cy + ang.sin() * 6.0);
+    let _ = cr.save();
+    cr.push_group();
+    set_color(cr, col, 1.0);
+    // Solid central hub disc
+    cr.arc(cx, cy, 4.9, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    // 8 integrated rounded stubby teeth protruding to r = 6.8
+    for i in 0..8 {
+        let ang = i as f64 * (PI / 4.0);
+        let _ = cr.save();
+        cr.translate(cx, cy);
+        cr.rotate(ang);
+        rounded_rect(cr, -1.15, -6.8, 2.3, 3.0, 0.6);
+        let _ = cr.fill();
+        let _ = cr.restore();
     }
-    let _ = cr.stroke();
+    // Punched hollow circular center
+    cr.set_operator(Operator::DestOut);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+    cr.arc(cx, cy, 2.3, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint();
+    let _ = cr.restore();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -936,25 +980,22 @@ pub struct BiasIconState {
     pub alert: bool,
 }
 
-pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, state: BiasIconState) {
+fn draw_bias_icon_with_color(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    state: BiasIconState,
+    col: (f64, f64, f64, f64),
+    alert_col: (f64, f64, f64, f64),
+) {
     let BiasIconState {
         visible,
         hidden,
         launching,
-        pinned,
+        pinned: _,
         alert,
     } = state;
-    let dark = pinned;
     let crossed = !visible && !hidden && !launching;
-    let col = if dark {
-        (0.08, 0.08, 0.08, 1.0)
-    } else if visible || hidden {
-        (0.69, 0.69, 0.69, 1.0)
-    } else if launching {
-        (0.69, 0.69, 0.69, 0.50)
-    } else {
-        (0.60, 0.60, 0.60, 1.0)
-    };
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = cr.save();
     cr.push_group();
@@ -986,11 +1027,7 @@ pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, state: BiasIconState) {
         cr.line_to(cx + 6.8, cy + 6.0);
         let _ = cr.stroke();
         cr.set_operator(Operator::Over);
-        if dark {
-            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
-        } else {
-            cr.set_source_rgba(0.69, 0.69, 0.69, 1.0);
-        }
+        cr.set_source_rgba(col.0, col.1, col.2, col.3);
         cr.set_line_width(1.6);
         cr.move_to(cx - 6.8, cy - 6.0);
         cr.line_to(cx + 6.8, cy + 6.0);
@@ -999,7 +1036,7 @@ pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, state: BiasIconState) {
     let _ = cr.pop_group_to_source();
     let _ = cr.paint();
     if alert && (visible || hidden) {
-        cr.set_source_rgba(0.922, 0.341, 0.322, 1.0);
+        cr.set_source_rgba(alert_col.0, alert_col.1, alert_col.2, alert_col.3);
         cr.arc(cx + 5.8, cy - 5.2, 2.5, 0.0, 2.0 * PI);
         let _ = cr.fill();
     }
@@ -1022,12 +1059,7 @@ pub fn draw_record_icon(cr: &Context, w: f64, h: f64, active: bool, recording: b
     let _ = cr.fill();
 }
 
-pub fn draw_metronome_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_metronome_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_cap(LineCap::Round);
@@ -1053,12 +1085,7 @@ pub fn draw_metronome_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
-pub fn draw_tuner_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_tuner_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_cap(LineCap::Round);
@@ -1079,12 +1106,7 @@ pub fn draw_tuner_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.fill();
 }
 
-pub fn draw_transpose_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
+fn draw_transpose_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_cap(LineCap::Round);
@@ -1112,12 +1134,7 @@ pub fn draw_transpose_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
 }
 
-pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.75, 0.75, 0.75, 1.0)
-    };
+fn draw_power_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0 + 0.5);
     let r = (w.min(h) * 0.34).max(3.5);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
@@ -1133,14 +1150,22 @@ pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
     let _ = cr.stroke();
 }
 
-pub fn draw_eye_icon(cr: &Context, w: f64, h: f64, visible: bool, enabled: bool) {
-    let col = if !enabled {
-        (0.45, 0.45, 0.45, 0.75)
-    } else if visible {
+pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
+    let col = if active {
         (0.08, 0.08, 0.08, 1.0)
     } else {
         (0.75, 0.75, 0.75, 1.0)
     };
+    draw_power_icon_with_color(cr, w, h, col);
+}
+
+fn draw_eye_icon_with_color(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    visible: bool,
+    col: (f64, f64, f64, f64),
+) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = cr.save();
     cr.push_group();
@@ -1176,19 +1201,14 @@ pub fn draw_eye_icon(cr: &Context, w: f64, h: f64, visible: bool, enabled: bool)
     let _ = cr.restore();
 }
 
-pub fn draw_metronome_sound_icon(
+fn draw_metronome_sound_icon_with_color(
     cr: &Context,
     w: f64,
     h: f64,
     sound: crate::rec_audio::MetronomeSound,
-    active: bool,
+    col: (f64, f64, f64, f64),
 ) {
     use crate::rec_audio::MetronomeSound;
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.75, 0.75, 0.75, 1.0)
-    };
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = cr.save();
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
