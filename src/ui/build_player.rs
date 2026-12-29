@@ -408,7 +408,7 @@ pub(super) fn build_player(
     song: &SongInfo,
     practice_hub_btn: &Button,
     recall_pill: &Button,
-) -> (Overlay, gtk4::Box, gtk4::Box) {
+) -> (Overlay, gtk4::Box) {
     let player = app.borrow().player.clone();
     let ctx = app.borrow().kit_ctx();
     player.load_song(&song.slug, song.tracks.clone(), song.duration);
@@ -814,7 +814,8 @@ pub(super) fn build_player(
         |a| {
             (
                 UiIcon::Transpose,
-                a.dropdowns.is_pinned(ToolbarDropdown::Transpose),
+                a.player.transpose() != crate::mpv::DEFAULT_TRANSPOSE
+                    || a.dropdowns.is_pinned(ToolbarDropdown::Transpose),
             )
         },
         {
@@ -940,25 +941,26 @@ pub(super) fn build_player(
     transpose_plus_btn.connect_clicked(move |_| {
         adjust_transpose(&app_trp, 1);
     });
-    let tr_reset_ib = kit::icon_btn(
-        UiIcon::Reset,
+    let tr_power_ib = kit::icon_btn(
+        UiIcon::Power,
         kit::ButtonVariant::FlatIcon,
         kit::HelpSpec {
-            title: "Reset transpose",
+            title: "Toggle transpose",
             shortcut: None,
-            body: None,
+            body: Some("Turn transpose off (0 st) or restore last semitone shift"),
         },
         &ctx,
     );
-    let transpose_reset_btn = tr_reset_ib.button;
-    let app_trrst = app.clone();
-    transpose_reset_btn.connect_clicked(move |_| {
-        set_transpose(&app_trrst, crate::mpv::DEFAULT_TRANSPOSE);
+    let transpose_power_btn = tr_power_ib.button;
+    let transpose_power_icon = tr_power_ib.icon;
+    let app_trp_pow = app.clone();
+    transpose_power_btn.connect_clicked(move |_| {
+        toggle_transpose_power(&app_trp_pow);
     });
     transpose_row.append(&transpose_minus_btn);
     transpose_row.append(&transpose_entry);
     transpose_row.append(&transpose_plus_btn);
-    transpose_row.append(&transpose_reset_btn);
+    transpose_row.append(&transpose_power_btn);
     transpose_frame.zone_1.append(&transpose_row);
 
     // BIAS FX 2 trigger + 3-zone Tier 1 Popover (Start, 268px)
@@ -1234,9 +1236,9 @@ pub(super) fn build_player(
         app,
         kit::ButtonVariant::FlatIcon,
         kit::HelpSpec {
-            title: "Toggle metronome",
+            title: "Mute metronome",
             shortcut: None,
-            body: None,
+            body: Some("Mute or unmute click audio while keeping metronome powered on"),
         },
         18,
         16,
@@ -1244,14 +1246,14 @@ pub(super) fn build_player(
             (
                 UiIcon::Volume {
                     vol: a.metronome_volume.clamp(0, 100) as u8,
-                    muted: !a.pb().metronome_enabled,
+                    muted: a.audio_settings.is_click_muted() || a.metronome_volume <= 0,
                 },
                 false,
             )
         },
         {
             let app_mmb = app.clone();
-            move || toggle_global_metronome(&app_mmb)
+            move || toggle_metronome_mute(&app_mmb)
         },
     );
     let metro_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
@@ -1276,13 +1278,31 @@ pub(super) fn build_player(
             let mut a = app_mv.borrow_mut();
             a.metronome_volume = v as i32;
             a.audio_settings.set_click_volume_pct(v as f32);
+            if v > 0.5 && a.audio_settings.is_click_muted() {
+                a.audio_settings.set_click_muted(false);
+            }
             refresh_metro_dropdown_widgets(&a);
         }
         schedule_prefs_save(&app_mv, false);
     });
+    let metro_power_ib = kit::icon_btn(
+        UiIcon::Power,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Toggle metronome",
+            shortcut: None,
+            body: Some("Power metronome on or off"),
+        },
+        &ctx,
+    );
+    let metro_power_btn = metro_power_ib.button;
+    let metro_power_icon = metro_power_ib.icon;
+    let app_mpw = app.clone();
+    metro_power_btn.connect_clicked(move |_| toggle_global_metronome(&app_mpw));
     metro_vol_row.append(&metro_mute_btn);
     metro_vol_row.append(&metro_scale);
     metro_vol_row.append(&metro_pct);
+    metro_vol_row.append(&metro_power_btn);
     metro_frame.zone_1.append(&metro_vol_row);
 
     let metro_presets_box = gtk4::Box::new(Orientation::Horizontal, 2);
@@ -1660,7 +1680,6 @@ pub(super) fn build_player(
     let tab_ctrl_sep = gtk4::Separator::new(Orientation::Vertical);
     kit::add_class(&tab_ctrl_sep, kit::UiClass::Divider);
     playback_ctrls.append(&tab_ctrl_sep);
-    playback_ctrls.append(&tab_w.part_btn);
     playback_ctrls.append(&tab_w.follow_btn);
     playback_ctrls.append(&tab_w.settings_btn);
 
@@ -1703,7 +1722,10 @@ pub(super) fn build_player(
         let mut a = app.borrow_mut();
         a.shell_ui.player_card = Some(panel);
         a.shell_ui.tab_ctrl_sep = Some(tab_ctrl_sep);
-        a.shell_ui.transpose_reset_btn = Some(transpose_reset_btn);
+        a.shell_ui.transpose_power_btn = Some(transpose_power_btn);
+        a.shell_ui.transpose_power_icon = Some(transpose_power_icon);
+        a.shell_ui.metro_power_btn = Some(metro_power_btn);
+        a.shell_ui.metro_power_icon = Some(metro_power_icon);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
         a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);
         a.shell_ui.compact_overflow_icon = Some(compact_overflow_icon);
@@ -1787,10 +1809,11 @@ pub(super) fn build_player(
         a.tuner_canvas = Some(tuner_canvas);
         a.tuner_ref_lbl = Some(tuner_ref_lbl);
         refresh_play_metronome_beats(&a);
+        refresh_metro_dropdown_widgets(&a);
         refresh_tab_toolbar_btn_visibility(&a);
         refresh_player_widgets(&a);
     }
     ensure_timer(app);
     rebuild_bias_presets(app);
-    (player_overlay, tab_w.parts_box, tab_w.settings_box)
+    (player_overlay, tab_w.settings_box)
 }

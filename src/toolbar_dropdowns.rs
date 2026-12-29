@@ -196,10 +196,10 @@ impl OverlayId {
             },
             // Recall
             OverlaySpec {
-                tier: OverlayTier::Tier2Sheet,
-                open_on_hover: false,
-                scrim_visible: true,
-                dismiss_on_scrim_click: true,
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
                 compact_only: false,
                 width: 480,
             },
@@ -1676,6 +1676,7 @@ mod tests {
             ToolbarDropdown::Looper,
             ToolbarDropdown::Practice,
             ToolbarDropdown::PracticeHub,
+            ToolbarDropdown::Recall,
             ToolbarDropdown::AppSettings,
         ] {
             let p = mgr.on_hover_enter_btn(dd, help_ctx);

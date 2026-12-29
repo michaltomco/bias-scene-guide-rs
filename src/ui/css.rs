@@ -455,6 +455,29 @@ pub(crate) const COMPONENT_CSS: &str = r#"
 .slider:active slider {
   background: var(--accent-hi);
 }
+scrollbar {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+scrollbar trough {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+scrollbar slider {
+  background: var(--border-strong);
+  border: none;
+  box-shadow: none;
+  border-radius: 99px;
+}
+scrollbar slider:hover {
+  background: var(--fg-muted);
+}
+scrollbar slider:hover:active,
+scrollbar slider:active {
+  background: var(--accent);
+}
 .input {
   background: var(--surface-well);
   color: var(--fg);

@@ -852,37 +852,11 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Looper, loop_btn, &loop_drawer);
 
     let lh_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let l_hdr = Label::builder()
-        .label("LOOPER")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    l_hdr.add_css_class("loop-hdr");
-    lh_row.append(&l_hdr);
-
-    let loop_power_btn = Button::new();
-    loop_power_btn.add_css_class("loop-power-btn");
-    loop_power_btn.set_focusable(false);
-    loop_power_btn.set_focus_on_click(false);
-    let loop_power_icon = DrawingArea::new();
-    loop_power_icon.set_content_width(16);
-    loop_power_icon.set_content_height(16);
-    loop_power_icon.set_halign(Align::Center);
-    loop_power_icon.set_valign(Align::Center);
-    let app_lpi = app.clone();
-    loop_power_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().pb().loop_enabled);
-    });
-    loop_power_btn.set_child(Some(&loop_power_icon));
-    let app_lpc = app.clone();
-    loop_power_btn.connect_clicked(move |_| {
-        let next = !app_lpc.borrow().pb().loop_enabled;
-        set_looper_enabled(&app_lpc, next);
-    });
-    lh_row.append(&loop_power_btn);
-    loop_drawer.append(&lh_row);
+    lh_row.set_valign(Align::Center);
 
     let loop_ci_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    loop_ci_row.set_hexpand(true);
+    loop_ci_row.set_homogeneous(true);
     let loop_count_in_btn = Button::with_label("Count-In");
     loop_count_in_btn.add_css_class("loop-toggle-btn");
     loop_count_in_btn.set_hexpand(true);
@@ -903,7 +877,30 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     });
     loop_ci_row.append(&loop_count_in_btn);
     loop_ci_row.append(&loop_silent_count_in_btn);
-    loop_drawer.append(&loop_ci_row);
+
+    let loop_power_btn = Button::new();
+    loop_power_btn.add_css_class("loop-power-btn");
+    loop_power_btn.set_valign(Align::Center);
+    loop_power_btn.set_focusable(false);
+    loop_power_btn.set_focus_on_click(false);
+    let loop_power_icon = DrawingArea::new();
+    loop_power_icon.set_content_width(16);
+    loop_power_icon.set_content_height(16);
+    loop_power_icon.set_halign(Align::Center);
+    loop_power_icon.set_valign(Align::Center);
+    let app_lpi = app.clone();
+    loop_power_icon.set_draw_func(move |_da, cr, w, h| {
+        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().pb().loop_enabled);
+    });
+    loop_power_btn.set_child(Some(&loop_power_icon));
+    let app_lpc = app.clone();
+    loop_power_btn.connect_clicked(move |_| {
+        let next = !app_lpc.borrow().pb().loop_enabled;
+        set_looper_enabled(&app_lpc, next);
+    });
+    lh_row.append(&loop_ci_row);
+    lh_row.append(&loop_power_btn);
+    loop_drawer.append(&lh_row);
 
     let loop_speed_row = gtk4::Box::new(Orientation::Horizontal, 4);
     loop_speed_row.add_css_class("loop-speed-row");
@@ -1119,7 +1116,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     a.loop_rows_box = Some(loop_rows_box);
     a.loop_power_btn = Some(loop_power_btn);
     a.loop_power_icon = Some(loop_power_icon);
-    a.loop_ci_row = Some(loop_ci_row);
+    a.loop_ci_row = Some(lh_row);
     a.loop_count_in_btn = Some(loop_count_in_btn);
     a.loop_silent_count_in_btn = Some(loop_silent_count_in_btn);
     a.loop_speed_row = Some(loop_speed_row);

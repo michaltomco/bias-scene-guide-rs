@@ -418,9 +418,9 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     let ctx = app.borrow().kit_ctx();
     let edit_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
     edit_ctrl_row.set_valign(Align::Center);
-    let edit_hdr = kit::section_header("SCENES");
-    edit_hdr.set_hexpand(true);
-    edit_ctrl_row.append(&edit_hdr);
+    let edit_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    edit_spacer.set_hexpand(true);
+    edit_ctrl_row.append(&edit_spacer);
     let auto_btn = Button::new();
     kit::add_class(&auto_btn, kit::UiClass::BtnFlatIcon);
     auto_btn.set_halign(Align::End);

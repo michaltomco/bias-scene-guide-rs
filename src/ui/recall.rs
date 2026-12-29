@@ -943,10 +943,10 @@ pub(super) fn refresh_recall_btn(a: &App) {
         return;
     }
     btn.set_sensitive(!a.rec_running());
-    let open = a.dropdowns.is_open(ToolbarDropdown::Recall);
-    kit::set_state(btn, kit::UiState::Open, open);
+    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Recall);
+    kit::set_state(btn, kit::UiState::Open, pinned);
     if let Some(ref ic) = a.recall.pill_icon {
-        ic.set_active(open);
+        ic.set_active(pinned);
     }
 }
 

@@ -158,10 +158,15 @@ const PLAYER_CARD_MAX_WIDTH: i32 = 780;
 struct ShellUiWidgets {
     player_card: Option<gtk4::Box>,
     tab_ctrl_sep: Option<gtk4::Separator>,
+    tab_parts_section: Option<gtk4::Box>,
     tab_import_btn: Option<Button>,
     tab_replace_btn: Option<Button>,
     tab_delete_btn: Option<Button>,
-    transpose_reset_btn: Option<Button>,
+    transpose_power_btn: Option<Button>,
+    transpose_power_icon: Option<kit::IconView>,
+    transpose_saved_semitones: i32,
+    metro_power_btn: Option<Button>,
+    metro_power_icon: Option<kit::IconView>,
     bias_preset_chip: Option<Label>,
     compact_overflow_btn: Option<Button>,
     compact_overflow_icon: Option<kit::IconView>,
@@ -405,7 +410,6 @@ pub struct App {
     count_in_timer: Option<SourceId>,
     tabs_open: bool,
     tabs_settings_open: bool,
-    tab_parts_open: bool,
 
     tabs_session: TabsSession,
     anim_active: bool,
@@ -525,8 +529,6 @@ pub struct App {
     tabs_drawer: Option<gtk4::Box>,
     tabs_scroll: Option<ScrolledWindow>,
     tab_canvas: Option<TabCanvas>,
-    tab_part_btn: Option<Button>,
-    tab_parts_box: Option<gtk4::Box>,
     tab_parts_list: Option<gtk4::Box>,
     tab_follow_btn: Option<Button>,
     tab_follow_icon: Option<kit::IconView>,
@@ -1743,10 +1745,6 @@ fn close_tab_popups(app: &Rc<RefCell<App>>) {
     let need = {
         let mut a = app.borrow_mut();
         let mut ch = false;
-        if a.tab_parts_open {
-            a.tab_parts_open = false;
-            ch = true;
-        }
         if a.tabs_settings_open {
             a.tabs_settings_open = false;
             if let Some(fw) = RootExt::focus(&a.win)
@@ -1956,13 +1954,13 @@ fn render_song_info(
         a.songs_open = false;
         a.songs_expand = None;
         a.player.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
+        a.shell_ui.transpose_saved_semitones = 0;
         if let Some(ref tc) = a.tab_canvas {
             tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         }
         a.saved_loops = song.loops.clone();
         a.tabs_open = false;
         a.tabs_settings_open = false;
-        a.tab_parts_open = false;
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
@@ -2107,6 +2105,7 @@ fn render_song_info(
 
     let (recall_pill, recall_icon) = build_recall_pill(app);
     let (recall_drawer, recall_widgets) = build_recall_drawer(app);
+    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Recall, &recall_pill, &recall_drawer);
 
     let header_row = CenterBox::new();
     kit::add_class(&header_row, kit::UiClass::Header);
@@ -2351,8 +2350,7 @@ fn render_song_info(
     let playlists_pane = build_playlists_tab(app);
     songs_drawer.append(&playlists_pane);
 
-    let (player_ov, tab_parts_box, tab_settings_box) =
-        build_player(app, &song, &practice_hub_btn, &recall_pill);
+    let (player_ov, tab_settings_box) = build_player(app, &song, &practice_hub_btn, &recall_pill);
     player_ov.set_vexpand(true);
     root_box.append(&player_ov);
 
@@ -2378,8 +2376,6 @@ fn render_song_info(
     let session_summary_overlay = build_session_summary_overlay(app);
 
     let card_overlay = sheet_host.overlay.clone();
-    card_overlay.add_overlay(&tab_parts_box);
-    card_overlay.set_measure_overlay(&tab_parts_box, false);
     card_overlay.add_overlay(&tab_settings_box);
     card_overlay.set_measure_overlay(&tab_settings_box, false);
     card_overlay.add_overlay(&songs_drawer);

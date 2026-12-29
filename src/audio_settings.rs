@@ -21,6 +21,7 @@ pub struct AudioMixSettings {
     master_volume_bits: AtomicU32,
     master_muted: AtomicBool,
     click_gain_bits: AtomicU32,
+    click_muted: AtomicBool,
     metronome_sound_id: AtomicU8,
 }
 
@@ -35,6 +36,7 @@ impl AudioMixSettings {
             master_volume_bits: AtomicU32::new(vol.to_bits()),
             master_muted: AtomicBool::new(muted),
             click_gain_bits: AtomicU32::new(pct_to_click_gain(click_pct).to_bits()),
+            click_muted: AtomicBool::new(false),
             metronome_sound_id: AtomicU8::new(MetronomeSound::Woodblock.as_u8()),
         }
     }
@@ -74,8 +76,20 @@ impl AudioMixSettings {
             .store(pct_to_click_gain(pct).to_bits(), Ordering::Relaxed);
     }
 
+    pub fn is_click_muted(&self) -> bool {
+        self.click_muted.load(Ordering::Relaxed)
+    }
+
+    pub fn set_click_muted(&self, muted: bool) {
+        self.click_muted.store(muted, Ordering::Relaxed);
+    }
+
     pub fn effective_click_gain(&self) -> f32 {
-        f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed))
+        if self.is_click_muted() {
+            0.0
+        } else {
+            f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed))
+        }
     }
 
     pub fn metronome_sound(&self) -> MetronomeSound {
@@ -124,6 +138,13 @@ mod tests {
         settings.set_click_volume_pct(100.0);
         settings.set_master_muted(false);
         assert!((settings.effective_volume() - 0.5).abs() < 1e-5);
+        assert!((settings.effective_click_gain() - 6.0).abs() < 1e-5);
+
+        settings.set_click_muted(true);
+        assert!(settings.is_click_muted());
+        assert_eq!(settings.effective_click_gain(), 0.0);
+        settings.set_click_muted(false);
+        assert!(!settings.is_click_muted());
         assert!((settings.effective_click_gain() - 6.0).abs() < 1e-5);
 
         settings.set_master_volume(f32::NAN);

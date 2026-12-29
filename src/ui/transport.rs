@@ -596,23 +596,49 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
     if let Some(ref btn) = a.transpose_plus_btn {
         btn.set_sensitive(s < crate::mpv::MAX_TRANSPOSE);
     }
-    if let Some(ref btn) = a.shell_ui.transpose_reset_btn {
-        btn.set_visible(s != crate::mpv::DEFAULT_TRANSPOSE);
-        btn.set_sensitive(s != crate::mpv::DEFAULT_TRANSPOSE);
+    let active = s != crate::mpv::DEFAULT_TRANSPOSE;
+    let can_toggle =
+        active || a.shell_ui.transpose_saved_semitones != crate::mpv::DEFAULT_TRANSPOSE;
+    if let Some(ref btn) = a.shell_ui.transpose_power_btn {
+        kit::set_state(btn, kit::UiState::Active, active);
+        btn.set_sensitive(can_toggle);
+    }
+    if let Some(ref ic) = a.shell_ui.transpose_power_icon {
+        ic.set_active(active);
     }
     refresh_compact_overflow_widgets(a);
     refresh_transpose_btn_style(a);
 }
 
 pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
-    let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones });
+    let clamped = crate::mpv::clamp_transpose(semitones);
+    if clamped != crate::mpv::DEFAULT_TRANSPOSE {
+        app.borrow_mut().shell_ui.transpose_saved_semitones = clamped;
+    }
+    let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
     let refresh_parts = {
         let a = app.borrow();
-        a.tab_parts_open && a.tabs_session.has_score()
+        a.tabs_settings_open && a.tabs_session.has_score()
     };
     if refresh_parts {
         refresh_tabs_widgets(app);
     }
+}
+
+pub(super) fn toggle_transpose_power(app: &Rc<RefCell<App>>) {
+    let target = {
+        let mut a = app.borrow_mut();
+        let cur = a.player.transpose();
+        if cur != crate::mpv::DEFAULT_TRANSPOSE {
+            a.shell_ui.transpose_saved_semitones = cur;
+            crate::mpv::DEFAULT_TRANSPOSE
+        } else if a.shell_ui.transpose_saved_semitones != crate::mpv::DEFAULT_TRANSPOSE {
+            a.shell_ui.transpose_saved_semitones
+        } else {
+            return;
+        }
+    };
+    set_transpose(app, target);
 }
 
 pub(super) fn adjust_transpose(app: &Rc<RefCell<App>>, delta: i32) {
@@ -776,7 +802,17 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
         mi.queue_draw();
     }
     if let Some(ref vr) = a.metro_vol_row {
-        kit::set_state(vr, kit::UiState::Muted, !on || a.metronome_volume <= 0);
+        kit::set_state(
+            vr,
+            kit::UiState::Muted,
+            !on || a.audio_settings.is_click_muted() || a.metronome_volume <= 0,
+        );
+    }
+    if let Some(ref btn) = a.shell_ui.metro_power_btn {
+        kit::set_state(btn, kit::UiState::Active, on);
+    }
+    if let Some(ref ic) = a.shell_ui.metro_power_icon {
+        ic.set_active(on);
     }
     if let Some(ref mi) = a.metro_mute_icon {
         mi.queue_draw();
@@ -799,6 +835,13 @@ pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::M
     };
     schedule_prefs_save(app, false);
     crate::metronome::play_click_preview(sound, vol as f32);
+}
+
+pub(super) fn toggle_metronome_mute(app: &Rc<RefCell<App>>) {
+    let a = app.borrow();
+    let next = !a.audio_settings.is_click_muted();
+    a.audio_settings.set_click_muted(next);
+    refresh_metro_dropdown_widgets(&a);
 }
 
 pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
