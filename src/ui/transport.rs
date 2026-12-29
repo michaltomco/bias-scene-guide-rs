@@ -600,6 +600,7 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
         btn.set_visible(s != crate::mpv::DEFAULT_TRANSPOSE);
         btn.set_sensitive(s != crate::mpv::DEFAULT_TRANSPOSE);
     }
+    refresh_compact_overflow_widgets(a);
     refresh_transpose_btn_style(a);
 }
 
@@ -776,6 +777,7 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
         kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
         icon.queue_draw();
     }
+    refresh_compact_overflow_widgets(a);
 }
 
 pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {

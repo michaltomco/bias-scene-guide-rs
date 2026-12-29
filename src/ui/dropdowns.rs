@@ -280,13 +280,27 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         set_songs_open(app, false);
     }
     if plan.close_app_settings && app.borrow().app_settings_open {
-        set_app_settings_open(app, false);
+        apply_app_settings_visible(app, false);
     }
     if plan.close_tab_popups {
         close_tab_popups(app);
     }
     if plan.close_recording && app.borrow().rec_open() {
         set_rec_open(app, false);
+    }
+    {
+        let mut a = app.borrow_mut();
+        if a.dropdowns.active_overlay() != Some(OverlayId::CompactOverflow)
+            && a.shell_ui.compact_overflow_open
+        {
+            a.shell_ui.compact_overflow_open = false;
+            if let Some(ref d) = a.shell_ui.compact_overflow_drawer {
+                d.set_visible(false);
+            }
+        }
+        if let Some(ref host) = a.shell_ui.sheet_host {
+            host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
+        }
     }
 
     // 4. Refresh content BEFORE positioning and showing newly opened dropdown.
@@ -344,6 +358,57 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         if let Some(win) = win_to_clear {
             RootExt::set_focus(&win, None::<&Widget>);
         }
+    }
+}
+
+pub(super) fn refresh_compact_overflow_widgets(a: &App) {
+    if let Some(ref lbl) = a.shell_ui.compact_overflow_tr_lbl {
+        lbl.set_text(&format_transpose_semitones(a.player.transpose()));
+    }
+    let vol = a.metronome_volume.clamp(0, 100);
+    if let Some(ref sc) = a.shell_ui.compact_overflow_met_scale
+        && (sc.value() - vol as f64).abs() > 0.5
+    {
+        sc.set_value(vol as f64);
+    }
+    if let Some(ref pct) = a.shell_ui.compact_overflow_met_pct {
+        pct.set_text(&format!("{vol}%"));
+    }
+}
+
+pub(super) fn set_compact_overflow_open(app: &Rc<RefCell<App>>, open: bool) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        if open {
+            let ctx = dropdown_context(&a);
+            a.dropdowns.open_overlay(OverlayId::CompactOverflow, ctx)
+        } else {
+            a.dropdowns.close_overlay(OverlayId::CompactOverflow)
+        }
+    };
+    execute_dropdown_plan(app, plan);
+    let (drawer, stack, anchor) = {
+        let mut a = app.borrow_mut();
+        a.shell_ui.compact_overflow_open = open;
+        if open {
+            refresh_compact_overflow_widgets(&a);
+        }
+        (
+            a.shell_ui.compact_overflow_drawer.clone(),
+            a.shell_ui.compact_overflow_stack.clone(),
+            a.shell_ui.compact_overflow_btn.clone(),
+        )
+    };
+    if let Some(d) = drawer {
+        if open {
+            if let Some(st) = stack {
+                st.set_visible_child_name("menu");
+            }
+            if let Some(btn) = anchor {
+                position_floating_dropdown(&app.borrow(), &d, &btn, DropdownAlign::Start, None);
+            }
+        }
+        d.set_visible(open);
     }
 }
 

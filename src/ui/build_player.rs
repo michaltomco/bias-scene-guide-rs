@@ -64,7 +64,7 @@ fn build_compact_overflow_popover(
     app: &Rc<RefCell<App>>,
     overflow_btn: &Button,
     ctx: &kit::UiKitContext,
-) -> (gtk4::Box, gtk4::Stack) {
+) -> (gtk4::Box, gtk4::Stack, Label, Scale, Label) {
     let frame = kit::popover_frame(DropdownAlign::Start, 236);
     frame.root.set_valign(Align::Start);
     frame.root.set_visible(false);
@@ -158,16 +158,20 @@ fn build_compact_overflow_popover(
         },
         ctx,
     );
-    let app_tm = app.clone();
-    tr_minus
-        .button
-        .connect_clicked(move |_| adjust_transpose(&app_tm, -1));
     let tr_lbl = Label::new(Some(&format_transpose_semitones(
         app.borrow().player.transpose(),
     )));
     tr_lbl.set_hexpand(true);
     tr_lbl.set_xalign(0.5);
     kit::add_class(&tr_lbl, kit::UiClass::TextMono);
+    let app_tm = app.clone();
+    let tr_lbl_m = tr_lbl.clone();
+    tr_minus.button.connect_clicked(move |_| {
+        adjust_transpose(&app_tm, -1);
+        tr_lbl_m.set_text(&format_transpose_semitones(
+            app_tm.borrow().player.transpose(),
+        ));
+    });
     let tr_plus = kit::icon_btn(
         UiIcon::Plus,
         kit::ButtonVariant::FlatIcon,
@@ -184,13 +188,6 @@ fn build_compact_overflow_popover(
         adjust_transpose(&app_tp, 1);
         tr_lbl_p.set_text(&format_transpose_semitones(
             app_tp.borrow().player.transpose(),
-        ));
-    });
-    let app_tmm = app.clone();
-    let tr_lbl_m = tr_lbl.clone();
-    tr_minus.button.connect_clicked(move |_| {
-        tr_lbl_m.set_text(&format_transpose_semitones(
-            app_tmm.borrow().player.transpose(),
         ));
     });
     let tr_reset = kit::icon_btn(
@@ -315,10 +312,8 @@ fn build_compact_overflow_popover(
         ctx,
     );
     let app_ot = app.clone();
-    let root_ot = frame.root.clone();
     open_tuner_btn.connect_clicked(move |_| {
-        root_ot.set_visible(false);
-        app_ot.borrow_mut().shell_ui.compact_overflow_open = false;
+        set_compact_overflow_open(&app_ot, false);
         set_toolbar_dropdown_open(&app_ot, ToolbarDropdown::Tuner, true);
     });
     tun_body.append(&open_tuner_btn);
@@ -338,10 +333,8 @@ fn build_compact_overflow_popover(
         ctx,
     );
     let app_oe = app.clone();
-    let root_oe = frame.root.clone();
     open_edit_btn.connect_clicked(move |_| {
-        root_oe.set_visible(false);
-        app_oe.borrow_mut().shell_ui.compact_overflow_open = false;
+        set_compact_overflow_open(&app_oe, false);
         set_toolbar_dropdown_open(&app_oe, ToolbarDropdown::Edit, true);
     });
     edit_body.append(&open_edit_btn);
@@ -354,31 +347,12 @@ fn build_compact_overflow_popover(
     frame.zone_1.append(&stack);
 
     let app_ob = app.clone();
-    let drawer_c = frame.root.clone();
-    let stack_c = stack.clone();
-    let anchor_c = overflow_btn.clone();
     overflow_btn.connect_clicked(move |_| {
-        let next_open = {
-            let mut a = app_ob.borrow_mut();
-            let op = !a.shell_ui.compact_overflow_open;
-            a.shell_ui.compact_overflow_open = op;
-            op
-        };
-        if next_open {
-            close_other_toolbar_dropdowns(&app_ob, None);
-            stack_c.set_visible_child_name("menu");
-            position_floating_dropdown(
-                &app_ob.borrow(),
-                &drawer_c,
-                &anchor_c,
-                DropdownAlign::Start,
-                None,
-            );
-        }
-        drawer_c.set_visible(next_open);
+        let next_open = !app_ob.borrow().shell_ui.compact_overflow_open;
+        set_compact_overflow_open(&app_ob, next_open);
     });
 
-    (frame.root, stack)
+    (frame.root, stack, tr_lbl, met_scale, met_pct)
 }
 
 pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
@@ -620,7 +594,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         kit::HelpSpec {
             title: "Backing volume",
             shortcut: None,
-            body: Some("Scroll to adjust · Click to pin"),
+            body: Some("Scroll adjusts · Pin keeps open"),
         },
         18,
         16,
@@ -1354,8 +1328,13 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     let compact_overflow_btn = compact_overflow_ib.button;
     compact_overflow_btn.set_visible(is_compact);
     left_ctrls.append(&compact_overflow_btn);
-    let (compact_overflow_drawer, compact_overflow_stack) =
-        build_compact_overflow_popover(app, &compact_overflow_btn, &ctx);
+    let (
+        compact_overflow_drawer,
+        compact_overflow_stack,
+        compact_overflow_tr_lbl,
+        compact_overflow_met_scale,
+        compact_overflow_met_pct,
+    ) = build_compact_overflow_popover(app, &compact_overflow_btn, &ctx);
 
     // Center transport controls
     let mid_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
@@ -1466,7 +1445,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         kit::HelpSpec {
             title: "Scenes & presets",
             shortcut: None,
-            body: Some("Live scene dot · Edit timeline markers"),
+            body: Some("Live scene dot · Edit scene change timestamps"),
         },
         18,
         16,
@@ -1513,7 +1492,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         kit::HelpSpec {
             title: "Tabs",
             shortcut: Some("T"),
-            body: Some("Toggle synchronized tablature drawer"),
+            body: Some("Toggle synchronized Tabs drawer"),
         },
         18,
         16,
@@ -1595,6 +1574,9 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);
         a.shell_ui.compact_overflow_drawer = Some(compact_overflow_drawer);
         a.shell_ui.compact_overflow_stack = Some(compact_overflow_stack);
+        a.shell_ui.compact_overflow_tr_lbl = Some(compact_overflow_tr_lbl);
+        a.shell_ui.compact_overflow_met_scale = Some(compact_overflow_met_scale);
+        a.shell_ui.compact_overflow_met_pct = Some(compact_overflow_met_pct);
         a.shell_ui.compact_mode = is_compact;
         a.play_btn = Some(play_btn);
         a.play_icon = Some(play_icon);

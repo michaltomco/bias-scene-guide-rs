@@ -21,7 +21,6 @@ pub const DEFAULT_METRO_VOL: i32 = 60;
 pub const MIN_PRACTICE_LATENCY_MS: i32 = -100;
 pub const DEFAULT_PRACTICE_LATENCY_MS: i32 = 0;
 pub const MAX_PRACTICE_LATENCY_MS: i32 = 100;
-#[allow(dead_code)] // Consumed by Ticket #151 HelpController.
 pub const DEFAULT_HOVER_HELP_DELAY_MS: u32 = 5000;
 
 /// Passive delayed-help dwell preset (`5s | 2s | Off`).
@@ -34,7 +33,6 @@ pub enum HoverHelpDelay {
 }
 
 impl HoverHelpDelay {
-    #[allow(dead_code)] // Consumed by Ticket #151 HelpController.
     pub const fn as_ms(self) -> u32 {
         match self {
             Self::FiveSeconds => DEFAULT_HOVER_HELP_DELAY_MS,

@@ -405,17 +405,26 @@ struct RowLoopView<'a> {
     active_loop_range: Option<(f64, f64)>,
 }
 
-#[allow(clippy::too_many_arguments)] // mechanical cairo loop repeat-sign drawing helper
+#[derive(Clone, Copy)]
+struct RepeatSignStyle {
+    color: ThemeColor,
+    alpha: f64,
+    wrap_alpha: f64,
+}
+
 fn draw_loop_repeat_signs(
     cr: &Context,
     row: &[CellBox],
     unroll: bool,
     slots_by_measure: &HashMap<usize, Vec<PlaybackSlot>>,
     range: (f64, f64),
-    color: ThemeColor,
-    alpha: f64,
-    wrap_alpha: f64,
+    style: RepeatSignStyle,
 ) {
+    let RepeatSignStyle {
+        color,
+        alpha,
+        wrap_alpha,
+    } = style;
     let (la, lb) = range;
     let thin_w = 1.2;
     let gap = 2.0;
@@ -1033,9 +1042,11 @@ fn draw_row_static(
                 unroll,
                 slots_by_measure,
                 range,
-                pal.tab_loop_inactive,
-                1.0,
-                0.35,
+                RepeatSignStyle {
+                    color: pal.tab_loop_inactive,
+                    alpha: 1.0,
+                    wrap_alpha: 0.35,
+                },
             );
         }
     }
@@ -1046,9 +1057,11 @@ fn draw_row_static(
             unroll,
             slots_by_measure,
             range,
-            pal.accent,
-            1.0,
-            0.45,
+            RepeatSignStyle {
+                color: pal.accent,
+                alpha: 1.0,
+                wrap_alpha: 0.45,
+            },
         );
     }
 }

@@ -346,6 +346,12 @@ impl SheetHost {
         }
     }
 
+    /// Updates scrim visibility and click-to-dismiss policy for overlays mounted outside `slot`.
+    pub fn set_scrim(&self, visible: bool, dismisses: bool) {
+        self.active_scrim_dismisses.set(dismisses);
+        self.scrim.set_visible(visible);
+    }
+
     /// Hides the active sheet/modal and scrim.
     pub fn dismiss(&self) {
         self.scrim.set_visible(false);

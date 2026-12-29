@@ -792,6 +792,7 @@ impl ToolbarDropdownManager {
         if self.should_schedule_hover_close(which, ctx) {
             push_unique(&mut plan.timers_to_start, which);
         }
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -799,6 +800,7 @@ impl ToolbarDropdownManager {
         let mut plan = DropdownPlan::default();
         self.states[which.index()].drawer_hovered = true;
         push_unique(&mut plan.timers_to_cancel, which);
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -812,6 +814,7 @@ impl ToolbarDropdownManager {
         if self.should_schedule_hover_close(which, ctx) {
             push_unique(&mut plan.timers_to_start, which);
         }
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -820,6 +823,7 @@ impl ToolbarDropdownManager {
         if self.should_schedule_hover_close(which, ctx) {
             push_unique(&mut plan.timers_to_start, which);
         }
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -832,6 +836,7 @@ impl ToolbarDropdownManager {
         if self.should_schedule_hover_close(which, ctx) {
             self.close_entry(which, &mut plan);
         }
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 
@@ -842,6 +847,7 @@ impl ToolbarDropdownManager {
                 self.close_entry(dd, &mut plan);
             }
         }
+        self.sync_plan_scrim(&mut plan);
         plan
     }
 

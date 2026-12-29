@@ -18,6 +18,15 @@ const HELP_CARD_WIDTH: i32 = 240;
 
 type HelpModeCallback = Rc<dyn Fn(bool)>;
 
+fn set_optional_label(label: &Label, text: Option<&str>) {
+    if let Some(value) = text {
+        label.set_text(value);
+        label.set_visible(true);
+    } else {
+        label.set_visible(false);
+    }
+}
+
 /// Unified delayed-help and `F1` / `Ctrl+?` Help Mode controller.
 ///
 /// - Normal play: bottom Info Strip is hidden; steady dwell (`5000 ms` / `2000 ms` / `Off`)
@@ -28,10 +37,9 @@ type HelpModeCallback = Rc<dyn Fn(bool)>;
 ///   shows the dismissible `Help · Esc` header pill and the `26px` bottom Info Strip updating
 ///   at `0 ms` on hover (zero floating Help Card). Clicking a control executes it and exits
 ///   Help Mode; `Esc` / `F1` exits without triggering.
-#[allow(dead_code)] // Consumed by Phase 2 shell migration.
 #[derive(Clone)]
 pub struct HelpController {
-    delay_ms: Rc<Cell<u32>>,
+    delay: Rc<Cell<HoverHelpDelay>>,
     help_mode_active: Rc<Cell<bool>>,
     pending_timer: Rc<RefCell<Option<SourceId>>>,
     overlay: Rc<RefCell<Option<Overlay>>>,
@@ -47,7 +55,6 @@ pub struct HelpController {
     on_mode_change: Rc<RefCell<Option<HelpModeCallback>>>,
 }
 
-#[allow(dead_code)]
 impl HelpController {
     pub fn new(initial_delay: HoverHelpDelay) -> Self {
         let card = GtkBox::new(Orientation::Vertical, 3);
@@ -106,7 +113,7 @@ impl HelpController {
         help_pill.set_visible(false);
 
         let ctrl = Self {
-            delay_ms: Rc::new(Cell::new(initial_delay.as_ms())),
+            delay: Rc::new(Cell::new(initial_delay)),
             help_mode_active: Rc::new(Cell::new(false)),
             pending_timer: Rc::new(RefCell::new(None)),
             overlay: Rc::new(RefCell::new(None)),
@@ -135,14 +142,14 @@ impl HelpController {
     }
 
     pub fn set_delay(&self, delay: HoverHelpDelay) {
-        self.delay_ms.set(delay.as_ms());
+        self.delay.set(delay);
         if delay == HoverHelpDelay::Off {
             self.cancel_pending();
         }
     }
 
-    pub fn delay_ms(&self) -> u32 {
-        self.delay_ms.get()
+    pub fn delay(&self) -> HoverHelpDelay {
+        self.delay.get()
     }
 
     pub fn is_help_mode(&self) -> bool {
@@ -212,18 +219,8 @@ impl HelpController {
 
     fn show_strip(&self, spec: HelpSpec) {
         self.strip_title.set_text(spec.title);
-        if let Some(sc) = spec.shortcut {
-            self.strip_keycap.set_text(sc);
-            self.strip_keycap.set_visible(true);
-        } else {
-            self.strip_keycap.set_visible(false);
-        }
-        if let Some(body) = spec.body {
-            self.strip_body.set_text(body);
-            self.strip_body.set_visible(true);
-        } else {
-            self.strip_body.set_visible(false);
-        }
+        set_optional_label(&self.strip_keycap, spec.shortcut);
+        set_optional_label(&self.strip_body, spec.body);
         self.info_strip.set_visible(true);
     }
 
@@ -269,18 +266,8 @@ impl HelpController {
         self.card.set_margin_end(pos.margin_end);
         self.card.set_margin_top(pos.margin_top);
         self.card_title.set_text(spec.title);
-        if let Some(sc) = spec.shortcut {
-            self.card_keycap.set_text(sc);
-            self.card_keycap.set_visible(true);
-        } else {
-            self.card_keycap.set_visible(false);
-        }
-        if let Some(body) = spec.body {
-            self.card_body.set_text(body);
-            self.card_body.set_visible(true);
-        } else {
-            self.card_body.set_visible(false);
-        }
+        set_optional_label(&self.card_keycap, spec.shortcut);
+        set_optional_label(&self.card_body, spec.body);
         self.card.set_visible(true);
     }
 
@@ -298,7 +285,7 @@ impl HelpController {
                 return;
             }
             c_enter.cancel_pending();
-            let ms = c_enter.delay_ms.get();
+            let ms = c_enter.delay.get().as_ms();
             if ms == 0 {
                 return;
             }

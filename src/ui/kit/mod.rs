@@ -51,7 +51,6 @@ pub fn cairo_color_stop(grad: &LinearGradient, offset: f64, color: ThemeColor, a
 }
 
 /// Musician-facing help specification required on every icon-only button.
-#[allow(dead_code)] // Full HelpController lands in Ticket #151.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HelpSpec {
     pub title: &'static str,
@@ -70,7 +69,6 @@ pub struct UiKitContext {
     help_hook: Rc<RefCell<Option<Rc<HelpRegisterFn>>>>,
 }
 
-#[allow(dead_code)] // Consumed by Ticket #151 and Phase 2 migrations.
 impl UiKitContext {
     pub fn new(registry: ThemeRegistry) -> Self {
         Self {
@@ -99,7 +97,6 @@ pub struct ThemeRegistry {
     icon_views: Rc<RefCell<Vec<WeakRef<DrawingArea>>>>,
 }
 
-#[allow(dead_code)] // Consumed by Ticket #151 and Phase 2 migrations.
 impl ThemeRegistry {
     pub fn new(initial: ThemePalette) -> Self {
         Self {
@@ -136,7 +133,6 @@ impl ThemeRegistry {
 }
 
 /// Theme-reactive Cairo icon widget backed by a closed [`UiIcon`] value.
-#[allow(dead_code)] // Consumed by Ticket #151 and Phase 2 migrations.
 #[derive(Clone)]
 pub struct IconView {
     pub area: DrawingArea,
@@ -144,7 +140,6 @@ pub struct IconView {
     active: Rc<Cell<bool>>,
 }
 
-#[allow(dead_code)]
 impl IconView {
     pub fn new(icon: UiIcon, size_px: i32, registry: &ThemeRegistry) -> Self {
         let area = DrawingArea::new();
@@ -200,10 +195,14 @@ mod snapshots {
     use std::path::PathBuf;
 
     fn snapshots_dir() -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("ui-snapshots")
-            .join("components");
+        let base = std::env::var_os("FRETLINE_CAPTURE_OUT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("target")
+                    .join("ui-snapshots")
+            });
+        let dir = base.join("components");
         let _ = fs::create_dir_all(&dir);
         dir
     }

@@ -94,7 +94,7 @@ use crate::tabs_session::{
 };
 use crate::toolbar_dropdowns::{
     DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, HOVER_CLOSE_DELAY_MS,
-    ToolbarDropdown, ToolbarDropdownManager, compute_floating_dropdown_pos,
+    OverlayId, ToolbarDropdown, ToolbarDropdownManager, compute_floating_dropdown_pos,
 };
 use crate::tuner::{DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ, NotePitch, TunerEngine, TunerUpdate};
 use crate::util::{
@@ -166,9 +166,12 @@ struct ShellUiWidgets {
     compact_overflow_btn: Option<Button>,
     compact_overflow_drawer: Option<gtk4::Box>,
     compact_overflow_stack: Option<gtk4::Stack>,
+    compact_overflow_tr_lbl: Option<Label>,
+    compact_overflow_met_scale: Option<Scale>,
+    compact_overflow_met_pct: Option<Label>,
     compact_overflow_open: bool,
     compact_mode: bool,
-    settings_scrim: Option<gtk4::Box>,
+    sheet_host: Option<kit::SheetHost>,
     top_dock: Option<gtk4::Box>,
     help_mode_switch: Option<kit::SwitchRow>,
 }
@@ -1362,6 +1365,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
     }
     let is_compact = card_w < COMPACT_WIDTH_THRESHOLD;
     let show_subtitle = card_w >= WIDE_HEADER_SUBTITLE_THRESHOLD;
+    let mut close_overflow = false;
     {
         let mut a = app.borrow_mut();
         a.shell_ui.compact_mode = is_compact;
@@ -1383,11 +1387,8 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         if let Some(ref b) = a.shell_ui.compact_overflow_btn {
             b.set_visible(is_compact);
         }
-        if !is_compact {
-            a.shell_ui.compact_overflow_open = false;
-            if let Some(ref d) = a.shell_ui.compact_overflow_drawer {
-                d.set_visible(false);
-            }
+        if !is_compact && a.shell_ui.compact_overflow_open {
+            close_overflow = true;
         }
         if let Some(ref sub) = a.shell_ui.header_subtitle {
             sub.set_visible(show_subtitle && !sub.text().is_empty());
@@ -1405,17 +1406,13 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
                 card.set_size_request(PLAYER_CARD_MAX_WIDTH.min((card_w - 32).max(320)), -1);
             }
         }
-        if let Some(ref pop) = a.routines.queue_popover
-            && let (Some(dock), Some(ov)) = (&a.shell_ui.top_dock, &a.card_overlay)
-            && dock.is_visible()
-        {
-            let top_y = dock
-                .compute_point(ov, &Point::new(0.0, dock.height() as f32))
-                .map(|pt| (pt.y() as f64 + 6.0).round() as i32)
-                .unwrap_or(44)
-                .max(4);
-            pop.set_margin_top(top_y);
+        position_playlist_queue_popover(&a);
+        if let Some(ref host) = a.shell_ui.sheet_host {
+            host.recompute_bounds(card_w, card_h);
         }
+    }
+    if close_overflow {
+        set_compact_overflow_open(app, false);
     }
     win.set_default_size(card_w, card_h);
     win.queue_resize();
@@ -1492,11 +1489,7 @@ fn save_current_prefs(a: &App) {
             recall_export_format: a.recall.export_format,
             recall_export_dir: a.recall.export_dir.clone(),
             theme_mode: a.theme_mode,
-            hover_help_delay: match a.help_ctrl.delay_ms() {
-                0 => prefs::HoverHelpDelay::Off,
-                2000 => prefs::HoverHelpDelay::TwoSeconds,
-                _ => prefs::HoverHelpDelay::FiveSeconds,
-            },
+            hover_help_delay: a.help_ctrl.delay(),
             practice_hub_tab: existing.practice_hub_tab,
         },
     ) {
@@ -1585,19 +1578,14 @@ fn set_card_height(app: &Rc<RefCell<App>>, new_h: i32, save_now: bool) {
     schedule_prefs_save(app, save_now);
 }
 
-fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
+fn apply_app_settings_visible(app: &Rc<RefCell<App>>, open: bool) {
     if open {
-        close_other_toolbar_dropdowns(app, None);
-        if app.borrow().songs_open {
-            set_songs_open(app, false);
-        }
-        close_tab_popups(app);
         refresh_size_widgets(app);
     } else {
         stop_nudge_repeat(app);
         flush_prefs_save(app);
     }
-    let (drawer_opt, btn_opt, icon_opt, ov_opt, scrim_opt) = {
+    let (drawer_opt, btn_opt, icon_opt, ov_opt) = {
         let mut a = app.borrow_mut();
         a.app_settings_open = open;
         (
@@ -1605,12 +1593,8 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
             a.app_settings_btn.clone(),
             a.app_settings_icon.clone(),
             a.card_overlay.clone(),
-            a.shell_ui.settings_scrim.clone(),
         )
     };
-    if let Some(scrim) = scrim_opt {
-        scrim.set_visible(open);
-    }
     if let Some(drawer) = drawer_opt {
         if open && let (Some(ov), Some(btn)) = (ov_opt, btn_opt.as_ref()) {
             let top_y = btn
@@ -1630,6 +1614,20 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
     if let Some(icon) = icon_opt {
         icon.queue_draw();
     }
+}
+
+fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        if open {
+            let ctx = dropdown_context(&a);
+            a.dropdowns.open_overlay(OverlayId::AppSettings, ctx)
+        } else {
+            a.dropdowns.close_overlay(OverlayId::AppSettings)
+        }
+    };
+    execute_dropdown_plan(app, plan);
+    apply_app_settings_visible(app, open);
 }
 
 fn preset_connected_for_auto(a: &App) -> bool {
@@ -2137,7 +2135,7 @@ fn render_song_info(
         kit::HelpSpec {
             title: "Song catalog",
             shortcut: None,
-            body: Some("Switch songs, parts & playlists"),
+            body: Some("Switch songs, repertoire & playlists"),
         },
     );
     let app_sb = app.clone();
@@ -2161,11 +2159,7 @@ fn render_song_info(
         "Song",
         Some(icons::UiIcon::Back),
         kit::ButtonVariant::Pill,
-        Some(kit::HelpSpec {
-            title: "Return to song",
-            shortcut: None,
-            body: None,
-        }),
+        None,
         &ctx,
     );
     header_return_btn.set_focusable(false);
@@ -2275,11 +2269,7 @@ fn render_song_info(
     );
     settings_body.append(&theme_seg.widget);
 
-    let init_delay = match app.borrow().help_ctrl.delay_ms() {
-        0 => prefs::HoverHelpDelay::Off,
-        2000 => prefs::HoverHelpDelay::TwoSeconds,
-        _ => prefs::HoverHelpDelay::FiveSeconds,
-    };
+    let init_delay = app.borrow().help_ctrl.delay();
     let delay_seg = kit::segmented_group(
         &[
             (prefs::HoverHelpDelay::FiveSeconds, "5s", None),
@@ -2719,28 +2709,19 @@ fn render_song_info(
     }
     root_box.append(&info_strip);
 
-    let settings_scrim = gtk4::Box::new(Orientation::Vertical, 0);
-    settings_scrim.set_hexpand(true);
-    settings_scrim.set_vexpand(true);
-    kit::add_class(&settings_scrim, kit::UiClass::Scrim);
-    settings_scrim.set_visible(false);
+    let sheet_host = kit::SheetHost::new(&root_box);
     {
-        let click = GestureClick::new();
         let app_sc = app.clone();
-        click.connect_released(move |g, _, _, _| {
-            g.set_state(gtk4::EventSequenceState::Claimed);
-            set_app_settings_open(&app_sc, false);
+        sheet_host.set_on_scrim_click(move || {
+            let plan = app_sc.borrow_mut().dropdowns.on_scrim_click();
+            execute_dropdown_plan(&app_sc, plan);
         });
-        settings_scrim.add_controller(click);
     }
 
     let playlist_queue_popover = build_playlist_queue_popover(app);
     let session_summary_overlay = build_session_summary_overlay(app);
 
-    let card_overlay = Overlay::new();
-    card_overlay.set_child(Some(&root_box));
-    card_overlay.add_overlay(&settings_scrim);
-    card_overlay.set_measure_overlay(&settings_scrim, false);
+    let card_overlay = sheet_host.overlay.clone();
     card_overlay.add_overlay(&songs_drawer);
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&app_settings_drawer);
@@ -2763,7 +2744,7 @@ fn render_song_info(
     {
         let mut a = app.borrow_mut();
         a.shell_ui.header_subtitle = Some(header_subtitle);
-        a.shell_ui.settings_scrim = Some(settings_scrim);
+        a.shell_ui.sheet_host = Some(sheet_host);
         a.shell_ui.top_dock = Some(top_dock);
         a.shell_ui.help_mode_switch = Some(help_mode_sw);
         a.licks.hub_btn = Some(practice_hub_btn);

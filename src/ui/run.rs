@@ -424,13 +424,12 @@ pub fn run(
         let (
             picked,
             close_songs,
-            close_app_set,
             close_dd,
+            close_overflow,
             close_set,
             close_parts,
             close_rec_parts,
             close_pl_queue,
-            close_summary,
             unfocus,
         ) = {
             let a = app_wc.borrow();
@@ -439,13 +438,22 @@ pub fn run(
             let cs = a.songs_open
                 && !is_descendant(p_ref, a.songs_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.songs_drawer.as_ref().map(|w| w.upcast_ref()));
-            let cas = a.app_settings_open
-                && !is_descendant(p_ref, a.app_settings_btn.as_ref().map(|w| w.upcast_ref()))
+            let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
+            let cov = a.shell_ui.compact_overflow_open
                 && !is_descendant(
                     p_ref,
-                    a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()),
+                    a.shell_ui
+                        .compact_overflow_btn
+                        .as_ref()
+                        .map(|w| w.upcast_ref()),
+                )
+                && !is_descendant(
+                    p_ref,
+                    a.shell_ui
+                        .compact_overflow_drawer
+                        .as_ref()
+                        .map(|w| w.upcast_ref()),
                 );
-            let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
             let ct = a.tabs_settings_open
                 && !is_descendant(p_ref, a.tab_settings_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.tab_settings_box.as_ref().map(|w| w.upcast_ref()));
@@ -464,11 +472,6 @@ pub fn run(
                     p_ref,
                     a.routines.dock_center_btn.as_ref().map(|w| w.upcast_ref()),
                 );
-            let csum = a.routines.summary.is_some()
-                && !is_descendant(
-                    p_ref,
-                    a.routines.summary_overlay.as_ref().map(|w| w.upcast_ref()),
-                );
             let mut uf = false;
             if let Some(fw) = RootExt::focus(&a.win)
                 && (fw.is::<Text>() || fw.is::<Entry>())
@@ -482,20 +485,17 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cas, cdd, ct, cp, crp, cpq, csum, uf)
+            (picked, cs, cdd, cov, ct, cp, crp, cpq, uf)
         };
         let _ = picked;
         if close_pl_queue {
             set_playlist_queue_open(&app_wc, false);
         }
-        if close_summary {
-            dismiss_session_summary(&app_wc);
-        }
         if close_songs {
             set_songs_open(&app_wc, false);
         }
-        if close_app_set {
-            set_app_settings_open(&app_wc, false);
+        if close_overflow {
+            set_compact_overflow_open(&app_wc, false);
         }
         if let Some(dd) = close_dd {
             set_toolbar_dropdown_open(&app_wc, dd, false);
@@ -552,6 +552,10 @@ pub fn run(
         if k == Key::Escape {
             if app_k.borrow().routines.summary.is_some() {
                 dismiss_session_summary(&app_k);
+                return glib::Propagation::Stop;
+            }
+            if app_k.borrow().shell_ui.compact_overflow_open {
+                set_compact_overflow_open(&app_k, false);
                 return glib::Propagation::Stop;
             }
             if app_k.borrow().routines.playlist_queue_open {
@@ -1230,48 +1234,61 @@ pub fn run(
     let cur_dir = crate::theme::omarchy_current_dir();
     if cur_dir.is_dir() {
         let gfile = gtk4::gio::File::for_path(&cur_dir);
-        if let Ok(monitor) = gfile.monitor_directory(
+        match gfile.monitor_directory(
             gtk4::gio::FileMonitorFlags::NONE,
             gtk4::gio::Cancellable::NONE,
         ) {
-            let app_m = app.clone();
-            monitor.connect_changed(move |_mon, file, _other, _ev| {
-                let fname = file
-                    .basename()
-                    .and_then(|n| n.to_str().map(|s| s.to_string()))
-                    .unwrap_or_default();
-                if fname != "theme.generation" && fname != "theme.name" && fname != "theme" {
-                    return;
-                }
-                if let Some(old) = app_m.borrow_mut().omarchy_debounce.take() {
-                    old.remove();
-                }
-                let app_d = app_m.clone();
-                let src =
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
-                        app_d.borrow_mut().omarchy_debounce = None;
-                        let is_sys = app_d.borrow().theme_mode == crate::theme::ThemeMode::System;
-                        let (slug, omarchy_gen, maybe_pal) =
-                            crate::theme::read_omarchy_live_theme();
-                        let next_pal = {
-                            let mut a = app_d.borrow_mut();
-                            let changed =
-                                !omarchy_gen.is_empty() && omarchy_gen != a.last_omarchy_gen;
-                            if !slug.is_empty() {
-                                a.live_theme_slug = slug;
+            Ok(monitor) => {
+                let app_m = app.clone();
+                monitor.connect_changed(move |_mon, file, _other, _ev| {
+                    let fname = file
+                        .basename()
+                        .and_then(|n| n.to_str().map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    if fname != "theme.generation" && fname != "theme.name" && fname != "theme" {
+                        return;
+                    }
+                    if let Some(old) = app_m.borrow_mut().omarchy_debounce.take() {
+                        old.remove();
+                    }
+                    let app_d = app_m.clone();
+                    let src = glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(80),
+                        move || {
+                            app_d.borrow_mut().omarchy_debounce = None;
+                            let is_sys =
+                                app_d.borrow().theme_mode == crate::theme::ThemeMode::System;
+                            let (slug, omarchy_gen, maybe_pal) =
+                                crate::theme::read_omarchy_live_theme();
+                            let next_pal = {
+                                let mut a = app_d.borrow_mut();
+                                let changed =
+                                    !omarchy_gen.is_empty() && omarchy_gen != a.last_omarchy_gen;
+                                if !slug.is_empty() {
+                                    a.live_theme_slug = slug;
+                                }
+                                if changed {
+                                    a.last_omarchy_gen = omarchy_gen;
+                                }
+                                if is_sys && changed { maybe_pal } else { None }
+                            };
+                            if let Some(pal) = next_pal {
+                                apply_live_theme_palette(&app_d, pal);
                             }
-                            if changed {
-                                a.last_omarchy_gen = omarchy_gen;
-                            }
-                            if is_sys && changed { maybe_pal } else { None }
-                        };
-                        if let Some(pal) = next_pal {
-                            apply_live_theme_palette(&app_d, pal);
-                        }
-                    });
-                app_m.borrow_mut().omarchy_debounce = Some(src);
-            });
-            app.borrow_mut().omarchy_monitor = Some(monitor);
+                        },
+                    );
+                    app_m.borrow_mut().omarchy_debounce = Some(src);
+                });
+                app.borrow_mut().omarchy_monitor = Some(monitor);
+            }
+            Err(err) => {
+                if !err.matches(gtk4::gio::IOErrorEnum::NotFound) {
+                    eprintln!(
+                        "fretline: failed to monitor Omarchy theme directory {}: {err}",
+                        cur_dir.display()
+                    );
+                }
+            }
         }
     }
 
@@ -1354,7 +1371,6 @@ pub(super) fn apply_live_theme_palette(
 }
 
 /// Switches the active [`crate::theme::ThemeMode`] and immediately updates CSS + Cairo widgets.
-#[allow(dead_code)] // Consumed by Phase 2 App Settings theme picker.
 pub(super) fn apply_theme_mode(app: &Rc<RefCell<App>>, mode: crate::theme::ThemeMode) {
     let (palette, slug, omarchy_gen) = crate::theme::resolve_palette(mode);
     {

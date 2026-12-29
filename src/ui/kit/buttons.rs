@@ -119,6 +119,19 @@ pub fn toggle_btn(
     button
 }
 
+fn reset_confirm_ui(
+    button: &Button,
+    label: &Label,
+    confirming: &Cell<bool>,
+    idle_label: &str,
+) -> bool {
+    let was_confirming = confirming.replace(false);
+    label.set_text(idle_label);
+    set_state(button, UiState::Confirming, false);
+    set_state(button, UiState::Danger, false);
+    was_confirming
+}
+
 /// Two-step inline confirmation button (`Delete` -> `Confirm?`, auto-reverts after `4000 ms`).
 #[allow(dead_code)]
 #[derive(Clone)]
@@ -136,15 +149,17 @@ impl ConfirmButton {
         if let Some(id) = self.timer.borrow_mut().take() {
             id.remove();
         }
-        if self.confirming.replace(false) {
-            self.label.set_text(&self.idle_label);
-            set_state(&self.button, UiState::Confirming, false);
-            set_state(&self.button, UiState::Danger, false);
+        if self.confirming.get() {
+            reset_confirm_ui(
+                &self.button,
+                &self.label,
+                &self.confirming,
+                &self.idle_label,
+            );
         }
     }
 }
 
-#[allow(dead_code)]
 pub fn confirm_btn(
     idle_label: &str,
     confirm_label: &str,
@@ -189,10 +204,7 @@ pub fn confirm_btn(
             if let Some(id) = c_timer.borrow_mut().take() {
                 id.remove();
             }
-            c_state.set(false);
-            c_lbl.set_text(&c_idle);
-            set_state(&c_btn, UiState::Confirming, false);
-            set_state(&c_btn, UiState::Danger, false);
+            reset_confirm_ui(&c_btn, &c_lbl, &c_state, &c_idle);
             c_cb();
         } else {
             c_state.set(true);
@@ -207,10 +219,7 @@ pub fn confirm_btn(
             let id =
                 glib::timeout_add_local_once(Duration::from_millis(CONFIRM_REVERT_MS), move || {
                     t_slot.borrow_mut().take();
-                    t_state.set(false);
-                    t_lbl.set_text(&t_idle);
-                    set_state(&t_btn, UiState::Confirming, false);
-                    set_state(&t_btn, UiState::Danger, false);
+                    reset_confirm_ui(&t_btn, &t_lbl, &t_state, &t_idle);
                 });
             if let Some(prev) = c_timer.borrow_mut().replace(id) {
                 prev.remove();

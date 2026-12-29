@@ -9,7 +9,12 @@ fn make_kit_ctx(a: &App) -> kit::UiKitContext {
     ctx
 }
 
-fn update_part_btn_contents(btn: &Button, text: &str, open: bool, transpose: i32) {
+const TAB_SETTINGS_CHROME_H: i32 = 210;
+const TAB_SETTINGS_MIN_SCROLL_H: i32 = 110;
+const TAB_SETTINGS_MAX_SCROLL_H: i32 = 260;
+const TAB_SETTINGS_DEFAULT_SCROLL_H: i32 = 240;
+
+fn update_part_btn_contents(btn: &Button, text: &str, transpose: i32) {
     let Some(row) = btn.child().and_downcast::<gtk4::Box>() else {
         return;
     };
@@ -24,7 +29,6 @@ fn update_part_btn_contents(btn: &Button, text: &str, open: bool, transpose: i32
             }
         }
     }
-    let _ = open;
 }
 
 fn clamp_tab_settings_scroll(a: &App) {
@@ -34,9 +38,10 @@ fn clamp_tab_settings_scroll(a: &App) {
     if let Some(sw) = sbox.first_child().and_downcast::<ScrolledWindow>() {
         let win_h = a.win.height();
         let max_h = if win_h > 0 {
-            (win_h - 210).clamp(110, 260)
+            (win_h - TAB_SETTINGS_CHROME_H)
+                .clamp(TAB_SETTINGS_MIN_SCROLL_H, TAB_SETTINGS_MAX_SCROLL_H)
         } else {
-            240
+            TAB_SETTINGS_DEFAULT_SCROLL_H
         };
         sw.set_max_content_height(max_h);
     }
@@ -259,9 +264,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             kit::set_state(pb, UiState::Active, a.tab_parts_open);
             if let Some(pt) = a.tabs_session.active_part() {
                 let text = format!("{}. {}", pt.index + 1, pt.name);
-                update_part_btn_contents(pb, &text, a.tab_parts_open, transpose);
+                update_part_btn_contents(pb, &text, transpose);
             } else {
-                update_part_btn_contents(pb, "Part", a.tab_parts_open, transpose);
+                update_part_btn_contents(pb, "Part", transpose);
             }
         }
         if let Some(ref ub) = a.tab_unroll_btn {
@@ -723,7 +728,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     su_row.append(&setup_open_btn);
     tab_setup_box.append(&su_row);
     let import_btn = kit::action_btn(
-        "Choose .gp file",
+        "Import .gp",
         Some(UiIcon::Folder),
         ButtonVariant::Action,
         Some(HelpSpec {

@@ -1131,6 +1131,23 @@ pub(super) fn dock_stop(app: &Rc<RefCell<App>>) {
     refresh_practice_hub_btn(&a);
 }
 
+pub(super) fn position_playlist_queue_popover(a: &App) {
+    let Some(ref qp) = a.routines.queue_popover else {
+        return;
+    };
+    let top_y = match (&a.shell_ui.top_dock, &a.card_overlay) {
+        (Some(dock), Some(ov)) if dock.is_visible() => dock
+            .compute_point(ov, &Point::new(0.0, dock.height() as f32))
+            .map(|pt| (pt.y() as f64 + 6.0).round() as i32)
+            .unwrap_or(44)
+            .max(4),
+        _ => 44,
+    };
+    if qp.margin_top() != top_y {
+        qp.set_margin_top(top_y);
+    }
+}
+
 pub(super) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool) {
     let is_pl = matches!(
         app.borrow().routines.session_mgr.active(),
@@ -1141,7 +1158,11 @@ pub(super) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool) {
     if actual {
         rebuild_playlist_queue_popover(app);
     }
-    if let Some(ref qp) = app.borrow().routines.queue_popover {
+    let a = app.borrow();
+    if actual {
+        position_playlist_queue_popover(&a);
+    }
+    if let Some(ref qp) = a.routines.queue_popover {
         qp.set_visible(actual);
     }
 }
@@ -1166,6 +1187,11 @@ fn try_save_adhoc_summary(state: &mut RoutinesUiState) -> Result<(), String> {
 }
 
 pub(super) fn dismiss_session_summary(app: &Rc<RefCell<App>>) {
+    let plan = app
+        .borrow_mut()
+        .dropdowns
+        .close_overlay(OverlayId::SessionSummary);
+    execute_dropdown_plan(app, plan);
     let mut a = app.borrow_mut();
     a.routines.summary = None;
     a.routines.adhoc_to_save = None;
@@ -1179,6 +1205,12 @@ pub(super) fn dismiss_session_summary(app: &Rc<RefCell<App>>) {
 }
 
 fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.open_overlay(OverlayId::SessionSummary, ctx)
+    };
+    execute_dropdown_plan(app, plan);
     let (ov, title_lbl, stats_lbl, loops_box, err_lbl, save_btn) = {
         let mut a = app.borrow_mut();
         a.routines.summary = Some(summary.clone());
@@ -1646,7 +1678,7 @@ pub(super) fn build_playlist_queue_popover(app: &Rc<RefCell<App>>) -> gtk4::Box 
     pop.add_css_class("playlist-queue-popover");
     pop.set_halign(Align::Center);
     pop.set_valign(Align::Start);
-    pop.set_margin_top(68);
+    pop.set_margin_top(44);
     pop.set_size_request(360, -1);
     pop.set_visible(false);
 
