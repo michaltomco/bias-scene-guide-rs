@@ -21,11 +21,44 @@ PURE_DOMAIN_MODULES=(
   "src/setup_session.rs"
   "src/tab_sync.rs"
   "src/tabs_session.rs"
+  "src/theme.rs"
   "src/toolbar_dropdowns.rs"
+)
+
+# Shrinking ratchet of unmigrated legacy UI/Cairo files.
+# Remove entries as each surface migrates onto `src/ui/kit/` and `src/theme.rs`.
+LEGACY_UI_EXEMPTIONS=(
+  "src/icons.rs"
+  "src/tab_view.rs"
+  "src/waveform.rs"
+  "src/ui/legacy_css.rs"
+  "src/ui/build_player.rs"
+  "src/ui/dropdowns.rs"
+  "src/ui/edit_drawer.rs"
+  "src/ui/licks.rs"
+  "src/ui/looper.rs"
+  "src/ui/mod.rs"
+  "src/ui/playlists_tab.rs"
+  "src/ui/practice_rec.rs"
+  "src/ui/recall.rs"
+  "src/ui/recording.rs"
+  "src/ui/repertoire_tab.rs"
+  "src/ui/routines.rs"
+  "src/ui/songs_dialog.rs"
+  "src/ui/stem_dialog.rs"
+  "src/ui/tabs_drawer.rs"
+  "src/ui/timeline.rs"
+  "src/ui/transport.rs"
+  "src/ui/tuner_view.rs"
 )
 
 if [[ "${1:-}" == "--list-pure-domain-modules" ]]; then
   printf '%s\n' "${PURE_DOMAIN_MODULES[@]}"
+  exit 0
+fi
+
+if [[ "${1:-}" == "--list-legacy-ui-exemptions" ]]; then
+  printf '%s\n' "${LEGACY_UI_EXEMPTIONS[@]}"
   exit 0
 fi
 
@@ -34,13 +67,17 @@ if [[ ! -d "$TARGET_ROOT" ]]; then
   exit 1
 fi
 
-python3 - "$TARGET_ROOT" "${PURE_DOMAIN_MODULES[@]}" <<'PY'
+LEGACY_JOINED="$(IFS=,; echo "${LEGACY_UI_EXEMPTIONS[*]}")"
+
+python3 - "$TARGET_ROOT" "$LEGACY_JOINED" "${PURE_DOMAIN_MODULES[@]}" <<'PY'
 import pathlib
 import re
 import sys
 
 root = pathlib.Path(sys.argv[1]).resolve()
-modules = sys.argv[2:]
+legacy_exemptions = [x for x in sys.argv[2].split(",") if x]
+legacy_exemption_set = set(legacy_exemptions)
+modules = sys.argv[3:]
 
 FORBIDDEN_PATTERNS = [
     re.compile(r"\bgtk4::"),
@@ -394,10 +431,182 @@ for rel in modules:
                 )
                 break
 
+AMENDMENT_MSG = (
+    "stop and ask the user to approve a Design System amendment instead of "
+    "adding #[allow], raw colors, Unicode UI glyphs, or new CSS classes."
+)
+
+CSS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+CSS_COLOR_MIX_RE = re.compile(r"\bcolor-mix\s*\((?:[^()]|\([^()]*\))*\)", re.IGNORECASE)
+CSS_HEX_RE = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+CSS_FUNC_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:rgba?|hsla?|shade|alpha|mix)\s*\(", re.IGNORECASE
+)
+CSS_DEFINE_COLOR_RE = re.compile(r"@define-color\b", re.IGNORECASE)
+CSS_NAMED_COLORS_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])("
+    r"black|white|red|green|blue|gray|grey|yellow|orange|purple|pink|"
+    r"cyan|magenta|brown|silver|gold|navy|teal|olive|maroon|lime|aqua|fuchsia"
+    r")(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+
+
+def extract_component_css(rs_source: str) -> str:
+    """Extract the string body of `COMPONENT_CSS` from `src/ui/css.rs`."""
+    m = re.search(r'const\s+COMPONENT_CSS\s*:\s*&str\s*=\s*r#"(.*?)"#;', rs_source, re.DOTALL)
+    if m:
+        return m.group(1)
+    m = re.search(r'const\s+COMPONENT_CSS\s*:\s*&str\s*=\s*"((?:\\.|[^"\\])*)"\s*;', rs_source, re.DOTALL)
+    if m:
+        return m.group(1)
+    return ""
+
+
+def check_css_color_purity(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    css_rs = repo_root / "src/ui/css.rs"
+    if not css_rs.is_file():
+        return
+    raw = css_rs.read_text(encoding="utf-8")
+    css = extract_component_css(raw)
+    if not css:
+        return
+    stripped = CSS_BLOCK_COMMENT_RE.sub("", css)
+
+    for label, pattern in (
+        ("raw hex color", CSS_HEX_RE),
+        ("raw color function", CSS_FUNC_RE),
+        ("deprecated @define-color", CSS_DEFINE_COLOR_RE),
+    ):
+        for m in pattern.finditer(stripped):
+            line_no = stripped.count("\n", 0, m.start()) + 1
+            out_errors.append(
+                f"src/ui/css.rs:{line_no}: forbidden {label} '{m.group(0)}' — {AMENDMENT_MSG}"
+            )
+
+    # Allow `black` / `white` strictly inside `color-mix(...)`.
+    def mask_color_mix(match: re.Match[str]) -> str:
+        inner = match.group(0)
+        return re.sub(r"\b(?:black|white)\b", "     ", inner, flags=re.IGNORECASE)
+
+    without_mix_bw = CSS_COLOR_MIX_RE.sub(mask_color_mix, stripped)
+    # Only scan property values (between ':' and ';' or '}').
+    for prop in re.finditer(r":([^;{}]+)", without_mix_bw):
+        val = prop.group(1)
+        for m in CSS_NAMED_COLORS_RE.finditer(val):
+            line_no = without_mix_bw.count("\n", 0, prop.start() + 1 + m.start()) + 1
+            out_errors.append(
+                f"src/ui/css.rs:{line_no}: forbidden named CSS color '{m.group(0)}' — {AMENDMENT_MSG}"
+            )
+
+
+BANNED_UI_GLYPHS = "×✕▶■⏸●☰★☆✎✓↺↻⟳▴▾▸↑↓←→⊘⚡🔔⚙🔊🔇♪♫"
+BANNED_UI_GLYPHS_SET = set(BANNED_UI_GLYPHS)
+STRING_LITERAL_RE = re.compile(r'r#*"(?:.|\n)*?"#*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'')
+
+
+def check_banned_unicode_ui_glyphs(
+    repo_root: pathlib.Path, exemptions: set[str], out_errors: list[str]
+) -> None:
+    ui_dir = repo_root / "src/ui"
+    if not ui_dir.is_dir():
+        return
+    for path in sorted(ui_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        if rel in exemptions:
+            continue
+        raw = path.read_text(encoding="utf-8")
+        no_comments = strip_rust_comments(raw, mask_literals=False)
+        cfg_test = CFG_TEST_RE.search(no_comments)
+        prod_src = no_comments[: cfg_test.start()] if cfg_test else no_comments
+        for m in STRING_LITERAL_RE.finditer(prod_src):
+            lit = m.group(0)
+            for idx, ch in enumerate(lit):
+                if ch in BANNED_UI_GLYPHS_SET:
+                    line_no = prod_src.count("\n", 0, m.start() + idx) + 1
+                    out_errors.append(
+                        f"{rel}:{line_no}: banned Unicode UI glyph '{ch}' in UI literal (use UiIcon) — {AMENDMENT_MSG}"
+                    )
+                    break
+
+
+DISALLOWED_METHODS_ALLOW_RE = re.compile(
+    r"#\s*\[\s*allow\s*\([^)]*\bclippy\s*::\s*disallowed_methods\b[^)]*\)\s*\]"
+)
+MOD_DECL_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+PERMANENT_DISALLOWED_FILES = {
+    "src/theme.rs",
+    "src/ui/run.rs",
+    "src/ui/css.rs",
+    "src/ui/kit/mod.rs",
+    "src/ui/kit/classes.rs",
+    "src/ui/kit/buttons.rs",
+    "src/ui/kit/switch.rs",
+    "src/ui/kit/sheet.rs",
+    "src/ui/kit/help.rs",
+}
+
+
+def check_disallowed_methods_lock(
+    repo_root: pathlib.Path, exemptions: list[str], out_errors: list[str]
+) -> None:
+    exemption_set = set(exemptions)
+    # 1. Bidirectional existence check when repo contains clippy.toml.
+    if (repo_root / "clippy.toml").is_file():
+        for rel in exemptions:
+            if not (repo_root / rel).is_file():
+                out_errors.append(
+                    f"scripts/check-guardrails: LEGACY_UI_EXEMPTIONS entry '{rel}' does not exist; shrink the list."
+                )
+
+    # 2. Enforce that `#[allow(clippy::disallowed_methods)]` only appears in
+    #    permanent seam files or on `mod <name>;` declarations matching LEGACY_UI_EXEMPTIONS.
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        lines = masked.splitlines()
+        for match in DISALLOWED_METHODS_ALLOW_RE.finditer(masked):
+            start_line = masked.count("\n", 0, match.start()) + 1
+            if rel in PERMANENT_DISALLOWED_FILES:
+                continue
+            if rel in ("src/ui/mod.rs", "src/main.rs"):
+                # Inspect the next non-empty line for `mod <name>;`.
+                next_line = ""
+                for idx in range(start_line, len(lines)):
+                    cand = lines[idx].strip()
+                    if cand and not cand.startswith("#["):
+                        next_line = cand
+                        break
+                mm = MOD_DECL_RE.match(next_line)
+                if mm:
+                    mod_name = mm.group(1)
+                    if mod_name == "kit" and rel == "src/ui/mod.rs":
+                        continue
+                    expected_rel = (
+                        f"src/ui/{mod_name}.rs"
+                        if rel == "src/ui/mod.rs"
+                        else f"src/{mod_name}.rs"
+                    )
+                    if expected_rel in exemption_set:
+                        continue
+                    if mod_name == "ui" and rel == "src/main.rs" and "src/ui/mod.rs" in exemption_set:
+                        continue
+            out_errors.append(
+                f"{rel}:{start_line}: unauthorized #[allow(clippy::disallowed_methods)] — {AMENDMENT_MSG}"
+            )
+
+
 check_inner_clippy_allows(root, errors)
 check_outer_clippy_allows(root, errors)
 check_spawn_parent_death(root, errors)
 check_doc_pointers(root, errors)
+check_css_color_purity(root, errors)
+check_banned_unicode_ui_glyphs(root, legacy_exemption_set, errors)
+check_disallowed_methods_lock(root, legacy_exemptions, errors)
 
 if errors:
     for err in errors:

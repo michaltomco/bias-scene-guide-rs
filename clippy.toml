@@ -1,0 +1,41 @@
+disallowed-methods = [
+  # Buttons, toggles & switches
+  { path = "gtk4::Button::with_label", reason = "Use crate::ui::kit::action_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::Button::with_mnemonic", reason = "Use crate::ui::kit::action_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::prelude::ButtonExt::set_label", reason = "Use crate::ui::kit::<fn> (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::ToggleButton::with_label", reason = "Use crate::ui::kit::toggle_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::ToggleButton::with_mnemonic", reason = "Use crate::ui::kit::toggle_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::CheckButton::new", reason = "Use crate::ui::kit::switch_row (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::CheckButton::with_label", reason = "Use crate::ui::kit::switch_row (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::CheckButton::with_mnemonic", reason = "Use crate::ui::kit::switch_row (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::Switch::new", reason = "Use crate::ui::kit::switch_row (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+
+  # Native tooltips
+  { path = "gtk4::prelude::WidgetExt::set_tooltip_text", reason = "Use crate::ui::kit::HelpSpec (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::prelude::WidgetExt::set_tooltip_markup", reason = "Use crate::ui::kit::HelpSpec (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::prelude::WidgetExt::set_has_tooltip", reason = "Use crate::ui::kit::HelpSpec (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+
+  # CSS classes, inline markup & raw providers
+  { path = "gtk4::prelude::WidgetExt::add_css_class", reason = "Use crate::ui::kit::add_class (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::prelude::WidgetExt::remove_css_class", reason = "Use crate::ui::kit::set_class (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::prelude::WidgetExt::set_css_classes", reason = "Use crate::ui::kit::set_class (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::Label::set_markup", reason = "Use crate::ui::kit::<fn> (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::CssProvider::new", reason = "Use crate::theme::build_app_css via src/ui/run.rs (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::CssProvider::load_from_data", reason = "Use crate::theme::build_app_css via src/ui/run.rs (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::CssProvider::load_from_string", reason = "Use crate::theme::build_app_css via src/ui/run.rs (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment.", allow-invalid = true },
+  { path = "gtk4::CssProvider::load_from_path", reason = "Use crate::theme::build_app_css via src/ui/run.rs (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+
+  # Stock icon names
+  { path = "gtk4::prelude::ButtonExt::set_icon_name", reason = "Use crate::ui::kit::icon_btn with crate::icons::UiIcon (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::Image::from_icon_name", reason = "Use crate::ui::kit::IconView with crate::icons::UiIcon (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+
+  # Raw Cairo colors
+  { path = "cairo::Context::set_source_rgb", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "cairo::Context::set_source_rgba", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "cairo::Gradient::add_color_stop_rgb", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "cairo::Gradient::add_color_stop_rgba", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::cairo::Context::set_source_rgb", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::cairo::Context::set_source_rgba", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::cairo::Gradient::add_color_stop_rgb", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::cairo::Gradient::add_color_stop_rgba", reason = "Use crate::theme::ThemePalette / ThemeColor (or crate::ui::kit::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+]

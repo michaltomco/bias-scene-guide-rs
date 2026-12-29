@@ -144,5 +144,9 @@ An ordered list of **Songs** for continuous back-to-back playback with automatic
 _Avoid_: Queue, song list, setlist, mixtape
 
 **Repertoire**:
-The catalog-wide readiness view across **Songs** and their **Loops**, surfaced in the **`Parts`** catalog tab (distinct from a **Tabs** **Part**) with rolled-up **Mastery State**, best clean speed, and practice recency across the **Song Catalog**.
-_Avoid_: Progress dashboard, song tracker, readiness board
+The catalog-wide readiness view across **Songs** and their **Loops** in the **Song Catalog**, rolling up **Mastery State**, best clean speed, and practice recency.
+_Avoid_: Progress dashboard, song tracker, readiness board, Parts tab
+
+**Practice Hub**:
+The unified practice space grouping **Practice Routines** and the **Lick Library**.
+_Avoid_: Practice drawer, Routines drawer, Licks menu

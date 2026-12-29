@@ -7,14 +7,20 @@ pub fn run(player: MpvPlayer, initial_record: Option<RecordLaunchRequest>) -> gl
     win.set_resizable(true);
     win.set_decorated(false);
 
+    let prefs = prefs::load_prefs(&state_file_path());
+    let (init_palette, _live_slug, _omarchy_gen) = crate::theme::resolve_palette(prefs.theme_mode);
+    let mut combined_css = crate::theme::build_app_css(&init_palette);
+    combined_css.push('\n');
+    combined_css.push_str(LEGACY_APP_CSS);
+    #[allow(clippy::disallowed_methods)] // Sole runtime CssProvider seam.
     let css = CssProvider::new();
-    css.load_from_data(APP_CSS);
+    #[allow(clippy::disallowed_methods, deprecated)] // Sole runtime CssProvider seam.
+    css.load_from_data(&combined_css);
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(&display, &css, 800);
     }
 
     let main_loop = glib::MainLoop::new(None, false);
-    let prefs = prefs::load_prefs(&state_file_path());
     let auto_switch = prefs.auto_switch;
     let init_card_w = prefs.card_width;
     let init_card_h = prefs.card_height;

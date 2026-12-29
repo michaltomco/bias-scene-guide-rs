@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 CHECK_GUARDRAILS="$REPO_ROOT/scripts/check-guardrails"
 CHECK_SCRIPT="$REPO_ROOT/scripts/check"
@@ -529,3 +531,102 @@ out="$(run_expect_fail "missing PDEATHSIG spawn fixture" "$CHECK_GUARDRAILS" "$s
 assert_contains "$out" "src/worker.rs:2:" "missing PDEATHSIG spawn fixture"
 assert_contains "$out" "PR_SET_PDEATHSIG" "missing PDEATHSIG spawn fixture"
 echo "PASS: PR_SET_PDEATHSIG guardrail negative fixture"
+
+# Design System CSS color purity: positive fixture (transparent + color-mix black/white allowed)
+css_ok_repo="$TMPDIR_ROOT/css-ok"
+make_valid_repo "$css_ok_repo"
+mkdir -p "$css_ok_repo/src/ui"
+cat >"$css_ok_repo/src/ui/css.rs" <<'EOF'
+pub(super) const COMPONENT_CSS: &str = r#"
+/* Comment mentioning #ff0000 and rgba(0,0,0,1) should be ignored */
+.btn-action {
+  background: transparent;
+  color: var(--fg);
+}
+.btn-action:active {
+  background: color-mix(in srgb, var(--surface-hover) 88%, black);
+  border-color: color-mix(in srgb, var(--accent) 45%, white);
+}
+"#;
+EOF
+css_ok_out="$("$CHECK_GUARDRAILS" "$css_ok_repo" 2>&1)" \
+  || fail "css-ok fixture failed: $css_ok_out"
+echo "PASS: CSS color purity positive fixture"
+
+# Design System CSS color purity: negative fixtures
+css_bad_hex="$TMPDIR_ROOT/css-bad-hex"
+make_valid_repo "$css_bad_hex"
+mkdir -p "$css_bad_hex/src/ui"
+cat >"$css_bad_hex/src/ui/css.rs" <<'EOF'
+pub(super) const COMPONENT_CSS: &str = r#"
+.btn-action {
+  color: #ea9e24;
+  background: rgba(0, 0, 0, 0.4);
+  border-color: red;
+}
+@define-color foo #111111;
+"#;
+EOF
+out="$(run_expect_fail "css color purity negative fixture" "$CHECK_GUARDRAILS" "$css_bad_hex")"
+assert_contains "$out" "raw hex color" "css color purity hex"
+assert_contains "$out" "raw color function" "css color purity rgba"
+assert_contains "$out" "@define-color" "css color purity define-color"
+assert_contains "$out" "named CSS color" "css color purity named color"
+echo "PASS: CSS color purity negative fixture"
+
+# Banned Unicode UI glyphs: positive (prose punctuation & musical accidentals allowed)
+glyph_ok_repo="$TMPDIR_ROOT/glyph-ok"
+make_valid_repo "$glyph_ok_repo"
+mkdir -p "$glyph_ok_repo/src/ui"
+cat >"$glyph_ok_repo/src/ui/new_panel.rs" <<'EOF'
+pub fn label() -> &'static str {
+    "Tune · E♭ / F♯ — ready…"
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ignores_test_literals() {
+        let _ = "▶";
+    }
+}
+EOF
+glyph_ok_out="$("$CHECK_GUARDRAILS" "$glyph_ok_repo" 2>&1)" \
+  || fail "glyph-ok fixture failed: $glyph_ok_out"
+echo "PASS: Unicode UI glyph guardrail positive fixture"
+
+# Banned Unicode UI glyphs: negative fixture
+glyph_bad_repo="$TMPDIR_ROOT/glyph-bad"
+make_valid_repo "$glyph_bad_repo"
+mkdir -p "$glyph_bad_repo/src/ui"
+cat >"$glyph_bad_repo/src/ui/new_panel.rs" <<'EOF'
+pub fn label() -> &'static str {
+    "Play ▶"
+}
+EOF
+out="$(run_expect_fail "banned unicode glyph negative fixture" "$CHECK_GUARDRAILS" "$glyph_bad_repo")"
+assert_contains "$out" "src/ui/new_panel.rs:2:" "banned unicode glyph fixture"
+assert_contains "$out" "banned Unicode UI glyph" "banned unicode glyph fixture"
+echo "PASS: Unicode UI glyph guardrail negative fixture"
+
+# disallowed_methods lock: negative fixture (unauthorized allow on non-exempt file)
+allow_bad_repo="$TMPDIR_ROOT/allow-bad"
+make_valid_repo "$allow_bad_repo"
+mkdir -p "$allow_bad_repo/src/ui"
+cat >"$allow_bad_repo/src/ui/new_panel.rs" <<'EOF'
+// Attempting to bypass design system
+#[allow(clippy::disallowed_methods)]
+pub fn bad() {}
+EOF
+out="$(run_expect_fail "unauthorized disallowed_methods allow" "$CHECK_GUARDRAILS" "$allow_bad_repo")"
+assert_contains "$out" "src/ui/new_panel.rs:2:" "unauthorized disallowed_methods allow"
+assert_contains "$out" "unauthorized #[allow(clippy::disallowed_methods)]" "unauthorized disallowed_methods allow"
+echo "PASS: disallowed_methods lock negative fixture"
+
+# disallowed_methods lock: stale LEGACY_UI_EXEMPTIONS entry detected when clippy.toml present
+stale_repo="$TMPDIR_ROOT/stale-exemption"
+make_valid_repo "$stale_repo"
+: >"$stale_repo/clippy.toml"
+out="$(run_expect_fail "stale legacy exemption" "$CHECK_GUARDRAILS" "$stale_repo")"
+assert_contains "$out" "LEGACY_UI_EXEMPTIONS" "stale legacy exemption"
+assert_contains "$out" "does not exist" "stale legacy exemption"
+echo "PASS: LEGACY_UI_EXEMPTIONS existence ratchet negative fixture"

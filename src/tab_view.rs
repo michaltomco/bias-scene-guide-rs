@@ -1933,13 +1933,13 @@ impl TabCanvas {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::gp_parser;
     use std::path::Path;
     use std::time::Instant;
 
-    fn with_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+    pub(crate) fn with_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
         use std::sync::{OnceLock, mpsc};
         type Job = Box<dyn FnOnce() + Send>;
         static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
