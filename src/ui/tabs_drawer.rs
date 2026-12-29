@@ -777,9 +777,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         };
         if open_now {
             close_other_toolbar_dropdowns(&app_ptb, None);
-            if app_ptb.borrow().app_settings_open {
-                set_app_settings_open(&app_ptb, false);
-            }
         }
         refresh_tabs_widgets(&app_ptb);
     });
@@ -910,9 +907,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         };
         if open_now {
             close_other_toolbar_dropdowns(&app_sc_b, None);
-            if app_sc_b.borrow().app_settings_open {
-                set_app_settings_open(&app_sc_b, false);
-            }
         }
         refresh_tabs_widgets(&app_sc_b);
     });

@@ -380,7 +380,6 @@ pub struct App {
     nudge_timer: Option<SourceId>,
     card_width: i32,
     card_height: i32,
-    app_settings_open: bool,
     width_save_timer: Option<SourceId>,
     capture_mode: bool,
     #[allow(dead_code)] // Consumed by Phase 2 App Settings theme picker.
@@ -1504,54 +1503,18 @@ fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
     }
 }
 
-fn apply_app_settings_visible(app: &Rc<RefCell<App>>, open: bool) {
-    if !open {
-        stop_nudge_repeat(app);
-        flush_prefs_save(app);
+fn refresh_app_settings_btn(a: &App) {
+    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::AppSettings);
+    if let Some(ref btn) = a.app_settings_btn {
+        kit::set_state(btn, kit::UiState::Open, pinned);
     }
-    let (drawer_opt, btn_opt, icon_opt, ov_opt) = {
-        let mut a = app.borrow_mut();
-        a.app_settings_open = open;
-        (
-            a.app_settings_drawer.clone(),
-            a.app_settings_btn.clone(),
-            a.app_settings_icon.clone(),
-            a.card_overlay.clone(),
-        )
-    };
-    if let Some(drawer) = drawer_opt {
-        if open && let (Some(ov), Some(btn)) = (ov_opt, btn_opt.as_ref()) {
-            let top_y = btn
-                .compute_point(&ov, &Point::new(0.0, btn.height() as f32))
-                .map(|pt| (pt.y() as f64 + 4.0).round() as i32)
-                .unwrap_or(42)
-                .max(42);
-            if drawer.margin_top() != top_y {
-                drawer.set_margin_top(top_y);
-            }
-        }
-        drawer.set_visible(open);
-    }
-    if let Some(btn) = btn_opt {
-        kit::set_state(&btn, kit::UiState::Open, open);
-    }
-    if let Some(icon) = icon_opt {
+    if let Some(ref icon) = a.app_settings_icon {
         icon.queue_draw();
     }
 }
 
 fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
-    let plan = {
-        let mut a = app.borrow_mut();
-        if open {
-            let ctx = dropdown_context(&a);
-            a.dropdowns.open_overlay(OverlayId::AppSettings, ctx)
-        } else {
-            a.dropdowns.close_overlay(OverlayId::AppSettings)
-        }
-    };
-    execute_dropdown_plan(app, plan);
-    apply_app_settings_visible(app, open);
+    set_toolbar_dropdown_open(app, ToolbarDropdown::AppSettings, open);
 }
 
 fn preset_connected_for_auto(a: &App) -> bool {
@@ -1981,7 +1944,6 @@ fn render_song_info(
         refresh_edit_set_bar(&a);
         a.songs_open = false;
         a.songs_expand = None;
-        a.app_settings_open = false;
         a.player.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         if let Some(ref tc) = a.tab_canvas {
             tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
@@ -2102,7 +2064,7 @@ fn render_song_info(
             h as f64,
             icons::UiIcon::Gear,
             &pal,
-            a.app_settings_open,
+            a.dropdowns.is_pinned(ToolbarDropdown::AppSettings),
         );
     });
     ctx.registry.register_area(&app_settings_icon);
@@ -2117,8 +2079,7 @@ fn render_song_info(
     );
     let app_asb = app.clone();
     app_settings_btn.connect_clicked(move |_| {
-        let op = !app_asb.borrow().app_settings_open;
-        set_app_settings_open(&app_asb, op);
+        click_toggle_toolbar_dropdown(&app_asb, ToolbarDropdown::AppSettings);
     });
 
     let help_pill = app.borrow().help_ctrl.help_pill.clone();
@@ -2251,6 +2212,12 @@ fn render_song_info(
             schedule_prefs_save(&app_rpe, false);
         }
     });
+    connect_dropdown_entry_focus_leave(
+        &rec_port_entry,
+        app,
+        ToolbarDropdown::AppSettings,
+        |_, _| {},
+    );
     settings_body.append(&rec_port_entry);
 
     let launch_bias_sw = kit::switch_row(
@@ -2303,18 +2270,18 @@ fn render_song_info(
     append_recall_settings_section(app, &settings_body);
 
     let app_settings_drawer = gtk4::Box::new(Orientation::Vertical, 0);
-    kit::add_class(&app_settings_drawer, kit::UiClass::PopoverFrame);
     let settings_scroll = ScrolledWindow::new();
     settings_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     settings_scroll.set_propagate_natural_height(true);
     settings_scroll.set_max_content_height((init_card_h - 96).clamp(180, 720));
     settings_scroll.set_child(Some(&settings_body));
     app_settings_drawer.append(&settings_scroll);
-    app_settings_drawer.set_halign(Align::End);
-    app_settings_drawer.set_valign(Align::Start);
-    app_settings_drawer.set_margin_end(12);
-    app_settings_drawer.set_size_request(292, -1);
-    app_settings_drawer.set_visible(false);
+    wire_toolbar_dropdown_motion(
+        app,
+        ToolbarDropdown::AppSettings,
+        &app_settings_btn,
+        &app_settings_drawer,
+    );
 
     let songs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
     kit::add_class(&songs_drawer, kit::UiClass::SheetFrame);
@@ -2403,8 +2370,6 @@ fn render_song_info(
     let card_overlay = sheet_host.overlay.clone();
     card_overlay.add_overlay(&songs_drawer);
     card_overlay.set_measure_overlay(&songs_drawer, false);
-    card_overlay.add_overlay(&app_settings_drawer);
-    card_overlay.set_measure_overlay(&app_settings_drawer, false);
     card_overlay.add_overlay(&playlist_queue_popover);
     card_overlay.set_measure_overlay(&playlist_queue_popover, false);
     card_overlay.add_overlay(&session_summary_overlay);
@@ -2428,6 +2393,9 @@ fn render_song_info(
         a.licks.hub_btn = Some(practice_hub_btn);
         a.licks.hub_icon = Some(practice_hub_icon);
         a.licks.hub_drawer = Some(practice_hub_drawer);
+        a.app_settings_btn = Some(app_settings_btn);
+        a.app_settings_icon = Some(app_settings_icon);
+        a.app_settings_drawer = Some(app_settings_drawer);
         a.licks.header_lick_box = Some(header_lick_box);
         a.licks.header_lick_title = Some(header_lick_title);
         a.licks.header_return_btn = Some(header_return_btn);
@@ -2447,9 +2415,6 @@ fn render_song_info(
         a.root_box = Some(root_box);
         a.card_overlay = Some(card_overlay.clone());
         a.songs_btn = Some(songs_btn);
-        a.app_settings_btn = Some(app_settings_btn);
-        a.app_settings_icon = Some(app_settings_icon);
-        a.app_settings_drawer = Some(app_settings_drawer);
         a.rec_port_entry = Some(rec_port_entry);
         a.songs_drawer = Some(songs_drawer);
         a.songs_scroll = Some(songs_scroll);

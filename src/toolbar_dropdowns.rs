@@ -184,10 +184,10 @@ impl OverlayId {
             },
             // PracticeHub
             OverlaySpec {
-                tier: OverlayTier::Tier2Sheet,
-                open_on_hover: false,
-                scrim_visible: true,
-                dismiss_on_scrim_click: true,
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
                 compact_only: false,
                 width: 440,
             },
@@ -212,7 +212,7 @@ impl OverlayId {
             // AppSettings
             OverlaySpec {
                 tier: OverlayTier::Tier1Popover,
-                open_on_hover: false,
+                open_on_hover: true,
                 scrim_visible: false,
                 dismiss_on_scrim_click: false,
                 compact_only: false,
@@ -252,6 +252,7 @@ impl OverlayId {
             ToolbarDropdown::Practice => Self::Practice,
             ToolbarDropdown::PracticeHub => Self::PracticeHub,
             ToolbarDropdown::Recall => Self::Recall,
+            ToolbarDropdown::AppSettings => Self::AppSettings,
         }
     }
 
@@ -267,9 +268,9 @@ impl OverlayId {
             Self::Practice => Some(ToolbarDropdown::Practice),
             Self::PracticeHub => Some(ToolbarDropdown::PracticeHub),
             Self::Recall => Some(ToolbarDropdown::Recall),
+            Self::AppSettings => Some(ToolbarDropdown::AppSettings),
             Self::CompactOverflow
             | Self::Songs
-            | Self::AppSettings
             | Self::SeparateAudioMixes
             | Self::SessionSummary => None,
         }
@@ -351,10 +352,11 @@ pub enum ToolbarDropdown {
     Practice,
     PracticeHub,
     Recall,
+    AppSettings,
 }
 
 impl ToolbarDropdown {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
 
     pub const ALL: &'static [ToolbarDropdown] = &[
         ToolbarDropdown::Sound,
@@ -367,6 +369,7 @@ impl ToolbarDropdown {
         ToolbarDropdown::Practice,
         ToolbarDropdown::PracticeHub,
         ToolbarDropdown::Recall,
+        ToolbarDropdown::AppSettings,
     ];
 
     pub const fn index(self) -> usize {
@@ -381,6 +384,7 @@ impl ToolbarDropdown {
             ToolbarDropdown::Practice => 7,
             ToolbarDropdown::PracticeHub => 8,
             ToolbarDropdown::Recall => 9,
+            ToolbarDropdown::AppSettings => 10,
         }
     }
 
@@ -486,6 +490,16 @@ impl ToolbarDropdown {
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
             },
+            // AppSettings (header top-right gear popover)
+            ToolbarDropdownSpec {
+                align: DropdownAlign::End,
+                width: 292,
+                scroll_bounds: None,
+                focus_protected: true,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
         ];
         &SPECS[self.index()]
     }
@@ -506,7 +520,6 @@ pub struct DropdownPlan {
     pub to_open: Option<ToolbarDropdown>,
     pub refresh_buttons: Vec<ToolbarDropdown>,
     pub close_songs: bool,
-    pub close_app_settings: bool,
     pub close_tab_popups: bool,
     pub close_recording: bool,
     pub scrim_visible: bool,
@@ -588,7 +601,6 @@ impl ToolbarDropdownManager {
         }
         let mut plan = self.force_close_all();
         plan.close_songs = id != OverlayId::Songs;
-        plan.close_app_settings = id != OverlayId::AppSettings;
         plan.close_tab_popups = true;
         self.active_overlay = Some(id);
         self.active_overlay_pinned = true;
@@ -612,7 +624,6 @@ impl ToolbarDropdownManager {
             self.active_overlay = None;
             self.active_overlay_pinned = false;
             plan.close_songs = id == OverlayId::Songs;
-            plan.close_app_settings = id == OverlayId::AppSettings;
         }
         self.sync_plan_scrim(&mut plan);
         plan
@@ -720,7 +731,6 @@ impl ToolbarDropdownManager {
             return plan;
         }
         plan.close_songs = true;
-        plan.close_app_settings = true;
         plan.close_tab_popups = true;
         plan.close_recording = which.spec().closes_rec_on_click && ctx.rec_open;
         push_unique(&mut plan.timers_to_cancel, which);
@@ -883,7 +893,7 @@ mod tests {
 
     #[test]
     fn descriptor_table_matches_alignment_and_policy_spec() {
-        assert_eq!(ToolbarDropdown::COUNT, 10);
+        assert_eq!(ToolbarDropdown::COUNT, 11);
         assert_eq!(ToolbarDropdown::ALL.len(), ToolbarDropdown::COUNT);
         for (i, &dd) in ToolbarDropdown::ALL.iter().enumerate() {
             assert_eq!(dd.index(), i);
@@ -1008,6 +1018,18 @@ mod tests {
                     closes_rec_on_click: false,
                     blocks_hover_when_rec_open: true,
                     blocked_while_recording: true,
+                },
+            ),
+            (
+                ToolbarDropdown::AppSettings,
+                ToolbarDropdownSpec {
+                    align: DropdownAlign::End,
+                    width: 292,
+                    scroll_bounds: None,
+                    focus_protected: true,
+                    closes_rec_on_click: false,
+                    blocks_hover_when_rec_open: false,
+                    blocked_while_recording: false,
                 },
             ),
         ];
@@ -1243,7 +1265,6 @@ mod tests {
         assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Sound]);
         assert_eq!(p.refresh_buttons, vec![ToolbarDropdown::Sound]);
         assert!(p.close_songs);
-        assert!(p.close_app_settings);
         assert!(p.close_tab_popups);
         assert!(!p.close_recording);
         assert!(mgr.is_open(ToolbarDropdown::Sound));
@@ -1276,7 +1297,7 @@ mod tests {
         assert_eq!(p.to_open, Some(ToolbarDropdown::BiasSound));
         assert!(mgr.is_open(ToolbarDropdown::BiasSound));
         assert!(mgr.is_pinned(ToolbarDropdown::BiasSound));
-        assert!(p.close_songs && p.close_app_settings && p.close_tab_popups);
+        assert!(p.close_songs && p.close_tab_popups);
     }
 
     #[test]
@@ -1512,7 +1533,7 @@ mod tests {
 
         let p = mgr.on_click_toggle_pin(ToolbarDropdown::Sound, modal);
         assert_eq!(p.to_open, Some(ToolbarDropdown::Sound));
-        assert!(p.close_songs && p.close_app_settings && p.close_tab_popups);
+        assert!(p.close_songs && p.close_tab_popups);
         assert!(mgr.is_open(ToolbarDropdown::Sound));
 
         // Outside-click target resolution ignores clicks inside anchor or drawer.
@@ -1612,6 +1633,8 @@ mod tests {
             ToolbarDropdown::Edit,
             ToolbarDropdown::Looper,
             ToolbarDropdown::Practice,
+            ToolbarDropdown::PracticeHub,
+            ToolbarDropdown::AppSettings,
         ] {
             let p = mgr.on_hover_enter_btn(dd, help_ctx);
             assert_eq!(
@@ -1673,5 +1696,42 @@ mod tests {
         assert!(p.scrim_visible && !p.scrim_dismisses);
         let _ = mgr.close_overlay(OverlayId::SessionSummary);
         assert_eq!(mgr.active_overlay(), None);
+    }
+
+    #[test]
+    fn header_right_popovers_open_on_hover_switch_and_pin_without_scrim() {
+        let mut mgr = ToolbarDropdownManager::default();
+        let idle = DropdownContext::default();
+
+        // Hover PracticeHub -> opens unpinned with no scrim.
+        let p = mgr.on_hover_enter_btn(ToolbarDropdown::PracticeHub, idle);
+        assert_eq!(p.to_open, Some(ToolbarDropdown::PracticeHub));
+        assert!(mgr.is_open(ToolbarDropdown::PracticeHub));
+        assert!(!mgr.is_pinned(ToolbarDropdown::PracticeHub));
+        assert!(!p.scrim_visible && !p.scrim_dismisses);
+
+        // Hover AppSettings -> switches smoothly without scrim.
+        let p = mgr.on_hover_enter_btn(ToolbarDropdown::AppSettings, idle);
+        assert_eq!(p.to_close, vec![ToolbarDropdown::PracticeHub]);
+        assert_eq!(p.to_open, Some(ToolbarDropdown::AppSettings));
+        assert!(!mgr.is_open(ToolbarDropdown::PracticeHub));
+        assert!(mgr.is_open(ToolbarDropdown::AppSettings));
+        assert!(!mgr.is_pinned(ToolbarDropdown::AppSettings));
+        assert!(!p.scrim_visible && !p.scrim_dismisses);
+
+        // Clicking AppSettings pins it; hovering PracticeHub does not steal focus.
+        let p = mgr.on_click_toggle_pin(ToolbarDropdown::AppSettings, idle);
+        assert!(mgr.is_pinned(ToolbarDropdown::AppSettings));
+        assert!(!p.scrim_visible);
+        let p = mgr.on_hover_enter_btn(ToolbarDropdown::PracticeHub, idle);
+        assert_eq!(p.to_open, None);
+        assert!(mgr.is_open(ToolbarDropdown::AppSettings));
+
+        // Clicking PracticeHub overrides the pinned AppSettings and pins PracticeHub.
+        let p = mgr.on_click_toggle_pin(ToolbarDropdown::PracticeHub, idle);
+        assert_eq!(p.to_close, vec![ToolbarDropdown::AppSettings]);
+        assert_eq!(p.to_open, Some(ToolbarDropdown::PracticeHub));
+        assert!(mgr.is_pinned(ToolbarDropdown::PracticeHub));
+        assert!(!p.scrim_visible);
     }
 }

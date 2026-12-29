@@ -108,6 +108,7 @@ pub(super) fn toolbar_dropdown_widgets(
         ToolbarDropdown::Practice => (a.practice_btn.clone(), a.practice_drawer.clone()),
         ToolbarDropdown::PracticeHub => (a.licks.hub_btn.clone(), a.licks.hub_drawer.clone()),
         ToolbarDropdown::Recall => (a.recall.pill_btn.clone(), a.recall.drawer.clone()),
+        ToolbarDropdown::AppSettings => (a.app_settings_btn.clone(), a.app_settings_drawer.clone()),
     }
 }
 
@@ -131,7 +132,7 @@ pub(super) fn dropdown_context(a: &App) -> DropdownContext {
             is_descendant(focused_ref, drawer.as_ref().map(|w| w.upcast_ref()))
         });
     DropdownContext {
-        external_modal_open: a.songs_open || a.app_settings_open,
+        external_modal_open: a.songs_open,
         rec_open: a.rec_open(),
         rec_running: a.rec_running(),
         help_mode_active: a.help_ctrl.is_help_mode(),
@@ -151,6 +152,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: ToolbarDropdown) {
         ToolbarDropdown::Practice => refresh_practice_toolbar_btn(a),
         ToolbarDropdown::PracticeHub => refresh_practice_hub_btn(a),
         ToolbarDropdown::Recall => refresh_recall_btn(a),
+        ToolbarDropdown::AppSettings => refresh_app_settings_btn(a),
     }
 }
 
@@ -192,6 +194,10 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
         }
         ToolbarDropdown::Recall => {
             on_recall_close(app);
+        }
+        ToolbarDropdown::AppSettings => {
+            stop_nudge_repeat(app);
+            flush_prefs_save(app);
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::Transpose
@@ -252,7 +258,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
         ToolbarDropdown::Recall => {
             on_recall_open(app);
         }
-        ToolbarDropdown::Sound | ToolbarDropdown::Transpose => {}
+        ToolbarDropdown::Sound | ToolbarDropdown::Transpose | ToolbarDropdown::AppSettings => {}
     }
 }
 
@@ -280,9 +286,6 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
     // 3. Close external drawers / popups (outside App borrow).
     if plan.close_songs && app.borrow().songs_open {
         set_songs_open(app, false);
-    }
-    if plan.close_app_settings && app.borrow().app_settings_open {
-        apply_app_settings_visible(app, false);
     }
     if plan.close_tab_popups {
         close_tab_popups(app);

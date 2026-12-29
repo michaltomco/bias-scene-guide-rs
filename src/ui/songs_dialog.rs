@@ -10,9 +10,6 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
     }
     if open {
         close_other_toolbar_dropdowns(app, None);
-        if app.borrow().app_settings_open {
-            set_app_settings_open(app, false);
-        }
         close_tab_popups(app);
         let tab = app.borrow().songs_tab;
         sync_songs_dialog_tab_visibility(&app.borrow());

@@ -147,7 +147,6 @@ pub fn run(
         nudge_timer: None,
         card_width: init_card_w,
         card_height: init_card_h,
-        app_settings_open: false,
         width_save_timer: None,
         capture_mode,
         theme_mode: active_theme_mode,
@@ -419,7 +418,6 @@ pub fn run(
         let (
             picked,
             close_songs,
-            close_app_settings,
             close_dd,
             close_overflow,
             close_set,
@@ -434,12 +432,6 @@ pub fn run(
             let cs = a.songs_open
                 && !is_descendant(p_ref, a.songs_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.songs_drawer.as_ref().map(|w| w.upcast_ref()));
-            let cas = a.app_settings_open
-                && !is_descendant(p_ref, a.app_settings_btn.as_ref().map(|w| w.upcast_ref()))
-                && !is_descendant(
-                    p_ref,
-                    a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()),
-                );
             let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
             let cov = a.shell_ui.compact_overflow_open
                 && !is_descendant(
@@ -487,7 +479,7 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cas, cdd, cov, ct, cp, crp, cpq, uf)
+            (picked, cs, cdd, cov, ct, cp, crp, cpq, uf)
         };
         let _ = picked;
         if close_pl_queue {
@@ -495,9 +487,6 @@ pub fn run(
         }
         if close_songs {
             set_songs_open(&app_wc, false);
-        }
-        if close_app_settings {
-            set_app_settings_open(&app_wc, false);
         }
         if close_overflow {
             set_compact_overflow_open(&app_wc, false);
@@ -609,7 +598,6 @@ pub fn run(
                     a.tab_parts_open,
                     a.tabs_settings_open,
                     a.rec_tab_parts_open,
-                    a.app_settings_open,
                     a.dropdowns.first_open(),
                     a.songs_open,
                     a.tabs_open,
@@ -632,19 +620,15 @@ pub fn run(
                 refresh_rec_tabs(&app_k);
                 return glib::Propagation::Stop;
             }
-            if a_snap.3 {
-                set_app_settings_open(&app_k, false);
-                return glib::Propagation::Stop;
-            }
-            if let Some(dd) = a_snap.4 {
+            if let Some(dd) = a_snap.3 {
                 set_toolbar_dropdown_open(&app_k, dd, false);
                 return glib::Propagation::Stop;
             }
-            if a_snap.5 {
+            if a_snap.4 {
                 set_songs_open(&app_k, false);
                 return glib::Propagation::Stop;
             }
-            if a_snap.7 && !a_snap.8 {
+            if a_snap.6 && !a_snap.7 {
                 set_rec_open(&app_k, false);
                 return glib::Propagation::Stop;
             }

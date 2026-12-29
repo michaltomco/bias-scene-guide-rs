@@ -228,7 +228,7 @@ pub(super) fn refresh_practice_hub_btn(a: &App) {
     let Some(ref btn) = a.licks.hub_btn else {
         return;
     };
-    let active = a.dropdowns.is_open(ToolbarDropdown::PracticeHub)
+    let active = a.dropdowns.is_pinned(ToolbarDropdown::PracticeHub)
         || a.routines.active_routine_progress().is_some();
     kit::set_state(btn, kit::UiState::Active, active);
     if let Some(ref ic) = a.licks.hub_icon {
@@ -258,7 +258,7 @@ pub(super) fn build_practice_hub_btn(app: &Rc<RefCell<App>>) -> (Button, kit::Ic
     (ib.button, ib.icon)
 }
 
-pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Button) -> gtk4::Box {
+pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button) -> gtk4::Box {
     let drawer = gtk4::Box::new(Orientation::Vertical, 8);
     drawer.add_css_class("practice-hub-drawer");
     drawer.set_visible(false);
@@ -483,6 +483,7 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Bu
         a.licks.rows_box = Some(rows_box);
     }
 
+    wire_toolbar_dropdown_motion(app, ToolbarDropdown::PracticeHub, anchor_btn, &drawer);
     drawer
 }
 
