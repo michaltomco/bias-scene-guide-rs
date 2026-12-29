@@ -742,7 +742,6 @@ mod tests {
         assert!(sess.record_window_slice(0.0, 4.0).is_none());
         let mut cfg = TabsCfg {
             file: "mini.gp".to_string(),
-            songsterr_url: String::new(),
             default_part: None,
             offset: 0.0,
             unroll_repeats: false,

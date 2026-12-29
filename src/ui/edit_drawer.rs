@@ -153,12 +153,18 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     dot.set_content_height(20);
                     dot.set_halign(Align::Center);
                     dot.set_valign(Align::Center);
+                    let app_dot = app.clone();
                     dot.set_draw_func(move |_da, cr, w, h| {
+                        let pal = app_dot.borrow().theme_registry.palette();
+                        let sidx = (sc_num as usize)
+                            .saturating_sub(1)
+                            .min(pal.scenes.len().saturating_sub(1));
                         icons::draw_scene_semaphore_dot(
                             cr,
                             w as f64,
                             h as f64,
-                            scene_color(sc_num),
+                            pal.scenes[sidx],
+                            pal.on_scenes[sidx],
                             selected,
                             true,
                         );
@@ -449,9 +455,6 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     edit_ctrl_row.append(&auto_btn);
     edit_drawer.append(&edit_ctrl_row);
 
-    let scene_semaphore_box = gtk4::Box::new(Orientation::Vertical, 3);
-    scene_semaphore_box.set_halign(Align::Center);
-    edit_drawer.append(&scene_semaphore_box);
     let edit_set_bar = gtk4::Box::new(Orientation::Horizontal, 6);
     edit_set_bar.add_css_class("edit-set-bar");
     edit_set_bar.set_halign(Align::Center);
@@ -549,7 +552,6 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     let mut a = app.borrow_mut();
     a.auto_btn = Some(auto_btn);
     a.auto_icon = Some(auto_icon);
-    a.scene_semaphore_box = Some(scene_semaphore_box);
     a.edit_drawer = Some(edit_drawer);
     a.edit_scroll = Some(edit_scroll);
     a.edit_rows_box = Some(edit_rows_box);

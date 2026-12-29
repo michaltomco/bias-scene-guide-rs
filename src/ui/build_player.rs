@@ -1319,6 +1319,42 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     );
     left_ctrls.append(&tuner_btn);
 
+    let (edit_btn, edit_icon) = make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Scenes & presets",
+            shortcut: None,
+            body: Some("Live scene dot · Edit scene change timestamps"),
+        },
+        18,
+        16,
+        |a| {
+            let scene = if a.bias_state != BiasWinState::Stopped {
+                let cap = a.active_scene_capacity();
+                a.setup_session
+                    .active_scene()
+                    .filter(|&sc| (1..=cap).contains(&sc))
+                    .map(|sc| sc as u8)
+            } else {
+                None
+            };
+            let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Edit);
+            (UiIcon::EditScene { scene, pinned }, pinned)
+        },
+        {
+            let app_ec = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_ec, ToolbarDropdown::Edit)
+        },
+    );
+    left_ctrls.append(&edit_btn);
+
+    let scene_semaphore_box = gtk4::Box::new(Orientation::Horizontal, 2);
+    kit::add_class(&scene_semaphore_box, kit::UiClass::MixBar);
+    scene_semaphore_box.set_valign(Align::Center);
+    scene_semaphore_box.set_visible(!is_compact);
+    left_ctrls.append(&scene_semaphore_box);
+
     let tuner_frame = kit::popover_frame(DropdownAlign::Start, 244);
     let tuner_drawer = tuner_frame.root.clone();
     tuner_drawer.set_focusable(false);
@@ -1523,34 +1559,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     // Right toolbar controls
     let right_ctrls = gtk4::Box::new(Orientation::Horizontal, 3);
     kit::add_class(&right_ctrls, kit::UiClass::ToolbarGroup);
-    let (edit_btn, edit_icon) = make_themed_icon_btn(
-        app,
-        kit::ButtonVariant::FlatIcon,
-        kit::HelpSpec {
-            title: "Scenes & presets",
-            shortcut: None,
-            body: Some("Live scene dot · Edit scene change timestamps"),
-        },
-        18,
-        16,
-        |a| {
-            let scene = if a.bias_state != BiasWinState::Stopped {
-                let cap = a.active_scene_capacity();
-                a.setup_session
-                    .active_scene()
-                    .filter(|&sc| (1..=cap).contains(&sc))
-                    .map(|sc| sc as u8)
-            } else {
-                None
-            };
-            let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Edit);
-            (UiIcon::EditScene { scene, pinned }, pinned)
-        },
-        {
-            let app_ec = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_ec, ToolbarDropdown::Edit)
-        },
-    );
     let (loop_btn, loop_icon) = make_themed_icon_btn(
         app,
         kit::ButtonVariant::FlatIcon,
@@ -1600,7 +1608,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     tuner_btn.set_visible(!is_compact);
     edit_btn.set_visible(!is_compact);
 
-    right_ctrls.append(&edit_btn);
     right_ctrls.append(&loop_btn);
     right_ctrls.append(&practice_btn);
     right_ctrls.append(&rec_btn);
@@ -1687,6 +1694,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         refresh_bias_route_widgets(&a);
         a.edit_btn = Some(edit_btn);
         a.edit_icon = Some(edit_icon);
+        a.scene_semaphore_box = Some(scene_semaphore_box);
         a.loop_btn = Some(loop_btn);
         a.loop_icon = Some(loop_icon);
         a.practice_rec_btn = Some(practice_rec_btn);

@@ -442,7 +442,7 @@ impl ToolbarDropdown {
             },
             // Edit
             ToolbarDropdownSpec {
-                align: DropdownAlign::End,
+                align: DropdownAlign::Start,
                 width: 310,
                 scroll_bounds: Some((84, 460)),
                 focus_protected: true,
@@ -963,7 +963,7 @@ mod tests {
             (
                 ToolbarDropdown::Edit,
                 ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
+                    align: DropdownAlign::Start,
                     width: 310,
                     scroll_bounds: Some((84, 460)),
                     focus_protected: true,
@@ -1078,7 +1078,7 @@ mod tests {
             62,
             84,
             460,
-            ToolbarDropdown::Edit.spec().align,
+            ToolbarDropdown::Looper.spec().align,
         );
         assert_eq!(
             pos,

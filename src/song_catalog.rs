@@ -30,7 +30,6 @@ pub const SUPPORTED_TAB_EXTS: &[&str] = &["gp", "gpx", "gp5", "gp4", "gp3"];
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabsCfg {
     pub file: String,
-    pub songsterr_url: String,
     pub default_part: Option<usize>,
     pub offset: f64,
     pub unroll_repeats: bool,
@@ -1608,18 +1607,6 @@ impl SongCatalog {
         })
     }
 
-    pub fn update_tabs_songsterr_url(&mut self, slug: &str, url: &str) -> io::Result<TabsCfg> {
-        let trimmed = url.trim().to_string();
-        self.mutate_tabs(slug, |tc| {
-            if tc.songsterr_url == trimmed {
-                false
-            } else {
-                tc.songsterr_url = trimmed;
-                true
-            }
-        })
-    }
-
     pub fn update_tabs_unroll_repeats(&mut self, slug: &str, unroll: bool) -> io::Result<TabsCfg> {
         self.mutate_tabs(slug, |tc| {
             if tc.unroll_repeats == unroll {
@@ -1791,11 +1778,6 @@ fn parse_tabs_from_entry(entry: &Value) -> TabsCfg {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        songsterr_url: raw
-            .get("songsterr_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
         default_part: raw
             .get("default_part")
             .and_then(|v| v.as_u64())
@@ -1823,10 +1805,6 @@ fn clean_tabs_value(tcfg: &TabsCfg) -> Option<Value> {
     let mut map = Map::new();
     if !tcfg.file.is_empty() {
         map.insert("file".to_string(), json!(tcfg.file));
-    }
-    let url = tcfg.songsterr_url.trim();
-    if !url.is_empty() {
-        map.insert("songsterr_url".to_string(), json!(url));
     }
     if let Some(dp) = tcfg.default_part {
         map.insert("default_part".to_string(), json!(dp));
@@ -1865,7 +1843,6 @@ fn clean_tabs_value(tcfg: &TabsCfg) -> Option<Value> {
 fn write_tabs_into_song_obj(obj: &mut Map<String, Value>, tcfg: &TabsCfg) {
     const KNOWN_KEYS: &[&str] = &[
         "file",
-        "songsterr_url",
         "default_part",
         "offset",
         "unroll_repeats",
@@ -3396,7 +3373,6 @@ mod tests {
                         "guitar": []
                     },
                     "tabs": {
-                        "songsterr_url": "https://example.com/schism",
                         "file": "schism/tab.gp5",
                         "default_part": 2,
                         "offset": 0.5,
@@ -3443,7 +3419,6 @@ mod tests {
         assert_eq!(song.title, "Tool - Schism");
         assert_eq!(song.timelines.bass.len(), 1);
         assert_eq!(song.tabs.file, "schism/tab.gp5");
-        assert_eq!(song.tabs.songsterr_url, "https://example.com/schism");
         assert_eq!(song.tabs.default_part, Some(2));
         assert!((song.tabs.offset - 0.5).abs() < 1e-6);
         assert!(song.tabs.unroll_repeats);
@@ -3528,7 +3503,7 @@ mod tests {
                         ],
                         "guitar": []
                     },
-                    "tabs": { "songsterr_url": "https://example.com/v2" }
+                    "tabs": { "offset": 0.25 }
                 },
                 {
                     "slug": "pneuma",
@@ -3543,7 +3518,7 @@ mod tests {
         let s2 = catalog.load_song_by_slug("schism", &[], "bass").unwrap();
         assert_eq!(s2.title, "Tool - Schism (Remastered)");
         assert_eq!(s2.timelines.bass.len(), 2);
-        assert_eq!(s2.tabs.songsterr_url, "https://example.com/v2");
+        assert!((s2.tabs.offset - 0.25).abs() < 1e-6);
         assert_eq!(catalog.list_playable_songs(&[]).len(), 2);
 
         // External deletion falls back cleanly to directory discovery
@@ -4157,12 +4132,6 @@ mod tests {
         assert!((t1.offset - (-1.24)).abs() < 1e-6);
         assert!((catalog.song_tabs_cfg("schism").offset - (-1.24)).abs() < 1e-6);
 
-        // Songsterr URL is trimmed
-        let t2 = catalog
-            .update_tabs_songsterr_url("schism", "  https://songsterr.com/schism  ")
-            .expect("url");
-        assert_eq!(t2.songsterr_url, "https://songsterr.com/schism");
-
         // Unroll repeats toggles cleanly
         let t3 = catalog
             .update_tabs_unroll_repeats("schism", false)
@@ -4173,7 +4142,7 @@ mod tests {
             .expect("unroll true");
         assert!(t4.unroll_repeats);
 
-        // Clearing offset, URL, unroll, and anchors/file/default_part removes empty tabs object
+        // Clearing offset, unroll, and anchors/file/default_part removes empty tabs object
         let empty_dir = dir.join("songs").join("empty-song");
         fs::create_dir_all(&empty_dir).unwrap();
         let mut raw: Value =
@@ -4184,15 +4153,9 @@ mod tests {
             "duration": 100.0
         }));
         atomic_write_json(&songs_file, &raw).unwrap();
-        catalog
-            .update_tabs_songsterr_url("empty-song", "https://example.com/e")
-            .unwrap();
         catalog.update_tabs_offset("empty-song", 2.5).unwrap();
         catalog
             .update_tabs_unroll_repeats("empty-song", true)
-            .unwrap();
-        catalog
-            .update_tabs_songsterr_url("empty-song", "   ")
             .unwrap();
         catalog.update_tabs_offset("empty-song", 0.0).unwrap();
         catalog
@@ -4236,13 +4199,6 @@ mod tests {
         assert_eq!(
             catalog
                 .update_tabs_offset("missing", 1.0)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound
-        );
-        assert_eq!(
-            catalog
-                .update_tabs_songsterr_url("missing", "x")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::NotFound
@@ -4553,11 +4509,6 @@ mod tests {
         );
         assert!(catalog.remove_sync_anchor("schism", 1, 1).is_err());
         assert!(catalog.update_tabs_offset("schism", 9.9).is_err());
-        assert!(
-            catalog
-                .update_tabs_songsterr_url("schism", "https://bad.example")
-                .is_err()
-        );
         assert!(catalog.update_tabs_unroll_repeats("schism", false).is_err());
         assert!(catalog.select_tabs_part("schism", Some("p1"), 5).is_err());
         assert!(catalog.select_tabs_part("schism", None, 5).is_err());
@@ -6862,7 +6813,6 @@ mod song_picker_projection_tests {
         assert!((updated.offset - 1.24).abs() < 1e-6);
         assert_eq!(updated.default_part, Some(2));
         assert_eq!(updated.file, before.file);
-        assert_eq!(updated.songsterr_url, before.songsterr_url);
         assert_eq!(updated.unroll_repeats, before.unroll_repeats);
         assert_eq!(
             updated.sync_anchors,
@@ -6887,7 +6837,6 @@ mod song_picker_projection_tests {
         assert!(cleared.sync_anchors.is_empty());
         assert_eq!(cleared.default_part, Some(2));
         assert_eq!(cleared.file, before.file);
-        assert_eq!(cleared.songsterr_url, before.songsterr_url);
         assert_eq!(cleared.unroll_repeats, before.unroll_repeats);
 
         let _ = fs::remove_dir_all(&dir);

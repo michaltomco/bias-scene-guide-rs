@@ -270,16 +270,22 @@ fn draw_reset_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
 fn draw_pencil_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     set_color(cr, col, 1.0);
-    cr.set_line_width(1.45);
-    cr.set_line_cap(LineCap::Round);
-    cr.set_line_join(LineJoin::Round);
-    cr.move_to(cx - 4.8, cy + 4.8);
-    cr.line_to(cx - 3.8, cy + 1.4);
-    cr.line_to(cx + 2.8, cy - 5.2);
-    cr.line_to(cx + 5.2, cy - 2.8);
-    cr.line_to(cx - 1.4, cy + 3.8);
+    let _ = cr.save();
+    cr.translate(cx, cy);
+    cr.rotate(-PI / 4.0);
+    // Solid eraser cap on upper-right end
+    rounded_rect(cr, 3.6, -2.0, 2.4, 4.0, 0.9);
+    let _ = cr.fill();
+    // Solid pencil barrel (1.0px negative-space ferrule gap at x = 2.6..3.6)
+    cr.rectangle(-3.2, -2.0, 5.8, 4.0);
+    let _ = cr.fill();
+    // Solid triangular tip pointing lower-left
+    cr.move_to(-3.2, -2.0);
+    cr.line_to(-6.4, 0.0);
+    cr.line_to(-3.2, 2.0);
     cr.close_path();
-    let _ = cr.stroke();
+    let _ = cr.fill();
+    let _ = cr.restore();
 }
 
 fn draw_trash_icon_themed(cr: &Context, w: f64, h: f64, col: ThemeColor) {
@@ -801,22 +807,26 @@ pub fn draw_scene_semaphore_dot(
     cr: &Context,
     w: f64,
     h: f64,
-    color: (f64, f64, f64),
+    scene_col: ThemeColor,
+    on_scene_col: ThemeColor,
     selected: bool,
     enabled: bool,
 ) {
     let (cx, cy) = (w / 2.0, h / 2.0);
-    let s = w.min(h);
-    let (alpha, radius) = if !enabled {
-        (0.35, s * 0.225)
-    } else if selected {
-        (1.0, s * 0.27)
+    if selected && enabled {
+        rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 4.0);
+        set_color(cr, scene_col, 1.0);
+        let _ = cr.fill();
+        set_color(cr, on_scene_col, 0.92);
+        cr.arc(cx, cy, 2.6, 0.0, 2.0 * PI);
+        let _ = cr.fill();
     } else {
-        (0.28, s * 0.24)
-    };
-    cr.set_source_rgba(color.0, color.1, color.2, alpha);
-    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
-    let _ = cr.fill();
+        let alpha = if enabled { 0.55 } else { 0.38 };
+        let radius = (w.min(h) * 0.23).clamp(3.8, 5.2);
+        set_color(cr, scene_col, alpha);
+        cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
 }
 
 pub fn draw_numbered_scene_dot(

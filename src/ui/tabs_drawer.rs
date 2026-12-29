@@ -280,29 +280,6 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         {
             oe.set_text(&fmt_offset(tcfg.offset));
         }
-        if let Some(ref ue) = a.tab_url_entry
-            && RootExt::focus(&a.win)
-                .as_ref()
-                .map(|w| !is_descendant(Some(w), Some(ue.upcast_ref())))
-                .unwrap_or(true)
-        {
-            ue.set_text(&tcfg.songsterr_url);
-        }
-        if let Some(ref use_e) = a.tab_url_setup_entry
-            && RootExt::focus(&a.win)
-                .as_ref()
-                .map(|w| !is_descendant(Some(w), Some(use_e.upcast_ref())))
-                .unwrap_or(true)
-        {
-            use_e.set_text(&tcfg.songsterr_url);
-        }
-        let has_url = !tcfg.songsterr_url.trim().is_empty();
-        if let Some(ref b) = a.tab_open_url_btn {
-            b.set_sensitive(has_url);
-        }
-        if let Some(ref b) = a.tab_setup_open_btn {
-            b.set_sensitive(has_url);
-        }
         if let Some(ref sb) = a.tab_settings_btn {
             kit::set_state(sb, UiState::Active, a.tabs_settings_open);
         }
@@ -569,37 +546,6 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
     update_window_geometry(app);
 }
 
-pub(super) fn commit_tab_url(app: &Rc<RefCell<App>>, text: &str) {
-    let url = text.trim().to_string();
-    let refresh = {
-        let mut a = app.borrow_mut();
-        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
-            return;
-        };
-        let cur = a.catalog.song_tabs_cfg(&slug);
-        if cur.songsterr_url == url {
-            false
-        } else {
-            match a.catalog.update_tabs_songsterr_url(&slug, &url) {
-                Ok(updated) => {
-                    if let Some(sm) = a.setup_session.song_mut() {
-                        sm.tabs = updated;
-                    }
-                    set_tab_status(&a, "");
-                }
-                Err(e) => {
-                    eprintln!("failed to save Songsterr URL for '{}': {e}", slug);
-                    set_tab_status(&a, &format!("Failed to save Songsterr URL: {e}"));
-                }
-            }
-            true
-        }
-    };
-    if refresh {
-        refresh_tabs_widgets(app);
-    }
-}
-
 pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
     let Some(off) = parse_offset(text) else {
         return;
@@ -680,47 +626,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     tabs_drawer.append(&tab_status_lbl);
 
     let tab_setup_box = gtk4::Box::new(Orientation::Vertical, 6);
-    let su_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let tab_url_setup_entry = Entry::new();
-    kit::add_class(&tab_url_setup_entry, UiClass::Input);
-    tab_url_setup_entry.set_placeholder_text(Some("Songsterr URL (optional)"));
-    tab_url_setup_entry.set_hexpand(true);
-    let app_su = app.clone();
-    tab_url_setup_entry.connect_activate(move |e| {
-        commit_tab_url(&app_su, &e.text());
-        RootExt::set_focus(&app_su.borrow().win, None::<&Widget>);
-    });
-    su_row.append(&tab_url_setup_entry);
-    let setup_open_btn = kit::icon_btn(
-        UiIcon::ExtLink,
-        ButtonVariant::FlatIcon,
-        HelpSpec {
-            title: "Open Songsterr tab",
-            shortcut: None,
-            body: Some("Open the linked Songsterr page in your browser."),
-        },
-        &kit_ctx,
-    )
-    .button;
-    setup_open_btn.set_focusable(false);
-    setup_open_btn.set_focus_on_click(false);
-    let app_so = app.clone();
-    setup_open_btn.connect_clicked(move |_| {
-        let url = {
-            let a = app_so.borrow();
-            let s = a
-                .setup_session
-                .song()
-                .map(|x| x.slug.as_str())
-                .unwrap_or("");
-            a.catalog.song_tabs_cfg(s).songsterr_url
-        };
-        if !url.is_empty() {
-            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-        }
-    });
-    su_row.append(&setup_open_btn);
-    tab_setup_box.append(&su_row);
     let import_btn = kit::action_btn(
         "Import .gp",
         Some(UiIcon::Folder),
@@ -803,26 +708,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
     tab_toolbar.append(&tab_loop_btn);
 
-    let tab_loop_clear_btn = kit::icon_btn(
-        UiIcon::Close,
-        ButtonVariant::FlatIcon,
-        HelpSpec {
-            title: "Clear active loop",
-            shortcut: None,
-            body: None,
-        },
-        &kit_ctx,
-    )
-    .button;
-    tab_loop_clear_btn.set_visible(false);
-    tab_loop_clear_btn.set_focusable(false);
-    tab_loop_clear_btn.set_focus_on_click(false);
-    let app_tlc = app.clone();
-    tab_loop_clear_btn.connect_clicked(move |_| {
-        deselect_active_loop(&app_tlc);
-    });
-    tab_toolbar.append(&tab_loop_clear_btn);
-
     let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     tab_toolbar.append(&spacer);
@@ -850,36 +735,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         }
     });
     tab_toolbar.append(&tab_follow_btn);
-
-    let tab_open_url_btn = kit::icon_btn(
-        UiIcon::ExtLink,
-        ButtonVariant::FlatIcon,
-        HelpSpec {
-            title: "Open Songsterr tab",
-            shortcut: None,
-            body: Some("Open the linked Songsterr page in your browser."),
-        },
-        &kit_ctx,
-    )
-    .button;
-    tab_open_url_btn.set_focusable(false);
-    tab_open_url_btn.set_focus_on_click(false);
-    let app_ou = app.clone();
-    tab_open_url_btn.connect_clicked(move |_| {
-        let url = {
-            let a = app_ou.borrow();
-            let s = a
-                .setup_session
-                .song()
-                .map(|x| x.slug.as_str())
-                .unwrap_or("");
-            a.catalog.song_tabs_cfg(s).songsterr_url
-        };
-        if !url.is_empty() {
-            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-        }
-    });
-    tab_toolbar.append(&tab_open_url_btn);
 
     let settings_ib = kit::icon_btn(
         UiIcon::Gear,
@@ -933,13 +788,12 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     tp_scroll.set_child(Some(&tab_parts_list));
     tab_parts_box.append(&tp_scroll);
 
-    // Bounded scrollable floating Settings overlay (prevents Sync Anchors clipping at 420px height)
+    // Bounded scrollable floating Settings overlay (compact right-aligned, prevents Sync Anchors clipping at 420px height)
     let tab_settings_box = gtk4::Box::new(Orientation::Vertical, 0);
     kit::add_class(&tab_settings_box, UiClass::PopoverFrame);
-    tab_settings_box.set_halign(Align::Fill);
+    tab_settings_box.set_halign(Align::End);
     tab_settings_box.set_valign(Align::Start);
     tab_settings_box.set_margin_top(2);
-    tab_settings_box.set_margin_start(4);
     tab_settings_box.set_margin_end(4);
     tab_settings_box.set_visible(false);
 
@@ -947,6 +801,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     ts_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     ts_scroll.set_overlay_scrolling(true);
     ts_scroll.set_kinetic_scrolling(false);
+    ts_scroll.set_propagate_natural_width(true);
     ts_scroll.set_propagate_natural_height(true);
     ts_scroll.set_max_content_height(240);
     ts_scroll.set_focusable(false);
@@ -954,17 +809,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     ts_scroll.set_child(Some(&ts_inner));
     tab_settings_box.append(&ts_scroll);
 
-    let sr_a = gtk4::Box::new(Orientation::Horizontal, 4);
-    let tab_url_entry = Entry::new();
-    kit::add_class(&tab_url_entry, UiClass::Input);
-    tab_url_entry.set_placeholder_text(Some("Songsterr URL (optional)"));
-    tab_url_entry.set_hexpand(true);
-    let app_tu = app.clone();
-    tab_url_entry.connect_activate(move |e| {
-        commit_tab_url(&app_tu, &e.text());
-        RootExt::set_focus(&app_tu.borrow().win, None::<&Widget>);
-    });
-    sr_a.append(&tab_url_entry);
+    let sr_a = gtk4::Box::new(Orientation::Horizontal, 6);
     let rep_btn = kit::action_btn(
         "Replace .gp",
         Some(UiIcon::Folder),
@@ -1058,6 +903,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
     sr_b.append(&tab_unroll_btn);
     let off_lbl = kit::section_header("OFFSET");
+    off_lbl.set_margin_start(10);
     off_lbl.set_xalign(1.0);
     off_lbl.set_hexpand(true);
     sr_b.append(&off_lbl);
@@ -1245,10 +1091,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.tab_parts_list = Some(tab_parts_list);
         a.tab_follow_btn = Some(tab_follow_btn);
         a.tab_follow_icon = Some(tab_follow_icon);
-        a.tab_open_url_btn = Some(tab_open_url_btn);
-        a.tab_setup_open_btn = Some(setup_open_btn);
-        a.tab_url_entry = Some(tab_url_entry);
-        a.tab_url_setup_entry = Some(tab_url_setup_entry);
         a.tab_settings_btn = Some(tab_settings_btn);
         a.tab_settings_icon = Some(tab_settings_icon);
         a.tab_settings_box = Some(tab_settings_box);
@@ -1259,7 +1101,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.tab_anchors_box = Some(tab_anchors_box);
         a.tab_status_lbl = Some(tab_status_lbl);
         a.tab_loop_btn = Some(tab_loop_btn);
-        a.tab_loop_clear_btn = Some(tab_loop_clear_btn);
         refresh_tab_loop_widgets(&a);
     }
     tabs_drawer

@@ -527,10 +527,6 @@ pub struct App {
     tab_parts_list: Option<gtk4::Box>,
     tab_follow_btn: Option<Button>,
     tab_follow_icon: Option<kit::IconView>,
-    tab_open_url_btn: Option<Button>,
-    tab_setup_open_btn: Option<Button>,
-    tab_url_entry: Option<Entry>,
-    tab_url_setup_entry: Option<Entry>,
     tab_settings_btn: Option<Button>,
     tab_settings_icon: Option<kit::IconView>,
     tab_settings_box: Option<gtk4::Box>,
@@ -541,7 +537,6 @@ pub struct App {
     tab_anchors_box: Option<gtk4::Box>,
     tab_status_lbl: Option<Label>,
     tab_loop_btn: Option<Button>,
-    tab_loop_clear_btn: Option<Button>,
 
     // Recording state
     rec_input_port: String,
@@ -1218,56 +1213,57 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
     };
     clear_box(&sem_box);
     let mut scene_btns = Vec::new();
-    let mut row_start = 1;
-    while row_start <= cap {
-        let row_end = (row_start + 3).min(cap);
-        let row = gtk4::Box::new(Orientation::Horizontal, 4);
-        kit::add_class(&row, kit::UiClass::ToolbarGroup);
-        row.set_halign(Align::Center);
-        for sc in row_start..=row_end {
-            let sb = Button::new();
-            kit::add_class(&sb, kit::UiClass::BtnFlatIcon);
-            sb.set_halign(Align::Center);
-            sb.set_valign(Align::Center);
-            sb.set_focusable(false);
-            sb.set_focus_on_click(false);
-            ctx.register_help(
-                &sb,
-                kit::HelpSpec {
-                    title: "Switch BIAS FX 2 scene",
-                    shortcut: scene_hotkey_label(sc),
-                    body: None,
-                },
+    for sc in 1..=cap {
+        let sb = Button::new();
+        kit::add_class(&sb, kit::UiClass::MixBtn);
+        kit::set_state(&sb, kit::UiState::Compact, true);
+        sb.set_halign(Align::Center);
+        sb.set_valign(Align::Center);
+        sb.set_focusable(false);
+        sb.set_focus_on_click(false);
+        ctx.register_help(
+            &sb,
+            kit::HelpSpec {
+                title: "Switch BIAS FX 2 scene",
+                shortcut: scene_hotkey_label(sc),
+                body: None,
+            },
+        );
+        let dot = DrawingArea::new();
+        dot.set_content_width(24);
+        dot.set_content_height(22);
+        dot.set_halign(Align::Center);
+        dot.set_valign(Align::Center);
+        let app_di = app.clone();
+        dot.set_draw_func(move |_da, cr, w, h| {
+            let (pal, running, selected) = {
+                let a = app_di.borrow();
+                let r = a.bias_state != BiasWinState::Stopped;
+                (
+                    a.theme_registry.palette(),
+                    r,
+                    r && a.setup_session.active_scene() == Some(sc),
+                )
+            };
+            let idx = (sc as usize)
+                .saturating_sub(1)
+                .min(pal.scenes.len().saturating_sub(1));
+            icons::draw_scene_semaphore_dot(
+                cr,
+                w as f64,
+                h as f64,
+                pal.scenes[idx],
+                pal.on_scenes[idx],
+                selected,
+                running,
             );
-            let dot = DrawingArea::new();
-            dot.set_content_width(20);
-            dot.set_content_height(20);
-            dot.set_halign(Align::Center);
-            dot.set_valign(Align::Center);
-            let app_di = app.clone();
-            dot.set_draw_func(move |_da, cr, w, h| {
-                let (running, selected) = {
-                    let a = app_di.borrow();
-                    let r = a.bias_state != BiasWinState::Stopped;
-                    (r, r && a.setup_session.active_scene() == Some(sc))
-                };
-                icons::draw_scene_semaphore_dot(
-                    cr,
-                    w as f64,
-                    h as f64,
-                    scene_color(sc),
-                    selected,
-                    running,
-                );
-            });
-            sb.set_child(Some(&dot));
-            let app_sc = app.clone();
-            sb.connect_clicked(move |_| select_scene_manual(&app_sc, sc));
-            row.append(&sb);
-            scene_btns.push((sc, sb, dot));
-        }
-        sem_box.append(&row);
-        row_start += 4;
+        });
+        ctx.registry.register_area(&dot);
+        sb.set_child(Some(&dot));
+        let app_sc = app.clone();
+        sb.connect_clicked(move |_| select_scene_manual(&app_sc, sc));
+        sem_box.append(&sb);
+        scene_btns.push((sc, sb, dot));
     }
     let should_reposition = {
         let mut a = app.borrow_mut();
@@ -1375,6 +1371,9 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             b.set_visible(!is_compact);
         }
         if let Some(ref b) = a.edit_btn {
+            b.set_visible(!is_compact);
+        }
+        if let Some(ref b) = a.scene_semaphore_box {
             b.set_visible(!is_compact);
         }
         if let Some(ref b) = a.shell_ui.compact_overflow_btn {
@@ -2642,7 +2641,7 @@ mod tests {
     fn test_edit_dropdown_extra_h_and_right_align_with_multi_row_semaphore() {
         let spec = ToolbarDropdown::Edit.spec();
         let (min_h, max_h) = spec.scroll_bounds.expect("Edit scroll bounds");
-        assert_eq!(spec.align, DropdownAlign::End);
+        assert_eq!(spec.align, DropdownAlign::Start);
         assert_eq!(edit_dropdown_extra_h(1, false), 100);
         assert_eq!(edit_dropdown_extra_h(2, false), 130);
         assert_eq!(edit_dropdown_extra_h(3, false), 160);
@@ -2652,7 +2651,7 @@ mod tests {
         assert_eq!(edit_dropdown_extra_h(8, false), 190);
 
         let pos = compute_floating_dropdown_pos(
-            750.0,
+            180.0,
             96.0,
             26.0,
             30.0,
@@ -2664,8 +2663,8 @@ mod tests {
             max_h,
             spec.align,
         );
-        assert_eq!(pos.margin_start, 0);
-        assert_eq!(pos.margin_end, 84);
+        assert_eq!(pos.margin_start, 180);
+        assert_eq!(pos.margin_end, 0);
     }
 
     #[test]
@@ -2710,13 +2709,13 @@ mod tests {
         assert_eq!(edit_set_actions_visibility(true, false), (true, false));
         assert_eq!(edit_set_actions_visibility(true, true), (true, true));
 
-        // Edit dropdown stays right-aligned (DropdownAlign::End) at expanded multi-Preset heights with set bar
+        // Edit dropdown stays left-aligned (DropdownAlign::Start) at expanded multi-Preset heights with set bar
         let spec = ToolbarDropdown::Edit.spec();
         let (min_h, max_h) = spec.scroll_bounds.expect("Edit scroll bounds");
         let extra_with_bar = edit_dropdown_extra_h(4, true);
         assert!(extra_with_bar > edit_dropdown_extra_h(4, false));
         let pos = compute_floating_dropdown_pos(
-            750.0,
+            180.0,
             96.0,
             26.0,
             30.0,
@@ -2728,9 +2727,9 @@ mod tests {
             max_h,
             spec.align,
         );
-        assert_eq!(spec.align, DropdownAlign::End);
-        assert_eq!(pos.margin_start, 0);
-        assert_eq!(pos.margin_end, 84);
+        assert_eq!(spec.align, DropdownAlign::Start);
+        assert_eq!(pos.margin_start, 180);
+        assert_eq!(pos.margin_end, 0);
         assert!(pos.max_height >= min_h);
         assert!(pos.max_height <= max_h);
     }

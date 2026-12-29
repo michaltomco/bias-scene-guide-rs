@@ -920,7 +920,11 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
         load_btn.connect_clicked(move |_| enter_lick_mode(&app_ld, &lick_ld));
         hdr.append(&load_btn);
 
-        let edit_btn = Button::with_label("✎");
+        let ctx = app.borrow().kit_ctx();
+        let edit_btn = Button::new();
+        let edit_ic = kit::IconView::new(crate::icons::UiIcon::Edit, 13, &ctx.registry);
+        edit_ic.set_active(is_editing);
+        edit_btn.set_child(Some(&edit_ic.area));
         edit_btn.add_css_class("lick-icon-btn");
         if is_editing {
             edit_btn.add_css_class("lick-chip-on");

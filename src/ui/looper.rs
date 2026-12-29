@@ -400,15 +400,6 @@ pub(super) fn resolved_loop_specs(a: &App) -> Vec<LoopSpec> {
         .collect()
 }
 
-pub(super) fn deselect_active_loop(app: &Rc<RefCell<App>>) {
-    if app.borrow().licks.in_lick_mode() {
-        lick_clear_loop(app);
-        return;
-    }
-    let _ = dispatch_playback(app, PlaybackIntent::DeselectLoop);
-    rebuild_loop_rows(app);
-}
-
 pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
     if app.borrow().licks.in_lick_mode() {
         if !enabled {
@@ -735,9 +726,6 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
         b.set_visible(ui.pick_mode);
         kit::set_state(b, kit::UiState::Active, ui.active);
     }
-    if let Some(ref cb) = a.tab_loop_clear_btn {
-        cb.set_visible(ui.show_clear);
-    }
     sync_tab_loops(a);
     if let Some(ref tc) = a.tab_canvas {
         tc.set_bar_pick_mode(ui.pick_mode, ui.pending_range);
@@ -904,8 +892,11 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 });
                 rb.append(&sel_btn);
 
-                let ren_btn = Button::with_label("✎");
+                let ctx = app.borrow().kit_ctx();
+                let ren_btn = Button::new();
                 ren_btn.add_css_class("loop-rename-btn");
+                let ren_ic = kit::IconView::new(icons::UiIcon::Edit, 13, &ctx.registry);
+                ren_btn.set_child(Some(&ren_ic.area));
                 ren_btn.set_focusable(false);
                 ren_btn.set_focus_on_click(false);
                 let id_r = item.id.clone();

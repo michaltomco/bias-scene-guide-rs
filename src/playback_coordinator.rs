@@ -147,7 +147,6 @@ pub enum PlaybackIntent {
     SelectLoop {
         loop_id: String,
     },
-    DeselectLoop,
     AddLoop {
         loop_spec: LoopSpec,
         seek: bool,
@@ -652,9 +651,6 @@ impl PlaybackCoordinator {
             }
             PlaybackIntent::SelectLoop { loop_id } => {
                 return self.handle_select_loop(&loop_id);
-            }
-            PlaybackIntent::DeselectLoop => {
-                self.handle_deselect_loop(&mut plan);
             }
             PlaybackIntent::AddLoop { loop_spec, seek } => {
                 self.handle_add_loop(loop_spec, seek, &mut plan);
@@ -1322,17 +1318,6 @@ impl PlaybackCoordinator {
             self.sync_active_loop(true, &mut plan);
         }
         plan
-    }
-
-    fn handle_deselect_loop(&mut self, plan: &mut PlaybackPlan) {
-        if self.state.lick_mode {
-            self.handle_clear_lick_ephemeral_loop(plan);
-            return;
-        }
-        self.cancel_count_in(plan);
-        self.state.last_loop_check_pos = None;
-        self.state.selected_loop_id = None;
-        self.sync_active_loop(false, plan);
     }
 
     fn handle_add_loop(&mut self, loop_spec: LoopSpec, seek: bool, plan: &mut PlaybackPlan) {
