@@ -36,8 +36,6 @@ LEGACY_UI_EXEMPTIONS=(
   "src/ui/recording.rs"
   "src/ui/repertoire_tab.rs"
   "src/ui/routines.rs"
-  "src/ui/songs_dialog.rs"
-  "src/ui/stem_dialog.rs"
 )
 
 if [[ "${1:-}" == "--list-pure-domain-modules" ]]; then

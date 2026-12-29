@@ -21,9 +21,7 @@ mod repertoire_tab;
 #[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod routines;
 mod run;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod songs_dialog;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod stem_dialog;
 mod tabs_drawer;
 mod timeline;
@@ -422,11 +420,13 @@ pub struct App {
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
     app_settings_drawer: Option<gtk4::Box>,
+    songs_sheet: Option<kit::SheetFrame>,
     songs_drawer: Option<gtk4::Box>,
     songs_scroll: Option<ScrolledWindow>,
     songs_rows_box: Option<gtk4::Box>,
     songs_link_box: Option<gtk4::Box>,
     songs_add_btn: Option<Button>,
+    songs_add_lbl: Option<Label>,
     playlists_tab: PlaylistsTabState,
     routines: RoutinesUiState,
     stem_runner: StemRunner,
@@ -436,6 +436,7 @@ pub struct App {
     stem_stage: String,
     stem_log_lines: Vec<String>,
     stem_last_finished: Option<(String, String, bool)>,
+    stem_modal_open: bool,
     stem_dialog: Option<StemDialogWidgets>,
     play_btn: Option<Button>,
     play_icon: Option<DrawingArea>,
@@ -634,22 +635,22 @@ enum StemSourceMode {
 
 #[derive(Clone)]
 struct StemDialogWidgets {
-    win: Window,
+    root: gtk4::Box,
     mode: Rc<Cell<StemSourceMode>>,
     quality: Rc<Cell<StemQuality>>,
     slug_manual: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
-    mode_url_btn: Button,
-    mode_file_btn: Button,
-    mode_resep_btn: Button,
+    details_open: Rc<Cell<bool>>,
+    mode_seg: kit::SegmentedGroup<StemSourceMode>,
     src_row: gtk4::Box,
     src_entry: Entry,
     browse_btn: Button,
     resep_info_lbl: Label,
     title_entry: Entry,
     slug_entry: Entry,
-    qual_sota_btn: Button,
-    qual_fast_btn: Button,
+    qual_seg: kit::SegmentedGroup<StemQuality>,
+    details_chev: kit::IconView,
+    details_box: gtk4::Box,
     status_lbl: Label,
     progress_bar: ProgressBar,
     log_scroll: ScrolledWindow,
@@ -2259,20 +2260,13 @@ fn render_song_info(
         &app_settings_drawer,
     );
 
-    let songs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    kit::add_class(&songs_drawer, kit::UiClass::SheetFrame);
-    songs_drawer.set_halign(Align::Center);
-    songs_drawer.set_valign(Align::Start);
-    songs_drawer.set_size_request(songs_drawer_width_for_card(init_card_w), -1);
-    songs_drawer.set_visible(false);
-
+    let songs_body_box = gtk4::Box::new(Orientation::Vertical, 6);
     let (songs_tab_strip, rep_tab_catalog_btn, rep_tab_parts_btn, rep_tab_playlists_btn) =
         build_songs_tab_strip(app);
-    songs_drawer.append(&songs_tab_strip);
+    songs_body_box.append(&songs_tab_strip);
 
     let catalog_pane = gtk4::Box::new(Orientation::Vertical, 6);
     let songs_scroll = ScrolledWindow::new();
-    kit::add_class(&songs_scroll, kit::UiClass::SheetBody);
     songs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     songs_scroll.set_overlay_scrolling(true);
     songs_scroll.set_kinetic_scrolling(false);
@@ -2285,23 +2279,7 @@ fn render_song_info(
     let songs_link_box = gtk4::Box::new(Orientation::Vertical, 4);
     songs_link_box.set_visible(false);
     catalog_pane.append(&songs_link_box);
-
-    let songs_add_btn = kit::action_btn(
-        "Add / Separate Song",
-        Some(icons::UiIcon::Plus),
-        kit::ButtonVariant::Action,
-        None,
-        &ctx,
-    );
-    songs_add_btn.set_focusable(false);
-    songs_add_btn.set_focus_on_click(false);
-    let app_sab = app.clone();
-    songs_add_btn.connect_clicked(move |_| {
-        set_songs_open(&app_sab, false);
-        open_stem_dialog(&app_sab, None);
-    });
-    catalog_pane.append(&songs_add_btn);
-    songs_drawer.append(&catalog_pane);
+    songs_body_box.append(&catalog_pane);
 
     let init_rep_sort = app.borrow().repertoire.sort;
     let PartsPaneWidgets {
@@ -2313,10 +2291,47 @@ fn render_song_info(
         quick_queue_btn: parts_quick_queue_btn,
         error_lbl: parts_error_lbl,
     } = build_parts_pane(app, init_rep_sort);
-    songs_drawer.append(&parts_pane);
+    songs_body_box.append(&parts_pane);
 
     let playlists_pane = build_playlists_tab(app);
-    songs_drawer.append(&playlists_pane);
+    songs_body_box.append(&playlists_pane);
+
+    let songs_sheet = kit::SheetFrame::new("Songs", &songs_body_box, &ctx);
+    songs_sheet.root.set_halign(Align::Center);
+    songs_sheet.root.set_valign(Align::Start);
+    songs_sheet
+        .root
+        .set_size_request(songs_drawer_width_for_card(init_card_w), -1);
+    songs_sheet.root.set_visible(false);
+    {
+        let app_sc = app.clone();
+        songs_sheet.set_close_handler(move || {
+            set_songs_open(&app_sc, false);
+        });
+    }
+
+    let songs_add_btn = Button::new();
+    kit::add_class(&songs_add_btn, kit::UiClass::BtnAction);
+    songs_add_btn.set_hexpand(true);
+    songs_add_btn.set_focusable(false);
+    songs_add_btn.set_focus_on_click(false);
+    let songs_add_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    songs_add_row.set_halign(Align::Center);
+    songs_add_row.set_valign(Align::Center);
+    let songs_add_icon = kit::IconView::new(icons::UiIcon::Plus, 14, &ctx.registry);
+    let songs_add_lbl = Label::new(Some("Add Song"));
+    kit::add_class(&songs_add_lbl, kit::UiClass::TextBody);
+    songs_add_row.append(&songs_add_icon.area);
+    songs_add_row.append(&songs_add_lbl);
+    songs_add_btn.set_child(Some(&songs_add_row));
+    let app_sab = app.clone();
+    songs_add_btn.connect_clicked(move |_| {
+        set_songs_open(&app_sab, false);
+        open_stem_dialog(&app_sab, None);
+    });
+    songs_sheet.footer.append(&songs_add_btn);
+    songs_sheet.set_footer_visible(true);
+    let songs_drawer = songs_sheet.root.clone();
 
     let player_ov = build_player(app, &song, &practice_hub_btn, &recall_pill);
     player_ov.set_vexpand(true);
@@ -2335,6 +2350,10 @@ fn render_song_info(
     {
         let app_sc = app.clone();
         sheet_host.set_on_scrim_click(move || {
+            if app_sc.borrow().stem_modal_open {
+                close_stem_dialog(&app_sc);
+                return;
+            }
             let plan = app_sc.borrow_mut().dropdowns.on_scrim_click();
             execute_dropdown_plan(&app_sc, plan);
         });
@@ -2411,11 +2430,13 @@ fn render_song_info(
         a.card_overlay = Some(card_overlay.clone());
         a.songs_btn = Some(songs_btn);
         a.rec_port_entry = Some(rec_port_entry);
+        a.songs_sheet = Some(songs_sheet);
         a.songs_drawer = Some(songs_drawer);
         a.songs_scroll = Some(songs_scroll);
         a.songs_rows_box = Some(songs_rows_box);
         a.songs_link_box = Some(songs_link_box);
         a.songs_add_btn = Some(songs_add_btn);
+        a.songs_add_lbl = Some(songs_add_lbl);
         a.repertoire_ui = RepertoireUiWidgets {
             tab_catalog_btn: Some(rep_tab_catalog_btn),
             tab_parts_btn: Some(rep_tab_parts_btn),

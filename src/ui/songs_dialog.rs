@@ -1,7 +1,92 @@
 use super::*;
 
+const MIDI_SYNC_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "MIDI Sync required",
+    shortcut: None,
+    body: Some("Close BIAS FX 2, sync MIDI mappings, and relaunch to switch presets via MIDI."),
+};
+
+const AUTO_REMATCH_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Auto-matched preset",
+    shortcut: None,
+    body: Some("Linked to this Song by title or prefix and cannot be unlinked."),
+};
+
+fn format_songs_add_label(running_slug: Option<&str>, progress: f64) -> String {
+    if let Some(slug) = running_slug {
+        let pct = (progress * 100.0).round().clamp(0.0, 100.0) as i32;
+        format!("Separating {slug}… {pct}%")
+    } else {
+        "Add Song".to_string()
+    }
+}
+
+fn format_preset_set_count_label(selected_count: usize) -> String {
+    if selected_count < song_catalog::MIN_PRESET_SET_MEMBERS {
+        format!(
+            "{} / {} · need {}",
+            selected_count,
+            song_catalog::MAX_PRESET_SET_MEMBERS,
+            song_catalog::MIN_PRESET_SET_MEMBERS
+        )
+    } else {
+        format!(
+            "{} / {} · {} Scenes",
+            selected_count,
+            song_catalog::MAX_PRESET_SET_MEMBERS,
+            selected_count * 4
+        )
+    }
+}
+
 pub(super) fn refresh_songs_dialog_tabs(a: &App) {
     sync_songs_dialog_tab_visibility(a);
+}
+
+fn sync_songs_sheet_bounds(a: &App) {
+    let Some(ref sheet) = a.songs_sheet else {
+        return;
+    };
+    let ov_h = a
+        .card_overlay
+        .as_ref()
+        .map(|o| o.height())
+        .filter(|&h| h > 0)
+        .unwrap_or_else(|| a.size.1.max(260));
+    let top_y = sheet.root.margin_top().max(40);
+    let max_h = (ov_h - top_y - 120).clamp(160, 460);
+    sheet.set_max_content_height(max_h);
+}
+
+/// Pops the top inline view inside Songs Drawer. Returns `true` if a sub-view was popped.
+pub(super) fn pop_songs_sheet_view(app: &Rc<RefCell<App>>) -> bool {
+    let (popped, depth) = {
+        let a = app.borrow();
+        let Some(ref sheet) = a.songs_sheet else {
+            return false;
+        };
+        let p = sheet.pop_view();
+        let d = sheet.push_depth();
+        if p && d == 0 {
+            sheet.set_footer_visible(true);
+        }
+        (p, d)
+    };
+    if popped && depth == 0 {
+        let a = app.borrow();
+        sync_songs_sheet_bounds(&a);
+        drop(a);
+        rebuild_songs_rows(app);
+        reposition_songs_drawer(&app.borrow());
+    }
+    popped
+}
+
+fn clear_songs_sheet_views(a: &App) {
+    if let Some(ref sheet) = a.songs_sheet {
+        while sheet.pop_view() {}
+        sheet.set_footer_visible(true);
+    }
 }
 
 pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
@@ -20,6 +105,7 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         }
     } else {
         let mut a = app.borrow_mut();
+        clear_songs_sheet_views(&a);
         a.songs_expand = None;
         a.repertoire.on_overlay_closed();
     }
@@ -28,6 +114,7 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
     if open {
         refresh_songs_add_btn(&a);
         reposition_songs_drawer(&a);
+        sync_songs_sheet_bounds(&a);
     }
     if let Some(drawer) = a.songs_drawer.clone() {
         drawer.set_visible(open);
@@ -38,7 +125,7 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, link_box, proj, cur_slug, ctx) = {
+    let (rows_box, link_box, proj, cur_slug, expanded_slug, ctx) = {
         let a = app.borrow();
         let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
             return;
@@ -65,30 +152,37 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                 preset_set_active: false,
             },
         );
-        (rb, lb, proj, cur_slug, a.kit_ctx())
+        (rb, lb, proj, cur_slug, a.songs_expand.clone(), a.kit_ctx())
     };
     clear_box(&rows_box);
     clear_box(&link_box);
     link_box.set_visible(false);
+
     if proj.songs.is_empty() {
         let empty = Label::builder()
             .label("No playable songs found")
             .xalign(0.5)
             .hexpand(true)
             .build();
-        empty.add_css_class("edit-empty");
+        kit::add_class(&empty, kit::UiClass::EmptyState);
         rows_box.append(&empty);
+        return;
     }
+
     for item in proj.songs {
+        let is_current = item.slug == cur_slug;
+        let is_expanded = expanded_slug.as_deref() == Some(item.slug.as_str());
+
+        let song_block = gtk4::Box::new(Orientation::Vertical, 4);
+
         let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
         let btn = Button::new();
-        btn.add_css_class("song-row");
+        kit::add_class(&btn, kit::UiClass::BtnCardRow);
+        kit::set_state(&btn, kit::UiState::Selected, is_current);
         btn.set_hexpand(true);
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
-        if item.slug == cur_slug {
-            btn.add_css_class("song-row-on");
-        }
+
         let row = gtk4::Box::new(Orientation::Horizontal, 6);
         row.set_hexpand(true);
         let tl = Label::builder()
@@ -96,15 +190,27 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             .xalign(0.0)
             .hexpand(true)
             .build();
-        tl.add_css_class("song-row-title");
+        kit::add_class(&tl, kit::UiClass::TextBody);
         tl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
         row.append(&tl);
+
+        if item.has_missing_pc {
+            row.append(&kit::pill_label(
+                "MIDI Sync",
+                kit::Tone::Warn,
+                Some(MIDI_SYNC_HELP),
+                &ctx,
+            ));
+        }
+
         if item.duration > 0.0 {
             let dl = Label::builder().label(fmt_time(item.duration)).build();
-            dl.add_css_class("song-row-dur");
+            kit::add_class(&dl, kit::UiClass::TextMono);
+            kit::add_class(&dl, kit::UiClass::TextMuted);
             row.append(&dl);
         }
         btn.set_child(Some(&row));
+
         let app_c = app.clone();
         let slug_c = item.slug.clone();
         btn.connect_clicked(move |_| {
@@ -113,27 +219,322 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         });
         row_wrap.append(&btn);
 
-        let resep_ib = kit::icon_btn(
-            icons::UiIcon::Reset,
+        let exp_ib = kit::icon_btn(
+            icons::UiIcon::ChevronDown,
             kit::ButtonVariant::FlatIcon,
             kit::HelpSpec {
-                title: "Re-separate audio mixes",
+                title: "Song options",
                 shortcut: None,
-                body: None,
+                body: Some("Show Presets, Preset Sets, and Re-separate actions."),
             },
             &ctx,
         );
-        resep_ib.button.set_focusable(false);
-        resep_ib.button.set_focus_on_click(false);
-        let app_rs = app.clone();
-        let sl_rs = item.slug.clone();
-        let tl_rs = item.title.clone();
-        resep_ib.button.connect_clicked(move |_| {
-            set_songs_open(&app_rs, false);
-            open_stem_dialog(&app_rs, Some((sl_rs.clone(), tl_rs.clone())));
+        exp_ib.set_active(is_expanded);
+        exp_ib.button.set_focusable(false);
+        exp_ib.button.set_focus_on_click(false);
+        let app_ex = app.clone();
+        let slug_ex = item.slug.clone();
+        exp_ib.button.connect_clicked(move |_| {
+            {
+                let mut a = app_ex.borrow_mut();
+                if a.songs_expand.as_deref() == Some(slug_ex.as_str()) {
+                    a.songs_expand = None;
+                } else {
+                    a.songs_expand = Some(slug_ex.clone());
+                }
+            }
+            rebuild_songs_rows(&app_ex);
+            reposition_songs_drawer(&app_ex.borrow());
         });
-        row_wrap.append(&resep_ib.button);
-        rows_box.append(&row_wrap);
+        row_wrap.append(&exp_ib.button);
+        song_block.append(&row_wrap);
+
+        if is_expanded {
+            let sub = gtk4::Box::new(Orientation::Vertical, 4);
+            kit::add_class(&sub, kit::UiClass::Card);
+            sub.set_margin_start(8);
+
+            let err_lbl = Label::builder()
+                .xalign(0.0)
+                .wrap(true)
+                .visible(false)
+                .build();
+            kit::add_class(&err_lbl, kit::UiClass::Banner);
+            kit::set_tone(&err_lbl, kit::Tone::Danger);
+
+            if !item.preset_sets.is_empty() {
+                sub.append(&kit::section_header("PRESET SETS"));
+                for set_row in &item.preset_sets {
+                    let pset = &set_row.set;
+                    let srow_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
+                    let sbtn = Button::new();
+                    kit::add_class(&sbtn, kit::UiClass::BtnCardRow);
+                    sbtn.set_hexpand(true);
+                    sbtn.set_focusable(false);
+                    sbtn.set_focus_on_click(false);
+
+                    let sr = gtk4::Box::new(Orientation::Horizontal, 6);
+                    let sl = Label::builder()
+                        .label(&set_row.short_label)
+                        .xalign(0.0)
+                        .hexpand(true)
+                        .build();
+                    kit::add_class(&sl, kit::UiClass::TextBody);
+                    sl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
+                    sr.append(&sl);
+                    sr.append(&kit::pill_label(
+                        &format!("{} · {}", set_row.instrument_label, set_row.scene_count),
+                        kit::Tone::Neutral,
+                        None,
+                        &ctx,
+                    ));
+                    if set_row.has_missing_pc {
+                        sr.append(&kit::pill_label(
+                            "MIDI Sync",
+                            kit::Tone::Warn,
+                            Some(MIDI_SYNC_HELP),
+                            &ctx,
+                        ));
+                    }
+                    sbtn.set_child(Some(&sr));
+
+                    let app_load = app.clone();
+                    let sl_load = item.slug.clone();
+                    let set_clone = pset.clone();
+                    let m0_bank = set_row.member0_bank.clone();
+                    sbtn.connect_clicked(move |_| {
+                        set_songs_open(&app_load, false);
+                        load_song_by_slug_into_app(&app_load, &sl_load);
+                        let plan = {
+                            let mut a = app_load.borrow_mut();
+                            let all_p = BiasLibrary::global().list_presets();
+                            a.run_setup_transition(|session, catalog| {
+                                session.select_preset_set(
+                                    catalog,
+                                    &all_p,
+                                    &sl_load,
+                                    set_clone.clone(),
+                                    m0_bank.clone(),
+                                    |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
+                                )
+                            })
+                        };
+                        execute_setup_plan(&app_load, plan);
+                    });
+                    srow_wrap.append(&sbtn);
+
+                    if pset.origin == song_catalog::PresetSetOrigin::Manual {
+                        let edit_ib = kit::icon_btn(
+                            icons::UiIcon::Edit,
+                            kit::ButtonVariant::FlatIcon,
+                            kit::HelpSpec {
+                                title: "Edit Preset Set",
+                                shortcut: None,
+                                body: None,
+                            },
+                            &ctx,
+                        );
+                        edit_ib.button.set_focusable(false);
+                        edit_ib.button.set_focus_on_click(false);
+                        let app_e = app.clone();
+                        let sl_e = item.slug.clone();
+                        let st_e = item.title.clone();
+                        let set_e = pset.clone();
+                        edit_ib.button.connect_clicked(move |_| {
+                            open_preset_set_dialog(
+                                &app_e,
+                                &sl_e,
+                                &st_e,
+                                Some(set_e.clone()),
+                                false,
+                            );
+                        });
+                        srow_wrap.append(&edit_ib.button);
+                    }
+                    sub.append(&srow_wrap);
+                }
+            }
+
+            if !item.standalone_presets.is_empty() {
+                sub.append(&kit::section_header("PRESETS"));
+                for prow in &item.standalone_presets {
+                    let pinfo = &prow.preset;
+                    let prow_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
+                    let pbtn = Button::new();
+                    kit::add_class(&pbtn, kit::UiClass::BtnCardRow);
+                    pbtn.set_hexpand(true);
+                    pbtn.set_focusable(false);
+                    pbtn.set_focus_on_click(false);
+
+                    let pr = gtk4::Box::new(Orientation::Horizontal, 6);
+                    let pl = Label::builder()
+                        .label(&prow.short_label)
+                        .xalign(0.0)
+                        .hexpand(true)
+                        .build();
+                    kit::add_class(&pl, kit::UiClass::TextBody);
+                    pl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
+                    pr.append(&pl);
+
+                    if prow.link_kind == song_catalog::PresetLinkKind::AutoRematch {
+                        pr.append(&kit::pill_label(
+                            "Auto",
+                            kit::Tone::Neutral,
+                            Some(AUTO_REMATCH_HELP),
+                            &ctx,
+                        ));
+                    }
+                    pr.append(&kit::pill_label(
+                        if prow.has_pc {
+                            prow.instrument_label.as_str()
+                        } else {
+                            "MIDI Sync"
+                        },
+                        if prow.has_pc {
+                            kit::Tone::Neutral
+                        } else {
+                            kit::Tone::Warn
+                        },
+                        if prow.has_pc {
+                            None
+                        } else {
+                            Some(MIDI_SYNC_HELP)
+                        },
+                        &ctx,
+                    ));
+                    pbtn.set_child(Some(&pr));
+
+                    let app_load = app.clone();
+                    let sl_load = item.slug.clone();
+                    let p_clone = pinfo.clone();
+                    pbtn.connect_clicked(move |_| {
+                        set_songs_open(&app_load, false);
+                        load_song_by_slug_into_app(&app_load, &sl_load);
+                        let plan = {
+                            let mut a = app_load.borrow_mut();
+                            let all_p = BiasLibrary::global().list_presets();
+                            a.run_setup_transition(|session, catalog| {
+                                session.select_standalone_preset(
+                                    catalog,
+                                    &all_p,
+                                    &sl_load,
+                                    p_clone.clone(),
+                                    |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
+                                )
+                            })
+                        };
+                        execute_setup_plan(&app_load, plan);
+                    });
+                    prow_wrap.append(&pbtn);
+
+                    if prow.link_kind == song_catalog::PresetLinkKind::ExplicitUnlinkable {
+                        let unlink_ib = kit::icon_btn(
+                            icons::UiIcon::Close,
+                            kit::ButtonVariant::FlatIcon,
+                            kit::HelpSpec {
+                                title: "Unlink Preset",
+                                shortcut: None,
+                                body: None,
+                            },
+                            &ctx,
+                        );
+                        unlink_ib.button.set_focusable(false);
+                        unlink_ib.button.set_focus_on_click(false);
+                        let app_u = app.clone();
+                        let sl_u = item.slug.clone();
+                        let uuid_u = pinfo.uuid.clone();
+                        let err_c = err_lbl.clone();
+                        unlink_ib.button.connect_clicked(move |_| {
+                            let res = {
+                                let mut a = app_u.borrow_mut();
+                                a.catalog.unlink_preset_from_song(&uuid_u, &sl_u)
+                            };
+                            match res {
+                                Ok(removed) => {
+                                    if removed {
+                                        let plan = {
+                                            let mut a = app_u.borrow_mut();
+                                            let all_p = BiasLibrary::global().list_presets();
+                                            a.run_setup_transition(|session, catalog| {
+                                                session
+                                                    .reconcile_after_catalog_change(catalog, &all_p)
+                                            })
+                                        };
+                                        execute_setup_plan(&app_u, plan);
+                                        rebuild_songs_rows(&app_u);
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "failed to unlink preset '{uuid_u}' from '{sl_u}': {e}"
+                                    );
+                                    err_c.set_label(&format!("Failed to unlink Preset: {e}"));
+                                    err_c.set_visible(true);
+                                }
+                            }
+                        });
+                        prow_wrap.append(&unlink_ib.button);
+                    }
+                    sub.append(&prow_wrap);
+                }
+            }
+
+            let actions = gtk4::Box::new(Orientation::Horizontal, 4);
+            let new_set_btn = kit::action_btn(
+                "New Preset Set",
+                Some(icons::UiIcon::Plus),
+                kit::ButtonVariant::Action,
+                None,
+                &ctx,
+            );
+            new_set_btn.set_hexpand(true);
+            new_set_btn.set_focusable(false);
+            new_set_btn.set_focus_on_click(false);
+            let app_ns = app.clone();
+            let sl_ns = item.slug.clone();
+            let st_ns = item.title.clone();
+            new_set_btn.connect_clicked(move |_| {
+                open_preset_set_dialog(&app_ns, &sl_ns, &st_ns, None, false);
+            });
+            actions.append(&new_set_btn);
+
+            let copy_set_btn =
+                kit::action_btn("Copy from…", None, kit::ButtonVariant::Ghost, None, &ctx);
+            copy_set_btn.set_focusable(false);
+            copy_set_btn.set_focus_on_click(false);
+            copy_set_btn.set_sensitive(item.has_copyable_sets);
+            let app_cp = app.clone();
+            let sl_cp = item.slug.clone();
+            let st_cp = item.title.clone();
+            copy_set_btn.connect_clicked(move |_| {
+                open_preset_set_dialog(&app_cp, &sl_cp, &st_cp, None, true);
+            });
+            actions.append(&copy_set_btn);
+
+            let resep_btn = kit::action_btn(
+                "Re-separate",
+                Some(icons::UiIcon::Reset),
+                kit::ButtonVariant::Ghost,
+                None,
+                &ctx,
+            );
+            resep_btn.set_focusable(false);
+            resep_btn.set_focus_on_click(false);
+            let app_rs = app.clone();
+            let sl_rs = item.slug.clone();
+            let tl_rs = item.title.clone();
+            resep_btn.connect_clicked(move |_| {
+                set_songs_open(&app_rs, false);
+                open_stem_dialog(&app_rs, Some((sl_rs.clone(), tl_rs.clone())));
+            });
+            actions.append(&resep_btn);
+            sub.append(&actions);
+            sub.append(&err_lbl);
+
+            song_block.append(&sub);
+        }
+
+        rows_box.append(&song_block);
     }
 }
 
@@ -239,7 +640,8 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
         );
         ir.append(&cap_pill);
         if set_row.has_missing_pc {
-            let warn_pill = kit::pill_label("Sync MIDI", kit::Tone::Warn, None, &ctx);
+            let warn_pill =
+                kit::pill_label("MIDI Sync", kit::Tone::Warn, Some(MIDI_SYNC_HELP), &ctx);
             ir.append(&warn_pill);
         }
         ib.set_child(Some(&ir));
@@ -315,18 +717,30 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
         kit::add_class(&il, kit::UiClass::TextBody);
         il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
         ir.append(&il);
+        if prow.link_kind == song_catalog::PresetLinkKind::AutoRematch {
+            ir.append(&kit::pill_label(
+                "Auto",
+                kit::Tone::Neutral,
+                Some(AUTO_REMATCH_HELP),
+                &ctx,
+            ));
+        }
         let pill = kit::pill_label(
             if prow.has_pc {
                 prow.instrument_label.as_str()
             } else {
-                "Sync MIDI"
+                "MIDI Sync"
             },
             if prow.has_pc {
                 kit::Tone::Neutral
             } else {
                 kit::Tone::Warn
             },
-            None,
+            if prow.has_pc {
+                None
+            } else {
+                Some(MIDI_SYNC_HELP)
+            },
             &ctx,
         );
         ir.append(&pill);
@@ -354,13 +768,8 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
             reposition_open_toolbar_dropdowns(&app_p.borrow());
         });
         match prow.link_kind {
-            song_catalog::PresetLinkKind::AutoRematch => {
-                ib.set_tooltip_text(Some(
-                    "Auto-matched to this Song by title/prefix (cannot unlink)",
-                ));
-                container.append(&ib);
-            }
-            song_catalog::PresetLinkKind::AutoMatched => {
+            song_catalog::PresetLinkKind::AutoRematch
+            | song_catalog::PresetLinkKind::AutoMatched => {
                 container.append(&ib);
             }
             song_catalog::PresetLinkKind::ExplicitUnlinkable => {
@@ -371,7 +780,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
                     icons::UiIcon::Close,
                     kit::ButtonVariant::FlatIcon,
                     kit::HelpSpec {
-                        title: "Unlink Preset from this Song",
+                        title: "Unlink Preset",
                         shortcut: None,
                         body: None,
                     },
@@ -453,8 +862,8 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
 
     let pset_actions = gtk4::Box::new(Orientation::Horizontal, 4);
     let new_set_btn = kit::action_btn(
-        "+ New Preset Set…",
-        None,
+        "New Preset Set",
+        Some(icons::UiIcon::Plus),
         kit::ButtonVariant::Action,
         None,
         &ctx,
@@ -527,28 +936,34 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
     }
 
     if item.has_missing_pc {
-        let hint = Label::builder()
-            .label("Close BIAS FX 2, run `./sync-data sync-midi --live`, and relaunch to switch presets via MIDI.")
+        let hint_row = gtk4::Box::new(Orientation::Horizontal, 6);
+        hint_row.append(&kit::pill_label(
+            "MIDI Sync",
+            kit::Tone::Warn,
+            Some(MIDI_SYNC_HELP),
+            &ctx,
+        ));
+        let hint_lbl = Label::builder()
+            .label("MIDI mappings missing for one or more presets")
             .xalign(0.0)
             .wrap(true)
+            .hexpand(true)
             .build();
-        kit::add_class(&hint, kit::UiClass::TextMuted);
-        container.append(&hint);
+        kit::add_class(&hint_lbl, kit::UiClass::TextMuted);
+        hint_row.append(&hint_lbl);
+        container.append(&hint_row);
     }
     container.append(&err_lbl);
 }
 
 pub(super) fn refresh_songs_add_btn(a: &App) {
-    let Some(ref btn) = a.songs_add_btn else {
-        return;
-    };
-    if let Some(ref slug) = a.stem_running_slug {
-        let pct = (a.stem_progress * 100.0).round().clamp(0.0, 100.0) as i32;
-        btn.set_label(&format!("Separating {slug}… {pct}%"));
-        btn.add_css_class("stem-running");
-    } else {
-        btn.set_label("+ Add / Separate Song");
-        btn.remove_css_class("stem-running");
+    let running = a.stem_running_slug.is_some();
+    let label = format_songs_add_label(a.stem_running_slug.as_deref(), a.stem_progress);
+    if let Some(ref lbl) = a.songs_add_lbl {
+        lbl.set_label(&label);
+    }
+    if let Some(ref btn) = a.songs_add_btn {
+        kit::set_state(btn, kit::UiState::Active, running);
     }
 }
 
@@ -574,6 +989,30 @@ pub(super) fn sync_app_after_preset_set_change(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresetSetInst {
+    Bass,
+    Guitar,
+}
+
+impl PresetSetInst {
+    fn from_str(s: &str) -> Self {
+        if s == "guitar" {
+            Self::Guitar
+        } else {
+            Self::Bass
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bass => "bass",
+            Self::Guitar => "guitar",
+        }
+    }
+}
+
+/// Pushes the Preset Set editor as an inline view inside Songs Drawer's `SheetFrame`.
 pub(super) fn open_preset_set_dialog(
     app: &Rc<RefCell<App>>,
     slug: &str,
@@ -581,7 +1020,24 @@ pub(super) fn open_preset_set_dialog(
     edit_set: Option<song_catalog::PresetSet>,
     open_copy_picker: bool,
 ) {
-    let (parent, proj, all_presets) = {
+    // Ensure Songs Drawer is open on Catalog with this Song expanded so popping returns straight to it.
+    {
+        let mut a = app.borrow_mut();
+        a.songs_tab = SongsDialogTab::Catalog;
+        a.songs_expand = Some(slug.to_string());
+        sync_songs_dialog_tab_visibility(&a);
+        if !a.songs_open {
+            a.songs_open = true;
+            if let Some(ref drawer) = a.songs_drawer {
+                drawer.set_visible(true);
+            }
+            if let Some(ref btn) = a.songs_btn {
+                kit::set_state(btn, kit::UiState::Open, true);
+            }
+        }
+    }
+
+    let (sheet_opt, proj, all_presets, ctx) = {
         let a = app.borrow();
         let all_presets = BiasLibrary::global().list_presets();
         let pc_map = BiasLibrary::global().load_preset_pc_map();
@@ -597,7 +1053,10 @@ pub(super) fn open_preset_set_dialog(
             &all_presets,
             &pc_map,
         );
-        (a.win.clone(), proj, all_presets)
+        (a.songs_sheet.clone(), proj, all_presets, a.kit_ctx())
+    };
+    let Some(sheet) = sheet_opt else {
+        return;
     };
 
     let proj = Rc::new(proj);
@@ -613,71 +1072,56 @@ pub(super) fn open_preset_set_dialog(
             .collect(),
     );
     let init_label = proj.initial_draft.label.clone();
+    let init_inst = PresetSetInst::from_str(&proj.initial_draft.instrument);
+    let init_show_all = proj.initial_draft.show_all;
     let has_copyable = !proj.copyable_sets.is_empty();
 
-    let dwin = Window::builder()
-        .title(if editing_id.is_some() {
-            "Edit Preset Set"
-        } else {
-            "New Preset Set"
-        })
-        .default_width(500)
-        .resizable(true)
-        .modal(true)
-        .transient_for(&parent)
-        .build();
-    dwin.add_css_class("stem-dialog");
+    let root = gtk4::Box::new(Orientation::Vertical, 8);
+    root.set_margin_top(2);
+    root.set_margin_bottom(2);
 
-    let key_ctrl = EventControllerKey::new();
-    let dwin_esc = dwin.clone();
-    key_ctrl.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk4::gdk::Key::Escape {
-            dwin_esc.close();
-            return glib::Propagation::Stop;
-        }
-        glib::Propagation::Proceed
-    });
-    dwin.add_controller(key_ctrl);
-
-    let root = gtk4::Box::new(Orientation::Vertical, 10);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-
+    // Header row: Song subtitle + optional Copy from… toggle
     let song_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    let title_txt = if editing_id.is_some() {
+        format!("Edit · {song_title}")
+    } else {
+        format!("New · {song_title}")
+    };
     let song_lbl = Label::builder()
-        .label(format!("Song: {song_title}"))
+        .label(&title_txt)
         .xalign(0.0)
         .hexpand(true)
         .build();
-    song_lbl.add_css_class("song-row-dur");
+    kit::add_class(&song_lbl, kit::UiClass::TextTitle);
+    song_lbl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
     song_row.append(&song_lbl);
 
     let copy_panel = gtk4::Box::new(Orientation::Vertical, 4);
     let copy_btn = if editing_id.is_none() {
-        let btn = Button::with_label("Copy from…");
-        btn.add_css_class("seg-btn");
+        let btn = kit::action_btn(
+            "Copy from…",
+            None,
+            kit::ButtonVariant::Ghost,
+            Some(kit::HelpSpec {
+                title: "Copy Preset Set",
+                shortcut: None,
+                body: Some(if has_copyable {
+                    "Pre-fill from another Song's Preset Set."
+                } else {
+                    "No Preset Sets on other Songs to copy."
+                }),
+            }),
+            &ctx,
+        );
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
         btn.set_sensitive(has_copyable);
-        btn.set_tooltip_text(Some(if !has_copyable {
-            "No Preset Sets on other Songs to copy."
-        } else {
-            "Pre-fill from another Song's Preset Set"
-        }));
-        if open_copy_picker && has_copyable {
-            btn.add_css_class("seg-on");
-        }
+        kit::set_state(&btn, kit::UiState::Active, open_copy_picker && has_copyable);
         let cp_toggle = copy_panel.clone();
         btn.connect_clicked(move |b| {
             let show = !cp_toggle.is_visible();
             cp_toggle.set_visible(show);
-            if show {
-                b.add_css_class("seg-on");
-            } else {
-                b.remove_css_class("seg-on");
-            }
+            kit::set_state(b, kit::UiState::Active, show);
         });
         song_row.append(&btn);
         Some(btn)
@@ -689,12 +1133,8 @@ pub(super) fn open_preset_set_dialog(
     let copy_list_box = gtk4::Box::new(Orientation::Vertical, 4);
     if editing_id.is_none() {
         copy_panel.set_visible(open_copy_picker && has_copyable);
-        let copy_hdr = Label::builder()
-            .label("COPY FROM ANOTHER SONG")
-            .xalign(0.0)
-            .build();
-        copy_hdr.add_css_class("loop-hdr");
-        copy_panel.append(&copy_hdr);
+        kit::add_class(&copy_panel, kit::UiClass::Card);
+        copy_panel.append(&kit::section_header("COPY FROM ANOTHER SONG"));
 
         if !has_copyable {
             let empty = Label::builder()
@@ -702,63 +1142,80 @@ pub(super) fn open_preset_set_dialog(
                 .xalign(0.0)
                 .wrap(true)
                 .build();
-            empty.add_css_class("edit-empty");
+            kit::add_class(&empty, kit::UiClass::TextMuted);
             copy_panel.append(&empty);
         } else {
             let copy_scroll = ScrolledWindow::new();
-            copy_scroll.add_css_class("edit-scroll");
             copy_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
             copy_scroll.set_propagate_natural_height(true);
-            copy_scroll.set_max_content_height(180);
+            copy_scroll.set_max_content_height(150);
             copy_scroll.set_child(Some(&copy_list_box));
             copy_panel.append(&copy_scroll);
         }
         root.append(&copy_panel);
     }
 
+    // Name input
     let name_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let name_lbl = Label::builder().label("Name").xalign(0.0).build();
-    name_lbl.add_css_class("loop-hdr");
-    name_lbl.set_size_request(76, -1);
+    let name_lbl = kit::section_header("NAME");
+    name_lbl.set_size_request(72, -1);
     let name_entry = Entry::builder()
         .placeholder_text("e.g. Live Set")
         .hexpand(true)
         .build();
     name_entry.set_text(&init_label);
-    name_entry.add_css_class("edit-time");
+    kit::add_class(&name_entry, kit::UiClass::Input);
     name_row.append(&name_lbl);
     name_row.append(&name_entry);
     root.append(&name_row);
 
+    // Instrument segmented group
+    let draft = Rc::new(RefCell::new(proj.initial_draft.clone()));
+    let dirty = Rc::new(RefCell::new(false));
+    let action_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+    type RebuildCbCell = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let rebuild_fn: RebuildCbCell = Rc::new(RefCell::new(None));
+
     let inst_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let inst_lbl = Label::builder().label("Instrument").xalign(0.0).build();
-    inst_lbl.add_css_class("loop-hdr");
-    inst_lbl.set_size_request(76, -1);
-    let inst_seg = gtk4::Box::new(Orientation::Horizontal, 2);
-    inst_seg.add_css_class("seg-group");
-    let bass_btn = Button::with_label("Bass");
-    bass_btn.add_css_class("seg-btn");
-    bass_btn.set_focusable(false);
-    bass_btn.set_focus_on_click(false);
-    let guitar_btn = Button::with_label("Guitar");
-    guitar_btn.add_css_class("seg-btn");
-    guitar_btn.set_focusable(false);
-    guitar_btn.set_focus_on_click(false);
-    inst_seg.append(&bass_btn);
-    inst_seg.append(&guitar_btn);
+    let inst_lbl = kit::section_header("INSTRUMENT");
+    inst_lbl.set_size_request(72, -1);
+    let d_i = draft.clone();
+    let dirty_i = dirty.clone();
+    let err_i = action_err.clone();
+    let rf_i = rebuild_fn.clone();
+    let all_presets_i = all_presets.clone();
+    let inst_seg = kit::segmented_group(
+        &[
+            (PresetSetInst::Bass, "Bass", None),
+            (PresetSetInst::Guitar, "Guitar", None),
+        ],
+        init_inst,
+        &ctx,
+        move |inst| {
+            if d_i
+                .borrow_mut()
+                .set_instrument(inst.as_str(), &all_presets_i)
+            {
+                *dirty_i.borrow_mut() = true;
+                *err_i.borrow_mut() = None;
+                if let Some(ref f) = *rf_i.borrow() {
+                    f();
+                }
+            }
+        },
+    );
     inst_row.append(&inst_lbl);
-    inst_row.append(&inst_seg);
+    inst_row.append(&inst_seg.widget);
     root.append(&inst_row);
 
+    // Selected presets
     let sel_hdr_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let sel_hdr = Label::builder()
-        .label("SELECTED PRESETS (2–4)")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    sel_hdr.add_css_class("loop-hdr");
+    let sel_hdr = kit::section_header("SELECTED PRESETS (2–4)");
+    sel_hdr.set_hexpand(true);
     let sel_count_lbl = Label::builder().label("").xalign(1.0).build();
-    sel_count_lbl.add_css_class("song-row-dur");
+    kit::add_class(&sel_count_lbl, kit::UiClass::TextMono);
+    kit::add_class(&sel_count_lbl, kit::UiClass::TextMuted);
     sel_hdr_row.append(&sel_hdr);
     sel_hdr_row.append(&sel_count_lbl);
     root.append(&sel_hdr_row);
@@ -766,73 +1223,103 @@ pub(super) fn open_preset_set_dialog(
     let sel_box = gtk4::Box::new(Orientation::Vertical, 4);
     root.append(&sel_box);
 
-    let avail_hdr_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let avail_hdr = Label::builder()
-        .label("AVAILABLE PRESETS")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    avail_hdr.add_css_class("loop-hdr");
-    let show_all_chk = CheckButton::with_label("Show all presets");
-    show_all_chk.set_focusable(false);
-    avail_hdr_row.append(&avail_hdr);
-    avail_hdr_row.append(&show_all_chk);
-    root.append(&avail_hdr_row);
+    // Available presets + custom switch_row (replaces legacy CheckButton)
+    let avail_hdr = kit::section_header("AVAILABLE PRESETS");
+    root.append(&avail_hdr);
+
+    let d_sa = draft.clone();
+    let rf_sa = rebuild_fn.clone();
+    let show_all_sw = kit::switch_row("Show all presets", init_show_all, None, &ctx, move |on| {
+        d_sa.borrow_mut().set_show_all(on);
+        if let Some(ref f) = *rf_sa.borrow() {
+            f();
+        }
+    });
+    root.append(&show_all_sw.row);
 
     let avail_scroll = ScrolledWindow::new();
-    avail_scroll.add_css_class("edit-scroll");
     avail_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     avail_scroll.set_propagate_natural_height(true);
-    avail_scroll.set_min_content_height(110);
-    avail_scroll.set_max_content_height(200);
+    avail_scroll.set_min_content_height(90);
+    avail_scroll.set_max_content_height(180);
     let avail_box = gtk4::Box::new(Orientation::Vertical, 4);
     avail_scroll.set_child(Some(&avail_box));
     root.append(&avail_scroll);
 
     let err_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
-    err_lbl.add_css_class("pset-err-lbl");
+    kit::add_class(&err_lbl, kit::UiClass::Banner);
+    kit::set_tone(&err_lbl, kit::Tone::Danger);
     err_lbl.set_visible(false);
     root.append(&err_lbl);
 
-    let footer = gtk4::Box::new(Orientation::Horizontal, 8);
-    let del_btn = Button::with_label("Delete");
-    del_btn.add_css_class("stem-cancel-btn");
-    del_btn.set_focusable(false);
-    del_btn.set_focus_on_click(false);
-    del_btn.set_visible(editing_id.is_some());
-    footer.append(&del_btn);
+    // Inline editor footer
+    let footer = gtk4::Box::new(Orientation::Horizontal, 6);
+    if let Some(ref id_del_src) = editing_id {
+        let app_del = app.clone();
+        let slug_del = slug.to_string();
+        let id_del = id_del_src.clone();
+        let err_del = action_err.clone();
+        let err_lbl_del = err_lbl.clone();
+        let del_cb = kit::confirm_btn(
+            "Delete",
+            "Confirm?",
+            Some(icons::UiIcon::Trash),
+            None,
+            &ctx,
+            move || {
+                let res = {
+                    let mut a = app_del.borrow_mut();
+                    a.catalog.delete_manual_preset_set(&slug_del, &id_del)
+                };
+                match res {
+                    Ok(()) => {
+                        sync_app_after_preset_set_change(&app_del, &slug_del, Some(&id_del), None);
+                        pop_songs_sheet_view(&app_del);
+                    }
+                    Err(e) => {
+                        eprintln!("preset set delete failed: {e}");
+                        let msg = format!("Delete failed: {e}");
+                        *err_del.borrow_mut() = Some(msg.clone());
+                        err_lbl_del.set_label(&msg);
+                        err_lbl_del.set_visible(true);
+                    }
+                }
+            },
+        );
+        del_cb.button.set_focusable(false);
+        del_cb.button.set_focus_on_click(false);
+        footer.append(&del_cb.button);
+    }
 
     let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     footer.append(&spacer);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn.add_css_class("seg-btn");
+    let cancel_btn = kit::action_btn("Cancel", None, kit::ButtonVariant::Ghost, None, &ctx);
     cancel_btn.set_focusable(false);
     cancel_btn.set_focus_on_click(false);
-    let dwin_cancel = dwin.clone();
-    cancel_btn.connect_clicked(move |_| dwin_cancel.close());
+    let app_cancel = app.clone();
+    cancel_btn.connect_clicked(move |_| {
+        pop_songs_sheet_view(&app_cancel);
+    });
     footer.append(&cancel_btn);
 
-    let save_btn = Button::with_label(if editing_id.is_some() {
-        "Save Changes"
-    } else {
-        "Create Preset Set"
-    });
-    save_btn.add_css_class("stem-primary-btn");
+    let save_btn = kit::action_btn(
+        if editing_id.is_some() {
+            "Save"
+        } else {
+            "Create"
+        },
+        None,
+        kit::ButtonVariant::Primary,
+        None,
+        &ctx,
+    );
     save_btn.set_focusable(false);
     save_btn.set_focus_on_click(false);
     footer.append(&save_btn);
     root.append(&footer);
 
-    dwin.set_child(Some(&root));
-
-    let draft = Rc::new(RefCell::new(proj.initial_draft.clone()));
-    let dirty = Rc::new(RefCell::new(false));
-    let action_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-
-    type RebuildCbCell = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
-    let rebuild_fn: RebuildCbCell = Rc::new(RefCell::new(None));
     let sync_validation = {
         let proj_c = proj.clone();
         let all_presets_c = all_presets.clone();
@@ -864,62 +1351,41 @@ pub(super) fn open_preset_set_dialog(
         let dirty_c = dirty.clone();
         let action_err_c = action_err.clone();
         let proj_c = proj.clone();
-        let bass_btn_c = bass_btn.clone();
-        let guitar_btn_c = guitar_btn.clone();
+        let inst_seg_c = inst_seg.clone();
         let sel_count_c = sel_count_lbl.clone();
         let sel_box_c = sel_box.clone();
         let avail_box_c = avail_box.clone();
         let cand_by_uuid_c = candidate_by_uuid.clone();
         let sync_val_c = sync_validation.clone();
         let rebuild_holder = rebuild_fn.clone();
+        let ctx_c = ctx.clone();
 
         Rc::new(move || {
             let (inst, members, show_all) = {
                 let d = draft_c.borrow();
                 (d.instrument.clone(), d.members.clone(), d.show_all)
             };
-            if inst == "guitar" {
-                guitar_btn_c.add_css_class("seg-on");
-                bass_btn_c.remove_css_class("seg-on");
-            } else {
-                bass_btn_c.add_css_class("seg-on");
-                guitar_btn_c.remove_css_class("seg-on");
-            }
-
-            let count_txt = if members.len() < song_catalog::MIN_PRESET_SET_MEMBERS {
-                format!(
-                    "{} / {} selected · need at least {}",
-                    members.len(),
-                    song_catalog::MAX_PRESET_SET_MEMBERS,
-                    song_catalog::MIN_PRESET_SET_MEMBERS
-                )
-            } else {
-                format!(
-                    "{} / {} selected · {} Scenes",
-                    members.len(),
-                    song_catalog::MAX_PRESET_SET_MEMBERS,
-                    members.len() * 4
-                )
-            };
-            sel_count_c.set_label(&count_txt);
+            inst_seg_c.set_active(PresetSetInst::from_str(&inst));
+            sel_count_c.set_label(&format_preset_set_count_label(members.len()));
 
             clear_box(&sel_box_c);
             if members.is_empty() {
                 let empty = Label::builder()
                     .label("Add 2–4 Presets below in the order you want Scenes 1..N.")
                     .xalign(0.0)
+                    .wrap(true)
                     .build();
-                empty.add_css_class("edit-empty");
+                kit::add_class(&empty, kit::UiClass::TextMuted);
                 sel_box_c.append(&empty);
             } else {
                 let len = members.len();
                 for (idx, uuid) in members.iter().enumerate() {
                     let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                    row.add_css_class("pset-sel-row");
+                    kit::add_class(&row, kit::UiClass::Card);
                     let range_lbl = Label::builder()
                         .label(preset_set_scene_range_label(idx))
                         .build();
-                    range_lbl.add_css_class("pset-range-pill");
+                    kit::add_class(&range_lbl, kit::UiClass::Badge);
                     row.append(&range_lbl);
 
                     let cand_opt = cand_by_uuid_c.get(uuid);
@@ -937,27 +1403,37 @@ pub(super) fn open_preset_set_dialog(
                         .xalign(0.0)
                         .hexpand(true)
                         .build();
-                    nl.add_css_class("song-row-title");
+                    kit::add_class(&nl, kit::UiClass::TextBody);
                     nl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                     row.append(&nl);
 
                     if cand_opt.map(|c| c.missing_pc).unwrap_or(true) {
-                        let pill = Label::builder().label("Sync MIDI").build();
-                        pill.add_css_class("song-pill");
-                        pill.add_css_class("song-pill-warn");
-                        row.append(&pill);
+                        row.append(&kit::pill_label(
+                            "MIDI Sync",
+                            kit::Tone::Warn,
+                            Some(MIDI_SYNC_HELP),
+                            &ctx_c,
+                        ));
                     }
 
-                    let up_btn = Button::with_label("↑");
-                    up_btn.add_css_class("pset-order-btn");
-                    up_btn.set_focusable(false);
-                    up_btn.set_focus_on_click(false);
-                    up_btn.set_sensitive(idx > 0);
+                    let up_ib = kit::icon_btn(
+                        icons::UiIcon::Up,
+                        kit::ButtonVariant::FlatIcon,
+                        kit::HelpSpec {
+                            title: "Move up",
+                            shortcut: None,
+                            body: None,
+                        },
+                        &ctx_c,
+                    );
+                    up_ib.button.set_focusable(false);
+                    up_ib.button.set_focus_on_click(false);
+                    up_ib.button.set_sensitive(idx > 0);
                     let d_u = draft_c.clone();
                     let dirty_u = dirty_c.clone();
                     let err_u = action_err_c.clone();
                     let rh_u = rebuild_holder.clone();
-                    up_btn.connect_clicked(move |_| {
+                    up_ib.button.connect_clicked(move |_| {
                         if d_u.borrow_mut().move_member(idx, -1) {
                             *dirty_u.borrow_mut() = true;
                             *err_u.borrow_mut() = None;
@@ -966,18 +1442,26 @@ pub(super) fn open_preset_set_dialog(
                             }
                         }
                     });
-                    row.append(&up_btn);
+                    row.append(&up_ib.button);
 
-                    let dn_btn = Button::with_label("↓");
-                    dn_btn.add_css_class("pset-order-btn");
-                    dn_btn.set_focusable(false);
-                    dn_btn.set_focus_on_click(false);
-                    dn_btn.set_sensitive(idx + 1 < len);
+                    let dn_ib = kit::icon_btn(
+                        icons::UiIcon::Down,
+                        kit::ButtonVariant::FlatIcon,
+                        kit::HelpSpec {
+                            title: "Move down",
+                            shortcut: None,
+                            body: None,
+                        },
+                        &ctx_c,
+                    );
+                    dn_ib.button.set_focusable(false);
+                    dn_ib.button.set_focus_on_click(false);
+                    dn_ib.button.set_sensitive(idx + 1 < len);
                     let d_d = draft_c.clone();
                     let dirty_d = dirty_c.clone();
                     let err_d = action_err_c.clone();
                     let rh_d = rebuild_holder.clone();
-                    dn_btn.connect_clicked(move |_| {
+                    dn_ib.button.connect_clicked(move |_| {
                         if d_d.borrow_mut().move_member(idx, 1) {
                             *dirty_d.borrow_mut() = true;
                             *err_d.borrow_mut() = None;
@@ -986,18 +1470,26 @@ pub(super) fn open_preset_set_dialog(
                             }
                         }
                     });
-                    row.append(&dn_btn);
+                    row.append(&dn_ib.button);
 
-                    let rm_btn = Button::with_label("×");
-                    rm_btn.add_css_class("edit-del");
-                    rm_btn.set_focusable(false);
-                    rm_btn.set_focus_on_click(false);
+                    let rm_ib = kit::icon_btn(
+                        icons::UiIcon::Close,
+                        kit::ButtonVariant::FlatIcon,
+                        kit::HelpSpec {
+                            title: "Remove preset",
+                            shortcut: None,
+                            body: None,
+                        },
+                        &ctx_c,
+                    );
+                    rm_ib.button.set_focusable(false);
+                    rm_ib.button.set_focus_on_click(false);
                     let d_r = draft_c.clone();
                     let dirty_r = dirty_c.clone();
                     let err_r = action_err_c.clone();
                     let rh_r = rebuild_holder.clone();
                     let uuid_r = uuid.clone();
-                    rm_btn.connect_clicked(move |_| {
+                    rm_ib.button.connect_clicked(move |_| {
                         if d_r.borrow_mut().remove_member(&uuid_r) {
                             *dirty_r.borrow_mut() = true;
                             *err_r.borrow_mut() = None;
@@ -1006,7 +1498,7 @@ pub(super) fn open_preset_set_dialog(
                             }
                         }
                     });
-                    row.append(&rm_btn);
+                    row.append(&rm_ib.button);
 
                     sel_box_c.append(&row);
                 }
@@ -1020,41 +1512,51 @@ pub(super) fn open_preset_set_dialog(
                 let msg = if show_all {
                     "No more available Presets for this Instrument."
                 } else {
-                    "No more linked Presets for this Song. Enable \"Show all presets\" to include others."
+                    "No more linked Presets. Enable \"Show all presets\" to include others."
                 };
                 let empty = Label::builder().label(msg).xalign(0.0).wrap(true).build();
-                empty.add_css_class("edit-empty");
+                kit::add_class(&empty, kit::UiClass::TextMuted);
                 avail_box_c.append(&empty);
             } else {
                 let can_add = members.len() < song_catalog::MAX_PRESET_SET_MEMBERS;
                 for c in candidates {
                     let p = &c.preset;
                     let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                    row.add_css_class("pset-avail-row");
+                    kit::add_class(&row, kit::UiClass::Card);
                     let nl = Label::builder()
                         .label(&p.name)
                         .xalign(0.0)
                         .hexpand(true)
                         .build();
-                    nl.add_css_class("song-row-title");
+                    kit::add_class(&nl, kit::UiClass::TextBody);
                     nl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                     row.append(&nl);
 
                     if !c.is_linked_to_song {
                         let pill_txt = c.shared_badge().unwrap_or_else(|| "Unlinked".to_string());
-                        let pill = Label::builder().label(&pill_txt).build();
-                        pill.add_css_class("song-pill");
-                        row.append(&pill);
+                        row.append(&kit::pill_label(
+                            &pill_txt,
+                            kit::Tone::Neutral,
+                            None,
+                            &ctx_c,
+                        ));
                     }
                     if c.missing_pc {
-                        let pill = Label::builder().label("Sync MIDI").build();
-                        pill.add_css_class("song-pill");
-                        pill.add_css_class("song-pill-warn");
-                        row.append(&pill);
+                        row.append(&kit::pill_label(
+                            "MIDI Sync",
+                            kit::Tone::Warn,
+                            Some(MIDI_SYNC_HELP),
+                            &ctx_c,
+                        ));
                     }
 
-                    let add_btn = Button::with_label("+ Add");
-                    add_btn.add_css_class("pset-order-btn");
+                    let add_btn = kit::action_btn(
+                        "Add",
+                        Some(icons::UiIcon::Plus),
+                        kit::ButtonVariant::Action,
+                        None,
+                        &ctx_c,
+                    );
                     add_btn.set_focusable(false);
                     add_btn.set_focus_on_click(false);
                     add_btn.set_sensitive(can_add);
@@ -1094,7 +1596,7 @@ pub(super) fn open_preset_set_dialog(
     if editing_id.is_none() && has_copyable {
         for c in &proj.copyable_sets {
             let btn = Button::new();
-            btn.add_css_class("song-sub-item");
+            kit::add_class(&btn, kit::UiClass::BtnCardRow);
             btn.set_focusable(false);
             btn.set_focus_on_click(false);
 
@@ -1105,35 +1607,35 @@ pub(super) fn open_preset_set_dialog(
                 .xalign(0.0)
                 .hexpand(true)
                 .build();
-            lbl.add_css_class("song-row-title");
+            kit::add_class(&lbl, kit::UiClass::TextBody);
             lbl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
             top.append(&lbl);
 
-            let inst_pill = Label::builder()
-                .label(if c.instrument == "guitar" {
+            top.append(&kit::pill_label(
+                if c.instrument == "guitar" {
                     "Guitar"
                 } else {
                     "Bass"
-                })
-                .build();
-            inst_pill.add_css_class("song-pill");
-            top.append(&inst_pill);
-
-            let origin_pill = Label::builder()
-                .label(match c.origin {
+                },
+                kit::Tone::Neutral,
+                None,
+                &ctx,
+            ));
+            top.append(&kit::pill_label(
+                match c.origin {
                     song_catalog::PresetSetOrigin::AutoGrouped => "Auto",
                     song_catalog::PresetSetOrigin::Manual => "Manual",
-                })
-                .build();
-            origin_pill.add_css_class("song-pill");
-            top.append(&origin_pill);
-
-            let count_pill = Label::builder()
-                .label(format!("{} Presets", c.member_uuids.len()))
-                .build();
-            count_pill.add_css_class("song-pill");
-            top.append(&count_pill);
-
+                },
+                kit::Tone::Neutral,
+                None,
+                &ctx,
+            ));
+            top.append(&kit::pill_label(
+                &format!("{} Presets", c.member_uuids.len()),
+                kit::Tone::Neutral,
+                None,
+                &ctx,
+            ));
             col.append(&top);
 
             let detail = format!("{} · {}", c.source_song_title, c.member_names.join(", "));
@@ -1142,7 +1644,8 @@ pub(super) fn open_preset_set_dialog(
                 .xalign(0.0)
                 .hexpand(true)
                 .build();
-            sub_lbl.add_css_class("song-row-dur");
+            kit::add_class(&sub_lbl, kit::UiClass::TextMono);
+            kit::add_class(&sub_lbl, kit::UiClass::TextMuted);
             sub_lbl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
             col.append(&sub_lbl);
 
@@ -1167,7 +1670,7 @@ pub(super) fn open_preset_set_dialog(
                 ne_cp.set_text(&next_label);
                 panel_cp.set_visible(false);
                 if let Some(ref b) = copy_btn_cp {
-                    b.remove_css_class("seg-on");
+                    kit::set_state(b, kit::UiState::Active, false);
                 }
                 rf_cp();
             });
@@ -1186,54 +1689,6 @@ pub(super) fn open_preset_set_dialog(
         sync_val_ne();
     });
 
-    for (btn, target_inst) in [(&bass_btn, "bass"), (&guitar_btn, "guitar")] {
-        let d_i = draft.clone();
-        let dirty_i = dirty.clone();
-        let err_i = action_err.clone();
-        let rf_i = rebuild_cb.clone();
-        let all_presets_i = all_presets.clone();
-        btn.connect_clicked(move |_| {
-            if d_i.borrow_mut().set_instrument(target_inst, &all_presets_i) {
-                *dirty_i.borrow_mut() = true;
-                *err_i.borrow_mut() = None;
-                rf_i();
-            }
-        });
-    }
-
-    let d_sa = draft.clone();
-    let rf_sa = rebuild_cb.clone();
-    show_all_chk.connect_toggled(move |chk| {
-        d_sa.borrow_mut().set_show_all(chk.is_active());
-        rf_sa();
-    });
-
-    if let Some(ref id_del_src) = editing_id {
-        let app_del = app.clone();
-        let slug_del = slug.to_string();
-        let id_del = id_del_src.clone();
-        let err_del = action_err.clone();
-        let sync_val_del = sync_validation.clone();
-        let dwin_del = dwin.clone();
-        del_btn.connect_clicked(move |_| {
-            let res = {
-                let mut a = app_del.borrow_mut();
-                a.catalog.delete_manual_preset_set(&slug_del, &id_del)
-            };
-            match res {
-                Ok(()) => {
-                    sync_app_after_preset_set_change(&app_del, &slug_del, Some(&id_del), None);
-                    dwin_del.close();
-                }
-                Err(e) => {
-                    eprintln!("preset set delete failed: {e}");
-                    *err_del.borrow_mut() = Some(format!("Delete failed: {e}"));
-                    sync_val_del();
-                }
-            }
-        });
-    }
-
     {
         let app_sv = app.clone();
         let slug_sv = slug.to_string();
@@ -1242,7 +1697,6 @@ pub(super) fn open_preset_set_dialog(
         let draft_sv = draft.clone();
         let err_sv = action_err.clone();
         let sync_val_sv = sync_validation.clone();
-        let dwin_sv = dwin.clone();
         save_btn.connect_clicked(move |_| {
             let (label, inst, members) = {
                 let d = draft_sv.borrow();
@@ -1272,7 +1726,7 @@ pub(super) fn open_preset_set_dialog(
             match res {
                 Ok(saved) => {
                     sync_app_after_preset_set_change(&app_sv, &slug_sv, None, Some(&saved.id));
-                    dwin_sv.close();
+                    pop_songs_sheet_view(&app_sv);
                 }
                 Err(e) => {
                     eprintln!("preset set save failed: {e}");
@@ -1284,7 +1738,9 @@ pub(super) fn open_preset_set_dialog(
     }
 
     rebuild_cb();
-    dwin.present();
+    sheet.set_footer_visible(false);
+    sheet.push_view("Catalog", &root);
+    sync_songs_sheet_bounds(&app.borrow());
 }
 
 pub(super) fn load_song_by_slug_into_app(app: &Rc<RefCell<App>>, slug: &str) {
@@ -1325,5 +1781,30 @@ pub(super) fn load_song_by_slug_inner(app: &Rc<RefCell<App>>, slug: &str, notify
     };
     if plan.song_loaded.is_some() {
         execute_setup_plan(app, plan);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_songs_add_label_shows_live_progress_when_running() {
+        assert_eq!(format_songs_add_label(None, 0.0), "Add Song");
+        assert_eq!(
+            format_songs_add_label(Some("lateralus"), 0.424),
+            "Separating lateralus… 42%"
+        );
+        assert_eq!(
+            format_songs_add_label(Some("schism"), 1.2),
+            "Separating schism… 100%"
+        );
+    }
+
+    #[test]
+    fn format_preset_set_count_label_reflects_min_threshold() {
+        assert_eq!(format_preset_set_count_label(1), "1 / 4 · need 2");
+        assert_eq!(format_preset_set_count_label(2), "2 / 4 · 8 Scenes");
+        assert_eq!(format_preset_set_count_label(4), "4 / 4 · 16 Scenes");
     }
 }
