@@ -2041,6 +2041,7 @@ impl TabCanvas {
         self.inner.borrow().auto_follow
     }
 
+    #[allow(dead_code)] // Retained for active-bar lookup by sync/calibration tooling.
     pub fn get_active_slot(&self) -> Option<PlaybackSlot> {
         let st = self.inner.borrow();
         st.active_slot_idx.and_then(|i| st.slots.get(i).cloned())

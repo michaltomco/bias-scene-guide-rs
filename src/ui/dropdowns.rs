@@ -110,6 +110,7 @@ pub(super) fn toolbar_dropdown_widgets(
         ToolbarDropdown::PracticeHub => (a.licks.hub_btn.clone(), a.licks.hub_drawer.clone()),
         ToolbarDropdown::Recall => (a.recall.pill_btn.clone(), a.recall.drawer.clone()),
         ToolbarDropdown::AppSettings => (a.app_settings_btn.clone(), a.app_settings_drawer.clone()),
+        ToolbarDropdown::TabSettings => (a.tab_settings_btn.clone(), a.tab_settings_box.clone()),
     }
 }
 
@@ -155,6 +156,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: ToolbarDropdown) {
         ToolbarDropdown::PracticeHub => refresh_practice_hub_btn(a),
         ToolbarDropdown::Recall => refresh_recall_btn(a),
         ToolbarDropdown::AppSettings => refresh_app_settings_btn(a),
+        ToolbarDropdown::TabSettings => refresh_tab_settings_btn(a),
     }
 }
 
@@ -199,6 +201,9 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
         ToolbarDropdown::AppSettings => {
             stop_nudge_repeat(app);
             flush_prefs_save(app);
+        }
+        ToolbarDropdown::TabSettings => {
+            stop_nudge_repeat(app);
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::AudioMix
@@ -259,6 +264,9 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
         }
         ToolbarDropdown::Recall => {
             on_recall_open(app);
+        }
+        ToolbarDropdown::TabSettings => {
+            refresh_tabs_widgets(app);
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::AudioMix
@@ -660,7 +668,6 @@ pub(super) fn reposition_open_toolbar_dropdowns(a: &App) {
             position_toolbar_dropdown(a, dd);
         }
     }
-    position_tab_popups(a);
 }
 
 pub(super) fn schedule_reposition_toolbar_dropdowns(app: &Rc<RefCell<App>>) {

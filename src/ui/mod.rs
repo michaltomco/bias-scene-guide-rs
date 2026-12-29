@@ -65,7 +65,6 @@ use crate::bias_audio::{
     short_sink_label,
 };
 use crate::bias_library::{self, BiasLibrary};
-use crate::gp_parser::SyncAnchor;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
@@ -409,7 +408,6 @@ pub struct App {
     editing_loop_entry: Option<Entry>,
     count_in_timer: Option<SourceId>,
     tabs_open: bool,
-    tabs_settings_open: bool,
 
     tabs_session: TabsSession,
     anim_active: bool,
@@ -537,9 +535,7 @@ pub struct App {
     tab_settings_box: Option<gtk4::Box>,
     tab_setup_box: Option<gtk4::Box>,
     tab_loaded_box: Option<gtk4::Box>,
-    tab_unroll_btn: Option<Button>,
     tab_offset_entry: Option<Entry>,
-    tab_anchors_box: Option<gtk4::Box>,
     tab_status_lbl: Option<Label>,
     tab_loop_btn: Option<Button>,
 
@@ -1741,30 +1737,7 @@ fn refresh_player_widgets(a: &App) {
     }
 }
 
-fn close_tab_popups(app: &Rc<RefCell<App>>) {
-    let need = {
-        let mut a = app.borrow_mut();
-        let mut ch = false;
-        if a.tabs_settings_open {
-            a.tabs_settings_open = false;
-            if let Some(fw) = RootExt::focus(&a.win)
-                && is_descendant(
-                    Some(&fw),
-                    a.tab_settings_box
-                        .as_ref()
-                        .map(|b| b.upcast_ref::<Widget>()),
-                )
-            {
-                RootExt::set_focus(&a.win, None::<&Widget>);
-            }
-            ch = true;
-        }
-        ch
-    };
-    if need {
-        refresh_tabs_widgets(app);
-    }
-}
+fn close_tab_popups(_app: &Rc<RefCell<App>>) {}
 
 fn position_card_popup(
     a: &App,
@@ -1960,7 +1933,6 @@ fn render_song_info(
         }
         a.saved_loops = song.loops.clone();
         a.tabs_open = false;
-        a.tabs_settings_open = false;
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
@@ -2350,7 +2322,7 @@ fn render_song_info(
     let playlists_pane = build_playlists_tab(app);
     songs_drawer.append(&playlists_pane);
 
-    let (player_ov, tab_settings_box) = build_player(app, &song, &practice_hub_btn, &recall_pill);
+    let player_ov = build_player(app, &song, &practice_hub_btn, &recall_pill);
     player_ov.set_vexpand(true);
     root_box.append(&player_ov);
 
@@ -2376,8 +2348,6 @@ fn render_song_info(
     let session_summary_overlay = build_session_summary_overlay(app);
 
     let card_overlay = sheet_host.overlay.clone();
-    card_overlay.add_overlay(&tab_settings_box);
-    card_overlay.set_measure_overlay(&tab_settings_box, false);
     card_overlay.add_overlay(&songs_drawer);
     card_overlay.set_measure_overlay(&songs_drawer, false);
     card_overlay.add_overlay(&playlist_queue_popover);

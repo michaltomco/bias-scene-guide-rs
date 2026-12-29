@@ -1512,6 +1512,7 @@ impl SongCatalog {
         })
     }
 
+    #[allow(dead_code)] // Retained for sync-anchor/unroll persistence and calibration tests.
     pub fn upsert_sync_anchor(&mut self, slug: &str, anchor: SyncAnchor) -> io::Result<TabsCfg> {
         let normalized = SyncAnchor {
             bar: anchor.bar,
@@ -1533,6 +1534,7 @@ impl SongCatalog {
         })
     }
 
+    #[allow(dead_code)] // Retained for sync-anchor/unroll persistence and calibration tests.
     pub fn remove_sync_anchor(&mut self, slug: &str, bar: i32, pass: i32) -> io::Result<TabsCfg> {
         let target_pass = pass.max(1);
         self.mutate_tabs(slug, |tc| {
@@ -1607,6 +1609,7 @@ impl SongCatalog {
         })
     }
 
+    #[allow(dead_code)] // Retained for sync-anchor/unroll persistence and calibration tests.
     pub fn update_tabs_unroll_repeats(&mut self, slug: &str, unroll: bool) -> io::Result<TabsCfg> {
         self.mutate_tabs(slug, |tc| {
             if tc.unroll_repeats == unroll {

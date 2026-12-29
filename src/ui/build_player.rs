@@ -408,7 +408,7 @@ pub(super) fn build_player(
     song: &SongInfo,
     practice_hub_btn: &Button,
     recall_pill: &Button,
-) -> (Overlay, gtk4::Box) {
+) -> Overlay {
     let player = app.borrow().player.clone();
     let ctx = app.borrow().kit_ctx();
     player.load_song(&song.slug, song.tracks.clone(), song.duration);
@@ -1815,5 +1815,5 @@ pub(super) fn build_player(
     }
     ensure_timer(app);
     rebuild_bias_presets(app);
-    (player_overlay, tab_w.settings_box)
+    player_overlay
 }

@@ -165,7 +165,6 @@ pub fn run(
         editing_loop_entry: None,
         count_in_timer: None,
         tabs_open: false,
-        tabs_settings_open: false,
         tabs_session: TabsSession::new(),
         anim_active: false,
         tick_id: None,
@@ -290,9 +289,7 @@ pub fn run(
         tab_settings_box: None,
         tab_setup_box: None,
         tab_loaded_box: None,
-        tab_unroll_btn: None,
         tab_offset_entry: None,
-        tab_anchors_box: None,
         tab_status_lbl: None,
         tab_loop_btn: None,
         rec_input_port: prefs.rec_input_port.clone(),
@@ -411,7 +408,6 @@ pub fn run(
             close_songs,
             close_dd,
             close_overflow,
-            close_set,
             close_rec_parts,
             close_pl_queue,
             unfocus,
@@ -438,9 +434,6 @@ pub fn run(
                         .as_ref()
                         .map(|w| w.upcast_ref()),
                 );
-            let ct = a.tabs_settings_open
-                && !is_descendant(p_ref, a.tab_settings_btn.as_ref().map(|w| w.upcast_ref()))
-                && !is_descendant(p_ref, a.tab_settings_box.as_ref().map(|w| w.upcast_ref()));
             let crp = a.rec_tab_parts_open
                 && !is_descendant(p_ref, a.rec_tab_part_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
@@ -466,7 +459,7 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cdd, cov, ct, crp, cpq, uf)
+            (picked, cs, cdd, cov, crp, cpq, uf)
         };
         let _ = picked;
         if close_pl_queue {
@@ -480,10 +473,6 @@ pub fn run(
         }
         if let Some(dd) = close_dd {
             set_toolbar_dropdown_open(&app_wc, dd, false);
-        }
-        if close_set {
-            app_wc.borrow_mut().tabs_settings_open = false;
-            refresh_tabs_widgets(&app_wc);
         }
         if close_rec_parts {
             app_wc.borrow_mut().rec_tab_parts_open = false;
@@ -574,7 +563,6 @@ pub fn run(
             let a_snap = {
                 let a = app_k.borrow();
                 (
-                    a.tabs_settings_open,
                     a.rec_tab_parts_open,
                     a.dropdowns.first_open(),
                     a.songs_open,
@@ -584,24 +572,19 @@ pub fn run(
                 )
             };
             if a_snap.0 {
-                app_k.borrow_mut().tabs_settings_open = false;
-                refresh_tabs_widgets(&app_k);
-                return glib::Propagation::Stop;
-            }
-            if a_snap.1 {
                 app_k.borrow_mut().rec_tab_parts_open = false;
                 refresh_rec_tabs(&app_k);
                 return glib::Propagation::Stop;
             }
-            if let Some(dd) = a_snap.2 {
+            if let Some(dd) = a_snap.1 {
                 set_toolbar_dropdown_open(&app_k, dd, false);
                 return glib::Propagation::Stop;
             }
-            if a_snap.3 {
+            if a_snap.2 {
                 set_songs_open(&app_k, false);
                 return glib::Propagation::Stop;
             }
-            if a_snap.5 && !a_snap.6 {
+            if a_snap.4 && !a_snap.5 {
                 set_rec_open(&app_k, false);
                 return glib::Propagation::Stop;
             }
@@ -1276,6 +1259,9 @@ pub fn run(
             "settings" | "app-settings" => set_app_settings_open(&app, true),
             "sound" => show_toolbar_dropdown(&app, ToolbarDropdown::Sound, true),
             "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, ToolbarDropdown::AudioMix, true),
+            "tabs" | "tab-settings" => {
+                set_toolbar_dropdown_open(&app, ToolbarDropdown::TabSettings, true)
+            }
             "transpose" => show_toolbar_dropdown(&app, ToolbarDropdown::Transpose, true),
             "bias" | "bias-sound" => show_toolbar_dropdown(&app, ToolbarDropdown::BiasSound, true),
             "metronome" => show_toolbar_dropdown(&app, ToolbarDropdown::Metronome, true),

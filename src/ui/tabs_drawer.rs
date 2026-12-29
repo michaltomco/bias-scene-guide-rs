@@ -220,17 +220,7 @@ pub(super) fn refresh_tab_follow_btn(a: &App) {
 }
 
 pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
-    let (
-        loaded,
-        real_tab,
-        score_opt,
-        part_idx,
-        settings_open,
-        tcfg,
-        parts_list_opt,
-        transpose,
-        kit_ctx,
-    ) = {
+    let (loaded, real_tab, score_opt, part_idx, settings_open, parts_list_opt, transpose, kit_ctx) = {
         let a = app.borrow();
         let ctx = make_kit_ctx(&a);
         let tcfg = a
@@ -256,19 +246,14 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         if let Some(ref b) = a.shell_ui.tab_delete_btn {
             b.set_visible(real_tab);
         }
-        if let Some(ref sbox) = a.tab_settings_box {
-            sbox.set_visible(loaded && a.tabs_settings_open);
-            if loaded && a.tabs_settings_open {
-                clamp_tab_settings_scroll(&a);
-            }
+        let settings_open = a.dropdowns.is_open(ToolbarDropdown::TabSettings);
+        if loaded && settings_open {
+            clamp_tab_settings_scroll(&a);
         }
         if let Some(ref ps) = a.shell_ui.tab_parts_section {
             ps.set_visible(real_tab);
         }
         let transpose = a.player.transpose();
-        if let Some(ref ub) = a.tab_unroll_btn {
-            kit::set_state(ub, UiState::Active, tcfg.unroll_repeats);
-        }
         if let Some(ref oe) = a.tab_offset_entry
             && RootExt::focus(&a.win)
                 .as_ref()
@@ -277,22 +262,15 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         {
             oe.set_text(&fmt_offset(tcfg.offset));
         }
-        if let Some(ref sb) = a.tab_settings_btn {
-            kit::set_state(sb, UiState::Active, a.tabs_settings_open);
-        }
-        if let Some(ref si) = a.tab_settings_icon {
-            si.set_active(a.tabs_settings_open);
-        }
+        refresh_tab_settings_btn(&a);
         refresh_tab_toolbar_btn_visibility(&a);
-        position_tab_popups(&a);
         refresh_tab_follow_btn(&a);
         (
             loaded,
             real_tab,
             a.tabs_session.score().cloned(),
             a.tabs_session.part_idx(),
-            a.tabs_settings_open,
-            tcfg,
+            settings_open,
             a.tab_parts_list.clone(),
             transpose,
             ctx,
@@ -351,90 +329,6 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 refresh_tabs_widgets(&app_c);
             });
             list.append(&ib);
-        }
-    }
-
-    if loaded && settings_open {
-        let abox_opt = app.borrow().tab_anchors_box.clone();
-        if let Some(abox) = abox_opt {
-            clear_box(&abox);
-            if tcfg.sync_anchors.is_empty() {
-                let empty = Label::builder()
-                    .label("No sync anchors yet")
-                    .xalign(0.5)
-                    .hexpand(true)
-                    .build();
-                kit::add_class(&empty, UiClass::EmptyState);
-                abox.append(&empty);
-            } else {
-                for anc in &tcfg.sync_anchors {
-                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                    let lbl = Label::builder()
-                        .label(format!(
-                            "Bar {}{}",
-                            anc.bar,
-                            if anc.pass > 1 {
-                                format!(" (pass {})", anc.pass)
-                            } else {
-                                String::new()
-                            }
-                        ))
-                        .xalign(0.0)
-                        .hexpand(true)
-                        .build();
-                    kit::add_class(&lbl, UiClass::TextMono);
-                    row.append(&lbl);
-                    let tl = Label::builder().label(fmt_time_cs(anc.time)).build();
-                    kit::add_class(&tl, UiClass::TextMono);
-                    kit::add_class(&tl, UiClass::TextMuted);
-                    row.append(&tl);
-                    let del = kit::icon_btn(
-                        UiIcon::Close,
-                        ButtonVariant::FlatIcon,
-                        HelpSpec {
-                            title: "Remove sync anchor",
-                            shortcut: None,
-                            body: None,
-                        },
-                        &kit_ctx,
-                    )
-                    .button;
-                    del.set_focusable(false);
-                    del.set_focus_on_click(false);
-                    let app_d = app.clone();
-                    let anc_bar = anc.bar;
-                    let anc_pass = anc.pass;
-                    del.connect_clicked(move |_| {
-                        {
-                            let mut a = app_d.borrow_mut();
-                            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
-                                match a.catalog.remove_sync_anchor(&slug, anc_bar, anc_pass) {
-                                    Ok(updated) => {
-                                        if let Some(sm) = a.setup_session.song_mut() {
-                                            sm.tabs = updated;
-                                        }
-                                        set_tab_status(&a, "");
-                                        recompute_tab_slots(&mut a);
-                                    }
-                                    Err(e) => {
-                                        eprintln!(
-                                            "failed to remove Sync Anchor for '{}': {e}",
-                                            slug
-                                        );
-                                        set_tab_status(
-                                            &a,
-                                            &format!("Failed to remove Sync Anchor: {e}"),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        refresh_tabs_widgets(&app_d);
-                    });
-                    row.append(&del);
-                    abox.append(&row);
-                }
-            }
         }
     }
 }
@@ -515,14 +409,11 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         ensure_tab_anim(app);
     } else {
         stop_nudge_repeat(app);
+        set_toolbar_dropdown_open(app, ToolbarDropdown::TabSettings, false);
         let mut a = app.borrow_mut();
         a.anim_active = false;
         a.tabs_open = false;
-        a.tabs_settings_open = false;
         cancel_tab_loop_pick(&mut a);
-        if let Some(ref b) = a.tab_settings_box {
-            b.set_visible(false);
-        }
         if let Some(fw) = RootExt::focus(&a.win)
             && is_descendant(
                 Some(&fw),
@@ -603,7 +494,16 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
 pub(super) struct TabToolbarWidgets {
     pub(super) follow_btn: Button,
     pub(super) settings_btn: Button,
-    pub(super) settings_box: gtk4::Box,
+}
+
+pub(super) fn refresh_tab_settings_btn(a: &App) {
+    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::TabSettings);
+    if let Some(ref sb) = a.tab_settings_btn {
+        kit::set_state(sb, UiState::Active, pinned);
+    }
+    if let Some(ref si) = a.tab_settings_icon {
+        si.set_active(pinned);
+    }
 }
 
 pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
@@ -617,14 +517,6 @@ pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
     }
     if let Some(ref s) = a.shell_ui.tab_ctrl_sep {
         s.set_visible(show_secondary);
-    }
-}
-
-pub(super) fn position_tab_popups(a: &App) {
-    if a.tabs_settings_open
-        && let (Some(sb), Some(btn)) = (a.tab_settings_box.as_ref(), a.tab_settings_btn.as_ref())
-    {
-        position_floating_dropdown(a, sb, btn, DropdownAlign::Start, None);
     }
 }
 
@@ -720,7 +612,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         HelpSpec {
             title: "Tab settings",
             shortcut: None,
-            body: Some("Offset, repeat unroll, sync anchors, and Guitar Pro file actions."),
+            body: Some("Select tab part, import/replace .gp file, and adjust offset."),
         },
         &kit_ctx,
     );
@@ -730,25 +622,19 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     let tab_settings_icon = settings_ib.icon;
     let app_sc_b = app.clone();
     tab_settings_btn.connect_clicked(move |_| {
-        let open_now = {
-            let mut a = app_sc_b.borrow_mut();
-            a.tabs_settings_open = !a.tabs_settings_open;
-            a.tabs_settings_open
-        };
-        if open_now {
-            close_other_toolbar_dropdowns(&app_sc_b, None);
-        }
-        refresh_tabs_widgets(&app_sc_b);
+        click_toggle_toolbar_dropdown(&app_sc_b, ToolbarDropdown::TabSettings);
     });
 
     // Bounded scrollable floating Tabs popover (Parts + file actions + Offset + Sync Anchors)
     let tab_settings_box = gtk4::Box::new(Orientation::Vertical, 0);
     kit::add_class(&tab_settings_box, UiClass::PopoverFrame);
-    tab_settings_box.set_halign(Align::Start);
-    tab_settings_box.set_valign(Align::Start);
-    tab_settings_box.set_margin_top(2);
-    tab_settings_box.set_size_request(260, -1);
     tab_settings_box.set_visible(false);
+    wire_toolbar_dropdown_motion(
+        app,
+        ToolbarDropdown::TabSettings,
+        &tab_settings_btn,
+        &tab_settings_box,
+    );
 
     let ts_scroll = ScrolledWindow::new();
     ts_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -852,46 +738,8 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     ts_inner.append(&sr_a);
 
     let sr_b = gtk4::Box::new(Orientation::Horizontal, 6);
-    let tab_unroll_btn = kit::action_btn(
-        "Unroll",
-        None,
-        ButtonVariant::Action,
-        Some(HelpSpec {
-            title: "Unroll repeats",
-            shortcut: None,
-            body: Some("Expand repeat signs linearly across the timeline."),
-        }),
-        &kit_ctx,
-    );
-    tab_unroll_btn.set_focusable(false);
-    tab_unroll_btn.set_focus_on_click(false);
-    let app_un = app.clone();
-    tab_unroll_btn.connect_clicked(move |_| {
-        {
-            let mut a = app_un.borrow_mut();
-            if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
-                let next_unroll = !a.catalog.song_tabs_cfg(&slug).unroll_repeats;
-                match a.catalog.update_tabs_unroll_repeats(&slug, next_unroll) {
-                    Ok(updated) => {
-                        if let Some(sm) = a.setup_session.song_mut() {
-                            sm.tabs = updated;
-                        }
-                        set_tab_status(&a, "");
-                        recompute_tab_slots(&mut a);
-                    }
-                    Err(e) => {
-                        eprintln!("failed to update repeat unroll for '{}': {e}", slug);
-                        set_tab_status(&a, &format!("Failed to save unroll setting: {e}"));
-                    }
-                }
-            }
-        }
-        refresh_tabs_widgets(&app_un);
-    });
-    sr_b.append(&tab_unroll_btn);
     let off_lbl = kit::section_header("OFFSET");
-    off_lbl.set_margin_start(10);
-    off_lbl.set_xalign(1.0);
+    off_lbl.set_xalign(0.0);
     off_lbl.set_hexpand(true);
     sr_b.append(&off_lbl);
     let off_minus = kit::icon_btn(
@@ -917,6 +765,14 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         commit_tab_offset(&app_oe, &e.text());
         RootExt::set_focus(&app_oe.borrow().win, None::<&Widget>);
     });
+    connect_dropdown_entry_focus_leave(
+        &tab_offset_entry,
+        app,
+        ToolbarDropdown::TabSettings,
+        |app_c, txt| {
+            commit_tab_offset(app_c, txt);
+        },
+    );
     let off_plus = kit::icon_btn(
         UiIcon::Plus,
         ButtonVariant::FlatIcon,
@@ -935,74 +791,19 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         &off_minus,
         Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)),
         app.clone(),
-        |a| a.tabs_open && a.tabs_settings_open,
+        |a| a.tabs_open && a.dropdowns.is_open(ToolbarDropdown::TabSettings),
     );
     let app_op = app.clone();
     attach_hold_repeat(
         &off_plus,
         Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)),
         app.clone(),
-        |a| a.tabs_open && a.tabs_settings_open,
+        |a| a.tabs_open && a.dropdowns.is_open(ToolbarDropdown::TabSettings),
     );
     sr_b.append(&off_minus);
     sr_b.append(&tab_offset_entry);
     sr_b.append(&off_plus);
     ts_inner.append(&sr_b);
-
-    let anc_hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let anc_l = kit::section_header("SYNC ANCHORS");
-    anc_l.set_hexpand(true);
-    anc_hdr.append(&anc_l);
-    let anc_add = kit::icon_btn(
-        UiIcon::Plus,
-        ButtonVariant::FlatIcon,
-        HelpSpec {
-            title: "Add sync anchor",
-            shortcut: None,
-            body: Some("Pin the active bar to the current playback time."),
-        },
-        &kit_ctx,
-    )
-    .button;
-    anc_add.set_focusable(false);
-    anc_add.set_focus_on_click(false);
-    let app_aa = app.clone();
-    anc_add.connect_clicked(move |_| {
-        {
-            let mut a = app_aa.borrow_mut();
-            let slot_opt = a.tab_canvas.as_ref().and_then(|tc| tc.get_active_slot());
-            if let (Some(slug), Some(sl)) =
-                (a.setup_session.song().map(|s| s.slug.clone()), slot_opt)
-            {
-                let cur_t = (a.pb().position_s * 100.0).round() / 100.0;
-                match a.catalog.upsert_sync_anchor(
-                    &slug,
-                    SyncAnchor {
-                        bar: sl.bar_number,
-                        pass: sl.pass_num,
-                        time: cur_t,
-                    },
-                ) {
-                    Ok(updated) => {
-                        if let Some(sm) = a.setup_session.song_mut() {
-                            sm.tabs = updated;
-                        }
-                        set_tab_status(&a, "");
-                        recompute_tab_slots(&mut a);
-                    }
-                    Err(e) => {
-                        eprintln!("failed to save Sync Anchor for '{}': {e}", slug);
-                        set_tab_status(&a, &format!("Failed to save Sync Anchor: {e}"));
-                    }
-                }
-            }
-        }
-        refresh_tabs_widgets(&app_aa);
-    });
-    anc_hdr.append(&anc_add);
-    ts_inner.append(&anc_hdr);
-    let tab_anchors_box = gtk4::Box::new(Orientation::Vertical, 4);
-    ts_inner.append(&tab_anchors_box);
 
     let tab_frame = gtk4::Box::new(Orientation::Vertical, 0);
     kit::add_class(&tab_frame, UiClass::Card);
@@ -1065,7 +866,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     let toolbar_widgets = TabToolbarWidgets {
         follow_btn: tab_follow_btn.clone(),
         settings_btn: tab_settings_btn.clone(),
-        settings_box: tab_settings_box.clone(),
     };
     {
         let mut a = app.borrow_mut();
@@ -1081,9 +881,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.tab_settings_box = Some(tab_settings_box);
         a.tab_setup_box = Some(tab_setup_box);
         a.tab_loaded_box = Some(tab_loaded_box);
-        a.tab_unroll_btn = Some(tab_unroll_btn);
         a.tab_offset_entry = Some(tab_offset_entry);
-        a.tab_anchors_box = Some(tab_anchors_box);
         a.tab_status_lbl = Some(tab_status_lbl);
         a.tab_loop_btn = Some(tab_loop_btn);
         a.shell_ui.tab_import_btn = Some(import_tab_btn);

@@ -40,6 +40,7 @@ pub enum OverlayId {
     // Modals
     SeparateAudioMixes,
     SessionSummary,
+    TabSettings,
 }
 
 /// Declarative policy descriptor for an [`OverlayId`].
@@ -56,7 +57,7 @@ pub struct OverlaySpec {
 
 #[allow(dead_code)] // Full API consumed by SheetHost and Phase 2/3 surface migrations.
 impl OverlayId {
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
 
     pub const ALL: &'static [OverlayId] = &[
         Self::Sound,
@@ -75,6 +76,7 @@ impl OverlayId {
         Self::SeparateAudioMixes,
         Self::SessionSummary,
         Self::AudioMix,
+        Self::TabSettings,
     ];
 
     pub const fn index(self) -> usize {
@@ -95,6 +97,7 @@ impl OverlayId {
             Self::SeparateAudioMixes => 13,
             Self::SessionSummary => 14,
             Self::AudioMix => 15,
+            Self::TabSettings => 16,
         }
     }
 
@@ -248,6 +251,15 @@ impl OverlayId {
                 compact_only: false,
                 width: 358,
             },
+            // TabSettings
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                width: 280,
+            },
         ];
         &SPECS[self.index()]
     }
@@ -266,6 +278,7 @@ impl OverlayId {
             ToolbarDropdown::Recall => Self::Recall,
             ToolbarDropdown::AppSettings => Self::AppSettings,
             ToolbarDropdown::AudioMix => Self::AudioMix,
+            ToolbarDropdown::TabSettings => Self::TabSettings,
         }
     }
 
@@ -283,6 +296,7 @@ impl OverlayId {
             Self::Recall => Some(ToolbarDropdown::Recall),
             Self::AppSettings => Some(ToolbarDropdown::AppSettings),
             Self::AudioMix => Some(ToolbarDropdown::AudioMix),
+            Self::TabSettings => Some(ToolbarDropdown::TabSettings),
             Self::CompactOverflow
             | Self::Songs
             | Self::SeparateAudioMixes
@@ -368,10 +382,11 @@ pub enum ToolbarDropdown {
     Recall,
     AppSettings,
     AudioMix,
+    TabSettings,
 }
 
 impl ToolbarDropdown {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
 
     pub const ALL: &'static [ToolbarDropdown] = &[
         ToolbarDropdown::Sound,
@@ -386,6 +401,7 @@ impl ToolbarDropdown {
         ToolbarDropdown::Recall,
         ToolbarDropdown::AppSettings,
         ToolbarDropdown::AudioMix,
+        ToolbarDropdown::TabSettings,
     ];
 
     pub const fn index(self) -> usize {
@@ -402,6 +418,7 @@ impl ToolbarDropdown {
             ToolbarDropdown::Recall => 9,
             ToolbarDropdown::AppSettings => 10,
             ToolbarDropdown::AudioMix => 11,
+            ToolbarDropdown::TabSettings => 12,
         }
     }
 
@@ -526,6 +543,16 @@ impl ToolbarDropdown {
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
+            },
+            // TabSettings (left-toolbar Tabs popover: Parts, .gp, Unroll, Offset, Sync Anchors)
+            ToolbarDropdownSpec {
+                align: DropdownAlign::Start,
+                width: 0,
+                scroll_bounds: None,
+                focus_protected: true,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: true,
+                blocked_while_recording: true,
             },
         ];
         &SPECS[self.index()]
@@ -920,7 +947,7 @@ mod tests {
 
     #[test]
     fn descriptor_table_matches_alignment_and_policy_spec() {
-        assert_eq!(ToolbarDropdown::COUNT, 12);
+        assert_eq!(ToolbarDropdown::COUNT, 13);
         assert_eq!(ToolbarDropdown::ALL.len(), ToolbarDropdown::COUNT);
         for (i, &dd) in ToolbarDropdown::ALL.iter().enumerate() {
             assert_eq!(dd.index(), i);
@@ -1069,6 +1096,18 @@ mod tests {
                     closes_rec_on_click: false,
                     blocks_hover_when_rec_open: false,
                     blocked_while_recording: false,
+                },
+            ),
+            (
+                ToolbarDropdown::TabSettings,
+                ToolbarDropdownSpec {
+                    align: DropdownAlign::Start,
+                    width: 0,
+                    scroll_bounds: None,
+                    focus_protected: true,
+                    closes_rec_on_click: false,
+                    blocks_hover_when_rec_open: true,
+                    blocked_while_recording: true,
                 },
             ),
         ];
@@ -1630,7 +1669,7 @@ mod tests {
 
     #[test]
     fn overlay_tier_table_and_tuner_click_only() {
-        assert_eq!(OverlayId::COUNT, 16);
+        assert_eq!(OverlayId::COUNT, 17);
         assert_eq!(OverlayId::ALL.len(), OverlayId::COUNT);
         for (i, &id) in OverlayId::ALL.iter().enumerate() {
             assert_eq!(id.index(), i);
@@ -1677,6 +1716,7 @@ mod tests {
             ToolbarDropdown::Practice,
             ToolbarDropdown::PracticeHub,
             ToolbarDropdown::Recall,
+            ToolbarDropdown::TabSettings,
             ToolbarDropdown::AppSettings,
         ] {
             let p = mgr.on_hover_enter_btn(dd, help_ctx);

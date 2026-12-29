@@ -618,7 +618,7 @@ pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
     let refresh_parts = {
         let a = app.borrow();
-        a.tabs_settings_open && a.tabs_session.has_score()
+        a.dropdowns.is_open(ToolbarDropdown::TabSettings) && a.tabs_session.has_score()
     };
     if refresh_parts {
         refresh_tabs_widgets(app);
