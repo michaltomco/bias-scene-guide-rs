@@ -1152,7 +1152,7 @@ fn draw_transpose_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, 
 
 fn draw_power_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     let (cx, cy) = (w / 2.0, h / 2.0 + 0.5);
-    let r = (w.min(h) * 0.34).max(3.5);
+    let r = (w.min(h).min(16.0) * 0.34).max(3.5);
     cr.set_source_rgba(col.0, col.1, col.2, col.3);
     cr.set_line_cap(LineCap::Round);
     cr.set_line_width(1.6);
@@ -1164,15 +1164,6 @@ fn draw_power_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64,
     cr.move_to(cx, cy - r - 1.4);
     cr.line_to(cx, cy - 0.4);
     let _ = cr.stroke();
-}
-
-pub fn draw_power_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.75, 0.75, 0.75, 1.0)
-    };
-    draw_power_icon_with_color(cr, w, h, col);
 }
 
 fn draw_eye_icon_with_color(

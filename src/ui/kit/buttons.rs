@@ -162,6 +162,7 @@ impl ConfirmButton {
     }
 }
 
+#[allow(dead_code)] // Kit API consumed by Phase 3 surface migrations.
 pub fn confirm_btn(
     idle_label: &str,
     confirm_label: &str,

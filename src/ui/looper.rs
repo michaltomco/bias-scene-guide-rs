@@ -54,7 +54,7 @@ pub(super) fn update_loop_controls(a: &App) {
     }
     if let Some(ref w) = a.loop_add_btn {
         w.set_visible(!in_lick);
-        w.set_label("+ Create New Loop");
+        w.set_label("+");
         let has_score = a.tabs_session.has_score();
         w.set_sensitive(has_score);
         w.set_tooltip_text(Some(if has_score {
@@ -110,16 +110,13 @@ pub(super) fn update_loop_controls(a: &App) {
         return;
     }
 
+    let on = a.pb().loop_enabled;
     if let Some(ref pb) = a.loop_power_btn {
-        if a.pb().loop_enabled {
-            pb.add_css_class("power-on");
-        } else {
-            pb.remove_css_class("power-on");
-        }
+        kit::set_state(pb, kit::UiState::Active, on);
     }
     refresh_loop_speed_widgets(a);
     if let Some(ref pi) = a.loop_power_icon {
-        pi.queue_draw();
+        pi.set_active(on);
     }
     refresh_loop_count_in_btns(a);
 }
@@ -878,21 +875,22 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_ci_row.append(&loop_count_in_btn);
     loop_ci_row.append(&loop_silent_count_in_btn);
 
-    let loop_power_btn = Button::new();
-    loop_power_btn.add_css_class("loop-power-btn");
+    let ctx = app.borrow().kit_ctx();
+    let loop_power_ib = kit::icon_btn(
+        icons::UiIcon::Power,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Toggle looper",
+            shortcut: None,
+            body: Some("Enable or disable A-B looping"),
+        },
+        &ctx,
+    );
+    let loop_power_btn = loop_power_ib.button;
+    let loop_power_icon = loop_power_ib.icon;
     loop_power_btn.set_valign(Align::Center);
     loop_power_btn.set_focusable(false);
     loop_power_btn.set_focus_on_click(false);
-    let loop_power_icon = DrawingArea::new();
-    loop_power_icon.set_content_width(16);
-    loop_power_icon.set_content_height(16);
-    loop_power_icon.set_halign(Align::Center);
-    loop_power_icon.set_valign(Align::Center);
-    let app_lpi = app.clone();
-    loop_power_icon.set_draw_func(move |_da, cr, w, h| {
-        icons::draw_power_icon(cr, w as f64, h as f64, app_lpi.borrow().pb().loop_enabled);
-    });
-    loop_power_btn.set_child(Some(&loop_power_icon));
     let app_lpc = app.clone();
     loop_power_btn.connect_clicked(move |_| {
         let next = !app_lpc.borrow().pb().loop_enabled;
@@ -1080,7 +1078,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_scroll.set_child(Some(&loop_rows_box));
     loop_drawer.append(&loop_scroll);
 
-    let loop_add_btn = Button::with_label("+ Create New Loop");
+    let loop_add_btn = Button::with_label("+");
     loop_add_btn.add_css_class("edit-add");
     loop_add_btn.set_focusable(false);
     loop_add_btn.set_focus_on_click(false);

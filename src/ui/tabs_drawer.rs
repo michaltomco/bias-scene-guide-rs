@@ -2,6 +2,7 @@ use super::*;
 use crate::icons::UiIcon;
 use crate::ui::kit::{self, ButtonVariant, HelpSpec, Tone, UiClass, UiState};
 use gtk4::pango::EllipsizeMode;
+use std::path::Path;
 
 fn make_kit_ctx(a: &App) -> kit::UiKitContext {
     let ctx = kit::UiKitContext::new(a.theme_registry.clone());
@@ -237,11 +238,17 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         if let Some(ref lb) = a.tab_loaded_box {
             lb.set_visible(loaded);
         }
-        if let Some(ref b) = a.shell_ui.tab_import_btn {
-            b.set_visible(!real_tab);
-        }
-        if let Some(ref b) = a.shell_ui.tab_replace_btn {
-            b.set_visible(real_tab);
+        if let Some(ref lbl) = a.shell_ui.tab_file_lbl {
+            let fname = if real_tab {
+                Path::new(&tcfg.file)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Choose .gp")
+            } else {
+                "Choose .gp"
+            };
+            lbl.set_text(fname);
         }
         if let Some(ref b) = a.shell_ui.tab_delete_btn {
             b.set_visible(real_tab);
@@ -667,50 +674,55 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     ts_inner.append(&tab_parts_section);
 
     let sr_a = gtk4::Box::new(Orientation::Horizontal, 6);
-    let import_tab_btn = kit::action_btn(
-        "Import .gp",
-        Some(UiIcon::Folder),
-        ButtonVariant::Action,
-        Some(HelpSpec {
-            title: "Import Guitar Pro tab",
+    let tab_file_btn = Button::new();
+    kit::add_class(&tab_file_btn, UiClass::BtnAction);
+    tab_file_btn.set_hexpand(true);
+    tab_file_btn.set_focusable(false);
+    tab_file_btn.set_focus_on_click(false);
+    let tab_file_lbl = Label::builder()
+        .label("Choose .gp")
+        .ellipsize(EllipsizeMode::End)
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    kit::add_class(&tab_file_lbl, UiClass::TextBody);
+    tab_file_btn.set_child(Some(&tab_file_lbl));
+    kit_ctx.register_help(
+        &tab_file_btn,
+        HelpSpec {
+            title: "Guitar Pro file",
             shortcut: None,
-            body: Some("Attach a .gp, .gpx, .gp5, .gp4, or .gp3 file to this song."),
-        }),
-        &kit_ctx,
+            body: Some("Click to browse for a .gp, .gpx, .gp5, .gp4, or .gp3 file."),
+        },
     );
-    import_tab_btn.set_focusable(false);
-    import_tab_btn.set_focus_on_click(false);
-    let app_imp_s = app.clone();
-    import_tab_btn.connect_clicked(move |_| open_tab_file_dialog(&app_imp_s));
-    sr_a.append(&import_tab_btn);
-    let rep_btn = kit::action_btn(
-        "Replace .gp",
-        Some(UiIcon::Folder),
-        ButtonVariant::Action,
-        Some(HelpSpec {
-            title: "Replace Guitar Pro file",
-            shortcut: None,
-            body: None,
-        }),
-        &kit_ctx,
-    );
-    rep_btn.set_focusable(false);
-    rep_btn.set_focus_on_click(false);
-    let app_rep = app.clone();
-    rep_btn.connect_clicked(move |_| open_tab_file_dialog(&app_rep));
-    sr_a.append(&rep_btn);
-    let app_rm = app.clone();
-    let rm_confirm = kit::confirm_btn(
-        "Delete",
-        "Confirm?",
-        Some(UiIcon::Trash),
-        Some(HelpSpec {
+    let app_tf = app.clone();
+    tab_file_btn.connect_clicked(move |_| open_tab_file_dialog(&app_tf));
+    sr_a.append(&tab_file_btn);
+    let rm_ib = kit::icon_btn(
+        UiIcon::Trash,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
             title: "Remove Guitar Pro file",
             shortcut: None,
-            body: Some("Detaches the .gp tab from this song."),
-        }),
+            body: Some("Click twice to detach the .gp tab from this song."),
+        },
         &kit_ctx,
-        move || {
+    );
+    let rm_btn = rm_ib.button;
+    rm_btn.set_focusable(false);
+    rm_btn.set_focus_on_click(false);
+    let rm_armed = Rc::new(std::cell::Cell::new(false));
+    let rm_timer: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
+    let app_rm = app.clone();
+    let rm_btn_c = rm_btn.clone();
+    rm_btn.connect_clicked(move |_| {
+        if rm_armed.get() {
+            if let Some(tid) = rm_timer.borrow_mut().take() {
+                tid.remove();
+            }
+            rm_armed.set(false);
+            kit::set_state(&rm_btn_c, UiState::Confirming, false);
+            kit::set_state(&rm_btn_c, UiState::Danger, false);
             {
                 let mut a = app_rm.borrow_mut();
                 if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
@@ -730,11 +742,28 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
                 }
             }
             refresh_tabs_widgets(&app_rm);
-        },
-    );
-    rm_confirm.button.set_focusable(false);
-    rm_confirm.button.set_focus_on_click(false);
-    sr_a.append(&rm_confirm.button);
+        } else {
+            rm_armed.set(true);
+            kit::set_state(&rm_btn_c, UiState::Confirming, true);
+            kit::set_state(&rm_btn_c, UiState::Danger, true);
+            let b_t = rm_btn_c.clone();
+            let a_t = rm_armed.clone();
+            let slot_t = rm_timer.clone();
+            let tid = glib::timeout_add_local_once(
+                std::time::Duration::from_millis(kit::CONFIRM_REVERT_MS),
+                move || {
+                    slot_t.borrow_mut().take();
+                    a_t.set(false);
+                    kit::set_state(&b_t, UiState::Confirming, false);
+                    kit::set_state(&b_t, UiState::Danger, false);
+                },
+            );
+            if let Some(prev) = rm_timer.borrow_mut().replace(tid) {
+                prev.remove();
+            }
+        }
+    });
+    sr_a.append(&rm_btn);
     ts_inner.append(&sr_a);
 
     let sr_b = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -884,9 +913,8 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.tab_offset_entry = Some(tab_offset_entry);
         a.tab_status_lbl = Some(tab_status_lbl);
         a.tab_loop_btn = Some(tab_loop_btn);
-        a.shell_ui.tab_import_btn = Some(import_tab_btn);
-        a.shell_ui.tab_replace_btn = Some(rep_btn);
-        a.shell_ui.tab_delete_btn = Some(rm_confirm.button);
+        a.shell_ui.tab_file_lbl = Some(tab_file_lbl);
+        a.shell_ui.tab_delete_btn = Some(rm_btn);
         refresh_tab_loop_widgets(&a);
         refresh_tab_toolbar_btn_visibility(&a);
     }
