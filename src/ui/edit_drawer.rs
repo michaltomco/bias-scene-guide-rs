@@ -409,23 +409,40 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     edit_drawer.add_css_class("edit-drawer");
     edit_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Edit, edit_btn, &edit_drawer);
+    let ctx = app.borrow().kit_ctx();
     let edit_ctrl_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    edit_ctrl_row.set_halign(Align::Center);
+    edit_ctrl_row.set_valign(Align::Center);
+    let edit_hdr = kit::section_header("SCENES");
+    edit_hdr.set_hexpand(true);
+    edit_ctrl_row.append(&edit_hdr);
     let auto_btn = Button::new();
-    auto_btn.add_css_class("auto-btn");
+    kit::add_class(&auto_btn, kit::UiClass::BtnFlatIcon);
+    auto_btn.set_halign(Align::End);
+    auto_btn.set_valign(Align::Center);
     auto_btn.set_focusable(false);
     auto_btn.set_focus_on_click(false);
     auto_btn.set_sensitive(!app.borrow().setup_session.markers().is_empty());
+    ctx.register_help(
+        &auto_btn,
+        kit::HelpSpec {
+            title: "Auto-switch scenes",
+            shortcut: Some("Alt+M"),
+            body: Some("Automatically switch BIAS FX 2 scenes during playback"),
+        },
+    );
     let auto_icon = DrawingArea::new();
-    auto_icon.set_content_width(18);
+    auto_icon.set_content_width(16);
     auto_icon.set_content_height(16);
     auto_icon.set_halign(Align::Center);
     auto_icon.set_valign(Align::Center);
     let app_ai = app.clone();
     auto_icon.set_draw_func(move |_da, cr, w, h| {
-        let act = app_ai.borrow().setup_session.auto_switch();
-        icons::draw_auto_icon(cr, w as f64, h as f64, act);
+        let a = app_ai.borrow();
+        let act = a.setup_session.auto_switch();
+        let pal = a.theme_registry.palette();
+        icons::draw_ui_icon(cr, w as f64, h as f64, icons::UiIcon::Power, &pal, act);
     });
+    ctx.registry.register_area(&auto_icon);
     auto_btn.set_child(Some(&auto_icon));
     let app_ac = app.clone();
     auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));

@@ -191,6 +191,7 @@ pub fn run(
         bias_route_status_lbl: None,
         bias_fix_btn: None,
         bias_sinks_box: None,
+        bias_presets_box: None,
         scene_semaphore_box: None,
         scene_btns: Vec::new(),
         app_settings_btn: None,
@@ -418,6 +419,7 @@ pub fn run(
         let (
             picked,
             close_songs,
+            close_app_settings,
             close_dd,
             close_overflow,
             close_set,
@@ -432,6 +434,12 @@ pub fn run(
             let cs = a.songs_open
                 && !is_descendant(p_ref, a.songs_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.songs_drawer.as_ref().map(|w| w.upcast_ref()));
+            let cas = a.app_settings_open
+                && !is_descendant(p_ref, a.app_settings_btn.as_ref().map(|w| w.upcast_ref()))
+                && !is_descendant(
+                    p_ref,
+                    a.app_settings_drawer.as_ref().map(|w| w.upcast_ref()),
+                );
             let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
             let cov = a.shell_ui.compact_overflow_open
                 && !is_descendant(
@@ -479,7 +487,7 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cdd, cov, ct, cp, crp, cpq, uf)
+            (picked, cs, cas, cdd, cov, ct, cp, crp, cpq, uf)
         };
         let _ = picked;
         if close_pl_queue {
@@ -487,6 +495,9 @@ pub fn run(
         }
         if close_songs {
             set_songs_open(&app_wc, false);
+        }
+        if close_app_settings {
+            set_app_settings_open(&app_wc, false);
         }
         if close_overflow {
             set_compact_overflow_open(&app_wc, false);

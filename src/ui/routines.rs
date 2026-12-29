@@ -808,7 +808,7 @@ fn load_routine_item_paused(
     a.routines.suppress_oob_depth = a.routines.suppress_oob_depth.saturating_sub(1);
 }
 
-fn load_song_with_optional_override(
+pub(super) fn load_song_with_optional_override(
     app: &Rc<RefCell<App>>,
     slug: &str,
     preset_override: Option<&PresetOverride>,

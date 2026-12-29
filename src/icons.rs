@@ -786,15 +786,6 @@ fn draw_auto_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, 
     let _ = cr.fill();
 }
 
-pub fn draw_auto_icon(cr: &Context, w: f64, h: f64, active: bool) {
-    let col = if active {
-        (0.08, 0.08, 0.08, 1.0)
-    } else {
-        (0.69, 0.69, 0.69, 1.0)
-    };
-    draw_auto_icon_with_color(cr, w, h, col);
-}
-
 fn draw_edit_icon_with_color(cr: &Context, w: f64, h: f64, col: (f64, f64, f64, f64)) {
     // Matches BIAS FX 2's SCENE icon: three filled dots in a right-pointing triangle
     let (cx, cy) = (w / 2.0, h / 2.0);

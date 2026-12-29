@@ -218,6 +218,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
             rebuild_loop_rows(app);
         }
         ToolbarDropdown::BiasSound => {
+            rebuild_bias_presets(app);
             let a = app.borrow();
             a.inst_audio.request_refresh();
             a.bias_route_worker.request_refresh();

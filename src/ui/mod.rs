@@ -431,6 +431,7 @@ pub struct App {
     bias_route_status_lbl: Option<Label>,
     bias_fix_btn: Option<Button>,
     bias_sinks_box: Option<gtk4::Box>,
+    bias_presets_box: Option<gtk4::Box>,
     scene_semaphore_box: Option<gtk4::Box>,
     scene_btns: Vec<(i32, Button, DrawingArea)>,
     app_settings_btn: Option<Button>,
@@ -2328,15 +2329,14 @@ fn render_song_info(
     // Section 4: Recall Buffer (header emitted by recall.rs)
     append_recall_settings_section(app, &settings_body);
 
-    let settings_sheet = kit::SheetFrame::new("App Settings", &settings_body, &ctx);
-    settings_sheet.set_max_content_height((init_card_h - 96).clamp(180, 720));
-    {
-        let app_sc = app.clone();
-        settings_sheet.set_close_handler(move || {
-            set_app_settings_open(&app_sc, false);
-        });
-    }
-    let app_settings_drawer = settings_sheet.root.clone();
+    let app_settings_drawer = gtk4::Box::new(Orientation::Vertical, 0);
+    kit::add_class(&app_settings_drawer, kit::UiClass::PopoverFrame);
+    let settings_scroll = ScrolledWindow::new();
+    settings_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    settings_scroll.set_propagate_natural_height(true);
+    settings_scroll.set_max_content_height((init_card_h - 96).clamp(180, 720));
+    settings_scroll.set_child(Some(&settings_body));
+    app_settings_drawer.append(&settings_scroll);
     app_settings_drawer.set_halign(Align::End);
     app_settings_drawer.set_valign(Align::Start);
     app_settings_drawer.set_margin_end(12);

@@ -274,6 +274,7 @@ pub fn segmented_group<T: Copy + Eq + 'static>(
     on_change: impl Fn(T) + 'static,
 ) -> SegmentedGroup<T> {
     let widget = GtkBox::new(Orientation::Horizontal, 2);
+    widget.set_halign(Align::Start);
     add_class(&widget, UiClass::SegmentedWell);
     let active = Rc::new(Cell::new(initial));
     let suppress = Rc::new(Cell::new(false));

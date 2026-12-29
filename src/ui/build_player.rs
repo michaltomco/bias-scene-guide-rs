@@ -287,25 +287,45 @@ fn build_compact_overflow_popover(
     met_row.append(&met_scale);
     met_row.append(&met_pct);
     met_body.append(&met_row);
-    let met_sounds = gtk4::Box::new(Orientation::Horizontal, 4);
-    met_sounds.set_homogeneous(true);
+    let met_sounds = gtk4::Box::new(Orientation::Horizontal, 2);
+    kit::add_class(&met_sounds, kit::UiClass::MixBar);
+    met_sounds.set_halign(Align::Center);
     let init_ov_sound = app.borrow().metronome_sound;
     let mut met_sound_btns = Vec::new();
     for &sound in rec_audio::MetronomeSound::ALL {
-        let (sb, si) = make_themed_icon_btn(
-            app,
-            kit::ButtonVariant::FlatIcon,
+        let sb = Button::new();
+        kit::add_class(&sb, kit::UiClass::MixBtn);
+        sb.set_focusable(false);
+        sb.set_focus_on_click(false);
+        let si = DrawingArea::new();
+        si.set_content_width(22);
+        si.set_content_height(18);
+        si.set_halign(Align::Center);
+        si.set_valign(Align::Center);
+        si.set_can_target(false);
+        let app_si = app.clone();
+        si.set_draw_func(move |_da, cr, w, h| {
+            let a = app_si.borrow();
+            let pal = a.theme_registry.palette();
+            draw_ui_icon(
+                cr,
+                w as f64,
+                h as f64,
+                UiIcon::MetronomeSound(sound),
+                &pal,
+                a.metronome_sound == sound,
+            );
+        });
+        ctx.registry.register_area(&si);
+        sb.set_child(Some(&si));
+        let app_ps = app.clone();
+        sb.connect_clicked(move |_| select_metronome_sound(&app_ps, sound));
+        ctx.register_help(
+            &sb,
             kit::HelpSpec {
                 title: metronome_sound_label(sound),
                 shortcut: None,
                 body: None,
-            },
-            22,
-            18,
-            move |a| (UiIcon::MetronomeSound(sound), a.metronome_sound == sound),
-            {
-                let app_ps = app.clone();
-                move || select_metronome_sound(&app_ps, sound)
             },
         );
         kit::set_state(&sb, kit::UiState::Active, sound == init_ov_sound);
@@ -1052,6 +1072,18 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     inst_vol_box.append(&inst_vol_pct_lbl);
     bias_frame.zone_2.append(&inst_vol_box);
 
+    let bias_presets_sep = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&bias_presets_sep, kit::UiClass::Divider);
+    bias_frame.zone_2.append(&bias_presets_sep);
+    bias_frame.zone_2.append(&kit::section_header("PRESETS"));
+    let bias_presets_scroll = ScrolledWindow::new();
+    bias_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    bias_presets_scroll.set_propagate_natural_height(true);
+    bias_presets_scroll.set_max_content_height(210);
+    let bias_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
+    bias_presets_scroll.set_child(Some(&bias_presets_box));
+    bias_frame.zone_2.append(&bias_presets_scroll);
+
     // Zone 3 (behind hairline divider): output status, conditional fix button, bounded sink list
     let bias_route_hdr_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let bias_route_hdr = kit::section_header("OUTPUT");
@@ -1196,25 +1228,45 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
     metro_vol_row.append(&metro_pct);
     metro_frame.zone_1.append(&metro_vol_row);
 
-    let metro_presets_box = gtk4::Box::new(Orientation::Horizontal, 4);
-    metro_presets_box.set_homogeneous(true);
+    let metro_presets_box = gtk4::Box::new(Orientation::Horizontal, 2);
+    kit::add_class(&metro_presets_box, kit::UiClass::MixBar);
+    metro_presets_box.set_halign(Align::Center);
     let init_metro_sound = app.borrow().metronome_sound;
     let mut metro_preset_btns = Vec::new();
     for &sound in rec_audio::MetronomeSound::ALL {
-        let (btn, icon) = make_themed_icon_btn(
-            app,
-            kit::ButtonVariant::FlatIcon,
+        let btn = Button::new();
+        kit::add_class(&btn, kit::UiClass::MixBtn);
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        let icon = DrawingArea::new();
+        icon.set_content_width(22);
+        icon.set_content_height(18);
+        icon.set_halign(Align::Center);
+        icon.set_valign(Align::Center);
+        icon.set_can_target(false);
+        let app_i = app.clone();
+        icon.set_draw_func(move |_da, cr, w, h| {
+            let a = app_i.borrow();
+            let pal = a.theme_registry.palette();
+            draw_ui_icon(
+                cr,
+                w as f64,
+                h as f64,
+                UiIcon::MetronomeSound(sound),
+                &pal,
+                a.metronome_sound == sound,
+            );
+        });
+        ctx.registry.register_area(&icon);
+        btn.set_child(Some(&icon));
+        let app_ps = app.clone();
+        btn.connect_clicked(move |_| select_metronome_sound(&app_ps, sound));
+        ctx.register_help(
+            &btn,
             kit::HelpSpec {
                 title: metronome_sound_label(sound),
                 shortcut: None,
                 body: None,
-            },
-            22,
-            18,
-            move |a| (UiIcon::MetronomeSound(sound), a.metronome_sound == sound),
-            {
-                let app_ps = app.clone();
-                move || select_metronome_sound(&app_ps, sound)
             },
         );
         kit::set_state(&btn, kit::UiState::Active, sound == init_metro_sound);
@@ -1630,6 +1682,7 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         a.bias_route_status_lbl = Some(bias_route_status_lbl);
         a.bias_fix_btn = Some(bias_fix_btn);
         a.bias_sinks_box = Some(bias_sinks_box);
+        a.bias_presets_box = Some(bias_presets_box);
         refresh_bias_btn(&a);
         refresh_bias_route_widgets(&a);
         a.edit_btn = Some(edit_btn);
@@ -1660,5 +1713,6 @@ pub(super) fn build_player(app: &Rc<RefCell<App>>, song: &SongInfo) -> Overlay {
         refresh_player_widgets(&a);
     }
     ensure_timer(app);
+    rebuild_bias_presets(app);
     player_overlay
 }
