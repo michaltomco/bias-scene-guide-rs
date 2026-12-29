@@ -1763,7 +1763,7 @@ pub(super) fn build_player(
         },
     );
     let practice_btn = build_practice_toolbar_btn(app);
-    let practice_drawer = build_practice_drawer(app, &practice_btn);
+    let practice_drawer = build_practice_drawer(app, &practice_rec_btn);
     // Keep practice_btn hidden from Row 4 (single plain solid red circle ● trigger only)
     practice_btn.set_visible(false);
 
