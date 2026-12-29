@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Public domain API consumed by GTK4 UI wiring in follow-up ticket #110.
-
 use crate::bias_library::PresetInfo;
 use crate::song_catalog::SongCatalog;
 use crate::util::{atomic_write_json, read_json_optional};
@@ -11,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const SCHEMA_VERSION: u64 = 1;
 pub const ROUTINE_MIN_COMPLETE_ELAPSED_S: f64 = 5.0;
 pub const ROUTINE_EARLY_STOP_SUMMARY_S: f64 = 10.0;
+#[allow(dead_code)] // Used by #112 quick-queue seam / domain tests.
 pub const DEFAULT_QUICK_PRACTICE_NAME: &str = "Quick Practice";
 
 static NEXT_ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -213,16 +212,19 @@ impl RoutineItem {
         }
     }
 
+    #[allow(dead_code)] // Builder API used by domain tests and future editors.
     pub fn with_duration(mut self, seconds: Option<u32>) -> Self {
         self.target_duration_s = seconds;
         self
     }
 
+    #[allow(dead_code)] // Builder API used by domain tests and future editors.
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.note = note.into();
         self
     }
 
+    #[allow(dead_code)] // Builder API used by domain tests and future editors.
     pub fn with_preset_override(mut self, preset_override: Option<PresetOverride>) -> Self {
         self.preset_override = preset_override;
         self
@@ -498,6 +500,7 @@ impl PlaylistStore {
         self.playlists.last().unwrap()
     }
 
+    #[allow(dead_code)] // Public domain API for Playlist rename UI.
     pub fn rename(&mut self, id: &str, name: impl Into<String>) -> bool {
         let Some(p) = self.get_mut(id) else {
             return false;
@@ -595,6 +598,7 @@ impl RoutineStore {
         self.routines.last().unwrap()
     }
 
+    #[allow(dead_code)] // Public domain API for Routine rename UI.
     pub fn rename(&mut self, id: &str, name: impl Into<String>) -> bool {
         let Some(r) = self.get_mut(id) else {
             return false;
@@ -603,6 +607,7 @@ impl RoutineStore {
         true
     }
 
+    #[allow(dead_code)] // Public domain API for Routine duplicate UI.
     pub fn duplicate(&mut self, id: &str) -> Option<&PracticeRoutine> {
         let src = self.get(id)?.clone();
         let new_id = ensure_unique_id("routine", |cand| self.routines.iter().any(|r| r.id == cand));
@@ -658,6 +663,7 @@ impl RoutineStore {
         true
     }
 
+    #[allow(dead_code)] // Public domain API for item removal by id.
     pub fn remove_item_by_id(&mut self, routine_id: &str, item_id: &str) -> bool {
         let Some(r) = self.get_mut(routine_id) else {
             return false;
@@ -729,6 +735,7 @@ impl RoutineStore {
     }
 }
 
+#[allow(dead_code)] // Cross-ticket seam consumed by #112 ad-hoc queue.
 pub fn build_adhoc_routine(name: impl Into<String>, items: Vec<RoutineItem>) -> PracticeRoutine {
     PracticeRoutine {
         id: fresh_id("adhoc"),
@@ -1210,10 +1217,12 @@ impl ActiveRoutineSession {
         &self.routine_id
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn routine_name(&self) -> &str {
         &self.routine_name
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn is_adhoc(&self) -> bool {
         self.is_adhoc
     }
@@ -1233,10 +1242,12 @@ impl ActiveRoutineSession {
         self.items.get(self.current_idx)
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn current_resolved(&self) -> Option<&ResolvedTarget> {
         self.current_resolved.as_ref()
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn current_missing(&self) -> bool {
         self.current_missing
     }
@@ -1249,14 +1260,17 @@ impl ActiveRoutineSession {
         self.elapsed_s
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn total_real_s(&self) -> f64 {
         self.total_real_s
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn is_manual_paused(&self) -> bool {
         self.manual_paused
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn auto_pause_reasons(&self) -> &BTreeSet<AutoPauseReason> {
         &self.auto_pause_reasons
     }
@@ -1272,6 +1286,7 @@ impl ActiveRoutineSession {
         self.finished
     }
 
+    #[allow(dead_code)] // Public domain getter.
     pub fn cue_chime_enabled(&self) -> bool {
         self.cue_chime_enabled
     }
@@ -1417,6 +1432,7 @@ impl ActiveRoutineSession {
 
     /// Removes the currently active item when it is missing from the store and
     /// advances to the next item (or finishes if empty).
+    #[allow(dead_code)] // Public domain API for missing-item cleanup.
     pub fn remove_current_missing(
         &mut self,
         store: &mut RoutineStore,
@@ -1448,6 +1464,7 @@ impl ActiveRoutineSession {
         effects
     }
 
+    #[allow(dead_code)] // Public domain API for snap-back recovery.
     pub fn snap_back_to_current(
         &mut self,
         resolver: &dyn RoutineTargetResolver,
@@ -1526,6 +1543,7 @@ impl ActiveRoutineSession {
         effects
     }
 
+    #[allow(dead_code)] // Cross-ticket seam consumed by #112 quick-queue.
     pub fn append_item_live(&mut self, mut item: RoutineItem) {
         if item.id.is_empty() || self.items.iter().any(|i| i.id == item.id) {
             let existing = &self.items;
@@ -1565,6 +1583,7 @@ impl ActiveRoutineSession {
         self.early_stop_summary()
     }
 
+    #[allow(dead_code)] // Public domain API for saving ad-hoc routines.
     pub fn save_adhoc_to_store(&mut self, store: &mut RoutineStore) -> Option<PracticeRoutine> {
         if !self.is_adhoc {
             return None;
@@ -1591,6 +1610,7 @@ pub enum ActiveSession {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Cross-ticket seam consumed by #112 quick-queue.
 pub enum QuickQueueOutcome {
     AppendedToActiveSession { routine_id: String },
     AppendedToStoredRoutine { routine_id: String },
@@ -1769,6 +1789,7 @@ mod tests {
             self
         }
 
+        #[allow(dead_code)] // Test helper kept for future lick-resolver cases.
         fn with_lick(mut self, id: &str, title: &str, dur_s: f64) -> Self {
             self.licks
                 .insert(id.to_string(), (title.to_string(), dur_s));

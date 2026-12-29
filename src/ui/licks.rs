@@ -226,6 +226,21 @@ pub(super) fn refresh_practice_hub_btn(a: &App) {
     let Some(ref btn) = a.licks.hub_btn else {
         return;
     };
+    let progress = a.routines.active_routine_progress();
+    btn.set_label(&format_routine_header_label(
+        progress.map(|(i, t, _)| (i, t)),
+    ));
+    if let Some((_, _, due)) = progress {
+        btn.add_css_class("active-routine");
+        if due {
+            btn.add_css_class("due");
+        } else {
+            btn.remove_css_class("due");
+        }
+    } else {
+        btn.remove_css_class("active-routine");
+        btn.remove_css_class("due");
+    }
     if a.dropdowns.is_open(ToolbarDropdown::PracticeHub) {
         btn.add_css_class("practice-hub-open");
     } else {
@@ -289,23 +304,8 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Bu
     hdr.append(&close_btn);
     drawer.append(&hdr);
 
-    // Routines empty-state placeholder pane
-    let routines_pane = gtk4::Box::new(Orientation::Vertical, 6);
-    routines_pane.add_css_class("lick-empty-box");
-    routines_pane.set_visible(false);
-    let r_title = Label::builder()
-        .label("Practice Routines")
-        .xalign(0.5)
-        .build();
-    r_title.add_css_class("song-row-title");
-    let r_sub = Label::builder()
-        .label("Structured Practice Routines & Playlists are coming soon.")
-        .xalign(0.5)
-        .wrap(true)
-        .build();
-    r_sub.add_css_class("preset-hint");
-    routines_pane.append(&r_title);
-    routines_pane.append(&r_sub);
+    // Routines CRUD pane
+    let routines_pane = build_routines_pane(app);
     drawer.append(&routines_pane);
 
     // Licks pane
@@ -459,6 +459,7 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, _anchor_btn: &Bu
         };
         run_playback_followups(&app_tr, follow);
         sync_practice_hub_tabs(&app_tr.borrow());
+        rebuild_routines_pane(&app_tr);
     });
     let app_tl = app.clone();
     tab_licks.connect_clicked(move |_| {

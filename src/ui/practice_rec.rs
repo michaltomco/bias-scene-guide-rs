@@ -454,6 +454,11 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
     let was_capturing = is_practice_capturing(&app.borrow());
     if was_capturing {
         let _ = dispatch_playback(app, PlaybackIntent::StopPracticeCapture);
+        set_routine_auto_pause(
+            app,
+            crate::practice_routine::AutoPauseReason::PracticeRec,
+            false,
+        );
         set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
         return;
     }
@@ -544,6 +549,11 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
     };
 
     if started {
+        set_routine_auto_pause(
+            app,
+            crate::practice_routine::AutoPauseReason::PracticeRec,
+            true,
+        );
         // Auto-open/pin Practice popover on capture start.
         set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
     }

@@ -669,7 +669,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
     }
     let app_c = app.clone();
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        let follow = {
+        let (follow, eof_seq) = {
             let mut a = app_c.borrow_mut();
             if a.setup_session.song().is_none() {
                 a.tick_id = None;
@@ -698,13 +698,14 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
                     a.tabs_session.set_paused_playhead(snap.pos);
                 }
             }
-            follow
+            (follow, snap.eof_seq)
         };
         let mut adjusted_follow = follow;
         if adjusted_follow.ensure_tab_anim && !app_c.borrow().tabs_open {
             adjusted_follow.ensure_tab_anim = false;
         }
         run_playback_followups(&app_c, adjusted_follow);
+        poll_routines_and_playlists(&app_c, eof_seq);
         ControlFlow::Continue
     });
     app.borrow_mut().tick_id = Some(tid);
