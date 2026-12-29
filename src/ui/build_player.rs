@@ -996,14 +996,44 @@ pub(super) fn build_player(
             move || toggle_bias_window(&app_bwc)
         },
     );
-    let bias_preset_chip = kit::pill_label("No preset", kit::Tone::Neutral, None, &ctx);
-    bias_preset_chip.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    bias_preset_chip.set_hexpand(true);
-    bias_preset_chip.set_xalign(0.0);
+    let bias_preset_btn = Button::new();
+    kit::add_class(&bias_preset_btn, kit::UiClass::BtnAction);
+    bias_preset_btn.set_hexpand(true);
+    bias_preset_btn.set_focusable(false);
+    bias_preset_btn.set_focus_on_click(false);
+    let bp_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let bias_preset_chip = Label::builder()
+        .label("No preset")
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    kit::add_class(&bias_preset_chip, kit::UiClass::TextBody);
+    let bp_chev = kit::IconView::new(UiIcon::ChevronDown, 12, &ctx.registry);
+    bp_row.append(&bias_preset_chip);
+    bp_row.append(&bp_chev.area);
+    bias_preset_btn.set_child(Some(&bp_row));
+    ctx.register_help(
+        &bias_preset_btn,
+        kit::HelpSpec {
+            title: "BIAS FX 2 preset",
+            shortcut: None,
+            body: Some("Click to choose a preset or preset set for this song"),
+        },
+    );
     bias_ctrl_row.append(&bias_power_btn);
     bias_ctrl_row.append(&bias_win_btn);
-    bias_ctrl_row.append(&bias_preset_chip);
+    bias_ctrl_row.append(&bias_preset_btn);
     bias_frame.zone_1.append(&bias_ctrl_row);
+
+    let bias_presets_scroll = ScrolledWindow::new();
+    bias_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    bias_presets_scroll.set_propagate_natural_height(true);
+    bias_presets_scroll.set_max_content_height(210);
+    bias_presets_scroll.set_visible(false);
+    let bias_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
+    bias_presets_scroll.set_child(Some(&bias_presets_box));
+    bias_frame.zone_1.append(&bias_presets_scroll);
 
     // Zone 2: Instrument volume slider (0–150%)
     let inst_vol_box = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -1064,19 +1094,7 @@ pub(super) fn build_player(
     inst_vol_box.append(&inst_vol_pct_lbl);
     bias_frame.zone_2.append(&inst_vol_box);
 
-    let bias_presets_sep = gtk4::Separator::new(Orientation::Horizontal);
-    kit::add_class(&bias_presets_sep, kit::UiClass::Divider);
-    bias_frame.zone_2.append(&bias_presets_sep);
-    bias_frame.zone_2.append(&kit::section_header("PRESETS"));
-    let bias_presets_scroll = ScrolledWindow::new();
-    bias_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    bias_presets_scroll.set_propagate_natural_height(true);
-    bias_presets_scroll.set_max_content_height(210);
-    let bias_presets_box = gtk4::Box::new(Orientation::Vertical, 4);
-    bias_presets_scroll.set_child(Some(&bias_presets_box));
-    bias_frame.zone_2.append(&bias_presets_scroll);
-
-    // Zone 3 (behind hairline divider): output status, conditional fix button, bounded sink list
+    // Zone 3 (behind hairline divider): output status, conditional fix button, collapsible sink list
     let bias_route_hdr_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let bias_route_hdr = kit::section_header("OUTPUT");
     bias_route_hdr.set_hexpand(true);
@@ -1115,13 +1133,76 @@ pub(super) fn build_player(
     });
     bias_frame.zone_3.append(&bias_fix_btn);
 
+    let bias_sink_toggle_btn = Button::new();
+    kit::add_class(&bias_sink_toggle_btn, kit::UiClass::BtnAction);
+    bias_sink_toggle_btn.set_hexpand(true);
+    bias_sink_toggle_btn.set_focusable(false);
+    bias_sink_toggle_btn.set_focus_on_click(false);
+    let bs_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let bias_sink_toggle_lbl = Label::builder()
+        .label("No output")
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    kit::add_class(&bias_sink_toggle_lbl, kit::UiClass::TextBody);
+    let bs_chev = kit::IconView::new(UiIcon::ChevronDown, 12, &ctx.registry);
+    bs_row.append(&bias_sink_toggle_lbl);
+    bs_row.append(&bs_chev.area);
+    bias_sink_toggle_btn.set_child(Some(&bs_row));
+    ctx.register_help(
+        &bias_sink_toggle_btn,
+        kit::HelpSpec {
+            title: "BIAS FX 2 output",
+            shortcut: None,
+            body: Some("Click to choose an audio output device"),
+        },
+    );
+    bias_frame.zone_3.append(&bias_sink_toggle_btn);
+
     let bias_sinks_scroll = ScrolledWindow::new();
     bias_sinks_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     bias_sinks_scroll.set_propagate_natural_height(true);
     bias_sinks_scroll.set_max_content_height(160);
+    bias_sinks_scroll.set_visible(false);
     let bias_sinks_box = gtk4::Box::new(Orientation::Vertical, 3);
     bias_sinks_scroll.set_child(Some(&bias_sinks_box));
     bias_frame.zone_3.append(&bias_sinks_scroll);
+
+    {
+        let app_bp = app.clone();
+        let bps = bias_presets_scroll.clone();
+        let bpb = bias_preset_btn.clone();
+        let bss = bias_sinks_scroll.clone();
+        let bsb = bias_sink_toggle_btn.clone();
+        bias_preset_btn.connect_clicked(move |_| {
+            let show = !bps.is_visible();
+            bps.set_visible(show);
+            kit::set_state(&bpb, kit::UiState::Active, show);
+            if show {
+                bss.set_visible(false);
+                kit::set_state(&bsb, kit::UiState::Active, false);
+            }
+            reposition_open_toolbar_dropdowns(&app_bp.borrow());
+        });
+    }
+    {
+        let app_bs = app.clone();
+        let bss = bias_sinks_scroll.clone();
+        let bsb = bias_sink_toggle_btn.clone();
+        let bps = bias_presets_scroll.clone();
+        let bpb = bias_preset_btn.clone();
+        bias_sink_toggle_btn.connect_clicked(move |_| {
+            let show = !bss.is_visible();
+            bss.set_visible(show);
+            kit::set_state(&bsb, kit::UiState::Active, show);
+            if show {
+                bps.set_visible(false);
+                kit::set_state(&bpb, kit::UiState::Active, false);
+            }
+            reposition_open_toolbar_dropdowns(&app_bs.borrow());
+        });
+    }
 
     // Metronome trigger + Tier 1 Popover (Start, 232px)
     let (metro_btn, metro_icon) = make_themed_icon_btn(
@@ -1655,6 +1736,11 @@ pub(super) fn build_player(
         a.shell_ui.metro_power_btn = Some(metro_power_btn);
         a.shell_ui.metro_power_icon = Some(metro_power_icon);
         a.shell_ui.bias_preset_chip = Some(bias_preset_chip);
+        a.shell_ui.bias_preset_btn = Some(bias_preset_btn);
+        a.shell_ui.bias_presets_scroll = Some(bias_presets_scroll);
+        a.shell_ui.bias_sink_toggle_btn = Some(bias_sink_toggle_btn);
+        a.shell_ui.bias_sink_toggle_lbl = Some(bias_sink_toggle_lbl);
+        a.shell_ui.bias_sinks_scroll = Some(bias_sinks_scroll);
         a.shell_ui.compact_overflow_btn = Some(compact_overflow_btn);
         a.shell_ui.compact_overflow_icon = Some(compact_overflow_icon);
         a.shell_ui.compact_overflow_drawer = Some(compact_overflow_drawer);

@@ -165,6 +165,15 @@ struct ShellUiWidgets {
     metro_power_btn: Option<Button>,
     metro_power_icon: Option<kit::IconView>,
     bias_preset_chip: Option<Label>,
+    bias_preset_btn: Option<Button>,
+    bias_presets_scroll: Option<ScrolledWindow>,
+    bias_sink_toggle_btn: Option<Button>,
+    bias_sink_toggle_lbl: Option<Label>,
+    bias_sinks_scroll: Option<ScrolledWindow>,
+    tab_parts_scroll: Option<ScrolledWindow>,
+    tab_part_toggle_btn: Option<Button>,
+    tab_part_lbl: Option<Label>,
+    tab_part_tuning_lbl: Option<Label>,
     compact_overflow_btn: Option<Button>,
     compact_overflow_icon: Option<kit::IconView>,
     compact_overflow_drawer: Option<gtk4::Box>,
@@ -860,14 +869,6 @@ fn refresh_bias_btn(a: &App) {
     if let Some(ref chip) = a.shell_ui.bias_preset_chip {
         let name = active_preset_display_label(a);
         chip.set_text(name.as_deref().unwrap_or("No preset"));
-        kit::set_tone(
-            chip,
-            if running {
-                kit::Tone::Accent
-            } else {
-                kit::Tone::Neutral
-            },
-        );
     }
     if let Some(ref wi) = a.bias_win_icon {
         wi.queue_draw();
@@ -877,7 +878,30 @@ fn refresh_bias_btn(a: &App) {
     }
 }
 
+fn update_bias_sink_toggle_label(a: &App) {
+    let Some(ref lbl) = a.shell_ui.bias_sink_toggle_lbl else {
+        return;
+    };
+    let text = a
+        .bias_route_status
+        .output_sink
+        .as_deref()
+        .and_then(|active| a.bias_sinks.iter().find(|s| s.name == active))
+        .or_else(|| {
+            if a.bias_output_sink.is_empty() {
+                None
+            } else {
+                a.bias_sinks.iter().find(|s| s.name == a.bias_output_sink)
+            }
+        })
+        .or_else(|| a.bias_sinks.first())
+        .map(short_sink_label)
+        .unwrap_or_else(|| "No output".to_string());
+    lbl.set_text(&text);
+}
+
 fn refresh_bias_route_widgets(a: &App) {
+    update_bias_sink_toggle_label(a);
     let st = &a.bias_route_status;
     let (status_txt, status_tone) = if st.reamp_active {
         ("Re-amping…", kit::Tone::Warn)
@@ -974,6 +998,7 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
             sink.name.clone()
         };
         let target_sink = sink.name.clone();
+        let chosen_label = label.clone();
         let app_c = app.clone();
         btn.connect_clicked(move |_| {
             {
@@ -982,14 +1007,25 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                 if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
                     *shared = target_pref.clone();
                 }
+                if let Some(ref lbl) = a.shell_ui.bias_sink_toggle_lbl {
+                    lbl.set_text(&chosen_label);
+                }
+                if let Some(ref sc) = a.shell_ui.bias_sinks_scroll {
+                    sc.set_visible(false);
+                }
+                if let Some(ref tb) = a.shell_ui.bias_sink_toggle_btn {
+                    kit::set_state(tb, kit::UiState::Active, false);
+                }
                 a.bias_route_worker
                     .request_switch_output(target_sink.clone(), true, true);
                 a.inst_audio.request_refresh();
             }
+            reposition_open_toolbar_dropdowns(&app_c.borrow());
             schedule_prefs_save(&app_c, true);
         });
         container.append(&btn);
     }
+    update_bias_sink_toggle_label(&app.borrow());
 }
 
 fn apply_bias_route_snapshot(app: &Rc<RefCell<App>>, snap: BiasRouteSnapshot) {

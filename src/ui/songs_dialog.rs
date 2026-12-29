@@ -137,6 +137,16 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
+fn collapse_bias_presets_dropdown(app: &Rc<RefCell<App>>) {
+    let a = app.borrow();
+    if let Some(ref sc) = a.shell_ui.bias_presets_scroll {
+        sc.set_visible(false);
+    }
+    if let Some(ref b) = a.shell_ui.bias_preset_btn {
+        kit::set_state(b, kit::UiState::Active, false);
+    }
+}
+
 pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
     let (container, proj, cur_uuid, cur_set_id, ctx) = {
         let a = app.borrow();
@@ -259,7 +269,9 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
                 })
             };
             execute_setup_plan(&app_p, plan);
+            collapse_bias_presets_dropdown(&app_p);
             rebuild_bias_presets(&app_p);
+            reposition_open_toolbar_dropdowns(&app_p.borrow());
         });
         if pset.origin == song_catalog::PresetSetOrigin::Manual {
             let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
@@ -343,7 +355,9 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
                 })
             };
             execute_setup_plan(&app_p, plan);
+            collapse_bias_presets_dropdown(&app_p);
             rebuild_bias_presets(&app_p);
+            reposition_open_toolbar_dropdowns(&app_p.borrow());
         });
         match prow.link_kind {
             song_catalog::PresetLinkKind::AutoRematch => {
@@ -437,7 +451,9 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
             })
         };
         execute_setup_plan(&app_n, plan);
+        collapse_bias_presets_dropdown(&app_n);
         rebuild_bias_presets(&app_n);
+        reposition_open_toolbar_dropdowns(&app_n.borrow());
     });
     container.append(&none_btn);
 

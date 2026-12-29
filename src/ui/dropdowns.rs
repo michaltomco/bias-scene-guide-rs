@@ -204,11 +204,32 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: ToolbarDropdo
         }
         ToolbarDropdown::TabSettings => {
             stop_nudge_repeat(app);
+            let a = app.borrow();
+            if let Some(ref sc) = a.shell_ui.tab_parts_scroll {
+                sc.set_visible(false);
+            }
+            if let Some(ref tb) = a.shell_ui.tab_part_toggle_btn {
+                kit::set_state(tb, kit::UiState::Active, false);
+            }
+        }
+        ToolbarDropdown::BiasSound => {
+            let a = app.borrow();
+            if let Some(ref sc) = a.shell_ui.bias_presets_scroll {
+                sc.set_visible(false);
+            }
+            if let Some(ref tb) = a.shell_ui.bias_preset_btn {
+                kit::set_state(tb, kit::UiState::Active, false);
+            }
+            if let Some(ref sc) = a.shell_ui.bias_sinks_scroll {
+                sc.set_visible(false);
+            }
+            if let Some(ref tb) = a.shell_ui.bias_sink_toggle_btn {
+                kit::set_state(tb, kit::UiState::Active, false);
+            }
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::AudioMix
         | ToolbarDropdown::Transpose
-        | ToolbarDropdown::BiasSound
         | ToolbarDropdown::Metronome
         | ToolbarDropdown::Practice => {}
     }

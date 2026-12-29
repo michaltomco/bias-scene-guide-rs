@@ -207,7 +207,17 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
 }
 
 pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
-    let (loaded, real_tab, score_opt, part_idx, settings_open, parts_list_opt, transpose, kit_ctx) = {
+    let (
+        loaded,
+        real_tab,
+        score_opt,
+        part_idx,
+        settings_open,
+        parts_open,
+        parts_list_opt,
+        transpose,
+        kit_ctx,
+    ) = {
         let a = app.borrow();
         let ctx = make_kit_ctx(&a);
         let tcfg = a
@@ -240,6 +250,11 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             b.set_visible(real_tab);
         }
         let settings_open = a.dropdowns.is_open(ToolbarDropdown::TabSettings);
+        let parts_open = a
+            .shell_ui
+            .tab_parts_scroll
+            .as_ref()
+            .is_some_and(|s| s.is_visible());
         if loaded && settings_open {
             clamp_tab_settings_scroll(&a);
         }
@@ -247,6 +262,30 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             ps.set_visible(real_tab);
         }
         let transpose = a.player.transpose();
+        if real_tab
+            && let Some(sc) = a.tabs_session.score()
+            && let Some(pt) = sc
+                .parts
+                .iter()
+                .find(|p| p.index == a.tabs_session.part_idx())
+        {
+            if let Some(ref lbl) = a.shell_ui.tab_part_lbl {
+                lbl.set_text(&format!("{}. {}", pt.index + 1, pt.name));
+            }
+            if let Some(ref tlbl) = a.shell_ui.tab_part_tuning_lbl {
+                if pt.is_fretted && !pt.tuning_labels.is_empty() {
+                    let labels = crate::gp_parser::transpose_tuning_labels(pt, transpose);
+                    let mut txt = crate::gp_parser::format_tuning_short(&labels);
+                    if transpose != 0 {
+                        txt.push_str(&format!(" ({transpose:+} st)"));
+                    }
+                    tlbl.set_text(&txt);
+                    tlbl.set_visible(true);
+                } else {
+                    tlbl.set_visible(false);
+                }
+            }
+        }
         if let Some(ref oe) = a.tab_offset_entry
             && RootExt::focus(&a.win)
                 .as_ref()
@@ -263,6 +302,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             a.tabs_session.score().cloned(),
             a.tabs_session.part_idx(),
             settings_open,
+            parts_open,
             a.tab_parts_list.clone(),
             transpose,
             ctx,
@@ -272,6 +312,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
     if loaded
         && real_tab
         && settings_open
+        && parts_open
         && let (Some(list), Some(sc)) = (parts_list_opt, score_opt)
     {
         clear_box(&list);
@@ -317,8 +358,15 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 {
                     let mut a = app_c.borrow_mut();
                     select_active_tabs_part(&mut a, pi);
+                    if let Some(ref sc) = a.shell_ui.tab_parts_scroll {
+                        sc.set_visible(false);
+                    }
+                    if let Some(ref tb) = a.shell_ui.tab_part_toggle_btn {
+                        kit::set_state(tb, UiState::Active, false);
+                    }
                 }
                 refresh_tabs_widgets(&app_c);
+                reposition_open_toolbar_dropdowns(&app_c.borrow());
             });
             list.append(&ib);
         }
@@ -615,6 +663,38 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
 
     let tab_parts_section = gtk4::Box::new(Orientation::Vertical, 4);
     tab_parts_section.append(&kit::section_header("PART"));
+    let tab_part_toggle_btn = Button::new();
+    kit::add_class(&tab_part_toggle_btn, UiClass::BtnAction);
+    tab_part_toggle_btn.set_hexpand(true);
+    tab_part_toggle_btn.set_focusable(false);
+    tab_part_toggle_btn.set_focus_on_click(false);
+    let tp_btn_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let tab_part_lbl = Label::builder()
+        .label("Part")
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(EllipsizeMode::End)
+        .build();
+    kit::add_class(&tab_part_lbl, UiClass::TextBody);
+    let tab_part_tuning_lbl = Label::builder().label("").build();
+    kit::add_class(&tab_part_tuning_lbl, UiClass::TextMono);
+    kit::add_class(&tab_part_tuning_lbl, UiClass::TextMuted);
+    tab_part_tuning_lbl.set_visible(false);
+    let tp_chev = kit::IconView::new(UiIcon::ChevronDown, 12, &kit_ctx.registry);
+    tp_btn_row.append(&tab_part_lbl);
+    tp_btn_row.append(&tab_part_tuning_lbl);
+    tp_btn_row.append(&tp_chev.area);
+    tab_part_toggle_btn.set_child(Some(&tp_btn_row));
+    kit_ctx.register_help(
+        &tab_part_toggle_btn,
+        HelpSpec {
+            title: "Tab part",
+            shortcut: None,
+            body: Some("Click to choose an instrument track from the Guitar Pro file."),
+        },
+    );
+    tab_parts_section.append(&tab_part_toggle_btn);
+
     let tp_scroll = ScrolledWindow::new();
     tp_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     tp_scroll.set_overlay_scrolling(true);
@@ -622,10 +702,23 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tp_scroll.set_propagate_natural_height(true);
     tp_scroll.set_max_content_height(150);
     tp_scroll.set_focusable(false);
+    tp_scroll.set_visible(false);
     let tab_parts_list = gtk4::Box::new(Orientation::Vertical, 3);
     tab_parts_list.set_margin_end(4);
     tp_scroll.set_child(Some(&tab_parts_list));
     tab_parts_section.append(&tp_scroll);
+    {
+        let app_tp = app.clone();
+        let sc_c = tp_scroll.clone();
+        let btn_c = tab_part_toggle_btn.clone();
+        tab_part_toggle_btn.connect_clicked(move |_| {
+            let show = !sc_c.is_visible();
+            sc_c.set_visible(show);
+            kit::set_state(&btn_c, UiState::Active, show);
+            refresh_tabs_widgets(&app_tp);
+            reposition_open_toolbar_dropdowns(&app_tp.borrow());
+        });
+    }
     let parts_sep = gtk4::Separator::new(Orientation::Horizontal);
     kit::add_class(&parts_sep, UiClass::Divider);
     tab_parts_section.append(&parts_sep);
@@ -847,6 +940,10 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.tabs_scroll = Some(tabs_scroll);
         a.tab_canvas = Some(tab_canvas);
         a.shell_ui.tab_parts_section = Some(tab_parts_section);
+        a.shell_ui.tab_parts_scroll = Some(tp_scroll);
+        a.shell_ui.tab_part_toggle_btn = Some(tab_part_toggle_btn);
+        a.shell_ui.tab_part_lbl = Some(tab_part_lbl);
+        a.shell_ui.tab_part_tuning_lbl = Some(tab_part_tuning_lbl);
         a.tab_parts_list = Some(tab_parts_list);
         a.tab_settings_btn = Some(tab_settings_btn);
         a.tab_settings_icon = Some(tab_settings_icon);

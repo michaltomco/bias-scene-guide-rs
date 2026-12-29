@@ -1276,7 +1276,9 @@ pub fn run(
             "tabs" | "tab-settings" => {
                 set_toolbar_dropdown_open(&app, ToolbarDropdown::TabSettings, true)
             }
-            "bias" | "bias-sound" => show_toolbar_dropdown(&app, ToolbarDropdown::BiasSound, true),
+            "bias" | "bias-sound" => {
+                set_toolbar_dropdown_open(&app, ToolbarDropdown::BiasSound, true)
+            }
             "metronome" => show_toolbar_dropdown(&app, ToolbarDropdown::Metronome, true),
             "tuner" => show_toolbar_dropdown(&app, ToolbarDropdown::Tuner, true),
             "edit" => show_toolbar_dropdown(&app, ToolbarDropdown::Edit, true),
