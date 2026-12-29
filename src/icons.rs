@@ -3,7 +3,7 @@ use crate::theme::{ThemeColor, ThemePalette};
 use gtk4::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
 use std::f64::consts::PI;
 
-fn set_color(cr: &Context, color: ThemeColor, alpha: f64) {
+pub fn set_color(cr: &Context, color: ThemeColor, alpha: f64) {
     let (r, g, b, a) = color.rgba(alpha);
     cr.set_source_rgba(r, g, b, a);
 }
@@ -1012,6 +1012,7 @@ pub fn draw_bias_icon(cr: &Context, w: f64, h: f64, state: BiasIconState) {
     let _ = cr.restore();
 }
 
+#[allow(dead_code)] // Replaced by UiIcon::RecSession in build_player.rs; retained in legacy icons.rs.
 pub fn draw_record_icon(cr: &Context, w: f64, h: f64, active: bool, recording: bool) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     let col = if recording || active {

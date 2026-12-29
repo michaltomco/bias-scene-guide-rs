@@ -13,7 +13,7 @@ pub(super) fn configure_floating_dropdown(
     width: i32,
     align: DropdownAlign,
 ) {
-    drawer.add_css_class("toolbar-dropdown");
+    kit::add_class(drawer, kit::UiClass::PopoverFrame);
     drawer.set_halign(gtk_halign_for_dropdown(align));
     drawer.set_valign(Align::Start);
     if width > 0 {

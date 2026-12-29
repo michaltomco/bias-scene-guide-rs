@@ -143,6 +143,7 @@ pub fn run(
             ..Default::default()
         },
         repertoire_ui: RepertoireUiWidgets::default(),
+        shell_ui: ShellUiWidgets::default(),
         nudge_timer: None,
         card_width: init_card_w,
         card_height: init_card_h,

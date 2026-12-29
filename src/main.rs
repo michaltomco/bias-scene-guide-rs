@@ -34,7 +34,6 @@ mod tabs_session;
 mod theme;
 mod toolbar_dropdowns;
 mod tuner;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod ui;
 mod util;
 mod waveform;
