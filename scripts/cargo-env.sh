@@ -7,14 +7,9 @@ maple_setup_cargo_env() {
     export RUSTC_WRAPPER=sccache
   fi
 
-  if [[ -z "${CARGO_TARGET_DIR+x}" && -z "${CARGO_BUILD_TARGET_DIR+x}" ]] && command -v git >/dev/null 2>&1; then
-    local git_dir git_common_dir
-    git_dir="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
-    git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-    if [[ -n "$git_dir" && -n "$git_common_dir" && "$git_dir" != "$git_common_dir" && "${git_common_dir##*/}" == ".git" ]]; then
-      export CARGO_TARGET_DIR="${git_common_dir%/*}/target"
-    fi
-  fi
+  # Linked worktrees intentionally leave CARGO_TARGET_DIR unset (per-worktree
+  # target/) to prevent concurrent worktree build/test races; sccache shares
+  # compiled dependency artifacts safely across worktrees when installed.
 }
 
 maple_print_rustc_wrapper() {

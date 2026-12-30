@@ -326,17 +326,17 @@ echo "PASS: multi-lint inner clippy-allow negative fixture"
 # Test 6: Headless test runner detection via scripts/check --print-test-cmd
 test_cmd_out="$(env -u WAYLAND_DISPLAY DISPLAY=":0" PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
   || fail "DISPLAY-present test runner check failed"
-if [[ "$test_cmd_out" != "cargo test -q" ]]; then
-  fail "DISPLAY-present test runner check: expected 'cargo test -q', got '$test_cmd_out'"
+if [[ "$test_cmd_out" != "cargo test --locked -q" ]]; then
+  fail "DISPLAY-present test runner check: expected 'cargo test --locked -q', got '$test_cmd_out'"
 fi
-echo "PASS: default test runner runs cargo test -q directly when DISPLAY is set"
+echo "PASS: default test runner runs cargo test --locked -q directly when DISPLAY is set"
 
 test_cmd_out="$(env -u DISPLAY WAYLAND_DISPLAY="wayland-0" PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
   || fail "WAYLAND_DISPLAY-present test runner check failed"
-if [[ "$test_cmd_out" != "cargo test -q" ]]; then
-  fail "WAYLAND_DISPLAY-present test runner check: expected 'cargo test -q', got '$test_cmd_out'"
+if [[ "$test_cmd_out" != "cargo test --locked -q" ]]; then
+  fail "WAYLAND_DISPLAY-present test runner check: expected 'cargo test --locked -q', got '$test_cmd_out'"
 fi
-echo "PASS: default test runner runs cargo test -q directly when WAYLAND_DISPLAY is set"
+echo "PASS: default test runner runs cargo test --locked -q directly when WAYLAND_DISPLAY is set"
 
 xvfb_bin="$TMPDIR_ROOT/xvfb-bin"
 mkdir -p "$xvfb_bin"
@@ -348,10 +348,10 @@ chmod +x "$xvfb_bin/xvfb-run"
 
 test_cmd_out="$(env -u DISPLAY -u WAYLAND_DISPLAY PATH="$xvfb_bin:$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
   || fail "headless with xvfb-run test runner check failed"
-if [[ "$test_cmd_out" != "xvfb-run -a cargo test -q" ]]; then
-  fail "headless with xvfb-run test runner check: expected 'xvfb-run -a cargo test -q', got '$test_cmd_out'"
+if [[ "$test_cmd_out" != "xvfb-run -a cargo test --locked -q" ]]; then
+  fail "headless with xvfb-run test runner check: expected 'xvfb-run -a cargo test --locked -q', got '$test_cmd_out'"
 fi
-echo "PASS: default test runner wraps cargo test -q with xvfb-run -a when headless"
+echo "PASS: default test runner wraps cargo test --locked -q with xvfb-run -a when headless"
 
 out="$(run_expect_fail "headless without xvfb-run" env -u DISPLAY -u WAYLAND_DISPLAY PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)"
 assert_contains "$out" "xvfb-run" "headless without xvfb-run"
@@ -401,17 +401,17 @@ default_out="$(env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAP
   || fail "default scripts/check stub run failed: $default_out"
 default_log="$(<"$cargo_log")"
 assert_contains "$default_log" $'fmt --check\n' "default scripts/check cargo log"
-assert_contains "$default_log" $'clippy --all-targets -- -D warnings\n' "default scripts/check cargo log"
+assert_contains "$default_log" $'clippy --locked --all-targets -- -D warnings\n' "default scripts/check cargo log"
 found_quiet_test=0
 while IFS= read -r line; do
-  if [[ "$line" == "test -q" ]]; then
+  if [[ "$line" == "test --locked -q" ]]; then
     found_quiet_test=1
   fi
 done <"$cargo_log"
 if [[ "$found_quiet_test" != "1" ]]; then
-  fail "default scripts/check cargo log: expected exact line 'test -q', got: $default_log"
+  fail "default scripts/check cargo log: expected exact line 'test --locked -q', got: $default_log"
 fi
-echo "PASS: default scripts/check invokes cargo test -q alongside fmt and clippy"
+echo "PASS: default scripts/check invokes cargo test --locked -q alongside fmt and locked clippy"
 
 cargo_fail_log="$TMPDIR_ROOT/default-cargo-fail.log"
 : >"$cargo_fail_log"
@@ -420,17 +420,28 @@ assert_contains "$fail_out" "failures:" "default scripts/check failing test"
 assert_contains "$fail_out" "sample_failing_test" "default scripts/check failing test"
 echo "PASS: default scripts/check surfaces failure diagnostics when cargo test fails"
 
-# Test 6c: Targeted --test <filter> stays verbose (no -q)
+# Test 6c: Targeted --test <filter> stays verbose (no -q) and --check passes --locked
+check_only_log="$TMPDIR_ROOT/check-only-cargo.log"
+: >"$check_only_log"
+env -u WAYLAND_DISPLAY DISPLAY=":0" CARGO_LOG="$check_only_log" PATH="$cargo_stub_bin:$empty_bin" \
+  "$CHECK_SCRIPT" --check \
+  || fail "--check stub run failed"
+check_only_args="$(<"$check_only_log")"
+if [[ "$check_only_args" != "check --locked --all-targets" ]]; then
+  fail "--check: expected 'check --locked --all-targets', got '$check_only_args'"
+fi
+echo "PASS: scripts/check --check passes --locked --all-targets"
+
 targeted_log="$TMPDIR_ROOT/targeted-cargo.log"
 : >"$targeted_log"
 env -u WAYLAND_DISPLAY DISPLAY=":0" CARGO_LOG="$targeted_log" PATH="$cargo_stub_bin:$empty_bin" \
   "$CHECK_SCRIPT" --test my_filter -- --nocapture \
   || fail "targeted --test stub run failed"
 targeted_args="$(<"$targeted_log")"
-if [[ "$targeted_args" != "test my_filter -- --nocapture" ]]; then
-  fail "targeted --test with DISPLAY: expected 'test my_filter -- --nocapture', got '$targeted_args'"
+if [[ "$targeted_args" != "test --locked my_filter -- --nocapture" ]]; then
+  fail "targeted --test with DISPLAY: expected 'test --locked my_filter -- --nocapture', got '$targeted_args'"
 fi
-echo "PASS: targeted --test stays verbose (no -q) when DISPLAY is set"
+echo "PASS: targeted --test stays verbose (no -q) with --locked when DISPLAY is set"
 
 xvfb_log_bin="$TMPDIR_ROOT/xvfb-log-bin"
 mkdir -p "$xvfb_log_bin"
@@ -447,10 +458,10 @@ env -u DISPLAY -u WAYLAND_DISPLAY XVFB_LOG="$xvfb_log" PATH="$xvfb_log_bin:$empt
   "$CHECK_SCRIPT" --test my_filter \
   || fail "headless targeted --test stub run failed"
 xvfb_args="$(<"$xvfb_log")"
-if [[ "$xvfb_args" != "-a cargo test my_filter" ]]; then
-  fail "headless targeted --test: expected '-a cargo test my_filter', got '$xvfb_args'"
+if [[ "$xvfb_args" != "-a cargo test --locked my_filter" ]]; then
+  fail "headless targeted --test: expected '-a cargo test --locked my_filter', got '$xvfb_args'"
 fi
-echo "PASS: headless targeted --test wraps with xvfb-run -a and stays verbose (no -q)"
+echo "PASS: headless targeted --test wraps with xvfb-run -a and passes --locked"
 
 # Test 7: Outer Clippy-allow justification guardrail positive & negative fixtures
 outer_ok_repo="$TMPDIR_ROOT/outer-clippy-ok"
@@ -563,10 +574,10 @@ echo "PASS: primary repo leaves CARGO_TARGET_DIR <unset>"
 
 target_out="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/check" --print-target-dir)" \
   || fail "wt-linked target-dir check failed"
-if [[ "$target_out" != "$wt_main/target" ]]; then
-  fail "wt-linked target-dir check: expected '$wt_main/target', got '$target_out'"
+if [[ "$target_out" != "<unset>" ]]; then
+  fail "wt-linked target-dir check: expected '<unset>', got '$target_out'"
 fi
-echo "PASS: linked worktree shares primary repo target dir"
+echo "PASS: linked worktree leaves CARGO_TARGET_DIR <unset> (isolated target dir)"
 
 target_out="$(env -u CARGO_BUILD_TARGET_DIR CARGO_TARGET_DIR="/custom/target" "$wt_linked/scripts/check" --print-target-dir)" \
   || fail "explicit CARGO_TARGET_DIR check failed"
@@ -611,7 +622,7 @@ cap_target="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_main/script
 [[ "$cap_target" == "<unset>" ]] || fail "capture-ui wt-main: expected '<unset>', got '$cap_target'"
 cap_target="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/capture-ui" --out "$dry_out_dir" --print-target-dir)" \
   || fail "capture-ui wt-linked target-dir check failed"
-[[ "$cap_target" == "$wt_main/target" ]] || fail "capture-ui wt-linked: expected '$wt_main/target', got '$cap_target'"
+[[ "$cap_target" == "<unset>" ]] || fail "capture-ui wt-linked: expected '<unset>', got '$cap_target'"
 cap_target="$(env -u CARGO_BUILD_TARGET_DIR CARGO_TARGET_DIR="/custom/target" "$wt_linked/scripts/capture-ui" --out "$dry_out_dir" --print-target-dir)" \
   || fail "capture-ui explicit CARGO_TARGET_DIR check failed"
 [[ "$cap_target" == "/custom/target" ]] || fail "capture-ui explicit CARGO_TARGET_DIR: expected '/custom/target', got '$cap_target'"
@@ -627,7 +638,7 @@ dry_default="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scr
   || fail "capture-ui default --dry-run failed: $dry_default"
 assert_contains "$dry_default" "mode=window" "capture-ui default dry-run mode"
 assert_contains "$dry_default" "build=yes" "capture-ui default dry-run build"
-assert_contains "$dry_default" "bin=$wt_main/target/debug/maple" "capture-ui default dry-run linked bin"
+assert_contains "$dry_default" "bin=$wt_linked/target/debug/maple" "capture-ui default dry-run linked bin"
 assert_contains "$dry_default" "$dry_out_dir/maple-dark-1260x780.png" "capture-ui default dry-run wide"
 assert_contains "$dry_default" "$dry_out_dir/maple-dark-560x720.png" "capture-ui default dry-run compact"
 
