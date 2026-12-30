@@ -146,7 +146,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 for sc_num in 1..=4 {
                     let selected = m.scene == sc_num;
                     let sb = Button::new();
-                    kit::add_class(&sb, kit::UiClass::SceneDot);
+                    kit::add_class(&sb, kit::UiClass::MixBtn);
+                    kit::set_state(&sb, kit::UiState::Compact, true);
+                    sb.set_halign(Align::Center);
+                    sb.set_valign(Align::Center);
                     sb.set_focusable(false);
                     sb.set_focus_on_click(false);
                     sb.update_property(&[gtk4::accessible::Property::Label(&format!(
@@ -264,13 +267,15 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             &ctx,
         );
         let minus = minus_ib.button;
+        kit::set_state(&minus, kit::UiState::Compact, true);
+        minus.set_valign(Align::Center);
         minus.set_focusable(false);
         minus.set_focus_on_click(false);
         let entry = Entry::new();
         kit::add_class(&entry, kit::UiClass::Input);
         kit::add_class(&entry, kit::UiClass::TextMono);
         entry.set_hexpand(true);
-        entry.set_width_chars(7);
+        entry.set_width_chars(8);
         EditableExt::set_alignment(&entry, 0.5);
         entry.set_text(&fmt_time_cs(m.time));
         let plus_ib = kit::icon_btn(
@@ -284,6 +289,8 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             &ctx,
         );
         let plus = plus_ib.button;
+        kit::set_state(&plus, kit::UiState::Compact, true);
+        plus.set_valign(Align::Center);
         plus.set_focusable(false);
         plus.set_focus_on_click(false);
 
@@ -388,6 +395,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         );
         let del = del_ib.button;
         kit::set_state(&del, kit::UiState::Compact, true);
+        del.set_valign(Align::Center);
         del.set_focusable(false);
         del.set_focus_on_click(false);
         sgs.2.add_widget(&del);
@@ -416,7 +424,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 };
                 let selected = m.scene == sc_num;
                 let gb = Button::new();
-                kit::add_class(&gb, kit::UiClass::SceneDot);
+                kit::add_class(&gb, kit::UiClass::MixBtn);
+                kit::set_state(&gb, kit::UiState::Compact, true);
+                gb.set_halign(Align::Center);
+                gb.set_valign(Align::Center);
                 gb.set_focusable(false);
                 gb.set_focus_on_click(false);
                 gb.update_property(&[gtk4::accessible::Property::Label(&format!(
