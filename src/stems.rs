@@ -188,7 +188,6 @@ fn is_youtube_boilerplate_tag(raw_tag: &str) -> bool {
             | "official visualizer"
             | "official hd video"
             | "official 4k video"
-            | "official 4k remaster"
             | "official mv"
             | "official m/v"
             | "official track"
@@ -206,9 +205,6 @@ fn is_youtube_boilerplate_tag(raw_tag: &str) -> bool {
             | "hd"
             | "hq"
             | "4k"
-            | "4k remaster"
-            | "4k remastered"
-            | "hd remaster"
             | "hd 1080p"
             | "1080p"
             | "720p"
@@ -320,52 +316,46 @@ where
     }
 }
 
+fn run_tool_stdout(tool: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new(crate::util::resolve_bundled_tool(tool));
+    cmd.args(args).stdin(Stdio::null());
+    crate::util::configure_background_command(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("{tool} failed: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("{tool} exited with {}", out.status)
+        } else {
+            stderr
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn fetch_oembed_via_curl(video_id: &str) -> Result<String, String> {
     let oembed_url = format!(
         "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
     );
-    let mut cmd = Command::new(crate::util::resolve_bundled_tool("curl"));
-    cmd.args(["-fsSL", "--max-time", "5", &oembed_url])
-        .stdin(Stdio::null());
-    crate::util::configure_background_command(&mut cmd);
-    let out = cmd.output().map_err(|e| format!("curl failed: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("curl exited with {}", out.status)
-        } else {
-            stderr
-        });
-    }
-    let body = String::from_utf8_lossy(&out.stdout);
+    let body = run_tool_stdout("curl", &["-fsSL", "--max-time", "5", &oembed_url])?;
     parse_oembed_title(&body)
 }
 
 fn fetch_title_via_yt_dlp(canonical_url: &str) -> Result<String, String> {
-    let mut cmd = Command::new(crate::util::resolve_bundled_tool("yt-dlp"));
-    cmd.args([
-        "--skip-download",
-        "--no-playlist",
-        "--no-warnings",
-        "--socket-timeout",
-        "8",
-        "--print",
-        "title",
-        "--",
-        canonical_url,
-    ])
-    .stdin(Stdio::null());
-    crate::util::configure_background_command(&mut cmd);
-    let out = cmd.output().map_err(|e| format!("yt-dlp failed: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("yt-dlp exited with {}", out.status)
-        } else {
-            stderr
-        });
-    }
-    String::from_utf8_lossy(&out.stdout)
+    let stdout = run_tool_stdout(
+        "yt-dlp",
+        &[
+            "--skip-download",
+            "--no-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "8",
+            "--print",
+            "title",
+            "--",
+            canonical_url,
+        ],
+    )?;
+    stdout
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
@@ -839,6 +829,14 @@ mod tests {
             (
                 "Pink Floyd - Time (2011 Remastered Version)",
                 "Pink Floyd - Time (2011 Remastered Version)",
+            ),
+            (
+                "Queen - Bohemian Rhapsody (4K Remastered)",
+                "Queen - Bohemian Rhapsody (4K Remastered)",
+            ),
+            (
+                "Avril Lavigne - I'm With You (Official 4K Video)",
+                "Avril Lavigne - I'm With You",
             ),
             ("(Official Video)", "(Official Video)"),
         ];

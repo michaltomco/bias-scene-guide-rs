@@ -29,6 +29,12 @@ impl AutoTitleState {
         self.last_video_id = None;
     }
 
+    fn cancel_pending_fetch(&mut self) {
+        if self.in_flight_gen.is_some() {
+            self.invalidate_fetch();
+        }
+    }
+
     fn reset(&mut self, prefilled_manual: bool) {
         self.invalidate_fetch();
         self.title_manual = prefilled_manual;
@@ -195,12 +201,20 @@ const TITLE_PLACEHOLDER_DEFAULT: &str = "e.g. Tool - Lateralus";
 const TITLE_PLACEHOLDER_FETCHING: &str = "Fetching title from YouTube…";
 const TITLE_FETCH_DEBOUNCE_MS: u64 = 250;
 
-fn cancel_title_fetch_timer(d: &StemDialogWidgets) {
+fn clear_title_fetch_timer(d: &StemDialogWidgets) {
     if let Some(id) = d.title_fetch_timer.borrow_mut().take() {
         id.remove();
     }
+}
+
+fn restore_title_placeholder(d: &StemDialogWidgets) {
     d.title_entry
         .set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
+}
+
+fn cancel_title_fetch_timer(d: &StemDialogWidgets) {
+    clear_title_fetch_timer(d);
+    restore_title_placeholder(d);
 }
 
 fn apply_url_change_action(app: &Rc<RefCell<App>>, d: &StemDialogWidgets, action: UrlChangeAction) {
@@ -213,9 +227,7 @@ fn apply_url_change_action(app: &Rc<RefCell<App>>, d: &StemDialogWidgets, action
             generation,
             video_id,
         } => {
-            if let Some(id) = d.title_fetch_timer.borrow_mut().take() {
-                id.remove();
-            }
+            clear_title_fetch_timer(d);
             d.title_entry
                 .set_placeholder_text(Some(TITLE_PLACEHOLDER_FETCHING));
             let app_t = app.clone();
@@ -227,14 +239,12 @@ fn apply_url_change_action(app: &Rc<RefCell<App>>, d: &StemDialogWidgets, action
                     if dw_t.mode.get() != StemSourceMode::Url
                         || !dw_t.auto_title.borrow().is_current_fetch(generation)
                     {
-                        dw_t.title_entry
-                            .set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
+                        restore_title_placeholder(&dw_t);
                         return;
                     }
                     let emit_opt = app_t.borrow().stem_emit.clone();
                     let Some(emit) = emit_opt else {
-                        dw_t.title_entry
-                            .set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
+                        restore_title_placeholder(&dw_t);
                         return;
                     };
                     let vid = video_id.clone();
@@ -260,11 +270,15 @@ fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
 }
 
 pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
-    let host_opt = {
+    let (host_opt, dw_opt) = {
         let mut a = app.borrow_mut();
         a.stem_modal_open = false;
-        a.shell_ui.sheet_host.clone()
+        (a.shell_ui.sheet_host.clone(), a.stem_dialog.clone())
     };
+    if let Some(ref dw) = dw_opt {
+        cancel_title_fetch_timer(dw);
+        dw.auto_title.borrow_mut().cancel_pending_fetch();
+    }
     if let Some(host) = host_opt {
         host.dismiss();
     }
@@ -946,8 +960,7 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
             match outcome {
                 TitleFetchOutcome::Ignore => {}
                 TitleFetchOutcome::Apply { title, slug } => {
-                    dw.title_entry
-                        .set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
+                    restore_title_placeholder(&dw);
                     dw.syncing.set(true);
                     dw.title_entry.set_text(&title);
                     if let Some(ref s) = slug {
@@ -957,8 +970,7 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 }
                 TitleFetchOutcome::Failed { error } => {
                     eprintln!("YouTube title lookup failed for {video_id}: {error}");
-                    dw.title_entry
-                        .set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
+                    restore_title_placeholder(&dw);
                     if !running {
                         set_stem_status(
                             &dw,
@@ -1283,6 +1295,56 @@ mod tests {
                 title: "Avril Lavigne - I'm With You".to_string(),
                 slug: None,
             }
+        );
+    }
+
+    #[test]
+    fn auto_title_cancel_pending_fetch_only_invalidates_in_flight() {
+        let mut st = AutoTitleState::default();
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 1,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        st.cancel_pending_fetch();
+        assert!(!st.is_current_fetch(1));
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                1,
+                "dGR65RWwzg8",
+                Ok("Late".to_string())
+            ),
+            TitleFetchOutcome::Ignore
+        );
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 3,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                3,
+                "dGR65RWwzg8",
+                Ok("Resolved".to_string())
+            ),
+            TitleFetchOutcome::Apply {
+                title: "Resolved".to_string(),
+                slug: Some("resolved".to_string()),
+            }
+        );
+        // No fetch in flight: cancelling preserves last_video_id.
+        st.cancel_pending_fetch();
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::Noop
         );
     }
 }
