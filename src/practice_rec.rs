@@ -34,7 +34,7 @@ pub const MIN_SAVED_PASS_FRAMES: usize = (MIN_SAVED_PASS_S * SAMPLE_RATE as f64)
 pub const FULL_SONG_END_RESET_S: f64 = 1.0;
 pub const SOFT_CLAMP_LIMIT: f32 = 0.98;
 pub const BIAS_UNAVAILABLE_BANNER: &str = "BIAS FX 2 not running — wet capture paused";
-pub const TEMP_FILE_PREFIX: &str = "fretline-practice-pass-";
+pub const TEMP_FILE_PREFIX: &str = "maple-practice-pass-";
 pub const DEFAULT_WAVEFORM_BINS: usize = 128;
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -2711,7 +2711,7 @@ impl PracticeRecEngine {
         };
 
         let join = thread::Builder::new()
-            .name("fretline-practice-worker".to_string())
+            .name("maple-practice-worker".to_string())
             .spawn(move || worker.run())
             .expect("spawn practice worker thread");
 
@@ -2983,7 +2983,7 @@ mod tests {
 
     fn mk_temp_dir(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(
-            "fretline-practice-rec-test-{}-{}",
+            "maple-practice-rec-test-{}-{}",
             name,
             std::process::id()
         ));
@@ -3102,7 +3102,8 @@ mod tests {
             "temp pass file must be deleted on Drop"
         );
 
-        // Startup stale sweep removes orphaned fretline-practice-pass-*.pcm files only.
+        // Startup stale sweep removes orphaned maple-practice-pass-*.pcm files only.
+        assert_eq!(TEMP_FILE_PREFIX, "maple-practice-pass-");
         let stale = dir.join(format!("{TEMP_FILE_PREFIX}999-1.pcm"));
         let keep = dir.join("other-file.pcm");
         fs::write(&stale, b"stale").unwrap();

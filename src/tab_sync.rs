@@ -1902,7 +1902,7 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "Usage: fretline tab-sync <slug> [--tab <path>] [--part <idx|bass|guitar>] [--calibrate] [--apply] [--json] [--max-offset <sec>] [--songs-dir <dir>] [--songs-file <path>]"
+                    "Usage: maple tab-sync <slug> [--tab <path>] [--part <idx|bass|guitar>] [--calibrate] [--apply] [--json] [--max-offset <sec>] [--songs-dir <dir>] [--songs-file <path>]"
                         .to_string(),
                 );
             }
@@ -1937,7 +1937,7 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
     })
 }
 
-/// CLI entrypoint for `fretline tab-sync`. Returns exit code (`0` pass, `1` fail, `2` error).
+/// CLI entrypoint for `maple tab-sync`. Returns exit code (`0` pass, `1` fail, `2` error).
 pub fn cmd_tab_sync(args: &[String]) -> i32 {
     let opts = match parse_cli_opts(args) {
         Ok(o) => o,
@@ -2446,5 +2446,17 @@ mod tests {
             measures: Vec::new(),
         };
         assert_eq!(classify_part_role(&guitar), PartRole::Guitar);
+    }
+
+    #[test]
+    fn cli_help_mentions_maple_command() {
+        let err = match parse_cli_opts(&["--help".to_string()]) {
+            Ok(_) => panic!("--help should return usage"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("Usage: maple tab-sync"),
+            "expected maple usage, got: {err}"
+        );
     }
 }

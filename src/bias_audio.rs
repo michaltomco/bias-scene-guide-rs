@@ -938,7 +938,7 @@ fn format_sink_display(name: &str, sinks: &[AudioSinkInfo]) -> String {
 }
 
 fn print_audio_usage() {
-    println!("Usage: fretline audio <subcommand>");
+    println!("Usage: maple audio <subcommand>");
     println!("  status                  Show BIAS FX 2 PipeWire routing, mute, and output sinks");
     println!("  focusrite [--bias-only] [--quiet]");
     println!("                          Restore Focusrite Scarlett input/output and unmute BIAS");
@@ -1138,7 +1138,7 @@ pub fn cmd_audio(args: &[String]) -> i32 {
                 .collect::<Vec<_>>()
                 .join(" ");
             if query.trim().is_empty() {
-                eprintln!("error: usage: fretline audio switch <sink-query> [--bias-only]");
+                eprintln!("error: usage: maple audio switch <sink-query> [--bias-only]");
                 return 2;
             }
             let sinks = match list_available_sinks() {
@@ -1212,8 +1212,8 @@ mod tests {
     const HDMI_FL: &str = "alsa_output.pci-0000_06_00.1.hdmi-stereo:playback_FL";
     const HDMI_FR: &str = "alsa_output.pci-0000_06_00.1.hdmi-stereo:playback_FR";
     const HDMI_SINK: &str = "alsa_output.pci-0000_06_00.1.hdmi-stereo";
-    const RECALL_FL: &str = "fretline_cap_12345_1:input_FL";
-    const RECALL_FR: &str = "fretline_cap_12345_1:input_FR";
+    const RECALL_FL: &str = "maple_cap_12345_1:input_FL";
+    const RECALL_FR: &str = "maple_cap_12345_1:input_FR";
     const BIAS_IN: &str = "BIAS FX 2_x64:in_1";
     const BIAS_OUT1: &str = "BIAS FX 2_x64:out_1";
     const BIAS_OUT2: &str = "BIAS FX 2_x64:out_2";

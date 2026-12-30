@@ -280,7 +280,7 @@ Audio
             108. out_1           > Scarlett 2i2 USB:playback_FL	[active]
             131. in_1            < Scarlett 2i2 USB:capture_MONO	[active]
             142. out_2           > Scarlett 2i2 USB:playback_FR	[active]
-       167. Fretline                                            
+       167. Maple                                            
              84. output_FR       > Scarlett 2i2 USB:playback_FR	[init]
             179. output_FL       > Scarlett 2i2 USB:playback_FL	[init]
 
@@ -307,7 +307,7 @@ Settings
  ├─ Sinks:
  │  *   45. Scarlett 2i2 3rd Gen [vol: 0.95]
  └─ Streams:
-       167. Fretline
+       167. Maple
 Video
  └─ Streams:
        999. BIAS FX 2_x64

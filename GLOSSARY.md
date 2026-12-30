@@ -1,4 +1,4 @@
-# Fretline
+# Maple
 
 Native guitar & bass practice studio with first-class BIAS FX 2 integration, pairing **Songs**, **Audio Mixes**, live **Tabs**, **Loops**, and dry DI **Take** capture with BIAS FX 2 **Presets**, **Preset Sets**, and automated **Scene** switching.
 

@@ -203,20 +203,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fretline"
-version = "0.1.0"
-dependencies = [
- "claxon",
- "flacenc",
- "gtk4",
- "libc",
- "pangocairo",
- "quick-xml",
- "serde_json",
- "zip",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -591,6 +577,20 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "maple"
+version = "0.1.0"
+dependencies = [
+ "claxon",
+ "flacenc",
+ "gtk4",
+ "libc",
+ "pangocairo",
+ "quick-xml",
+ "serde_json",
+ "zip",
+]
 
 [[package]]
 name = "md-5"

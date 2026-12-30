@@ -257,7 +257,7 @@ fn main() {
             std::process::exit(bias_audio::cmd_audio(&args));
         }
         CliAction::RunGui { record, capture } => {
-            let lock_path = util::runtime_dir().join("fretline.lock");
+            let lock_path = util::runtime_dir().join("maple.lock");
             let lock_file = OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -272,7 +272,7 @@ fn main() {
                     return;
                 }
                 eprintln!(
-                    "fretline is already running (lock held: {})",
+                    "maple is already running (lock held: {})",
                     lock_path.display()
                 );
                 return;

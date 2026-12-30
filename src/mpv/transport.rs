@@ -134,7 +134,7 @@ impl MpvTransport for UnixSocketMpvTransport {
             "--keep-open=yes",
             "--ao=pipewire",
             "--audio-buffer=0.05",
-            "--audio-client-name=Fretline",
+            "--audio-client-name=Maple",
             "--audio-pitch-correction=yes",
             &format!("--speed={:.4}", clamp_speed(cfg.speed)),
             &format!("--volume={:.1}", cfg.volume),
@@ -259,10 +259,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "fretline-mpv-{name}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("maple-mpv-{name}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("mpv.sock");
         (dir, sock)

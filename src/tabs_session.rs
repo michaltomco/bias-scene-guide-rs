@@ -665,7 +665,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "fretline-tabs-session-{}-{nanos}-{name}",
+            "maple-tabs-session-{}-{nanos}-{name}",
             std::process::id()
         ))
     }

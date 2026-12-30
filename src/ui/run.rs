@@ -7,7 +7,7 @@ pub fn run(
 ) -> glib::MainLoop {
     gtk4::init().expect("Failed to initialize GTK4");
     let win = Window::new();
-    win.set_title(Some("Fretline"));
+    win.set_title(Some("Maple"));
     win.set_resizable(true);
     win.set_decorated(false);
 
@@ -1258,7 +1258,7 @@ pub fn run(
             Err(err) => {
                 if !err.matches(gtk4::gio::IOErrorEnum::NotFound) {
                     eprintln!(
-                        "fretline: failed to monitor Omarchy theme directory {}: {err}",
+                        "maple: failed to monitor Omarchy theme directory {}: {err}",
                         cur_dir.display()
                     );
                 }

@@ -800,7 +800,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "fretline_rep_tab_test_{tag}_{}_{nanos}",
+            "maple_rep_tab_test_{tag}_{}_{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

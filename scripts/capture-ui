@@ -72,9 +72,9 @@ if [[ "$MODE" == "components" ]]; then
   mkdir -p "$OUT_DIR/components"
   cd "$REPO_ROOT"
   if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
-    FRETLINE_CAPTURE_OUT_DIR="$OUT_DIR" cargo test --bin fretline snapshot_kit_controls -- --ignored --nocapture
+    MAPLE_CAPTURE_OUT_DIR="$OUT_DIR" cargo test --bin maple snapshot_kit_controls -- --ignored --nocapture
   elif command -v xvfb-run >/dev/null 2>&1; then
-    FRETLINE_CAPTURE_OUT_DIR="$OUT_DIR" xvfb-run -a cargo test --bin fretline snapshot_kit_controls -- --ignored --nocapture
+    MAPLE_CAPTURE_OUT_DIR="$OUT_DIR" xvfb-run -a cargo test --bin maple snapshot_kit_controls -- --ignored --nocapture
   else
     echo "error: no display available and xvfb-run is not installed" >&2
     exit 1
@@ -83,10 +83,10 @@ if [[ "$MODE" == "components" ]]; then
 fi
 
 cd "$REPO_ROOT"
-cargo build --bin fretline
-BIN="$REPO_ROOT/target/debug/fretline"
-if [[ -n "${CARGO_TARGET_DIR:-}" && -x "$CARGO_TARGET_DIR/debug/fretline" ]]; then
-  BIN="$CARGO_TARGET_DIR/debug/fretline"
+cargo build --bin maple
+BIN="$REPO_ROOT/target/debug/maple"
+if [[ -n "${CARGO_TARGET_DIR:-}" && -x "$CARGO_TARGET_DIR/debug/maple" ]]; then
+  BIN="$CARGO_TARGET_DIR/debug/maple"
 fi
 
 if [[ -n "$SIZE_OVERRIDE" ]]; then
@@ -112,7 +112,7 @@ capture_with_sway() {
   local out_h=$(( h > 820 ? h : 820 ))
 
   local tmp_dir
-  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/fretline-capture-XXXXXX")"
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/maple-capture-XXXXXX")"
   local sway_cfg="$tmp_dir/sway.conf"
   local runner="$tmp_dir/run-capture.sh"
   local capture_xdg="$tmp_dir/xdg"
@@ -169,7 +169,7 @@ capture_with_cage() {
   local size="$1"
   local out_png="$2"
   local tmp_dir
-  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/fretline-cage-XXXXXX")"
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/maple-cage-XXXXXX")"
   local capture_xdg="$tmp_dir/xdg"
   mkdir -p "$capture_xdg"
   chmod 700 "$capture_xdg"
@@ -213,7 +213,7 @@ capture_with_hyprland() {
   geom="$(hyprctl clients -j | python3 -c '
 import json, sys
 for c in json.load(sys.stdin):
-    if c.get("pid") == int(sys.argv[1]) or "fretline" in (c.get("class") or "").lower():
+    if c.get("pid") == int(sys.argv[1]) or "maple" in (c.get("class") or "").lower():
         x, y = c["at"]
         w, h = c["size"]
         print(f"{x},{y} {w}x{h}")
@@ -230,7 +230,7 @@ for c in json.load(sys.stdin):
 }
 
 for size in "${SIZES[@]}"; do
-  out_png="$OUT_DIR/fretline-${THEME}-${size}${suffix}.png"
+  out_png="$OUT_DIR/maple-${THEME}-${size}${suffix}.png"
   if command -v sway >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
     capture_with_sway "$size" "$out_png"
   elif command -v cage >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
