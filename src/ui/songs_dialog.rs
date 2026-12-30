@@ -304,22 +304,33 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     let m0_bank = set_row.member0_bank.clone();
                     sbtn.connect_clicked(move |_| {
                         set_songs_open(&app_load, false);
-                        load_song_by_slug_into_app(&app_load, &sl_load);
+                        notify_out_of_band_navigation(&app_load, &sl_load, None);
                         let plan = {
                             let mut a = app_load.borrow_mut();
+                            if a.licks.in_lick_mode() {
+                                clear_lick_mode_state(&mut a);
+                            }
                             let all_p = BiasLibrary::global().list_presets();
                             a.run_setup_transition(|session, catalog| {
-                                session.select_preset_set(
+                                session.activate(
                                     catalog,
                                     &all_p,
-                                    &sl_load,
-                                    set_clone.clone(),
-                                    m0_bank.clone(),
+                                    crate::setup_session::ActivationRequest {
+                                        song_slug: &sl_load,
+                                        target: crate::setup_session::ActivationTarget::PresetSet {
+                                            set: set_clone.clone(),
+                                            member0_bank: m0_bank.clone(),
+                                        },
+                                        skip_if_same_song: false,
+                                        persist_prefs: true,
+                                    },
                                     |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
                                 )
                             })
                         };
-                        execute_setup_plan(&app_load, plan);
+                        if plan.song_loaded.is_some() || plan.refresh_player_widgets {
+                            execute_setup_plan(&app_load, plan);
+                        }
                     });
                     srow_wrap.append(&sbtn);
 
@@ -409,21 +420,33 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     let p_clone = pinfo.clone();
                     pbtn.connect_clicked(move |_| {
                         set_songs_open(&app_load, false);
-                        load_song_by_slug_into_app(&app_load, &sl_load);
+                        notify_out_of_band_navigation(&app_load, &sl_load, None);
                         let plan = {
                             let mut a = app_load.borrow_mut();
+                            if a.licks.in_lick_mode() {
+                                clear_lick_mode_state(&mut a);
+                            }
                             let all_p = BiasLibrary::global().list_presets();
                             a.run_setup_transition(|session, catalog| {
-                                session.select_standalone_preset(
+                                session.activate(
                                     catalog,
                                     &all_p,
-                                    &sl_load,
-                                    p_clone.clone(),
+                                    crate::setup_session::ActivationRequest {
+                                        song_slug: &sl_load,
+                                        target:
+                                            crate::setup_session::ActivationTarget::StandalonePreset(
+                                                p_clone.clone(),
+                                            ),
+                                        skip_if_same_song: false,
+                                        persist_prefs: true,
+                                    },
                                     |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
                                 )
                             })
                         };
-                        execute_setup_plan(&app_load, plan);
+                        if plan.song_loaded.is_some() || plan.refresh_player_widgets {
+                            execute_setup_plan(&app_load, plan);
+                        }
                     });
                     prow_wrap.append(&pbtn);
 
@@ -654,12 +677,18 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
                 let mut a = app_p.borrow_mut();
                 let all_p = BiasLibrary::global().list_presets();
                 a.run_setup_transition(|session, catalog| {
-                    session.select_preset_set(
+                    session.activate(
                         catalog,
                         &all_p,
-                        &sl_p,
-                        set_clone.clone(),
-                        member0_bank.clone(),
+                        crate::setup_session::ActivationRequest {
+                            song_slug: &sl_p,
+                            target: crate::setup_session::ActivationTarget::PresetSet {
+                                set: set_clone.clone(),
+                                member0_bank: member0_bank.clone(),
+                            },
+                            skip_if_same_song: false,
+                            persist_prefs: true,
+                        },
                         |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
                     )
                 })
@@ -753,11 +782,17 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
                 let mut a = app_p.borrow_mut();
                 let all_p = BiasLibrary::global().list_presets();
                 a.run_setup_transition(|session, catalog| {
-                    session.select_standalone_preset(
+                    session.activate(
                         catalog,
                         &all_p,
-                        &sl_p,
-                        p_clone.clone(),
+                        crate::setup_session::ActivationRequest {
+                            song_slug: &sl_p,
+                            target: crate::setup_session::ActivationTarget::StandalonePreset(
+                                p_clone.clone(),
+                            ),
+                            skip_if_same_song: false,
+                            persist_prefs: true,
+                        },
                         |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
                     )
                 })
@@ -850,7 +885,17 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
             let mut a = app_n.borrow_mut();
             let all_p = BiasLibrary::global().list_presets();
             a.run_setup_transition(|session, catalog| {
-                session.select_no_preset(catalog, &all_p, &sl_n)
+                session.activate(
+                    catalog,
+                    &all_p,
+                    crate::setup_session::ActivationRequest {
+                        song_slug: &sl_n,
+                        target: crate::setup_session::ActivationTarget::NoPreset,
+                        skip_if_same_song: false,
+                        persist_prefs: true,
+                    },
+                    |_| 1,
+                )
             })
         };
         execute_setup_plan(&app_n, plan);
@@ -1760,29 +1805,23 @@ pub(super) fn load_song_by_slug_inner(app: &Rc<RefCell<App>>, slug: &str, notify
             clear_lick_mode_state(&mut a);
         }
         let all_presets = BiasLibrary::global().list_presets();
-        let keep_standalone = match a.setup_session.active_setup() {
-            ActiveSetup::StandalonePreset { uuid, .. }
-                if !uuid.is_empty()
-                    && a.catalog
-                        .preset_linked_songs(uuid)
-                        .iter()
-                        .any(|s| s == slug) =>
-            {
-                all_presets.iter().find(|p| p.uuid == *uuid).cloned()
-            }
-            _ => None,
-        };
         a.run_setup_transition(|session, catalog| {
-            if let Some(preset) = keep_standalone {
-                session.select_standalone_preset(catalog, &all_presets, slug, preset, |uuid| {
-                    BiasLibrary::global().resolve_bias_scene(uuid)
-                })
-            } else {
-                session.select_no_preset(catalog, &all_presets, slug)
-            }
+            session.activate(
+                catalog,
+                &all_presets,
+                crate::setup_session::ActivationRequest {
+                    song_slug: slug,
+                    target: crate::setup_session::ActivationTarget::ResolveSongDefault {
+                        prefer_current_if_linked: true,
+                    },
+                    skip_if_same_song: false,
+                    persist_prefs: true,
+                },
+                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
+            )
         })
     };
-    if plan.song_loaded.is_some() {
+    if plan.song_loaded.is_some() || plan.refresh_player_widgets {
         execute_setup_plan(app, plan);
     }
 }
