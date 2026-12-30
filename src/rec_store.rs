@@ -1,6 +1,6 @@
 use crate::audio_codec::{decode_wav_stereo_f32, probe_wav_duration_s};
 use crate::gp_parser::PlaybackSlot;
-use crate::rec_audio::{detect_entry_and_bpm, save_mono_f32_and_wav};
+use crate::rec_controller::{detect_entry_and_bpm, save_mono_f32_and_wav};
 use crate::song_catalog::MAX_SCENES;
 use crate::util::{atomic_write_json, playalong_dir_path};
 use serde_json::{Value, json};
