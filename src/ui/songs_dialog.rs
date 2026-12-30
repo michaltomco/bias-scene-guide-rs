@@ -148,10 +148,11 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
             .song()
             .map(|s| s.slug.clone())
             .unwrap_or_default();
-        let proj = a.catalog.song_picker_projection(
+        let proj = crate::song_picker::project(
+            &a.catalog,
             &all_p,
             &pc_m,
-            song_catalog::SongPickerActive {
+            crate::song_picker::SongPickerActive {
                 song_slug: if cur_slug.is_empty() {
                     None
                 } else {
@@ -398,7 +399,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     pl.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
                     pr.append(&pl);
 
-                    if prow.link_kind == song_catalog::PresetLinkKind::AutoRematch {
+                    if prow.link_kind == crate::song_picker::PresetLinkKind::AutoRematch {
                         pr.append(&kit::pill_label(
                             "Auto",
                             kit::Tone::Neutral,
@@ -461,7 +462,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
                     });
                     prow_wrap.append(&pbtn);
 
-                    if prow.link_kind == song_catalog::PresetLinkKind::ExplicitUnlinkable {
+                    if prow.link_kind == crate::song_picker::PresetLinkKind::ExplicitUnlinkable {
                         let unlink_ib = kit::icon_btn(
                             icons::UiIcon::Close,
                             kit::ButtonVariant::FlatIcon,
@@ -605,10 +606,11 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
                     Some(set.id.clone()),
                 ),
             };
-        let proj = a.catalog.song_picker_projection(
+        let proj = crate::song_picker::project(
+            &a.catalog,
             &all_p,
             &pc_m,
-            song_catalog::SongPickerActive {
+            crate::song_picker::SongPickerActive {
                 song_slug: if cur_slug.is_empty() {
                     None
                 } else {
@@ -757,7 +759,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
         kit::add_class(&il, kit::UiClass::TextBody);
         il.set_ellipsize(pangocairo::pango::EllipsizeMode::End);
         ir.append(&il);
-        if prow.link_kind == song_catalog::PresetLinkKind::AutoRematch {
+        if prow.link_kind == crate::song_picker::PresetLinkKind::AutoRematch {
             ir.append(&kit::pill_label(
                 "Auto",
                 kit::Tone::Neutral,
@@ -814,11 +816,11 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
             reposition_open_toolbar_dropdowns(&app_p.borrow());
         });
         match prow.link_kind {
-            song_catalog::PresetLinkKind::AutoRematch
-            | song_catalog::PresetLinkKind::AutoMatched => {
+            crate::song_picker::PresetLinkKind::AutoRematch
+            | crate::song_picker::PresetLinkKind::AutoMatched => {
                 container.append(&ib);
             }
-            song_catalog::PresetLinkKind::ExplicitUnlinkable => {
+            crate::song_picker::PresetLinkKind::ExplicitUnlinkable => {
                 let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
                 ib.set_hexpand(true);
                 row_wrap.append(&ib);
@@ -1106,7 +1108,8 @@ pub(super) fn open_preset_set_dialog(
         } else {
             "bass"
         };
-        let proj = a.catalog.preset_set_editor_projection(
+        let proj = crate::preset_set_editor::project(
+            &a.catalog,
             slug,
             edit_set.as_ref(),
             default_inst,
@@ -1123,7 +1126,7 @@ pub(super) fn open_preset_set_dialog(
     let all_presets = Rc::new(all_presets);
     let editing_id = proj.editing_set_id.clone();
     let candidate_by_uuid: Rc<
-        std::collections::HashMap<String, song_catalog::PresetSetEditorCandidate>,
+        std::collections::HashMap<String, crate::preset_set_editor::PresetSetEditorCandidate>,
     > = Rc::new(
         proj.candidates
             .iter()

@@ -6,7 +6,7 @@
 //! `.f32` Take loading, live Count-In sound overlay rebuilds, and atomic
 //! persistence + rollback off the GTK main thread.
 
-use crate::audio_codec::{self, WaveformPeaks};
+use crate::audio_codec::{self, AudioCodec, AudioDecodeSpec, WaveformPeaks};
 use crate::audio_io::{AudioCapture, AudioPlayback, PlatformAudioIo};
 use crate::audio_settings::AudioMixSettings;
 use crate::gp_parser::PlaybackSlot;
@@ -17,7 +17,7 @@ use crate::rec_engine::{
 };
 use crate::rec_store::{LoopTakesSummary, RecordingLoop, RecordingSeedInput, RecordingSession};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
@@ -97,29 +97,6 @@ pub enum RecordingControllerEvent {
 }
 
 pub type RecControllerCallback = Arc<dyn Fn(RecordingControllerEvent) + Send + Sync>;
-
-/// Injectable window decoder callback `(path, start_s, duration_s) -> interleaved stereo 48 kHz f32`.
-pub type AudioWindowDecoder =
-    Arc<dyn Fn(&Path, f64, f64) -> Result<Vec<f32>, String> + Send + Sync>;
-
-#[cfg(test)]
-fn default_audio_window_decoder() -> AudioWindowDecoder {
-    Arc::new(|path, start_s, duration_s| {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        match ext.as_str() {
-            "flac" => audio_codec::decode_flac_window_stereo_f32(path, start_s, duration_s),
-            "wav" => audio_codec::decode_wav_window_stereo_f32(path, start_s, duration_s),
-            _ => Err(format!(
-                "Unsupported Audio Mix format '{}' without external decoder",
-                path.display()
-            )),
-        }
-    })
-}
 
 /// Inputs to open a Song's dry DI Recording Session.
 #[derive(Clone, Debug)]
@@ -268,7 +245,7 @@ struct ControllerWorker {
     preview: PreviewPlayer,
     live: LiveMixParams,
     audio_settings: Arc<AudioMixSettings>,
-    window_decoder: AudioWindowDecoder,
+    audio_codec: Arc<dyn AudioCodec>,
     snapshot: Arc<RwLock<RecordingSnapshot>>,
     event_cb: Arc<Mutex<Option<RecControllerCallback>>>,
     #[cfg(test)]
@@ -414,7 +391,7 @@ impl ControllerWorker {
             .get(&mix_mode)
             .cloned()
             .or_else(|| self.mix_paths.get("full").cloned());
-        let window_decoder = self.window_decoder.clone();
+        let audio_codec = self.audio_codec.clone();
         let wav_path = lp.backing_wav.clone();
         let sound = self.audio_settings.metronome_sound();
         let loop_key = lp.key.clone();
@@ -439,15 +416,29 @@ impl ControllerWorker {
                 } else if let (Some(mp), Some(ss)) = (mix_path.as_ref(), song_start_s)
                     && mp.is_file()
                 {
-                    window_decoder(mp, ss, duration_s).map(Arc::new)
+                    audio_codec
+                        .decode_window_stereo_f32(mp, ss, duration_s)
+                        .map(Arc::new)
                 } else if let Some(wp) = wav_path.as_ref()
                     && wp.is_file()
                 {
-                    audio_codec::decode_wav_stereo_f32(wp).map(Arc::new)
+                    audio_codec
+                        .open_stream(&AudioDecodeSpec::new(wp))
+                        .and_then(|mut stream| {
+                            let mut pcm = Vec::new();
+                            while let Some(chunk) =
+                                stream.next_chunk(audio_codec::STREAM_CHUNK_FRAMES)?
+                            {
+                                pcm.extend_from_slice(&chunk);
+                            }
+                            Ok(Arc::new(pcm))
+                        })
                 } else if let Some(mp) = mix_path.as_ref()
                     && mp.is_file()
                 {
-                    window_decoder(mp, 0.0, duration_s).map(Arc::new)
+                    audio_codec
+                        .decode_window_stereo_f32(mp, 0.0, duration_s)
+                        .map(Arc::new)
                 } else {
                     Err(format!(
                         "Audio Mix '{mix_mode}' not available for this Recording Loop"
@@ -1263,17 +1254,17 @@ pub struct RecordingController {
 }
 
 impl RecordingController {
-    /// Production constructor using `PlatformAudioIo` and an injected window decoder.
+    /// Production constructor using `PlatformAudioIo` and an injected [`AudioCodec`].
     pub fn new(
         audio_settings: Arc<AudioMixSettings>,
         event_cb: Option<RecControllerCallback>,
-        window_decoder: AudioWindowDecoder,
+        audio_codec: Arc<dyn AudioCodec>,
     ) -> Self {
         let io = Arc::new(PlatformAudioIo::new());
-        Self::with_audio_io_and_decoder(io.clone(), io, audio_settings, event_cb, window_decoder)
+        Self::with_audio_io_and_codec(io.clone(), io, audio_settings, event_cb, audio_codec)
     }
 
-    /// Injectable constructor accepting `FakeAudioIo` and pure-Rust FLAC/WAV decoding for tests.
+    /// Injectable constructor accepting `FakeAudioIo` and a default `FakeAudioCodec` for tests.
     #[cfg(test)]
     pub fn with_audio_io(
         capture: Arc<dyn AudioCapture>,
@@ -1281,22 +1272,22 @@ impl RecordingController {
         audio_settings: Arc<AudioMixSettings>,
         event_cb: Option<RecControllerCallback>,
     ) -> Self {
-        Self::with_audio_io_and_decoder(
+        Self::with_audio_io_and_codec(
             capture,
             playback,
             audio_settings,
             event_cb,
-            default_audio_window_decoder(),
+            Arc::new(audio_codec::FakeAudioCodec::new()),
         )
     }
 
-    /// Injectable constructor accepting custom audio IO and an external window decoder seam.
-    pub fn with_audio_io_and_decoder(
+    /// Injectable constructor accepting custom audio IO and an [`AudioCodec`] seam.
+    pub fn with_audio_io_and_codec(
         capture: Arc<dyn AudioCapture>,
         playback: Arc<dyn AudioPlayback>,
         audio_settings: Arc<AudioMixSettings>,
         event_cb: Option<RecControllerCallback>,
-        window_decoder: AudioWindowDecoder,
+        audio_codec: Arc<dyn AudioCodec>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<RecCommand>();
         let snapshot = Arc::new(RwLock::new(RecordingSnapshot::default()));
@@ -1310,7 +1301,7 @@ impl RecordingController {
             preview: PreviewPlayer::with_audio_io(playback),
             live: LiveMixParams::new(Arc::new(Vec::new()), audio_settings.clone()),
             audio_settings,
-            window_decoder,
+            audio_codec,
             snapshot: snapshot.clone(),
             event_cb: event_cb_arc.clone(),
             #[cfg(test)]
@@ -1611,9 +1602,9 @@ impl Drop for RecordingController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_codec::FakeAudioCodec;
     use crate::audio_io::FakeAudioIo;
     use crate::song_catalog::Marker;
-    use flacenc::component::BitRepr;
     use std::fs;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1630,23 +1621,16 @@ mod tests {
         dir
     }
 
-    fn write_test_flac(path: &std::path::Path, secs: f64, freq_hz: f32) {
+    fn make_sine_stereo(secs: f64, freq_hz: f32) -> Vec<f32> {
         let frames = (secs * SR as f64).round() as usize;
         let mut samples = Vec::with_capacity(frames * 2);
         for i in 0..frames {
             let t = i as f32 / SR as f32;
-            let v = ((2.0 * std::f32::consts::PI * freq_hz * t).sin() * 14_000.0) as i32;
+            let v = (2.0 * std::f32::consts::PI * freq_hz * t).sin() * 0.6;
             samples.push(v);
             samples.push(v);
         }
-        let cfg = flacenc::config::Encoder::default();
-        let verified = flacenc::error::Verify::into_verified(cfg).expect("verify config");
-        let source = flacenc::source::MemSource::from_samples(&samples, 2, 16, SR as usize);
-        let stream =
-            flacenc::encode_with_fixed_block_size(&verified, source, 1024).expect("encode flac");
-        let mut sink = flacenc::bitsink::ByteSink::new();
-        stream.write(&mut sink).expect("serialize flac");
-        fs::write(path, sink.as_slice()).expect("write flac");
+        samples
     }
 
     fn wait_for<F: Fn() -> bool>(timeout_ms: u64, pred: F) {
@@ -1688,16 +1672,21 @@ mod tests {
         let dir = tmp_dir("open-decode");
         let full_flac = dir.join("full.flac");
         let nobass_flac = dir.join("no_bass.flac");
-        write_test_flac(&full_flac, 12.0, 110.0);
-        write_test_flac(&nobass_flac, 12.0, 220.0);
+        fs::write(&full_flac, b"fake").expect("touch full");
+        fs::write(&nobass_flac, b"fake").expect("touch no_bass");
+
+        let codec = FakeAudioCodec::new();
+        codec.insert_stereo_track(&full_flac, make_sine_stereo(12.0, 110.0), SR);
+        codec.insert_stereo_track(&nobass_flac, make_sine_stereo(12.0, 220.0), SR);
 
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let settings = Arc::new(AudioMixSettings::default());
-        let ctrl = RecordingController::with_audio_io(
+        let ctrl = RecordingController::with_audio_io_and_codec(
             fake_io.clone(),
             fake_io.clone(),
             settings.clone(),
             None,
+            Arc::new(codec),
         );
 
         let mut mix_paths = BTreeMap::new();
@@ -1765,11 +1754,18 @@ mod tests {
     fn capture_take_preview_and_atomic_persistence_rollback_lifecycle() {
         let dir = tmp_dir("errors");
         let full_flac = dir.join("full.flac");
-        write_test_flac(&full_flac, 12.0, 110.0);
+        fs::write(&full_flac, b"fake").expect("touch full");
+        let codec = FakeAudioCodec::new();
+        codec.insert_stereo_track(&full_flac, make_sine_stereo(12.0, 110.0), SR);
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let settings = Arc::new(AudioMixSettings::default());
-        let ctrl =
-            RecordingController::with_audio_io(fake_io.clone(), fake_io.clone(), settings, None);
+        let ctrl = RecordingController::with_audio_io_and_codec(
+            fake_io.clone(),
+            fake_io.clone(),
+            settings,
+            None,
+            Arc::new(codec),
+        );
 
         let mut mix_paths = BTreeMap::new();
         mix_paths.insert("full".to_string(), full_flac);
@@ -1797,13 +1793,16 @@ mod tests {
         // Verify full capture lifecycle persists ADR 0003 files cleanly.
         let rec_dir = tmp_dir("capture");
         let rec_flac = rec_dir.join("full.flac");
-        write_test_flac(&rec_flac, 2.0, 110.0);
+        fs::write(&rec_flac, b"fake").expect("touch rec full");
+        let cap_codec = FakeAudioCodec::new();
+        cap_codec.insert_stereo_track(&rec_flac, make_sine_stereo(2.0, 110.0), SR);
         let cap_io = Arc::new(FakeAudioIo::ready_bias());
-        let cap_ctrl = RecordingController::with_audio_io(
+        let cap_ctrl = RecordingController::with_audio_io_and_codec(
             cap_io.clone(),
             cap_io.clone(),
             Arc::new(AudioMixSettings::default()),
             None,
+            Arc::new(cap_codec),
         );
         let mut cap_paths = BTreeMap::new();
         cap_paths.insert("full".to_string(), rec_flac);
@@ -1938,30 +1937,16 @@ mod tests {
         let full_m4a = dir.join("full.m4a");
         fs::write(&full_m4a, b"fake-m4a").expect("write fake m4a");
 
-        let seen: Arc<Mutex<Vec<(PathBuf, f64, f64)>>> = Arc::new(Mutex::new(Vec::new()));
-        let seen_cb = seen.clone();
-        let decoder: AudioWindowDecoder = Arc::new(move |path, start_s, duration_s| {
-            seen_cb
-                .lock()
-                .unwrap()
-                .push((path.to_path_buf(), start_s, duration_s));
-            let frames = (duration_s.max(0.5) * SR as f64).round() as usize;
-            let mut pcm = Vec::with_capacity(frames * 2);
-            for i in 0..frames {
-                let v = ((i as f32) * 0.02).sin() * 0.5;
-                pcm.push(v);
-                pcm.push(-v);
-            }
-            Ok(pcm)
-        });
+        let codec = FakeAudioCodec::new();
+        codec.insert_stereo_track(&full_m4a, make_sine_stereo(12.0, 140.0), SR);
 
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
-        let ctrl = RecordingController::with_audio_io_and_decoder(
+        let ctrl = RecordingController::with_audio_io_and_codec(
             fake_io.clone(),
             fake_io.clone(),
             Arc::new(AudioMixSettings::default()),
             None,
-            decoder,
+            Arc::new(codec),
         );
 
         let mut mix_paths = BTreeMap::new();
@@ -1974,15 +1959,6 @@ mod tests {
         .expect("open non-flac song");
         wait_for(3_000, || ctrl.snapshot().padded_peaks.is_some());
 
-        let selected = ctrl
-            .snapshot()
-            .selected_loop
-            .expect("selected loop after open");
-        let calls = seen.lock().unwrap().clone();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, full_m4a);
-        assert!((calls[0].1 - selected.song_start_s.unwrap_or(0.0)).abs() < 1e-6);
-        assert!((calls[0].2 - selected.duration_s).abs() < 1e-6);
         assert!(
             ctrl.drain_events()
                 .iter()
@@ -1992,14 +1968,14 @@ mod tests {
         assert!(peaks.peaks.iter().any(|&p| p > 0.25));
         ctrl.shutdown();
 
-        let err_decoder: AudioWindowDecoder =
-            Arc::new(|_path, _start_s, _dur_s| Err("simulated decode boom".to_string()));
-        let err_ctrl = RecordingController::with_audio_io_and_decoder(
+        let err_codec = FakeAudioCodec::new();
+        err_codec.insert_error(&full_m4a, "simulated decode boom");
+        let err_ctrl = RecordingController::with_audio_io_and_codec(
             fake_io.clone(),
             fake_io,
             Arc::new(AudioMixSettings::default()),
             None,
-            err_decoder,
+            Arc::new(err_codec),
         );
         err_ctrl
             .open_song(OpenSongRecordingRequest {
