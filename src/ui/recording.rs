@@ -1692,7 +1692,7 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
         }
     };
     if let Some(song) = switch_info {
-        render_song_info(app, song, true, false, false);
+        render_song_info(app, song, true, false);
     }
     // Default Audio Mix to no_<instrument> when launched via --record
     let preferred_mode = {

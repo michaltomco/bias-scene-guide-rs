@@ -1,4 +1,5 @@
 mod build_player;
+mod channel;
 pub(crate) mod css;
 mod dropdowns;
 mod edit_drawer;
@@ -21,6 +22,7 @@ mod transport;
 mod tuner_view;
 
 use build_player::*;
+use channel::{MainThreadChannel, MainThreadDrain};
 #[allow(unused_imports)] // Loaded via theme::build_app_css in run.rs.
 use css::*;
 use dropdowns::*;
@@ -115,18 +117,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-
-thread_local! {
-    static WATCH_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static INST_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static TIMELINE_WF_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static BIAS_ROUTE_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static REC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static IPC_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static STEM_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static TUNER_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static PRACTICE_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-}
 
 const TIMELINE_PAD: f64 = 5.5;
 const BAR_Y: f64 = 4.0;
@@ -353,21 +343,42 @@ fn has_coord_saved_loops(loops: &[SavedLoop]) -> bool {
         .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
 }
 
-#[derive(Clone, PartialEq)]
-struct LayoutKey {
+#[derive(Clone, Debug, PartialEq)]
+struct LoadedSongState {
     slug: String,
     title: String,
     duration: f64,
     tracks: BTreeMap<String, String>,
 }
 
+impl LoadedSongState {
+    fn from_song(song: &SongInfo) -> Self {
+        Self {
+            slug: song.slug.clone(),
+            title: song.title.clone(),
+            duration: song.duration,
+            tracks: song.tracks.clone(),
+        }
+    }
+}
+
+fn should_switch_song(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool {
+    loaded.is_none_or(|cur| {
+        cur.slug != next.slug
+            || cur.title != next.title
+            || (cur.duration - next.duration).abs() > f64::EPSILON
+            || cur.tracks != next.tracks
+    })
+}
+
 pub struct App {
     win: Window,
     main_loop: glib::MainLoop,
+    channel_drains: Vec<MainThreadDrain>,
     player: MpvPlayer,
     catalog: SongCatalog,
     setup_session: SetupSession,
-    layout: Option<LayoutKey>,
+    loaded_song: Option<LoadedSongState>,
     size: (i32, i32),
 
     bias_state: BiasWinState,
@@ -1180,7 +1191,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     };
 
     if let Some(info) = reload_song_opt {
-        render_song_info(app, info, true, true, false);
+        render_song_info(app, info, true, true);
         let a = app.borrow();
         if let Some(ref ab) = a.auto_btn {
             ab.set_sensitive(auto_btn_sensitive);
@@ -1740,6 +1751,9 @@ fn refresh_player_widgets(a: &App) {
     if let Some(ref ai) = a.auto_icon {
         ai.set_active(auto_on);
     }
+    if let Some(ref btn) = a.songs_btn {
+        kit::set_button_label(btn, &song.title);
+    }
     if let Some(ref tc) = a.time_cur {
         tc.set_text(&fmt_time(a.display_pos()));
     }
@@ -1788,16 +1802,9 @@ fn render_song_info(
     song: SongInfo,
     bank_changed: bool,
     preset_changed: bool,
-    force_rebuild: bool,
 ) {
-    let lkey = LayoutKey {
-        slug: song.slug.clone(),
-        title: song.title.clone(),
-        duration: song.duration,
-        tracks: song.tracks.clone(),
-    };
-    let same_layout = !force_rebuild && app.borrow().layout.as_ref() == Some(&lkey);
-    if !same_layout {
+    let is_song_switch = should_switch_song(app.borrow().loaded_song.as_ref(), &song);
+    if is_song_switch {
         let follow = {
             let mut a = app.borrow_mut();
             let snapshot = SongSnapshot {
@@ -1841,7 +1848,7 @@ fn render_song_info(
         };
         run_playback_followups(app, follow);
     }
-    if same_layout {
+    if !is_song_switch {
         let (songs_op, edit_op, loop_op, tabs_op) = {
             let mut a = app.borrow_mut();
             set_edit_error(&a, None);
@@ -1931,7 +1938,7 @@ fn render_song_info(
         a.dropdowns.force_close_all()
     };
     execute_dropdown_plan(app, close_plan);
-    let init_card_w = {
+    {
         let mut a = app.borrow_mut();
         set_edit_error(&a, None);
         a.anim_active = false;
@@ -1941,12 +1948,30 @@ fn render_song_info(
         if let Some(sm) = a.setup_session.song_mut() {
             *sm = song.clone();
         }
+        a.player
+            .load_song(&song.slug, song.tracks.clone(), song.duration);
+        let snap = a.player.snapshot();
+        let vol = a.player.volume();
+        let muted = a.player.muted();
+        let transpose = a.player.transpose();
+        a.playback_coord.handle(PlaybackIntent::SyncPlayerInit {
+            pos_s: snap.pos,
+            duration_s: song.duration,
+            playing: snap.playing,
+            mix_mode: snap.mode,
+            volume: vol,
+            muted,
+            transpose,
+        });
         refresh_edit_set_bar(&a);
         let _ = a.dropdowns.close_overlay(OverlayId::Songs);
         a.songs_expand = None;
         a.player.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         if let Some(ref tc) = a.tab_canvas {
             tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
+        }
+        if let Some(ref te) = a.transpose_entry {
+            te.set_text(&format_transpose_semitones(crate::mpv::DEFAULT_TRANSPOSE));
         }
         a.saved_loops = song.loops.clone();
         a.dropdowns.set_tabs_open(false);
@@ -1967,8 +1992,23 @@ fn render_song_info(
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
         a.dragging = false;
-        a.card_width.clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W)
-    };
+        a.loaded_song = Some(LoadedSongState::from_song(&song));
+        load_song_tabs_state(&mut a, false);
+        refresh_player_widgets(&a);
+        refresh_bias_btn(&a);
+        refresh_recall_ui(&a);
+    }
+    rebuild_scene_semaphore(app);
+    set_tabs_open(app, true);
+}
+
+/// Constructs the persistent GTK window shell, header, player strip, drawers,
+/// overlays, and Hover Help card exactly once at startup.
+pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
+    let init_card_w = app
+        .borrow()
+        .card_width
+        .clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W);
     let init_card_h = app
         .borrow()
         .card_height
@@ -1984,7 +2024,7 @@ fn render_song_info(
     let songs_btn = Button::new();
     kit::add_class(&songs_btn, kit::UiClass::BtnGhost);
     let songs_title_lbl = Label::builder()
-        .label(&song.title)
+        .label("Songs")
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .max_width_chars(32)
         .build();
@@ -2464,7 +2504,7 @@ fn render_song_info(
     songs_sheet.set_footer_visible(true);
     let songs_drawer = songs_sheet.root.clone();
 
-    let player_ov = build_player(app, &song, &practice_hub_btn, &recall_pill);
+    let player_ov = build_player(app, &practice_hub_btn, &recall_pill);
     player_ov.set_vexpand(true);
     root_box.append(&player_ov);
 
@@ -2595,15 +2635,11 @@ fn render_song_info(
         };
         sync_songs_dialog_tab_visibility(&a);
         refresh_songs_add_btn(&a);
-        a.layout = Some(lkey);
         a.size = (init_card_w, init_card_h);
-        load_song_tabs_state(&mut a, false);
         refresh_bias_btn(&a);
         refresh_recall_ui(&a);
         a.win.set_child(Some(&card_overlay));
     }
-    rebuild_scene_semaphore(app);
-    set_tabs_open(app, true);
 }
 
 #[cfg(test)]
@@ -2659,6 +2695,58 @@ fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metron
 mod tests {
     use super::*;
     use crate::song_catalog::LoopCoord;
+
+    #[test]
+    fn test_should_switch_song_distinguishes_switch_from_metadata_refresh() {
+        let mut tracks = BTreeMap::new();
+        tracks.insert("full".to_string(), "/tmp/full.mp3".to_string());
+        let song_a = SongInfo {
+            slug: "song-a".to_string(),
+            title: "Song A".to_string(),
+            duration: 180.0,
+            tracks,
+            timelines: song_catalog::Timelines::default(),
+            default_inst: "bass".to_string(),
+            linked: song_catalog::LinkedPresets::default(),
+            preset_sets: Vec::new(),
+            loops: Vec::new(),
+            tabs: song_catalog::TabsCfg::default(),
+        };
+        assert!(
+            should_switch_song(None, &song_a),
+            "initial load into persistent shell must switch"
+        );
+        let loaded = LoadedSongState::from_song(&song_a);
+        assert!(
+            !should_switch_song(Some(&loaded), &song_a),
+            "identical song shell state must refresh in place"
+        );
+
+        let mut song_a_meta = song_a.clone();
+        song_a_meta.default_inst = "guitar".to_string();
+        assert!(
+            !should_switch_song(Some(&loaded), &song_a_meta),
+            "metadata-only change must not trigger song switch reset"
+        );
+
+        let mut song_b = song_a.clone();
+        song_b.slug = "song-b".to_string();
+        assert!(should_switch_song(Some(&loaded), &song_b));
+
+        let mut song_a_renamed = song_a.clone();
+        song_a_renamed.title = "Song A (Remastered)".to_string();
+        assert!(should_switch_song(Some(&loaded), &song_a_renamed));
+
+        let mut song_a_dur = song_a.clone();
+        song_a_dur.duration = 185.0;
+        assert!(should_switch_song(Some(&loaded), &song_a_dur));
+
+        let mut song_a_tracks = song_a;
+        song_a_tracks
+            .tracks
+            .insert("no_bass".to_string(), "/tmp/no_bass.mp3".to_string());
+        assert!(should_switch_song(Some(&loaded), &song_a_tracks));
+    }
 
     #[test]
     fn test_resolve_timeline_loop_brackets() {

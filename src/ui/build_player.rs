@@ -408,26 +408,11 @@ fn build_compact_overflow_popover(
 
 pub(super) fn build_player(
     app: &Rc<RefCell<App>>,
-    song: &SongInfo,
     practice_hub_btn: &Button,
     recall_pill: &Button,
 ) -> Overlay {
     let player = app.borrow().player.clone();
     let ctx = app.borrow().kit_ctx();
-    player.load_song(&song.slug, song.tracks.clone(), song.duration);
-    {
-        let mut a = app.borrow_mut();
-        let snap = player.snapshot();
-        a.playback_coord.handle(PlaybackIntent::SyncPlayerInit {
-            pos_s: snap.pos,
-            duration_s: song.duration,
-            playing: snap.playing,
-            mix_mode: snap.mode,
-            volume: player.volume(),
-            muted: player.muted(),
-            transpose: player.transpose(),
-        });
-    }
 
     let panel = gtk4::Box::new(Orientation::Vertical, 6);
     kit::add_class(&panel, kit::UiClass::PlayerStrip);
@@ -454,7 +439,7 @@ pub(super) fn build_player(
         kit::set_state(&b, kit::UiState::Compact, is_compact);
         b.set_focusable(false);
         b.set_focus_on_click(false);
-        b.set_sensitive(song.tracks.contains_key(mk));
+        b.set_sensitive(false);
         kit::set_state(&b, kit::UiState::Active, mk == app.borrow().pb().mix_mode);
         let icon = DrawingArea::new();
         icon.set_content_width(22);
@@ -499,8 +484,12 @@ pub(super) fn build_player(
         );
         let app_m = app.clone();
         let mk_m = mk.to_string();
-        let has_t = song.tracks.contains_key(mk);
         b.connect_clicked(move |_| {
+            let has_t = app_m
+                .borrow()
+                .setup_session
+                .song()
+                .is_some_and(|s| s.tracks.contains_key(&mk_m));
             if !has_t {
                 return;
             }
@@ -632,10 +621,7 @@ pub(super) fn build_player(
     kit::set_tone(&count_in_lbl, kit::Tone::Accent);
     count_in_lbl.set_valign(Align::Center);
     count_in_lbl.set_visible(false);
-    let time_tot = Label::builder()
-        .label(fmt_time(song.duration))
-        .xalign(1.0)
-        .build();
+    let time_tot = Label::builder().label("0:00").xalign(1.0).build();
     kit::add_class(&time_tot, kit::UiClass::TextMono);
     meta.set_start_widget(Some(&time_cur));
     meta.set_center_widget(Some(&count_in_lbl));
@@ -859,7 +845,19 @@ pub(super) fn build_player(
         let win = app_ta.borrow().win.clone();
         RootExt::set_focus(&win, None::<&Widget>);
     });
-    let transpose_song_slug = song.slug.clone();
+    let transpose_focus_slug: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let tr_focus_in = EventControllerFocus::new();
+    let app_tfi = app.clone();
+    let slug_tfi = transpose_focus_slug.clone();
+    tr_focus_in.connect_enter(move |_| {
+        *slug_tfi.borrow_mut() = app_tfi
+            .borrow()
+            .setup_session
+            .song()
+            .map(|s| s.slug.clone());
+    });
+    transpose_entry.add_controller(tr_focus_in);
+    let slug_tfl = transpose_focus_slug;
     connect_dropdown_entry_focus_leave(
         &transpose_entry,
         app,
@@ -867,11 +865,14 @@ pub(super) fn build_player(
         move |app_c, txt| {
             let should_commit = {
                 let a = app_c.borrow();
-                should_commit_transpose_focus_leave(
-                    a.dropdowns.is_open(OverlayId::Sound),
-                    a.setup_session.song().map(|s| s.slug.as_str()),
-                    &transpose_song_slug,
-                )
+                let focus_slug = slug_tfl.borrow();
+                focus_slug.as_deref().is_some_and(|slug| {
+                    should_commit_transpose_focus_leave(
+                        a.dropdowns.is_open(OverlayId::Sound),
+                        a.setup_session.song().map(|s| s.slug.as_str()),
+                        slug,
+                    )
+                })
             };
             if should_commit {
                 commit_transpose_entry(app_c, txt);
