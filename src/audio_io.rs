@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
@@ -15,9 +16,34 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHUNK_FRAMES: usize = 768; // 16 ms at 48 kHz
 pub const LOW_LATENCY_PIPE_SZ_BYTES: i32 = 4096; // 10.67 ms max stereo f32 pipe buffer
+pub const BIAS_STREAM_NAME: &str = "BIAS FX 2_x64";
+pub const MAX_INSTRUMENT_PCT: f64 = 150.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioSinkInfo {
+    pub index: u32,
+    pub name: String,
+    pub description: String,
+    pub is_focusrite: bool,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InstrumentVolume {
+    pub percent: f64,
+    pub muted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InstrumentAudioState {
+    Unavailable,
+    Available { id: u32, volume: InstrumentVolume },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlaybackProfile {
@@ -188,6 +214,10 @@ pub trait PipeWireGraph: Send + Sync {
     fn connect_link(&self, src: &str, dst: &str) -> Result<(), String>;
     fn disconnect_link(&self, src: &str, dst: &str) -> Result<(), String>;
 
+    fn supports_link_routing(&self) -> bool {
+        true
+    }
+
     fn find_di_input_port(&self, override_port: &str) -> Result<String, String> {
         let out_ports = self.list_output_ports()?;
         let refs: Vec<&str> = out_ports.iter().map(String::as_str).collect();
@@ -212,6 +242,254 @@ pub trait PipeWireGraph: Send + Sync {
         let ins = self.list_input_ports().unwrap_or_default();
         outs.iter().chain(ins.iter()).any(|p| is_reamp_port(p))
     }
+}
+
+pub trait AudioSinkControl: Send + Sync {
+    fn list_sinks(&self) -> Result<Vec<AudioSinkInfo>, String>;
+    fn query_default_sink(&self) -> Option<String>;
+    fn set_default_sink(&self, sink_name: &str) -> Result<(), String>;
+}
+
+pub trait InstrumentAudio: Send + Sync {
+    fn query_bias_audio(&self) -> InstrumentAudioState;
+    fn set_stream_volume(&self, id: u32, pct: f64) -> Result<(), String>;
+    fn set_stream_mute(&self, id: u32, muted: bool) -> Result<(), String>;
+
+    fn is_bias_process_running(&self) -> bool {
+        matches!(
+            self.query_bias_audio(),
+            InstrumentAudioState::Available { .. }
+        )
+    }
+}
+
+/// Unified platform audio seam covering PCM I/O, sink enumeration/routing,
+/// and BIAS FX 2 stream volume/mute.
+pub trait PlatformAudio:
+    AudioCapture + AudioPlayback + PipeWireGraph + AudioSinkControl + InstrumentAudio
+{
+}
+
+impl<T> PlatformAudio for T where
+    T: AudioCapture + AudioPlayback + PipeWireGraph + AudioSinkControl + InstrumentAudio
+{
+}
+
+pub fn is_focusrite_name(name_or_desc: &str) -> bool {
+    let lower = name_or_desc.to_ascii_lowercase();
+    lower.contains("scarlett") || lower.contains("focusrite")
+}
+
+pub fn short_sink_label(sink: &AudioSinkInfo) -> String {
+    if sink.is_focusrite || is_focusrite_name(&sink.name) || is_focusrite_name(&sink.description) {
+        if sink.description.contains("2i2") || sink.name.contains("2i2") {
+            return "Focusrite Scarlett".to_string();
+        }
+        return "Focusrite".to_string();
+    }
+
+    let desc = sink.description.trim();
+    if let (Some(open), Some(close)) = (desc.rfind('['), desc.rfind(']'))
+        && close > open + 1
+    {
+        let bracketed = desc[open + 1..close].trim();
+        if !bracketed.is_empty() {
+            if desc.to_ascii_lowercase().contains("hdmi")
+                || sink.name.to_ascii_lowercase().contains("hdmi")
+            {
+                return format!("HDMI ({bracketed})");
+            }
+            return bracketed.to_string();
+        }
+    }
+
+    let lower_name = sink.name.to_ascii_lowercase();
+    let lower_desc = desc.to_ascii_lowercase();
+    if lower_desc.contains("kef") || lower_name.contains("kef") {
+        let cleaned = desc
+            .replace("Analog Stereo", "")
+            .replace("Digital Stereo", "")
+            .trim()
+            .to_string();
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+        return "KEF LSX II LT".to_string();
+    }
+
+    if lower_name.contains("iec958")
+        || lower_desc.contains("iec958")
+        || lower_desc.contains("s/pdif")
+    {
+        return "Digital (IEC958)".to_string();
+    }
+
+    let mut label = if desc.is_empty() {
+        sink.name.clone()
+    } else {
+        desc.to_string()
+    };
+    for noise in [
+        "High Definition Audio Controller",
+        "Digital Stereo (HDMI)",
+        "Digital Stereo (IEC958)",
+        "Digital Stereo",
+        "Analog Stereo",
+        "Headphones / Line 1-2",
+    ] {
+        label = label.replace(noise, "");
+    }
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        sink.name.clone()
+    } else {
+        collapsed
+    }
+}
+
+pub fn parse_pactl_sinks_json(json_str: &str, default_sink: &str) -> Vec<AudioSinkInfo> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json_str) else {
+        return Vec::new();
+    };
+    let default_trimmed = default_sink.trim();
+    let mut sinks = Vec::new();
+
+    for item in items {
+        let Some(name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let ports = item
+            .get("ports")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if !ports.is_empty()
+            && ports
+                .iter()
+                .all(|p| p.get("availability").and_then(Value::as_str) == Some("not available"))
+        {
+            continue;
+        }
+
+        let index = item.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                item.get("properties")
+                    .and_then(|props| props.get("device.description"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or(name)
+            .to_string();
+        let is_focusrite = is_focusrite_name(name) || is_focusrite_name(&description);
+        let is_default = !default_trimmed.is_empty() && name == default_trimmed;
+
+        sinks.push(AudioSinkInfo {
+            index,
+            name: name.to_string(),
+            description,
+            is_focusrite,
+            is_default,
+        });
+    }
+
+    sinks.sort_by(|a, b| {
+        b.is_focusrite
+            .cmp(&a.is_focusrite)
+            .then_with(|| b.is_default.cmp(&a.is_default))
+            .then_with(|| {
+                short_sink_label(a)
+                    .to_ascii_lowercase()
+                    .cmp(&short_sink_label(b).to_ascii_lowercase())
+            })
+    });
+    sinks
+}
+
+fn strip_tree_prefix(line: &str) -> &str {
+    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─'))
+}
+
+pub fn find_stream_id(wpctl_status: &str, stream_name: &str) -> Option<u32> {
+    let mut in_audio = false;
+    let mut in_streams = false;
+    for raw_line in wpctl_status.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !raw_line.starts_with(char::is_whitespace)
+            && !matches!(trimmed.chars().next(), Some('│' | '├' | '└'))
+        {
+            in_audio = trimmed == "Audio";
+            in_streams = false;
+            continue;
+        }
+        if !in_audio {
+            continue;
+        }
+        let body = strip_tree_prefix(raw_line).trim();
+        if body.ends_with(':') {
+            in_streams = body == "Streams:";
+            continue;
+        }
+        if !in_streams {
+            continue;
+        }
+        let entry = body.strip_prefix('*').map(str::trim_start).unwrap_or(body);
+        let Some((id_str, rest)) = entry.split_once('.') else {
+            continue;
+        };
+        let Ok(id) = id_str.trim().parse::<u32>() else {
+            continue;
+        };
+        let name = rest.split(" [").next().unwrap_or(rest).trim();
+        if name == stream_name {
+            return Some(id);
+        }
+    }
+    None
+}
+
+pub fn clamp_instrument_pct(pct: f64) -> f64 {
+    if !pct.is_finite() {
+        0.0
+    } else {
+        pct.clamp(0.0, MAX_INSTRUMENT_PCT)
+    }
+}
+
+pub fn parse_volume(wpctl_get_volume: &str) -> Option<InstrumentVolume> {
+    let rest = wpctl_get_volume.trim().strip_prefix("Volume:")?.trim();
+    let num_str = rest.split_whitespace().next()?;
+    let linear = num_str.parse::<f64>().ok()?;
+    if !linear.is_finite() {
+        return None;
+    }
+    let percent = clamp_instrument_pct((linear * 100.0).round());
+    let muted = rest.contains("[MUTED]");
+    Some(InstrumentVolume { percent, muted })
+}
+
+pub fn parse_instrument_state(
+    wpctl_status: &str,
+    wpctl_get_volume: Option<&str>,
+) -> InstrumentAudioState {
+    let Some(id) = find_stream_id(wpctl_status, BIAS_STREAM_NAME) else {
+        return InstrumentAudioState::Unavailable;
+    };
+    let Some(vol_out) = wpctl_get_volume else {
+        return InstrumentAudioState::Unavailable;
+    };
+    let Some(volume) = parse_volume(vol_out) else {
+        return InstrumentAudioState::Unavailable;
+    };
+    InstrumentAudioState::Available { id, volume }
+}
+
+pub fn format_wpctl_volume(pct: f64) -> String {
+    format!("{:.2}", clamp_instrument_pct(pct) / 100.0)
 }
 
 pub fn discover_bias_ports(out_ports: &[&str]) -> BiasPortStatus {
@@ -741,6 +1019,15 @@ struct FakeState {
     output_ports: Vec<String>,
     input_ports: Vec<String>,
     links: HashSet<(String, String)>,
+    sinks: Vec<AudioSinkInfo>,
+    default_sink: Option<String>,
+    bias_audio_state: InstrumentAudioState,
+    bias_process_running: Option<bool>,
+    query_bias_audio_calls: usize,
+    volume_calls: Vec<(u32, f64)>,
+    mute_calls: Vec<(u32, bool)>,
+    fail_next_set_volume: Option<String>,
+    fail_next_set_mute: Option<String>,
 }
 
 #[derive(Clone)]
@@ -772,6 +1059,15 @@ impl FakeAudioIo {
                 output_ports,
                 input_ports: Vec::new(),
                 links: HashSet::new(),
+                sinks: Vec::new(),
+                default_sink: None,
+                bias_audio_state: InstrumentAudioState::Unavailable,
+                bias_process_running: None,
+                query_bias_audio_calls: 0,
+                volume_calls: Vec::new(),
+                mute_calls: Vec::new(),
+                fail_next_set_volume: None,
+                fail_next_set_mute: None,
             })),
             seq: Arc::new(AtomicU64::new(1)),
         }
@@ -852,6 +1148,46 @@ impl FakeAudioIo {
 
     pub fn links(&self) -> HashSet<(String, String)> {
         self.state.lock().unwrap().links.clone()
+    }
+
+    pub fn set_sinks(&self, sinks: Vec<AudioSinkInfo>) {
+        self.state.lock().unwrap().sinks = sinks;
+    }
+
+    pub fn set_default_sink_state(&self, sink: Option<String>) {
+        self.state.lock().unwrap().default_sink = sink;
+    }
+
+    pub fn default_sink(&self) -> Option<String> {
+        self.state.lock().unwrap().default_sink.clone()
+    }
+
+    pub fn set_bias_audio_state(&self, state: InstrumentAudioState) {
+        self.state.lock().unwrap().bias_audio_state = state;
+    }
+
+    pub fn set_bias_process_running(&self, running: Option<bool>) {
+        self.state.lock().unwrap().bias_process_running = running;
+    }
+
+    pub fn query_bias_audio_calls(&self) -> usize {
+        self.state.lock().unwrap().query_bias_audio_calls
+    }
+
+    pub fn volume_calls(&self) -> Vec<(u32, f64)> {
+        self.state.lock().unwrap().volume_calls.clone()
+    }
+
+    pub fn mute_calls(&self) -> Vec<(u32, bool)> {
+        self.state.lock().unwrap().mute_calls.clone()
+    }
+
+    pub fn fail_next_set_volume(&self, err: impl Into<String>) {
+        self.state.lock().unwrap().fail_next_set_volume = Some(err.into());
+    }
+
+    pub fn fail_next_set_mute(&self, err: impl Into<String>) {
+        self.state.lock().unwrap().fail_next_set_mute = Some(err.into());
     }
 
     pub fn open_capture_count(&self) -> usize {
@@ -1058,6 +1394,81 @@ impl PipeWireGraph for FakeAudioIo {
             .links
             .remove(&(src.to_string(), dst.to_string()));
         Ok(())
+    }
+}
+
+impl AudioSinkControl for FakeAudioIo {
+    fn list_sinks(&self) -> Result<Vec<AudioSinkInfo>, String> {
+        Ok(self.state.lock().unwrap().sinks.clone())
+    }
+
+    fn query_default_sink(&self) -> Option<String> {
+        self.state.lock().unwrap().default_sink.clone()
+    }
+
+    fn set_default_sink(&self, sink_name: &str) -> Result<(), String> {
+        let target = sink_name.trim();
+        if target.is_empty() {
+            return Err("empty sink name".to_string());
+        }
+        let mut st = self.state.lock().unwrap();
+        st.default_sink = Some(target.to_string());
+        for s in &mut st.sinks {
+            s.is_default = s.name == target;
+        }
+        Ok(())
+    }
+}
+
+impl InstrumentAudio for FakeAudioIo {
+    fn query_bias_audio(&self) -> InstrumentAudioState {
+        let mut st = self.state.lock().unwrap();
+        st.query_bias_audio_calls += 1;
+        st.bias_audio_state
+    }
+
+    fn set_stream_volume(&self, id: u32, pct: f64) -> Result<(), String> {
+        let mut st = self.state.lock().unwrap();
+        let clamped = clamp_instrument_pct(pct);
+        st.volume_calls.push((id, clamped));
+        if let Some(err) = st.fail_next_set_volume.take() {
+            return Err(err);
+        }
+        if let InstrumentAudioState::Available {
+            id: cur_id,
+            ref mut volume,
+        } = st.bias_audio_state
+            && cur_id == id
+        {
+            volume.percent = clamped;
+            return Ok(());
+        }
+        Err(format!("stream {id} not found"))
+    }
+
+    fn set_stream_mute(&self, id: u32, muted: bool) -> Result<(), String> {
+        let mut st = self.state.lock().unwrap();
+        st.mute_calls.push((id, muted));
+        if let Some(err) = st.fail_next_set_mute.take() {
+            return Err(err);
+        }
+        if let InstrumentAudioState::Available {
+            id: cur_id,
+            ref mut volume,
+        } = st.bias_audio_state
+            && cur_id == id
+        {
+            volume.muted = muted;
+            return Ok(());
+        }
+        Err(format!("stream {id} not found"))
+    }
+
+    fn is_bias_process_running(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        st.bias_process_running.unwrap_or_else(|| {
+            matches!(st.bias_audio_state, InstrumentAudioState::Available { .. })
+        })
     }
 }
 
@@ -1396,6 +1807,108 @@ impl PipeWireGraph for PipeWireAudioIo {
 }
 
 #[cfg(unix)]
+impl AudioSinkControl for PipeWireAudioIo {
+    fn list_sinks(&self) -> Result<Vec<AudioSinkInfo>, String> {
+        let out = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["-f", "json", "list", "sinks"])
+            .output()
+            .map_err(|e| format!("failed to run pactl: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("pactl list sinks failed: {}", stderr.trim()));
+        }
+        let json_str = String::from_utf8_lossy(&out.stdout);
+        let default_sink = self.query_default_sink().unwrap_or_default();
+        Ok(parse_pactl_sinks_json(&json_str, &default_sink))
+    }
+
+    fn query_default_sink(&self) -> Option<String> {
+        let out = Command::new("pactl")
+            .arg("get-default-sink")
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if name.is_empty() { None } else { Some(name) }
+    }
+
+    fn set_default_sink(&self, sink_name: &str) -> Result<(), String> {
+        let target = sink_name.trim();
+        if target.is_empty() {
+            return Err("empty sink name".to_string());
+        }
+        let out = Command::new("pactl")
+            .args(["set-default-sink", target])
+            .output()
+            .map_err(|e| format!("failed to run pactl: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "pactl set-default-sink {} failed: {}",
+                target,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+}
+
+#[cfg(unix)]
+impl InstrumentAudio for PipeWireAudioIo {
+    fn query_bias_audio(&self) -> InstrumentAudioState {
+        let Ok(status_out) = Command::new("wpctl").arg("status").output() else {
+            return InstrumentAudioState::Unavailable;
+        };
+        if !status_out.status.success() {
+            return InstrumentAudioState::Unavailable;
+        }
+        let status_txt = String::from_utf8_lossy(&status_out.stdout);
+        let Some(id) = find_stream_id(&status_txt, BIAS_STREAM_NAME) else {
+            return InstrumentAudioState::Unavailable;
+        };
+        let Ok(vol_out) = Command::new("wpctl")
+            .args(["get-volume", &id.to_string()])
+            .output()
+        else {
+            return InstrumentAudioState::Unavailable;
+        };
+        if !vol_out.status.success() {
+            return InstrumentAudioState::Unavailable;
+        }
+        let vol_txt = String::from_utf8_lossy(&vol_out.stdout);
+        parse_instrument_state(&status_txt, Some(&vol_txt))
+    }
+
+    fn set_stream_volume(&self, id: u32, pct: f64) -> Result<(), String> {
+        let out = Command::new("wpctl")
+            .args(["set-volume", &id.to_string(), &format_wpctl_volume(pct)])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    fn set_stream_mute(&self, id: u32, muted: bool) -> Result<(), String> {
+        let flag = if muted { "1" } else { "0" };
+        let out = Command::new("wpctl")
+            .args(["set-mute", &id.to_string(), flag])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+}
+
+#[cfg(unix)]
 struct PipeWirePlaybackStream {
     stdin: Option<ChildStdin>,
     child: Option<Child>,
@@ -1513,11 +2026,64 @@ pub use win_audio::{WindowsAudioIo, list_windows_input_devices, list_windows_out
 #[cfg(windows)]
 pub mod win_audio {
     use super::*;
-    use crate::bias_audio::{AudioSinkInfo, is_focusrite_name};
-    use crate::bias_library::find_bias_process_id;
-    use crate::instrument_audio::{self, InstrumentAudioState};
+    use crate::bias_library::{find_bias_process_id, is_bias_process_running};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::collections::VecDeque;
+    use windows::Win32::Media::Audio::{
+        IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+        MMDeviceEnumerator, eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::core::Interface;
+
+    const WINDOWS_ROUTING_UNSUPPORTED: &str =
+        "Switch audio output devices in Windows Sound settings or BIAS FX 2 Audio Settings.";
+
+    fn ensure_com() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+    }
+
+    fn with_bias_session_volume<T>(
+        f: impl FnOnce(u32, &ISimpleAudioVolume) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let target_pid =
+            find_bias_process_id().ok_or_else(|| "BIAS FX 2 is not running".to_string())?;
+        ensure_com();
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| e.to_string())?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .map_err(|e| e.to_string())?;
+            let manager: IAudioSessionManager2 = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| e.to_string())?;
+            let sessions = manager.GetSessionEnumerator().map_err(|e| e.to_string())?;
+            let count = sessions.GetCount().map_err(|e| e.to_string())?;
+            for i in 0..count {
+                let Ok(ctrl) = sessions.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if pid == target_pid
+                    && let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>()
+                {
+                    return f(pid, &vol);
+                }
+            }
+        }
+        Err("Unavailable (ASIO mode or no active WASAPI session)".to_string())
+    }
 
     #[derive(Clone, Default)]
     pub struct WindowsAudioIo;
@@ -2156,13 +2722,90 @@ pub mod win_audio {
         }
 
         fn probe_bias_ports(&self) -> BiasPortStatus {
-            match instrument_audio::query_bias_audio() {
+            match self.query_bias_audio() {
                 InstrumentAudioState::Available { .. } => BiasPortStatus::Ready {
                     out_1: "WASAPI Loopback L".to_string(),
                     out_2: "WASAPI Loopback R".to_string(),
                 },
                 InstrumentAudioState::Unavailable => BiasPortStatus::Unavailable,
             }
+        }
+    }
+
+    impl PipeWireGraph for WindowsAudioIo {
+        fn supports_link_routing(&self) -> bool {
+            false
+        }
+
+        fn list_output_ports(&self) -> Result<Vec<String>, String> {
+            Err(WINDOWS_ROUTING_UNSUPPORTED.to_string())
+        }
+
+        fn list_input_ports(&self) -> Result<Vec<String>, String> {
+            Err(WINDOWS_ROUTING_UNSUPPORTED.to_string())
+        }
+
+        fn list_links(&self) -> Result<HashSet<(String, String)>, String> {
+            Err(WINDOWS_ROUTING_UNSUPPORTED.to_string())
+        }
+
+        fn connect_link(&self, _src: &str, _dst: &str) -> Result<(), String> {
+            Err(WINDOWS_ROUTING_UNSUPPORTED.to_string())
+        }
+
+        fn disconnect_link(&self, _src: &str, _dst: &str) -> Result<(), String> {
+            Err(WINDOWS_ROUTING_UNSUPPORTED.to_string())
+        }
+    }
+
+    impl AudioSinkControl for WindowsAudioIo {
+        fn list_sinks(&self) -> Result<Vec<AudioSinkInfo>, String> {
+            Ok(list_windows_output_devices())
+        }
+
+        fn query_default_sink(&self) -> Option<String> {
+            list_windows_output_devices()
+                .into_iter()
+                .find(|s| s.is_default)
+                .map(|s| s.name)
+        }
+
+        fn set_default_sink(&self, _sink_name: &str) -> Result<(), String> {
+            Err("Switching default Windows audio output from Maple is not supported yet; use Windows Sound settings.".to_string())
+        }
+    }
+
+    impl InstrumentAudio for WindowsAudioIo {
+        fn query_bias_audio(&self) -> InstrumentAudioState {
+            with_bias_session_volume(|pid, vol| unsafe {
+                let level = vol.GetMasterVolume().map_err(|e| e.to_string())?;
+                let muted = vol.GetMute().map_err(|e| e.to_string())?.as_bool();
+                let percent = clamp_instrument_pct((level.clamp(0.0, 1.0) as f64 * 100.0).round());
+                Ok(InstrumentAudioState::Available {
+                    id: pid,
+                    volume: InstrumentVolume { percent, muted },
+                })
+            })
+            .unwrap_or(InstrumentAudioState::Unavailable)
+        }
+
+        fn set_stream_volume(&self, _id: u32, pct: f64) -> Result<(), String> {
+            let level = (clamp_instrument_pct(pct) / 100.0).clamp(0.0, 1.0) as f32;
+            with_bias_session_volume(|_, vol| unsafe {
+                vol.SetMasterVolume(level, std::ptr::null())
+                    .map_err(|e| e.to_string())
+            })
+        }
+
+        fn set_stream_mute(&self, _id: u32, muted: bool) -> Result<(), String> {
+            with_bias_session_volume(|_, vol| unsafe {
+                vol.SetMute(muted, std::ptr::null())
+                    .map_err(|e| e.to_string())
+            })
+        }
+
+        fn is_bias_process_running(&self) -> bool {
+            is_bias_process_running()
         }
     }
 }

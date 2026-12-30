@@ -1,10 +1,13 @@
-use crate::audio_codec::STREAM_CHUNK_FRAMES;
+use crate::audio_codec::{AudioCodec, AudioDecodeSpec, STREAM_CHUNK_FRAMES};
 use crate::audio_io::{AudioPlayback, PlatformAudioIo, PlaybackProfile};
 use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
-use crate::ffmpeg_decoder::{FfmpegDecodeSpec, FfmpegPcmStream};
+use crate::click_audio::{
+    ACCENT_BEAT_GAIN, ClickMixer, MetronomeSound, REGULAR_BEAT_GAIN, SAMPLE_RATE as SR,
+    SOFT_CLAMP_LIMIT, make_click,
+};
+use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
-use crate::rec_audio::{MetronomeSound, SR, make_click};
 use crate::song_catalog::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
@@ -690,79 +693,13 @@ fn onset_envelope_from_rms_energy(energy: &[f32], hop_s: f64) -> Result<(Vec<f32
     Ok((env, hop_s))
 }
 
-fn compute_onset_envelope_flac_fast_path(path: &Path) -> Result<(Vec<f32>, f64), String> {
-    let mut reader = claxon::FlacReader::open(path)
-        .map_err(|e| format!("open FLAC {}: {}", path.display(), e))?;
-    let info = reader.streaminfo();
-    let sr = info.sample_rate.max(1);
-    let hop = ((sr as usize) * ENV_HOP) / SR as usize;
-    let hop = hop.max(64);
-    let hop_s = hop as f64 / sr as f64;
-    let ch = info.channels as usize;
-    let bps = info.bits_per_sample;
-    if ch == 0 || (bps != 16 && bps != 24) {
-        return Err(format!(
-            "Unsupported FLAC format ch={} bps={} in {}",
-            ch,
-            bps,
-            path.display()
-        ));
-    }
-    let scale = 1.0f32 / (1i64 << (bps - 1)) as f32;
-
-    let est_frames = info.samples.unwrap_or(sr as u64 * 240) as usize;
-    let mut energy = Vec::with_capacity(est_frames / hop + 16);
-    let mut acc_sq = 0.0f64;
-    let mut acc_cnt = 0usize;
-
-    let mut blocks = reader.blocks();
-    let mut buf = Vec::new();
-    loop {
-        match blocks.read_next_or_eof(buf) {
-            Ok(Some(block)) => {
-                let len = block.duration() as usize;
-                let c0 = block.channel(0);
-                if ch >= 2 {
-                    let c1 = block.channel(1);
-                    for i in 0..len {
-                        let m = 0.5 * ((c0[i] as f32 * scale) + (c1[i] as f32 * scale)) as f64;
-                        acc_sq += m * m;
-                        acc_cnt += 1;
-                        if acc_cnt == hop {
-                            energy.push((acc_sq / hop as f64).sqrt() as f32);
-                            acc_sq = 0.0;
-                            acc_cnt = 0;
-                        }
-                    }
-                } else {
-                    for &s in &c0[..len] {
-                        let m = (s as f32 * scale) as f64;
-                        acc_sq += m * m;
-                        acc_cnt += 1;
-                        if acc_cnt == hop {
-                            energy.push((acc_sq / hop as f64).sqrt() as f32);
-                            acc_sq = 0.0;
-                            acc_cnt = 0;
-                        }
-                    }
-                }
-                buf = block.into_buffer();
-            }
-            Ok(None) => break,
-            Err(e) => return Err(format!("decode FLAC {}: {}", path.display(), e)),
-        }
-    }
-
-    onset_envelope_from_rms_energy(&energy, hop_s)
-}
-
-fn compute_onset_envelope_via_ffmpeg(path: &Path) -> Result<(Vec<f32>, f64), String> {
-    let mut stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
-        path: path.to_path_buf(),
-        start_s: None,
-        duration_s: None,
-        audio_filter: None,
-    })?;
+/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset
+/// envelope through the unified [`AudioCodec`] PCM stream seam.
+pub fn compute_onset_envelope_with_codec(
+    path: &Path,
+    codec: &dyn AudioCodec,
+) -> Result<(Vec<f32>, f64), String> {
+    let mut stream = codec.open_stream(&AudioDecodeSpec::new(path))?;
     let hop = ENV_HOP;
     let hop_s = hop as f64 / SR as f64;
     let mut energy = Vec::new();
@@ -785,19 +722,10 @@ fn compute_onset_envelope_via_ffmpeg(path: &Path) -> Result<(Vec<f32>, f64), Str
     onset_envelope_from_rms_energy(&energy, hop_s)
 }
 
-/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset envelope.
-/// Uses the native `claxon::FlacReader` fast-path for `.flac` files and falls back to
-/// streaming 48 kHz PCM via `ffmpeg` for non-FLAC formats (`.opus`, `.m4a`, `.mp3`, etc.).
+/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset
+/// envelope using [`SystemAudioCodec`].
 pub fn compute_onset_envelope(path: &Path) -> Result<(Vec<f32>, f64), String> {
-    let is_flac = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"));
-    if is_flac {
-        compute_onset_envelope_flac_fast_path(path)
-    } else {
-        compute_onset_envelope_via_ffmpeg(path)
-    }
+    compute_onset_envelope_with_codec(path, &SystemAudioCodec)
 }
 
 #[inline]
@@ -1073,13 +1001,6 @@ pub struct PlayMetronome {
     state: Arc<Mutex<MetroState>>,
 }
 
-#[derive(Clone, Copy)]
-struct ClickVoice {
-    sound_idx: usize,
-    accent: bool,
-    pos: isize,
-}
-
 impl PlayMetronome {
     pub fn new(player: MpvPlayer, audio_settings: Arc<AudioMixSettings>) -> Self {
         Self::with_audio_io(player, audio_settings, Arc::new(PlatformAudioIo::new()))
@@ -1310,11 +1231,7 @@ impl PlayMetronome {
                     }
                 };
 
-            let click_bank: Vec<(Vec<f32>, Vec<f32>)> = MetronomeSound::ALL
-                .iter()
-                .map(|&s| (make_click(s, true, 0.68), make_click(s, false, 0.58)))
-                .collect();
-            let mut voices: Vec<ClickVoice> = Vec::new();
+            let mut click_mixer = ClickMixer::new();
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
             let mut seen_ci_gen: Option<u64> = None;
@@ -1333,14 +1250,13 @@ impl PlayMetronome {
 
                 if let Some((ci_gen, plan, silent_elapsed)) = ci_opt {
                     if seen_ci_gen != Some(ci_gen) {
-                        voices.clear();
+                        click_mixer.clear();
                         stream_pos = None;
                         clock_rate = 1.0;
                         seen_ci_gen = Some(ci_gen);
                     }
 
-                    let cur_sound_idx = (audio_settings.metronome_sound().as_u8() as usize)
-                        .min(click_bank.len().saturating_sub(1));
+                    let cur_sound = audio_settings.metronome_sound();
 
                     if plan.mode == LoopCountInMode::Silent {
                         let speed = crate::mpv::clamp_speed(player.speed());
@@ -1353,13 +1269,12 @@ impl PlayMetronome {
                             active_beats,
                             win_start,
                             win_end,
-                            cur_sound_idx,
-                            &mut voices,
+                            cur_sound,
+                            &mut click_mixer,
                         );
 
                         render_metro_chunk(
-                            &click_bank,
-                            &mut voices,
+                            &mut click_mixer,
                             audio_settings.effective_click_gain(),
                             &mut sample_buf,
                         );
@@ -1390,7 +1305,7 @@ impl PlayMetronome {
                         }
                         if finished {
                             player.resume();
-                            voices.clear();
+                            click_mixer.clear();
                             stream_pos = None;
                             clock_rate = 1.0;
                             seen_ci_gen = None;
@@ -1424,7 +1339,7 @@ impl PlayMetronome {
                         };
                         seen_ci_gen = None;
                         if !keep_running {
-                            voices.clear();
+                            click_mixer.clear();
                             break;
                         }
                         continue;
@@ -1441,20 +1356,19 @@ impl PlayMetronome {
                         speed,
                         &mut stream_pos,
                         &mut clock_rate,
-                        &mut voices,
+                        &mut click_mixer,
                         active_beats,
-                        cur_sound_idx,
+                        cur_sound,
                     );
                     schedule_beats_in_window(
                         active_beats,
                         win_start,
                         win_end,
-                        cur_sound_idx,
-                        &mut voices,
+                        cur_sound,
+                        &mut click_mixer,
                     );
                     render_metro_chunk(
-                        &click_bank,
-                        &mut voices,
+                        &mut click_mixer,
                         audio_settings.effective_click_gain(),
                         &mut sample_buf,
                     );
@@ -1478,8 +1392,7 @@ impl PlayMetronome {
                 let speed = crate::mpv::clamp_speed(snap.speed);
                 let offset_s = audio_settings.metronome_offset_s();
                 let target_pos = audio_now + LOOKAHEAD_S * speed;
-                let cur_sound_idx = (audio_settings.metronome_sound().as_u8() as usize)
-                    .min(click_bank.len().saturating_sub(1));
+                let cur_sound = audio_settings.metronome_sound();
 
                 let (win_start, win_end) = advance_pll_window(
                     target_pos,
@@ -1488,20 +1401,19 @@ impl PlayMetronome {
                     speed,
                     &mut stream_pos,
                     &mut clock_rate,
-                    &mut voices,
+                    &mut click_mixer,
                     active_beats,
-                    cur_sound_idx,
+                    cur_sound,
                 );
                 schedule_beats_in_window(
                     active_beats,
                     win_start - offset_s,
                     win_end - offset_s,
-                    cur_sound_idx,
-                    &mut voices,
+                    cur_sound,
+                    &mut click_mixer,
                 );
                 render_metro_chunk(
-                    &click_bank,
-                    &mut voices,
+                    &mut click_mixer,
                     audio_settings.effective_click_gain(),
                     &mut sample_buf,
                 );
@@ -1525,24 +1437,25 @@ fn advance_pll_window(
     speed: f64,
     stream_pos: &mut Option<f64>,
     clock_rate: &mut f64,
-    voices: &mut Vec<ClickVoice>,
+    click_mixer: &mut ClickMixer,
     beats: &[BeatEvent],
-    cur_sound_idx: usize,
+    cur_sound: MetronomeSound,
 ) -> (f64, f64) {
     let base_speed = crate::mpv::clamp_speed(speed);
     let win = if stream_pos.is_none_or(|sp| (target_pos - sp).abs() > 0.08 * base_speed.max(0.5)) {
-        voices.clear();
+        click_mixer.clear();
         *clock_rate = base_speed;
         let beat_target = target_pos - offset_s;
         let lo_idx = beats.partition_point(|b| b.time_s < beat_target - 0.010);
         if let Some(b) = beats.get(lo_idx)
             && b.time_s <= beat_target + 0.008
         {
-            voices.push(ClickVoice {
-                sound_idx: cur_sound_idx,
-                accent: b.accent,
-                pos: 0,
-            });
+            let gain = if b.accent {
+                ACCENT_BEAT_GAIN
+            } else {
+                REGULAR_BEAT_GAIN
+            };
+            click_mixer.trigger(cur_sound, b.accent, gain);
         }
         (target_pos, target_pos + chunk_s * base_speed)
     } else {
@@ -1595,8 +1508,8 @@ fn schedule_beats_in_window(
     beats: &[BeatEvent],
     win_start: f64,
     win_end: f64,
-    cur_sound_idx: usize,
-    voices: &mut Vec<ClickVoice>,
+    cur_sound: MetronomeSound,
+    click_mixer: &mut ClickMixer,
 ) {
     let span = (win_end - win_start).max(1e-6);
     let mut idx = beats.partition_point(|b| b.time_s < win_start);
@@ -1605,48 +1518,26 @@ fn schedule_beats_in_window(
         let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
         let start_off = (frac * METRO_CHUNK_FRAMES as f64)
             .round()
-            .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64) as isize;
-        voices.push(ClickVoice {
-            sound_idx: cur_sound_idx,
-            accent: b.accent,
-            pos: -start_off,
-        });
+            .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64) as usize;
+        let gain = if b.accent {
+            ACCENT_BEAT_GAIN
+        } else {
+            REGULAR_BEAT_GAIN
+        };
+        click_mixer.trigger_delayed(cur_sound, b.accent, gain, start_off);
         idx += 1;
     }
 }
 
-fn render_metro_chunk(
-    click_bank: &[(Vec<f32>, Vec<f32>)],
-    voices: &mut Vec<ClickVoice>,
-    click_gain: f32,
-    sample_buf: &mut Vec<f32>,
-) {
+fn render_metro_chunk(click_mixer: &mut ClickMixer, click_gain: f32, sample_buf: &mut Vec<f32>) {
     sample_buf.clear();
     for _frame in 0..METRO_CHUNK_FRAMES {
-        let mut sum = 0.0f32;
-        for v in voices.iter_mut() {
-            if v.pos >= 0 {
-                let (hi_click, lo_click) = &click_bank[v.sound_idx];
-                let clk = if v.accent { hi_click } else { lo_click };
-                if (v.pos as usize) < clk.len() {
-                    sum += clk[v.pos as usize] * click_gain;
-                }
-            }
-            v.pos += 1;
-        }
-        let sample = sum.clamp(-0.98, 0.98);
+        let sample = click_mixer
+            .next_sample(click_gain)
+            .clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT);
         sample_buf.push(sample);
         sample_buf.push(sample);
     }
-    voices.retain(|v| {
-        let (hi_click, lo_click) = &click_bank[v.sound_idx];
-        let len = if v.accent {
-            hi_click.len()
-        } else {
-            lo_click.len()
-        } as isize;
-        v.pos < len
-    });
 }
 
 fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
@@ -2353,7 +2244,7 @@ mod tests {
     #[test]
     fn test_advance_pll_window_scales_with_speed() {
         let chunk_s = 0.005;
-        let mut voices = Vec::new();
+        let mut click_mixer = ClickMixer::new();
         for speed in [0.5, 1.5] {
             let mut sp = None;
             let mut rate = 1.0;
@@ -2364,9 +2255,9 @@ mod tests {
                 speed,
                 &mut sp,
                 &mut rate,
-                &mut voices,
+                &mut click_mixer,
                 &[],
-                0,
+                MetronomeSound::Woodblock,
             );
             assert!((s0 - 10.0).abs() < 1e-9);
             assert!(((e0 - s0) - chunk_s * speed).abs() < 1e-9);
@@ -2380,9 +2271,9 @@ mod tests {
                 speed,
                 &mut sp,
                 &mut rate,
-                &mut voices,
+                &mut click_mixer,
                 &[],
-                0,
+                MetronomeSound::Woodblock,
             );
             assert!((s1 - e0).abs() < 1e-9);
             assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);
@@ -2746,5 +2637,27 @@ sys.stdout.buffer.flush()
         });
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compute_onset_envelope_consumes_unified_audio_codec_seam() {
+        let codec = crate::audio_codec::FakeAudioCodec::new();
+        let path = Path::new("virtual/drums.opus");
+        let frames = SR as usize * 2;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = if (i % 24_000) < 480 { 0.8f32 } else { 0.0 };
+            pcm.push(v);
+            pcm.push(v);
+        }
+        codec.insert_stereo_track(path, pcm, SR);
+        let (env, hop_s) =
+            compute_onset_envelope_with_codec(path, &codec).expect("onset via FakeAudioCodec");
+        assert!((hop_s - 0.01).abs() < 1e-6);
+        assert_eq!(env.len(), 200);
+        let max_peak = env.iter().copied().fold(0.0f32, f32::max);
+        assert!(max_peak > 0.99);
+        assert_eq!(codec.opened_specs().len(), 1);
+        assert_eq!(codec.opened_specs()[0].path, path);
     }
 }

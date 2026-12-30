@@ -4,7 +4,7 @@
 //! `scripts/check-guardrails`). All DSP uses deterministic radix-2 FFTs,
 //! zero randomness, and reuses `crate::gp_parser` + `crate::audio_codec`.
 
-use crate::audio_codec::{FlacStereoStream, SAMPLE_RATE};
+use crate::audio_codec::{AudioCodec, AudioDecodeSpec, SAMPLE_RATE};
 use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabPart, TabScore};
 use crate::song_catalog::SongCatalog;
 use crate::util;
@@ -475,8 +475,8 @@ pub fn extract_channel_features_from_mono(
     AudioChannelFeatures { onset, chroma }
 }
 
-fn read_flac_mono_f64(path: &Path) -> Result<Vec<f64>, String> {
-    let mut stream = FlacStereoStream::open(path, 0.0, 0.0)?;
+fn read_track_mono_f64(path: &Path, codec: &dyn AudioCodec) -> Result<Vec<f64>, String> {
+    let mut stream = codec.open_stream(&AudioDecodeSpec::new(path))?;
     let mut mono = Vec::new();
     while let Some(chunk) = stream.next_chunk(4096)? {
         mono.reserve(chunk.len() / 2);
@@ -487,9 +487,11 @@ fn read_flac_mono_f64(path: &Path) -> Result<Vec<f64>, String> {
     Ok(mono)
 }
 
-/// Extract audio features from all available stems in `tracks`.
-pub fn extract_audio_features_from_tracks(
+/// Extract audio features from all available Audio Mixes in `tracks` using the
+/// unified [`AudioCodec`] seam (supporting lossless FLAC, WAV, and lossy Song Bundles).
+pub fn extract_audio_features_from_tracks_with_codec(
     tracks: &BTreeMap<String, PathBuf>,
+    codec: &dyn AudioCodec,
 ) -> Result<AudioFeatures, String> {
     let mut out = AudioFeatures::default();
     let specs: [(&str, Option<ChromaBand>); 4] = [
@@ -505,7 +507,7 @@ pub fn extract_audio_features_from_tracks(
         if !path.is_file() {
             continue;
         }
-        let mono = read_flac_mono_f64(path)?;
+        let mono = read_track_mono_f64(path, codec)?;
         let dur_s = mono.len() as f64 / SAMPLE_RATE as f64;
         if dur_s > out.duration_s {
             out.duration_s = dur_s;
@@ -520,7 +522,7 @@ pub fn extract_audio_features_from_tracks(
         }
     }
     if out.full.is_none() && out.drums.is_none() && out.bass.is_none() && out.guitar.is_none() {
-        return Err("No readable 48 kHz FLAC tracks found for Song".to_string());
+        return Err("No readable Audio Mix tracks found for Song".to_string());
     }
     Ok(out)
 }
@@ -1990,7 +1992,10 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
     };
 
     let base_slots = gp_parser::build_playback_slots(&score);
-    let audio = match extract_audio_features_from_tracks(&tracks) {
+    let audio = match extract_audio_features_from_tracks_with_codec(
+        &tracks,
+        &crate::ffmpeg_decoder::SystemAudioCodec,
+    ) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("error: {e}");
@@ -2458,5 +2463,49 @@ mod tests {
             err.contains("Usage: maple tab-sync"),
             "expected maple usage, got: {err}"
         );
+    }
+
+    #[test]
+    fn extract_audio_features_decodes_lossless_and_lossy_via_audio_codec() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maple-tab-sync-codec-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let flac_path = dir.join("full.flac");
+        let opus_path = dir.join("drums.opus");
+        std::fs::write(&flac_path, b"placeholder").expect("write flac placeholder");
+        std::fs::write(&opus_path, b"placeholder").expect("write opus placeholder");
+
+        let frames = SAMPLE_RATE as usize; // 1.0s
+        let mut stereo = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = if (i % 12_000) < 240 { 0.8f32 } else { 0.0 };
+            stereo.push(v);
+            stereo.push(v);
+        }
+        let fake = crate::audio_codec::FakeAudioCodec::new();
+        fake.insert_stereo_track(&flac_path, stereo.clone(), SAMPLE_RATE);
+        fake.insert_stereo_track(&opus_path, stereo, SAMPLE_RATE);
+
+        let mut tracks = BTreeMap::new();
+        tracks.insert("full".to_string(), flac_path.clone());
+        tracks.insert("drums".to_string(), opus_path.clone());
+
+        let feats = extract_audio_features_from_tracks_with_codec(&tracks, &fake)
+            .expect("extract features via FakeAudioCodec");
+        assert!((feats.duration_s - 1.0).abs() < 1e-6);
+        assert!(feats.full.is_some());
+        assert!(feats.drums.is_some());
+        assert_eq!(fake.opened_specs().len(), 2);
+        assert_eq!(fake.opened_specs()[0].path, flac_path);
+        assert_eq!(fake.opened_specs()[1].path, opus_path);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2,6 +2,7 @@
 //!
 //! Zero `gtk4`, `cairo`, `libc`, or `std::process::Command` dependencies.
 
+use crate::audio_codec::{AudioCodec, AudioDecodeSpec};
 use crate::audio_io::{AudioPlayback, CHUNK_FRAMES, PlaybackProfile};
 use crate::recall_buffer::{CHANNELS, RecallExportFormat, SAMPLE_RATE, export_recall_slice};
 use crate::util::{atomic_write_json, read_json_optional};
@@ -734,82 +735,6 @@ pub fn save_lick_catalog(path: &Path, catalog: &LickCatalog) -> Result<(), Strin
         .map_err(|e| format!("Failed to write licks.json {}: {e}", path.display()))
 }
 
-/// Pure-Rust streaming PCM chunk reader yielding 48 kHz interleaved stereo `f32` chunks.
-pub trait PcmChunkReader: Send {
-    fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String>;
-}
-
-/// Platform-independent audio decoder seam for duration probing and 48 kHz stereo PCM decoding.
-pub trait LickAudioDecoder: Send + Sync {
-    fn probe_duration_s(&self, path: &Path) -> Result<f64, String>;
-    fn open_pcm_48k_stereo(&self, path: &Path) -> Result<Box<dyn PcmChunkReader>, String>;
-}
-
-#[cfg(test)]
-type FakeChunksMap = Arc<std::sync::Mutex<HashMap<PathBuf, Result<Vec<Vec<f32>>, String>>>>;
-
-/// Deterministic test double for `LickAudioDecoder`.
-#[cfg(test)]
-#[derive(Clone, Default)]
-pub struct FakeLickAudioDecoder {
-    durations: Arc<std::sync::Mutex<HashMap<PathBuf, Result<f64, String>>>>,
-    chunks: FakeChunksMap,
-    default_duration_s: f64,
-}
-
-#[cfg(test)]
-impl FakeLickAudioDecoder {
-    pub fn with_default_duration(duration_s: f64) -> Self {
-        Self {
-            default_duration_s: duration_s,
-            ..Default::default()
-        }
-    }
-
-    pub fn set_chunks(&self, path: impl AsRef<Path>, chunks: Result<Vec<Vec<f32>>, String>) {
-        self.chunks
-            .lock()
-            .unwrap()
-            .insert(path.as_ref().to_path_buf(), chunks);
-    }
-}
-
-#[cfg(test)]
-struct FakePcmReader {
-    chunks: std::vec::IntoIter<Vec<f32>>,
-}
-
-#[cfg(test)]
-impl PcmChunkReader for FakePcmReader {
-    fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
-        Ok(self.chunks.next())
-    }
-}
-
-#[cfg(test)]
-impl LickAudioDecoder for FakeLickAudioDecoder {
-    fn probe_duration_s(&self, path: &Path) -> Result<f64, String> {
-        self.durations
-            .lock()
-            .unwrap()
-            .get(path)
-            .cloned()
-            .unwrap_or(Ok(self.default_duration_s))
-    }
-
-    fn open_pcm_48k_stereo(&self, path: &Path) -> Result<Box<dyn PcmChunkReader>, String> {
-        match self.chunks.lock().unwrap().get(path).cloned() {
-            Some(Ok(c)) => Ok(Box::new(FakePcmReader {
-                chunks: c.into_iter(),
-            })),
-            Some(Err(e)) => Err(e),
-            None => Ok(Box::new(FakePcmReader {
-                chunks: vec![vec![0.0_f32; CHUNK_FRAMES * 2]].into_iter(),
-            })),
-        }
-    }
-}
-
 /// Copy a local audio file verbatim into `licks_dir` via temp+rename, probe duration,
 /// append a new `Lick`, and atomically persist `licks.json`. Rolls back the copied file
 /// if probing or saving `licks.json` fails.
@@ -818,7 +743,7 @@ pub fn import_local_lick(
     licks_json_path: &Path,
     catalog: &mut LickCatalog,
     source_path: &Path,
-    decoder: &dyn LickAudioDecoder,
+    codec: &dyn AudioCodec,
 ) -> Result<Lick, String> {
     if !source_path.is_file() {
         return Err(format!("Source file not found: {}", source_path.display()));
@@ -857,7 +782,7 @@ pub fn import_local_lick(
         return Err(format!("Failed to finalize copy {}: {e}", dest.display()));
     }
 
-    let duration_s = match decoder.probe_duration_s(&dest) {
+    let duration_s = match codec.probe_duration_s(&dest) {
         Ok(d) if d.is_finite() && d >= 0.0 => d,
         Ok(d) => {
             let _ = fs::remove_file(&dest);
@@ -1168,7 +1093,7 @@ pub fn import_unindexed_files(
     licks_json_path: &Path,
     catalog: &mut LickCatalog,
     files: &[String],
-    decoder: &dyn LickAudioDecoder,
+    codec: &dyn AudioCodec,
 ) -> Result<Vec<Lick>, String> {
     if files.is_empty() {
         return Ok(Vec::new());
@@ -1186,7 +1111,7 @@ pub fn import_unindexed_files(
         if !path.is_file() || !is_supported_audio_path(&path) {
             continue;
         }
-        let duration_s = decoder
+        let duration_s = codec
             .probe_duration_s(&path)
             .map_err(|e| format!("Failed to probe duration for {file_name}: {e}"))?;
         if !duration_s.is_finite() || duration_s < 0.0 {
@@ -1366,16 +1291,16 @@ struct ActivePreview {
 /// Non-destructive `1×` quick preview controller streaming decoded 48 kHz stereo PCM
 /// through `AudioPlayback` on a worker thread.
 pub struct LickPreviewController {
-    decoder: Arc<dyn LickAudioDecoder>,
+    codec: Arc<dyn AudioCodec>,
     playback: Arc<dyn AudioPlayback>,
     active: Option<ActivePreview>,
     next_seq: u64,
 }
 
 impl LickPreviewController {
-    pub fn new(decoder: Arc<dyn LickAudioDecoder>, playback: Arc<dyn AudioPlayback>) -> Self {
+    pub fn new(codec: Arc<dyn AudioCodec>, playback: Arc<dyn AudioPlayback>) -> Self {
         Self {
-            decoder,
+            codec,
             playback,
             active: None,
             next_seq: 1,
@@ -1410,7 +1335,7 @@ impl LickPreviewController {
         self.stop();
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1).max(1);
-        let mut reader = self.decoder.open_pcm_48k_stereo(&path)?;
+        let mut reader = self.codec.open_stream(&AudioDecodeSpec::new(&path))?;
         let mut stream = self
             .playback
             .open_playback(CHUNK_FRAMES, PlaybackProfile::Standard)?;
@@ -1424,7 +1349,7 @@ impl LickPreviewController {
             .spawn(move || {
                 let mut err_msg: Option<String> = None;
                 while !stop_t.load(AtomicOrdering::Acquire) {
-                    match reader.next_chunk() {
+                    match reader.next_chunk(CHUNK_FRAMES) {
                         Ok(Some(chunk)) => {
                             if chunk.is_empty() {
                                 continue;
@@ -1599,7 +1524,7 @@ mod tests {
         fs::create_dir_all(&licks_dir).unwrap();
         let src = dir.join("My Riff.wav");
         fs::write(&src, b"fake-audio-bytes").unwrap();
-        let decoder = FakeLickAudioDecoder::with_default_duration(4.25);
+        let decoder = crate::audio_codec::FakeAudioCodec::with_default_duration_s(4.25);
 
         // Success path copies verbatim and writes licks.json.
         let json_path = licks_dir.join("licks.json");
@@ -1699,7 +1624,7 @@ mod tests {
         assert_eq!(rep.unindexed_files, vec!["orphan.flac"]);
         assert_eq!(cat.licks.len(), 1, "metadata must not be auto-deleted");
 
-        let decoder = FakeLickAudioDecoder::with_default_duration(5.5);
+        let decoder = crate::audio_codec::FakeAudioCodec::with_default_duration_s(5.5);
         let imported =
             import_unindexed_files(&dir, &json_path, &mut cat, &rep.unindexed_files, &decoder)
                 .unwrap();
@@ -1811,13 +1736,15 @@ mod tests {
 
     #[test]
     fn preview_controller_start_replace_stop_and_decode_error() {
-        let dec = Arc::new(FakeLickAudioDecoder::with_default_duration(1.0));
+        let dec = Arc::new(crate::audio_codec::FakeAudioCodec::with_default_duration_s(
+            1.0,
+        ));
         let p1 = PathBuf::from("/fake/lick1.wav");
         let p2 = PathBuf::from("/fake/lick2.wav");
         let p_err = PathBuf::from("/fake/bad.wav");
-        dec.set_chunks(&p1, Ok(vec![vec![0.25_f32; 16], vec![0.5_f32; 16]]));
-        dec.set_chunks(&p2, Ok(vec![vec![0.1_f32; 16]]));
-        dec.set_chunks(&p_err, Err("decode boom".to_string()));
+        dec.insert_stereo_track(&p1, vec![0.25_f32; 32], SAMPLE_RATE);
+        dec.insert_stereo_track(&p2, vec![0.1_f32; 16], SAMPLE_RATE);
+        dec.insert_error(&p_err, "decode boom");
 
         let audio = Arc::new(FakeAudioIo::ready_bias());
         let mut ctrl = LickPreviewController::new(dec, audio.clone());

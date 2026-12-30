@@ -3,7 +3,7 @@
 //! Pure-domain module with zero `gtk4`, `libc`, or `std::process::Command`
 //! dependencies.
 
-use crate::rec_audio::MetronomeSound;
+use crate::click_audio::MetronomeSound;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 pub const MIN_METRO_OFFSET_MS: i32 = -2000;

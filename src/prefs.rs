@@ -1,4 +1,4 @@
-use crate::rec_audio::MetronomeSound;
+use crate::click_audio::MetronomeSound;
 use crate::recall_buffer::{
     DEFAULT_DURATION_MINS as DEFAULT_RECALL_DURATION_MINS, RecallExportFormat,
     normalize_recall_duration_mins,

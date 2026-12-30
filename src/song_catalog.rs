@@ -1,13 +1,13 @@
 use crate::bias_library::{PresetInfo, ai_bank_instrument};
 use crate::gp_parser::{self, SyncAnchor};
-use crate::util::{atomic_write_json, norm};
+use crate::util::{FileFingerprint, atomic_write_json, norm};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 pub const MIX_INST_KEYS: &[&str] = &["bass", "guitar", "vocals", "drums"];
 pub const ALL_TRACK_MODES: &[&str] = &[
@@ -60,7 +60,7 @@ pub struct Marker {
     pub label: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkedPresets {
     pub bass: Vec<PresetInfo>,
     pub guitar: Vec<PresetInfo>,
@@ -305,16 +305,22 @@ pub struct PresetSetEditorContext {
     pub match_prefixes: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CopyablePresetSet {
-    pub source_song_slug: String,
-    pub source_song_title: String,
-    pub set_id: String,
-    pub label: String,
-    pub instrument: String,
-    pub origin: PresetSetOrigin,
-    pub member_uuids: Vec<String>,
-    pub member_names: Vec<String>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogSongSetup {
+    pub slug: String,
+    pub title: String,
+    pub duration: f64,
+    pub has_playable_tracks: bool,
+    pub match_prefixes: Vec<String>,
+    pub linked: LinkedPresets,
+    pub preset_sets: Vec<PresetSet>,
+    pub preset_set_records: Vec<PresetSetRecord>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogSetupSnapshot {
+    pub songs: Vec<CatalogSongSetup>,
+    pub preset_links: HashMap<String, Vec<String>>,
 }
 
 #[allow(dead_code)]
@@ -327,120 +333,181 @@ pub struct PlayableSong {
     pub preset_sets: Vec<PresetSet>,
 }
 
-// === Song Picker Projection ===
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PresetLinkKind {
-    /// Auto-matched solely by AI bank + title/prefix (not explicitly linked in `preset_links`).
-    AutoMatched,
-    /// Explicitly linked in `preset_links`, and unlinking would immediately re-auto-match it
-    /// (linked only to this Song, belongs to an AI bank, and matches the title/prefix).
-    AutoRematch,
-    /// Explicitly linked in `preset_links` and safely unlinkable (non-AI bank,
-    /// non-matching name, or shared across multiple Songs).
-    ExplicitUnlinkable,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PresetLinkEntry {
+    Single(String),
+    Multi(Vec<String>),
+    Other(Value),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SongPickerPresetSetRow {
-    pub set: PresetSet,
-    pub short_label: String,
-    pub instrument_label: String,
-    pub scene_count: i32,
-    pub has_missing_pc: bool,
-    pub member0_bank: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SongPickerPresetRow {
-    pub instrument: String,
-    pub instrument_label: String,
-    pub preset: PresetInfo,
-    pub short_label: String,
-    pub has_pc: bool,
-    pub link_kind: PresetLinkKind,
-    /// Other Song slugs this Preset is explicitly linked to (excluding this Song).
-    pub shared_song_slugs: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SongPickerSongRow {
-    pub slug: String,
-    pub title: String,
-    pub duration: f64,
-    pub preset_sets: Vec<SongPickerPresetSetRow>,
-    pub standalone_presets: Vec<SongPickerPresetRow>,
-    pub has_missing_pc: bool,
-    pub has_copyable_sets: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SongPickerConnectActive {
-    pub song_slug: String,
-    pub preset_uuid: String,
-    pub preset_name: String,
-    pub instrument_label: String,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SongPickerActive<'a> {
-    pub song_slug: Option<&'a str>,
-    pub preset_uuid: &'a str,
-    pub preset_name: &'a str,
-    pub preset_bank: &'a str,
-    pub preset_set_active: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SongPickerProjection {
-    pub songs: Vec<SongPickerSongRow>,
-    pub connect_active: Option<SongPickerConnectActive>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileFingerprint {
-    modified: Option<SystemTime>,
-    len: u64,
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-}
-
-impl FileFingerprint {
-    fn of_path(path: &Path) -> Option<Self> {
-        let meta = fs::metadata(path).ok()?;
-        let modified = meta.modified().ok();
-        let len = meta.len();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some(Self {
-                modified,
-                len,
-                dev: meta.dev(),
-                ino: meta.ino(),
-            })
+impl PresetLinkEntry {
+    fn slugs(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push = |raw: &str| {
+            let clean = raw.trim();
+            if !clean.is_empty() && seen.insert(clean.to_string()) {
+                out.push(clean.to_string());
+            }
+        };
+        match self {
+            Self::Single(s) => push(s),
+            Self::Multi(arr) => {
+                for item in arr {
+                    push(item);
+                }
+            }
+            Self::Other(val) => {
+                for s in parse_preset_link_slugs(val) {
+                    push(&s);
+                }
+            }
         }
-        #[cfg(not(unix))]
-        {
-            Some(Self { modified, len })
+        out
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PresetTabPartEntry {
+    LegacyPart(u64),
+    BySong(BTreeMap<String, Value>),
+    Other(Value),
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct TimelinesEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bass: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guitar: Option<Value>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct TabsEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_part: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unroll_repeats: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sync_anchors: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    songsterr_url: Option<String>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl TabsEntry {
+    fn is_empty(&self) -> bool {
+        self.file.is_none()
+            && self.default_part.is_none()
+            && self.offset.is_none()
+            && self.unroll_repeats.is_none()
+            && self.sync_anchors.is_none()
+            && self.songsterr_url.is_none()
+            && self.extra.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PresetSetEntry {
+    #[serde(default)]
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instrument: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    members: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeline: Option<Value>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SongEntry {
+    #[serde(default)]
+    slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    match_prefixes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tracks: Option<BTreeMap<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timelines: Option<TimelinesEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeline: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset_sets: Option<Vec<PresetSetEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loops: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tabs: Option<TabsEntry>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl SongEntry {
+    fn synthetic(slug: &str) -> Self {
+        Self {
+            slug: slug.to_string(),
+            title: Some(title_case_slug(slug)),
+            duration: Some(0.0),
+            ..Self::default()
         }
     }
+
+    fn display_title(&self) -> String {
+        self.title
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.slug.clone())
+    }
+
+    fn duration_or_zero(&self) -> f64 {
+        self.duration.unwrap_or(0.0)
+    }
+
+    fn match_prefixes(&self) -> &[String] {
+        self.match_prefixes.as_deref().unwrap_or(&[])
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct CatalogFile {
+    #[serde(default)]
+    preset_links: BTreeMap<String, PresetLinkEntry>,
+    #[serde(default)]
+    preset_tab_parts: BTreeMap<String, PresetTabPartEntry>,
+    #[serde(default)]
+    songs: Vec<SongEntry>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+enum PlayableSongEntry<'a> {
+    Catalog(&'a SongEntry),
+    DiskOnly { slug: String, title: String },
 }
 
 struct CatalogCache {
     fingerprint: Option<FileFingerprint>,
     loaded: bool,
-    raw: Value,
-}
-
-fn empty_catalog_value() -> Value {
-    json!({
-        "preset_links": {},
-        "preset_tab_parts": {},
-        "songs": []
-    })
+    catalog: CatalogFile,
 }
 
 pub struct SongCatalog {
@@ -459,7 +526,7 @@ impl SongCatalog {
             cache: Mutex::new(CatalogCache {
                 fingerprint: None,
                 loaded: false,
-                raw: empty_catalog_value(),
+                catalog: CatalogFile::default(),
             }),
             #[cfg(test)]
             read_count: std::sync::atomic::AtomicUsize::new(0),
@@ -467,13 +534,13 @@ impl SongCatalog {
     }
 
     #[cfg(test)]
-    fn reset_read_count(&self) {
+    pub(crate) fn reset_read_count(&self) {
         self.read_count
             .store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
     #[cfg(test)]
-    fn read_count(&self) -> usize {
+    pub(crate) fn read_count(&self) -> usize {
         self.read_count.load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -481,7 +548,7 @@ impl SongCatalog {
         fs::canonicalize(&self.songs_file).unwrap_or_else(|_| self.songs_file.clone())
     }
 
-    fn with_raw<R>(&self, f: impl FnOnce(&Value) -> R) -> R {
+    fn with_catalog<R>(&self, f: impl FnOnce(&CatalogFile) -> R) -> R {
         #[cfg(test)]
         self.read_count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -492,16 +559,16 @@ impl SongCatalog {
         if needs_reload {
             match fp {
                 Some(ref cur_fp) => match fs::read_to_string(&target) {
-                    Ok(text) => match serde_json::from_str::<Value>(&text) {
-                        Ok(val) => {
-                            cache.raw = val;
+                    Ok(text) => match serde_json::from_str::<CatalogFile>(&text) {
+                        Ok(catalog) => {
+                            cache.catalog = catalog;
                             cache.fingerprint = Some(cur_fp.clone());
                             cache.loaded = true;
                         }
                         Err(e) => {
                             eprintln!("failed to parse Song Catalog '{}': {e}", target.display());
                             if !cache.loaded {
-                                cache.raw = empty_catalog_value();
+                                cache.catalog = CatalogFile::default();
                                 cache.loaded = true;
                             }
                             cache.fingerprint = None;
@@ -510,380 +577,184 @@ impl SongCatalog {
                     Err(e) => {
                         eprintln!("failed to read Song Catalog '{}': {e}", target.display());
                         if !cache.loaded {
-                            cache.raw = empty_catalog_value();
+                            cache.catalog = CatalogFile::default();
                             cache.loaded = true;
                         }
                         cache.fingerprint = None;
                     }
                 },
                 None => {
-                    cache.raw = empty_catalog_value();
+                    cache.catalog = CatalogFile::default();
                     cache.fingerprint = None;
                     cache.loaded = true;
                 }
             }
         }
-        f(&cache.raw)
+        f(&cache.catalog)
+    }
+
+    /// Unified single-pass traversal of catalog Songs and playable disk-only Song folders.
+    ///
+    /// Calls `f` once per deduplicated catalog Song entry (passing its discovered Audio Mixes,
+    /// which may be empty if the folder is missing or lacks a `full` Audio Mix), and then once
+    /// per remaining sorted subdirectory in `songs_dir` that contains playable Audio Mixes.
+    fn for_each_song_and_playable_disk<'a>(
+        &self,
+        catalog: &'a CatalogFile,
+        mut f: impl FnMut(PlayableSongEntry<'a>, BTreeMap<String, String>),
+    ) {
+        let mut seen_catalog = HashSet::new();
+        let mut seen_playable = HashSet::new();
+        for entry in &catalog.songs {
+            let slug = entry.slug.trim();
+            if slug.is_empty() || !seen_catalog.insert(slug.to_string()) {
+                continue;
+            }
+            let tracks = discover_song_tracks(&self.songs_dir, entry);
+            if !tracks.is_empty() {
+                seen_playable.insert(slug.to_string());
+            }
+            f(PlayableSongEntry::Catalog(entry), tracks);
+        }
+        if let Ok(rd) = fs::read_dir(&self.songs_dir) {
+            let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            children.sort_by_key(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default()
+            });
+            for child in children {
+                if !child.is_dir() {
+                    continue;
+                }
+                let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                    continue;
+                };
+                if seen_playable.contains(&name) {
+                    continue;
+                }
+                let synth = SongEntry::synthetic(&name);
+                let tracks = discover_song_tracks(&self.songs_dir, &synth);
+                if tracks.is_empty() {
+                    continue;
+                }
+                seen_playable.insert(name.clone());
+                let title = title_case_slug(&name);
+                f(PlayableSongEntry::DiskOnly { slug: name, title }, tracks);
+            }
+        }
     }
 
     pub fn list_playable_songs(&self, all_presets: &[PresetInfo]) -> Vec<PlayableSong> {
-        self.with_raw(|raw| {
+        self.with_catalog(|catalog| {
             let mut out = Vec::new();
-            let mut seen = HashSet::new();
-            if let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) {
-                for entry in songs {
-                    let slug = entry.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-                    if slug.is_empty() || seen.contains(slug) {
-                        continue;
-                    }
-                    if discover_song_tracks(&self.songs_dir, entry).is_empty() {
-                        continue;
-                    }
-                    seen.insert(slug.to_string());
-                    let title = entry
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(slug)
-                        .to_string();
-                    let duration = entry
-                        .get("duration")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0);
-                    let linked = song_linked_presets(raw, entry, all_presets);
-                    let preset_sets = resolve_song_preset_sets(entry, &linked);
-                    out.push(PlayableSong {
-                        slug: slug.to_string(),
-                        title,
-                        duration,
-                        linked,
-                        preset_sets,
-                    });
+            self.for_each_song_and_playable_disk(catalog, |item, tracks| {
+                if tracks.is_empty() {
+                    return;
                 }
-            }
-            if let Ok(rd) = fs::read_dir(&self.songs_dir) {
-                let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                children.sort_by_key(|p| {
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                        .unwrap_or_default()
-                });
-                for child in children {
-                    if !child.is_dir() {
-                        continue;
+                match item {
+                    PlayableSongEntry::Catalog(entry) => {
+                        let slug = entry.slug.trim();
+                        let linked = song_linked_presets(catalog, entry, all_presets);
+                        let preset_sets = resolve_song_preset_sets(entry, &linked);
+                        out.push(PlayableSong {
+                            slug: slug.to_string(),
+                            title: entry.display_title(),
+                            duration: entry.duration_or_zero(),
+                            linked,
+                            preset_sets,
+                        });
                     }
-                    let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string())
-                    else {
-                        continue;
-                    };
-                    if seen.contains(&name) {
-                        continue;
+                    PlayableSongEntry::DiskOnly { slug, title } => {
+                        out.push(PlayableSong {
+                            slug,
+                            title,
+                            duration: 0.0,
+                            linked: LinkedPresets::default(),
+                            preset_sets: Vec::new(),
+                        });
                     }
-                    let synth = json!({ "slug": name });
-                    if discover_song_tracks(&self.songs_dir, &synth).is_empty() {
-                        continue;
-                    }
-                    seen.insert(name.clone());
-                    let title = title_case_slug(&name);
-                    out.push(PlayableSong {
-                        slug: name,
-                        title,
-                        duration: 0.0,
-                        linked: LinkedPresets::default(),
-                        preset_sets: Vec::new(),
-                    });
                 }
-            }
+            });
             out
         })
     }
 
     #[allow(dead_code)]
     pub fn list_repertoire_songs(&self) -> Vec<RepertoireSongSource> {
-        self.with_raw(|raw| {
+        self.with_catalog(|catalog| {
             let mut out = Vec::new();
-            let mut seen = HashSet::new();
-            if let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) {
-                for entry in songs {
-                    let slug = entry.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-                    if slug.is_empty() || seen.contains(slug) {
-                        continue;
-                    }
-                    if discover_song_tracks(&self.songs_dir, entry).is_empty() {
-                        continue;
-                    }
-                    seen.insert(slug.to_string());
-                    let title = entry
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(slug)
-                        .to_string();
-                    let duration = entry
-                        .get("duration")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0);
-                    let loops = parse_song_loops(entry);
-                    out.push(RepertoireSongSource {
-                        slug: slug.to_string(),
-                        title,
-                        duration,
-                        loops,
-                    });
+            self.for_each_song_and_playable_disk(catalog, |item, tracks| {
+                if tracks.is_empty() {
+                    return;
                 }
-            }
-            if let Ok(rd) = fs::read_dir(&self.songs_dir) {
-                let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                children.sort_by_key(|p| {
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                        .unwrap_or_default()
-                });
-                for child in children {
-                    if !child.is_dir() {
-                        continue;
+                match item {
+                    PlayableSongEntry::Catalog(entry) => {
+                        let slug = entry.slug.trim();
+                        out.push(RepertoireSongSource {
+                            slug: slug.to_string(),
+                            title: entry.display_title(),
+                            duration: entry.duration_or_zero(),
+                            loops: parse_song_loops(entry),
+                        });
                     }
-                    let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string())
-                    else {
-                        continue;
-                    };
-                    if seen.contains(&name) {
-                        continue;
+                    PlayableSongEntry::DiskOnly { slug, title } => {
+                        out.push(RepertoireSongSource {
+                            slug,
+                            title,
+                            duration: 0.0,
+                            loops: Vec::new(),
+                        });
                     }
-                    let synth = json!({ "slug": name });
-                    if discover_song_tracks(&self.songs_dir, &synth).is_empty() {
-                        continue;
-                    }
-                    seen.insert(name.clone());
-                    let title = title_case_slug(&name);
-                    out.push(RepertoireSongSource {
-                        slug: name,
-                        title,
-                        duration: 0.0,
-                        loops: Vec::new(),
-                    });
                 }
-            }
+            });
             out
         })
     }
 
-    /// Computes the full Song Picker view model in a single locked catalog read.
-    pub fn song_picker_projection(
-        &self,
-        all_presets: &[PresetInfo],
-        pc_map: &HashMap<String, u8>,
-        active: SongPickerActive<'_>,
-    ) -> SongPickerProjection {
-        self.with_raw(|raw| {
-            let preset_links = raw.get("preset_links").and_then(|v| v.as_object());
-            let linked_slugs_for = |uuid: &str| -> Vec<String> {
-                preset_links
-                    .and_then(|m| m.get(uuid))
-                    .map(parse_preset_link_slugs)
-                    .unwrap_or_default()
-            };
-
-            let mut songs_with_sets: HashSet<String> = HashSet::new();
-            let mut seen_catalog: HashSet<String> = HashSet::new();
-            let mut songs_out: Vec<SongPickerSongRow> = Vec::new();
-            let mut seen_playable: HashSet<String> = HashSet::new();
-
-            if let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) {
-                for entry in songs {
-                    let slug = entry
-                        .get("slug")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if slug.is_empty() || !seen_catalog.insert(slug.to_string()) {
-                        continue;
-                    }
-                    let linked = song_linked_presets(raw, entry, all_presets);
+    /// Returns a single consistent read-only snapshot of Song setups and explicit Preset links
+    /// without exposing persistence internals or raw JSON values.
+    pub fn setup_snapshot(&self, all_presets: &[PresetInfo]) -> CatalogSetupSnapshot {
+        self.with_catalog(|catalog| {
+            let preset_links = catalog
+                .preset_links
+                .iter()
+                .map(|(uuid, entry)| (uuid.clone(), entry.slugs()))
+                .collect();
+            let mut songs = Vec::new();
+            self.for_each_song_and_playable_disk(catalog, |item, tracks| match item {
+                PlayableSongEntry::Catalog(entry) => {
+                    let slug = entry.slug.trim().to_string();
+                    let linked = song_linked_presets(catalog, entry, all_presets);
                     let preset_sets = resolve_song_preset_sets(entry, &linked);
-                    if !preset_sets.is_empty() {
-                        songs_with_sets.insert(slug.to_string());
-                    }
-                    if discover_song_tracks(&self.songs_dir, entry).is_empty() {
-                        continue;
-                    }
-                    seen_playable.insert(slug.to_string());
-                    let title = entry
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(slug)
-                        .to_string();
-                    let duration = entry
-                        .get("duration")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0);
-                    let prefixes = song_match_prefixes(entry);
-                    let setups = partition_song_setups(&linked, &preset_sets);
-
-                    let mut has_missing_pc = false;
-                    let mut set_rows = Vec::with_capacity(setups.sets.len());
-                    for pset in setups.sets {
-                        let inst_lbl = if pset.instrument == "guitar" {
-                            "Guitar"
-                        } else {
-                            "Bass"
-                        };
-                        let short_label = preset_short_label(&pset.label, &title, &prefixes);
-                        let set_missing_pc = pset.has_missing_pc(pc_map);
-                        if set_missing_pc {
-                            has_missing_pc = true;
-                        }
-                        let member0_bank = linked
-                            .get(&pset.instrument)
-                            .iter()
-                            .find(|p| {
-                                pset.member_uuids.first().map(|u| u.as_str())
-                                    == Some(p.uuid.as_str())
-                            })
-                            .map(|p| p.bank.clone())
-                            .unwrap_or_else(|| {
-                                if pset.instrument == "guitar" {
-                                    "AI Guitar".to_string()
-                                } else {
-                                    "AI Bass".to_string()
-                                }
-                            });
-                        let scene_count = pset.scene_count();
-                        set_rows.push(SongPickerPresetSetRow {
-                            set: pset,
-                            short_label,
-                            instrument_label: inst_lbl.to_string(),
-                            scene_count,
-                            has_missing_pc: set_missing_pc,
-                            member0_bank,
-                        });
-                    }
-
-                    let mut standalone_presets = Vec::with_capacity(
-                        setups.standalone_bass.len() + setups.standalone_guitar.len(),
-                    );
-                    for (ik, pinfo) in setups
-                        .standalone_bass
-                        .into_iter()
-                        .map(|p| ("bass", p))
-                        .chain(setups.standalone_guitar.into_iter().map(|p| ("guitar", p)))
-                    {
-                        let inst_lbl = if ik == "guitar" { "Guitar" } else { "Bass" };
-                        let short_label = preset_short_label(&pinfo.name, &title, &prefixes);
-                        let has_pc = pc_map.contains_key(&pinfo.uuid);
-                        if !has_pc {
-                            has_missing_pc = true;
-                        }
-                        let linked_slugs = linked_slugs_for(&pinfo.uuid);
-                        let is_explicit = linked_slugs.iter().any(|s| s == slug);
-                        let shared_song_slugs: Vec<String> = linked_slugs
-                            .iter()
-                            .filter(|s| s.as_str() != slug)
-                            .cloned()
-                            .collect();
-                        let link_kind = if !is_explicit {
-                            PresetLinkKind::AutoMatched
-                        } else if linked_slugs.len() == 1
-                            && linked_slugs[0] == slug
-                            && ai_bank_instrument(&pinfo.bank).is_some()
-                            && extract_preset_model_suffix(&pinfo.name, &title, &prefixes).is_some()
-                        {
-                            PresetLinkKind::AutoRematch
-                        } else {
-                            PresetLinkKind::ExplicitUnlinkable
-                        };
-                        standalone_presets.push(SongPickerPresetRow {
-                            instrument: ik.to_string(),
-                            instrument_label: inst_lbl.to_string(),
-                            preset: pinfo,
-                            short_label,
-                            has_pc,
-                            link_kind,
-                            shared_song_slugs,
-                        });
-                    }
-
-                    songs_out.push(SongPickerSongRow {
-                        slug: slug.to_string(),
-                        title,
-                        duration,
-                        preset_sets: set_rows,
-                        standalone_presets,
-                        has_missing_pc,
-                        has_copyable_sets: false,
+                    let preset_set_records = parse_song_preset_sets(entry);
+                    songs.push(CatalogSongSetup {
+                        slug,
+                        title: entry.display_title(),
+                        duration: entry.duration_or_zero(),
+                        has_playable_tracks: !tracks.is_empty(),
+                        match_prefixes: entry.match_prefixes().to_vec(),
+                        linked,
+                        preset_sets,
+                        preset_set_records,
                     });
                 }
-            }
-
-            if let Ok(rd) = fs::read_dir(&self.songs_dir) {
-                let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                children.sort_by_key(|p| {
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                        .unwrap_or_default()
-                });
-                for child in children {
-                    if !child.is_dir() {
-                        continue;
-                    }
-                    let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string())
-                    else {
-                        continue;
-                    };
-                    if seen_playable.contains(&name) {
-                        continue;
-                    }
-                    let synth = json!({ "slug": name });
-                    if discover_song_tracks(&self.songs_dir, &synth).is_empty() {
-                        continue;
-                    }
-                    seen_playable.insert(name.clone());
-                    let title = title_case_slug(&name);
-                    songs_out.push(SongPickerSongRow {
-                        slug: name,
+                PlayableSongEntry::DiskOnly { slug, title } => {
+                    songs.push(CatalogSongSetup {
+                        slug,
                         title,
                         duration: 0.0,
+                        has_playable_tracks: true,
+                        match_prefixes: Vec::new(),
+                        linked: LinkedPresets::default(),
                         preset_sets: Vec::new(),
-                        standalone_presets: Vec::new(),
-                        has_missing_pc: false,
-                        has_copyable_sets: false,
+                        preset_set_records: Vec::new(),
                     });
                 }
-            }
-
-            let sets_song_count = songs_with_sets.len();
-            for row in &mut songs_out {
-                row.has_copyable_sets = sets_song_count >= 2
-                    || (sets_song_count == 1 && !songs_with_sets.contains(&row.slug));
-            }
-
-            let connect_active = active
-                .song_slug
-                .filter(|s| !s.is_empty())
-                .and_then(|cur_slug| {
-                    if active.preset_set_active || active.preset_uuid.is_empty() {
-                        return None;
-                    }
-                    let already_linked = linked_slugs_for(active.preset_uuid)
-                        .iter()
-                        .any(|s| s == cur_slug);
-                    if already_linked {
-                        return None;
-                    }
-                    let inst_lbl = if infer_instrument_from_bank(active.preset_bank) == "guitar" {
-                        "Guitar"
-                    } else {
-                        "Bass"
-                    };
-                    Some(SongPickerConnectActive {
-                        song_slug: cur_slug.to_string(),
-                        preset_uuid: active.preset_uuid.to_string(),
-                        preset_name: active.preset_name.to_string(),
-                        instrument_label: inst_lbl.to_string(),
-                    })
-                });
-
-            SongPickerProjection {
-                songs: songs_out,
-                connect_active,
+            });
+            CatalogSetupSnapshot {
+                songs,
+                preset_links,
             }
         })
     }
@@ -897,31 +768,20 @@ impl SongCatalog {
         if slug.is_empty() {
             return None;
         }
-        self.with_raw(|raw| {
-            let found = raw.get("songs").and_then(|v| v.as_array()).and_then(|arr| {
-                arr.iter()
-                    .find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug))
-            });
-            let synth = json!({ "slug": slug, "title": title_case_slug(slug), "duration": 0.0 });
-            let entry = found.unwrap_or(&synth);
+        self.with_catalog(|catalog| {
+            let synth = SongEntry::synthetic(slug);
+            let entry = find_song_entry(catalog, slug).unwrap_or(&synth);
             let tracks = discover_song_tracks(&self.songs_dir, entry);
             if tracks.is_empty() {
                 return None;
             }
-            let duration = entry
-                .get("duration")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
+            let duration = entry.duration_or_zero();
             let timelines = parse_song_timelines(entry);
             let loops = parse_song_loops(entry);
-            let linked = song_linked_presets(raw, entry, all_presets);
+            let linked = song_linked_presets(catalog, entry, all_presets);
             let preset_sets = resolve_song_preset_sets(entry, &linked);
-            let tabs = parse_song_tabs_cfg(raw, slug);
-            let title = entry
-                .get("title")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| title_case_slug(slug));
+            let tabs = parse_song_tabs_cfg(catalog, slug);
+            let title = entry.title.clone().unwrap_or_else(|| title_case_slug(slug));
             let inst = if TIMELINE_INST_KEYS.contains(&default_inst) {
                 default_inst
             } else {
@@ -944,8 +804,8 @@ impl SongCatalog {
 
     #[cfg(test)]
     pub fn song_loops(&self, slug: &str) -> Vec<SavedLoop> {
-        self.with_raw(|raw| {
-            find_song_entry(raw, slug)
+        self.with_catalog(|catalog| {
+            find_song_entry(catalog, slug)
                 .ok()
                 .map(parse_song_loops)
                 .unwrap_or_default()
@@ -954,27 +814,22 @@ impl SongCatalog {
 
     #[cfg(test)]
     pub fn song_timelines(&self, slug: &str) -> Option<Timelines> {
-        self.with_raw(|raw| find_song_entry(raw, slug).ok().map(parse_song_timelines))
-    }
-
-    #[cfg(test)]
-    pub fn song_preset_sets(&self, slug: &str, all_presets: &[PresetInfo]) -> Vec<PresetSet> {
-        self.with_raw(|raw| {
-            let Ok(entry) = find_song_entry(raw, slug) else {
-                return Vec::new();
-            };
-            let linked = song_linked_presets(raw, entry, all_presets);
-            resolve_song_preset_sets(entry, &linked)
+        self.with_catalog(|catalog| {
+            find_song_entry(catalog, slug)
+                .ok()
+                .map(parse_song_timelines)
         })
     }
 
     #[cfg(test)]
-    pub fn copyable_preset_sets(
-        &self,
-        target_slug: &str,
-        all_presets: &[PresetInfo],
-    ) -> Vec<CopyablePresetSet> {
-        self.with_raw(|raw| collect_copyable_preset_sets(raw, target_slug, all_presets))
+    pub fn song_preset_sets(&self, slug: &str, all_presets: &[PresetInfo]) -> Vec<PresetSet> {
+        self.with_catalog(|catalog| {
+            let Ok(entry) = find_song_entry(catalog, slug) else {
+                return Vec::new();
+            };
+            let linked = song_linked_presets(catalog, entry, all_presets);
+            resolve_song_preset_sets(entry, &linked)
+        })
     }
 
     pub fn preset_linked_songs(&self, preset_uuid: &str) -> Vec<String> {
@@ -982,21 +837,21 @@ impl SongCatalog {
         if uuid.is_empty() {
             return Vec::new();
         }
-        self.with_raw(|raw| {
-            raw.get("preset_links")
-                .and_then(|v| v.as_object())
-                .and_then(|m| m.get(uuid))
-                .map(parse_preset_link_slugs)
+        self.with_catalog(|catalog| {
+            catalog
+                .preset_links
+                .get(uuid)
+                .map(PresetLinkEntry::slugs)
                 .unwrap_or_default()
         })
     }
 
     #[cfg(test)]
     fn song_match_prefixes(&self, slug: &str) -> Vec<String> {
-        self.with_raw(|raw| {
-            find_song_entry(raw, slug)
+        self.with_catalog(|catalog| {
+            find_song_entry(catalog, slug)
                 .ok()
-                .map(song_match_prefixes)
+                .map(|e| e.match_prefixes().to_vec())
                 .unwrap_or_default()
         })
     }
@@ -1006,22 +861,22 @@ impl SongCatalog {
         if slug.is_empty() {
             return LinkedPresets::default();
         }
-        self.with_raw(|raw| {
-            let synth = json!({ "slug": slug, "title": title_case_slug(slug) });
-            let entry = find_song_entry(raw, slug).ok().unwrap_or(&synth);
-            song_linked_presets(raw, entry, all_presets)
+        self.with_catalog(|catalog| {
+            let synth = SongEntry::synthetic(slug);
+            let entry = find_song_entry(catalog, slug).ok().unwrap_or(&synth);
+            song_linked_presets(catalog, entry, all_presets)
         })
     }
 
     #[cfg(test)]
     fn preset_set_editor_context(&self, slug: &str) -> PresetSetEditorContext {
-        self.with_raw(|raw| {
-            let Ok(entry) = find_song_entry(raw, slug) else {
+        self.with_catalog(|catalog| {
+            let Ok(entry) = find_song_entry(catalog, slug) else {
                 return PresetSetEditorContext::default();
             };
             PresetSetEditorContext {
                 existing_records: parse_song_preset_sets(entry),
-                match_prefixes: song_match_prefixes(entry),
+                match_prefixes: entry.match_prefixes().to_vec(),
             }
         })
     }
@@ -1032,8 +887,8 @@ impl SongCatalog {
         preset_uuid: &str,
         preset_bank: &str,
     ) -> Vec<String> {
-        self.with_raw(|raw| {
-            song_ids_for_preset_in_value(raw, preset_name, preset_uuid, preset_bank)
+        self.with_catalog(|catalog| {
+            song_ids_for_preset_in_catalog(catalog, preset_name, preset_uuid, preset_bank)
         })
     }
 
@@ -1065,7 +920,7 @@ impl SongCatalog {
     fn mutate_locked<R>(
         &self,
         create_if_missing: bool,
-        f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
+        f: impl FnOnce(&mut CatalogFile) -> io::Result<(R, bool)>,
     ) -> io::Result<R> {
         let target = self.resolved_target();
         let fp = FileFingerprint::of_path(&target);
@@ -1073,28 +928,30 @@ impl SongCatalog {
         let needs_reload = !cache.loaded || cache.fingerprint != fp;
         let base = if needs_reload {
             if create_if_missing && !target.exists() {
-                empty_catalog_value()
+                CatalogFile::default()
             } else {
                 let text = fs::read_to_string(&target)?;
-                serde_json::from_str::<Value>(&text)
+                serde_json::from_str::<CatalogFile>(&text)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
             }
         } else {
-            cache.raw.clone()
+            cache.catalog.clone()
         };
         let mut staged = base.clone();
         let (result, dirty) = f(&mut staged)?;
         if !dirty {
             if needs_reload {
-                cache.raw = base;
+                cache.catalog = base;
                 cache.fingerprint = fp;
                 cache.loaded = true;
             }
             return Ok(result);
         }
-        atomic_write_json(&target, &staged)?;
+        let val = serde_json::to_value(&staged)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        atomic_write_json(&target, &val)?;
         let new_fp = FileFingerprint::of_path(&target);
-        cache.raw = staged;
+        cache.catalog = staged;
         cache.fingerprint = new_fp;
         cache.loaded = true;
         Ok(result)
@@ -1103,15 +960,15 @@ impl SongCatalog {
     fn mutate<R>(
         &mut self,
         create_if_missing: bool,
-        f: impl FnOnce(&mut Value) -> io::Result<(R, bool)>,
+        f: impl FnOnce(&mut CatalogFile) -> io::Result<(R, bool)>,
     ) -> io::Result<R> {
         self.mutate_locked(create_if_missing, f)
     }
 
     #[allow(dead_code)]
     pub fn cycle_loop_mastery(&self, slug: &str, loop_id: &str) -> Result<MasteryState, String> {
-        self.mutate_locked(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate_locked(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut loops = parse_song_loops(entry);
             let Some(slot) = loops.iter_mut().find(|l| l.id == loop_id) else {
                 return Err(io::Error::new(
@@ -1121,9 +978,7 @@ impl SongCatalog {
             };
             let next = slot.mastery.cycle_next();
             slot.mastery = next;
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("loops".to_string(), serialize_loops(&loops));
-            }
+            entry.loops = Some(serialize_loops(&loops));
             Ok((next, true))
         })
         .map_err(|e| e.to_string())
@@ -1135,9 +990,9 @@ impl SongCatalog {
         if uuid.is_empty() || slug.is_empty() {
             return Ok(());
         }
-        self.mutate(true, |raw| {
-            let link_dirty = add_preset_link_in_value(raw, uuid, slug);
-            let song_dirty = ensure_song_entry_in_value(raw, slug);
+        self.mutate(true, |catalog| {
+            let link_dirty = add_preset_link_in_catalog(catalog, uuid, slug);
+            let song_dirty = ensure_song_entry_in_catalog(catalog, slug);
             Ok(((), link_dirty || song_dirty))
         })
     }
@@ -1151,23 +1006,22 @@ impl SongCatalog {
         if !self.resolved_target().exists() {
             return Ok(false);
         }
-        self.mutate(false, |raw| {
-            let Some(links) = raw.get_mut("preset_links").and_then(|v| v.as_object_mut()) else {
+        self.mutate(false, |catalog| {
+            let Some(entry) = catalog.preset_links.get(uuid) else {
                 return Ok((false, false));
             };
-            let Some(val) = links.get(uuid) else {
-                return Ok((false, false));
-            };
-            let mut slugs = parse_preset_link_slugs(val);
+            let mut slugs = entry.slugs();
             let before = slugs.len();
             slugs.retain(|s| s != slug);
             if slugs.len() == before {
                 return Ok((false, false));
             }
             if slugs.is_empty() {
-                links.remove(uuid);
+                catalog.preset_links.remove(uuid);
             } else {
-                links.insert(uuid.to_string(), json!(slugs));
+                catalog
+                    .preset_links
+                    .insert(uuid.to_string(), PresetLinkEntry::Multi(slugs));
             }
             Ok((true, true))
         })
@@ -1191,12 +1045,12 @@ impl SongCatalog {
             && !slug.contains('\\')
             && slug != "."
             && slug != ".."
-            && !discover_song_tracks(&self.songs_dir, &json!({ "slug": slug })).is_empty();
-        self.mutate(has_playable_folder, |raw| {
+            && !discover_song_tracks(&self.songs_dir, &SongEntry::synthetic(slug)).is_empty();
+        self.mutate(has_playable_folder, |catalog| {
             if has_playable_folder {
-                ensure_song_entry_in_value(raw, slug);
+                ensure_song_entry_in_catalog(catalog, slug);
             }
-            let entry = find_song_entry_mut(raw, slug)?;
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut records = parse_song_preset_sets(entry);
             check_manual_preset_set_conflicts(&records, None, &clean_members)?;
             let rec = PresetSetRecord {
@@ -1208,12 +1062,9 @@ impl SongCatalog {
                 timeline: None,
             };
             records.push(rec.clone());
-            if let Some(obj) = entry.as_object_mut() {
-                let prev_by_id = parse_prev_preset_sets_by_id(obj);
-                write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
-            }
+            write_preset_sets_into_song_entry(entry, &records);
             for uuid in &clean_members {
-                add_preset_link_in_value(raw, uuid, slug);
+                add_preset_link_in_catalog(catalog, uuid, slug);
             }
             Ok((rec, true))
         })
@@ -1234,8 +1085,8 @@ impl SongCatalog {
                 .map_err(|e| e.to_string())?;
         validate_preset_set_member_instruments(&clean_inst, &clean_members, all_presets)
             .map_err(|e| e.to_string())?;
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut records = parse_song_preset_sets(entry);
             let idx = records
                 .iter()
@@ -1251,12 +1102,9 @@ impl SongCatalog {
             records[idx].instrument = clean_inst;
             records[idx].members = clean_members.clone();
             let updated = records[idx].clone();
-            if let Some(obj) = entry.as_object_mut() {
-                let prev_by_id = parse_prev_preset_sets_by_id(obj);
-                write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
-            }
+            write_preset_sets_into_song_entry(entry, &records);
             for uuid in &clean_members {
-                add_preset_link_in_value(raw, uuid, slug);
+                add_preset_link_in_catalog(catalog, uuid, slug);
             }
             Ok((updated, true))
         })
@@ -1264,15 +1112,14 @@ impl SongCatalog {
     }
 
     pub fn delete_manual_preset_set(&mut self, slug: &str, set_id: &str) -> Result<(), String> {
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut records = parse_song_preset_sets(entry);
             let before = records.len();
             records.retain(|r| !(r.id == set_id && r.origin == PresetSetOrigin::Manual));
             let dirty = records.len() != before;
-            if dirty && let Some(obj) = entry.as_object_mut() {
-                let prev_by_id = parse_prev_preset_sets_by_id(obj);
-                write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
+            if dirty {
+                write_preset_sets_into_song_entry(entry, &records);
             }
             Ok(((), dirty))
         })
@@ -1286,11 +1133,9 @@ impl SongCatalog {
         markers: &[Marker],
     ) -> io::Result<Vec<Marker>> {
         let sorted = sort_markers(markers);
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
-            if let Some(obj) = entry.as_object_mut() {
-                write_timeline_into_song_obj(obj, instrument, &sorted);
-            }
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
+            write_timeline_into_song_entry(entry, instrument, &sorted);
             Ok((sorted, true))
         })
     }
@@ -1302,8 +1147,8 @@ impl SongCatalog {
         markers: &[Marker],
     ) -> io::Result<Vec<Marker>> {
         let sorted = sort_markers(markers);
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut records = parse_song_preset_sets(entry);
             if let Some(idx) = find_preset_set_record_idx(&records, set) {
                 records[idx].timeline = Some(sorted.clone());
@@ -1322,10 +1167,7 @@ impl SongCatalog {
                     format!("Manual Preset Set '{}' not found on song '{slug}'.", set.id),
                 ));
             }
-            if let Some(obj) = entry.as_object_mut() {
-                let prev_by_id = parse_prev_preset_sets_by_id(obj);
-                write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
-            }
+            write_preset_sets_into_song_entry(entry, &records);
             Ok((sorted, true))
         })
     }
@@ -1335,8 +1177,8 @@ impl SongCatalog {
         slug: &str,
         set: &PresetSet,
     ) -> io::Result<Vec<Marker>> {
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let modified = clear_preset_set_timeline_override(entry, set);
             let default_markers = parse_song_timelines(entry).get(&set.instrument).to_vec();
             Ok((default_markers, modified))
@@ -1350,11 +1192,9 @@ impl SongCatalog {
         markers: &[Marker],
     ) -> io::Result<Vec<Marker>> {
         let sorted = sort_markers(markers);
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
-            if let Some(obj) = entry.as_object_mut() {
-                write_timeline_into_song_obj(obj, &set.instrument, &sorted);
-            }
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
+            write_timeline_into_song_entry(entry, &set.instrument, &sorted);
             clear_preset_set_timeline_override(entry, set);
             Ok((sorted, true))
         })
@@ -1365,16 +1205,14 @@ impl SongCatalog {
         slug: &str,
         mut loop_item: SavedLoop,
     ) -> io::Result<Vec<SavedLoop>> {
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut loops = parse_song_loops(entry);
             if loop_item.id.trim().is_empty() || loops.iter().any(|l| l.id == loop_item.id) {
                 loop_item.id = generate_loop_id(&loops);
             }
             loops.push(loop_item);
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("loops".to_string(), serialize_loops(&loops));
-            }
+            entry.loops = Some(serialize_loops(&loops));
             Ok((loops, true))
         })
     }
@@ -1384,8 +1222,8 @@ impl SongCatalog {
         slug: &str,
         updated: SavedLoop,
     ) -> io::Result<Vec<SavedLoop>> {
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut loops = parse_song_loops(entry);
             let Some(slot) = loops.iter_mut().find(|l| l.id == updated.id) else {
                 return Err(io::Error::new(
@@ -1394,50 +1232,45 @@ impl SongCatalog {
                 ));
             };
             *slot = updated;
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("loops".to_string(), serialize_loops(&loops));
-            }
+            entry.loops = Some(serialize_loops(&loops));
             Ok((loops, true))
         })
     }
 
     pub fn delete_song_loop(&mut self, slug: &str, loop_id: &str) -> io::Result<Vec<SavedLoop>> {
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut loops = parse_song_loops(entry);
             let before = loops.len();
             loops.retain(|l| l.id != loop_id);
             let dirty = loops.len() != before;
-            if dirty && let Some(obj) = entry.as_object_mut() {
-                obj.insert("loops".to_string(), serialize_loops(&loops));
+            if dirty {
+                entry.loops = Some(serialize_loops(&loops));
             }
             Ok((loops, dirty))
         })
     }
 
     pub fn song_tabs_cfg(&self, slug: &str) -> TabsCfg {
-        self.with_raw(|raw| parse_song_tabs_cfg(raw, slug))
+        self.with_catalog(|catalog| parse_song_tabs_cfg(catalog, slug))
     }
 
     pub fn preferred_tabs_part(&self, song_slug: &str, preset_or_set_key: &str) -> Option<usize> {
         if preset_or_set_key.is_empty() {
             return None;
         }
-        self.with_raw(|raw| {
-            let parts = raw.get("preset_tab_parts")?.as_object()?;
+        self.with_catalog(|catalog| {
             if !song_slug.is_empty()
-                && let Some(idx) = parts
-                    .get(song_slug)
-                    .and_then(|v| v.as_object())
-                    .and_then(|m| m.get(preset_or_set_key))
-                    .and_then(|v| v.as_u64())
+                && let Some(PresetTabPartEntry::BySong(map)) =
+                    catalog.preset_tab_parts.get(song_slug)
+                && let Some(idx) = map.get(preset_or_set_key).and_then(|v| v.as_u64())
             {
                 return Some(idx as usize);
             }
-            parts
-                .get(preset_or_set_key)
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize)
+            match catalog.preset_tab_parts.get(preset_or_set_key) {
+                Some(PresetTabPartEntry::LegacyPart(n)) => Some(*n as usize),
+                _ => None,
+            }
         })
     }
 
@@ -1455,26 +1288,18 @@ impl SongCatalog {
                     "Preset or Preset Set key cannot be empty.",
                 ));
             }
-            self.mutate(false, |raw| {
-                let _ = find_song_entry(raw, slug)?;
-                if !raw
-                    .get("preset_tab_parts")
-                    .map(|v| v.is_object())
-                    .unwrap_or(false)
-                {
-                    raw["preset_tab_parts"] = json!({});
+            self.mutate(false, |catalog| {
+                let _ = find_song_entry(catalog, slug)?;
+                let song_entry = catalog
+                    .preset_tab_parts
+                    .entry(slug.to_string())
+                    .or_insert_with(|| PresetTabPartEntry::BySong(BTreeMap::new()));
+                if !matches!(song_entry, PresetTabPartEntry::BySong(_)) {
+                    *song_entry = PresetTabPartEntry::BySong(BTreeMap::new());
                 }
-                let root_parts = raw
-                    .get_mut("preset_tab_parts")
-                    .and_then(|v| v.as_object_mut())
-                    .expect("preset_tab_parts object");
-                if !root_parts.get(slug).map(|v| v.is_object()).unwrap_or(false) {
-                    root_parts.insert(slug.to_string(), json!({}));
-                }
-                let song_parts = root_parts
-                    .get_mut(slug)
-                    .and_then(|v| v.as_object_mut())
-                    .expect("per-song preset_tab_parts object");
+                let PresetTabPartEntry::BySong(song_parts) = song_entry else {
+                    unreachable!("normalized to BySong above");
+                };
                 let dirty =
                     song_parts.get(trimmed).and_then(|v| v.as_u64()) != Some(part_idx as u64);
                 if dirty {
@@ -1483,15 +1308,13 @@ impl SongCatalog {
                 Ok(((), dirty))
             })
         } else {
-            self.mutate(false, |raw| {
-                let entry = find_song_entry_mut(raw, slug)?;
+            self.mutate(false, |catalog| {
+                let entry = find_song_entry_mut(catalog, slug)?;
                 let mut tc = parse_tabs_from_entry(entry);
                 let dirty = tc.default_part != Some(part_idx);
                 if dirty {
                     tc.default_part = Some(part_idx);
-                    if let Some(obj) = entry.as_object_mut() {
-                        write_tabs_into_song_obj(obj, &tc);
-                    }
+                    write_tabs_into_song_entry(entry, &tc);
                 }
                 Ok(((), dirty))
             })
@@ -1503,12 +1326,12 @@ impl SongCatalog {
         slug: &str,
         f: impl FnOnce(&mut TabsCfg) -> bool,
     ) -> io::Result<TabsCfg> {
-        self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut tc = parse_tabs_from_entry(entry);
             let dirty = f(&mut tc);
-            if dirty && let Some(obj) = entry.as_object_mut() {
-                write_tabs_into_song_obj(obj, &tc);
+            if dirty {
+                write_tabs_into_song_entry(entry, &tc);
             }
             Ok((tc, dirty))
         })
@@ -1548,9 +1371,9 @@ impl SongCatalog {
     }
 
     pub fn song_track_paths(&self, slug: &str) -> BTreeMap<String, PathBuf> {
-        self.with_raw(|raw| {
-            let synth = json!({ "slug": slug });
-            let entry = find_song_entry(raw, slug).unwrap_or(&synth);
+        self.with_catalog(|catalog| {
+            let synth = SongEntry::synthetic(slug);
+            let entry = find_song_entry(catalog, slug).unwrap_or(&synth);
             discover_song_tracks(&self.songs_dir, entry)
                 .into_iter()
                 .map(|(k, v)| (k, PathBuf::from(v)))
@@ -1657,7 +1480,7 @@ impl SongCatalog {
         if !SUPPORTED_TAB_EXTS.contains(&ext.as_str()) {
             return Err(format!("Unsupported file type: .{}", ext));
         }
-        let song_exists = self.with_raw(|raw| find_song_entry(raw, slug).is_ok());
+        let song_exists = self.with_catalog(|catalog| find_song_entry(catalog, slug).is_ok());
         if !song_exists {
             return Err(format!("Song '{}' not found in songs.json.", slug));
         }
@@ -1675,15 +1498,13 @@ impl SongCatalog {
         fs::copy(src_path, &dest).map_err(|e| e.to_string())?;
 
         let rel = format!("{}/tab.{}", slug, ext);
-        let save_res = self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        let save_res = self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut tc = parse_tabs_from_entry(entry);
             let dirty = tc.file != rel;
             if dirty {
                 tc.file = rel.clone();
-                if let Some(obj) = entry.as_object_mut() {
-                    write_tabs_into_song_obj(obj, &tc);
-                }
+                write_tabs_into_song_entry(entry, &tc);
             }
             Ok((tc, dirty))
         });
@@ -1740,13 +1561,13 @@ impl SongCatalog {
     }
 
     pub fn remove_song_tab_file(&mut self, slug: &str) -> io::Result<TabsCfg> {
-        let (updated, old_rel) = self.mutate(false, |raw| {
-            let entry = find_song_entry_mut(raw, slug)?;
+        let (updated, old_rel) = self.mutate(false, |catalog| {
+            let entry = find_song_entry_mut(catalog, slug)?;
             let mut tc = parse_tabs_from_entry(entry);
             let old_rel = std::mem::take(&mut tc.file);
             let dirty = !old_rel.is_empty();
-            if dirty && let Some(obj) = entry.as_object_mut() {
-                write_tabs_into_song_obj(obj, &tc);
+            if dirty {
+                write_tabs_into_song_entry(entry, &tc);
             }
             Ok(((tc, old_rel), dirty))
         })?;
@@ -1765,12 +1586,12 @@ impl SongCatalog {
     }
 }
 
-fn parse_tabs_from_entry(entry: &Value) -> TabsCfg {
-    let Some(raw) = entry.get("tabs").and_then(|v| v.as_object()) else {
+fn parse_tabs_from_entry(entry: &SongEntry) -> TabsCfg {
+    let Some(raw) = entry.tabs.as_ref() else {
         return TabsCfg::default();
     };
     let mut anchors = Vec::new();
-    if let Some(arr) = raw.get("sync_anchors").and_then(|v| v.as_array()) {
+    if let Some(arr) = raw.sync_anchors.as_deref() {
         for item in arr {
             let (Some(bar), Some(t_val)) = (
                 item.get("bar").and_then(|v| v.as_i64()),
@@ -1791,114 +1612,57 @@ fn parse_tabs_from_entry(entry: &Value) -> TabsCfg {
         }
     }
     TabsCfg {
-        file: raw
-            .get("file")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        default_part: raw
-            .get("default_part")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize),
-        offset: (raw.get("offset").and_then(|v| v.as_f64()).unwrap_or(0.0) * 100.0).round() / 100.0,
-        unroll_repeats: raw
-            .get("unroll_repeats")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+        file: raw.file.clone().unwrap_or_default(),
+        default_part: raw.default_part,
+        offset: (raw.offset.unwrap_or(0.0) * 100.0).round() / 100.0,
+        unroll_repeats: raw.unroll_repeats.unwrap_or(false),
         sync_anchors: anchors,
         songsterr_url: raw
-            .get("songsterr_url")
-            .and_then(|v| v.as_str())
+            .songsterr_url
+            .as_deref()
             .map(str::trim)
             .unwrap_or("")
             .to_string(),
     }
 }
 
-fn parse_song_tabs_cfg(raw: &Value, slug: &str) -> TabsCfg {
+fn parse_song_tabs_cfg(catalog: &CatalogFile, slug: &str) -> TabsCfg {
     if slug.is_empty() {
         return TabsCfg::default();
     }
-    find_song_entry(raw, slug)
+    find_song_entry(catalog, slug)
         .ok()
         .map(parse_tabs_from_entry)
         .unwrap_or_default()
 }
 
-fn clean_tabs_value(tcfg: &TabsCfg) -> Option<Value> {
-    let mut map = Map::new();
-    if !tcfg.file.is_empty() {
-        map.insert("file".to_string(), json!(tcfg.file));
-    }
-    if let Some(dp) = tcfg.default_part {
-        map.insert("default_part".to_string(), json!(dp));
-    }
+fn write_tabs_into_song_entry(entry: &mut SongEntry, tcfg: &TabsCfg) {
+    let extra = entry.tabs.take().map(|t| t.extra).unwrap_or_default();
     let off = (tcfg.offset * 100.0).round() / 100.0;
-    if off.abs() >= 1e-4 {
-        map.insert("offset".to_string(), json!(off));
-    }
-    if tcfg.unroll_repeats {
-        map.insert("unroll_repeats".to_string(), json!(true));
-    }
-    if !tcfg.sync_anchors.is_empty() {
-        map.insert(
-            "sync_anchors".to_string(),
-            Value::Array(
-                tcfg.sync_anchors
-                    .iter()
-                    .map(|a| {
-                        json!({
-                            "bar": a.bar,
-                            "pass": a.pass.max(1),
-                            "time": (a.time * 100.0).round() / 100.0,
-                        })
+    let next = TabsEntry {
+        file: (!tcfg.file.is_empty()).then(|| tcfg.file.clone()),
+        default_part: tcfg.default_part,
+        offset: (off.abs() >= 1e-4).then_some(off),
+        unroll_repeats: tcfg.unroll_repeats.then_some(true),
+        sync_anchors: (!tcfg.sync_anchors.is_empty()).then(|| {
+            tcfg.sync_anchors
+                .iter()
+                .map(|a| {
+                    json!({
+                        "bar": a.bar,
+                        "pass": a.pass.max(1),
+                        "time": (a.time * 100.0).round() / 100.0,
                     })
-                    .collect(),
-            ),
-        );
-    }
-    let songsterr = tcfg.songsterr_url.trim();
-    if !songsterr.is_empty() {
-        map.insert("songsterr_url".to_string(), json!(songsterr));
-    }
-    if map.is_empty() {
-        None
-    } else {
-        Some(Value::Object(map))
-    }
-}
-
-fn write_tabs_into_song_obj(obj: &mut Map<String, Value>, tcfg: &TabsCfg) {
-    const KNOWN_KEYS: &[&str] = &[
-        "file",
-        "default_part",
-        "offset",
-        "unroll_repeats",
-        "sync_anchors",
-        "songsterr_url",
-    ];
-    let mut map = obj
-        .get("tabs")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-    for k in KNOWN_KEYS {
-        map.remove(*k);
-    }
-    if let Some(Value::Object(known)) = clean_tabs_value(tcfg) {
-        for (k, v) in known {
-            map.insert(k, v);
-        }
-    }
-    let songsterr = tcfg.songsterr_url.trim();
-    if !songsterr.is_empty() {
-        map.insert("songsterr_url".to_string(), json!(songsterr));
-    }
-    if map.is_empty() {
-        obj.remove("tabs");
-    } else {
-        obj.insert("tabs".to_string(), Value::Object(map));
-    }
+                })
+                .collect()
+        }),
+        songsterr_url: {
+            let trimmed = tcfg.songsterr_url.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        },
+        extra,
+    };
+    entry.tabs = (!next.is_empty()).then_some(next);
 }
 
 pub fn auto_preset_set_id(member_uuids: &[String]) -> String {
@@ -1928,53 +1692,37 @@ pub fn parse_preset_series_suffix(name: &str) -> Option<(String, usize, usize)> 
     Some((base.to_string(), k, n))
 }
 
-fn parse_song_preset_sets(entry: &Value) -> Vec<PresetSetRecord> {
+fn parse_song_preset_sets(entry: &SongEntry) -> Vec<PresetSetRecord> {
     let mut out = Vec::new();
-    let Some(arr) = entry.get("preset_sets").and_then(|v| v.as_array()) else {
+    let Some(arr) = entry.preset_sets.as_deref() else {
         return out;
     };
     for item in arr {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let id = obj
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let id = item.id.trim().to_string();
         if id.is_empty() {
             continue;
         }
-        let label = obj
-            .get("label")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let instrument = obj
-            .get("instrument")
-            .and_then(|v| v.as_str())
+        let label = item.label.as_deref().unwrap_or("").trim().to_string();
+        let instrument = item
+            .instrument
+            .as_deref()
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        let members: Vec<String> = obj
-            .get("members")
-            .and_then(|v| v.as_array())
-            .map(|m_arr| {
-                m_arr
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let origin = obj
-            .get("origin")
-            .and_then(|v| v.as_str())
+        let members: Vec<String> = item
+            .members
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let origin = item
+            .origin
+            .as_deref()
             .map(PresetSetOrigin::from_str_lossy)
             .unwrap_or(PresetSetOrigin::Manual);
-        let timeline = match obj.get("timeline") {
+        let timeline = match item.timeline.as_ref() {
             Some(v) if v.is_array() => Some(parse_markers(Some(v))),
             _ => None,
         };
@@ -1990,7 +1738,7 @@ fn parse_song_preset_sets(entry: &Value) -> Vec<PresetSetRecord> {
     out
 }
 
-fn resolve_song_preset_sets(entry: &Value, linked: &LinkedPresets) -> Vec<PresetSet> {
+fn resolve_song_preset_sets(entry: &SongEntry, linked: &LinkedPresets) -> Vec<PresetSet> {
     let records = parse_song_preset_sets(entry);
     let mut linked_inst: HashMap<&str, &str> = HashMap::new();
     for p in &linked.bass {
@@ -2198,11 +1946,11 @@ pub fn validate_manual_preset_set(
     Ok((clean_label, clean_inst, clean_members))
 }
 
-fn preset_effective_instrument(bank: &str) -> &'static str {
+pub(crate) fn preset_effective_instrument(bank: &str) -> &'static str {
     ai_bank_instrument(bank).unwrap_or_else(|| infer_instrument_from_bank(bank))
 }
 
-fn validate_preset_set_member_instruments(
+pub(crate) fn validate_preset_set_member_instruments(
     instrument: &str,
     members: &[String],
     all_presets: &[PresetInfo],
@@ -2221,7 +1969,10 @@ fn validate_preset_set_member_instruments(
     Ok(())
 }
 
-fn check_members_against_claimed(claimed: &HashSet<&str>, members: &[String]) -> io::Result<()> {
+pub(crate) fn check_members_against_claimed(
+    claimed: &HashSet<&str>,
+    members: &[String],
+) -> io::Result<()> {
     for m in members {
         if claimed.contains(m.as_str()) {
             return Err(io::Error::new(
@@ -2246,37 +1997,27 @@ fn check_manual_preset_set_conflicts(
     check_members_against_claimed(&claimed, members)
 }
 
-fn merge_preset_set_record_object(
+fn merge_preset_set_record_entry(
     rec: &PresetSetRecord,
-    existing: Option<&Map<String, Value>>,
-) -> Value {
-    let mut obj = match existing {
-        Some(prev) => prev.clone(),
-        None => Map::new(),
-    };
-    obj.insert("id".to_string(), json!(rec.id));
-    obj.insert("label".to_string(), json!(rec.label));
-    obj.insert("instrument".to_string(), json!(rec.instrument));
-    obj.insert("members".to_string(), json!(rec.members));
-    obj.insert("origin".to_string(), json!(rec.origin.as_str()));
-    match rec.timeline {
-        Some(ref markers) => {
-            obj.insert("timeline".to_string(), serialize_markers(markers));
-        }
-        None => {
-            obj.remove("timeline");
-        }
+    existing: Option<&PresetSetEntry>,
+) -> PresetSetEntry {
+    let extra = existing.map(|prev| prev.extra.clone()).unwrap_or_default();
+    PresetSetEntry {
+        id: rec.id.clone(),
+        label: Some(rec.label.clone()),
+        instrument: Some(rec.instrument.clone()),
+        members: Some(rec.members.clone()),
+        origin: Some(rec.origin.as_str().to_string()),
+        timeline: rec.timeline.as_deref().map(serialize_markers),
+        extra,
     }
-    Value::Object(obj)
 }
 
-fn find_song_entry<'a>(raw: &'a Value, slug: &str) -> io::Result<&'a Value> {
-    raw.get("songs")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug))
-        })
+fn find_song_entry<'a>(catalog: &'a CatalogFile, slug: &str) -> io::Result<&'a SongEntry> {
+    catalog
+        .songs
+        .iter()
+        .find(|s| s.slug == slug)
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -2285,13 +2026,14 @@ fn find_song_entry<'a>(raw: &'a Value, slug: &str) -> io::Result<&'a Value> {
         })
 }
 
-fn find_song_entry_mut<'a>(raw: &'a mut Value, slug: &str) -> io::Result<&'a mut Value> {
-    raw.get_mut("songs")
-        .and_then(|v| v.as_array_mut())
-        .and_then(|arr| {
-            arr.iter_mut()
-                .find(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug))
-        })
+fn find_song_entry_mut<'a>(
+    catalog: &'a mut CatalogFile,
+    slug: &str,
+) -> io::Result<&'a mut SongEntry> {
+    catalog
+        .songs
+        .iter_mut()
+        .find(|s| s.slug == slug)
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -2300,67 +2042,53 @@ fn find_song_entry_mut<'a>(raw: &'a mut Value, slug: &str) -> io::Result<&'a mut
         })
 }
 
-fn parse_prev_preset_sets_by_id(obj: &Map<String, Value>) -> HashMap<String, Map<String, Value>> {
-    obj.get("preset_sets")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| item.as_object())
-                .filter_map(|m| {
-                    let id = m.get("id").and_then(|v| v.as_str())?.trim();
-                    if id.is_empty() {
-                        None
-                    } else {
-                        Some((id.to_string(), m.clone()))
-                    }
-                })
-                .collect()
+fn prev_preset_sets_by_id(entry: &SongEntry) -> HashMap<String, PresetSetEntry> {
+    entry
+        .preset_sets
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|ps| {
+            let id = ps.id.trim();
+            if id.is_empty() {
+                None
+            } else {
+                Some((id.to_string(), ps.clone()))
+            }
         })
-        .unwrap_or_default()
+        .collect()
 }
 
-fn write_preset_sets_into_song_obj(
-    obj: &mut Map<String, Value>,
-    records: &[PresetSetRecord],
-    prev_by_id: &HashMap<String, Map<String, Value>>,
-) {
+fn write_preset_sets_into_song_entry(entry: &mut SongEntry, records: &[PresetSetRecord]) {
+    let prev_by_id = prev_preset_sets_by_id(entry);
     if records.is_empty() {
-        obj.remove("preset_sets");
+        entry.preset_sets = None;
     } else {
-        let payload = Value::Array(
+        entry.preset_sets = Some(
             records
                 .iter()
-                .map(|r| merge_preset_set_record_object(r, prev_by_id.get(&r.id)))
+                .map(|r| merge_preset_set_record_entry(r, prev_by_id.get(&r.id)))
                 .collect(),
         );
-        obj.insert("preset_sets".to_string(), payload);
     }
 }
 
-fn is_empty_auto_stub(rec: &PresetSetRecord, existing: Option<&Map<String, Value>>) -> bool {
+fn is_empty_auto_stub(rec: &PresetSetRecord, existing: Option<&PresetSetEntry>) -> bool {
     if rec.origin != PresetSetOrigin::AutoGrouped || rec.timeline.is_some() {
         return false;
     }
     match existing {
         None => true,
-        Some(prev) => prev.keys().all(|k| {
-            matches!(
-                k.as_str(),
-                "id" | "label" | "instrument" | "members" | "origin" | "timeline"
-            )
-        }),
+        Some(prev) => prev.extra.is_empty(),
     }
 }
 
-fn clear_preset_set_timeline_override(entry: &mut Value, set: &PresetSet) -> bool {
+fn clear_preset_set_timeline_override(entry: &mut SongEntry, set: &PresetSet) -> bool {
     let mut records = parse_song_preset_sets(entry);
     let Some(idx) = find_preset_set_record_idx(&records, set) else {
         return false;
     };
-    let Some(obj) = entry.as_object_mut() else {
-        return false;
-    };
-    let prev_by_id = parse_prev_preset_sets_by_id(obj);
+    let prev_by_id = prev_preset_sets_by_id(entry);
     let had_timeline = records[idx].timeline.is_some();
     if had_timeline {
         records[idx].timeline = None;
@@ -2372,37 +2100,41 @@ fn clear_preset_set_timeline_override(entry: &mut Value, set: &PresetSet) -> boo
     if !had_timeline && !remove_stub {
         return false;
     }
-    write_preset_sets_into_song_obj(obj, &records, &prev_by_id);
+    write_preset_sets_into_song_entry(entry, &records);
     true
 }
 
-fn write_timeline_into_song_obj(obj: &mut Map<String, Value>, instrument: &str, sorted: &[Marker]) {
+fn write_timeline_into_song_entry(entry: &mut SongEntry, instrument: &str, sorted: &[Marker]) {
     let inst = if TIMELINE_INST_KEYS.contains(&instrument) {
         instrument
     } else {
         "bass"
     };
     let payload = serialize_markers(sorted);
-    let mut bass = if let Some(tls) = obj.get("timelines").and_then(|v| v.as_object()) {
-        serialize_markers(&parse_markers(tls.get("bass")))
+    let (mut bass, mut guitar, extra) = if let Some(tls) = entry.timelines.take() {
+        (
+            serialize_markers(&parse_markers(tls.bass.as_ref())),
+            serialize_markers(&parse_markers(tls.guitar.as_ref())),
+            tls.extra,
+        )
     } else {
-        serialize_markers(&parse_markers(obj.get("timeline")))
-    };
-    let mut guitar = if let Some(tls) = obj.get("timelines").and_then(|v| v.as_object()) {
-        serialize_markers(&parse_markers(tls.get("guitar")))
-    } else {
-        Value::Array(Vec::new())
+        (
+            serialize_markers(&parse_markers(entry.timeline.as_ref())),
+            Value::Array(Vec::new()),
+            BTreeMap::new(),
+        )
     };
     if inst == "guitar" {
         guitar = payload;
     } else {
         bass = payload;
     }
-    let mut tls_map = Map::new();
-    tls_map.insert("bass".to_string(), bass);
-    tls_map.insert("guitar".to_string(), guitar);
-    obj.insert("timelines".to_string(), Value::Object(tls_map));
-    obj.remove("timeline");
+    entry.timelines = Some(TimelinesEntry {
+        bass: Some(bass),
+        guitar: Some(guitar),
+        extra,
+    });
+    entry.timeline = None;
 }
 
 fn sort_markers(markers: &[Marker]) -> Vec<Marker> {
@@ -2477,24 +2209,24 @@ fn parse_markers(raw: Option<&Value>) -> Vec<Marker> {
     out
 }
 
-fn parse_song_timelines(entry: &Value) -> Timelines {
-    if let Some(tls) = entry.get("timelines").and_then(|v| v.as_object()) {
+fn parse_song_timelines(entry: &SongEntry) -> Timelines {
+    if let Some(tls) = entry.timelines.as_ref() {
         Timelines {
-            bass: parse_markers(tls.get("bass")),
-            guitar: parse_markers(tls.get("guitar")),
+            bass: parse_markers(tls.bass.as_ref()),
+            guitar: parse_markers(tls.guitar.as_ref()),
         }
     } else {
         Timelines {
-            bass: parse_markers(entry.get("timeline")),
+            bass: parse_markers(entry.timeline.as_ref()),
             guitar: Vec::new(),
         }
     }
 }
 
-fn discover_song_tracks(songs_dir: &Path, entry: &Value) -> BTreeMap<String, String> {
+fn discover_song_tracks(songs_dir: &Path, entry: &SongEntry) -> BTreeMap<String, String> {
     let mut tracks = BTreeMap::new();
-    let slug = entry.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-    let raw_tracks = entry.get("tracks").and_then(|v| v.as_object());
+    let slug = entry.slug.as_str();
+    let raw_tracks = entry.tracks.as_ref();
     for &mode in ALL_TRACK_MODES {
         if let Some(rel) = raw_tracks
             .and_then(|m| m.get(mode))
@@ -2598,8 +2330,8 @@ pub fn generate_loop_id(existing: &[SavedLoop]) -> String {
     }
 }
 
-fn parse_song_loops(entry: &Value) -> Vec<SavedLoop> {
-    let Some(arr) = entry.get("loops").and_then(|v| v.as_array()) else {
+fn parse_song_loops(entry: &SongEntry) -> Vec<SavedLoop> {
+    let Some(arr) = entry.loops.as_deref() else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -2664,47 +2396,45 @@ fn parse_song_loops(entry: &Value) -> Vec<SavedLoop> {
     out
 }
 
-fn serialize_loops(loops: &[SavedLoop]) -> Value {
+fn serialize_loops(loops: &[SavedLoop]) -> Vec<Value> {
     let round_ms = |t: f64| (t.max(0.0) * 1000.0).round() / 1000.0;
-    Value::Array(
-        loops
-            .iter()
-            .map(|l| {
-                let mut m = Map::new();
-                m.insert("id".to_string(), json!(l.id));
-                m.insert("label".to_string(), json!(l.label));
-                m.insert("start_s".to_string(), json!(round_ms(l.start_s)));
-                m.insert("end_s".to_string(), json!(round_ms(l.end_s)));
-                if let Some(sc) = serialize_loop_coord(l.start_coord.as_ref()) {
-                    m.insert("start_coord".to_string(), sc);
-                }
-                if let Some(ec) = serialize_loop_coord(l.end_coord.as_ref()) {
-                    m.insert("end_coord".to_string(), ec);
-                }
-                if l.mastery != MasteryState::NotStarted {
-                    m.insert("mastery".to_string(), json!(l.mastery.as_str()));
-                }
-                if let Some(pct) = l.best_clean_speed_pct {
-                    m.insert(
-                        "best_clean_speed_pct".to_string(),
-                        json!(clamp_clean_speed_pct(pct)),
-                    );
-                }
-                if l.practice_time_s > 0 {
-                    m.insert("practice_time_s".to_string(), json!(l.practice_time_s));
-                }
-                if let Some(ref ts) = l.last_practiced_at
-                    && !ts.trim().is_empty()
-                {
-                    m.insert("last_practiced_at".to_string(), json!(ts));
-                }
-                Value::Object(m)
-            })
-            .collect(),
-    )
+    loops
+        .iter()
+        .map(|l| {
+            let mut m = Map::new();
+            m.insert("id".to_string(), json!(l.id));
+            m.insert("label".to_string(), json!(l.label));
+            m.insert("start_s".to_string(), json!(round_ms(l.start_s)));
+            m.insert("end_s".to_string(), json!(round_ms(l.end_s)));
+            if let Some(sc) = serialize_loop_coord(l.start_coord.as_ref()) {
+                m.insert("start_coord".to_string(), sc);
+            }
+            if let Some(ec) = serialize_loop_coord(l.end_coord.as_ref()) {
+                m.insert("end_coord".to_string(), ec);
+            }
+            if l.mastery != MasteryState::NotStarted {
+                m.insert("mastery".to_string(), json!(l.mastery.as_str()));
+            }
+            if let Some(pct) = l.best_clean_speed_pct {
+                m.insert(
+                    "best_clean_speed_pct".to_string(),
+                    json!(clamp_clean_speed_pct(pct)),
+                );
+            }
+            if l.practice_time_s > 0 {
+                m.insert("practice_time_s".to_string(), json!(l.practice_time_s));
+            }
+            if let Some(ref ts) = l.last_practiced_at
+                && !ts.trim().is_empty()
+            {
+                m.insert("last_practiced_at".to_string(), json!(ts));
+            }
+            Value::Object(m)
+        })
+        .collect()
 }
 
-fn extract_preset_model_suffix(
+pub(crate) fn extract_preset_model_suffix(
     preset_name: &str,
     song_title: &str,
     match_prefixes: &[String],
@@ -2771,27 +2501,16 @@ pub fn preset_short_label(
         .unwrap_or_else(|| preset_name.to_string())
 }
 
-fn song_match_prefixes(entry: &Value) -> Vec<String> {
-    entry
-        .get("match")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn song_ids_for_preset_in_value(
-    raw: &Value,
+fn song_ids_for_preset_in_catalog(
+    catalog: &CatalogFile,
     preset_name: &str,
     preset_uuid: &str,
     preset_bank: &str,
 ) -> Vec<String> {
-    let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) else {
+    let songs = &catalog.songs;
+    if songs.is_empty() {
         return Vec::new();
-    };
+    }
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let push = |out: &mut Vec<String>, seen: &mut HashSet<String>, slug: &str| {
@@ -2801,13 +2520,10 @@ fn song_ids_for_preset_in_value(
     };
     let uuid = preset_uuid.trim();
     if !uuid.is_empty()
-        && let Some(val) = raw.get("preset_links").and_then(|v| v.get(uuid))
+        && let Some(entry) = catalog.preset_links.get(uuid)
     {
-        for linked_slug in parse_preset_link_slugs(val) {
-            if songs
-                .iter()
-                .any(|s| s.get("slug").and_then(|x| x.as_str()) == Some(linked_slug.as_str()))
-            {
+        for linked_slug in entry.slugs() {
+            if songs.iter().any(|s| s.slug == linked_slug) {
                 push(&mut out, &mut seen, &linked_slug);
             }
         }
@@ -2817,10 +2533,10 @@ fn song_ids_for_preset_in_value(
     }
     if ai_bank_instrument(preset_bank).is_some() {
         for s in songs {
-            let slug = s.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-            let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
-            let prefixes = song_match_prefixes(s);
-            if extract_preset_model_suffix(preset_name, title, &prefixes).is_some() {
+            let slug = s.slug.as_str();
+            let title = s.title.as_deref().unwrap_or("");
+            let prefixes = s.match_prefixes();
+            if extract_preset_model_suffix(preset_name, title, prefixes).is_some() {
                 push(&mut out, &mut seen, slug);
             }
         }
@@ -2831,8 +2547,8 @@ fn song_ids_for_preset_in_value(
     let n_name = norm(preset_name);
     if !n_name.is_empty() {
         for s in songs {
-            let slug = s.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-            let prefixes = song_match_prefixes(s);
+            let slug = s.slug.as_str();
+            let prefixes = s.match_prefixes();
             if prefixes.iter().any(|m| {
                 let nm = norm(m);
                 !nm.is_empty() && n_name.starts_with(&nm)
@@ -2867,72 +2583,53 @@ fn parse_preset_link_slugs(val: &Value) -> Vec<String> {
     out
 }
 
-fn add_preset_link_in_value(raw: &mut Value, preset_uuid: &str, slug: &str) -> bool {
-    if !raw
-        .get("preset_links")
-        .map(|v| v.is_object())
-        .unwrap_or(false)
-        && let Some(obj) = raw.as_object_mut()
-    {
-        obj.insert("preset_links".to_string(), json!({}));
-    }
-    let Some(links) = raw.get_mut("preset_links").and_then(|v| v.as_object_mut()) else {
-        return false;
-    };
-    let mut slugs = links
+fn add_preset_link_in_catalog(catalog: &mut CatalogFile, preset_uuid: &str, slug: &str) -> bool {
+    let mut slugs = catalog
+        .preset_links
         .get(preset_uuid)
-        .map(parse_preset_link_slugs)
+        .map(PresetLinkEntry::slugs)
         .unwrap_or_default();
     if slugs.iter().any(|s| s == slug) {
         return false;
     }
     slugs.push(slug.to_string());
-    links.insert(preset_uuid.to_string(), json!(slugs));
+    catalog
+        .preset_links
+        .insert(preset_uuid.to_string(), PresetLinkEntry::Multi(slugs));
     true
 }
 
-fn ensure_song_entry_in_value(raw: &mut Value, slug: &str) -> bool {
-    if !raw.get("songs").map(|v| v.is_array()).unwrap_or(false)
-        && let Some(obj) = raw.as_object_mut()
-    {
-        obj.insert("songs".to_string(), json!([]));
-    }
-    let Some(songs) = raw.get_mut("songs").and_then(|v| v.as_array_mut()) else {
-        return false;
-    };
-    if songs
-        .iter()
-        .any(|s| s.get("slug").and_then(|x| x.as_str()) == Some(slug))
-    {
+fn ensure_song_entry_in_catalog(catalog: &mut CatalogFile, slug: &str) -> bool {
+    if catalog.songs.iter().any(|s| s.slug == slug) {
         return false;
     }
     let display_title = title_case_slug(slug);
-    songs.push(json!({
-        "slug": slug,
-        "title": display_title,
-        "match": [display_title.to_ascii_lowercase()],
-        "duration": 0.0,
-        "tracks": { "full": format!("{slug}/full.flac") },
-        "timelines": { "bass": [], "guitar": [] },
-    }));
+    let mut tracks = BTreeMap::new();
+    tracks.insert("full".to_string(), json!(format!("{slug}/full.flac")));
+    catalog.songs.push(SongEntry {
+        slug: slug.to_string(),
+        title: Some(display_title.clone()),
+        match_prefixes: Some(vec![display_title.to_ascii_lowercase()]),
+        duration: Some(0.0),
+        tracks: Some(tracks),
+        timelines: Some(TimelinesEntry {
+            bass: Some(json!([])),
+            guitar: Some(json!([])),
+            extra: BTreeMap::new(),
+        }),
+        ..SongEntry::default()
+    });
     true
 }
 
 fn song_linked_presets(
-    cfg: &Value,
-    song_entry: &Value,
+    catalog: &CatalogFile,
+    song_entry: &SongEntry,
     all_presets: &[PresetInfo],
 ) -> LinkedPresets {
-    let slug = song_entry
-        .get("slug")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let title = song_entry
-        .get("title")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let matches = song_match_prefixes(song_entry);
-    let preset_links = cfg.get("preset_links").and_then(|v| v.as_object());
+    let slug = song_entry.slug.as_str();
+    let title = song_entry.title.as_deref().unwrap_or("");
+    let matches = song_entry.match_prefixes();
 
     let mut bass_map: HashMap<String, PresetInfo> = HashMap::new();
     let mut guitar_map: HashMap<String, PresetInfo> = HashMap::new();
@@ -2941,9 +2638,10 @@ fn song_linked_presets(
         if p.uuid.is_empty() {
             continue;
         }
-        let linked_slugs = preset_links
-            .and_then(|m| m.get(&p.uuid))
-            .map(parse_preset_link_slugs)
+        let linked_slugs = catalog
+            .preset_links
+            .get(&p.uuid)
+            .map(PresetLinkEntry::slugs)
             .unwrap_or_default();
         let explicit = linked_slugs.iter().any(|s| s == slug);
         let in_links = !linked_slugs.is_empty();
@@ -2951,7 +2649,7 @@ fn song_linked_presets(
         let auto_ai = !explicit
             && !in_links
             && ai_inst.is_some()
-            && extract_preset_model_suffix(&p.name, title, &matches).is_some();
+            && extract_preset_model_suffix(&p.name, title, matches).is_some();
         if !explicit && !auto_ai {
             continue;
         }
@@ -2969,7 +2667,7 @@ fn song_linked_presets(
     LinkedPresets { bass, guitar }
 }
 
-fn title_case_slug(slug: &str) -> String {
+pub(crate) fn title_case_slug(slug: &str) -> String {
     slug.split('-')
         .filter(|s| !s.is_empty())
         .map(|w| {
@@ -2981,390 +2679,6 @@ fn title_case_slug(slug: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-// === Preset Set Editor Projection & Draft ===
-
-fn collect_copyable_preset_sets(
-    raw: &Value,
-    target_slug: &str,
-    all_presets: &[PresetInfo],
-) -> Vec<CopyablePresetSet> {
-    let names_by_uuid: HashMap<&str, &str> = all_presets
-        .iter()
-        .filter(|p| !p.uuid.is_empty())
-        .map(|p| (p.uuid.as_str(), p.name.as_str()))
-        .collect();
-    let Some(songs) = raw.get("songs").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for entry in songs {
-        let slug = entry
-            .get("slug")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if slug.is_empty() || slug == target_slug || !seen.insert(slug.to_string()) {
-            continue;
-        }
-        let title = entry
-            .get("title")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| title_case_slug(slug));
-        let linked = song_linked_presets(raw, entry, all_presets);
-        let sets = resolve_song_preset_sets(entry, &linked);
-        for set in sets {
-            let member_names = set
-                .member_uuids
-                .iter()
-                .map(|u| {
-                    names_by_uuid
-                        .get(u.as_str())
-                        .copied()
-                        .unwrap_or(u.as_str())
-                        .to_string()
-                })
-                .collect();
-            out.push(CopyablePresetSet {
-                source_song_slug: slug.to_string(),
-                source_song_title: title.clone(),
-                set_id: set.id,
-                label: set.label,
-                instrument: set.instrument,
-                origin: set.origin,
-                member_uuids: set.member_uuids,
-                member_names,
-            });
-        }
-    }
-    out.sort_by(|a, b| {
-        a.source_song_title
-            .to_ascii_lowercase()
-            .cmp(&b.source_song_title.to_ascii_lowercase())
-            .then_with(|| a.source_song_slug.cmp(&b.source_song_slug))
-            .then_with(|| {
-                a.label
-                    .to_ascii_lowercase()
-                    .cmp(&b.label.to_ascii_lowercase())
-            })
-            .then_with(|| a.set_id.cmp(&b.set_id))
-    });
-    out
-}
-
-fn normalize_preset_set_inst(inst: &str) -> String {
-    if inst.trim().eq_ignore_ascii_case("guitar") {
-        "guitar".to_string()
-    } else {
-        "bass".to_string()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PresetSetEditorCandidate {
-    pub preset: PresetInfo,
-    pub instrument: String,
-    pub is_linked_to_song: bool,
-    pub shared_other_songs: Vec<String>,
-    pub claimed_by_other_manual: bool,
-    pub missing_pc: bool,
-}
-
-impl PresetSetEditorCandidate {
-    #[cfg(test)]
-    pub fn is_shared_across_songs(&self) -> bool {
-        !self.shared_other_songs.is_empty()
-    }
-
-    pub fn shared_badge(&self) -> Option<String> {
-        let count = self.shared_other_songs.len();
-        if count == 0 {
-            None
-        } else {
-            Some(format!("Shared ({count})"))
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PresetSetEditorDraft {
-    pub editing_set_id: Option<String>,
-    pub label: String,
-    pub instrument: String,
-    pub members: Vec<String>,
-    pub show_all: bool,
-}
-
-impl PresetSetEditorDraft {
-    pub fn new_create(default_inst: &str) -> Self {
-        Self {
-            editing_set_id: None,
-            label: String::new(),
-            instrument: normalize_preset_set_inst(default_inst),
-            members: Vec::new(),
-            show_all: false,
-        }
-    }
-
-    pub fn from_preset_set(set: &PresetSet) -> Self {
-        Self {
-            editing_set_id: Some(set.id.clone()),
-            label: set.label.clone(),
-            instrument: normalize_preset_set_inst(&set.instrument),
-            members: set.member_uuids.clone(),
-            show_all: false,
-        }
-    }
-
-    pub fn set_label(&mut self, label: impl Into<String>) {
-        self.label = label.into();
-    }
-
-    pub fn set_show_all(&mut self, show_all: bool) {
-        self.show_all = show_all;
-    }
-
-    pub fn set_instrument(&mut self, target_inst: &str, all_presets: &[PresetInfo]) -> bool {
-        let normalized = normalize_preset_set_inst(target_inst);
-        if self.instrument == normalized {
-            return false;
-        }
-        self.instrument = normalized.clone();
-        self.members.retain(|u| {
-            all_presets
-                .iter()
-                .find(|p| &p.uuid == u)
-                .map(|p| preset_effective_instrument(&p.bank) == normalized)
-                .unwrap_or(false)
-        });
-        true
-    }
-
-    pub fn add_member(
-        &mut self,
-        uuid: &str,
-        claimed_by_other_manual: &HashSet<String>,
-    ) -> Result<(), String> {
-        let clean = uuid.trim();
-        if clean.is_empty() {
-            return Err("Preset Set member UUID cannot be empty.".to_string());
-        }
-        if self.members.len() >= MAX_PRESET_SET_MEMBERS {
-            return Err(format!(
-                "Preset Set must contain {MIN_PRESET_SET_MEMBERS}–{MAX_PRESET_SET_MEMBERS} Presets."
-            ));
-        }
-        if self.members.iter().any(|u| u == clean) {
-            return Err("Preset Set cannot contain duplicate Presets.".to_string());
-        }
-        if claimed_by_other_manual.contains(clean) {
-            return Err(format!(
-                "Preset '{clean}' already belongs to another manual Preset Set."
-            ));
-        }
-        self.members.push(clean.to_string());
-        Ok(())
-    }
-
-    pub fn remove_member(&mut self, uuid: &str) -> bool {
-        let before = self.members.len();
-        self.members.retain(|u| u != uuid);
-        self.members.len() != before
-    }
-
-    pub fn move_member(&mut self, idx: usize, delta: isize) -> bool {
-        if idx >= self.members.len() || delta == 0 {
-            return false;
-        }
-        let target = idx as isize + delta;
-        if target < 0 || target as usize >= self.members.len() {
-            return false;
-        }
-        self.members.swap(idx, target as usize);
-        true
-    }
-
-    pub fn apply_copy_source(&mut self, source: &CopyablePresetSet) {
-        self.label = source.label.clone();
-        self.instrument = normalize_preset_set_inst(&source.instrument);
-        self.members = source.member_uuids.clone();
-    }
-
-    pub fn validation_error(
-        &self,
-        claimed_by_other_manual: &HashSet<String>,
-        all_presets: &[PresetInfo],
-    ) -> Option<String> {
-        let (_, clean_inst, clean_members) =
-            match validate_manual_preset_set(&self.label, &self.instrument, &self.members) {
-                Ok(v) => v,
-                Err(e) => return Some(e.to_string()),
-            };
-        if let Err(e) =
-            validate_preset_set_member_instruments(&clean_inst, &clean_members, all_presets)
-        {
-            return Some(e.to_string());
-        }
-        let claimed_refs: HashSet<&str> =
-            claimed_by_other_manual.iter().map(|s| s.as_str()).collect();
-        if let Err(e) = check_members_against_claimed(&claimed_refs, &clean_members) {
-            return Some(e.to_string());
-        }
-        None
-    }
-
-    pub fn is_saveable(
-        &self,
-        claimed_by_other_manual: &HashSet<String>,
-        all_presets: &[PresetInfo],
-    ) -> bool {
-        self.validation_error(claimed_by_other_manual, all_presets)
-            .is_none()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PresetSetEditorProjection {
-    pub song_slug: String,
-    pub song_title: String,
-    pub match_prefixes: Vec<String>,
-    pub editing_set_id: Option<String>,
-    pub initial_draft: PresetSetEditorDraft,
-    pub candidates: Vec<PresetSetEditorCandidate>,
-    pub claimed_by_other_manual: HashSet<String>,
-    pub copyable_sets: Vec<CopyablePresetSet>,
-}
-
-impl PresetSetEditorProjection {
-    pub fn eligible_candidates(
-        &self,
-        draft: &PresetSetEditorDraft,
-        show_all: bool,
-    ) -> Vec<&PresetSetEditorCandidate> {
-        let selected: HashSet<&str> = draft.members.iter().map(|s| s.as_str()).collect();
-        let mut out: Vec<&PresetSetEditorCandidate> = self
-            .candidates
-            .iter()
-            .filter(|c| {
-                c.instrument == draft.instrument
-                    && !selected.contains(c.preset.uuid.as_str())
-                    && !c.claimed_by_other_manual
-                    && (c.is_linked_to_song || show_all)
-            })
-            .collect();
-        out.sort_by(|a, b| {
-            b.is_linked_to_song.cmp(&a.is_linked_to_song).then_with(|| {
-                a.preset
-                    .name
-                    .to_ascii_lowercase()
-                    .cmp(&b.preset.name.to_ascii_lowercase())
-            })
-        });
-        out
-    }
-
-    pub fn validation_error(
-        &self,
-        draft: &PresetSetEditorDraft,
-        all_presets: &[PresetInfo],
-    ) -> Option<String> {
-        draft.validation_error(&self.claimed_by_other_manual, all_presets)
-    }
-
-    pub fn is_saveable(&self, draft: &PresetSetEditorDraft, all_presets: &[PresetInfo]) -> bool {
-        draft.is_saveable(&self.claimed_by_other_manual, all_presets)
-    }
-}
-
-impl SongCatalog {
-    pub fn preset_set_editor_projection(
-        &self,
-        slug: &str,
-        editing_set: Option<&PresetSet>,
-        default_inst: &str,
-        all_presets: &[PresetInfo],
-        pc_map: &HashMap<String, u8>,
-    ) -> PresetSetEditorProjection {
-        let editing_set_id = editing_set.map(|s| s.id.clone());
-        let initial_draft = match editing_set {
-            Some(set) => PresetSetEditorDraft::from_preset_set(set),
-            None => PresetSetEditorDraft::new_create(default_inst),
-        };
-        self.with_raw(|raw| {
-            let synth = json!({ "slug": slug, "title": title_case_slug(slug) });
-            let entry = find_song_entry(raw, slug).ok().unwrap_or(&synth);
-            let song_title = entry
-                .get("title")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| title_case_slug(slug));
-            let match_prefixes = song_match_prefixes(entry);
-            let existing_records = parse_song_preset_sets(entry);
-            let claimed_by_other_manual: HashSet<String> = existing_records
-                .iter()
-                .filter(|r| {
-                    r.origin == PresetSetOrigin::Manual
-                        && editing_set_id.as_deref() != Some(r.id.as_str())
-                })
-                .flat_map(|r| r.members.iter().cloned())
-                .collect();
-            let linked = song_linked_presets(raw, entry, all_presets);
-            let linked_uuids: HashSet<&str> = linked
-                .bass
-                .iter()
-                .chain(linked.guitar.iter())
-                .map(|p| p.uuid.as_str())
-                .collect();
-            let preset_links_map = raw.get("preset_links").and_then(|v| v.as_object());
-
-            let candidates = all_presets
-                .iter()
-                .map(|p| {
-                    let mut shared_other_songs: Vec<String> = preset_links_map
-                        .and_then(|m| m.get(&p.uuid))
-                        .map(parse_preset_link_slugs)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|s| s != slug)
-                        .collect();
-                    shared_other_songs.sort();
-                    shared_other_songs.dedup();
-                    PresetSetEditorCandidate {
-                        preset: p.clone(),
-                        instrument: preset_effective_instrument(&p.bank).to_string(),
-                        is_linked_to_song: linked_uuids.contains(p.uuid.as_str()),
-                        shared_other_songs,
-                        claimed_by_other_manual: claimed_by_other_manual.contains(&p.uuid),
-                        missing_pc: !pc_map.contains_key(&p.uuid),
-                    }
-                })
-                .collect();
-
-            let copyable_sets = if editing_set.is_none() {
-                collect_copyable_preset_sets(raw, slug, all_presets)
-            } else {
-                Vec::new()
-            };
-
-            PresetSetEditorProjection {
-                song_slug: slug.to_string(),
-                song_title,
-                match_prefixes,
-                editing_set_id,
-                initial_draft,
-                candidates,
-                claimed_by_other_manual,
-                copyable_sets,
-            }
-        })
-    }
 }
 
 #[cfg(test)]
@@ -4652,7 +3966,8 @@ mod tests {
             ],
             guitar: Vec::new(),
         };
-        let entry = json!({ "slug": "pneuma", "title": "Tool - Pneuma" });
+        let entry: SongEntry =
+            serde_json::from_value(json!({ "slug": "pneuma", "title": "Tool - Pneuma" })).unwrap();
         let sets = resolve_song_preset_sets(&entry, &linked);
         assert_eq!(sets.len(), 2);
 
@@ -4723,6 +4038,7 @@ mod tests {
                 }
             ]
         });
+        let entry_with_records: SongEntry = serde_json::from_value(entry_with_records).unwrap();
         let sets2 = resolve_song_preset_sets(&entry_with_records, &linked);
         assert_eq!(sets2.len(), 2);
         let manual = sets2
@@ -4834,6 +4150,7 @@ mod tests {
                 }
             ]
         });
+        let entry: SongEntry = serde_json::from_value(entry).unwrap();
         let sets = resolve_song_preset_sets(&entry, &linked);
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].id, "valid-bass");
@@ -5487,7 +4804,7 @@ mod tests {
         ];
 
         let catalog = SongCatalog::new(songs_file, songs_dir);
-        let copyable = catalog.copyable_preset_sets("schism", &presets);
+        let copyable = crate::preset_set_editor::copyable_preset_sets(&catalog, "schism", &presets);
 
         assert_eq!(copyable.len(), 3);
         assert!(copyable.iter().all(|c| c.source_song_slug != "schism"));
@@ -5495,7 +4812,7 @@ mod tests {
         // Sorted deterministically by (source_song_title, source_song_slug, label, set_id)
         assert_eq!(
             copyable[0],
-            CopyablePresetSet {
+            crate::preset_set_editor::CopyablePresetSet {
                 source_song_slug: "lateralus".to_string(),
                 source_song_title: "Tool - Lateralus".to_string(),
                 set_id: "auto:l-a1,l-a2,l-a3".to_string(),
@@ -5512,7 +4829,7 @@ mod tests {
         );
         assert_eq!(
             copyable[1],
-            CopyablePresetSet {
+            crate::preset_set_editor::CopyablePresetSet {
                 source_song_slug: "pneuma".to_string(),
                 source_song_title: "Tool - Pneuma".to_string(),
                 set_id: "set-1".to_string(),
@@ -5525,7 +4842,7 @@ mod tests {
         );
         assert_eq!(
             copyable[2],
-            CopyablePresetSet {
+            crate::preset_set_editor::CopyablePresetSet {
                 source_song_slug: "pneuma".to_string(),
                 source_song_title: "Tool - Pneuma".to_string(),
                 set_id: "auto:p-a1,p-a2".to_string(),
@@ -5603,7 +4920,7 @@ mod tests {
         ];
 
         let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
-        let copyable = catalog.copyable_preset_sets("schism", &presets);
+        let copyable = crate::preset_set_editor::copyable_preset_sets(&catalog, "schism", &presets);
         let src_manual = copyable
             .iter()
             .find(|c| c.origin == PresetSetOrigin::Manual)
@@ -5854,826 +5171,6 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
-}
-
-#[cfg(test)]
-mod preset_set_editor_projection_tests {
-    use super::*;
-
-    fn mk_temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "bias_pset_editor_proj_{}_{}_{}",
-            name,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn mk_preset(uuid: &str, name: &str, bank: &str) -> PresetInfo {
-        PresetInfo {
-            uuid: uuid.to_string(),
-            name: name.to_string(),
-            bank: bank.to_string(),
-        }
-    }
-
-    fn write_catalog(dir: &Path, raw: Value) -> (PathBuf, PathBuf) {
-        let songs_file = dir.join("songs.json");
-        let songs_dir = dir.join("songs");
-        fs::create_dir_all(&songs_dir).unwrap();
-        fs::write(&songs_file, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
-        (songs_file, songs_dir)
-    }
-
-    #[test]
-    fn shared_preset_badges_and_missing_pc_across_songs() {
-        let dir = mk_temp_dir("shared_badges");
-        let raw = json!({
-            "preset_links": {
-                "p1": ["schism"],
-                "p2": ["schism", "pneuma"],
-                "p3": ["schism", "pneuma", "lateralus"],
-                "p4": ["pneuma", "lateralus"]
-            },
-            "songs": [
-                { "slug": "schism", "title": "Schism" },
-                { "slug": "pneuma", "title": "Pneuma" },
-                { "slug": "lateralus", "title": "Lateralus" }
-            ]
-        });
-        let (songs_file, songs_dir) = write_catalog(&dir, raw);
-        let catalog = SongCatalog::new(songs_file, songs_dir);
-        let presets = vec![
-            mk_preset("p1", "Schism Bass Only", "AI Bass"),
-            mk_preset("p2", "Tool Shared Two", "AI Bass"),
-            mk_preset("p3", "Tool Shared Three", "AI Bass"),
-            mk_preset("p4", "Other Song Bass", "AI Bass"),
-        ];
-        let mut pc_map = HashMap::new();
-        pc_map.insert("p1".to_string(), 1);
-        pc_map.insert("p3".to_string(), 3);
-
-        let proj = catalog.preset_set_editor_projection("schism", None, "bass", &presets, &pc_map);
-        let by_id = |id: &str| {
-            proj.candidates
-                .iter()
-                .find(|c| c.preset.uuid == id)
-                .unwrap()
-        };
-
-        assert!(!by_id("p1").is_shared_across_songs());
-        assert_eq!(by_id("p1").shared_badge(), None);
-        assert!(by_id("p1").is_linked_to_song);
-        assert!(!by_id("p1").missing_pc);
-
-        assert!(by_id("p2").is_shared_across_songs());
-        assert_eq!(by_id("p2").shared_other_songs, vec!["pneuma"]);
-        assert_eq!(by_id("p2").shared_badge().as_deref(), Some("Shared (1)"));
-        assert!(by_id("p2").missing_pc);
-
-        assert_eq!(by_id("p3").shared_other_songs, vec!["lateralus", "pneuma"]);
-        assert_eq!(by_id("p3").shared_badge().as_deref(), Some("Shared (2)"));
-        assert!(!by_id("p3").missing_pc);
-
-        assert!(!by_id("p4").is_linked_to_song);
-        assert_eq!(by_id("p4").shared_badge().as_deref(), Some("Shared (2)"));
-
-        let linked_only = proj.eligible_candidates(&proj.initial_draft, false);
-        assert_eq!(linked_only.len(), 3);
-        let all_eligible = proj.eligible_candidates(&proj.initial_draft, true);
-        assert_eq!(all_eligible.len(), 4);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn same_song_vs_cross_song_manual_conflicts_and_editing_self_exclusion() {
-        let dir = mk_temp_dir("conflicts");
-        let raw = json!({
-            "preset_links": {
-                "b1": ["schism", "pneuma"],
-                "b2": ["schism"],
-                "b3": ["schism", "pneuma"],
-                "b4": ["pneuma"]
-            },
-            "songs": [
-                {
-                    "slug": "schism",
-                    "title": "Schism",
-                    "preset_sets": [
-                        {
-                            "id": "manual-1",
-                            "label": "Schism Live Rig",
-                            "instrument": "bass",
-                            "origin": "manual",
-                            "members": ["b1", "b2"]
-                        }
-                    ]
-                },
-                {
-                    "slug": "pneuma",
-                    "title": "Pneuma",
-                    "preset_sets": [
-                        {
-                            "id": "manual-2",
-                            "label": "Pneuma Live Rig",
-                            "instrument": "bass",
-                            "origin": "manual",
-                            "members": ["b3", "b4"]
-                        }
-                    ]
-                }
-            ]
-        });
-        let (songs_file, songs_dir) = write_catalog(&dir, raw);
-        let catalog = SongCatalog::new(songs_file, songs_dir);
-        let presets = vec![
-            mk_preset("b1", "B1", "AI Bass"),
-            mk_preset("b2", "B2", "AI Bass"),
-            mk_preset("b3", "B3", "AI Bass"),
-            mk_preset("b4", "B4", "AI Bass"),
-        ];
-        let pc_map = HashMap::new();
-
-        // Create mode on Schism: b1/b2 are claimed by manual-1; b3/b4 (used on Pneuma) are NOT conflicting.
-        let create_proj =
-            catalog.preset_set_editor_projection("schism", None, "bass", &presets, &pc_map);
-        assert!(create_proj.claimed_by_other_manual.contains("b1"));
-        assert!(create_proj.claimed_by_other_manual.contains("b2"));
-        assert!(!create_proj.claimed_by_other_manual.contains("b3"));
-        assert!(!create_proj.claimed_by_other_manual.contains("b4"));
-
-        let eligible: Vec<&str> = create_proj
-            .eligible_candidates(&create_proj.initial_draft, true)
-            .into_iter()
-            .map(|c| c.preset.uuid.as_str())
-            .collect();
-        assert_eq!(eligible, vec!["b3", "b4"]);
-
-        // Edit mode on Schism's manual-1: its own members b1/b2 must NOT conflict with themselves.
-        let existing_set = catalog
-            .song_preset_sets("schism", &presets)
-            .into_iter()
-            .find(|s| s.id == "manual-1")
-            .unwrap();
-        let edit_proj = catalog.preset_set_editor_projection(
-            "schism",
-            Some(&existing_set),
-            "bass",
-            &presets,
-            &pc_map,
-        );
-        assert!(edit_proj.claimed_by_other_manual.is_empty());
-        assert_eq!(edit_proj.editing_set_id.as_deref(), Some("manual-1"));
-        assert_eq!(edit_proj.initial_draft.label, "Schism Live Rig");
-        assert_eq!(edit_proj.initial_draft.members, vec!["b1", "b2"]);
-        assert!(edit_proj.is_saveable(&edit_proj.initial_draft, &presets));
-        assert!(edit_proj.copyable_sets.is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn draft_instrument_toggle_prunes_and_enforces_bounds_and_validation() {
-        let presets = vec![
-            mk_preset("b1", "Bass 1", "AI Bass"),
-            mk_preset("b2", "Bass 2", "AI Bass"),
-            mk_preset("b3", "Bass 3", "AI Bass"),
-            mk_preset("b4", "Bass 4", "AI Bass"),
-            mk_preset("b5", "Bass 5", "AI Bass"),
-            mk_preset("g1", "Guitar 1", "AI Guitar"),
-        ];
-        let claimed: HashSet<String> = ["b_claimed".to_string()].into_iter().collect();
-
-        let mut draft = PresetSetEditorDraft::new_create("bass");
-        assert!(!draft.is_saveable(&claimed, &presets));
-        assert_eq!(
-            draft.validation_error(&claimed, &presets).as_deref(),
-            Some("Preset Set name is required.")
-        );
-
-        draft.set_label("My Set");
-        assert!(!draft.is_saveable(&claimed, &presets));
-        assert!(
-            draft
-                .validation_error(&claimed, &presets)
-                .unwrap()
-                .contains("2–4")
-        );
-
-        assert!(draft.add_member("b1", &claimed).is_ok());
-        assert!(draft.add_member("b1", &claimed).is_err()); // duplicate
-        assert!(draft.add_member("b_claimed", &claimed).is_err()); // conflict
-        assert!(!draft.is_saveable(&claimed, &presets));
-
-        assert!(draft.add_member("b2", &claimed).is_ok());
-        assert!(draft.is_saveable(&claimed, &presets));
-        assert!(draft.validation_error(&claimed, &presets).is_none());
-
-        assert!(draft.add_member("b3", &claimed).is_ok());
-        assert!(draft.add_member("b4", &claimed).is_ok());
-        assert!(draft.add_member("b5", &claimed).is_err()); // max 4
-
-        // Reorder checks
-        assert!(!draft.move_member(0, -1));
-        assert!(!draft.move_member(3, 1));
-        assert!(draft.move_member(2, -1));
-        assert_eq!(draft.members, vec!["b1", "b3", "b2", "b4"]);
-        assert!(draft.remove_member("b3"));
-        assert_eq!(draft.members, vec!["b1", "b2", "b4"]);
-
-        // Instrument toggle no-op on same instrument
-        assert!(!draft.set_instrument("bass", &presets));
-        // Toggle to guitar prunes all bass members
-        assert!(draft.set_instrument("guitar", &presets));
-        assert_eq!(draft.instrument, "guitar");
-        assert!(draft.members.is_empty());
-        assert!(!draft.is_saveable(&claimed, &presets));
-
-        // Direct mismatch validation matches SongCatalog predicate
-        draft.members = vec!["b1".to_string(), "g1".to_string()];
-        assert!(
-            draft
-                .validation_error(&claimed, &presets)
-                .unwrap()
-                .contains("belongs to bass, not guitar")
-        );
-    }
-
-    #[test]
-    fn copy_on_reuse_prefill_manual_and_auto_grouped_stays_independent() {
-        let dir = mk_temp_dir("copy_on_reuse");
-        let raw = json!({
-            "preset_links": {
-                "a1": ["source-auto"],
-                "a2": ["source-auto"],
-                "m1": ["source-manual"],
-                "m2": ["source-manual"]
-            },
-            "songs": [
-                {
-                    "slug": "source-auto",
-                    "title": "Alpha Auto",
-                    "match_prefixes": ["Alpha"]
-                },
-                {
-                    "slug": "source-manual",
-                    "title": "Beta Manual",
-                    "preset_sets": [
-                        {
-                            "id": "m-set-1",
-                            "label": "Beta Rig",
-                            "instrument": "guitar",
-                            "origin": "manual",
-                            "members": ["m1", "m2"]
-                        }
-                    ]
-                },
-                {
-                    "slug": "target",
-                    "title": "Target Song"
-                }
-            ]
-        });
-        let (songs_file, songs_dir) = write_catalog(&dir, raw);
-        let mut catalog = SongCatalog::new(songs_file, songs_dir);
-        let presets = vec![
-            mk_preset("a1", "Alpha - Lead (1/2)", "AI Bass"),
-            mk_preset("a2", "Alpha - Lead (2/2)", "AI Bass"),
-            mk_preset("m1", "Beta Clean", "AI Guitar"),
-            mk_preset("m2", "Beta Crunch", "AI Guitar"),
-        ];
-        let pc_map = HashMap::new();
-
-        let proj = catalog.preset_set_editor_projection("target", None, "bass", &presets, &pc_map);
-        assert_eq!(proj.copyable_sets.len(), 2);
-
-        let auto_src = proj
-            .copyable_sets
-            .iter()
-            .find(|c| c.origin == PresetSetOrigin::AutoGrouped)
-            .unwrap();
-        let manual_src = proj
-            .copyable_sets
-            .iter()
-            .find(|c| c.origin == PresetSetOrigin::Manual)
-            .unwrap();
-
-        let mut draft_auto = proj.initial_draft.clone();
-        draft_auto.apply_copy_source(auto_src);
-        assert!(draft_auto.editing_set_id.is_none());
-        assert_eq!(draft_auto.instrument, "bass");
-        assert_eq!(draft_auto.members, vec!["a1", "a2"]);
-        assert!(proj.is_saveable(&draft_auto, &presets));
-
-        let mut draft_manual = proj.initial_draft.clone();
-        draft_manual.apply_copy_source(manual_src);
-        assert!(draft_manual.editing_set_id.is_none());
-        assert_eq!(draft_manual.label, "Beta Rig");
-        assert_eq!(draft_manual.instrument, "guitar");
-        assert_eq!(draft_manual.members, vec!["m1", "m2"]);
-        assert!(proj.is_saveable(&draft_manual, &presets));
-
-        // Saving onto target must not mutate source-manual's set
-        catalog
-            .create_manual_preset_set(
-                "target",
-                &draft_manual.label,
-                &draft_manual.instrument,
-                &draft_manual.members,
-                &presets,
-            )
-            .unwrap();
-        let src_sets = catalog.song_preset_sets("source-manual", &presets);
-        assert_eq!(src_sets.len(), 1);
-        assert_eq!(src_sets[0].label, "Beta Rig");
-        assert_eq!(src_sets[0].member_uuids, vec!["m1", "m2"]);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn single_catalog_read_invariant_regardless_of_preset_count() {
-        let dir = mk_temp_dir("single_read");
-        let raw = json!({
-            "preset_links": {
-                "p-0": ["schism", "pneuma"],
-                "p-1": ["schism"]
-            },
-            "songs": [
-                { "slug": "schism", "title": "Schism" },
-                { "slug": "pneuma", "title": "Pneuma" }
-            ]
-        });
-        let (songs_file, songs_dir) = write_catalog(&dir, raw);
-        let catalog = SongCatalog::new(songs_file, songs_dir);
-        let pc_map = HashMap::new();
-
-        let small: Vec<PresetInfo> = (0..5)
-            .map(|i| mk_preset(&format!("p-{i}"), &format!("Preset {i}"), "AI Bass"))
-            .collect();
-        catalog.reset_read_count();
-        let proj_small =
-            catalog.preset_set_editor_projection("schism", None, "bass", &small, &pc_map);
-        assert_eq!(proj_small.candidates.len(), 5);
-        assert_eq!(catalog.read_count(), 1);
-
-        let large: Vec<PresetInfo> = (0..250)
-            .map(|i| mk_preset(&format!("p-{i}"), &format!("Preset {i}"), "AI Bass"))
-            .collect();
-        catalog.reset_read_count();
-        let proj_large =
-            catalog.preset_set_editor_projection("schism", None, "bass", &large, &pc_map);
-        assert_eq!(proj_large.candidates.len(), 250);
-        assert_eq!(catalog.read_count(), 1);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod song_picker_projection_tests {
-    use super::*;
-
-    fn mk_temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "bias_song_picker_proj_{}_{}_{}",
-            name,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn write_playable_song(songs_dir: &Path, slug: &str) {
-        let dir = songs_dir.join(slug);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("full.flac"), b"fake").unwrap();
-    }
-
-    #[test]
-    fn classifies_auto_matched_auto_rematch_explicit_and_combined_presets() {
-        let dir = mk_temp_dir("classify");
-        let songs_dir = dir.join("songs");
-        let songs_file = dir.join("songs.json");
-        write_playable_song(&songs_dir, "song-a");
-        write_playable_song(&songs_dir, "song-b");
-
-        let cfg = json!({
-            "preset_links": {
-                "u-ai-explicit-only-a": ["song-a"],
-                "u-custom-a": ["song-a"],
-                "u-ai-combined": ["song-a", "song-b"]
-            },
-            "songs": [
-                {
-                    "slug": "song-a",
-                    "title": "Song A",
-                    "match": ["song a"],
-                    "duration": 210.0,
-                    "timelines": { "bass": [], "guitar": [] }
-                },
-                {
-                    "slug": "song-b",
-                    "title": "Song B",
-                    "match": ["song b"],
-                    "duration": 180.0,
-                    "timelines": { "bass": [], "guitar": [] }
-                }
-            ]
-        });
-        fs::write(&songs_file, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
-
-        let presets = vec![
-            PresetInfo {
-                name: "Song A - Auto Bass".to_string(),
-                uuid: "u-ai-auto".to_string(),
-                bank: "AI Bass".to_string(),
-            },
-            PresetInfo {
-                name: "Song A - Explicit Guitar".to_string(),
-                uuid: "u-ai-explicit-only-a".to_string(),
-                bank: "AI Guitar".to_string(),
-            },
-            PresetInfo {
-                name: "My Custom Tone".to_string(),
-                uuid: "u-custom-a".to_string(),
-                bank: "My Bass".to_string(),
-            },
-            PresetInfo {
-                name: "Song A - Shared Bass".to_string(),
-                uuid: "u-ai-combined".to_string(),
-                bank: "AI Bass".to_string(),
-            },
-        ];
-
-        let catalog = SongCatalog::new(songs_file, songs_dir);
-        let pc_map = HashMap::new();
-        let proj = catalog.song_picker_projection(
-            &presets,
-            &pc_map,
-            SongPickerActive {
-                song_slug: Some("song-a"),
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(proj.songs.len(), 2);
-        let song_a = proj.songs.iter().find(|s| s.slug == "song-a").unwrap();
-        assert_eq!(song_a.title, "Song A");
-        assert_eq!(song_a.duration, 210.0);
-        assert!(song_a.preset_sets.is_empty());
-        assert_eq!(song_a.standalone_presets.len(), 4);
-
-        let by_uuid = |uuid: &str| {
-            song_a
-                .standalone_presets
-                .iter()
-                .find(|p| p.preset.uuid == uuid)
-                .unwrap()
-        };
-
-        let auto_p = by_uuid("u-ai-auto");
-        assert_eq!(auto_p.link_kind, PresetLinkKind::AutoMatched);
-        assert_eq!(auto_p.short_label, "Auto Bass");
-        assert_eq!(auto_p.instrument_label, "Bass");
-        assert!(!auto_p.has_pc);
-        assert!(auto_p.shared_song_slugs.is_empty());
-
-        let rematch_p = by_uuid("u-ai-explicit-only-a");
-        assert_eq!(rematch_p.link_kind, PresetLinkKind::AutoRematch);
-        assert_eq!(rematch_p.short_label, "Explicit Guitar");
-        assert_eq!(rematch_p.instrument_label, "Guitar");
-        assert!(rematch_p.shared_song_slugs.is_empty());
-
-        let custom_p = by_uuid("u-custom-a");
-        assert_eq!(custom_p.link_kind, PresetLinkKind::ExplicitUnlinkable);
-        assert_eq!(custom_p.short_label, "My Custom Tone");
-        assert_eq!(custom_p.instrument_label, "Bass");
-        assert!(custom_p.shared_song_slugs.is_empty());
-
-        let combined_p = by_uuid("u-ai-combined");
-        assert_eq!(combined_p.link_kind, PresetLinkKind::ExplicitUnlinkable);
-        assert_eq!(combined_p.short_label, "Shared Bass");
-        assert_eq!(combined_p.shared_song_slugs, vec!["song-b".to_string()]);
-
-        assert!(song_a.has_missing_pc);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn aggregate_sync_midi_status_on_preset_sets() {
-        let dir = mk_temp_dir("sync_midi");
-        let songs_dir = dir.join("songs");
-        let songs_file = dir.join("songs.json");
-        write_playable_song(&songs_dir, "pneuma");
-
-        let cfg = json!({
-            "preset_links": {
-                "m1": ["pneuma"],
-                "m2": ["pneuma"],
-                "g1": ["pneuma"],
-                "g2": ["pneuma"]
-            },
-            "songs": [
-                {
-                    "slug": "pneuma",
-                    "title": "Pneuma",
-                    "match": ["pneuma"],
-                    "duration": 700.0,
-                    "timelines": { "bass": [], "guitar": [] },
-                    "preset_sets": [
-                        {
-                            "id": "set-complete",
-                            "label": "Pneuma - Full Rig",
-                            "instrument": "bass",
-                            "members": ["m1", "m2"],
-                            "origin": "manual"
-                        },
-                        {
-                            "id": "set-partial",
-                            "label": "Pneuma - Partial Guitar",
-                            "instrument": "guitar",
-                            "members": ["g1", "g2"],
-                            "origin": "manual"
-                        }
-                    ]
-                }
-            ]
-        });
-        fs::write(&songs_file, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
-
-        let presets = vec![
-            PresetInfo {
-                name: "Pneuma Bass 1".to_string(),
-                uuid: "m1".to_string(),
-                bank: "My Bass".to_string(),
-            },
-            PresetInfo {
-                name: "Pneuma Bass 2".to_string(),
-                uuid: "m2".to_string(),
-                bank: "My Bass".to_string(),
-            },
-            PresetInfo {
-                name: "Pneuma Guitar 1".to_string(),
-                uuid: "g1".to_string(),
-                bank: "My Guitar".to_string(),
-            },
-            PresetInfo {
-                name: "Pneuma Guitar 2".to_string(),
-                uuid: "g2".to_string(),
-                bank: "My Guitar".to_string(),
-            },
-        ];
-
-        let mut pc_map = HashMap::new();
-        pc_map.insert("m1".to_string(), 1);
-        pc_map.insert("m2".to_string(), 2);
-        pc_map.insert("g1".to_string(), 3);
-        // g2 intentionally missing MIDI PC mapping
-
-        let catalog = SongCatalog::new(songs_file, songs_dir);
-        let proj = catalog.song_picker_projection(&presets, &pc_map, SongPickerActive::default());
-        let song = &proj.songs[0];
-
-        assert!(song.standalone_presets.is_empty());
-        assert_eq!(song.preset_sets.len(), 2);
-        assert!(song.has_missing_pc);
-
-        let complete = song
-            .preset_sets
-            .iter()
-            .find(|s| s.set.id == "set-complete")
-            .unwrap();
-        assert!(!complete.has_missing_pc);
-        assert_eq!(complete.short_label, "Full Rig");
-        assert_eq!(complete.instrument_label, "Bass");
-        assert_eq!(complete.scene_count, 8);
-        assert_eq!(complete.member0_bank, "My Bass");
-
-        let partial = song
-            .preset_sets
-            .iter()
-            .find(|s| s.set.id == "set-partial")
-            .unwrap();
-        assert!(partial.has_missing_pc);
-        assert_eq!(partial.short_label, "Partial Guitar");
-        assert_eq!(partial.instrument_label, "Guitar");
-        assert_eq!(partial.scene_count, 8);
-        assert_eq!(partial.member0_bank, "My Guitar");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cross_song_shared_link_unlink_does_not_mutate_other_song() {
-        let dir = mk_temp_dir("shared_unlink");
-        let songs_dir = dir.join("songs");
-        let songs_file = dir.join("songs.json");
-        write_playable_song(&songs_dir, "song-a");
-        write_playable_song(&songs_dir, "song-b");
-
-        let cfg = json!({
-            "preset_links": {
-                "shared-1": ["song-a", "song-b"]
-            },
-            "songs": [
-                {
-                    "slug": "song-a",
-                    "title": "Song A",
-                    "match": ["song a"],
-                    "timelines": { "bass": [], "guitar": [] }
-                },
-                {
-                    "slug": "song-b",
-                    "title": "Song B",
-                    "match": ["song b"],
-                    "timelines": { "bass": [], "guitar": [] }
-                }
-            ]
-        });
-        fs::write(&songs_file, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
-
-        let presets = vec![PresetInfo {
-            name: "Shared Bass".to_string(),
-            uuid: "shared-1".to_string(),
-            bank: "My Bass".to_string(),
-        }];
-
-        let mut catalog = SongCatalog::new(songs_file, songs_dir);
-        let pc_map = HashMap::new();
-
-        let before = catalog.song_picker_projection(&presets, &pc_map, SongPickerActive::default());
-        let a_row = before.songs.iter().find(|s| s.slug == "song-a").unwrap();
-        let b_row = before.songs.iter().find(|s| s.slug == "song-b").unwrap();
-        assert_eq!(
-            a_row.standalone_presets[0].link_kind,
-            PresetLinkKind::ExplicitUnlinkable
-        );
-        assert_eq!(
-            a_row.standalone_presets[0].shared_song_slugs,
-            vec!["song-b".to_string()]
-        );
-        assert_eq!(
-            b_row.standalone_presets[0].shared_song_slugs,
-            vec!["song-a".to_string()]
-        );
-
-        assert!(
-            catalog
-                .unlink_preset_from_song("shared-1", "song-a")
-                .unwrap()
-        );
-
-        let after = catalog.song_picker_projection(&presets, &pc_map, SongPickerActive::default());
-        let a_after = after.songs.iter().find(|s| s.slug == "song-a").unwrap();
-        let b_after = after.songs.iter().find(|s| s.slug == "song-b").unwrap();
-        assert!(a_after.standalone_presets.is_empty());
-        assert_eq!(b_after.standalone_presets.len(), 1);
-        assert_eq!(
-            b_after.standalone_presets[0].link_kind,
-            PresetLinkKind::ExplicitUnlinkable
-        );
-        assert!(b_after.standalone_presets[0].shared_song_slugs.is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn copyable_sets_availability_and_connect_active_eligibility() {
-        let dir = mk_temp_dir("copy_connect");
-        let songs_dir = dir.join("songs");
-        let songs_file = dir.join("songs.json");
-        write_playable_song(&songs_dir, "song-a");
-        write_playable_song(&songs_dir, "song-b");
-
-        let cfg = json!({
-            "preset_links": {
-                "a1": ["song-a"],
-                "a2": ["song-a"]
-            },
-            "songs": [
-                {
-                    "slug": "song-a",
-                    "title": "Song A",
-                    "match": ["song a"],
-                    "timelines": { "bass": [], "guitar": [] },
-                    "preset_sets": [
-                        {
-                            "id": "set-1",
-                            "label": "Song A Rig",
-                            "instrument": "bass",
-                            "members": ["a1", "a2"],
-                            "origin": "manual"
-                        }
-                    ]
-                },
-                {
-                    "slug": "song-b",
-                    "title": "Song B",
-                    "match": ["song b"],
-                    "timelines": { "bass": [], "guitar": [] }
-                }
-            ]
-        });
-        fs::write(&songs_file, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
-
-        let presets = vec![
-            PresetInfo {
-                name: "A1".to_string(),
-                uuid: "a1".to_string(),
-                bank: "My Bass".to_string(),
-            },
-            PresetInfo {
-                name: "A2".to_string(),
-                uuid: "a2".to_string(),
-                bank: "My Bass".to_string(),
-            },
-            PresetInfo {
-                name: "Unlinked Guitar".to_string(),
-                uuid: "u-unlinked".to_string(),
-                bank: "My Guitar".to_string(),
-            },
-        ];
-
-        let catalog = SongCatalog::new(songs_file, songs_dir);
-        let pc_map = HashMap::new();
-
-        // Eligible to connect unlinked active preset to song-b
-        let p_eligible = catalog.song_picker_projection(
-            &presets,
-            &pc_map,
-            SongPickerActive {
-                song_slug: Some("song-b"),
-                preset_uuid: "u-unlinked",
-                preset_name: "Unlinked Guitar",
-                preset_bank: "My Guitar",
-                preset_set_active: false,
-            },
-        );
-        let song_a = p_eligible
-            .songs
-            .iter()
-            .find(|s| s.slug == "song-a")
-            .unwrap();
-        let song_b = p_eligible
-            .songs
-            .iter()
-            .find(|s| s.slug == "song-b")
-            .unwrap();
-        assert!(!song_a.has_copyable_sets);
-        assert!(song_b.has_copyable_sets);
-        assert_eq!(
-            p_eligible.connect_active,
-            Some(SongPickerConnectActive {
-                song_slug: "song-b".to_string(),
-                preset_uuid: "u-unlinked".to_string(),
-                preset_name: "Unlinked Guitar".to_string(),
-                instrument_label: "Guitar".to_string(),
-            })
-        );
-
-        // Already linked to active song -> None
-        let p_linked = catalog.song_picker_projection(
-            &presets,
-            &pc_map,
-            SongPickerActive {
-                song_slug: Some("song-a"),
-                preset_uuid: "a1",
-                preset_name: "A1",
-                preset_bank: "My Bass",
-                preset_set_active: false,
-            },
-        );
-        assert_eq!(p_linked.connect_active, None);
-
-        // Active Preset Set -> None
-        let p_set_active = catalog.song_picker_projection(
-            &presets,
-            &pc_map,
-            SongPickerActive {
-                song_slug: Some("song-b"),
-                preset_uuid: "u-unlinked",
-                preset_name: "Unlinked Guitar",
-                preset_bank: "My Guitar",
-                preset_set_active: true,
-            },
-        );
-        assert_eq!(p_set_active.connect_active, None);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn test_mastery_state_helpers_aliases_and_json_roundtrip() {
         assert_eq!(MasteryState::default(), MasteryState::NotStarted);
@@ -7078,6 +5575,162 @@ mod song_picker_projection_tests {
         assert!(!catalog.song_has_lossless_full(""));
         assert!(!catalog.song_has_lossless_full("   "));
         assert!(!catalog.song_has_lossless_full("missing"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_typed_catalog_roundtrip_preserves_unknown_keys_and_symlink_target() {
+        let dir = mk_temp_dir("typed_roundtrip");
+        let songs_dir = dir.join("songs");
+        let song_dir = songs_dir.join("schism");
+        fs::create_dir_all(&song_dir).unwrap();
+        fs::write(song_dir.join("full.flac"), b"dummy").unwrap();
+
+        let real_file = dir.join("real-songs.json");
+        let raw = json!({
+            "root_unknown": { "nested": 42 },
+            "preset_links": {
+                "legacy-single": "schism",
+                "malformed-entry": 12345
+            },
+            "preset_tab_parts": {
+                "legacy-bare": 2,
+                "schism": {
+                    "custom_key": "keep-me"
+                }
+            },
+            "songs": [
+                {
+                    "slug": "schism",
+                    "title": "Schism",
+                    "duration": 400.0,
+                    "song_unknown": "preserve-song",
+                    "timelines": {
+                        "bass": [{ "time": 10, "scene": 2, "label": "Verse" }],
+                        "guitar": [],
+                        "timelines_unknown": "preserve-timelines"
+                    },
+                    "tabs": {
+                        "file": "schism/tab.gp",
+                        "tabs_unknown": "preserve-tabs"
+                    },
+                    "preset_sets": [
+                        {
+                            "id": "set-1",
+                            "label": "Main",
+                            "instrument": "bass",
+                            "members": ["p1", "p2"],
+                            "origin": "manual",
+                            "ps_unknown": true
+                        }
+                    ]
+                }
+            ]
+        });
+        atomic_write_json(&real_file, &raw).unwrap();
+
+        #[cfg(unix)]
+        let catalog_path = {
+            let link = dir.join("songs-link.json");
+            std::os::unix::fs::symlink(&real_file, &link).unwrap();
+            link
+        };
+        #[cfg(not(unix))]
+        let catalog_path = real_file.clone();
+
+        let mut catalog = SongCatalog::new(catalog_path.clone(), songs_dir);
+        catalog.link_preset_to_song("p3", "schism").unwrap();
+        catalog
+            .save_song_timeline(
+                "schism",
+                "guitar",
+                &[Marker {
+                    time: 5.5,
+                    scene: 3,
+                    label: "Riff".to_string(),
+                }],
+            )
+            .unwrap();
+        catalog.update_tabs_offset("schism", 0.25).unwrap();
+
+        #[cfg(unix)]
+        assert!(
+            fs::symlink_metadata(&catalog_path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "atomic write must keep symlink intact and update target"
+        );
+
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&real_file).unwrap()).unwrap();
+        assert_eq!(disk["root_unknown"]["nested"], 42);
+        assert_eq!(disk["preset_links"]["legacy-single"], "schism");
+        assert_eq!(disk["preset_links"]["malformed-entry"], 12345);
+        assert_eq!(disk["preset_links"]["p3"], json!(["schism"]));
+        assert_eq!(disk["preset_tab_parts"]["legacy-bare"], 2);
+        assert_eq!(disk["preset_tab_parts"]["schism"]["custom_key"], "keep-me");
+        let s0 = &disk["songs"][0];
+        assert_eq!(s0["song_unknown"], "preserve-song");
+        assert_eq!(s0["timelines"]["timelines_unknown"], "preserve-timelines");
+        assert_eq!(s0["tabs"]["tabs_unknown"], "preserve-tabs");
+        assert_eq!(s0["preset_sets"][0]["ps_unknown"], true);
+        assert_eq!(s0["tabs"]["offset"], 0.25);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_unified_scan_matches_across_playable_repertoire_and_picker() {
+        let dir = mk_temp_dir("unified_scan");
+        let songs_dir = dir.join("songs");
+        fs::create_dir_all(songs_dir.join("alpha-cat")).unwrap();
+        fs::write(songs_dir.join("alpha-cat/full.flac"), b"dummy").unwrap();
+        fs::create_dir_all(songs_dir.join("zeta-disk")).unwrap();
+        fs::write(songs_dir.join("zeta-disk/full.opus"), b"dummy").unwrap();
+        fs::create_dir_all(songs_dir.join("beta-disk")).unwrap();
+        fs::write(songs_dir.join("beta-disk/full.mp3"), b"dummy").unwrap();
+        // Folder without full mix must be excluded everywhere
+        fs::create_dir_all(songs_dir.join("no-full")).unwrap();
+        fs::write(songs_dir.join("no-full/bass.opus"), b"dummy").unwrap();
+
+        let songs_file = dir.join("songs.json");
+        let raw = json!({
+            "preset_links": {},
+            "songs": [
+                { "slug": "alpha-cat", "title": "Alpha Catalog", "duration": 120.0 },
+                { "slug": "alpha-cat", "title": "Duplicate Ignored", "duration": 999.0 },
+                { "slug": "no-full", "title": "Missing Full", "duration": 60.0 }
+            ]
+        });
+        atomic_write_json(&songs_file, &raw).unwrap();
+        let catalog = SongCatalog::new(songs_file, songs_dir);
+
+        let expected = vec!["alpha-cat", "beta-disk", "zeta-disk"];
+        let playable: Vec<String> = catalog
+            .list_playable_songs(&[])
+            .into_iter()
+            .map(|s| s.slug)
+            .collect();
+        let repertoire: Vec<String> = catalog
+            .list_repertoire_songs()
+            .into_iter()
+            .map(|s| s.slug)
+            .collect();
+        let picker: Vec<String> = crate::song_picker::project(
+            &catalog,
+            &[],
+            &HashMap::new(),
+            crate::song_picker::SongPickerActive::default(),
+        )
+        .songs
+        .into_iter()
+        .map(|s| s.slug)
+        .collect();
+
+        assert_eq!(playable, expected);
+        assert_eq!(repertoire, expected);
+        assert_eq!(picker, expected);
 
         let _ = fs::remove_dir_all(&dir);
     }

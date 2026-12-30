@@ -424,19 +424,21 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
 }
 
 pub(super) fn reposition_songs_drawer(a: &App) {
-    let (Some(drawer), Some(btn)) = (a.songs_drawer.as_ref(), a.songs_btn.as_ref()) else {
+    let (Some(drawer), Some(btn)) = (
+        a.shell.as_ref().map(|_s| &_s.drawers.songs.drawer),
+        a.shell.as_ref().map(|_s| &_s.header.songs_btn),
+    ) else {
         return;
     };
     let target_w = songs_drawer_width_for_card(a.size.0.max(520));
     drawer.set_size_request(target_w, -1);
     match a.songs_tab {
         SongsDialogTab::Catalog => {
-            if let Some(ref scroll) = a.songs_scroll {
+            if let Some(scroll) = a.shell.as_ref().map(|_s| &_s.drawers.songs.scroll) {
                 let extra_h = (if a
-                    .songs_link_box
+                    .shell
                     .as_ref()
-                    .map(|b| b.is_visible())
-                    .unwrap_or(false)
+                    .is_some_and(|_s| _s.drawers.songs.link_box.is_visible())
                 {
                     38
                 } else {
@@ -766,7 +768,9 @@ fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &s
                 a.repertoire.on_inline_mastery_cycled(slug);
                 let is_active = a.setup_session.song().is_some_and(|s| s.slug == slug);
                 if is_active {
-                    if let Some(lp) = a.saved_loops.iter_mut().find(|l| l.id == loop_id) {
+                    if let Some(song) = a.setup_session.song_mut()
+                        && let Some(lp) = song.loops.iter_mut().find(|l| l.id == loop_id)
+                    {
                         lp.mastery = new_mastery;
                     }
                     if let Some(song) = a.setup_session.song_mut()
@@ -774,7 +778,7 @@ fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &s
                     {
                         lp.mastery = new_mastery;
                     }
-                    if let Some(ref tl) = a.timeline {
+                    if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
                         tl.queue_draw();
                     }
                 }
@@ -816,7 +820,7 @@ fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64)
             a.pb().selected_loop_id.as_deref(),
             a.pb().loop_enabled,
             a.pb().playing,
-            a.play_metro.is_count_in_active(),
+            a.play_metro().is_count_in_active(),
         )
     };
 
@@ -833,12 +837,12 @@ fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64)
     if plan.select_loop {
         select_saved_loop(app, loop_id);
     }
-    if plan.seek_to_start && !app.borrow().play_metro.is_count_in_active() {
+    if plan.seek_to_start && !app.borrow().play_metro().is_count_in_active() {
         seek_to(app, start_s, true);
     }
     if plan.start_playback
         && !app.borrow().pb().playing
-        && !app.borrow().play_metro.is_count_in_active()
+        && !app.borrow().play_metro().is_count_in_active()
     {
         toggle_play(app);
     }

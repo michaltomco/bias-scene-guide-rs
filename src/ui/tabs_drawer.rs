@@ -50,7 +50,7 @@ const TAB_SETTINGS_MAX_SCROLL_H: i32 = 420;
 const TAB_SETTINGS_DEFAULT_SCROLL_H: i32 = 360;
 
 fn clamp_tab_settings_scroll(a: &App) {
-    let Some(sbox) = a.tab_settings_box.as_ref() else {
+    let Some(sbox) = a.shell.as_ref().map(|_s| &_s.tabs.settings_box) else {
         return;
     };
     if let Some(sw) = sbox.first_child().and_downcast::<ScrolledWindow>() {
@@ -76,29 +76,27 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
             .song()
             .map(|s| a.catalog.song_tabs_cfg(&s.slug).unroll_repeats)
             .unwrap_or(false);
-        if let Some(ref tc) = a.tab_canvas {
+        if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
             let part = a.tabs_session.active_part().cloned();
             let slots = a.tabs_session.timed_slots().to_vec();
             tc.set_data(part, slots, unroll);
             tc.set_state(a.pb().position_s);
         }
     } else if plan.refresh_play_canvas_pos
-        && let Some(ref tc) = a.tab_canvas
+        && let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas)
     {
         tc.set_state(a.pb().position_s);
     }
     if plan.sync_loop_bounds_to_playback && a.pb().selected_loop_id.is_some() {
         let loops = resolved_loop_specs(a);
-        let (_, follow) = dispatch_playback_borrowed(
+        let outcome = dispatch_playback_borrowed(
             a,
             PlaybackIntent::SyncLoops {
                 loops,
                 seek_to_start: false,
             },
         );
-        if let Some(force) = follow.maybe_auto_switch_force {
-            let _ = force;
-        }
+        let _ = apply_dirty_ui_borrowed(a, &outcome);
     } else if plan.refresh_tab_loop_widgets {
         refresh_tab_loop_widgets(a);
     }
@@ -137,7 +135,7 @@ pub(super) fn set_tab_status(a: &App, msg: &str) {
 }
 
 fn set_tab_status_with_tone(a: &App, msg: &str, tone: Tone) {
-    if let Some(ref lbl) = a.tab_status_lbl {
+    if let Some(lbl) = a.shell.as_ref().map(|s| &s.tabs.status_lbl) {
         kit::set_tone(lbl, tone);
         lbl.set_text(msg);
         lbl.set_visible(!msg.is_empty());
@@ -179,15 +177,7 @@ fn apply_native_tab_import(a: &mut App, slug: &str, path: &Path) -> Result<(), S
     }
 }
 
-pub(super) fn drain_tab_convert_queue(app: &Rc<RefCell<App>>) {
-    let items = {
-        let a = app.borrow();
-        let Ok(mut q) = a.tab_convert_queue.lock() else {
-            eprintln!("tab convert queue mutex poisoned while draining");
-            return;
-        };
-        std::mem::take(&mut *q)
-    };
+pub(super) fn handle_tab_convert_results(app: &Rc<RefCell<App>>, items: Vec<TabConvertDone>) {
     if items.is_empty() {
         return;
     }
@@ -267,7 +257,7 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
                 set_tab_status_with_tone(&app.borrow(), &err.to_string(), Tone::Warn);
                 return;
             }
-            let (generation, song_slug, queue) = {
+            let (generation, song_slug, emit) = {
                 let mut a = app.borrow_mut();
                 let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
                     return;
@@ -275,28 +265,17 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
                 a.tab_convert_gen = a.tab_convert_gen.wrapping_add(1);
                 let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
                 set_tab_status_with_tone(&a, &format!("Converting {fname}…"), Tone::Neutral);
-                (a.tab_convert_gen, slug, a.tab_convert_queue.clone())
+                (a.tab_convert_gen, slug, a.tab_convert_emit.clone())
             };
             std::thread::spawn(move || {
                 let result = tabs_sourcing::prepare_converted_tab_file(&path, &converter);
-                match queue.lock() {
-                    Ok(mut q) => {
-                        q.push(TabConvertDone {
-                            generation,
-                            song_slug,
-                            result,
-                        });
-                    }
-                    Err(e) => {
-                        eprintln!("tab convert queue mutex poisoned on push: {e}");
-                    }
+                if let Some(emit) = emit {
+                    emit(TabConvertDone {
+                        generation,
+                        song_slug,
+                        result,
+                    });
                 }
-                glib::idle_add_once(|| {
-                    let cb = TAB_CONVERT_DRAIN.with(|s| s.borrow().clone());
-                    if let Some(f) = cb {
-                        f();
-                    }
-                });
             });
         }
         None => {
@@ -820,13 +799,13 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         let has_song = a.setup_session.song().is_some();
         let loaded = a.tabs_session.has_score();
         let real_tab = a.tabs_session.has_real_score();
-        if let Some(ref sb) = a.tab_setup_box {
+        if let Some(sb) = a.shell.as_ref().map(|s| &s.tabs.setup_box) {
             sb.set_visible(has_song && !real_tab);
         }
-        if let Some(ref lb) = a.tab_loaded_box {
+        if let Some(lb) = a.shell.as_ref().map(|_s| &_s.tabs.loaded_box) {
             lb.set_visible(loaded);
         }
-        if let Some(ref lbl) = a.shell_ui.tab_file_lbl {
+        if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.tabs.file_lbl) {
             let fname = if real_tab {
                 Path::new(&tcfg.file)
                     .file_name()
@@ -838,22 +817,21 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             };
             lbl.set_text(fname);
         }
-        if let Some(ref b) = a.shell_ui.tab_delete_btn {
+        if let Some(b) = a.shell.as_ref().map(|_s| &_s.tabs.delete_btn) {
             b.set_visible(real_tab);
         }
-        let settings_open = a.dropdowns.is_open(ToolbarDropdown::TabSettings);
+        let settings_open = a.dropdowns.is_open(OverlayId::TabSettings);
         let parts_open = a
-            .shell_ui
-            .tab_parts_menu
+            .shell
             .as_ref()
-            .is_some_and(|m| m.is_visible());
+            .is_some_and(|_s| _s.tabs.parts_menu.is_visible());
         if loaded && settings_open {
             clamp_tab_settings_scroll(&a);
         }
-        if let Some(ref ps) = a.shell_ui.tab_parts_section {
+        if let Some(ps) = a.shell.as_ref().map(|_s| &_s.tabs.parts_section) {
             ps.set_visible(real_tab);
         }
-        let transpose = a.player.transpose();
+        let transpose = a.player().transpose();
         if real_tab
             && let Some(sc) = a.tabs_session.score()
             && let Some(pt) = sc
@@ -861,10 +839,10 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 .iter()
                 .find(|p| p.index == a.tabs_session.part_idx())
         {
-            if let Some(ref lbl) = a.shell_ui.tab_part_lbl {
+            if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.tabs.part_lbl) {
                 lbl.set_text(&format!("{}. {}", pt.index + 1, pt.name));
             }
-            if let Some(ref tlbl) = a.shell_ui.tab_part_tuning_lbl {
+            if let Some(tlbl) = a.shell.as_ref().map(|_s| &_s.tabs.part_tuning_lbl) {
                 if pt.is_fretted && !pt.tuning_labels.is_empty() {
                     let labels = crate::gp_parser::transpose_tuning_labels(pt, transpose);
                     let mut txt = crate::gp_parser::format_tuning_short(&labels);
@@ -878,7 +856,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 }
             }
         }
-        if let Some(ref oe) = a.tab_offset_entry
+        if let Some(oe) = a.shell.as_ref().map(|_s| &_s.tabs.offset_entry)
             && RootExt::focus(&a.win)
                 .as_ref()
                 .map(|w| !is_descendant(Some(w), Some(oe.upcast_ref())))
@@ -895,7 +873,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             a.tabs_session.part_idx(),
             settings_open,
             parts_open,
-            a.tab_parts_list.clone(),
+            a.shell.as_ref().map(|_s| _s.tabs.parts_list.clone()),
             transpose,
             ctx,
         )
@@ -951,7 +929,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                     let mut a = app_c.borrow_mut();
                     select_active_tabs_part(&mut a, pi);
                 }
-                set_floating_submenu_open(&app_c, FloatingSubmenu::TabParts, false);
+                set_floating_submenu_open(&app_c, OverlayId::TabParts, false);
                 refresh_tabs_widgets(&app_c);
             });
             list.append(&ib);
@@ -1000,19 +978,19 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_open() {
             set_rec_open(app, false);
         }
-        if app.borrow().songs_open {
+        if app.borrow().dropdowns.is_open(OverlayId::Songs) {
             set_songs_open(app, false);
         }
         {
             let mut a = app.borrow_mut();
-            a.tabs_open = true;
+            a.dropdowns.set_tabs_open(true);
             load_song_tabs_state(&mut a, false);
         }
         refresh_tabs_widgets(app);
         refresh_tabs_sourcing_ui(app);
         {
             let mut a = app.borrow_mut();
-            let snap = a.player.snapshot();
+            let snap = a.player().snapshot();
             let live_pos = snap.extrapolated_pos();
             snap_tab_clock(&mut a, Some(live_pos));
             refresh_tab_canvas_pos(&a, snap.playing);
@@ -1020,15 +998,18 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         ensure_tab_anim(app);
     } else {
         stop_nudge_repeat(app);
-        set_toolbar_dropdown_open(app, ToolbarDropdown::TabSettings, false);
+        set_toolbar_dropdown_open(app, OverlayId::TabSettings, false);
         let mut a = app.borrow_mut();
         a.anim_active = false;
-        a.tabs_open = false;
+        a.dropdowns.set_tabs_open(false);
         cancel_tab_loop_pick(&mut a);
         if let Some(fw) = RootExt::focus(&a.win)
             && is_descendant(
                 Some(&fw),
-                a.tabs_drawer.as_ref().map(|d| d.upcast_ref::<Widget>()),
+                a.shell
+                    .as_ref()
+                    .map(|_s| &_s.tabs.drawer)
+                    .map(|d| d.upcast_ref::<Widget>()),
             )
         {
             RootExt::set_focus(&a.win, None::<&Widget>);
@@ -1036,7 +1017,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
     }
     {
         let a = app.borrow();
-        if let Some(ref d) = a.tabs_drawer {
+        if let Some(d) = a.shell.as_ref().map(|_s| &_s.tabs.drawer) {
             d.set_visible(open);
         }
     }
@@ -1089,7 +1070,12 @@ pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
         let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
-        let Some(sl) = a.tab_canvas.as_ref().and_then(|tc| tc.get_active_slot()) else {
+        let Some(sl) = a
+            .shell
+            .as_ref()
+            .map(|_s| &_s.tabs.canvas)
+            .and_then(|tc| tc.get_active_slot())
+        else {
             return;
         };
         let cur = a.catalog.song_tabs_cfg(&slug);
@@ -1110,7 +1096,7 @@ pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
             }
         }
     };
-    if let Some(ref oe) = app.borrow().tab_offset_entry {
+    if let Some(oe) = app.borrow().shell.as_ref().map(|_s| &_s.tabs.offset_entry) {
         oe.set_text(&fmt_offset(shown_off));
     }
 }
@@ -1139,37 +1125,55 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
             }
         }
     };
-    if let Some(ref oe) = app.borrow().tab_offset_entry {
+    if let Some(oe) = app.borrow().shell.as_ref().map(|_s| &_s.tabs.offset_entry) {
         oe.set_text(&fmt_offset(shown_off));
     }
 }
 
-pub(super) struct TabToolbarWidgets {
-    pub(super) settings_btn: Button,
-}
-
 pub(super) fn refresh_tab_settings_btn(a: &App) {
-    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::TabSettings);
-    if let Some(ref sb) = a.tab_settings_btn {
+    let pinned = a.dropdowns.is_pinned(OverlayId::TabSettings);
+    if let Some(sb) = a.shell.as_ref().map(|_s| &_s.tabs.settings_btn) {
         kit::set_state(sb, UiState::Active, pinned);
     }
-    if let Some(ref si) = a.tab_settings_icon {
+    if let Some(si) = a.shell.as_ref().map(|_s| &_s.tabs.settings_icon) {
         si.set_active(pinned);
     }
 }
 
 pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
     let show = a.tabs_session.has_score() && !a.rec_open();
-    let show_secondary = show && !a.shell_ui.compact_mode;
-    if let Some(ref b) = a.tab_settings_btn {
+    let show_secondary = show && !a.shell.as_ref().is_some_and(|_s| _s.header.compact_mode);
+    if let Some(b) = a.shell.as_ref().map(|_s| &_s.tabs.settings_btn) {
         b.set_visible(show_secondary);
     }
-    if let Some(ref s) = a.shell_ui.tab_ctrl_sep {
+    if let Some(s) = a.shell.as_ref().map(|_s| &_s.transport.tab_ctrl_sep) {
         s.set_visible(show_secondary);
     }
 }
 
-pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolbarWidgets) {
+pub(super) struct TabsView {
+    pub(super) drawer: gtk4::Box,
+    pub(super) scroll: ScrolledWindow,
+    pub(super) canvas: TabCanvas,
+    pub(super) parts_list: gtk4::Box,
+    pub(super) parts_section: gtk4::Box,
+    pub(super) parts_menu: gtk4::Box,
+    pub(super) parts_scroll: ScrolledWindow,
+    pub(super) part_toggle_btn: Button,
+    pub(super) part_lbl: Label,
+    pub(super) part_tuning_lbl: Label,
+    pub(super) file_lbl: Label,
+    pub(super) delete_btn: Button,
+    pub(super) settings_btn: Button,
+    pub(super) settings_icon: kit::IconView,
+    pub(super) settings_box: gtk4::Box,
+    pub(super) setup_box: gtk4::Box,
+    pub(super) loaded_box: gtk4::Box,
+    pub(super) offset_entry: Entry,
+    pub(super) status_lbl: Label,
+}
+
+pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
     let (kit_ctx, init_palette) = {
         let a = app.borrow();
         (make_kit_ctx(&a), a.theme_registry.palette())
@@ -1257,7 +1261,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     let tab_settings_icon = settings_ib.icon;
     let app_sc_b = app.clone();
     tab_settings_btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_sc_b, ToolbarDropdown::TabSettings);
+        click_toggle_toolbar_dropdown(&app_sc_b, OverlayId::TabSettings);
     });
 
     // Bounded scrollable floating Tabs popover (Parts + file actions + Offset + Sync Anchors)
@@ -1266,7 +1270,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tab_settings_box.set_visible(false);
     wire_toolbar_dropdown_motion(
         app,
-        ToolbarDropdown::TabSettings,
+        OverlayId::TabSettings,
         &tab_settings_btn,
         &tab_settings_box,
     );
@@ -1319,7 +1323,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
 
     let tab_parts_menu = gtk4::Box::new(Orientation::Vertical, 0);
     tab_parts_menu.set_visible(false);
-    wire_floating_submenu_motion(app, ToolbarDropdown::TabSettings, &tab_parts_menu);
+    wire_floating_submenu_motion(app, OverlayId::TabSettings, &tab_parts_menu);
     let tp_scroll = ScrolledWindow::new();
     tp_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     tp_scroll.set_overlay_scrolling(true);
@@ -1334,7 +1338,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     {
         let app_tp = app.clone();
         tab_part_toggle_btn.connect_clicked(move |_| {
-            toggle_floating_submenu(&app_tp, FloatingSubmenu::TabParts);
+            toggle_floating_submenu(&app_tp, OverlayId::TabParts);
             refresh_tabs_widgets(&app_tp);
             reposition_open_toolbar_dropdowns(&app_tp.borrow());
         });
@@ -1468,7 +1472,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     connect_dropdown_entry_focus_leave(
         &tab_offset_entry,
         app,
-        ToolbarDropdown::TabSettings,
+        OverlayId::TabSettings,
         |app_c, txt| {
             commit_tab_offset(app_c, txt);
         },
@@ -1491,14 +1495,14 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         &off_minus,
         Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)),
         app.clone(),
-        |a| a.tabs_open && a.dropdowns.is_open(ToolbarDropdown::TabSettings),
+        |a| a.dropdowns.is_tabs_open() && a.dropdowns.is_open(OverlayId::TabSettings),
     );
     let app_op = app.clone();
     attach_hold_repeat(
         &off_plus,
         Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)),
         app.clone(),
-        |a| a.tabs_open && a.dropdowns.is_open(ToolbarDropdown::TabSettings),
+        |a| a.dropdowns.is_tabs_open() && a.dropdowns.is_open(OverlayId::TabSettings),
     );
     let off_anchor = kit::icon_btn(
         UiIcon::Follow,
@@ -1574,38 +1578,33 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tab_loaded_box.append(&tab_frame);
     tabs_drawer.append(&tab_loaded_box);
 
-    let toolbar_widgets = TabToolbarWidgets {
-        settings_btn: tab_settings_btn.clone(),
-    };
     {
         let mut a = app.borrow_mut();
-        a.tabs_drawer = Some(tabs_drawer.clone());
-        a.tabs_scroll = Some(tabs_scroll);
-        a.tab_canvas = Some(tab_canvas);
-        a.shell_ui.tab_parts_section = Some(tab_parts_section);
-        a.shell_ui.tab_parts_menu = Some(tab_parts_menu);
-        a.shell_ui.tab_parts_scroll = Some(tp_scroll);
-        a.shell_ui.tab_part_toggle_btn = Some(tab_part_toggle_btn);
-        a.shell_ui.tab_part_chev = Some(tp_chev);
-        a.shell_ui.tab_part_lbl = Some(tab_part_lbl);
-        a.shell_ui.tab_part_tuning_lbl = Some(tab_part_tuning_lbl);
-        a.tab_parts_list = Some(tab_parts_list);
-        a.tab_settings_btn = Some(tab_settings_btn);
-        a.tab_settings_icon = Some(tab_settings_icon);
-        a.tab_settings_box = Some(tab_settings_box);
-        a.tab_setup_box = Some(tab_setup_box);
-        a.tab_loaded_box = Some(tab_loaded_box);
-        a.tab_offset_entry = Some(tab_offset_entry);
-        a.tab_status_lbl = Some(tab_status_lbl);
-        a.tab_loop_btn = Some(tab_loop_btn);
-        a.shell_ui.tab_file_lbl = Some(tab_file_lbl);
-        a.shell_ui.tab_delete_btn = Some(rm_btn);
         a.tab_sourcing_ui = TabSourcingWidgets {
             empty_pane: Some(empty_sourcing_pane),
             settings_pane: Some(settings_sourcing_pane),
         };
-        refresh_tab_loop_widgets(&a);
-        refresh_tab_toolbar_btn_visibility(&a);
     }
-    (tabs_drawer, toolbar_widgets)
+
+    TabsView {
+        drawer: tabs_drawer,
+        scroll: tabs_scroll,
+        canvas: tab_canvas,
+        parts_list: tab_parts_list,
+        parts_section: tab_parts_section,
+        parts_menu: tab_parts_menu,
+        parts_scroll: tp_scroll,
+        part_toggle_btn: tab_part_toggle_btn,
+        part_lbl: tab_part_lbl,
+        part_tuning_lbl: tab_part_tuning_lbl,
+        file_lbl: tab_file_lbl,
+        delete_btn: rm_btn,
+        settings_btn: tab_settings_btn,
+        settings_icon: tab_settings_icon,
+        settings_box: tab_settings_box,
+        setup_box: tab_setup_box,
+        loaded_box: tab_loaded_box,
+        offset_entry: tab_offset_entry,
+        status_lbl: tab_status_lbl,
+    }
 }

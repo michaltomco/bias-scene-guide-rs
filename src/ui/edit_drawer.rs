@@ -1,14 +1,14 @@
 use super::*;
 
 pub(super) fn refresh_edit_btn(a: &App) {
-    if let Some(ref b) = a.edit_btn {
+    if let Some(b) = a.shell.as_ref().map(|_s| &_s.transport.edit_btn) {
         kit::set_state(
             b,
             kit::UiState::Active,
-            a.dropdowns.is_pinned(ToolbarDropdown::Edit),
+            a.dropdowns.is_pinned(OverlayId::Edit),
         );
     }
-    if let Some(ref ic) = a.edit_icon {
+    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.transport.edit_icon) {
         ic.queue_draw();
     }
 }
@@ -16,20 +16,20 @@ pub(super) fn refresh_edit_btn(a: &App) {
 pub(super) fn refresh_edit_set_bar(a: &App) {
     let (has_set, has_override, diverged) = a.setup_session.edit_set_actions_visibility();
     let (show_reset, show_promote) = edit_set_actions_visibility(has_set, diverged);
-    if let Some(ref bar) = a.edit_set_bar {
+    if let Some(bar) = a.shell.as_ref().map(|_s| &_s.drawers.edit.set_bar) {
         bar.set_visible(show_reset);
     }
-    if let Some(ref btn) = a.edit_reset_btn {
+    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.edit.reset_btn) {
         btn.set_visible(show_reset);
         btn.set_sensitive(has_override || diverged);
     }
-    if let Some(ref btn) = a.edit_promote_btn {
+    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.edit.promote_btn) {
         btn.set_visible(show_promote);
     }
 }
 
 pub(super) fn set_edit_error(a: &App, msg: Option<&str>) {
-    if let Some(ref lbl) = a.edit_err_lbl {
+    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.drawers.edit.err_lbl) {
         match msg {
             Some(m) if !m.is_empty() => {
                 lbl.set_label(m);
@@ -85,7 +85,10 @@ pub(super) fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, re
 pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     let (rows_box, sgs, markers, dur, cap, picker_row, song_slug, ctx) = {
         let mut a = app.borrow_mut();
-        let (Some(rb), Some(sgs)) = (a.edit_rows_box.clone(), a.edit_sgs.clone()) else {
+        let (Some(rb), Some(sgs)) = (
+            a.shell.as_ref().map(|_s| _s.drawers.edit.rows_box.clone()),
+            a.shell.as_ref().map(|_s| _s.drawers.edit.sgs.clone()),
+        ) else {
             return;
         };
         let d = if a.pb().duration_s > 0.0 {
@@ -311,7 +314,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 apply_markers(&app_m, ms, false);
             }),
             app.clone(),
-            |a| a.dropdowns.is_open(ToolbarDropdown::Edit),
+            |a| a.dropdowns.is_open(OverlayId::Edit),
         );
         let entry_p = entry.clone();
         let app_p = app.clone();
@@ -330,7 +333,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 apply_markers(&app_p, ms, false);
             }),
             app.clone(),
-            |a| a.dropdowns.is_open(ToolbarDropdown::Edit),
+            |a| a.dropdowns.is_open(OverlayId::Edit),
         );
 
         let app_e = app.clone();
@@ -344,39 +347,34 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             }
             let win = app_e.borrow().win.clone();
             RootExt::set_focus(&win, None::<&Widget>);
-            notify_dropdown_focus_leave(&app_e, ToolbarDropdown::Edit);
+            notify_dropdown_focus_leave(&app_e, OverlayId::Edit);
         });
         let orig_time = m.time;
         let orig_scene = m.scene;
         let row_song_slug = song_slug.clone();
-        connect_dropdown_entry_focus_leave(
-            &entry,
-            app,
-            ToolbarDropdown::Edit,
-            move |app_c, txt| {
-                let should_commit = {
-                    let a = app_c.borrow();
-                    should_commit_edit_marker_focus_leave(
-                        a.dropdowns.is_open(ToolbarDropdown::Edit),
-                        a.setup_session.song().map(|s| s.slug.as_str()),
-                        &row_song_slug,
-                        a.setup_session.markers().get(idx),
-                        orig_time,
-                        orig_scene,
-                    )
-                };
-                if !should_commit {
-                    return;
+        connect_dropdown_entry_focus_leave(&entry, app, OverlayId::Edit, move |app_c, txt| {
+            let should_commit = {
+                let a = app_c.borrow();
+                should_commit_edit_marker_focus_leave(
+                    a.dropdowns.is_open(OverlayId::Edit),
+                    a.setup_session.song().map(|s| s.slug.as_str()),
+                    &row_song_slug,
+                    a.setup_session.markers().get(idx),
+                    orig_time,
+                    orig_scene,
+                )
+            };
+            if !should_commit {
+                return;
+            }
+            if let Some(nt) = parse_time(txt, dur) {
+                let mut ms = app_c.borrow().setup_session.markers().to_vec();
+                if idx < ms.len() && (ms[idx].time - nt).abs() >= 0.005 {
+                    ms[idx].time = nt;
+                    apply_markers(app_c, ms, false);
                 }
-                if let Some(nt) = parse_time(txt, dur) {
-                    let mut ms = app_c.borrow().setup_session.markers().to_vec();
-                    if idx < ms.len() && (ms[idx].time - nt).abs() >= 0.005 {
-                        ms[idx].time = nt;
-                        apply_markers(app_c, ms, false);
-                    }
-                }
-            },
-        );
+            }
+        });
 
         tbox.append(&minus);
         tbox.append(&entry);
@@ -469,11 +467,24 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
-pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
-    let frame = kit::popover_frame(DropdownAlign::End, ToolbarDropdown::Edit.spec().width);
+pub(super) struct EditDrawerView {
+    pub(super) auto_btn: Button,
+    pub(super) auto_icon: kit::IconView,
+    pub(super) drawer: gtk4::Box,
+    pub(super) scroll: ScrolledWindow,
+    pub(super) rows_box: gtk4::Box,
+    pub(super) sgs: (SizeGroup, SizeGroup, SizeGroup),
+    pub(super) set_bar: gtk4::Box,
+    pub(super) reset_btn: Button,
+    pub(super) promote_btn: Button,
+    pub(super) err_lbl: Label,
+}
+
+pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) -> EditDrawerView {
+    let frame = kit::popover_frame(DropdownAlign::End, OverlayId::Edit.spec().width);
     let edit_drawer = frame.root.clone();
     edit_drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Edit, edit_btn, &edit_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::Edit, edit_btn, &edit_drawer);
     let ctx = app.borrow().kit_ctx();
 
     // Zone 1: right-aligned Auto-Switch power toggle (matching toolbar anchor side)
@@ -548,7 +559,7 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     edit_scroll.set_overlay_scrolling(true);
     edit_scroll.set_kinetic_scrolling(false);
     edit_scroll.set_propagate_natural_height(true);
-    if let Some((_, max_h)) = ToolbarDropdown::Edit.spec().scroll_bounds {
+    if let Some((_, max_h)) = OverlayId::Edit.spec().scroll_bounds {
         edit_scroll.set_max_content_height(max_h);
     }
     edit_scroll.set_focusable(false);
@@ -634,15 +645,16 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     edit_set_bar.append(&edit_set_row);
     frame.zone_2.append(&edit_set_bar);
 
-    let mut a = app.borrow_mut();
-    a.auto_btn = Some(auto_btn);
-    a.auto_icon = Some(auto_icon);
-    a.edit_drawer = Some(edit_drawer);
-    a.edit_scroll = Some(edit_scroll);
-    a.edit_rows_box = Some(edit_rows_box);
-    a.edit_sgs = Some((sg_ord, sg_sc, sg_del));
-    a.edit_set_bar = Some(edit_set_bar);
-    a.edit_reset_btn = Some(edit_reset_btn);
-    a.edit_promote_btn = Some(edit_promote_btn);
-    a.edit_err_lbl = Some(edit_err_lbl);
+    EditDrawerView {
+        auto_btn,
+        auto_icon,
+        drawer: edit_drawer,
+        scroll: edit_scroll,
+        rows_box: edit_rows_box,
+        sgs: (sg_ord, sg_sc, sg_del),
+        set_bar: edit_set_bar,
+        reset_btn: edit_reset_btn,
+        promote_btn: edit_promote_btn,
+        err_lbl: edit_err_lbl,
+    }
 }

@@ -1,5 +1,128 @@
 use super::*;
 
+pub(super) struct TunerView {
+    pub(super) btn: Button,
+    pub(super) icon: DrawingArea,
+    pub(super) drawer: gtk4::Box,
+    pub(super) canvas: DrawingArea,
+    pub(super) ref_lbl: Label,
+}
+
+pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContext) -> TunerView {
+    let (btn, icon) = super::audio_popovers::make_themed_icon_btn(
+        app,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Tuner",
+            shortcut: None,
+            body: Some("Chromatic DI tuner"),
+        },
+        18,
+        16,
+        |a| {
+            (
+                icons::UiIcon::Tuner,
+                a.dropdowns.is_pinned(OverlayId::Tuner),
+            )
+        },
+        {
+            let app_tc = app.clone();
+            move || click_toggle_toolbar_dropdown(&app_tc, OverlayId::Tuner)
+        },
+    );
+    kit::set_state(
+        &btn,
+        kit::UiState::Open,
+        app.borrow().dropdowns.is_pinned(OverlayId::Tuner),
+    );
+
+    let tuner_frame = kit::popover_frame(DropdownAlign::End, 244);
+    let drawer = tuner_frame.root.clone();
+    drawer.set_focusable(false);
+    wire_toolbar_dropdown_motion(app, OverlayId::Tuner, &btn, &drawer);
+
+    let canvas = DrawingArea::new();
+    canvas.set_content_width(228);
+    canvas.set_content_height(124);
+    let app_tg = app.clone();
+    canvas.set_draw_func(move |_da, cr, w, h| {
+        let a = app_tg.borrow();
+        draw_tuner_gauge(cr, w as f64, h as f64, &a);
+    });
+    ctx.registry.register_area(&canvas);
+    tuner_frame.zone_1.append(&canvas);
+
+    let tuner_footer = gtk4::Box::new(Orientation::Horizontal, 4);
+    tuner_footer.set_halign(Align::Center);
+    tuner_footer.set_valign(Align::Center);
+    let tuner_ref_minus_ib = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Lower A4 reference",
+            shortcut: None,
+            body: None,
+        },
+        ctx,
+    );
+    kit::set_state(&tuner_ref_minus_ib.button, kit::UiState::Compact, true);
+    let app_trm = app.clone();
+    tuner_ref_minus_ib.button.connect_clicked(move |_| {
+        let hz = app_trm.borrow().tuner_a4_hz - 1.0;
+        set_tuner_a4(&app_trm, hz);
+    });
+    let init_a4 = app.borrow().tuner_a4_hz;
+    let ref_lbl = Label::builder()
+        .label(format!("A4 {}", init_a4 as i32))
+        .build();
+    kit::add_class(&ref_lbl, kit::UiClass::TextMono);
+    let ref_scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    let app_trs = app.clone();
+    ref_scroll.connect_scroll(move |_c, _dx, dy| {
+        let delta = if dy > 0.0 { -1.0 } else { 1.0 };
+        let hz = app_trs.borrow().tuner_a4_hz + delta;
+        set_tuner_a4(&app_trs, hz);
+        glib::Propagation::Stop
+    });
+    ref_lbl.add_controller(ref_scroll);
+    let ref_dbl = GestureClick::new();
+    let app_trd = app.clone();
+    ref_dbl.connect_pressed(move |_g, n_press, _x, _y| {
+        if n_press == 2 {
+            set_tuner_a4(&app_trd, DEFAULT_A4_HZ);
+        }
+    });
+    ref_lbl.add_controller(ref_dbl);
+    let tuner_ref_plus_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Raise A4 reference",
+            shortcut: None,
+            body: None,
+        },
+        ctx,
+    );
+    kit::set_state(&tuner_ref_plus_ib.button, kit::UiState::Compact, true);
+    let app_trp = app.clone();
+    tuner_ref_plus_ib.button.connect_clicked(move |_| {
+        let hz = app_trp.borrow().tuner_a4_hz + 1.0;
+        set_tuner_a4(&app_trp, hz);
+    });
+    tuner_footer.append(&tuner_ref_minus_ib.button);
+    tuner_footer.append(&ref_lbl);
+    tuner_footer.append(&tuner_ref_plus_ib.button);
+    tuner_frame.zone_2.append(&tuner_footer);
+
+    TunerView {
+        btn,
+        icon,
+        drawer,
+        canvas,
+        ref_lbl,
+    }
+}
+
 pub(super) fn plan_tuner_open_mute(avail: bool, was_muted: bool) -> (bool, bool) {
     if avail && !was_muted {
         (true, true)
@@ -45,23 +168,23 @@ pub(super) fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
     let mut a = app.borrow_mut();
     a.tuner_a4_hz = clamped;
     a.tuner_engine.set_a4_hz(clamped);
-    if let Some(ref lbl) = a.tuner_ref_lbl {
+    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.ref_lbl) {
         lbl.set_text(&format!("A4 {}", clamped as i32));
     }
-    if let Some(ref cv) = a.tuner_canvas {
+    if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
         cv.queue_draw();
     }
 }
 
 pub(super) fn refresh_tuner_btn(a: &App) {
-    if let Some(ref btn) = a.tuner_btn {
+    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.btn) {
         kit::set_state(
             btn,
             kit::UiState::Active,
-            a.dropdowns.is_pinned(ToolbarDropdown::Tuner),
+            a.dropdowns.is_pinned(OverlayId::Tuner),
         );
     }
-    if let Some(ref ic) = a.tuner_icon {
+    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.icon) {
         ic.queue_draw();
     }
 }
@@ -71,7 +194,7 @@ pub(super) fn clear_tuner_readout(a: &mut App) {
     a.tuner_active = false;
     a.tuner_level = 0.0;
     a.tuner_error = None;
-    if let Some(ref cv) = a.tuner_canvas {
+    if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
         cv.queue_draw();
     }
 }

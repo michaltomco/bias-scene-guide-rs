@@ -6,6 +6,7 @@
 
 use crate::bias_library::PresetInfo;
 use crate::gp_parser::PlaybackSlot;
+use crate::lick_library::{LickPresetTracker, LickReturnContext, enter_lick_mode_context};
 use crate::midi::SwitchTarget;
 use crate::prefs::UserPrefs;
 use crate::rec_store::RecordingSeedInput;
@@ -91,6 +92,45 @@ impl ActiveSetup {
     }
 }
 
+/// Explicit setup target when activating a **Song** through `SetupSession`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ActivationTarget {
+    /// Resolve the target **Song**'s setup automatically:
+    /// 1. When `prefer_current_if_linked` is true, preserve the currently active
+    ///    standalone **Preset** if linked to the target **Song**, or the active
+    ///    **Preset Set** if owned by the target **Song**.
+    /// 2. Otherwise pick the target **Song**'s first **Preset Set**.
+    /// 3. Otherwise pick the target **Song**'s first linked **Preset** for the
+    ///    active **Instrument** (falling back to the **Song**'s default **Instrument**).
+    /// 4. Otherwise `NoPreset`.
+    ResolveSongDefault { prefer_current_if_linked: bool },
+    /// Activate a specific **Preset Set** owned by the target **Song**.
+    PresetSet {
+        set: PresetSet,
+        member0_bank: String,
+    },
+    /// Activate a specific **Preset Set** by ID on the target **Song** (falls back to `NoPreset`).
+    PresetSetById(String),
+    /// Activate a specific standalone **Preset** on the target **Song**.
+    StandalonePreset(PresetInfo),
+    /// Activate a specific standalone **Preset** by UUID on the target **Song** (falls back to `NoPreset`).
+    StandalonePresetByUuid(String),
+    /// Explicitly clear the active **Preset** (`NoPreset`).
+    NoPreset,
+}
+
+/// Unified request to activate a **Song**, **Preset**, or **Preset Set** inside `SetupSession`.
+#[derive(Clone, Debug)]
+pub struct ActivationRequest<'a> {
+    pub song_slug: &'a str,
+    pub target: ActivationTarget,
+    /// When true and already on `song_slug`, return a no-op plan to avoid
+    /// redundant rebuilds and MIDI Program Change sends.
+    pub skip_if_same_song: bool,
+    /// Persist `last_song`, `last_preset_uuid`, `last_preset_set_id`, and `auto_switch`.
+    pub persist_prefs: bool,
+}
+
 /// Parameters for restoring a return Song and BIAS FX 2 setup when exiting Lick Mode.
 #[derive(Clone, Debug)]
 pub struct LickExitRequest<'a> {
@@ -143,8 +183,15 @@ pub struct SetupPlan {
     pub edit_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+struct LickModeState {
+    active: bool,
+    return_context: Option<LickReturnContext>,
+    preset_tracker: LickPresetTracker,
+}
+
 /// Pure, GTK-free state machine owning the active Song, algebraic setup state,
-/// active Scene Change Timestamps, and Auto-Switch MIDI deduplication.
+/// active Scene Change Timestamps, Lick Mode context/tracking, and Auto-Switch MIDI deduplication.
 #[derive(Clone, Debug)]
 pub struct SetupSession {
     song: Option<SongInfo>,
@@ -157,6 +204,7 @@ pub struct SetupSession {
     bias_running: bool,
     playhead_pos: f64,
     playing: bool,
+    lick_mode: LickModeState,
 }
 
 impl Default for SetupSession {
@@ -198,6 +246,14 @@ fn default_bank_for_inst(inst: &str) -> String {
     }
 }
 
+fn member0_bank_for_set(set: &PresetSet, all_presets: &[PresetInfo]) -> String {
+    set.member_uuids
+        .first()
+        .and_then(|u| all_presets.iter().find(|p| p.uuid == *u))
+        .map(|p| p.bank.clone())
+        .unwrap_or_else(|| default_bank_for_inst(&set.instrument))
+}
+
 impl SetupSession {
     pub fn new(auto_switch: bool) -> Self {
         Self {
@@ -211,7 +267,20 @@ impl SetupSession {
             bias_running: false,
             playhead_pos: 0.0,
             playing: false,
+            lick_mode: LickModeState::default(),
         }
+    }
+
+    pub fn in_lick_mode(&self) -> bool {
+        self.lick_mode.active
+    }
+
+    pub fn lick_return_context(&self) -> Option<&LickReturnContext> {
+        self.lick_mode.return_context.as_ref()
+    }
+
+    pub fn lick_preset_diverged(&self) -> bool {
+        self.lick_mode.preset_tracker.diverged_from_song()
     }
 
     pub fn song(&self) -> Option<&SongInfo> {
@@ -433,6 +502,11 @@ impl SetupSession {
             .as_ref()
             .map(|s| s.slug == song_slug)
             .unwrap_or(false);
+        let was_in_lick_mode = self.lick_mode.active;
+        if was_in_lick_mode {
+            self.clear_lick_mode();
+        }
+        let reload_song_audio_ui = !same_song || was_in_lick_mode;
 
         let mut song_loaded = None;
         if !same_song {
@@ -444,6 +518,8 @@ impl SetupSession {
                 // Target song does not exist in catalog; do not corrupt state.
                 return SetupPlan::default();
             }
+        } else if was_in_lick_mode {
+            song_loaded = self.song.clone();
         }
 
         let target_inst = if TIMELINE_INST_KEYS.contains(&preferred_inst) {
@@ -540,7 +616,7 @@ impl SetupSession {
         };
 
         SetupPlan {
-            reload_song_audio_ui: !same_song,
+            reload_song_audio_ui,
             song_loaded,
             midi_switch,
             preferred_tab_part,
@@ -561,6 +637,198 @@ impl SetupSession {
         }
     }
 
+    /// Unified high-leverage activation entrypoint used by Song Catalog, Repertoire,
+    /// Playlists, Practice Routines, and startup restore.
+    pub fn activate(
+        &mut self,
+        catalog: &SongCatalog,
+        all_presets: &[PresetInfo],
+        req: ActivationRequest<'_>,
+        resolve_bias_scene: impl Fn(&str) -> i32,
+    ) -> SetupPlan {
+        if req.skip_if_same_song
+            && !self.lick_mode.active
+            && self.song.as_ref().map(|s| s.slug.as_str()) == Some(req.song_slug)
+        {
+            return SetupPlan::default();
+        }
+
+        let (next_setup, preferred_inst) = match req.target {
+            ActivationTarget::PresetSet { set, member0_bank } => {
+                let inst = set.instrument.clone();
+                (
+                    ActiveSetup::PresetSet {
+                        set,
+                        member0_bank,
+                        linked_song_slug: Some(req.song_slug.to_string()),
+                    },
+                    inst,
+                )
+            }
+            ActivationTarget::StandalonePreset(preset) => {
+                let inst = song_catalog::infer_instrument_from_bank(&preset.bank).to_string();
+                (
+                    ActiveSetup::StandalonePreset {
+                        uuid: preset.uuid,
+                        name: preset.name,
+                        bank: preset.bank,
+                        linked_song_slug: Some(req.song_slug.to_string()),
+                    },
+                    inst,
+                )
+            }
+            ActivationTarget::NoPreset => (ActiveSetup::NoPreset, self.timeline_inst.clone()),
+            ActivationTarget::StandalonePresetByUuid(uuid) => {
+                if let Some(preset) = all_presets.iter().find(|p| p.uuid == uuid).cloned() {
+                    let inst = song_catalog::infer_instrument_from_bank(&preset.bank).to_string();
+                    (
+                        ActiveSetup::StandalonePreset {
+                            uuid: preset.uuid,
+                            name: preset.name,
+                            bank: preset.bank,
+                            linked_song_slug: Some(req.song_slug.to_string()),
+                        },
+                        inst,
+                    )
+                } else {
+                    (ActiveSetup::NoPreset, self.timeline_inst.clone())
+                }
+            }
+            ActivationTarget::PresetSetById(set_id) => {
+                let target_set = catalog
+                    .load_song_by_slug(req.song_slug, all_presets, &self.timeline_inst)
+                    .and_then(|s| s.preset_sets.into_iter().find(|ps| ps.id == set_id));
+                if let Some(ps) = target_set {
+                    let bank = member0_bank_for_set(&ps, all_presets);
+                    let inst = ps.instrument.clone();
+                    (
+                        ActiveSetup::PresetSet {
+                            set: ps,
+                            member0_bank: bank,
+                            linked_song_slug: Some(req.song_slug.to_string()),
+                        },
+                        inst,
+                    )
+                } else {
+                    (ActiveSetup::NoPreset, self.timeline_inst.clone())
+                }
+            }
+            ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked,
+            } => {
+                let Some(song_info) =
+                    catalog.load_song_by_slug(req.song_slug, all_presets, &self.timeline_inst)
+                else {
+                    return SetupPlan::default();
+                };
+                self.resolve_song_default_setup(
+                    catalog,
+                    all_presets,
+                    &song_info,
+                    prefer_current_if_linked,
+                )
+            }
+        };
+
+        self.activate_setup(
+            catalog,
+            all_presets,
+            req.song_slug,
+            next_setup,
+            &preferred_inst,
+            req.persist_prefs,
+            &resolve_bias_scene,
+        )
+    }
+
+    fn resolve_song_default_setup(
+        &self,
+        catalog: &SongCatalog,
+        all_presets: &[PresetInfo],
+        song: &SongInfo,
+        prefer_current_if_linked: bool,
+    ) -> (ActiveSetup, String) {
+        if prefer_current_if_linked {
+            match &self.active_setup {
+                ActiveSetup::StandalonePreset { uuid, .. }
+                    if !uuid.is_empty()
+                        && catalog
+                            .preset_linked_songs(uuid)
+                            .iter()
+                            .any(|s| s == &song.slug) =>
+                {
+                    if let Some(preset) = all_presets.iter().find(|p| p.uuid == *uuid).cloned() {
+                        let inst =
+                            song_catalog::infer_instrument_from_bank(&preset.bank).to_string();
+                        return (
+                            ActiveSetup::StandalonePreset {
+                                uuid: preset.uuid,
+                                name: preset.name,
+                                bank: preset.bank,
+                                linked_song_slug: Some(song.slug.clone()),
+                            },
+                            inst,
+                        );
+                    }
+                }
+                ActiveSetup::PresetSet { set, .. } => {
+                    if let Some(ps) = song.preset_sets.iter().find(|p| p.id == set.id).cloned() {
+                        let bank = member0_bank_for_set(&ps, all_presets);
+                        let inst = ps.instrument.clone();
+                        return (
+                            ActiveSetup::PresetSet {
+                                set: ps,
+                                member0_bank: bank,
+                                linked_song_slug: Some(song.slug.clone()),
+                            },
+                            inst,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(ps) = song.preset_sets.first().cloned() {
+            let bank = member0_bank_for_set(&ps, all_presets);
+            let inst = ps.instrument.clone();
+            return (
+                ActiveSetup::PresetSet {
+                    set: ps,
+                    member0_bank: bank,
+                    linked_song_slug: Some(song.slug.clone()),
+                },
+                inst,
+            );
+        }
+
+        if let Some(linked_preset) = song
+            .linked
+            .get(&self.timeline_inst)
+            .first()
+            .or_else(|| song.linked.get(&song.default_inst).first())
+            .or_else(|| {
+                TIMELINE_INST_KEYS
+                    .iter()
+                    .find_map(|inst| song.linked.get(inst).first())
+            })
+            .cloned()
+        {
+            let inst = song_catalog::infer_instrument_from_bank(&linked_preset.bank).to_string();
+            return (
+                ActiveSetup::StandalonePreset {
+                    uuid: linked_preset.uuid,
+                    name: linked_preset.name,
+                    bank: linked_preset.bank,
+                    linked_song_slug: Some(song.slug.clone()),
+                },
+                inst,
+            );
+        }
+
+        (ActiveSetup::NoPreset, self.timeline_inst.clone())
+    }
+
     pub fn select_preset_set(
         &mut self,
         catalog: &SongCatalog,
@@ -570,20 +838,16 @@ impl SetupSession {
         member0_bank: String,
         resolve_bias_scene: impl Fn(&str) -> i32,
     ) -> SetupPlan {
-        let inst = set.instrument.clone();
-        let next = ActiveSetup::PresetSet {
-            set,
-            member0_bank,
-            linked_song_slug: Some(song_slug.to_string()),
-        };
-        self.activate_setup(
+        self.activate(
             catalog,
             all_presets,
-            song_slug,
-            next,
-            &inst,
-            true,
-            &resolve_bias_scene,
+            ActivationRequest {
+                song_slug,
+                target: ActivationTarget::PresetSet { set, member0_bank },
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            resolve_bias_scene,
         )
     }
 
@@ -595,21 +859,16 @@ impl SetupSession {
         preset: PresetInfo,
         resolve_bias_scene: impl Fn(&str) -> i32,
     ) -> SetupPlan {
-        let inst = song_catalog::infer_instrument_from_bank(&preset.bank).to_string();
-        let next = ActiveSetup::StandalonePreset {
-            uuid: preset.uuid,
-            name: preset.name,
-            bank: preset.bank,
-            linked_song_slug: Some(song_slug.to_string()),
-        };
-        self.activate_setup(
+        self.activate(
             catalog,
             all_presets,
-            song_slug,
-            next,
-            &inst,
-            true,
-            &resolve_bias_scene,
+            ActivationRequest {
+                song_slug,
+                target: ActivationTarget::StandalonePreset(preset),
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            resolve_bias_scene,
         )
     }
 
@@ -619,17 +878,107 @@ impl SetupSession {
         all_presets: &[PresetInfo],
         song_slug: &str,
     ) -> SetupPlan {
-        let inst = self.timeline_inst.clone();
-        let noop_scene = |_: &str| 1;
-        self.activate_setup(
+        self.activate(
             catalog,
             all_presets,
-            song_slug,
-            ActiveSetup::NoPreset,
-            &inst,
-            true,
-            &noop_scene,
+            ActivationRequest {
+                song_slug,
+                target: ActivationTarget::NoPreset,
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
         )
+    }
+
+    /// Enter (or switch within) Lick Mode. Captures the active Song return context
+    /// on Song → Lick transitions, preserves it across Lick → Lick switches, tracks
+    /// BIAS FX 2 Preset divergence, and returns any required MIDI switch target.
+    pub fn enter_lick_mode(
+        &mut self,
+        all_presets: &[PresetInfo],
+        playhead_s: f64,
+        lick_preset_uuid: Option<&str>,
+    ) -> Option<SwitchTarget> {
+        let was_in_lick = self.lick_mode.active;
+        let current_song_ctx = self.song.as_ref().map(|s| {
+            let (preset_uuid, preset_set_id) = match &self.active_setup {
+                ActiveSetup::StandalonePreset { uuid, .. } => (Some(uuid.clone()), None),
+                ActiveSetup::PresetSet { set, .. } => (None, Some(set.id.clone())),
+                ActiveSetup::NoPreset => (None, None),
+            };
+            LickReturnContext {
+                song_slug: s.slug.clone(),
+                song_title: s.title.clone(),
+                playhead_s,
+                preset_uuid,
+                preset_set_id,
+            }
+        });
+        let existing = self.lick_mode.return_context.take();
+        self.lick_mode.return_context = enter_lick_mode_context(existing, current_song_ctx);
+        self.lick_mode.active = true;
+
+        let preset_exists = |uuid: &str| all_presets.iter().any(|p| p.uuid == uuid);
+        let send_uuid = if !was_in_lick {
+            let song_preset_uuid = match &self.active_setup {
+                ActiveSetup::StandalonePreset { uuid, .. } if !uuid.is_empty() => {
+                    Some(uuid.as_str())
+                }
+                _ => None,
+            };
+            self.lick_mode.preset_tracker.enter_from_song(
+                song_preset_uuid,
+                lick_preset_uuid,
+                preset_exists,
+            )
+        } else {
+            self.lick_mode
+                .preset_tracker
+                .switch_lick(lick_preset_uuid, preset_exists)
+        };
+        send_uuid.map(|uuid| SwitchTarget {
+            preset_uuid: uuid,
+            local_scene: Some(1),
+        })
+    }
+
+    /// Clear Lick Mode tracking and return context without reloading a Song.
+    pub fn clear_lick_mode(&mut self) {
+        self.lick_mode.active = false;
+        self.lick_mode.return_context = None;
+        self.lick_mode.preset_tracker.reset();
+    }
+
+    /// Exit Lick Mode back to the captured return Song (if any), restoring its
+    /// setup and emitting a MIDI switch only when BIAS FX 2 diverged.
+    pub fn exit_lick_mode(
+        &mut self,
+        catalog: &SongCatalog,
+        all_presets: &[PresetInfo],
+        resolve_bias_scene: impl Fn(&str) -> i32,
+    ) -> (Option<LickReturnContext>, SetupPlan) {
+        let diverged = self.lick_mode.preset_tracker.diverged_from_song();
+        let ctx = self.lick_mode.return_context.take();
+        self.lick_mode.active = false;
+        self.lick_mode.preset_tracker.reset();
+
+        let Some(ctx) = ctx else {
+            return (None, SetupPlan::default());
+        };
+        let plan = self.return_from_lick_mode(
+            catalog,
+            all_presets,
+            LickExitRequest {
+                song_slug: &ctx.song_slug,
+                preset_uuid: ctx.preset_uuid.as_deref(),
+                preset_set_id: ctx.preset_set_id.as_deref(),
+                playhead_s: ctx.playhead_s,
+                bias_preset_diverged: diverged,
+            },
+            resolve_bias_scene,
+        );
+        (Some(ctx), plan)
     }
 
     /// Reload the return Song and restore its BIAS FX 2 setup when exiting Lick Mode.
@@ -650,12 +999,7 @@ impl SetupSession {
                 .find(|s| s.slug == req.song_slug)
                 .and_then(|s| s.preset_sets.into_iter().find(|p| p.id == set_id))
         {
-            let member0_bank = ps
-                .member_uuids
-                .first()
-                .and_then(|u| all_presets.iter().find(|p| p.uuid == *u))
-                .map(|p| p.bank.clone())
-                .unwrap_or_else(|| default_bank_for_inst(&ps.instrument));
+            let member0_bank = member0_bank_for_set(&ps, all_presets);
             let inst = ps.instrument.clone();
             (
                 ActiveSetup::PresetSet {
@@ -2248,5 +2592,350 @@ mod tests {
             })
         );
         assert_eq!(session.active_scene(), Some(6));
+    }
+
+    #[test]
+    fn activate_resolves_preset_set_linked_preset_and_single_transition_across_entrypoints() {
+        let mut fx = TempFixture::new("activate_unified");
+        let pset_rec = fx
+            .catalog
+            .create_manual_preset_set(
+                "pneuma",
+                "Live Set",
+                "bass",
+                &["u_bass_1".into(), "u_bass_2".into()],
+                &fx.presets,
+            )
+            .expect("create preset set");
+        let pset = fx
+            .catalog
+            .list_playable_songs(&fx.presets)
+            .into_iter()
+            .find(|s| s.slug == "pneuma")
+            .and_then(|s| s.preset_sets.into_iter().find(|p| p.id == pset_rec.id))
+            .expect("playable preset set");
+
+        // Link u_gtr_1 to schism so schism has a linked standalone preset (no Preset Set).
+        fx.catalog
+            .link_preset_to_song("u_gtr_1", "schism")
+            .expect("link preset to schism");
+
+        // Add a third song with no Preset Set and no linked preset.
+        let bare_dir = fx.dir.join("songs").join("bare");
+        fs::create_dir_all(&bare_dir).unwrap();
+        fs::write(bare_dir.join("full.mp3"), b"mp3").unwrap();
+        let songs_file = fx.dir.join("songs.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        json["songs"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "slug": "bare",
+                "title": "Bare",
+                "duration": 120.0,
+                "tracks": { "full": "bare/full.mp3" },
+                "timelines": { "bass": [], "guitar": [] }
+            }));
+        fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+        fx.catalog = SongCatalog::new(songs_file, fx.dir.join("songs"));
+
+        let mut session = SetupSession::new(false);
+
+        // 1. Default activation on pneuma (Playlist/Repertoire/Catalog row) resolves its PresetSet.
+        let p_pneuma = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::ResolveSongDefault {
+                    prefer_current_if_linked: true,
+                },
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(p_pneuma.reload_song_audio_ui);
+        assert_eq!(
+            p_pneuma.song_loaded.as_ref().map(|s| s.slug.as_str()),
+            Some("pneuma")
+        );
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::PresetSet { set, .. } if set.id == pset.id
+        ));
+        assert_eq!(
+            p_pneuma
+                .prefs_patch
+                .as_ref()
+                .map(|p| p.last_preset_set_id.as_str()),
+            Some(pset.id.as_str())
+        );
+
+        // 2. skip_if_same_song avoids redundant rebuild & MIDI send on already-active Song.
+        let p_skip = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::ResolveSongDefault {
+                    prefer_current_if_linked: true,
+                },
+                skip_if_same_song: true,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(!p_skip.reload_song_audio_ui);
+        assert!(p_skip.song_loaded.is_none());
+        assert!(p_skip.midi_switch.is_none());
+        assert!(!p_skip.refresh_player_widgets);
+
+        // 3. Playlist auto-advance / default activation to schism resolves its linked bass Preset.
+        let p_schism = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "schism",
+                target: ActivationTarget::ResolveSongDefault {
+                    prefer_current_if_linked: true,
+                },
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(p_schism.reload_song_audio_ui);
+        assert_eq!(
+            p_schism.song_loaded.as_ref().map(|s| s.slug.as_str()),
+            Some("schism")
+        );
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::StandalonePreset { uuid, .. } if uuid == "u_schism_bass"
+        ));
+
+        // 3b. When a shared standalone Preset is active and linked to target Song,
+        // prefer_current_if_linked preserves it across the Song switch.
+        let gtr = fx.presets[2].clone();
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::StandalonePreset(gtr),
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "schism",
+                target: ActivationTarget::ResolveSongDefault {
+                    prefer_current_if_linked: true,
+                },
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::StandalonePreset { uuid, .. } if uuid == "u_gtr_1"
+        ));
+
+        // 4. Selecting a Preset Set under an unloaded Song executes ONE transition (no prior song load).
+        let p_direct_set = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::PresetSet {
+                    set: pset.clone(),
+                    member0_bank: "AI Bass".into(),
+                },
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(p_direct_set.reload_song_audio_ui);
+        assert_eq!(
+            p_direct_set.song_loaded.as_ref().map(|s| s.slug.as_str()),
+            Some("pneuma")
+        );
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::PresetSet { set, .. } if set.id == pset.id
+        ));
+        assert_eq!(
+            p_direct_set.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_bass_1".into(),
+                local_scene: None,
+            })
+        );
+
+        // 5. Bare song resolves cleanly to NoPreset.
+        let p_bare = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "bare",
+                target: ActivationTarget::ResolveSongDefault {
+                    prefer_current_if_linked: true,
+                },
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(p_bare.reload_song_audio_ui);
+        assert_eq!(session.active_setup(), &ActiveSetup::NoPreset);
+        assert_eq!(p_bare.midi_switch, None);
+
+        // 6. PresetSetById and StandalonePresetByUuid resolve correctly and fall back to NoPreset when missing.
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::PresetSetById(pset.id.clone()),
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::PresetSet { set, .. } if set.id == pset.id
+        ));
+
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "schism",
+                target: ActivationTarget::StandalonePresetByUuid("u_gtr_1".into()),
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::StandalonePreset { uuid, .. } if uuid == "u_gtr_1"
+        ));
+
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "schism",
+                target: ActivationTarget::PresetSetById("missing-set".into()),
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert_eq!(session.active_setup(), &ActiveSetup::NoPreset);
+    }
+
+    #[test]
+    fn lick_mode_entry_tracking_and_return_flow_through_setup_session() {
+        let fx = TempFixture::new("lick_mode_owned");
+        let mut session = SetupSession::new(false);
+        let _ = session.on_bias_state_changed(true, |_| 1);
+        let bass = fx.presets[0].clone();
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::StandalonePreset(bass),
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        let _ = session.select_scene_manual(2);
+
+        // Entering an unlinked Lick captures return context and emits no MIDI switch.
+        let t1 = session.enter_lick_mode(&fx.presets, 42.5, None);
+        assert_eq!(t1, None);
+        assert!(session.in_lick_mode());
+        assert!(!session.lick_preset_diverged());
+        let ctx = session
+            .lick_return_context()
+            .expect("captured return context");
+        assert_eq!(ctx.song_slug, "pneuma");
+        assert_eq!(ctx.playhead_s, 42.5);
+        assert_eq!(ctx.preset_uuid.as_deref(), Some("u_bass_1"));
+        assert_eq!(ctx.preset_set_id, None);
+
+        // Switching to a Lick linked to u_gtr_1 emits a single Scene 1 switch and marks diverged.
+        let t2 = session.enter_lick_mode(&fx.presets, 10.0, Some("u_gtr_1"));
+        assert_eq!(
+            t2,
+            Some(SwitchTarget {
+                preset_uuid: "u_gtr_1".into(),
+                local_scene: Some(1),
+            })
+        );
+        assert!(session.lick_preset_diverged());
+        // Original Song return context is preserved across Lick -> Lick switches.
+        assert_eq!(
+            session.lick_return_context().map(|c| c.playhead_s),
+            Some(42.5)
+        );
+
+        // Switching to another unlinked Lick preserves diverged state and emits no MIDI switch.
+        let t3 = session.enter_lick_mode(&fx.presets, 3.0, None);
+        assert_eq!(t3, None);
+        assert!(session.lick_preset_diverged());
+
+        // Exiting Lick Mode clears state, reloads return Song, and restores Scene 2 via MIDI.
+        let (ret_ctx, plan) = session.exit_lick_mode(&fx.catalog, &fx.presets, |_| 1);
+        assert_eq!(ret_ctx.map(|c| c.song_slug), Some("pneuma".to_string()));
+        assert!(!session.in_lick_mode());
+        assert!(session.lick_return_context().is_none());
+        assert!(!session.lick_preset_diverged());
+        assert!(plan.reload_song_audio_ui);
+        assert_eq!(
+            plan.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_bass_1".into(),
+                local_scene: Some(2),
+            })
+        );
+        assert_eq!(session.active_scene(), Some(2));
+
+        // Activating the same Song while in Lick Mode clears Lick Mode and forces audio reload
+        // even when skip_if_same_song is true.
+        let _ = session.enter_lick_mode(&fx.presets, 15.0, None);
+        assert!(session.in_lick_mode());
+        let p_reenter = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::ResolveSongDefault {
+                    prefer_current_if_linked: true,
+                },
+                skip_if_same_song: true,
+                persist_prefs: true,
+            },
+            |_| 1,
+        );
+        assert!(!session.in_lick_mode());
+        assert!(p_reenter.reload_song_audio_ui);
+        assert_eq!(
+            p_reenter.song_loaded.as_ref().map(|s| s.slug.as_str()),
+            Some("pneuma")
+        );
     }
 }

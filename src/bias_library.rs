@@ -1,13 +1,12 @@
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
 
-use crate::util::{home_dir, read_json_optional};
+use crate::util::{FileFingerprint, home_dir, read_json_optional};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetInfo {
@@ -70,16 +69,6 @@ fn parse_live_presets(pval: &Value, bank_name: &str) -> Option<Vec<PresetInfo>> 
     Some(presets)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileFingerprint {
-    modified: Option<SystemTime>,
-    len: u64,
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-}
-
 type LibrarySig = (
     Option<FileFingerprint>,
     Vec<(String, Option<FileFingerprint>)>,
@@ -88,31 +77,6 @@ type LibrarySig = (
 struct CachedLibrary {
     sig: LibrarySig,
     banks: Vec<BankInfo>,
-}
-
-fn file_fingerprint_state(path: &Path) -> io::Result<Option<FileFingerprint>> {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            let modified = meta.modified().ok();
-            let len = meta.len();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                Ok(Some(FileFingerprint {
-                    modified,
-                    len,
-                    dev: meta.dev(),
-                    ino: meta.ino(),
-                }))
-            }
-            #[cfg(not(unix))]
-            {
-                Ok(Some(FileFingerprint { modified, len }))
-            }
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 pub fn ai_bank_instrument(bank_name: &str) -> Option<&'static str> {
@@ -389,7 +353,7 @@ impl BiasLibrary {
         }
         for (folder, expected_fp) in &cached.sig.1 {
             let pf = self.global_presets_dir.join(folder).join("preset.json");
-            match file_fingerprint_state(&pf) {
+            match FileFingerprint::try_of_path(&pf) {
                 Ok(actual_fp) if actual_fp == *expected_fp => {}
                 _ => return None,
             }
@@ -436,7 +400,7 @@ impl BiasLibrary {
 
     pub fn list_banks(&self) -> Vec<BankInfo> {
         let bank_path = self.global_presets_dir.join("bank.json");
-        let bank_fp = match file_fingerprint_state(&bank_path) {
+        let bank_fp = match FileFingerprint::try_of_path(&bank_path) {
             Ok(fp) => fp,
             Err(e) => {
                 eprintln!(
@@ -522,7 +486,7 @@ impl BiasLibrary {
                 .join(&bank.folder)
                 .join("preset.json");
 
-            match file_fingerprint_state(&pf) {
+            match FileFingerprint::try_of_path(&pf) {
                 Ok(None) => {
                     bank_sigs.push((bank.folder.clone(), None));
                 }
@@ -607,7 +571,7 @@ impl BiasLibrary {
         default_val: impl Fn() -> T,
         parse: impl Fn(&Value) -> T,
     ) -> T {
-        let fp = match file_fingerprint_state(&self.midi_path) {
+        let fp = match FileFingerprint::try_of_path(&self.midi_path) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!(
