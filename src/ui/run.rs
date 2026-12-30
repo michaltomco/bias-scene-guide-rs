@@ -313,7 +313,7 @@ pub fn run(
         rec_controller: RecordingController::new(
             audio_settings.clone(),
             None,
-            Arc::new(crate::ffmpeg_decoder::decode_audio_window_stereo_f32),
+            Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
         ),
         rec_explicit_dir: None,
         rec_tabs_visible: true,

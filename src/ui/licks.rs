@@ -2,11 +2,12 @@
 //! `MpvPlayer` Lick Mode UI.
 
 use super::*;
+use crate::audio_codec::AudioCodec;
 use crate::audio_io::AudioPlayback;
-use crate::ffmpeg_decoder::CodecLickAudioDecoder;
+use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::lick_library::{
-    Lick, LickAbCommand, LickAudioDecoder, LickCatalog, LickEphemeralLoopDraft, LickFilter,
-    LickInstrument, LickMetadataPatch, LickPresetTracker, LickPreviewController, LickPreviewEvent,
+    Lick, LickAbCommand, LickCatalog, LickEphemeralLoopDraft, LickFilter, LickInstrument,
+    LickMetadataPatch, LickPresetTracker, LickPreviewController, LickPreviewEvent,
     LickReturnContext, LickSort, ReconcileReport, SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags,
     delete_lick, enter_lick_mode_context, filter_and_sort_licks, import_local_lick,
     import_unindexed_files, load_lick_catalog, parse_tags_csv, reconcile_licks_dir,
@@ -68,7 +69,7 @@ pub(super) struct LickModeState {
     pub(super) tab: prefs::PracticeHubTab,
     pub(super) expanded_edit_id: Option<String>,
     pub(super) error_msg: Option<String>,
-    pub(super) decoder: Arc<dyn LickAudioDecoder>,
+    pub(super) decoder: Arc<dyn AudioCodec>,
     pub(super) preview: LickPreviewController,
     pub(super) preview_emit: Option<LickPreviewEmit>,
     pub(super) active_lick: Option<Lick>,
@@ -110,7 +111,7 @@ impl LickModeState {
     pub(super) fn new(playback: Arc<dyn AudioPlayback>) -> Self {
         let licks_dir = crate::util::licks_dir_path();
         let licks_json_path = crate::util::licks_file_path();
-        let decoder: Arc<dyn LickAudioDecoder> = Arc::new(CodecLickAudioDecoder);
+        let decoder: Arc<dyn AudioCodec> = Arc::new(SystemAudioCodec);
         let (catalog, error_msg) = match load_lick_catalog(&licks_json_path) {
             Ok(c) => (c, None),
             Err(e) => {

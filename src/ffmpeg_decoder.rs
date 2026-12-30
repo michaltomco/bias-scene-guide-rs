@@ -1,5 +1,4 @@
-//! Thin process-spawning `ffmpeg`/`ffprobe` adapter implementing [`AudioCodec`]
-//! and backing the existing `LickAudioDecoder` and `BackingSourceFactory` seams.
+//! Thin process-spawning `ffmpeg`/`ffprobe` adapter implementing [`AudioCodec`].
 //!
 //! Every spawned child process configures Linux parent-death termination
 //! (`PR_SET_PDEATHSIG` -> `SIGTERM`) before `exec` and propagates non-zero exit
@@ -9,14 +8,11 @@ use crate::audio_codec::{
     self, AudioCodec, AudioDecodeSpec, FlacStereoStream, PcmStream, SAMPLE_RATE,
     STREAM_CHUNK_FRAMES, WavStereoStream,
 };
-use crate::lick_library::{LickAudioDecoder, PcmChunkReader};
-use crate::practice_rec::{BackingSource, BackingSourceFactory, LockedPlaybackSettings};
 use crate::util::{
     configure_background_command, configure_parent_death_sigterm, resolve_bundled_tool,
 };
-use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 
 fn path_ext_lower(path: &Path) -> String {
@@ -420,178 +416,18 @@ pub fn compute_audio_file_waveform_peaks(
     SystemAudioCodec.compute_waveform_peaks(path, duration_hint_s, bins)
 }
 
-/// Decode a window of an audio file into interleaved stereo 48 kHz `f32`.
-///
-/// Uses native pure-Rust decoders for `.flac` and `.wav`, and falls back to
-/// parent-death-safe `ffmpeg` (`FfmpegPcmStream`) for non-FLAC formats.
-/// Enforces a minimum window duration of `0.5s` and drains the stream to EOF
-/// so non-zero `ffmpeg` exit statuses are always propagated.
-pub fn decode_audio_window_stereo_f32(
-    path: &Path,
-    start_s: f64,
-    duration_s: f64,
-) -> Result<Vec<f32>, String> {
-    SystemAudioCodec.decode_window_stereo_f32(path, start_s, duration_s)
-}
-
-/// Consolidated `LickAudioDecoder` adapter delegating to [`SystemAudioCodec`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CodecLickAudioDecoder;
-
-impl LickAudioDecoder for CodecLickAudioDecoder {
-    fn probe_duration_s(&self, path: &Path) -> Result<f64, String> {
-        SystemAudioCodec.probe_duration_s(path)
-    }
-
-    fn open_pcm_48k_stereo(&self, path: &Path) -> Result<Box<dyn PcmChunkReader>, String> {
-        let stream = SystemAudioCodec.open_stream(&AudioDecodeSpec::new(path))?;
-        Ok(Box::new(PcmStreamChunkAdapter(stream)))
-    }
-}
-
-struct PcmStreamChunkAdapter(Box<dyn PcmStream>);
-impl PcmChunkReader for PcmStreamChunkAdapter {
-    fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
-        self.0.next_chunk(STREAM_CHUNK_FRAMES)
-    }
-}
-
-struct FlacBackingSource(FlacStereoStream);
-impl BackingSource for FlacBackingSource {
-    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
-        self.0.read_frames(out)
-    }
-
-    fn seek_frame(&mut self, frame: usize) -> Result<(), String> {
-        self.0.seek_frame(frame)
-    }
-
-    fn current_frame(&self) -> usize {
-        self.0.current_frame()
-    }
-}
-
-struct FfmpegBackingSource {
-    path: PathBuf,
-    start_s: f64,
-    duration_s: f64,
-    locked: LockedPlaybackSettings,
-    stream: FfmpegPcmStream,
-    current_frame: usize,
-}
-
-impl FfmpegBackingSource {
-    fn open(
-        path: &Path,
-        start_s: f64,
-        duration_s: f64,
-        locked: LockedPlaybackSettings,
-    ) -> Result<Self, String> {
-        let stream = Self::spawn_from_offset(path, start_s, duration_s, locked, 0.0)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            start_s: start_s.max(0.0),
-            duration_s: duration_s.max(0.0),
-            locked,
-            stream,
-            current_frame: 0,
-        })
-    }
-
-    fn spawn_from_offset(
-        path: &Path,
-        start_s: f64,
-        duration_s: f64,
-        locked: LockedPlaybackSettings,
-        stream_offset_s: f64,
-    ) -> Result<FfmpegPcmStream, String> {
-        let speed = locked.speed.clamp(0.5, 1.5);
-        let song_offset_s = (start_s + stream_offset_s * speed).max(0.0);
-        let rem_song_s = if duration_s > 0.0 {
-            let r = duration_s - stream_offset_s * speed;
-            Some(if r <= 0.0 { 0.001 } else { r })
-        } else {
-            None
-        };
-        let spec = AudioDecodeSpec::new(path)
-            .with_range(Some(song_offset_s), rem_song_s)
-            .with_speed_and_transpose(locked.speed, locked.transpose);
-        FfmpegPcmStream::open_spec(&spec)
-    }
-}
-
-impl BackingSource for FfmpegBackingSource {
-    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
-        let got = self.stream.read_frames(out)?;
-        self.current_frame += got;
-        Ok(got)
-    }
-
-    fn seek_frame(&mut self, frame: usize) -> Result<(), String> {
-        let offset_s = frame as f64 / SAMPLE_RATE as f64;
-        let next = Self::spawn_from_offset(
-            &self.path,
-            self.start_s,
-            self.duration_s,
-            self.locked,
-            offset_s,
-        )?;
-        self.stream = next;
-        self.current_frame = frame;
-        Ok(())
-    }
-
-    fn current_frame(&self) -> usize {
-        self.current_frame
-    }
-}
-
-/// Production `BackingSourceFactory` delegating unity `.flac` playback to pure-Rust
-/// `FlacStereoStream` and non-FLAC or speed/Transpose playback to parent-death-safe `ffmpeg`.
-pub struct FileBackingSourceFactory {
-    tracks: BTreeMap<String, PathBuf>,
-}
-
-impl FileBackingSourceFactory {
-    pub fn new(tracks: BTreeMap<String, PathBuf>) -> Self {
-        Self { tracks }
-    }
-}
-
-impl BackingSourceFactory for FileBackingSourceFactory {
-    fn open(
-        &self,
-        mix_mode: &str,
-        start_s: f64,
-        duration_s: f64,
-        locked: LockedPlaybackSettings,
-    ) -> Result<Box<dyn BackingSource>, String> {
-        let path = self
-            .tracks
-            .get(mix_mode)
-            .or_else(|| self.tracks.get("full"))
-            .ok_or_else(|| format!("audio mix '{mix_mode}' not available"))?;
-        if locked.is_unity() && path_ext_lower(path) == "flac" {
-            Ok(Box::new(FlacBackingSource(FlacStereoStream::open(
-                path, start_s, duration_s,
-            )?)))
-        } else {
-            Ok(Box::new(FfmpegBackingSource::open(
-                path, start_s, duration_s, locked,
-            )?))
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) use tests::with_fake_ffmpeg;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::practice_rec::{BackingTracks, LockedPlaybackSettings};
+    use std::collections::BTreeMap;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -717,25 +553,28 @@ sys.stdout.buffer.flush()
 
     #[cfg(unix)]
     #[test]
-    fn codec_lick_decoder_and_file_backing_factory_route_wav_flac_and_ffmpeg() {
+    fn system_audio_codec_and_backing_tracks_route_wav_flac_and_ffmpeg() {
         let dir = tmp_dir("seams");
         let wav_path = dir.join("clip.wav");
         let wav_bytes = audio_codec::encode_wav_stereo_i16(&[16_384, -16_384, 0, 0], SAMPLE_RATE);
         fs::write(&wav_path, &wav_bytes).expect("write wav");
 
-        let decoder = CodecLickAudioDecoder;
-        let dur = decoder.probe_duration_s(&wav_path).expect("probe wav dur");
+        let codec = SystemAudioCodec;
+        let dur = codec.probe_duration_s(&wav_path).expect("probe wav dur");
         assert!((dur - 2.0 / SAMPLE_RATE as f64).abs() < 1e-9);
-        let mut reader = decoder
-            .open_pcm_48k_stereo(&wav_path)
+        let mut reader = codec
+            .open_stream(&AudioDecodeSpec::new(&wav_path))
             .expect("open wav reader");
-        let chunk = reader.next_chunk().expect("read wav").expect("some");
+        let chunk = reader
+            .next_chunk(STREAM_CHUNK_FRAMES)
+            .expect("read wav")
+            .expect("some");
         assert_eq!(chunk.len(), 4);
         assert!((chunk[0] - 0.5).abs() < 1e-4);
         assert!((chunk[1] + 0.5).abs() < 1e-4);
 
-        // Non-native extension falls back to fake ffmpeg via CodecLickAudioDecoder
-        // and non-unity FileBackingSourceFactory passes rubberband filter + seek_frame.
+        // Non-native extension falls back to fake ffmpeg via SystemAudioCodec
+        // and non-unity BackingTracks passes rubberband filter + seek_frame.
         let fake_script = r#"#!/usr/bin/env python3
 import struct, sys
 args = " ".join(sys.argv[1:])
@@ -748,16 +587,19 @@ sys.stdout.buffer.flush()
         with_fake_ffmpeg(fake_script, || {
             let fake_mp3 = dir.join("clip.mp3");
             fs::write(&fake_mp3, b"fake").expect("write fake mp3");
-            let mut mp3_reader = decoder
-                .open_pcm_48k_stereo(&fake_mp3)
+            let mut mp3_reader = codec
+                .open_stream(&AudioDecodeSpec::new(&fake_mp3))
                 .expect("open mp3 via ffmpeg");
-            let c = mp3_reader.next_chunk().expect("chunk").expect("some");
+            let c = mp3_reader
+                .next_chunk(STREAM_CHUNK_FRAMES)
+                .expect("chunk")
+                .expect("some");
             assert_eq!(c, vec![0.125, -0.125]);
 
             let mut tracks = BTreeMap::new();
             tracks.insert("full".to_string(), fake_mp3);
-            let factory = FileBackingSourceFactory::new(tracks);
-            let mut src = factory
+            let backing = BackingTracks::new(tracks, Arc::new(SystemAudioCodec));
+            let mut src = backing
                 .open("full", 0.0, 4.0, LockedPlaybackSettings::clamped(1.0, 2))
                 .expect("open non-unity backing");
             let mut buf = vec![0.0f32; 2];
@@ -842,8 +684,8 @@ sys.stdout.buffer.flush()
                 fs::write(&path, b"fake").expect("write fake audio");
                 let mut tracks = BTreeMap::new();
                 tracks.insert("full".to_string(), path);
-                let factory = FileBackingSourceFactory::new(tracks);
-                let mut src = factory
+                let backing = BackingTracks::new(tracks, Arc::new(SystemAudioCodec));
+                let mut src = backing
                     .open("full", 0.0, 2.0, LockedPlaybackSettings::clamped(1.0, 0))
                     .expect("open unity non-flac backing");
                 let mut buf = vec![0.0f32; 2];
@@ -870,8 +712,8 @@ exit 99
         with_fake_ffmpeg(fail_ffmpeg, || {
             let mut tracks = BTreeMap::new();
             tracks.insert("full".to_string(), flac_path);
-            let factory = FileBackingSourceFactory::new(tracks);
-            let mut src = factory
+            let backing = BackingTracks::new(tracks, Arc::new(SystemAudioCodec));
+            let mut src = backing
                 .open("full", 0.0, 0.1, LockedPlaybackSettings::clamped(1.0, 0))
                 .expect("open unity flac backing");
             let mut buf = vec![0.0f32; 16];
@@ -908,17 +750,20 @@ echo "ffmpeg must not be called for flac or wav" >&2
 exit 99
 "#;
         with_fake_ffmpeg(fail_ffmpeg, || {
-            let flac_win =
-                decode_audio_window_stereo_f32(&flac_path, 0.25, 0.5).expect("native flac window");
+            let flac_win = SystemAudioCodec
+                .decode_window_stereo_f32(&flac_path, 0.25, 0.5)
+                .expect("native flac window");
             assert_eq!(flac_win.len(), (SAMPLE_RATE / 2) as usize * 2);
 
-            let wav_win =
-                decode_audio_window_stereo_f32(&wav_path, 0.5, 0.5).expect("native wav window");
+            let wav_win = SystemAudioCodec
+                .decode_window_stereo_f32(&wav_path, 0.5, 0.5)
+                .expect("native wav window");
             assert_eq!(wav_win.len(), (SAMPLE_RATE / 2) as usize * 2);
             assert!((wav_win[0] - 0.5).abs() < 1e-3, "got {}", wav_win[0]);
             assert!((wav_win[1] + 0.5).abs() < 1e-3, "got {}", wav_win[1]);
 
-            let past_eof = decode_audio_window_stereo_f32(&wav_path, 5.0, 0.5)
+            let past_eof = SystemAudioCodec
+                .decode_window_stereo_f32(&wav_path, 5.0, 0.5)
                 .expect_err("expected error past EOF");
             assert!(past_eof.contains("No audio frames decoded"), "{past_eof}");
         });
@@ -944,8 +789,9 @@ sys.stdout.buffer.flush()
             for ext in ["m4a", "opus", "mp3"] {
                 let p = dir.join(format!("full.{ext}"));
                 fs::write(&p, b"fake").expect("write fake");
-                let win =
-                    decode_audio_window_stereo_f32(&p, 1.25, 0.2).expect("ffmpeg window decode");
+                let win = SystemAudioCodec
+                    .decode_window_stereo_f32(&p, 1.25, 0.2)
+                    .expect("ffmpeg window decode");
                 assert_eq!(win.len(), (SAMPLE_RATE / 2) as usize * 2);
                 assert!((win[0] - 0.3).abs() < 1e-6);
                 assert!((win[1] + 0.3).abs() < 1e-6);
@@ -956,7 +802,8 @@ sys.stdout.buffer.flush()
         with_fake_ffmpeg(empty_script, || {
             let p = dir.join("empty.m4a");
             fs::write(&p, b"fake").expect("write fake");
-            let err = decode_audio_window_stereo_f32(&p, 0.0, 0.5)
+            let err = SystemAudioCodec
+                .decode_window_stereo_f32(&p, 0.0, 0.5)
                 .expect_err("expected empty output error");
             assert!(err.contains("No audio frames decoded"), "{err}");
         });
@@ -965,7 +812,8 @@ sys.stdout.buffer.flush()
         with_fake_ffmpeg(fail_script, || {
             let p = dir.join("bad.opus");
             fs::write(&p, b"fake").expect("write fake");
-            let err = decode_audio_window_stereo_f32(&p, 0.0, 0.5)
+            let err = SystemAudioCodec
+                .decode_window_stereo_f32(&p, 0.0, 0.5)
                 .expect_err("expected non-zero exit error");
             assert!(err.contains("bad codec"), "{err}");
         });

@@ -1833,8 +1833,9 @@ fn render_song_info(
                     .iter()
                     .map(|(k, v)| (k.clone(), PathBuf::from(v)))
                     .collect();
-                eng.update_tracks(Arc::new(
-                    crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks_map),
+                eng.update_tracks(crate::practice_rec::BackingTracks::new(
+                    tracks_map,
+                    Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
                 ));
             }
             if slug_changed {
