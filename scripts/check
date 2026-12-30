@@ -46,6 +46,30 @@ if [[ "${1:-}" == "--print-test-cmd" ]]; then
   exit 0
 fi
 
+SHELLCHECK_SCRIPTS=(
+  scripts/check
+  scripts/capture-ui
+  scripts/cargo-env.sh
+  scripts/check-guardrails
+  scripts/test-guardrails
+)
+
+run_shellcheck() {
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -x "${SHELLCHECK_SCRIPTS[@]}"
+  elif [[ -n "${CI:-}" ]]; then
+    echo "error: shellcheck is required in CI (install shellcheck)" >&2
+    return 1
+  else
+    echo "warning: shellcheck not installed; skipping shell script lint" >&2
+  fi
+}
+
+if [[ "${1:-}" == "--shellcheck" ]]; then
+  run_shellcheck
+  exit 0
+fi
+
 if [[ "${1:-}" == "--check" ]]; then
   exec cargo check --all-targets
 fi
@@ -69,6 +93,7 @@ if [[ "$FIX_FMT" == "1" ]]; then
 else
   cargo fmt --check
 fi
+run_shellcheck
 ./scripts/check-guardrails
 cargo clippy --all-targets -- -D warnings
 ./scripts/test-guardrails
