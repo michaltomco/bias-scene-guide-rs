@@ -35,7 +35,7 @@ pub fn resolve_repo_dir_from(
     exe: Option<&Path>,
     cwd: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let env_dir = ["FRETLINE_REPO_DIR", "BIAS_GUIDE_REPO_DIR"]
+    let env_dir = ["MAPLE_REPO_DIR", "FRETLINE_REPO_DIR", "BIAS_GUIDE_REPO_DIR"]
         .into_iter()
         .find_map(|key| get_env(key).filter(|v| !v.is_empty()).map(PathBuf::from));
     if let Some(dir) = env_dir
@@ -62,7 +62,7 @@ pub fn resolve_repo_dir_from(
         return Ok(dir.to_path_buf());
     }
     Err(
-        "Could not locate repository directory. Set FRETLINE_REPO_DIR or run from the repository root."
+        "Could not locate repository directory. Set MAPLE_REPO_DIR or run from the repository root."
             .to_string(),
     )
 }
@@ -803,6 +803,7 @@ mod tests {
 
     #[test]
     fn test_resolve_repo_dir_priority_and_errors() {
+        let maple_repo = TestDir::new("maple_env");
         let fretline_repo = TestDir::new("fretline_env");
         let legacy_repo = TestDir::new("legacy_env");
         let exe_repo = TestDir::new("exe");
@@ -810,25 +811,44 @@ mod tests {
         let empty = TestDir::new("empty");
 
         fs::write(exe_repo.0.join("Cargo.toml"), "[package]\n").unwrap();
-        let fake_exe = exe_repo.0.join("target/release/fretline");
+        let fake_exe = exe_repo.0.join("target/release/maple");
         fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
 
         fs::write(cwd_repo.0.join("Cargo.toml"), "[package]\n").unwrap();
 
-        let make_env = |fretline: Option<&std::ffi::OsStr>, legacy: Option<&std::ffi::OsStr>| {
+        let make_env = |maple: Option<&std::ffi::OsStr>,
+                        fretline: Option<&std::ffi::OsStr>,
+                        legacy: Option<&std::ffi::OsStr>| {
+            let m = maple.map(|v| v.to_os_string());
             let f = fretline.map(|v| v.to_os_string());
             let l = legacy.map(|v| v.to_os_string());
             move |key: &str| match key {
+                "MAPLE_REPO_DIR" => m.clone(),
                 "FRETLINE_REPO_DIR" => f.clone(),
                 "BIAS_GUIDE_REPO_DIR" => l.clone(),
                 _ => None,
             }
         };
 
-        // 1. FRETLINE_REPO_DIR wins over BIAS_GUIDE_REPO_DIR, exe, and cwd.
+        // 1. MAPLE_REPO_DIR wins over FRETLINE_REPO_DIR, BIAS_GUIDE_REPO_DIR, exe, and cwd.
         assert_eq!(
             resolve_repo_dir_from(
                 make_env(
+                    Some(maple_repo.0.as_os_str()),
+                    Some(fretline_repo.0.as_os_str()),
+                    Some(legacy_repo.0.as_os_str())
+                ),
+                Some(&fake_exe),
+                Some(&cwd_repo.0),
+            ),
+            Ok(maple_repo.0.clone())
+        );
+
+        // 2a. Falls back to FRETLINE_REPO_DIR when MAPLE_REPO_DIR is unset.
+        assert_eq!(
+            resolve_repo_dir_from(
+                make_env(
+                    None,
                     Some(fretline_repo.0.as_os_str()),
                     Some(legacy_repo.0.as_os_str())
                 ),
@@ -838,20 +858,35 @@ mod tests {
             Ok(fretline_repo.0.clone())
         );
 
-        // 2. Falls back to BIAS_GUIDE_REPO_DIR when FRETLINE_REPO_DIR is unset.
+        // 2b. Falls back to FRETLINE_REPO_DIR when MAPLE_REPO_DIR is empty.
         assert_eq!(
             resolve_repo_dir_from(
-                make_env(None, Some(legacy_repo.0.as_os_str())),
+                make_env(
+                    Some(std::ffi::OsStr::new("")),
+                    Some(fretline_repo.0.as_os_str()),
+                    Some(legacy_repo.0.as_os_str())
+                ),
+                Some(&fake_exe),
+                Some(&cwd_repo.0),
+            ),
+            Ok(fretline_repo.0.clone())
+        );
+
+        // 3a. Falls back to BIAS_GUIDE_REPO_DIR when both MAPLE_REPO_DIR and FRETLINE_REPO_DIR are unset.
+        assert_eq!(
+            resolve_repo_dir_from(
+                make_env(None, None, Some(legacy_repo.0.as_os_str())),
                 Some(&fake_exe),
                 Some(&cwd_repo.0),
             ),
             Ok(legacy_repo.0.clone())
         );
 
-        // 3. Falls back to BIAS_GUIDE_REPO_DIR when FRETLINE_REPO_DIR is empty.
+        // 3b. Falls back to BIAS_GUIDE_REPO_DIR when both MAPLE_REPO_DIR and FRETLINE_REPO_DIR are empty.
         assert_eq!(
             resolve_repo_dir_from(
                 make_env(
+                    Some(std::ffi::OsStr::new("")),
                     Some(std::ffi::OsStr::new("")),
                     Some(legacy_repo.0.as_os_str())
                 ),
@@ -861,13 +896,14 @@ mod tests {
             Ok(legacy_repo.0.clone())
         );
 
-        // 4. Non-empty nonexistent FRETLINE_REPO_DIR does not fall back to BIAS_GUIDE_REPO_DIR;
+        // 4. Non-empty nonexistent MAPLE_REPO_DIR does not fall back to legacy env vars;
         //    it falls through to executable ancestor containing Cargo.toml.
         let missing_env = empty.0.join("does-not-exist");
         assert_eq!(
             resolve_repo_dir_from(
                 make_env(
                     Some(missing_env.as_os_str()),
+                    Some(fretline_repo.0.as_os_str()),
                     Some(legacy_repo.0.as_os_str())
                 ),
                 Some(&fake_exe),
@@ -877,10 +913,10 @@ mod tests {
         );
 
         // 5. Falls back to current working directory containing Cargo.toml.
-        let unrelated_exe = empty.0.join("bin/fretline");
+        let unrelated_exe = empty.0.join("bin/maple");
         assert_eq!(
             resolve_repo_dir_from(
-                make_env(None, None),
+                make_env(None, None, None),
                 Some(&unrelated_exe),
                 Some(&cwd_repo.0),
             ),
@@ -888,11 +924,15 @@ mod tests {
         );
 
         // 6. Returns Err when no candidate resolves (no hardcoded personal fallback).
-        let err = resolve_repo_dir_from(make_env(None, None), Some(&unrelated_exe), Some(&empty.0))
-            .expect_err("should fail when no repo dir is found");
+        let err = resolve_repo_dir_from(
+            make_env(None, None, None),
+            Some(&unrelated_exe),
+            Some(&empty.0),
+        )
+        .expect_err("should fail when no repo dir is found");
         assert!(
-            err.contains("FRETLINE_REPO_DIR"),
-            "error should mention FRETLINE_REPO_DIR, got: {err}"
+            err.contains("MAPLE_REPO_DIR"),
+            "error should mention MAPLE_REPO_DIR, got: {err}"
         );
     }
 

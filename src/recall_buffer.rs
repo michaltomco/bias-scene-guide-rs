@@ -1183,7 +1183,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "fretline_recall_{}_{}_{}",
+            "maple_recall_{}_{}_{}",
             label,
             std::process::id(),
             nanos

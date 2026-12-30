@@ -407,7 +407,7 @@ impl ControllerWorker {
         self.publish_snapshot();
 
         thread::Builder::new()
-            .name("fretline-rec-decode".to_string())
+            .name("maple-rec-decode".to_string())
             .spawn(move || {
                 let raw_res: Result<Arc<Vec<f32>>, String> = if let Some(raw) = raw_cached {
                     Ok(raw)
@@ -699,7 +699,7 @@ impl ControllerWorker {
                         .map(|lp| self.cache_key_for(&lp, &self.active_mix_mode));
                     let tx = self.cmd_tx.clone();
                     thread::Builder::new()
-                        .name("fretline-rec-overlay".to_string())
+                        .name("maple-rec-overlay".to_string())
                         .spawn(move || {
                             let rebuilt =
                                 Arc::new(rec_audio::rebuild_slot_overlays(&layout, sound));
@@ -776,7 +776,7 @@ impl ControllerWorker {
                     .map(|l| l.total_s)
                     .unwrap_or(take.duration.max(0.1));
                 thread::Builder::new()
-                    .name("fretline-take-load".to_string())
+                    .name("maple-take-load".to_string())
                     .spawn(move || {
                         let res = rec_audio::load_mono_f32(&f32_path)
                             .map(|mono| (Arc::new(mono), backing_offset_frame, total_s));
@@ -1293,7 +1293,7 @@ impl RecordingController {
         };
 
         let join = thread::Builder::new()
-            .name("fretline-rec-ctrl".to_string())
+            .name("maple-rec-ctrl".to_string())
             .spawn(move || {
                 while let Ok(cmd) = cmd_rx.recv() {
                     if !worker.handle_command(cmd) {
@@ -1578,7 +1578,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "fretline-rec-ctrl-{}-{nanos}-{name}",
+            "maple-rec-ctrl-{}-{nanos}-{name}",
             std::process::id()
         ));
         fs::create_dir_all(&dir).expect("mkdir");

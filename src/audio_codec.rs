@@ -878,7 +878,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "fretline-audio-codec-{}-{nanos}-{name}",
+            "maple-audio-codec-{}-{nanos}-{name}",
             std::process::id()
         ))
     }

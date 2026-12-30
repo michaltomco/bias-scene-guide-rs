@@ -70,7 +70,7 @@ pub fn playlists_file_path() -> PathBuf {
 }
 
 pub fn ctl_sock_path() -> PathBuf {
-    runtime_dir().join("fretline-ctl.sock")
+    runtime_dir().join("maple-ctl.sock")
 }
 
 /// Configure a child process to receive `SIGTERM` if the parent process exits on Linux.
@@ -229,4 +229,17 @@ fn count_matches(a: &[u8], b: &[u8]) -> usize {
     best_len
         + count_matches(&a[..best_i], &b[..best_j])
         + count_matches(&a[best_i + best_len..], &b[best_j + best_len..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctl_sock_path_uses_maple_name() {
+        assert_eq!(
+            ctl_sock_path().file_name().and_then(|n| n.to_str()),
+            Some("maple-ctl.sock")
+        );
+    }
 }

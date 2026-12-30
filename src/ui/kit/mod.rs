@@ -197,7 +197,7 @@ mod snapshots {
     use std::path::PathBuf;
 
     fn snapshots_dir() -> PathBuf {
-        let base = std::env::var_os("FRETLINE_CAPTURE_OUT_DIR")
+        let base = std::env::var_os("MAPLE_CAPTURE_OUT_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -229,7 +229,7 @@ mod snapshots {
 
         let hdr = GtkBox::new(Orientation::Horizontal, 8);
         add_class(&hdr, UiClass::Header);
-        let title = Label::new(Some(&format!("Fretline Kit — {}", pal.name)));
+        let title = Label::new(Some(&format!("Maple Kit — {}", pal.name)));
         title.set_xalign(0.0);
         title.set_hexpand(true);
         add_class(&title, UiClass::HeaderTitle);

@@ -684,7 +684,7 @@ mod tests {
             static COUNTER: AtomicUsize = AtomicUsize::new(0);
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
-                "fretline_rec_engine_{}_{}_{}",
+                "maple_rec_engine_{}_{}_{}",
                 label,
                 std::process::id(),
                 id

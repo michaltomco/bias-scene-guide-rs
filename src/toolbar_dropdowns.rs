@@ -6,7 +6,7 @@ pub const DROPDOWN_GAP_Y: f64 = 4.0;
 pub const DROPDOWN_EDGE_PAD: i32 = 12;
 pub const DROPDOWN_BOTTOM_PAD: i32 = 16;
 
-/// Visual & interaction tier for every overlay surface in Fretline.
+/// Visual & interaction tier for every overlay surface in Maple.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayTier {
     /// Small floating tool popover anchored directly to its toolbar button (no scrim).

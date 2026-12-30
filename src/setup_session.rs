@@ -1362,7 +1362,7 @@ mod tests {
     impl TempFixture {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "fretline_setup_session_{}_{}_{}",
+                "maple_setup_session_{}_{}_{}",
                 name,
                 std::process::id(),
                 std::time::SystemTime::now()

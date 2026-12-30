@@ -1742,7 +1742,7 @@ mod tests {
 
     fn mk_temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "fretline_routine_{}_{}_{}",
+            "maple_routine_{}_{}_{}",
             name,
             std::process::id(),
             std::time::SystemTime::now()

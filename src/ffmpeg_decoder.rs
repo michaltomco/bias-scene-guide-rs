@@ -595,7 +595,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let d = std::env::temp_dir().join(format!(
-            "fretline-ffmpeg-test-{}-{nanos}-{name}",
+            "maple-ffmpeg-test-{}-{nanos}-{name}",
             std::process::id()
         ));
         fs::create_dir_all(&d).expect("mkdir");

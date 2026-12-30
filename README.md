@@ -1,4 +1,4 @@
-# Fretline
+# Maple
 
 Fast, native Rust + GTK4 + Cairo guitar & bass practice studio with first-class BIAS FX 2 integration on Linux/Wayland (Hyprland + PipeWire).
 
@@ -26,21 +26,21 @@ Fast, native Rust + GTK4 + Cairo guitar & bass practice studio with first-class 
 
 ```bash
 cargo build --release
-./fretline
+./maple
 ```
 
 To jump straight into the **Record** drawer for a **Song** (or forward to an already-running instance over IPC):
 
 ```bash
-./fretline --record <slug-or-playalong-dir>
+./maple --record <slug-or-playalong-dir>
 ```
 
 To separate or re-separate a **Song**'s 9 lossless 48 kHz FLAC **Audio Mixes** from the CLI (or open **Songs → + Add / Separate Song** in the app):
 
 ```bash
-./fretline separate --url "<url>" --slug "<slug>" --title "<Band - Song>" --register
-./fretline separate --input "/path/to/song.flac" --slug "<slug>" --title "<Band - Song>" --register
-./fretline separate --reseparate --slug "<slug>" [--quality fast]
+./maple separate --url "<url>" --slug "<slug>" --title "<Band - Song>" --register
+./maple separate --input "/path/to/song.flac" --slug "<slug>" --title "<Band - Song>" --register
+./maple separate --reseparate --slug "<slug>" [--quality fast]
 ```
 
 Model checkpoints live outside git in `~/.local/share/bias-stems/models/`.

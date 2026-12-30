@@ -2957,8 +2957,7 @@ mod tests {
 
     #[test]
     fn summary_save_failure_preserves_adhoc_to_save() {
-        let dir =
-            std::env::temp_dir().join(format!("fretline_rt_save_fail_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("maple_rt_save_fail_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         // Point routines_path at an existing directory so writing fails reliably.
         let mut state = RoutinesUiState::new(String::new(), false);
@@ -2995,7 +2994,7 @@ mod tests {
             }
         }
 
-        let dir = std::env::temp_dir().join(format!("fretline_rt_sync_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("maple_rt_sync_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let mut state = RoutinesUiState::new("other".to_string(), false);
         state.routines_path = dir.join("routines.json");

@@ -1228,7 +1228,7 @@ impl AudioCapture for PipeWireAudioIo {
         };
 
         let seq = PW_NODE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let node_name = format!("fretline_cap_{}_{}", std::process::id(), seq);
+        let node_name = format!("maple_cap_{}_{}", std::process::id(), seq);
 
         let mut cmd = Command::new("pw-cat");
         cmd.args([
@@ -1438,7 +1438,7 @@ impl AudioPlayback for PipeWireAudioIo {
         profile: PlaybackProfile,
     ) -> Result<Box<dyn PlaybackStream>, String> {
         let seq = PW_NODE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let node_name = format!("fretline_play_{}_{}", std::process::id(), seq);
+        let node_name = format!("maple_play_{}_{}", std::process::id(), seq);
 
         let mut cmd = Command::new("pw-cat");
         cmd.args([
@@ -1929,7 +1929,7 @@ mod tests {
     #[test]
     fn parse_pw_links_handles_both_directions() {
         let sample = format!(
-            "{TEST_MIC1}\n  |-> {TEST_BIAS_IN}\nalsa_output.spk:playback_FL\n  |<- {TEST_BIAS_OUT1}\n  |<- Fretline:output_FL\n"
+            "{TEST_MIC1}\n  |-> {TEST_BIAS_IN}\nalsa_output.spk:playback_FL\n  |<- {TEST_BIAS_OUT1}\n  |<- Maple:output_FL\n"
         );
         let links = parse_pw_links(&sample);
         assert!(links.contains(&(TEST_MIC1.to_string(), TEST_BIAS_IN.to_string())));
@@ -1938,7 +1938,7 @@ mod tests {
             "alsa_output.spk:playback_FL".to_string()
         )));
         assert!(links.contains(&(
-            "Fretline:output_FL".to_string(),
+            "Maple:output_FL".to_string(),
             "alsa_output.spk:playback_FL".to_string()
         )));
         assert_eq!(links.len(), 3);
