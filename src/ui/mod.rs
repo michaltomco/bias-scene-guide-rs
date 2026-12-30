@@ -981,6 +981,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         };
         if reload_song_opt.is_none() {
             let marker_times = a.setup_session.markers().iter().map(|m| m.time).collect();
+            // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
             let _ = a.playback.handle(PlaybackIntent::UpdateSceneMarkers {
                 times: marker_times,
             });
@@ -1824,6 +1825,7 @@ fn render_song_info(
         let vol = a.player().volume();
         let muted = a.player().muted();
         let transpose = a.player().transpose();
+        // Pure state sync; SyncPlayerInit never emits dirty flags or errors.
         let _ = a.playback.handle(PlaybackIntent::SyncPlayerInit {
             pos_s: snap.pos,
             duration_s: song.duration,
@@ -1836,19 +1838,11 @@ fn render_song_info(
         refresh_edit_set_bar(&a);
         let _ = a.dropdowns.close_overlay(OverlayId::Songs);
         a.songs_expand = None;
-        let _ = a.playback.handle(PlaybackIntent::SetTranspose {
+        let transpose_outcome = a.playback.handle(PlaybackIntent::SetTranspose {
             semitones: crate::mpv::DEFAULT_TRANSPOSE,
         });
-        if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
-            tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
-        }
-        if let Some(te) = a
-            .shell
-            .as_ref()
-            .map(|_s| &_s.transport.sound.transpose_entry)
-        {
-            te.set_text(&format_transpose_semitones(crate::mpv::DEFAULT_TRANSPOSE));
-        }
+        // Apply DirtyUi::TRANSPORT | TAB_TRANSPOSE so transpose_entry Active state clears too.
+        let _ = apply_dirty_ui_borrowed(&mut a, &transpose_outcome);
         a.dropdowns.set_tabs_open(false);
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;

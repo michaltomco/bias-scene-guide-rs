@@ -248,6 +248,7 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
             a.anim_active = false;
             plan.loop_start_s
         };
+        // Pure state sync; UpdateCountInPosition never emits dirty flags or errors.
         let _ = a.playback.handle(PlaybackIntent::UpdateCountInPosition {
             pos_s: start_pos,
             loop_range: fresh_bounds,

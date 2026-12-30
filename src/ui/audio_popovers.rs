@@ -948,7 +948,7 @@ pub(super) fn build_metronome_popover(
         kit::HelpSpec {
             title: "Toggle metronome",
             shortcut: None,
-            body: Some("Power metronome on or off"),
+            body: None,
         },
         ctx,
     );
