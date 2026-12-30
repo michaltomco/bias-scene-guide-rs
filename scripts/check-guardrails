@@ -900,28 +900,21 @@ def check_stems_dsp_zero_torch(repo_root: pathlib.Path, out_errors: list[str]) -
     except SyntaxError:
         return
     for node in ast.walk(tree):
+        candidates: list[str] = []
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                root_mod = alias.name.split(".", 1)[0]
-                if root_mod in STEMS_DSP_FORBIDDEN_IMPORTS:
-                    out_errors.append(
-                        f"stems/dsp.py:{node.lineno}: forbidden import '{root_mod}' "
-                        f"in zero-PyTorch module stems/dsp.py"
-                    )
+            candidates = [alias.name.split(".", 1)[0] for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
             root_mod = (node.module or "").split(".", 1)[0]
-            if root_mod in STEMS_DSP_FORBIDDEN_IMPORTS:
+            if root_mod:
+                candidates = [root_mod]
+            elif node.level > 0:
+                candidates = [alias.name for alias in node.names]
+        for mod in candidates:
+            if mod in STEMS_DSP_FORBIDDEN_IMPORTS:
                 out_errors.append(
-                    f"stems/dsp.py:{node.lineno}: forbidden import '{root_mod}' "
+                    f"stems/dsp.py:{node.lineno}: forbidden import '{mod}' "
                     f"in zero-PyTorch module stems/dsp.py"
                 )
-            elif node.level > 0:
-                for alias in node.names:
-                    if alias.name in STEMS_DSP_FORBIDDEN_IMPORTS:
-                        out_errors.append(
-                            f"stems/dsp.py:{node.lineno}: forbidden import '{alias.name}' "
-                            f"in zero-PyTorch module stems/dsp.py"
-                        )
 
 
 check_inner_clippy_allows(root, errors)
