@@ -867,116 +867,36 @@ pub(super) fn load_song_with_optional_override(
         if was_in_lick_mode {
             clear_lick_mode_state(&mut a);
         }
-        // When no override is specified and this Song is already active (and not
-        // exiting Lick Mode), keep the current Preset/Preset Set to avoid a
-        // redundant MIDI PC.
-        if preset_override.is_none()
-            && !was_in_lick_mode
-            && a.setup_session.song().map(|s| s.slug.as_str()) == Some(slug)
-        {
-            return;
-        }
         let all_presets = BiasLibrary::global().list_presets();
-        let override_preset = match preset_override {
+        let target = match preset_override {
             Some(PresetOverride::Preset(uuid)) => {
-                all_presets.iter().find(|p| p.uuid == *uuid).cloned()
+                crate::setup_session::ActivationTarget::StandalonePresetByUuid(uuid.clone())
             }
-            _ => None,
-        };
-        let override_set_id = match preset_override {
-            Some(PresetOverride::PresetSet(id)) => Some(id.clone()),
-            _ => None,
-        };
-        let keep_standalone = if preset_override.is_none() {
-            match a.setup_session.active_setup() {
-                ActiveSetup::StandalonePreset { uuid, .. }
-                    if !uuid.is_empty()
-                        && a.catalog
-                            .preset_linked_songs(uuid)
-                            .iter()
-                            .any(|s| s == slug) =>
-                {
-                    all_presets.iter().find(|p| p.uuid == *uuid).cloned()
-                }
-                _ => None,
+            Some(PresetOverride::PresetSet(id)) => {
+                crate::setup_session::ActivationTarget::PresetSetById(id.clone())
             }
-        } else {
-            None
+            None => crate::setup_session::ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: true,
+            },
         };
-        let last_preset_set_id = match a.setup_session.active_setup() {
-            ActiveSetup::PresetSet { set, .. } => Some(set.id.clone()),
-            _ => None,
-        };
+        // When no override is specified and this Song is already active (and not
+        // exiting Lick Mode), `skip_if_same_song` returns a no-op plan to avoid a
+        // redundant MIDI PC.
         a.run_setup_transition(|session, catalog| {
-            if let Some(preset) = override_preset {
-                session.select_standalone_preset(catalog, &all_presets, slug, preset, |uuid| {
-                    BiasLibrary::global().resolve_bias_scene(uuid)
-                })
-            } else if let Some(set_id) = override_set_id {
-                let target_set = catalog
-                    .load_song_by_slug(slug, &all_presets, session.timeline_inst())
-                    .and_then(|s| s.preset_sets.into_iter().find(|ps| ps.id == set_id));
-                if let Some(ps) = target_set {
-                    let bank = ps
-                        .member_uuids
-                        .first()
-                        .and_then(|u| all_presets.iter().find(|p| p.uuid == *u))
-                        .map(|p| p.bank.clone())
-                        .unwrap_or_default();
-                    session.select_preset_set(catalog, &all_presets, slug, ps, bank, |uuid| {
-                        BiasLibrary::global().resolve_bias_scene(uuid)
-                    })
-                } else {
-                    session.select_no_preset(catalog, &all_presets, slug)
-                }
-            } else if let Some(preset) = keep_standalone {
-                session.select_standalone_preset(catalog, &all_presets, slug, preset, |uuid| {
-                    BiasLibrary::global().resolve_bias_scene(uuid)
-                })
-            } else {
-                // Restore the Song's default or last-used Preset Set / linked Preset.
-                let song_info =
-                    catalog.load_song_by_slug(slug, &all_presets, session.timeline_inst());
-                if let Some(song) = song_info {
-                    let preferred_set = last_preset_set_id
-                        .as_deref()
-                        .and_then(|id| song.preset_sets.iter().find(|ps| ps.id == id))
-                        .or_else(|| song.preset_sets.first())
-                        .cloned();
-                    if let Some(ps) = preferred_set {
-                        let bank = ps
-                            .member_uuids
-                            .first()
-                            .and_then(|u| all_presets.iter().find(|p| p.uuid == *u))
-                            .map(|p| p.bank.clone())
-                            .unwrap_or_default();
-                        session.select_preset_set(catalog, &all_presets, slug, ps, bank, |uuid| {
-                            BiasLibrary::global().resolve_bias_scene(uuid)
-                        })
-                    } else if let Some(linked_preset) = song
-                        .linked
-                        .get(session.timeline_inst())
-                        .first()
-                        .or_else(|| song.linked.get(&song.default_inst).first())
-                        .cloned()
-                    {
-                        session.select_standalone_preset(
-                            catalog,
-                            &all_presets,
-                            slug,
-                            linked_preset,
-                            |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
-                        )
-                    } else {
-                        session.select_no_preset(catalog, &all_presets, slug)
-                    }
-                } else {
-                    session.select_no_preset(catalog, &all_presets, slug)
-                }
-            }
+            session.activate(
+                catalog,
+                &all_presets,
+                crate::setup_session::ActivationRequest {
+                    song_slug: slug,
+                    target,
+                    skip_if_same_song: preset_override.is_none() && !was_in_lick_mode,
+                    persist_prefs: true,
+                },
+                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
+            )
         })
     };
-    if plan.song_loaded.is_some() {
+    if plan.song_loaded.is_some() || plan.refresh_player_widgets {
         execute_setup_plan(app, plan);
     }
 }

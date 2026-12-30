@@ -1,12 +1,13 @@
-//! Thin process-spawning `ffmpeg`/`ffprobe` adapter backing the existing
-//! `LickAudioDecoder` and `BackingSourceFactory` seams.
+//! Thin process-spawning `ffmpeg`/`ffprobe` adapter implementing [`AudioCodec`]
+//! and backing the existing `LickAudioDecoder` and `BackingSourceFactory` seams.
 //!
 //! Every spawned child process configures Linux parent-death termination
 //! (`PR_SET_PDEATHSIG` -> `SIGTERM`) before `exec` and propagates non-zero exit
 //! statuses on EOF.
 
 use crate::audio_codec::{
-    self, FlacStereoStream, SAMPLE_RATE, STREAM_CHUNK_FRAMES, WavStereoStream,
+    self, AudioCodec, AudioDecodeSpec, FlacStereoStream, PcmStream, SAMPLE_RATE,
+    STREAM_CHUNK_FRAMES, WavStereoStream,
 };
 use crate::lick_library::{LickAudioDecoder, PcmChunkReader};
 use crate::practice_rec::{BackingSource, BackingSourceFactory, LockedPlaybackSettings};
@@ -25,20 +26,12 @@ fn path_ext_lower(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Specification for spawning a piped stereo 48 kHz `f32le` `ffmpeg` decoder.
-#[derive(Clone, Debug)]
-pub struct FfmpegDecodeSpec {
-    pub path: PathBuf,
-    pub start_s: Option<f64>,
-    pub duration_s: Option<f64>,
-    pub audio_filter: Option<String>,
-}
-
-/// Streaming `ffmpeg` decoder yielding interleaved stereo 48 kHz `f32` PCM.
+/// Streaming `ffmpeg` decoder yielding interleaved `f32` PCM.
 pub struct FfmpegPcmStream {
     child: Option<Child>,
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
+    channels: usize,
     byte_tail: Vec<u8>,
     pending: Vec<f32>,
     pending_pos: usize,
@@ -46,7 +39,9 @@ pub struct FfmpegPcmStream {
 }
 
 impl FfmpegPcmStream {
-    pub fn open(spec: &FfmpegDecodeSpec) -> Result<Self, String> {
+    pub fn open_spec(spec: &AudioDecodeSpec) -> Result<Self, String> {
+        let channels = spec.channels.max(1);
+        let sample_rate = spec.sample_rate.max(1);
         let mut cmd = Command::new(resolve_bundled_tool("ffmpeg"));
         cmd.args(["-hide_banner", "-loglevel", "error"]);
         if let Some(start_s) = spec.start_s
@@ -60,15 +55,21 @@ impl FfmpegPcmStream {
             cmd.args(["-t", &format!("{duration_s:.6}")]);
         }
         cmd.arg("-i").arg(&spec.path);
-        if let Some(ref filter) = spec.audio_filter
-            && !filter.is_empty()
-        {
-            cmd.args(["-af", filter]);
+        if let Some(filter) = spec.effective_audio_filter() {
+            cmd.args(["-af", &filter]);
         }
-        cmd.args(["-f", "f32le", "-ac", "2", "-ar", "48000", "pipe:1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args([
+            "-f",
+            "f32le",
+            "-ac",
+            &channels.to_string(),
+            "-ar",
+            &sample_rate.to_string(),
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         configure_parent_death_sigterm(&mut cmd);
         configure_background_command(&mut cmd);
 
@@ -84,6 +85,7 @@ impl FfmpegPcmStream {
             child: Some(child),
             stdout: Some(stdout),
             stderr,
+            channels: channels as usize,
             byte_tail: Vec::new(),
             pending: Vec::new(),
             pending_pos: 0,
@@ -142,10 +144,11 @@ impl FfmpegPcmStream {
                 return Ok(());
             }
 
-            // Preserve any partial 8-byte stereo frame tail across read boundaries.
+            // Preserve any partial frame tail across read boundaries.
+            let frame_bytes = self.channels * 4;
             let mut combined = std::mem::take(&mut self.byte_tail);
             combined.extend_from_slice(&raw[..n]);
-            let full_bytes = (combined.len() / 8) * 8;
+            let full_bytes = (combined.len() / frame_bytes) * frame_bytes;
             if full_bytes > 0 {
                 self.pending.reserve(full_bytes / 4);
                 for chunk in combined[..full_bytes].as_chunks::<4>().0 {
@@ -163,7 +166,8 @@ impl FfmpegPcmStream {
     }
 
     pub fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
-        let want_frames = out.len() / 2;
+        let ch = self.channels;
+        let want_frames = out.len() / ch;
         let mut written = 0usize;
         while written < want_frames {
             if self.pending_pos >= self.pending.len() {
@@ -172,12 +176,12 @@ impl FfmpegPcmStream {
                     break;
                 }
             }
-            let avail = (self.pending.len() - self.pending_pos) / 2;
+            let avail = (self.pending.len() - self.pending_pos) / ch;
             let take = avail.min(want_frames - written);
             let src_start = self.pending_pos;
-            let src_end = src_start + take * 2;
-            let dst_start = written * 2;
-            let dst_end = dst_start + take * 2;
+            let src_end = src_start + take * ch;
+            let dst_start = written * ch;
+            let dst_end = dst_start + take * ch;
             out[dst_start..dst_end].copy_from_slice(&self.pending[src_start..src_end]);
             self.pending_pos = src_end;
             written += take;
@@ -191,12 +195,12 @@ impl FfmpegPcmStream {
         } else {
             chunk_frames
         };
-        let mut buf = vec![0.0f32; frames * 2];
+        let mut buf = vec![0.0f32; frames * self.channels];
         let got = self.read_frames(&mut buf)?;
         if got == 0 {
             return Ok(None);
         }
-        buf.truncate(got * 2);
+        buf.truncate(got * self.channels);
         Ok(Some(buf))
     }
 
@@ -207,6 +211,16 @@ impl FfmpegPcmStream {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+impl PcmStream for FfmpegPcmStream {
+    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
+        FfmpegPcmStream::read_frames(self, out)
+    }
+
+    fn next_chunk(&mut self, chunk_frames: usize) -> Result<Option<Vec<f32>>, String> {
+        FfmpegPcmStream::next_chunk(self, chunk_frames)
     }
 }
 
@@ -254,180 +268,12 @@ pub fn probe_ffprobe_duration_s(path: &Path) -> Result<f64, String> {
 
 const OVERVIEW_SAMPLE_RATE: u32 = 8_000;
 
-fn decode_waveform_via_ffmpeg(
-    path: &Path,
-    duration_hint_s: f64,
-    bins: usize,
-) -> Result<audio_codec::WaveformPeaks, String> {
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
-        .arg(path)
-        .args(["-f", "f32le", "-ac", "2", "-ar", "8000", "pipe:1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_parent_death_sigterm(&mut cmd);
-    configure_background_command(&mut cmd);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("ffmpeg waveform launch failed: {e}"))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "ffmpeg waveform stdout missing".to_string())?;
-    let mut stderr = child.stderr.take();
-
-    let est_frames = if duration_hint_s.is_finite() && duration_hint_s > 0.0 {
-        (duration_hint_s * OVERVIEW_SAMPLE_RATE as f64).round() as u64
-    } else {
-        0
-    };
-    let mut binner = audio_codec::StreamingWaveformBinner::new(bins, est_frames);
-    let mut raw = vec![0u8; 32 * 1024];
-    let mut byte_tail: Vec<u8> = Vec::new();
-    let mut samples: Vec<f32> = Vec::new();
-
-    loop {
-        let n = loop {
-            match stdout.read(&mut raw) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("ffmpeg waveform read error: {e}"));
-                }
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        let slice = if byte_tail.is_empty() {
-            &raw[..n]
-        } else {
-            byte_tail.extend_from_slice(&raw[..n]);
-            byte_tail.as_slice()
-        };
-        let full_bytes = (slice.len() / 8) * 8;
-        samples.clear();
-        samples.reserve(full_bytes / 4);
-        for &chunk in slice[..full_bytes].as_chunks::<4>().0 {
-            samples.push(f32::from_le_bytes(chunk));
-        }
-        binner.push_interleaved_stereo(&samples);
-        if full_bytes < slice.len() {
-            let rem = slice[full_bytes..].to_vec();
-            byte_tail = rem;
-        } else {
-            byte_tail.clear();
-        }
-    }
-
-    drop(stdout);
-    let mut stderr_text = String::new();
-    if let Some(ref mut se) = stderr {
-        let _ = se.read_to_string(&mut stderr_text);
-    }
-    let status = child
-        .wait()
-        .map_err(|e| format!("ffmpeg waveform wait failed: {e}"))?;
-    if !status.success() {
-        let detail = stderr_text.trim();
-        return if detail.is_empty() {
-            Err(format!("ffmpeg waveform exited with {status}"))
-        } else {
-            Err(format!("ffmpeg waveform exited with {status}: {detail}"))
-        };
-    }
-    Ok(binner.finish())
-}
-
-/// Extract normalized overview waveform peaks from an audio file without buffering
-/// full-song PCM in memory. Uses 8 kHz `ffmpeg` decoding first, with pure-Rust
-/// FLAC/WAV fallbacks if `ffmpeg` is unavailable.
-pub fn compute_audio_file_waveform_peaks(
-    path: &Path,
-    duration_hint_s: f64,
-    bins: usize,
-) -> Result<audio_codec::WaveformPeaks, String> {
-    if bins == 0 {
-        return Ok(audio_codec::WaveformPeaks::default());
-    }
-    match decode_waveform_via_ffmpeg(path, duration_hint_s, bins) {
-        Ok(peaks) => Ok(peaks),
-        Err(ffmpeg_err) => {
-            let ext = path_ext_lower(path);
-            if ext == "flac"
-                && let Ok(Some(mut stream)) = FlacStereoStream::try_open_48k_stereo(path)
-            {
-                let est = if duration_hint_s.is_finite() && duration_hint_s > 0.0 {
-                    (duration_hint_s * SAMPLE_RATE as f64).round() as u64
-                } else {
-                    0
-                };
-                let mut binner = audio_codec::StreamingWaveformBinner::new(bins, est);
-                while let Some(chunk) = stream.next_chunk(STREAM_CHUNK_FRAMES)? {
-                    binner.push_interleaved_stereo(&chunk);
-                }
-                return Ok(binner.finish());
-            }
-            if ext == "wav"
-                && let Ok(pcm) = audio_codec::decode_wav_stereo_f32(path)
-            {
-                return Ok(audio_codec::compute_waveform_peaks(&pcm, bins));
-            }
-            Err(ffmpeg_err)
-        }
-    }
-}
-
-/// Decode a window of an audio file into interleaved stereo 48 kHz `f32`.
-///
-/// Uses native pure-Rust decoders for `.flac` and `.wav`, and falls back to
-/// parent-death-safe `ffmpeg` (`FfmpegPcmStream`) for non-FLAC formats.
-/// Enforces a minimum window duration of `0.5s` and drains the stream to EOF
-/// so non-zero `ffmpeg` exit statuses are always propagated.
-pub fn decode_audio_window_stereo_f32(
-    path: &Path,
-    start_s: f64,
-    duration_s: f64,
-) -> Result<Vec<f32>, String> {
-    match path_ext_lower(path).as_str() {
-        "flac" => audio_codec::decode_flac_window_stereo_f32(path, start_s, duration_s),
-        "wav" => audio_codec::decode_wav_window_stereo_f32(path, start_s, duration_s),
-        _ => {
-            let start = start_s.max(0.0);
-            let dur = duration_s.max(0.5);
-            let target_frames = (dur * SAMPLE_RATE as f64).round() as usize;
-            let mut stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
-                path: path.to_path_buf(),
-                start_s: if start > 0.0 { Some(start) } else { None },
-                duration_s: Some(dur),
-                audio_filter: None,
-            })?;
-            let mut out = Vec::with_capacity(target_frames * 2);
-            while let Some(chunk) = stream.next_chunk(STREAM_CHUNK_FRAMES)? {
-                out.extend_from_slice(&chunk);
-            }
-            out.truncate(target_frames * 2);
-            if out.is_empty() {
-                return Err(format!(
-                    "No audio frames decoded from {} at {start:.2}s",
-                    path.display()
-                ));
-            }
-            Ok(out)
-        }
-    }
-}
-
-/// Consolidated `LickAudioDecoder` adapter using pure-Rust `audio_codec` first
-/// and falling back to parent-death-safe `ffmpeg` / `ffprobe`.
+/// Production [`AudioCodec`] combining pure-Rust native FLAC/WAV fast-paths with
+/// bundled `ffmpeg`/`ffprobe` fallbacks over the single shared streaming pipe.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct CodecLickAudioDecoder;
+pub struct SystemAudioCodec;
 
-impl LickAudioDecoder for CodecLickAudioDecoder {
+impl AudioCodec for SystemAudioCodec {
     fn probe_duration_s(&self, path: &Path) -> Result<f64, String> {
         let ext = path_ext_lower(path);
         if ext == "flac"
@@ -443,44 +289,168 @@ impl LickAudioDecoder for CodecLickAudioDecoder {
         probe_ffprobe_duration_s(path)
     }
 
+    fn open_stream(&self, spec: &AudioDecodeSpec) -> Result<Box<dyn PcmStream>, String> {
+        let can_use_native = spec.is_unity()
+            && spec.sample_rate == SAMPLE_RATE
+            && spec.channels == 2
+            && spec.audio_filter.is_none();
+        if can_use_native {
+            let ext = path_ext_lower(&spec.path);
+            if ext == "flac" {
+                if spec.start_s.is_some() || spec.duration_s.is_some() {
+                    if let Ok(stream) = FlacStereoStream::open(
+                        &spec.path,
+                        spec.start_s.unwrap_or(0.0),
+                        spec.duration_s.unwrap_or(0.0),
+                    ) {
+                        return Ok(Box::new(stream));
+                    }
+                } else if let Some(stream) = FlacStereoStream::try_open_48k_stereo(&spec.path)? {
+                    return Ok(Box::new(stream));
+                }
+            } else if ext == "wav"
+                && spec.start_s.is_none()
+                && spec.duration_s.is_none()
+                && let Some(stream) = WavStereoStream::try_open_48k_stereo(&spec.path)?
+            {
+                return Ok(Box::new(stream));
+            }
+        }
+        Ok(Box::new(FfmpegPcmStream::open_spec(spec)?))
+    }
+
+    fn decode_window_stereo_f32(
+        &self,
+        path: &Path,
+        start_s: f64,
+        duration_s: f64,
+    ) -> Result<Vec<f32>, String> {
+        match path_ext_lower(path).as_str() {
+            "flac" => audio_codec::decode_flac_window_stereo_f32(path, start_s, duration_s),
+            "wav" => audio_codec::decode_wav_window_stereo_f32(path, start_s, duration_s),
+            _ => {
+                let start = start_s.max(0.0);
+                let dur = duration_s.max(0.5);
+                let target_frames = (dur * SAMPLE_RATE as f64).round() as usize;
+                let spec = AudioDecodeSpec::new(path)
+                    .with_range(if start > 0.0 { Some(start) } else { None }, Some(dur));
+                let mut stream = FfmpegPcmStream::open_spec(&spec)?;
+                let mut out = Vec::with_capacity(target_frames * 2);
+                while let Some(chunk) = stream.next_chunk(STREAM_CHUNK_FRAMES)? {
+                    out.extend_from_slice(&chunk);
+                }
+                out.truncate(target_frames * 2);
+                if out.is_empty() {
+                    return Err(format!(
+                        "No audio frames decoded from {} at {start:.2}s",
+                        path.display()
+                    ));
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    fn compute_waveform_peaks(
+        &self,
+        path: &Path,
+        duration_hint_s: f64,
+        bins: usize,
+    ) -> Result<audio_codec::WaveformPeaks, String> {
+        if bins == 0 {
+            return Ok(audio_codec::WaveformPeaks::default());
+        }
+        match decode_waveform_via_ffmpeg(path, duration_hint_s, bins) {
+            Ok(peaks) => Ok(peaks),
+            Err(ffmpeg_err) => {
+                let ext = path_ext_lower(path);
+                if ext == "flac"
+                    && let Ok(Some(mut stream)) = FlacStereoStream::try_open_48k_stereo(path)
+                {
+                    let est = if duration_hint_s.is_finite() && duration_hint_s > 0.0 {
+                        (duration_hint_s * SAMPLE_RATE as f64).round() as u64
+                    } else {
+                        0
+                    };
+                    let mut binner = audio_codec::StreamingWaveformBinner::new(bins, est);
+                    while let Some(chunk) = stream.next_chunk(STREAM_CHUNK_FRAMES)? {
+                        binner.push_interleaved_stereo(&chunk);
+                    }
+                    return Ok(binner.finish());
+                }
+                if ext == "wav"
+                    && let Ok(pcm) = audio_codec::decode_wav_stereo_f32(path)
+                {
+                    return Ok(audio_codec::compute_waveform_peaks(&pcm, bins));
+                }
+                Err(ffmpeg_err)
+            }
+        }
+    }
+}
+
+fn decode_waveform_via_ffmpeg(
+    path: &Path,
+    duration_hint_s: f64,
+    bins: usize,
+) -> Result<audio_codec::WaveformPeaks, String> {
+    let spec = AudioDecodeSpec::new(path).with_sample_rate(OVERVIEW_SAMPLE_RATE);
+    let mut stream = FfmpegPcmStream::open_spec(&spec)?;
+    let est_frames = if duration_hint_s.is_finite() && duration_hint_s > 0.0 {
+        (duration_hint_s * OVERVIEW_SAMPLE_RATE as f64).round() as u64
+    } else {
+        0
+    };
+    let mut binner = audio_codec::StreamingWaveformBinner::new(bins, est_frames);
+    while let Some(chunk) = stream.next_chunk(4096)? {
+        binner.push_interleaved_stereo(&chunk);
+    }
+    Ok(binner.finish())
+}
+
+/// Extract normalized overview waveform peaks from an audio file without buffering
+/// full-song PCM in memory. Uses 8 kHz bundled `ffmpeg` streaming first, with
+/// pure-Rust FLAC/WAV fallbacks if `ffmpeg` is unavailable.
+#[cfg(test)]
+pub fn compute_audio_file_waveform_peaks(
+    path: &Path,
+    duration_hint_s: f64,
+    bins: usize,
+) -> Result<audio_codec::WaveformPeaks, String> {
+    SystemAudioCodec.compute_waveform_peaks(path, duration_hint_s, bins)
+}
+
+/// Decode a window of an audio file into interleaved stereo 48 kHz `f32`.
+///
+/// Uses native pure-Rust decoders for `.flac` and `.wav`, and falls back to
+/// parent-death-safe `ffmpeg` (`FfmpegPcmStream`) for non-FLAC formats.
+/// Enforces a minimum window duration of `0.5s` and drains the stream to EOF
+/// so non-zero `ffmpeg` exit statuses are always propagated.
+pub fn decode_audio_window_stereo_f32(
+    path: &Path,
+    start_s: f64,
+    duration_s: f64,
+) -> Result<Vec<f32>, String> {
+    SystemAudioCodec.decode_window_stereo_f32(path, start_s, duration_s)
+}
+
+/// Consolidated `LickAudioDecoder` adapter delegating to [`SystemAudioCodec`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CodecLickAudioDecoder;
+
+impl LickAudioDecoder for CodecLickAudioDecoder {
+    fn probe_duration_s(&self, path: &Path) -> Result<f64, String> {
+        SystemAudioCodec.probe_duration_s(path)
+    }
+
     fn open_pcm_48k_stereo(&self, path: &Path) -> Result<Box<dyn PcmChunkReader>, String> {
-        let ext = path_ext_lower(path);
-        if ext == "flac"
-            && let Some(stream) = FlacStereoStream::try_open_48k_stereo(path)?
-        {
-            return Ok(Box::new(FlacChunkAdapter(stream)));
-        }
-        if ext == "wav"
-            && let Some(stream) = WavStereoStream::try_open_48k_stereo(path)?
-        {
-            return Ok(Box::new(WavChunkAdapter(stream)));
-        }
-        let stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
-            path: path.to_path_buf(),
-            start_s: None,
-            duration_s: None,
-            audio_filter: None,
-        })?;
-        Ok(Box::new(FfmpegChunkAdapter(stream)))
+        let stream = SystemAudioCodec.open_stream(&AudioDecodeSpec::new(path))?;
+        Ok(Box::new(PcmStreamChunkAdapter(stream)))
     }
 }
 
-struct FlacChunkAdapter(FlacStereoStream);
-impl PcmChunkReader for FlacChunkAdapter {
-    fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
-        self.0.next_chunk(STREAM_CHUNK_FRAMES)
-    }
-}
-
-struct WavChunkAdapter(WavStereoStream);
-impl PcmChunkReader for WavChunkAdapter {
-    fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
-        self.0.next_chunk(STREAM_CHUNK_FRAMES)
-    }
-}
-
-struct FfmpegChunkAdapter(FfmpegPcmStream);
-impl PcmChunkReader for FfmpegChunkAdapter {
+struct PcmStreamChunkAdapter(Box<dyn PcmStream>);
+impl PcmChunkReader for PcmStreamChunkAdapter {
     fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
         self.0.next_chunk(STREAM_CHUNK_FRAMES)
     }
@@ -536,33 +506,17 @@ impl FfmpegBackingSource {
         stream_offset_s: f64,
     ) -> Result<FfmpegPcmStream, String> {
         let speed = locked.speed.clamp(0.5, 1.5);
-        let pitch = 2.0f64.powf(locked.transpose as f64 / 12.0);
-        let audio_filter = if locked.is_unity() {
-            None
-        } else {
-            Some(format!("rubberband=tempo={speed:.6}:pitch={pitch:.6}"))
-        };
         let song_offset_s = (start_s + stream_offset_s * speed).max(0.0);
         let rem_song_s = if duration_s > 0.0 {
             let r = duration_s - stream_offset_s * speed;
-            if r <= 0.0 {
-                return FfmpegPcmStream::open(&FfmpegDecodeSpec {
-                    path: path.to_path_buf(),
-                    start_s: Some(song_offset_s),
-                    duration_s: Some(0.001),
-                    audio_filter,
-                });
-            }
-            Some(r)
+            Some(if r <= 0.0 { 0.001 } else { r })
         } else {
             None
         };
-        FfmpegPcmStream::open(&FfmpegDecodeSpec {
-            path: path.to_path_buf(),
-            start_s: Some(song_offset_s),
-            duration_s: rem_song_s,
-            audio_filter,
-        })
+        let spec = AudioDecodeSpec::new(path)
+            .with_range(Some(song_offset_s), rem_song_s)
+            .with_speed_and_transpose(locked.speed, locked.transpose);
+        FfmpegPcmStream::open_spec(&spec)
     }
 }
 
@@ -751,13 +705,8 @@ sys.stdout.buffer.write(data[5:])
 sys.stdout.buffer.flush()
 "#;
         with_fake_ffmpeg(script, || {
-            let mut stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
-                path: PathBuf::from("dummy.mp3"),
-                start_s: None,
-                duration_s: None,
-                audio_filter: None,
-            })
-            .expect("open fake ffmpeg");
+            let mut stream = FfmpegPcmStream::open_spec(&AudioDecodeSpec::new("dummy.mp3"))
+                .expect("open fake ffmpeg");
             let mut out = vec![0.0f32; 8];
             let got = stream.read_frames(&mut out).expect("read frames");
             assert_eq!(got, 3);
@@ -830,13 +779,8 @@ echo "boom: corrupt input" >&2
 exit 7
 "#;
         with_fake_ffmpeg(script, || {
-            let mut stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
-                path: PathBuf::from("bad.mp3"),
-                start_s: None,
-                duration_s: None,
-                audio_filter: None,
-            })
-            .expect("spawn fake ffmpeg");
+            let mut stream = FfmpegPcmStream::open_spec(&AudioDecodeSpec::new("bad.mp3"))
+                .expect("spawn fake ffmpeg");
             let mut out = vec![0.0f32; 16];
             let err = stream
                 .read_frames(&mut out)
@@ -1024,6 +968,36 @@ sys.stdout.buffer.flush()
             let err = decode_audio_window_stereo_f32(&p, 0.0, 0.5)
                 .expect_err("expected non-zero exit error");
             assert!(err.contains("bad codec"), "{err}");
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_audio_codec_waveform_uses_shared_pipe_and_bundled_resolver() {
+        let dir = tmp_dir("sys-codec-wf");
+        let m4a_path = dir.join("song.m4a");
+        fs::write(&m4a_path, b"fake").expect("write fake");
+        let script = r#"#!/usr/bin/env python3
+import struct, sys
+args = sys.argv[1:]
+if "-ar" not in args or "8000" not in args or "-ac" not in args or "2" not in args:
+    sys.stderr.write(f"unexpected waveform args: {args}\n")
+    sys.exit(43)
+# First half silent, second half loud, split across non-aligned byte boundary.
+data = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 0.8, -0.8, 0.8, -0.8)
+sys.stdout.buffer.write(data[:3])
+sys.stdout.buffer.flush()
+sys.stdout.buffer.write(data[3:])
+sys.stdout.buffer.flush()
+"#;
+        with_fake_ffmpeg(script, || {
+            let peaks = SystemAudioCodec
+                .compute_waveform_peaks(&m4a_path, 0.01, 2)
+                .expect("waveform via shared ffmpeg pipe");
+            assert_eq!(peaks.peaks.len(), 2);
+            assert!(peaks.peaks[0] < 0.01);
+            assert!((peaks.peaks[1] - 1.0).abs() < 1e-6);
         });
         let _ = fs::remove_dir_all(&dir);
     }
