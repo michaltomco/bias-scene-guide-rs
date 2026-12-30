@@ -362,6 +362,7 @@ echo "PASS: test runner fails fast with actionable error when headless without x
 check_default_repo="$TMPDIR_ROOT/check-default-run"
 mkdir -p "$check_default_repo/scripts"
 cp "$CHECK_SCRIPT" "$check_default_repo/scripts/check"
+cp "$CARGO_ENV_SCRIPT" "$check_default_repo/scripts/cargo-env.sh"
 chmod +x "$check_default_repo/scripts/check"
 cat >"$check_default_repo/scripts/check-guardrails" <<'EOF'
 #!/usr/bin/env bash
