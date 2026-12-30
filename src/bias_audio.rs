@@ -3,37 +3,31 @@ use std::collections::HashSet;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-#[cfg(unix)]
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::Value;
 #[cfg(unix)]
 use serde_json::json;
 
 #[cfg(unix)]
 use crate::audio_io::PipeWireAudioIo;
+#[cfg(test)]
+use crate::audio_io::parse_pactl_sinks_json;
 use crate::audio_io::{
-    PipeWireGraph, is_bias_in, is_bias_out1, is_bias_out2, is_reamp_port, resolve_di_input_port,
+    AudioSinkControl, InstrumentAudio, InstrumentAudioState, PipeWireGraph, PlatformAudioIo,
+    is_bias_in, is_bias_out1, is_bias_out2, is_reamp_port, resolve_di_input_port,
 };
-use crate::instrument_audio::{self, InstrumentAudioState};
+pub use crate::audio_io::{AudioSinkInfo, is_focusrite_name, short_sink_label};
 #[cfg(unix)]
 use crate::util;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const REQUIRED_CONSECUTIVE_MISSES: u32 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AudioSinkInfo {
-    pub index: u32,
-    pub name: String,
-    pub description: String,
-    pub is_focusrite: bool,
-    pub is_default: bool,
-}
+pub trait BiasRouteBackend: PipeWireGraph + AudioSinkControl + InstrumentAudio {}
+impl<T: PipeWireGraph + AudioSinkControl + InstrumentAudio> BiasRouteBackend for T {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BiasRouteStatus {
@@ -69,11 +63,6 @@ pub struct BiasRouteSnapshot {
     pub last_error: Option<String>,
 }
 
-pub fn is_focusrite_name(name_or_desc: &str) -> bool {
-    let lower = name_or_desc.to_ascii_lowercase();
-    lower.contains("scarlett") || lower.contains("focusrite")
-}
-
 pub fn is_playback_port(port: &str) -> bool {
     port.contains(":playback_")
 }
@@ -82,199 +71,16 @@ pub fn sink_name_from_port(port: &str) -> &str {
     port.split_once(':').map(|(node, _)| node).unwrap_or(port)
 }
 
-pub fn short_sink_label(sink: &AudioSinkInfo) -> String {
-    if sink.is_focusrite || is_focusrite_name(&sink.name) || is_focusrite_name(&sink.description) {
-        if sink.description.contains("2i2") || sink.name.contains("2i2") {
-            return "Focusrite Scarlett".to_string();
-        }
-        return "Focusrite".to_string();
-    }
-
-    let desc = sink.description.trim();
-    if let (Some(open), Some(close)) = (desc.rfind('['), desc.rfind(']'))
-        && close > open + 1
-    {
-        let bracketed = desc[open + 1..close].trim();
-        if !bracketed.is_empty() {
-            if desc.to_ascii_lowercase().contains("hdmi")
-                || sink.name.to_ascii_lowercase().contains("hdmi")
-            {
-                return format!("HDMI ({bracketed})");
-            }
-            return bracketed.to_string();
-        }
-    }
-
-    let lower_name = sink.name.to_ascii_lowercase();
-    let lower_desc = desc.to_ascii_lowercase();
-    if lower_desc.contains("kef") || lower_name.contains("kef") {
-        let cleaned = desc
-            .replace("Analog Stereo", "")
-            .replace("Digital Stereo", "")
-            .trim()
-            .to_string();
-        if !cleaned.is_empty() {
-            return cleaned;
-        }
-        return "KEF LSX II LT".to_string();
-    }
-
-    if lower_name.contains("iec958")
-        || lower_desc.contains("iec958")
-        || lower_desc.contains("s/pdif")
-    {
-        return "Digital (IEC958)".to_string();
-    }
-
-    let mut label = if desc.is_empty() {
-        sink.name.clone()
-    } else {
-        desc.to_string()
-    };
-    for noise in [
-        "High Definition Audio Controller",
-        "Digital Stereo (HDMI)",
-        "Digital Stereo (IEC958)",
-        "Digital Stereo",
-        "Analog Stereo",
-        "Headphones / Line 1-2",
-    ] {
-        label = label.replace(noise, "");
-    }
-    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        sink.name.clone()
-    } else {
-        collapsed
-    }
-}
-
-pub fn parse_pactl_sinks_json(json_str: &str, default_sink: &str) -> Vec<AudioSinkInfo> {
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json_str) else {
-        return Vec::new();
-    };
-    let default_trimmed = default_sink.trim();
-    let mut sinks = Vec::new();
-
-    for item in items {
-        let Some(name) = item.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let ports = item
-            .get("ports")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        if !ports.is_empty()
-            && ports
-                .iter()
-                .all(|p| p.get("availability").and_then(Value::as_str) == Some("not available"))
-        {
-            continue;
-        }
-
-        let index = item.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let description = item
-            .get("description")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                item.get("properties")
-                    .and_then(|props| props.get("device.description"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or(name)
-            .to_string();
-        let is_focusrite = is_focusrite_name(name) || is_focusrite_name(&description);
-        let is_default = !default_trimmed.is_empty() && name == default_trimmed;
-
-        sinks.push(AudioSinkInfo {
-            index,
-            name: name.to_string(),
-            description,
-            is_focusrite,
-            is_default,
-        });
-    }
-
-    sinks.sort_by(|a, b| {
-        b.is_focusrite
-            .cmp(&a.is_focusrite)
-            .then_with(|| b.is_default.cmp(&a.is_default))
-            .then_with(|| {
-                short_sink_label(a)
-                    .to_ascii_lowercase()
-                    .cmp(&short_sink_label(b).to_ascii_lowercase())
-            })
-    });
-    sinks
-}
-
-#[cfg(unix)]
 pub fn query_default_sink() -> Option<String> {
-    let out = Command::new("pactl")
-        .arg("get-default-sink")
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if name.is_empty() { None } else { Some(name) }
+    PlatformAudioIo::new().query_default_sink()
 }
 
-#[cfg(windows)]
-pub fn query_default_sink() -> Option<String> {
-    crate::audio_io::list_windows_output_devices()
-        .into_iter()
-        .find(|s| s.is_default)
-        .map(|s| s.name)
-}
-
-#[cfg(unix)]
 pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
-    let out = Command::new("pactl")
-        .env("LC_ALL", "C")
-        .args(["-f", "json", "list", "sinks"])
-        .output()
-        .map_err(|e| format!("failed to run pactl: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("pactl list sinks failed: {}", stderr.trim()));
-    }
-    let json_str = String::from_utf8_lossy(&out.stdout);
-    let default_sink = query_default_sink().unwrap_or_default();
-    Ok(parse_pactl_sinks_json(&json_str, &default_sink))
+    PlatformAudioIo::new().list_sinks()
 }
 
-#[cfg(windows)]
-pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
-    Ok(crate::audio_io::list_windows_output_devices())
-}
-
-#[cfg(unix)]
 pub fn set_default_sink(sink_name: &str) -> Result<(), String> {
-    let target = sink_name.trim();
-    if target.is_empty() {
-        return Err("empty sink name".to_string());
-    }
-    let out = Command::new("pactl")
-        .args(["set-default-sink", target])
-        .output()
-        .map_err(|e| format!("failed to run pactl: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "pactl set-default-sink {} failed: {}",
-            target,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
-}
-
-#[cfg(windows)]
-pub fn set_default_sink(_sink_name: &str) -> Result<(), String> {
-    Err("Switching default Windows audio output from Maple is not supported yet; use Windows Sound settings.".to_string())
+    PlatformAudioIo::new().set_default_sink(sink_name)
 }
 
 fn find_sink_pair<'a>(in_ports: &[&'a str], sink_name: &str) -> Option<(&'a str, &'a str)> {
@@ -554,12 +360,24 @@ pub fn plan_switch_bias_output(
     })
 }
 
-fn unmute_bias_stream() {
-    if let InstrumentAudioState::Available { id, volume } = instrument_audio::query_bias_audio()
+fn unmute_bias_stream(inst: &dyn InstrumentAudio) {
+    if let InstrumentAudioState::Available { id, volume } = inst.query_bias_audio()
         && volume.muted
-        && let Err(e) = instrument_audio::set_stream_mute(id, false)
+        && let Err(e) = inst.set_stream_mute(id, false)
     {
         eprintln!("[bias-audio] failed to unmute BIAS FX 2 stream: {e}");
+    }
+}
+
+fn non_graph_bias_status(
+    backend: &dyn BiasRouteBackend,
+    sinks: &[AudioSinkInfo],
+) -> BiasRouteStatus {
+    BiasRouteStatus {
+        bias_running: backend.is_bias_process_running(),
+        focusrite_available: sinks.iter().any(|s| s.is_focusrite),
+        routed_to_focusrite: sinks.iter().any(|s| s.is_focusrite && s.is_default),
+        ..BiasRouteStatus::default()
     }
 }
 
@@ -573,16 +391,16 @@ pub fn query_bias_route_status(graph: &dyn PipeWireGraph) -> Result<BiasRouteSta
 }
 
 pub fn apply_bias_output_route(
-    graph: &dyn PipeWireGraph,
+    backend: &dyn BiasRouteBackend,
     target_sink: &str,
     default_sink: Option<&str>,
     override_di_port: &str,
     set_as_default: bool,
     unmute_bias: bool,
 ) -> Result<BiasRouteStatus, String> {
-    let links = graph.list_links()?;
-    let out_ports = graph.list_output_ports()?;
-    let in_ports = graph.list_input_ports()?;
+    let links = backend.list_links()?;
+    let out_ports = backend.list_output_ports()?;
+    let in_ports = backend.list_input_ports()?;
     let plan = {
         let out_refs: Vec<&str> = out_ports.iter().map(String::as_str).collect();
         let in_refs: Vec<&str> = in_ports.iter().map(String::as_str).collect();
@@ -597,25 +415,25 @@ pub fn apply_bias_output_route(
     };
 
     for (src, dst) in &plan.disconnect {
-        if let Err(e) = graph.disconnect_link(src, dst) {
+        if let Err(e) = backend.disconnect_link(src, dst) {
             eprintln!("[bias-audio] failed to disconnect {src} -> {dst}: {e}");
         }
     }
     for (src, dst) in &plan.connect {
-        graph.connect_link(src, dst)?;
+        backend.connect_link(src, dst)?;
     }
 
     if set_as_default
         && let Some(ref sink) = plan.resolved_output_sink
-        && let Err(e) = set_default_sink(sink)
+        && let Err(e) = backend.set_default_sink(sink)
     {
         eprintln!("[bias-audio] failed to set default sink {sink}: {e}");
     }
     if unmute_bias {
-        unmute_bias_stream();
+        unmute_bias_stream(backend);
     }
 
-    query_bias_route_status(graph)
+    query_bias_route_status(backend)
 }
 
 #[derive(Default)]
@@ -786,15 +604,14 @@ impl BiasRouteHealer {
     }
 }
 
-#[cfg(unix)]
 pub fn start_bias_audio_route_watcher(
     override_di_port: Arc<Mutex<String>>,
     preferred_output_sink: Arc<Mutex<String>>,
     suppress_unmute: Arc<AtomicBool>,
     on_status: impl Fn(BiasRouteStatus) + Send + 'static,
 ) {
-    start_bias_audio_route_watcher_with_graph(
-        Arc::new(PipeWireAudioIo),
+    start_bias_audio_route_watcher_with_adapter(
+        Arc::new(PlatformAudioIo::new()),
         override_di_port,
         preferred_output_sink,
         suppress_unmute,
@@ -802,34 +619,8 @@ pub fn start_bias_audio_route_watcher(
     );
 }
 
-#[cfg(windows)]
-pub fn start_bias_audio_route_watcher(
-    _override_di_port: Arc<Mutex<String>>,
-    _preferred_output_sink: Arc<Mutex<String>>,
-    _suppress_unmute: Arc<AtomicBool>,
-    on_status: impl Fn(BiasRouteStatus) + Send + 'static,
-) {
-    thread::spawn(move || {
-        let mut last: Option<BiasRouteStatus> = None;
-        loop {
-            let sinks = list_available_sinks().unwrap_or_default();
-            let status = BiasRouteStatus {
-                bias_running: crate::bias_library::is_bias_process_running(),
-                focusrite_available: sinks.iter().any(|s| s.is_focusrite),
-                routed_to_focusrite: sinks.iter().any(|s| s.is_focusrite && s.is_default),
-                ..BiasRouteStatus::default()
-            };
-            if last.as_ref() != Some(&status) {
-                last = Some(status.clone());
-                on_status(status);
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-    });
-}
-
-pub fn start_bias_audio_route_watcher_with_graph(
-    graph: Arc<dyn PipeWireGraph>,
+pub fn start_bias_audio_route_watcher_with_adapter(
+    backend: Arc<dyn BiasRouteBackend>,
     override_di_port: Arc<Mutex<String>>,
     preferred_output_sink: Arc<Mutex<String>>,
     suppress_unmute: Arc<AtomicBool>,
@@ -839,22 +630,29 @@ pub fn start_bias_audio_route_watcher_with_graph(
         let mut healer = BiasRouteHealer::new();
         let mut last_status: Option<BiasRouteStatus> = None;
         loop {
-            let ov = override_di_port
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let pref_sink = preferred_output_sink
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let def_sink = query_default_sink();
-            let outcome = healer.poll_once(graph.as_ref(), &ov, &pref_sink, def_sink.as_deref());
-            if outcome.should_unmute_bias && !suppress_unmute.load(Ordering::Acquire) {
-                unmute_bias_stream();
-            }
-            if last_status.as_ref() != Some(&outcome.status) {
-                last_status = Some(outcome.status.clone());
-                on_status(outcome.status);
+            let status = if backend.supports_link_routing() {
+                let ov = override_di_port
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let pref_sink = preferred_output_sink
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let def_sink = backend.query_default_sink();
+                let outcome =
+                    healer.poll_once(backend.as_ref(), &ov, &pref_sink, def_sink.as_deref());
+                if outcome.should_unmute_bias && !suppress_unmute.load(Ordering::Acquire) {
+                    unmute_bias_stream(backend.as_ref());
+                }
+                outcome.status
+            } else {
+                let sinks = backend.list_sinks().unwrap_or_default();
+                non_graph_bias_status(backend.as_ref(), &sinks)
+            };
+            if last_status.as_ref() != Some(&status) {
+                last_status = Some(status.clone());
+                on_status(status);
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -868,6 +666,7 @@ enum RouteWorkerOp {
         set_as_default: bool,
         unmute: bool,
     },
+    RestoreFocusrite,
 }
 
 #[derive(Clone)]
@@ -875,9 +674,23 @@ pub struct BiasRouteWorker {
     inner: Arc<(Mutex<Vec<RouteWorkerOp>>, Condvar)>,
 }
 
-#[cfg(unix)]
 impl BiasRouteWorker {
     pub fn new<F>(override_di_port: Arc<Mutex<String>>, on_snapshot: F) -> Self
+    where
+        F: Fn(BiasRouteSnapshot) + Send + 'static,
+    {
+        Self::with_adapter(
+            Arc::new(PlatformAudioIo::new()),
+            override_di_port,
+            on_snapshot,
+        )
+    }
+
+    pub fn with_adapter<F>(
+        backend: Arc<dyn BiasRouteBackend>,
+        override_di_port: Arc<Mutex<String>>,
+        on_snapshot: F,
+    ) -> Self
     where
         F: Fn(BiasRouteSnapshot) + Send + 'static,
     {
@@ -885,7 +698,6 @@ impl BiasRouteWorker {
         let worker_inner = inner.clone();
         thread::spawn(move || {
             let (lock, cvar) = &*worker_inner;
-            let graph = PipeWireAudioIo;
             loop {
                 let ops = {
                     let mut queue = lock.lock().unwrap();
@@ -897,52 +709,89 @@ impl BiasRouteWorker {
 
                 let mut last_error: Option<String> = None;
                 let mut status_override: Option<BiasRouteStatus> = None;
-                let ov = override_di_port
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let default_sink = query_default_sink();
 
-                for op in ops {
-                    match op {
-                        RouteWorkerOp::Refresh => {}
-                        RouteWorkerOp::Switch {
-                            target_sink,
-                            set_as_default,
-                            unmute,
-                        } => {
-                            match apply_bias_output_route(
-                                &graph,
-                                &target_sink,
-                                default_sink.as_deref(),
-                                &ov,
+                if backend.supports_link_routing() {
+                    let ov = override_di_port
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let default_sink = backend.query_default_sink();
+
+                    for op in ops {
+                        match op {
+                            RouteWorkerOp::Refresh => {}
+                            RouteWorkerOp::Switch {
+                                target_sink,
                                 set_as_default,
                                 unmute,
-                            ) {
-                                Ok(st) => {
-                                    status_override = Some(st);
-                                    last_error = None;
+                            } => {
+                                match apply_bias_output_route(
+                                    backend.as_ref(),
+                                    &target_sink,
+                                    default_sink.as_deref(),
+                                    &ov,
+                                    set_as_default,
+                                    unmute,
+                                ) {
+                                    Ok(st) => {
+                                        status_override = Some(st);
+                                        last_error = None;
+                                    }
+                                    Err(e) => {
+                                        last_error = Some(e);
+                                    }
                                 }
-                                Err(e) => {
-                                    last_error = Some(e);
+                            }
+                            RouteWorkerOp::RestoreFocusrite => {
+                                match apply_bias_output_route(
+                                    backend.as_ref(),
+                                    "",
+                                    default_sink.as_deref(),
+                                    &ov,
+                                    true,
+                                    true,
+                                ) {
+                                    Ok(st) => {
+                                        status_override = Some(st);
+                                        last_error = None;
+                                    }
+                                    Err(e) => {
+                                        last_error = Some(e);
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                let status = status_override
-                    .or_else(|| query_bias_route_status(&graph).ok())
-                    .unwrap_or_default();
-                let sinks = list_available_sinks().unwrap_or_else(|e| {
-                    eprintln!("[bias-audio] failed to list sinks: {e}");
-                    Vec::new()
-                });
-                on_snapshot(BiasRouteSnapshot {
-                    status,
-                    sinks,
-                    last_error,
-                });
+                    let status = status_override
+                        .or_else(|| query_bias_route_status(backend.as_ref()).ok())
+                        .unwrap_or_default();
+                    let sinks = backend.list_sinks().unwrap_or_else(|e| {
+                        eprintln!("[bias-audio] failed to list sinks: {e}");
+                        Vec::new()
+                    });
+                    on_snapshot(BiasRouteSnapshot {
+                        status,
+                        sinks,
+                        last_error,
+                    });
+                } else {
+                    for op in ops {
+                        if let RouteWorkerOp::Switch { .. } = op {
+                            last_error = Some(
+                                "Switch audio output devices in Windows Sound settings or BIAS FX 2 Audio Settings."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    let sinks = backend.list_sinks().unwrap_or_default();
+                    let status = non_graph_bias_status(backend.as_ref(), &sinks);
+                    on_snapshot(BiasRouteSnapshot {
+                        status,
+                        sinks,
+                        last_error,
+                    });
+                }
             }
         });
         Self { inner }
@@ -968,75 +817,9 @@ impl BiasRouteWorker {
     }
 
     pub fn request_restore_focusrite(&self) {
-        self.request_switch_output(String::new(), true, true);
-    }
-}
-
-#[cfg(windows)]
-impl BiasRouteWorker {
-    pub fn new<F>(_override_di_port: Arc<Mutex<String>>, on_snapshot: F) -> Self
-    where
-        F: Fn(BiasRouteSnapshot) + Send + 'static,
-    {
-        let inner = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
-        let worker_inner = inner.clone();
-        thread::spawn(move || {
-            let (lock, cvar) = &*worker_inner;
-            loop {
-                let ops = {
-                    let mut queue = lock.lock().unwrap();
-                    while queue.is_empty() {
-                        queue = cvar.wait(queue).unwrap();
-                    }
-                    std::mem::take(&mut *queue)
-                };
-                let mut last_error = None;
-                for op in ops {
-                    if let RouteWorkerOp::Switch { .. } = op {
-                        last_error = Some(
-                            "Switch audio output devices in Windows Sound settings or BIAS FX 2 Audio Settings."
-                                .to_string(),
-                        );
-                    }
-                }
-                let sinks = list_available_sinks().unwrap_or_default();
-                let status = BiasRouteStatus {
-                    bias_running: crate::bias_library::is_bias_process_running(),
-                    focusrite_available: sinks.iter().any(|s| s.is_focusrite),
-                    routed_to_focusrite: sinks.iter().any(|s| s.is_focusrite && s.is_default),
-                    ..BiasRouteStatus::default()
-                };
-                on_snapshot(BiasRouteSnapshot {
-                    status,
-                    sinks,
-                    last_error,
-                });
-            }
-        });
-        Self { inner }
-    }
-
-    pub fn request_refresh(&self) {
         let (lock, cvar) = &*self.inner;
-        let mut queue = lock.lock().unwrap();
-        if !queue.iter().any(|op| matches!(op, RouteWorkerOp::Refresh)) {
-            queue.push(RouteWorkerOp::Refresh);
-        }
+        lock.lock().unwrap().push(RouteWorkerOp::RestoreFocusrite);
         cvar.notify_one();
-    }
-
-    pub fn request_switch_output(&self, target_sink: String, set_as_default: bool, unmute: bool) {
-        let (lock, cvar) = &*self.inner;
-        lock.lock().unwrap().push(RouteWorkerOp::Switch {
-            target_sink,
-            set_as_default,
-            unmute,
-        });
-        cvar.notify_one();
-    }
-
-    pub fn request_restore_focusrite(&self) {
-        self.request_refresh();
     }
 }
 
@@ -1101,9 +884,9 @@ pub fn cmd_audio(args: &[String]) -> i32 {
                     return 1;
                 }
             };
-            let sinks = list_available_sinks().unwrap_or_default();
-            let default_sink = query_default_sink();
-            let inst = instrument_audio::query_bias_audio();
+            let sinks = graph.list_sinks().unwrap_or_default();
+            let default_sink = graph.query_default_sink();
+            let inst = graph.query_bias_audio();
 
             println!(
                 "BIAS FX 2: {}",
@@ -1183,10 +966,10 @@ pub fn cmd_audio(args: &[String]) -> i32 {
             }
             0
         }
-        "unmute" => match instrument_audio::query_bias_audio() {
+        "unmute" => match graph.query_bias_audio() {
             InstrumentAudioState::Available { id, volume } => {
                 if volume.muted {
-                    if let Err(e) = instrument_audio::set_stream_mute(id, false) {
+                    if let Err(e) = graph.set_stream_mute(id, false) {
                         eprintln!("error: failed to unmute BIAS FX 2: {e}");
                         return 1;
                     }
@@ -1329,9 +1112,10 @@ pub fn cmd_audio(args: &[String]) -> i32 {
 
 #[cfg(windows)]
 pub fn cmd_audio(_args: &[String]) -> i32 {
-    let running = crate::bias_library::is_bias_process_running();
-    let inst = instrument_audio::query_bias_audio();
-    let sinks = list_available_sinks().unwrap_or_default();
+    let audio = PlatformAudioIo::new();
+    let running = audio.is_bias_process_running();
+    let inst = audio.query_bias_audio();
+    let sinks = audio.list_sinks().unwrap_or_default();
     println!("BIAS FX 2: {}", if running { "running" } else { "stopped" });
     match inst {
         InstrumentAudioState::Available { volume, .. } => {
@@ -1672,5 +1456,99 @@ mod tests {
         assert!(healer.poll_once(&fake, "", "", None).connected.is_empty());
         assert!(healer.poll_once(&fake, "", "", None).connected.is_empty());
         assert!(fake.links().is_empty());
+    }
+
+    #[test]
+    fn bias_route_worker_reports_unsupported_switch_when_link_routing_disabled() {
+        struct NonGraphFake {
+            inner: FakeAudioIo,
+        }
+
+        impl PipeWireGraph for NonGraphFake {
+            fn supports_link_routing(&self) -> bool {
+                false
+            }
+
+            fn list_output_ports(&self) -> Result<Vec<String>, String> {
+                Err("unsupported".to_string())
+            }
+
+            fn list_input_ports(&self) -> Result<Vec<String>, String> {
+                Err("unsupported".to_string())
+            }
+
+            fn list_links(&self) -> Result<HashSet<(String, String)>, String> {
+                Err("unsupported".to_string())
+            }
+
+            fn connect_link(&self, _src: &str, _dst: &str) -> Result<(), String> {
+                Err("unsupported".to_string())
+            }
+
+            fn disconnect_link(&self, _src: &str, _dst: &str) -> Result<(), String> {
+                Err("unsupported".to_string())
+            }
+        }
+
+        impl AudioSinkControl for NonGraphFake {
+            fn list_sinks(&self) -> Result<Vec<AudioSinkInfo>, String> {
+                self.inner.list_sinks()
+            }
+
+            fn query_default_sink(&self) -> Option<String> {
+                self.inner.query_default_sink()
+            }
+
+            fn set_default_sink(&self, sink_name: &str) -> Result<(), String> {
+                self.inner.set_default_sink(sink_name)
+            }
+        }
+
+        impl InstrumentAudio for NonGraphFake {
+            fn query_bias_audio(&self) -> InstrumentAudioState {
+                self.inner.query_bias_audio()
+            }
+
+            fn set_stream_volume(&self, id: u32, pct: f64) -> Result<(), String> {
+                self.inner.set_stream_volume(id, pct)
+            }
+
+            fn set_stream_mute(&self, id: u32, muted: bool) -> Result<(), String> {
+                self.inner.set_stream_mute(id, muted)
+            }
+
+            fn is_bias_process_running(&self) -> bool {
+                self.inner.is_bias_process_running()
+            }
+        }
+
+        let fake = FakeAudioIo::new(BiasPortStatus::Unavailable);
+        fake.set_bias_process_running(Some(true));
+        fake.set_sinks(vec![AudioSinkInfo {
+            index: 1,
+            name: "Focusrite Scarlett 2i2 USB".to_string(),
+            description: "Focusrite Scarlett 2i2 USB".to_string(),
+            is_focusrite: true,
+            is_default: true,
+        }]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = BiasRouteWorker::with_adapter(
+            Arc::new(NonGraphFake { inner: fake }),
+            Arc::new(Mutex::new(String::new())),
+            move |snap| {
+                let _ = tx.send(snap);
+            },
+        );
+
+        worker.request_switch_output("Speakers".to_string(), true, true);
+        let snap = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(snap.status.bias_running);
+        assert!(snap.status.focusrite_available);
+        assert!(snap.status.routed_to_focusrite);
+        assert!(
+            snap.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Windows Sound settings"))
+        );
     }
 }
