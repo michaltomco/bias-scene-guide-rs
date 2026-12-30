@@ -1,7 +1,7 @@
-use crate::audio_codec::STREAM_CHUNK_FRAMES;
+use crate::audio_codec::{AudioCodec, AudioDecodeSpec, STREAM_CHUNK_FRAMES};
 use crate::audio_io::{AudioPlayback, PlatformAudioIo, PlaybackProfile};
 use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
-use crate::ffmpeg_decoder::{FfmpegDecodeSpec, FfmpegPcmStream};
+use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{MetronomeSound, SR, make_click};
@@ -690,79 +690,13 @@ fn onset_envelope_from_rms_energy(energy: &[f32], hop_s: f64) -> Result<(Vec<f32
     Ok((env, hop_s))
 }
 
-fn compute_onset_envelope_flac_fast_path(path: &Path) -> Result<(Vec<f32>, f64), String> {
-    let mut reader = claxon::FlacReader::open(path)
-        .map_err(|e| format!("open FLAC {}: {}", path.display(), e))?;
-    let info = reader.streaminfo();
-    let sr = info.sample_rate.max(1);
-    let hop = ((sr as usize) * ENV_HOP) / SR as usize;
-    let hop = hop.max(64);
-    let hop_s = hop as f64 / sr as f64;
-    let ch = info.channels as usize;
-    let bps = info.bits_per_sample;
-    if ch == 0 || (bps != 16 && bps != 24) {
-        return Err(format!(
-            "Unsupported FLAC format ch={} bps={} in {}",
-            ch,
-            bps,
-            path.display()
-        ));
-    }
-    let scale = 1.0f32 / (1i64 << (bps - 1)) as f32;
-
-    let est_frames = info.samples.unwrap_or(sr as u64 * 240) as usize;
-    let mut energy = Vec::with_capacity(est_frames / hop + 16);
-    let mut acc_sq = 0.0f64;
-    let mut acc_cnt = 0usize;
-
-    let mut blocks = reader.blocks();
-    let mut buf = Vec::new();
-    loop {
-        match blocks.read_next_or_eof(buf) {
-            Ok(Some(block)) => {
-                let len = block.duration() as usize;
-                let c0 = block.channel(0);
-                if ch >= 2 {
-                    let c1 = block.channel(1);
-                    for i in 0..len {
-                        let m = 0.5 * ((c0[i] as f32 * scale) + (c1[i] as f32 * scale)) as f64;
-                        acc_sq += m * m;
-                        acc_cnt += 1;
-                        if acc_cnt == hop {
-                            energy.push((acc_sq / hop as f64).sqrt() as f32);
-                            acc_sq = 0.0;
-                            acc_cnt = 0;
-                        }
-                    }
-                } else {
-                    for &s in &c0[..len] {
-                        let m = (s as f32 * scale) as f64;
-                        acc_sq += m * m;
-                        acc_cnt += 1;
-                        if acc_cnt == hop {
-                            energy.push((acc_sq / hop as f64).sqrt() as f32);
-                            acc_sq = 0.0;
-                            acc_cnt = 0;
-                        }
-                    }
-                }
-                buf = block.into_buffer();
-            }
-            Ok(None) => break,
-            Err(e) => return Err(format!("decode FLAC {}: {}", path.display(), e)),
-        }
-    }
-
-    onset_envelope_from_rms_energy(&energy, hop_s)
-}
-
-fn compute_onset_envelope_via_ffmpeg(path: &Path) -> Result<(Vec<f32>, f64), String> {
-    let mut stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
-        path: path.to_path_buf(),
-        start_s: None,
-        duration_s: None,
-        audio_filter: None,
-    })?;
+/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset
+/// envelope through the unified [`AudioCodec`] PCM stream seam.
+pub fn compute_onset_envelope_with_codec(
+    path: &Path,
+    codec: &dyn AudioCodec,
+) -> Result<(Vec<f32>, f64), String> {
+    let mut stream = codec.open_stream(&AudioDecodeSpec::new(path))?;
     let hop = ENV_HOP;
     let hop_s = hop as f64 / SR as f64;
     let mut energy = Vec::new();
@@ -785,19 +719,10 @@ fn compute_onset_envelope_via_ffmpeg(path: &Path) -> Result<(Vec<f32>, f64), Str
     onset_envelope_from_rms_energy(&energy, hop_s)
 }
 
-/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset envelope.
-/// Uses the native `claxon::FlacReader` fast-path for `.flac` files and falls back to
-/// streaming 48 kHz PCM via `ffmpeg` for non-FLAC formats (`.opus`, `.m4a`, `.mp3`, etc.).
+/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset
+/// envelope using [`SystemAudioCodec`].
 pub fn compute_onset_envelope(path: &Path) -> Result<(Vec<f32>, f64), String> {
-    let is_flac = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"));
-    if is_flac {
-        compute_onset_envelope_flac_fast_path(path)
-    } else {
-        compute_onset_envelope_via_ffmpeg(path)
-    }
+    compute_onset_envelope_with_codec(path, &SystemAudioCodec)
 }
 
 #[inline]
@@ -2746,5 +2671,27 @@ sys.stdout.buffer.flush()
         });
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compute_onset_envelope_consumes_unified_audio_codec_seam() {
+        let codec = crate::audio_codec::FakeAudioCodec::new();
+        let path = Path::new("virtual/drums.opus");
+        let frames = SR as usize * 2;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = if (i % 24_000) < 480 { 0.8f32 } else { 0.0 };
+            pcm.push(v);
+            pcm.push(v);
+        }
+        codec.insert_stereo_track(path, pcm, SR);
+        let (env, hop_s) =
+            compute_onset_envelope_with_codec(path, &codec).expect("onset via FakeAudioCodec");
+        assert!((hop_s - 0.01).abs() < 1e-6);
+        assert_eq!(env.len(), 200);
+        let max_peak = env.iter().copied().fold(0.0f32, f32::max);
+        assert!(max_peak > 0.99);
+        assert_eq!(codec.opened_specs().len(), 1);
+        assert_eq!(codec.opened_specs()[0].path, path);
     }
 }
