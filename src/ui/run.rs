@@ -307,7 +307,11 @@ pub fn run(
         metronome_offset_ms: prefs.metronome_offset_ms,
         play_metro: init_metro,
         audio_settings: audio_settings.clone(),
-        rec_controller: RecordingController::new(audio_settings.clone(), None),
+        rec_controller: RecordingController::new(
+            audio_settings.clone(),
+            None,
+            Arc::new(crate::ffmpeg_decoder::decode_audio_window_stereo_f32),
+        ),
         rec_explicit_dir: None,
         rec_tabs_visible: true,
         rec_play_pos_s: None,

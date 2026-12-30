@@ -726,6 +726,36 @@ pub fn decode_wav_stereo_f32(path: &Path) -> Result<Vec<f32>, String> {
     Ok(out)
 }
 
+/// Decode a window of a 48 kHz WAV file into interleaved stereo `f32`.
+///
+/// Enforces a minimum window duration of `0.5s` (matching dry DI Recording Session
+/// backing decode semantics) and returns an error if zero frames are decoded.
+pub fn decode_wav_window_stereo_f32(
+    path: &Path,
+    start_s: f64,
+    duration_s: f64,
+) -> Result<Vec<f32>, String> {
+    let pcm = decode_wav_stereo_f32(path)?;
+    let total_frames = pcm.len() / 2;
+    let start_frame = (start_s.max(0.0) * SAMPLE_RATE as f64).round() as usize;
+    let target_frames = (duration_s.max(0.5) * SAMPLE_RATE as f64).round() as usize;
+    if start_frame >= total_frames || target_frames == 0 {
+        return Err(format!(
+            "No audio frames decoded from {} at {start_s:.2}s",
+            path.display()
+        ));
+    }
+    let end_frame = (start_frame + target_frames).min(total_frames);
+    let out = pcm[start_frame * 2..end_frame * 2].to_vec();
+    if out.is_empty() {
+        return Err(format!(
+            "No audio frames decoded from {} at {start_s:.2}s",
+            path.display()
+        ));
+    }
+    Ok(out)
+}
+
 /// Streaming 48 kHz mono/stereo RIFF/WAVE decoder yielding interleaved stereo `f32`.
 pub struct WavStereoStream {
     reader: BufReader<File>,

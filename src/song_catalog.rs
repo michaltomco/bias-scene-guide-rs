@@ -21,6 +21,7 @@ pub const ALL_TRACK_MODES: &[&str] = &[
     "no_drums",
     "drums",
 ];
+pub const AUDIO_MIX_EXT_PRIORITY: &[&str] = &["flac", "opus", "m4a", "mp3"];
 pub const TIMELINE_INST_KEYS: &[&str] = &["bass", "guitar"];
 pub const MIN_PRESET_SET_MEMBERS: usize = 2;
 pub const MAX_PRESET_SET_MEMBERS: usize = 4;
@@ -1556,6 +1557,19 @@ impl SongCatalog {
         })
     }
 
+    /// Returns `true` when the Song's active `full` Audio Mix is a lossless `.flac` file.
+    #[allow(dead_code)] // Reused by Song Bundle import conflict checks and lossy re-separate guards.
+    pub fn song_has_lossless_full(&self, slug: &str) -> bool {
+        if slug.trim().is_empty() {
+            return false;
+        }
+        self.song_track_paths(slug)
+            .get("full")
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+    }
+
     pub fn apply_tabs_calibration(
         &mut self,
         slug: &str,
@@ -2479,10 +2493,13 @@ fn discover_song_tracks(songs_dir: &Path, entry: &Value) -> BTreeMap<String, Str
             }
         }
         if !slug.is_empty() {
-            let fb = songs_dir.join(slug).join(format!("{}.flac", mode));
-            if fb.is_file() {
-                let abs = fs::canonicalize(&fb).unwrap_or(fb);
-                tracks.insert(mode.to_string(), abs.to_string_lossy().to_string());
+            for &ext in AUDIO_MIX_EXT_PRIORITY {
+                let fb = songs_dir.join(slug).join(format!("{mode}.{ext}"));
+                if fb.is_file() {
+                    let abs = fs::canonicalize(&fb).unwrap_or(fb);
+                    tracks.insert(mode.to_string(), abs.to_string_lossy().to_string());
+                    break;
+                }
             }
         }
     }
@@ -6855,6 +6872,133 @@ mod song_picker_projection_tests {
         assert!(tracks["full"].is_absolute());
         assert!(tracks["full"].is_file());
         assert!(catalog.song_track_paths("nonexistent-song").is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_discover_song_tracks_extension_priority_ladder_and_mixed_modes() {
+        let dir = mk_temp_dir("ext_priority");
+        let songs_dir = dir.join("songs");
+        let song_dir = songs_dir.join("ladder");
+        fs::create_dir_all(&song_dir).unwrap();
+        let songs_file = dir.join("songs.json");
+        let catalog = SongCatalog::new(songs_file, songs_dir.clone());
+
+        // Seed all four extensions for `full`.
+        for ext in ["flac", "opus", "m4a", "mp3"] {
+            fs::write(song_dir.join(format!("full.{ext}")), b"dummy").unwrap();
+        }
+        // Mixed extensions across other modes.
+        fs::write(song_dir.join("no_bass.m4a"), b"dummy").unwrap();
+        fs::write(song_dir.join("no_bass.mp3"), b"dummy").unwrap();
+        fs::write(song_dir.join("drums.mp3"), b"dummy").unwrap();
+
+        let t1 = catalog.song_track_paths("ladder");
+        assert_eq!(
+            t1["full"].file_name().and_then(|n| n.to_str()),
+            Some("full.flac")
+        );
+        assert_eq!(
+            t1["no_bass"].file_name().and_then(|n| n.to_str()),
+            Some("no_bass.m4a")
+        );
+        assert_eq!(
+            t1["drums"].file_name().and_then(|n| n.to_str()),
+            Some("drums.mp3")
+        );
+        assert!(catalog.song_has_lossless_full("ladder"));
+
+        // Remove .flac -> falls back to .opus.
+        fs::remove_file(song_dir.join("full.flac")).unwrap();
+        let t2 = catalog.song_track_paths("ladder");
+        assert_eq!(
+            t2["full"].file_name().and_then(|n| n.to_str()),
+            Some("full.opus")
+        );
+        assert!(!catalog.song_has_lossless_full("ladder"));
+
+        // Remove .opus -> falls back to .m4a.
+        fs::remove_file(song_dir.join("full.opus")).unwrap();
+        let t3 = catalog.song_track_paths("ladder");
+        assert_eq!(
+            t3["full"].file_name().and_then(|n| n.to_str()),
+            Some("full.m4a")
+        );
+        assert!(!catalog.song_has_lossless_full("ladder"));
+
+        // Remove .m4a -> falls back to .mp3.
+        fs::remove_file(song_dir.join("full.m4a")).unwrap();
+        let t4 = catalog.song_track_paths("ladder");
+        assert_eq!(
+            t4["full"].file_name().and_then(|n| n.to_str()),
+            Some("full.mp3")
+        );
+        assert!(!catalog.song_has_lossless_full("ladder"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_discover_song_tracks_explicit_override_and_missing_fallback() {
+        let dir = mk_temp_dir("explicit_override");
+        let songs_dir = dir.join("songs");
+        let song_dir = songs_dir.join("override");
+        fs::create_dir_all(&song_dir).unwrap();
+        fs::write(song_dir.join("full.flac"), b"dummy").unwrap();
+        fs::write(song_dir.join("full.m4a"), b"dummy").unwrap();
+        fs::write(song_dir.join("drums.opus"), b"dummy").unwrap();
+
+        let songs_file = dir.join("songs.json");
+        let raw = json!({
+            "preset_links": {},
+            "songs": [
+                {
+                    "slug": "override",
+                    "title": "Override Song",
+                    "tracks": {
+                        "full": "override/full.m4a",
+                        "drums": "override/does-not-exist.mp3"
+                    }
+                }
+            ]
+        });
+        atomic_write_json(&songs_file, &raw).unwrap();
+        let catalog = SongCatalog::new(songs_file, songs_dir);
+
+        let tracks = catalog.song_track_paths("override");
+        assert_eq!(
+            tracks["full"].file_name().and_then(|n| n.to_str()),
+            Some("full.m4a")
+        );
+        assert!(!catalog.song_has_lossless_full("override"));
+        assert_eq!(
+            tracks["drums"].file_name().and_then(|n| n.to_str()),
+            Some("drums.opus")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_discover_song_tracks_rejects_missing_full_even_with_lossy_stems() {
+        let dir = mk_temp_dir("missing_full");
+        let songs_dir = dir.join("songs");
+        let song_dir = songs_dir.join("incomplete");
+        fs::create_dir_all(&song_dir).unwrap();
+        fs::write(song_dir.join("drums.opus"), b"dummy").unwrap();
+        fs::write(song_dir.join("no_bass.m4a"), b"dummy").unwrap();
+        fs::write(song_dir.join("bass.mp3"), b"dummy").unwrap();
+
+        let songs_file = dir.join("songs.json");
+        let catalog = SongCatalog::new(songs_file, songs_dir);
+
+        assert!(catalog.song_track_paths("incomplete").is_empty());
+        assert!(catalog.list_playable_songs(&[]).is_empty());
+        assert!(!catalog.song_has_lossless_full("incomplete"));
+        assert!(!catalog.song_has_lossless_full(""));
+        assert!(!catalog.song_has_lossless_full("   "));
+        assert!(!catalog.song_has_lossless_full("missing"));
 
         let _ = fs::remove_dir_all(&dir);
     }
