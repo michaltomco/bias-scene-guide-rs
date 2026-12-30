@@ -1104,9 +1104,14 @@ pub(super) fn position_playlist_queue_popover(a: &App) {
     let Some(ref qp) = a.routines.queue_popover else {
         return;
     };
-    let top_y = match (&a.shell_ui.top_dock, &a.card_overlay) {
-        (Some(dock), Some(ov)) if dock.is_visible() => dock
-            .compute_point(ov, &Point::new(0.0, dock.height() as f32))
+    let top_y = match a.shell.as_ref() {
+        Some(s) if s.header.top_dock.is_visible() => s
+            .header
+            .top_dock
+            .compute_point(
+                &s.header.card_overlay,
+                &Point::new(0.0, s.header.top_dock.height() as f32),
+            )
             .map(|pt| (pt.y() as f64 + 6.0).round() as i32)
             .unwrap_or(44)
             .max(4),
