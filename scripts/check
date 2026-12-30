@@ -74,6 +74,28 @@ if [[ "${1:-}" == "--check" ]]; then
   exec cargo check --all-targets
 fi
 
+resolve_stems_python() {
+  local venv_py="${HOME:-}/.local/share/bias-stems/.venv/bin/python"
+  if [[ -n "${HOME:-}" && -x "$venv_py" ]]; then
+    STEMS_PYTHON="$venv_py"
+  elif command -v python3 >/dev/null 2>&1; then
+    STEMS_PYTHON="python3"
+  else
+    echo "error: python3 not found (needed for stems/ Python tests)" >&2
+    return 1
+  fi
+}
+
+if [[ "${1:-}" == "--stems-test" ]]; then
+  shift
+  resolve_stems_python
+  if [[ $# -eq 0 ]]; then
+    exec env PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest discover -s stems -p 'test_*.py' -v
+  else
+    exec env PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest -v "$@"
+  fi
+fi
+
 if [[ "${1:-}" == "--test" ]]; then
   shift
   resolve_test_cmd verbose

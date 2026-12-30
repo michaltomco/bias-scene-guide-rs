@@ -1136,3 +1136,103 @@ if command -v shellcheck >/dev/null 2>&1 || [[ -n "${CI:-}" ]]; then
 else
   echo "SKIP: live-repo shellcheck (shellcheck not installed)"
 fi
+
+# Test 11: stems/ Python syntax & zero-PyTorch dsp.py import guardrails
+stems_ok_repo="$TMPDIR_ROOT/stems-ok"
+make_valid_repo "$stems_ok_repo"
+mkdir -p "$stems_ok_repo/stems"
+cat >"$stems_ok_repo/stems/dsp.py" <<'EOF'
+"""Pure DSP module mentioning torch, audio_separator, and msst_runner in docstrings."""
+# import torch
+# from audio_separator.separator import Separator
+# import msst_runner
+MSG = "Zero torch / audio_separator / msst_runner imports"
+EOF
+stems_ok_out="$("$CHECK_GUARDRAILS" "$stems_ok_repo" 2>&1)" \
+  || fail "stems-ok fixture failed: $stems_ok_out"
+echo "PASS: stems/ Python guardrails positive fixture"
+
+stems_syntax_repo="$TMPDIR_ROOT/stems-syntax-bad"
+make_valid_repo "$stems_syntax_repo"
+mkdir -p "$stems_syntax_repo/stems"
+cat >"$stems_syntax_repo/stems/broken.py" <<'EOF'
+def ok():
+    return (1 + 2
+EOF
+out="$(run_expect_fail "stems syntax error fixture" "$CHECK_GUARDRAILS" "$stems_syntax_repo")"
+assert_contains "$out" "stems/broken.py:2:" "stems syntax error line"
+assert_contains "$out" "Python syntax error" "stems syntax error message"
+echo "PASS: stems/ Python syntax error negative fixture"
+
+stems_import_repo="$TMPDIR_ROOT/stems-import-bad"
+make_valid_repo "$stems_import_repo"
+mkdir -p "$stems_import_repo/stems"
+cat >"$stems_import_repo/stems/dsp.py" <<'EOF'
+import torch
+
+def lazy():
+    from audio_separator.separator import Separator
+    import msst_runner
+    return Separator, msst_runner
+EOF
+out="$(run_expect_fail "stems/dsp.py forbidden import fixture" "$CHECK_GUARDRAILS" "$stems_import_repo")"
+assert_contains "$out" "stems/dsp.py:1:" "forbidden torch line"
+assert_contains "$out" "forbidden import 'torch'" "forbidden torch import"
+assert_contains "$out" "stems/dsp.py:4:" "forbidden audio_separator line"
+assert_contains "$out" "forbidden import 'audio_separator'" "forbidden audio_separator import"
+assert_contains "$out" "stems/dsp.py:5:" "forbidden msst_runner line"
+assert_contains "$out" "forbidden import 'msst_runner'" "forbidden msst_runner import"
+echo "PASS: stems/dsp.py zero-PyTorch import negative fixture"
+
+# Test 12: scripts/check --stems-test [filter] selects bias-stems venv or python3
+stems_home="$TMPDIR_ROOT/stems-home"
+stems_venv_bin="$stems_home/.local/share/bias-stems/.venv/bin"
+stems_py_bin="$TMPDIR_ROOT/stems-py-bin"
+no_venv_home="$TMPDIR_ROOT/no-venv-home"
+mkdir -p "$stems_venv_bin" "$stems_py_bin" "$no_venv_home"
+stems_log="$TMPDIR_ROOT/stems-test.log"
+
+cat >"$stems_venv_bin/python" <<'EOF'
+#!/usr/bin/env bash
+printf 'venv|%s|%s\n' "${PYTHONPATH:-}" "$*" >>"$STEMS_LOG"
+exit 0
+EOF
+chmod +x "$stems_venv_bin/python"
+
+cat >"$stems_py_bin/python3" <<'EOF'
+#!/usr/bin/env bash
+printf 'sys|%s|%s\n' "${PYTHONPATH:-}" "$*" >>"$STEMS_LOG"
+exit 0
+EOF
+chmod +x "$stems_py_bin/python3"
+
+: >"$stems_log"
+env HOME="$stems_home" STEMS_LOG="$stems_log" PATH="$stems_py_bin:$empty_bin" "$CHECK_SCRIPT" --stems-test \
+  || fail "--stems-test default venv run failed"
+actual_stems_line="$(<"$stems_log")"
+if [[ "$actual_stems_line" != "venv|stems|-m unittest discover -s stems -p test_*.py -v" ]]; then
+  fail "--stems-test default venv run mismatch: got '$actual_stems_line'"
+fi
+echo "PASS: scripts/check --stems-test prefers bias-stems venv for discovery"
+
+: >"$stems_log"
+env HOME="$stems_home" STEMS_LOG="$stems_log" PATH="$stems_py_bin:$empty_bin" "$CHECK_SCRIPT" --stems-test test_dsp.TestResampleArray \
+  || fail "--stems-test filtered venv run failed"
+actual_stems_line="$(<"$stems_log")"
+if [[ "$actual_stems_line" != "venv|stems|-m unittest -v test_dsp.TestResampleArray" ]]; then
+  fail "--stems-test filtered venv run mismatch: got '$actual_stems_line'"
+fi
+echo "PASS: scripts/check --stems-test passes filter args to unittest"
+
+: >"$stems_log"
+env HOME="$no_venv_home" STEMS_LOG="$stems_log" PATH="$stems_py_bin:$empty_bin" "$CHECK_SCRIPT" --stems-test \
+  || fail "--stems-test python3 fallback run failed"
+actual_stems_line="$(<"$stems_log")"
+if [[ "$actual_stems_line" != "sys|stems|-m unittest discover -s stems -p test_*.py -v" ]]; then
+  fail "--stems-test python3 fallback mismatch: got '$actual_stems_line'"
+fi
+echo "PASS: scripts/check --stems-test falls back to python3"
+
+out="$(run_expect_fail "--stems-test missing python3" env HOME="$no_venv_home" PATH="$empty_bin" "$CHECK_SCRIPT" --stems-test)"
+assert_contains "$out" "python3" "--stems-test missing python3"
+echo "PASS: scripts/check --stems-test fails fast when python3 absent"

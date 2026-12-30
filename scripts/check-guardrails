@@ -36,6 +36,7 @@ if [[ ! -d "$TARGET_ROOT" ]]; then
 fi
 
 python3 - "$TARGET_ROOT" "${PURE_DOMAIN_MODULES[@]}" <<'PY'
+import ast
 import pathlib
 import re
 import sys
@@ -873,6 +874,56 @@ def check_glossary_avoid_terms(repo_root: pathlib.Path, out_errors: list[str]) -
                     break
 
 
+STEMS_DSP_FORBIDDEN_IMPORTS = {"torch", "audio_separator", "msst_runner"}
+
+
+def check_stems_python_syntax(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    stems_dir = repo_root / "stems"
+    if not stems_dir.is_dir():
+        return
+    for path in sorted(stems_dir.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        try:
+            ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError as exc:
+            out_errors.append(f"{rel}:{exc.lineno or 1}: Python syntax error: {exc.msg}")
+
+
+def check_stems_dsp_zero_torch(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    dsp_path = repo_root / "stems/dsp.py"
+    if not dsp_path.is_file():
+        return
+    try:
+        tree = ast.parse(dsp_path.read_text(encoding="utf-8"), filename="stems/dsp.py")
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".", 1)[0]
+                if root_mod in STEMS_DSP_FORBIDDEN_IMPORTS:
+                    out_errors.append(
+                        f"stems/dsp.py:{node.lineno}: forbidden import '{root_mod}' "
+                        f"in zero-PyTorch module stems/dsp.py"
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            root_mod = (node.module or "").split(".", 1)[0]
+            if root_mod in STEMS_DSP_FORBIDDEN_IMPORTS:
+                out_errors.append(
+                    f"stems/dsp.py:{node.lineno}: forbidden import '{root_mod}' "
+                    f"in zero-PyTorch module stems/dsp.py"
+                )
+            elif node.level > 0:
+                for alias in node.names:
+                    if alias.name in STEMS_DSP_FORBIDDEN_IMPORTS:
+                        out_errors.append(
+                            f"stems/dsp.py:{node.lineno}: forbidden import '{alias.name}' "
+                            f"in zero-PyTorch module stems/dsp.py"
+                        )
+
+
 check_inner_clippy_allows(root, errors)
 check_outer_clippy_allows(root, errors)
 check_spawn_parent_death(root, errors)
@@ -882,6 +933,8 @@ check_banned_unicode_ui_glyphs(root, errors)
 check_disallowed_methods_lock(root, errors)
 check_help_spec_click_filler(root, errors)
 check_glossary_avoid_terms(root, errors)
+check_stems_python_syntax(root, errors)
+check_stems_dsp_zero_torch(root, errors)
 
 if errors:
     for err in errors:
