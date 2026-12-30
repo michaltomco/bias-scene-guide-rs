@@ -20,7 +20,7 @@ Read this guide before modifying `src/ui/`, `src/icons.rs`, `src/theme.rs`, or `
 Inside popovers (e.g. BIAS Presets, BIAS Output, Tab Parts):
 
 - Mount on `card_overlay` *after* parent popovers (`UiClass::PopoverFrame`) so they float above without pushing sibling rows down.
-- Use `BtnAction` trigger buttons (`TextBody` + optional `TextMono`/`TextMuted` + `UiIcon::ChevronDown`), switching all child text & chevron to `--on-accent` when active.
+- Use `BtnAction` trigger buttons (`TextBody` + optional `TextMono`/`TextMuted` + `UiIcon::ChevronDown`), keeping the trigger button neutral when open (do not set `UiState::Active` or highlight the trigger button).
 - Use `UiClass::BtnCardRow` (`500 11px sans-serif`, `4px` vertical row spacing, `--accent` selected outline) for every option row — matching the BIAS Presets dropdown look.
 - Mirror alignment with the parent side (`DropdownAlign::Start` expanding rightward on left-side controls; `DropdownAlign::End` expanding leftward on right-side controls).
 - Never call `set_visible(...)` while holding an `App` `RefCell` borrow (extract handles, drop borrow, then toggle visibility).

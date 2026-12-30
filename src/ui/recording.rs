@@ -365,7 +365,7 @@ fn apply_snapshot_waveform(a: &mut App, snap: &crate::rec_controller::RecordingS
 }
 
 pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
-    let (btn_opt, chev_opt, box_opt, list_opt, snap, ctx) = {
+    let (box_opt, list_opt, snap, ctx) = {
         let mut a = app.borrow_mut();
         if open && a.rec_running() {
             return;
@@ -376,20 +376,12 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         a.rec_ui.scene_picker_open = open;
         (
-            a.rec_ui.scene_picker_btn.clone(),
-            a.rec_ui.scene_picker_chev.clone(),
             a.rec_ui.scene_picker_box.clone(),
             a.rec_ui.scene_picker_list.clone(),
             snap,
             a.kit_ctx(),
         )
     };
-    if let Some(ref btn) = btn_opt {
-        kit::set_state(btn, kit::UiState::Active, open);
-    }
-    if let Some(ref chev) = chev_opt {
-        chev.set_active(open);
-    }
     if open
         && let Some(ref list) = list_opt
         && let Some(state) = rec_scene_picker_state(&snap.loops, snap.selected_loop_idx)
@@ -856,9 +848,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
         toggle_btn_opt,
         toggle_icon_opt,
         strip_box_opt,
-        part_btn_opt,
         part_lbl_opt,
-        part_chev_opt,
         rtc_opt,
         cur_pi,
         all_parts,
@@ -898,9 +888,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             a.rec_tabs_toggle_btn.clone(),
             a.rec_ui.tabs_toggle_icon.clone(),
             a.rec_tabs_box.clone(),
-            a.rec_tab_part_btn.clone(),
             a.rec_ui.tab_part_lbl.clone(),
-            a.rec_ui.tab_part_chev.clone(),
             a.rec_tab_canvas.clone(),
             a.tabs_session.part_idx(),
             all_parts,
@@ -922,14 +910,8 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
     if let Some(sb) = strip_box_opt {
         sb.set_visible(show_strip);
     }
-    if let Some(pb) = part_btn_opt {
-        kit::set_state(&pb, kit::UiState::Active, parts_open);
-    }
     if let Some(pl) = part_lbl_opt {
         pl.set_text(&part_name);
-    }
-    if let Some(pc) = part_chev_opt {
-        pc.set_active(parts_open);
     }
     if let Some(rtc) = rtc_opt {
         if show_strip {
@@ -2470,12 +2452,10 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             reset_lbl: Some(reset_lbl),
             tabs_toggle_icon: Some(rec_tabs_toggle_icon),
             tab_part_lbl: Some(rec_tab_part_lbl),
-            tab_part_chev: Some(rec_tab_part_chev),
             scene_picker_open: false,
             scene_picker_btn: Some(scene_picker_btn),
             scene_picker_lbl: Some(sp_lbl),
             scene_picker_dot: Some(sp_dot),
-            scene_picker_chev: Some(sp_chev),
             scene_picker_box: Some(scene_picker_box),
             scene_picker_list: Some(scene_picker_list),
             meter_da: Some(meter_da),

@@ -493,7 +493,7 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
         &ctx,
     );
     let auto_btn = auto_ib.button;
-    let auto_icon = auto_ib.icon.area;
+    let auto_icon = auto_ib.icon;
     auto_btn.set_halign(Align::End);
     auto_btn.set_valign(Align::Center);
     auto_btn.set_focusable(false);

@@ -47,6 +47,8 @@ pub(crate) const COMPONENT_CSS: &str = r#"
 .mix-btn {
   background: transparent;
   color: var(--fg-secondary);
+  border: 0;
+  box-shadow: none;
   border-radius: 4px;
   min-width: 34px;
   min-height: 22px;

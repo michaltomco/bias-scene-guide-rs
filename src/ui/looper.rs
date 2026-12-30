@@ -794,6 +794,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 );
                 let ren_btn = ren_ib.button;
                 kit::set_state(&ren_btn, kit::UiState::Compact, true);
+                ren_btn.set_valign(Align::Center);
                 ren_btn.set_focusable(false);
                 ren_btn.set_focus_on_click(false);
                 let id_r = item.id.clone();
@@ -807,23 +808,25 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
 
             let id_d = item.id.clone();
             let app_d = app.clone();
-            let del_cb = kit::confirm_btn(
-                "Delete",
-                "Confirm?",
-                None,
-                Some(kit::HelpSpec {
+            let del_ib = kit::icon_btn(
+                icons::UiIcon::Trash,
+                kit::ButtonVariant::FlatIcon,
+                kit::HelpSpec {
                     title: "Delete loop",
                     shortcut: None,
                     body: None,
-                }),
-                &ctx,
-                move || {
-                    delete_saved_loop(&app_d, &id_d);
                 },
+                &ctx,
             );
-            del_cb.button.set_focusable(false);
-            del_cb.button.set_focus_on_click(false);
-            rb.append(&del_cb.button);
+            let del_btn = del_ib.button;
+            kit::set_state(&del_btn, kit::UiState::Compact, true);
+            del_btn.set_valign(Align::Center);
+            del_btn.set_focusable(false);
+            del_btn.set_focus_on_click(false);
+            del_btn.connect_clicked(move |_| {
+                delete_saved_loop(&app_d, &id_d);
+            });
+            rb.append(&del_btn);
             rows_box.append(&rb);
         }
     }

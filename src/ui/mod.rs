@@ -200,12 +200,10 @@ struct RecUiWidgets {
     reset_lbl: Option<Label>,
     tabs_toggle_icon: Option<kit::IconView>,
     tab_part_lbl: Option<Label>,
-    tab_part_chev: Option<kit::IconView>,
     scene_picker_open: bool,
     scene_picker_btn: Option<Button>,
     scene_picker_lbl: Option<Label>,
     scene_picker_dot: Option<DrawingArea>,
-    scene_picker_chev: Option<kit::IconView>,
     scene_picker_box: Option<gtk4::Box>,
     scene_picker_list: Option<gtk4::Box>,
     meter_da: Option<DrawingArea>,
@@ -493,7 +491,7 @@ pub struct App {
     inst_vol_scale: Option<Scale>,
     inst_vol_pct_lbl: Option<Label>,
     auto_btn: Option<Button>,
-    auto_icon: Option<DrawingArea>,
+    auto_icon: Option<kit::IconView>,
     edit_btn: Option<Button>,
     edit_icon: Option<DrawingArea>,
     edit_drawer: Option<gtk4::Box>,
@@ -1731,13 +1729,14 @@ fn refresh_player_widgets(a: &App) {
         ic.queue_draw();
     }
     refresh_mix_btn(a);
+    let auto_on = a.setup_session.auto_switch();
     if let Some(ref ab) = a.auto_btn {
         ab.set_sensitive(!a.setup_session.markers().is_empty());
         kit::set_state(ab, kit::UiState::Muted, !preset_connected_for_auto(a));
-        kit::set_state(ab, kit::UiState::Active, a.setup_session.auto_switch());
+        kit::set_state(ab, kit::UiState::Active, auto_on);
     }
     if let Some(ref ai) = a.auto_icon {
-        ai.queue_draw();
+        ai.set_active(auto_on);
     }
     if let Some(ref tc) = a.time_cur {
         tc.set_text(&fmt_time(a.display_pos()));
