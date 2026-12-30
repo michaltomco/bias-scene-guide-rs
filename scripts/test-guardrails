@@ -613,6 +613,24 @@ pub fn detached() {
     let _ = std::process::Command::new("bias").spawn();
 }
 EOF
+cat >"$spawn_ok_repo/src/test_only_spawn.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_spawn() {
+    let _ = std::process::Command::new("true").spawn();
+}
+
+pub fn prod_without_spawn() -> i32 {
+    42
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn trailing_test_spawn() {
+        let _ = std::process::Command::new("true").spawn();
+    }
+}
+EOF
 spawn_ok_out="$("$CHECK_GUARDRAILS" "$spawn_ok_repo" 2>&1)" \
   || fail "spawn-ok fixture failed: $spawn_ok_out"
 echo "PASS: PR_SET_PDEATHSIG guardrail positive fixtures"
@@ -628,6 +646,25 @@ out="$(run_expect_fail "missing PDEATHSIG spawn fixture" "$CHECK_GUARDRAILS" "$s
 assert_contains "$out" "src/worker.rs:2:" "missing PDEATHSIG spawn fixture"
 assert_contains "$out" "PR_SET_PDEATHSIG" "missing PDEATHSIG spawn fixture"
 echo "PASS: PR_SET_PDEATHSIG guardrail negative fixture"
+
+spawn_midfile_bad_repo="$TMPDIR_ROOT/spawn-midfile-bad"
+make_valid_repo "$spawn_midfile_bad_repo"
+cat >"$spawn_midfile_bad_repo/src/worker_after_test.rs" <<'EOF'
+#[cfg(test)]
+fn test_helper() {
+    let mut cmd = std::process::Command::new("true");
+    crate::util::configure_parent_death_sigterm(&mut cmd);
+    let _ = cmd.spawn();
+}
+
+pub fn bad_after_test_helper() {
+    let _ = std::process::Command::new("ffmpeg").spawn();
+}
+EOF
+out="$(run_expect_fail "missing PDEATHSIG after mid-file cfg(test)" "$CHECK_GUARDRAILS" "$spawn_midfile_bad_repo")"
+assert_contains "$out" "src/worker_after_test.rs:9:" "missing PDEATHSIG after mid-file cfg(test)"
+assert_contains "$out" "PR_SET_PDEATHSIG" "missing PDEATHSIG after mid-file cfg(test)"
+echo "PASS: PR_SET_PDEATHSIG guardrail mid-file cfg(test) negative fixture"
 
 # Design System CSS color purity: positive fixture (transparent + color-mix black/white allowed)
 css_ok_repo="$TMPDIR_ROOT/css-ok"
@@ -676,6 +713,11 @@ glyph_ok_repo="$TMPDIR_ROOT/glyph-ok"
 make_valid_repo "$glyph_ok_repo"
 mkdir -p "$glyph_ok_repo/src/ui"
 cat >"$glyph_ok_repo/src/ui/new_panel.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_helper() -> &'static str {
+    "☰ 1/2 ▾"
+}
+
 pub fn label() -> &'static str {
     "Tune · E♭ / F♯ — ready…"
 }
@@ -704,6 +746,28 @@ out="$(run_expect_fail "banned unicode glyph negative fixture" "$CHECK_GUARDRAIL
 assert_contains "$out" "src/ui/new_panel.rs:2:" "banned unicode glyph fixture"
 assert_contains "$out" "banned Unicode UI glyph" "banned unicode glyph fixture"
 echo "PASS: Unicode UI glyph guardrail negative fixture"
+
+# Banned Unicode UI glyphs: negative fixture (after mid-file #[cfg(test)] helper)
+glyph_midfile_bad_repo="$TMPDIR_ROOT/glyph-midfile-bad"
+make_valid_repo "$glyph_midfile_bad_repo"
+mkdir -p "$glyph_midfile_bad_repo/src/ui"
+cat >"$glyph_midfile_bad_repo/src/ui/after_test_panel.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_helper() -> &'static str {
+    "☰ test ▾"
+}
+
+pub fn label() -> &'static str {
+    "Play ▶"
+}
+EOF
+out="$(run_expect_fail "banned unicode glyph after mid-file cfg(test)" "$CHECK_GUARDRAILS" "$glyph_midfile_bad_repo")"
+assert_contains "$out" "src/ui/after_test_panel.rs:7:" "banned unicode glyph after mid-file cfg(test)"
+assert_contains "$out" "banned Unicode UI glyph" "banned unicode glyph after mid-file cfg(test)"
+if [[ "$out" == *"src/ui/after_test_panel.rs:3:"* ]]; then
+  fail "banned unicode glyph after mid-file cfg(test): mid-file test helper should be ignored, got: $out"
+fi
+echo "PASS: Unicode UI glyph guardrail mid-file cfg(test) negative fixture"
 
 # disallowed_methods lock: negative fixture (unauthorized allow on non-exempt file)
 allow_bad_repo="$TMPDIR_ROOT/allow-bad"

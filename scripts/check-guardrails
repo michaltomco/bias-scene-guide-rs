@@ -360,8 +360,7 @@ def check_spawn_parent_death(repo_root: pathlib.Path, out_errors: list[str]) -> 
             continue
         raw = path.read_text(encoding="utf-8")
         masked = strip_rust_comments(raw, mask_literals=True)
-        cfg_test = CFG_TEST_RE.search(masked)
-        prod_src = masked[: cfg_test.start()] if cfg_test else masked
+        prod_src = strip_cfg_test_items(masked)
         first_spawn = SPAWN_CALL_RE.search(prod_src)
         if not first_spawn:
             continue
@@ -477,8 +476,7 @@ def check_banned_unicode_ui_glyphs(repo_root: pathlib.Path, out_errors: list[str
         rel = path.relative_to(repo_root).as_posix()
         raw = path.read_text(encoding="utf-8")
         no_comments = strip_rust_comments(raw, mask_literals=False)
-        cfg_test = CFG_TEST_RE.search(no_comments)
-        prod_src = no_comments[: cfg_test.start()] if cfg_test else no_comments
+        prod_src = strip_cfg_test_items(no_comments)
         for m in STRING_LITERAL_RE.finditer(prod_src):
             lit = m.group(0)
             for idx, ch in enumerate(lit):
