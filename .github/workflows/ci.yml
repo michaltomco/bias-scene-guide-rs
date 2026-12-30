@@ -55,6 +55,7 @@ jobs:
         env:
           PKG_CONFIG_PATH: /ucrt64/lib/pkgconfig
         run: |
+          export PATH="$(cygpath -u "$CARGO_HOME")/bin:$PATH"
           cargo clippy --all-targets -- -D warnings
           cargo test
       - name: Package Windows runtime
