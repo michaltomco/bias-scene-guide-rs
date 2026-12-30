@@ -54,6 +54,7 @@ use crate::bias_audio::{
     short_sink_label,
 };
 use crate::bias_library::{self, BiasLibrary};
+use crate::click_audio;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
@@ -404,7 +405,7 @@ pub struct App {
     rec_input_port: String,
     rec_input_port_shared: Arc<Mutex<String>>,
     metronome_volume: i32,
-    metronome_sound: rec_audio::MetronomeSound,
+    metronome_sound: click_audio::MetronomeSound,
     metronome_offset_ms: i32,
     play_metro: PlayMetronome,
     audio_settings: Arc<AudioMixSettings>,

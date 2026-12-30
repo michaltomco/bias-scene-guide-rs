@@ -9,7 +9,7 @@ use super::{
 use crate::bias_library::BiasLibrary;
 use crate::icons::{self, UiIcon, draw_ui_icon};
 use crate::prefs;
-use crate::rec_audio;
+use crate::click_audio;
 use crate::toolbar_dropdowns::{DropdownAlign, OverlayId};
 use gtk4::prelude::*;
 use gtk4::{
@@ -28,7 +28,7 @@ pub(super) struct CompactOverflowView {
     pub(super) met_toggle: (Button, DrawingArea),
     pub(super) met_scale: Scale,
     pub(super) met_pct: Label,
-    pub(super) met_sound_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
+    pub(super) met_sound_btns: Vec<(click_audio::MetronomeSound, Button, DrawingArea)>,
 }
 
 pub(super) struct HeaderView {
@@ -280,7 +280,7 @@ pub(super) fn build_compact_overflow_popover(
     met_sounds.set_halign(Align::Center);
     let init_ov_sound = app.borrow().metronome_sound;
     let mut met_sound_btns = Vec::new();
-    for &sound in rec_audio::MetronomeSound::ALL {
+    for &sound in click_audio::MetronomeSound::ALL {
         let sb = Button::new();
         kit::add_class(&sb, kit::UiClass::MixBtn);
         sb.set_focusable(false);

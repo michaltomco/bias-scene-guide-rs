@@ -14,7 +14,7 @@ use crate::hypr::BiasWinState;
 use crate::icons::{self, MixIconKind, UiIcon, draw_ui_icon};
 use crate::instrument_audio::MAX_INSTRUMENT_PCT;
 use crate::playback_coordinator::PlaybackIntent;
-use crate::rec_audio;
+use crate::click_audio;
 use crate::song_catalog::ALL_TRACK_MODES;
 use crate::toolbar_dropdowns::{DropdownAlign, OverlayId};
 use gtk4::glib;
@@ -82,7 +82,7 @@ pub(super) struct MetronomePopoverView {
     pub(super) power_btn: Button,
     pub(super) power_icon: kit::IconView,
     pub(super) mute_icon: DrawingArea,
-    pub(super) preset_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
+    pub(super) preset_btns: Vec<(click_audio::MetronomeSound, Button, DrawingArea)>,
     pub(super) offset_entry: Entry,
 }
 
@@ -101,13 +101,13 @@ pub(super) fn mix_icon_spec(mk: &str) -> (MixIconKind, bool, &'static str) {
     }
 }
 
-pub(super) fn metronome_sound_label(sound: rec_audio::MetronomeSound) -> &'static str {
+pub(super) fn metronome_sound_label(sound: click_audio::MetronomeSound) -> &'static str {
     match sound {
-        rec_audio::MetronomeSound::Woodblock => "Woodblock Click",
-        rec_audio::MetronomeSound::Rimshot => "Rimshot Click",
-        rec_audio::MetronomeSound::Digital => "Digital Beep",
-        rec_audio::MetronomeSound::Cowbell => "Cowbell Click",
-        rec_audio::MetronomeSound::HiHat => "Hi-Hat Click",
+        click_audio::MetronomeSound::Woodblock => "Woodblock Click",
+        click_audio::MetronomeSound::Rimshot => "Rimshot Click",
+        click_audio::MetronomeSound::Digital => "Digital Beep",
+        click_audio::MetronomeSound::Cowbell => "Cowbell Click",
+        click_audio::MetronomeSound::HiHat => "Hi-Hat Click",
     }
 }
 
@@ -963,7 +963,7 @@ pub(super) fn build_metronome_popover(
     kit::add_class(&metro_presets_box, kit::UiClass::MixBar);
     metro_presets_box.set_halign(Align::Center);
     let mut preset_btns = Vec::new();
-    for &sound in rec_audio::MetronomeSound::ALL {
+    for &sound in click_audio::MetronomeSound::ALL {
         let sb = Button::new();
         kit::add_class(&sb, kit::UiClass::MixBtn);
         sb.set_focusable(false);

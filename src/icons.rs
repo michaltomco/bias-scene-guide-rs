@@ -1,4 +1,4 @@
-use crate::rec_audio::MetronomeSound;
+use crate::click_audio::MetronomeSound;
 use crate::theme::{ThemeColor, ThemePalette};
 use gtk4::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
 use std::f64::consts::PI;
@@ -1211,10 +1211,10 @@ fn draw_metronome_sound_icon_with_color(
     cr: &Context,
     w: f64,
     h: f64,
-    sound: crate::rec_audio::MetronomeSound,
+    sound: crate::click_audio::MetronomeSound,
     col: ThemeColor,
 ) {
-    use crate::rec_audio::MetronomeSound;
+    use crate::click_audio::MetronomeSound;
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = cr.save();
     set_color(cr, col, 1.0);

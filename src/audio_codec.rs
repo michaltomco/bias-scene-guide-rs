@@ -787,7 +787,7 @@ fn parse_wav_header<R: Read + Seek>(reader: &mut R) -> Result<WavHeader, String>
 #[inline]
 fn decode_wav_sample(audio_format: u16, bits_per_sample: u16, bytes: &[u8]) -> f32 {
     match (audio_format, bits_per_sample) {
-        (1, 16) => i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32_768.0,
+        (1, 16) => crate::click_audio::i16_to_f32(i16::from_le_bytes([bytes[0], bytes[1]])),
         (1, 24) => {
             let raw =
                 ((bytes[2] as i8 as i32) << 16) | ((bytes[1] as i32) << 8) | (bytes[0] as i32);
@@ -1078,13 +1078,7 @@ pub fn encode_wav_stereo_i16(samples_i16: &[i16], sample_rate: u32) -> Vec<u8> {
 pub fn encode_wav_mono_f32(mono: &[f32], sample_rate: u32) -> Vec<u8> {
     let i16_samples: Vec<i16> = mono
         .iter()
-        .map(|&s| {
-            if !s.is_finite() {
-                0
-            } else {
-                (s.clamp(-1.0, 1.0) * 32_767.0) as i16
-            }
-        })
+        .map(|&s| crate::click_audio::f32_to_i16(s))
         .collect();
     encode_wav_pcm16(&i16_samples, 1, sample_rate)
 }

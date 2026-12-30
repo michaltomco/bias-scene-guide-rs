@@ -6,7 +6,6 @@
 
 use crate::gp_parser::{self, PlaybackSlot, TabPart, TabScore};
 use crate::metronome::{self, BeatGrid};
-use crate::rec_audio::slice_slots_for_window;
 use crate::song_catalog::TabsCfg;
 use std::path::PathBuf;
 
@@ -651,6 +650,23 @@ impl TabsSession {
     }
 }
 
+pub fn slice_slots_for_window(
+    slots: &[PlaybackSlot],
+    start_s: f64,
+    end_s: f64,
+) -> Vec<PlaybackSlot> {
+    slots
+        .iter()
+        .filter(|s| s.end_time > start_s + 0.05 && s.start_time < end_s - 0.05)
+        .enumerate()
+        .map(|(i, s)| {
+            let mut c = s.clone();
+            c.slot_idx = i;
+            c
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1024,5 +1040,31 @@ mod tests {
 
         assert!((clamp_playhead_pos(25.0, 60.0, Some((10.0, 20.0)), false) - 19.995).abs() < 1e-6);
         assert!((clamp_playhead_pos(5.0, 60.0, Some((10.0, 20.0)), true) - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_slice_slots_for_window() {
+        let mk = |idx, s, e| PlaybackSlot {
+            slot_idx: idx,
+            measure_idx: idx,
+            bar_number: (idx + 1) as i32,
+            pass_num: 1,
+            beat_quarters: 4.0,
+            nominal_duration: 2.0,
+            start_time: s,
+            end_time: e,
+        };
+        let slots = vec![
+            mk(0, 0.0, 2.0),
+            mk(1, 2.0, 4.0),
+            mk(2, 4.0, 6.0),
+            mk(3, 6.0, 8.0),
+        ];
+        let sliced = slice_slots_for_window(&slots, 2.0, 6.0);
+        assert_eq!(sliced.len(), 2);
+        assert_eq!(sliced[0].slot_idx, 0);
+        assert_eq!(sliced[0].bar_number, 2);
+        assert_eq!(sliced[1].slot_idx, 1);
+        assert_eq!(sliced[1].bar_number, 3);
     }
 }

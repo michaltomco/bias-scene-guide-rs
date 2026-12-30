@@ -3,6 +3,7 @@ mod audio_io;
 mod audio_settings;
 mod bias_audio;
 mod bias_library;
+mod click_audio;
 mod ffmpeg_decoder;
 mod gp_parser;
 mod hypr;
