@@ -60,7 +60,7 @@ jobs:
           cargo test
       - name: Package Windows runtime
         shell: pwsh
-        run: ./scripts/windows/build.ps1 -OutDir dist/maple-win64 -MsysRoot "${{ steps.msys2.outputs.msys-location }}" -Subsys ucrt64
+        run: ./scripts/windows/build.ps1 -OutDir dist/maple-win64 -MsysRoot "${{ steps.msys2.outputs.msys2-location }}" -Subsys ucrt64
       - uses: actions/upload-artifact@v4
         with:
           name: maple-win64
