@@ -1,5 +1,7 @@
+use crate::audio_codec::STREAM_CHUNK_FRAMES;
 use crate::audio_io::{AudioPlayback, PipeWireAudioIo, PlaybackProfile};
 use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
+use crate::ffmpeg_decoder::{FfmpegDecodeSpec, FfmpegPcmStream};
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
 use crate::rec_audio::{MetronomeSound, SR, make_click};
@@ -662,8 +664,33 @@ pub fn build_beat_schedule(
     beats
 }
 
-/// Decode a 48 kHz FLAC stem (preferring drums.flac) into a normalized 10 ms log-flux onset envelope.
-pub fn compute_onset_envelope_from_flac(path: &Path) -> Result<(Vec<f32>, f64), String> {
+fn onset_envelope_from_rms_energy(energy: &[f32], hop_s: f64) -> Result<(Vec<f32>, f64), String> {
+    if energy.len() < 4 {
+        return Err("Audio too short for beat analysis".to_string());
+    }
+    let mut env = Vec::with_capacity(energy.len());
+    let mut prev_log = (1.0f32 + 50.0 * energy[0]).ln();
+    env.push(0.0f32);
+    let mut max_v = 0.0f32;
+    for &e in &energy[1..] {
+        let cur_log = (1.0f32 + 50.0 * e).ln();
+        let flux = (cur_log - prev_log).max(0.0);
+        prev_log = cur_log;
+        if flux > max_v {
+            max_v = flux;
+        }
+        env.push(flux);
+    }
+    if max_v > 1e-6 {
+        let inv = 1.0 / max_v;
+        for v in &mut env {
+            *v *= inv;
+        }
+    }
+    Ok((env, hop_s))
+}
+
+fn compute_onset_envelope_flac_fast_path(path: &Path) -> Result<(Vec<f32>, f64), String> {
     let mut reader = claxon::FlacReader::open(path)
         .map_err(|e| format!("open FLAC {}: {}", path.display(), e))?;
     let info = reader.streaminfo();
@@ -726,30 +753,51 @@ pub fn compute_onset_envelope_from_flac(path: &Path) -> Result<(Vec<f32>, f64), 
         }
     }
 
-    if energy.len() < 4 {
-        return Err("Audio too short for beat analysis".to_string());
+    onset_envelope_from_rms_energy(&energy, hop_s)
+}
+
+fn compute_onset_envelope_via_ffmpeg(path: &Path) -> Result<(Vec<f32>, f64), String> {
+    let mut stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
+        path: path.to_path_buf(),
+        start_s: None,
+        duration_s: None,
+        audio_filter: None,
+    })?;
+    let hop = ENV_HOP;
+    let hop_s = hop as f64 / SR as f64;
+    let mut energy = Vec::new();
+    let mut acc_sq = 0.0f64;
+    let mut acc_cnt = 0usize;
+
+    while let Some(chunk) = stream.next_chunk(STREAM_CHUNK_FRAMES)? {
+        for frame in chunk.as_chunks::<2>().0 {
+            let m = 0.5 * (frame[0] + frame[1]) as f64;
+            acc_sq += m * m;
+            acc_cnt += 1;
+            if acc_cnt == hop {
+                energy.push((acc_sq / hop as f64).sqrt() as f32);
+                acc_sq = 0.0;
+                acc_cnt = 0;
+            }
+        }
     }
 
-    let mut env = Vec::with_capacity(energy.len());
-    let mut prev_log = (1.0f32 + 50.0 * energy[0]).ln();
-    env.push(0.0f32);
-    let mut max_v = 0.0f32;
-    for &e in &energy[1..] {
-        let cur_log = (1.0f32 + 50.0 * e).ln();
-        let flux = (cur_log - prev_log).max(0.0);
-        prev_log = cur_log;
-        if flux > max_v {
-            max_v = flux;
-        }
-        env.push(flux);
+    onset_envelope_from_rms_energy(&energy, hop_s)
+}
+
+/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset envelope.
+/// Uses the native `claxon::FlacReader` fast-path for `.flac` files and falls back to
+/// streaming 48 kHz PCM via `ffmpeg` for non-FLAC formats (`.opus`, `.m4a`, `.mp3`, etc.).
+pub fn compute_onset_envelope(path: &Path) -> Result<(Vec<f32>, f64), String> {
+    let is_flac = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"));
+    if is_flac {
+        compute_onset_envelope_flac_fast_path(path)
+    } else {
+        compute_onset_envelope_via_ffmpeg(path)
     }
-    if max_v > 1e-6 {
-        let inv = 1.0 / max_v;
-        for v in &mut env {
-            *v *= inv;
-        }
-    }
-    Ok((env, hop_s))
 }
 
 #[inline]
@@ -1164,13 +1212,13 @@ impl PlayMetronome {
             gen_id
         };
 
-        let Some(flac_path) = audio_path.filter(|p| p.is_file()) else {
+        let Some(audio_path) = audio_path.filter(|p| p.is_file()) else {
             return;
         };
 
         let state_ref = self.state.clone();
         thread::spawn(move || {
-            let Ok((env, hop_s)) = compute_onset_envelope_from_flac(&flac_path) else {
+            let Ok((env, hop_s)) = compute_onset_envelope(&audio_path) else {
                 return;
             };
             let refined = if has_tabs {
@@ -1780,7 +1828,7 @@ mod tests {
         let mm_drums = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/drums.flac");
         let mm_tab = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/tab.gp5");
         if mm_drums.is_file() && mm_tab.is_file() {
-            let (env, hop_s) = compute_onset_envelope_from_flac(mm_drums).expect("env mm");
+            let (env, hop_s) = compute_onset_envelope(mm_drums).expect("env mm");
             let score = gp_parser::parse_tab_file(mm_tab).expect("tab mm");
             let base = gp_parser::build_playback_slots(&score);
             let anchors = vec![
@@ -1814,7 +1862,7 @@ mod tests {
 
         let sch_drums = Path::new("/home/mito/Documents/BIAS-FX2/songs/schism/drums.flac");
         if sch_drums.is_file() {
-            let (env, hop_s) = compute_onset_envelope_from_flac(sch_drums).expect("env schism");
+            let (env, hop_s) = compute_onset_envelope(sch_drums).expect("env schism");
             let beats = track_beats_from_onset_envelope(&env, hop_s);
             assert!(beats.len() > 200, "schism beats={}", beats.len());
         }
@@ -2597,5 +2645,105 @@ mod tests {
         assert!(peak_abs_range(&stereo, 0, total_frames) > 0.05);
         assert_eq!(stereo[stereo.len() - 1], 0.0);
         assert_eq!(stereo[stereo.len() - 2], 0.0);
+    }
+
+    #[test]
+    fn compute_onset_envelope_falls_back_to_ffmpeg_for_non_flac() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("maple-metro-ffmpeg-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let m4a_path = dir.join("drums.m4a");
+        std::fs::write(&m4a_path, b"fake-m4a").expect("write fake m4a");
+
+        // Emit 4 seconds of 48 kHz stereo PCM with sharp impulses every 0.50 s (120 BPM).
+        let fake_script = r#"#!/usr/bin/env python3
+import struct, sys
+sr = 48000
+total_frames = sr * 4
+chunk = 4800
+for base in range(0, total_frames, chunk):
+    buf = bytearray()
+    for i in range(base, min(base + chunk, total_frames)):
+        pos_in_beat = i % (sr // 2)
+        v = 0.8 if pos_in_beat < 240 else 0.0
+        buf.extend(struct.pack("<2f", v, v))
+    sys.stdout.buffer.write(buf)
+sys.stdout.buffer.flush()
+"#;
+        crate::ffmpeg_decoder::with_fake_ffmpeg(fake_script, || {
+            let (env, hop_s) = compute_onset_envelope(&m4a_path).expect("onset env via ffmpeg");
+            assert!((hop_s - 0.01).abs() < 1e-6, "hop_s={hop_s}");
+            assert_eq!(env.len(), 400);
+            let max_peak = env.iter().copied().fold(0.0f32, f32::max);
+            assert!(max_peak > 0.99, "expected normalized peak, got {max_peak}");
+            let beats = track_beats_from_onset_envelope(&env, hop_s);
+            assert!(
+                beats.len() >= 2,
+                "expected at least 2 tracked beats, got {}",
+                beats.len()
+            );
+            let mut dts: Vec<f64> = beats
+                .windows(2)
+                .map(|w| w[1].time_s - w[0].time_s)
+                .collect();
+            dts.sort_by(|a, b| a.total_cmp(b));
+            let med = dts[dts.len() / 2];
+            assert!(
+                (med - 0.50).abs() < 0.03,
+                "expected ~0.50s period, got {med}"
+            );
+        });
+
+        let fail_script = "#!/usr/bin/env bash\necho \"decode failure\" >&2\nexit 12\n";
+        crate::ffmpeg_decoder::with_fake_ffmpeg(fail_script, || {
+            let err = compute_onset_envelope(&m4a_path).expect_err("expected ffmpeg error");
+            assert!(err.contains("decode failure"), "{err}");
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compute_onset_envelope_uses_claxon_fast_path_for_flac() {
+        use flacenc::component::BitRepr;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("maple-metro-flac-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let flac_path = dir.join("drums.flac");
+        let frames = SR as usize;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = if (i % 24_000) < 480 { 24_000 } else { 0 };
+            samples.push(v);
+            samples.push(v);
+        }
+        let cfg = flacenc::config::Encoder::default();
+        let verified = flacenc::error::Verify::into_verified(cfg).expect("verify config");
+        let source = flacenc::source::MemSource::from_samples(&samples, 2, 16, SR as usize);
+        let stream =
+            flacenc::encode_with_fixed_block_size(&verified, source, 1024).expect("encode flac");
+        let mut sink = flacenc::bitsink::ByteSink::new();
+        stream.write(&mut sink).expect("serialize flac");
+        std::fs::write(&flac_path, sink.as_slice()).expect("write flac");
+
+        let fail_script =
+            "#!/usr/bin/env bash\necho \"ffmpeg must not run for flac\" >&2\nexit 99\n";
+        crate::ffmpeg_decoder::with_fake_ffmpeg(fail_script, || {
+            let (env, hop_s) = compute_onset_envelope(&flac_path).expect("flac fast path");
+            assert!((hop_s - 0.01).abs() < 1e-6, "hop_s={hop_s}");
+            assert!(env.len() >= 90, "env len={}", env.len());
+            let max_peak = env.iter().copied().fold(0.0f32, f32::max);
+            assert!(max_peak > 0.99, "expected normalized peak, got {max_peak}");
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

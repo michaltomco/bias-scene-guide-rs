@@ -377,6 +377,46 @@ pub fn compute_audio_file_waveform_peaks(
     }
 }
 
+/// Decode a window of an audio file into interleaved stereo 48 kHz `f32`.
+///
+/// Uses native pure-Rust decoders for `.flac` and `.wav`, and falls back to
+/// parent-death-safe `ffmpeg` (`FfmpegPcmStream`) for non-FLAC formats.
+/// Enforces a minimum window duration of `0.5s` and drains the stream to EOF
+/// so non-zero `ffmpeg` exit statuses are always propagated.
+pub fn decode_audio_window_stereo_f32(
+    path: &Path,
+    start_s: f64,
+    duration_s: f64,
+) -> Result<Vec<f32>, String> {
+    match path_ext_lower(path).as_str() {
+        "flac" => audio_codec::decode_flac_window_stereo_f32(path, start_s, duration_s),
+        "wav" => audio_codec::decode_wav_window_stereo_f32(path, start_s, duration_s),
+        _ => {
+            let start = start_s.max(0.0);
+            let dur = duration_s.max(0.5);
+            let target_frames = (dur * SAMPLE_RATE as f64).round() as usize;
+            let mut stream = FfmpegPcmStream::open(&FfmpegDecodeSpec {
+                path: path.to_path_buf(),
+                start_s: if start > 0.0 { Some(start) } else { None },
+                duration_s: Some(dur),
+                audio_filter: None,
+            })?;
+            let mut out = Vec::with_capacity(target_frames * 2);
+            while let Some(chunk) = stream.next_chunk(STREAM_CHUNK_FRAMES)? {
+                out.extend_from_slice(&chunk);
+            }
+            out.truncate(target_frames * 2);
+            if out.is_empty() {
+                return Err(format!(
+                    "No audio frames decoded from {} at {start:.2}s",
+                    path.display()
+                ));
+            }
+            Ok(out)
+        }
+    }
+}
+
 /// Consolidated `LickAudioDecoder` adapter using pure-Rust `audio_codec` first
 /// and falling back to parent-death-safe `ffmpeg` / `ffprobe`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -492,6 +532,11 @@ impl FfmpegBackingSource {
     ) -> Result<FfmpegPcmStream, String> {
         let speed = locked.speed.clamp(0.5, 1.5);
         let pitch = 2.0f64.powf(locked.transpose as f64 / 12.0);
+        let audio_filter = if locked.is_unity() {
+            None
+        } else {
+            Some(format!("rubberband=tempo={speed:.6}:pitch={pitch:.6}"))
+        };
         let song_offset_s = (start_s + stream_offset_s * speed).max(0.0);
         let rem_song_s = if duration_s > 0.0 {
             let r = duration_s - stream_offset_s * speed;
@@ -500,7 +545,7 @@ impl FfmpegBackingSource {
                     path: path.to_path_buf(),
                     start_s: Some(song_offset_s),
                     duration_s: Some(0.001),
-                    audio_filter: Some(format!("rubberband=tempo={speed:.6}:pitch={pitch:.6}")),
+                    audio_filter,
                 });
             }
             Some(r)
@@ -511,7 +556,7 @@ impl FfmpegBackingSource {
             path: path.to_path_buf(),
             start_s: Some(song_offset_s),
             duration_s: rem_song_s,
-            audio_filter: Some(format!("rubberband=tempo={speed:.6}:pitch={pitch:.6}")),
+            audio_filter,
         })
     }
 }
@@ -542,8 +587,8 @@ impl BackingSource for FfmpegBackingSource {
     }
 }
 
-/// Production `BackingSourceFactory` delegating unity playback to pure-Rust
-/// `FlacStereoStream` and speed/Transpose playback to parent-death-safe `ffmpeg`.
+/// Production `BackingSourceFactory` delegating unity `.flac` playback to pure-Rust
+/// `FlacStereoStream` and non-FLAC or speed/Transpose playback to parent-death-safe `ffmpeg`.
 pub struct FileBackingSourceFactory {
     tracks: BTreeMap<String, PathBuf>,
 }
@@ -567,7 +612,7 @@ impl BackingSourceFactory for FileBackingSourceFactory {
             .get(mix_mode)
             .or_else(|| self.tracks.get("full"))
             .ok_or_else(|| format!("audio mix '{mix_mode}' not available"))?;
-        if locked.is_unity() {
+        if locked.is_unity() && path_ext_lower(path) == "flac" {
             Ok(Box::new(FlacBackingSource(FlacStereoStream::open(
                 path, start_s, duration_s,
             )?)))
@@ -578,6 +623,9 @@ impl BackingSourceFactory for FileBackingSourceFactory {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) use tests::with_fake_ffmpeg;
 
 #[cfg(test)]
 mod tests {
@@ -602,8 +650,30 @@ mod tests {
         d
     }
 
-    fn with_fake_ffmpeg<T>(script_body: &str, f: impl FnOnce() -> T) -> T {
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use std::path::PathBuf;
+
+    struct FakeFfmpegGuard {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        old_path: Option<std::ffi::OsString>,
+        bin_dir: PathBuf,
+    }
+
+    impl Drop for FakeFfmpegGuard {
+        fn drop(&mut self) {
+            // SAFETY: serialized by PATH_LOCK for the duration of this guard.
+            unsafe {
+                if let Some(ref old) = self.old_path {
+                    std::env::set_var("PATH", old);
+                } else {
+                    std::env::remove_var("PATH");
+                }
+            }
+            let _ = fs::remove_dir_all(&self.bin_dir);
+        }
+    }
+
+    pub(crate) fn with_fake_ffmpeg<T>(script_body: &str, f: impl FnOnce() -> T) -> T {
+        let guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bin_dir = tmp_dir("bin");
         let ffmpeg_path = bin_dir.join("ffmpeg");
         fs::write(&ffmpeg_path, script_body).expect("write fake ffmpeg");
@@ -625,17 +695,31 @@ mod tests {
         unsafe {
             std::env::set_var("PATH", &new_path);
         }
-        let result = f();
-        // SAFETY: serialized by PATH_LOCK; restores original PATH.
-        unsafe {
-            if let Some(old) = old_path {
-                std::env::set_var("PATH", old);
-            } else {
-                std::env::remove_var("PATH");
-            }
+        let _restore = FakeFfmpegGuard {
+            _guard: guard,
+            old_path,
+            bin_dir,
+        };
+        f()
+    }
+
+    fn write_test_flac(path: &Path, frames: usize) {
+        use flacenc::component::BitRepr;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = (((i as f64) * 0.05).sin() * 16_000.0) as i32;
+            samples.push(v);
+            samples.push(-v);
         }
-        let _ = fs::remove_dir_all(&bin_dir);
-        result
+        let cfg = flacenc::config::Encoder::default();
+        let verified = flacenc::error::Verify::into_verified(cfg).expect("verify config");
+        let source =
+            flacenc::source::MemSource::from_samples(&samples, 2, 16, SAMPLE_RATE as usize);
+        let stream =
+            flacenc::encode_with_fixed_block_size(&verified, source, 1024).expect("encode flac");
+        let mut sink = flacenc::bitsink::ByteSink::new();
+        stream.write(&mut sink).expect("serialize flac");
+        fs::write(path, sink.as_slice()).expect("write flac");
     }
 
     #[test]
@@ -777,6 +861,157 @@ exit 7
         let max_p = peaks.peaks.iter().copied().fold(0.0f32, f32::max);
         assert!(max_p > 0.9, "expected normalized peak > 0.9, got {max_p}");
         assert!(peaks.peaks[0] < 0.05, "expected leading silence");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_backing_factory_routes_unity_non_flac_to_ffmpeg_without_rubberband() {
+        let dir = tmp_dir("unity-non-flac");
+        let fake_script = r#"#!/usr/bin/env python3
+import struct, sys
+args = " ".join(sys.argv[1:])
+if "rubberband=" in args:
+    sys.stderr.write(f"unexpected rubberband filter at unity: {args}\n")
+    sys.exit(55)
+if "-ss 0.250000" in args:
+    sys.stdout.buffer.write(struct.pack("<2f", 0.75, -0.75))
+else:
+    sys.stdout.buffer.write(struct.pack("<2f", 0.25, -0.25))
+sys.stdout.buffer.flush()
+"#;
+        with_fake_ffmpeg(fake_script, || {
+            for ext in ["m4a", "opus", "mp3"] {
+                let path = dir.join(format!("full.{ext}"));
+                fs::write(&path, b"fake").expect("write fake audio");
+                let mut tracks = BTreeMap::new();
+                tracks.insert("full".to_string(), path);
+                let factory = FileBackingSourceFactory::new(tracks);
+                let mut src = factory
+                    .open("full", 0.0, 2.0, LockedPlaybackSettings::clamped(1.0, 0))
+                    .expect("open unity non-flac backing");
+                let mut buf = vec![0.0f32; 2];
+                assert_eq!(src.read_frames(&mut buf).expect("read initial"), 1);
+                assert_eq!(buf, vec![0.25, -0.25]);
+                src.seek_frame((SAMPLE_RATE / 4) as usize)
+                    .expect("seek unity non-flac");
+                assert_eq!(src.read_frames(&mut buf).expect("read after seek"), 1);
+                assert_eq!(buf, vec![0.75, -0.75]);
+            }
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_backing_factory_keeps_unity_flac_on_native_stream() {
+        let dir = tmp_dir("unity-flac");
+        let flac_path = dir.join("full.flac");
+        write_test_flac(&flac_path, 4800);
+        let fail_ffmpeg = r#"#!/usr/bin/env bash
+echo "ffmpeg must not be called for unity flac" >&2
+exit 99
+"#;
+        with_fake_ffmpeg(fail_ffmpeg, || {
+            let mut tracks = BTreeMap::new();
+            tracks.insert("full".to_string(), flac_path);
+            let factory = FileBackingSourceFactory::new(tracks);
+            let mut src = factory
+                .open("full", 0.0, 0.1, LockedPlaybackSettings::clamped(1.0, 0))
+                .expect("open unity flac backing");
+            let mut buf = vec![0.0f32; 16];
+            let got = src.read_frames(&mut buf).expect("read native flac");
+            assert_eq!(got, 8);
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_audio_window_uses_native_flac_and_wav_without_ffmpeg() {
+        let dir = tmp_dir("window-native");
+        let flac_path = dir.join("song.flac");
+        write_test_flac(&flac_path, SAMPLE_RATE as usize);
+        let wav_path = dir.join("song.wav");
+        let mut wav_samples = Vec::with_capacity(SAMPLE_RATE as usize * 2);
+        for i in 0..SAMPLE_RATE as usize {
+            let v = if i < (SAMPLE_RATE / 2) as usize {
+                8_192i16
+            } else {
+                16_384i16
+            };
+            wav_samples.push(v);
+            wav_samples.push(-v);
+        }
+        fs::write(
+            &wav_path,
+            audio_codec::encode_wav_stereo_i16(&wav_samples, SAMPLE_RATE),
+        )
+        .expect("write wav");
+
+        let fail_ffmpeg = r#"#!/usr/bin/env bash
+echo "ffmpeg must not be called for flac or wav" >&2
+exit 99
+"#;
+        with_fake_ffmpeg(fail_ffmpeg, || {
+            let flac_win =
+                decode_audio_window_stereo_f32(&flac_path, 0.25, 0.5).expect("native flac window");
+            assert_eq!(flac_win.len(), (SAMPLE_RATE / 2) as usize * 2);
+
+            let wav_win =
+                decode_audio_window_stereo_f32(&wav_path, 0.5, 0.5).expect("native wav window");
+            assert_eq!(wav_win.len(), (SAMPLE_RATE / 2) as usize * 2);
+            assert!((wav_win[0] - 0.5).abs() < 1e-3, "got {}", wav_win[0]);
+            assert!((wav_win[1] + 0.5).abs() < 1e-3, "got {}", wav_win[1]);
+
+            let past_eof = decode_audio_window_stereo_f32(&wav_path, 5.0, 0.5)
+                .expect_err("expected error past EOF");
+            assert!(past_eof.contains("No audio frames decoded"), "{past_eof}");
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_audio_window_falls_back_to_ffmpeg_and_propagates_errors() {
+        let dir = tmp_dir("window-ffmpeg");
+        let fake_script = r#"#!/usr/bin/env python3
+import struct, sys
+args = sys.argv[1:]
+if "-ss" not in args or "1.250000" not in args or "-t" not in args or "0.500000" not in args:
+    sys.stderr.write(f"unexpected args: {args}\n")
+    sys.exit(44)
+# Emit slightly more than 0.5s to verify truncation to target_frames * 2.
+frames = 24000 + 10
+data = struct.pack("<2f", 0.3, -0.3) * frames
+sys.stdout.buffer.write(data)
+sys.stdout.buffer.flush()
+"#;
+        with_fake_ffmpeg(fake_script, || {
+            for ext in ["m4a", "opus", "mp3"] {
+                let p = dir.join(format!("full.{ext}"));
+                fs::write(&p, b"fake").expect("write fake");
+                let win =
+                    decode_audio_window_stereo_f32(&p, 1.25, 0.2).expect("ffmpeg window decode");
+                assert_eq!(win.len(), (SAMPLE_RATE / 2) as usize * 2);
+                assert!((win[0] - 0.3).abs() < 1e-6);
+                assert!((win[1] + 0.3).abs() < 1e-6);
+            }
+        });
+
+        let empty_script = "#!/usr/bin/env bash\nexit 0\n";
+        with_fake_ffmpeg(empty_script, || {
+            let p = dir.join("empty.m4a");
+            fs::write(&p, b"fake").expect("write fake");
+            let err = decode_audio_window_stereo_f32(&p, 0.0, 0.5)
+                .expect_err("expected empty output error");
+            assert!(err.contains("No audio frames decoded"), "{err}");
+        });
+
+        let fail_script = "#!/usr/bin/env bash\necho \"bad codec\" >&2\nexit 9\n";
+        with_fake_ffmpeg(fail_script, || {
+            let p = dir.join("bad.opus");
+            fs::write(&p, b"fake").expect("write fake");
+            let err = decode_audio_window_stereo_f32(&p, 0.0, 0.5)
+                .expect_err("expected non-zero exit error");
+            assert!(err.contains("bad codec"), "{err}");
+        });
         let _ = fs::remove_dir_all(&dir);
     }
 }
