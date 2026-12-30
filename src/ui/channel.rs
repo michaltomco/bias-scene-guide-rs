@@ -119,10 +119,7 @@ impl<T: Send + 'static> MainThreadChannel<T> {
     /// Registers a batched handler on the current (GTK main) thread. Each wakeup
     /// clears the pending flag, drains all currently queued items into a `Vec<T>`,
     /// and invokes `on_batch` once (skipped if empty).
-    pub(crate) fn attach_batch(
-        self,
-        on_batch: impl FnMut(Vec<T>) + 'static,
-    ) -> MainThreadDrain {
+    pub(crate) fn attach_batch(self, on_batch: impl FnMut(Vec<T>) + 'static) -> MainThreadDrain {
         let id = self.id;
         let rx = self.rx;
         let pending = self.pending;
@@ -150,8 +147,11 @@ impl<T: Send + 'static> MainThreadChannel<T> {
 mod tests {
     use super::*;
 
-    fn test_wakeup() -> (WakeupFn, Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>) {
-        let queue: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::new(Mutex::new(Vec::new()));
+    type WakeupTask = Box<dyn FnOnce() + Send>;
+    type WakeupQueue = Arc<Mutex<Vec<WakeupTask>>>;
+
+    fn test_wakeup() -> (WakeupFn, WakeupQueue) {
+        let queue: WakeupQueue = Arc::new(Mutex::new(Vec::new()));
         let q = queue.clone();
         let wake: WakeupFn = Arc::new(move |f| {
             q.lock().unwrap().push(f);
@@ -183,11 +183,7 @@ mod tests {
         assert_eq!(*received.borrow(), vec![vec![1, 2, 3]]);
 
         tx.send(4);
-        assert_eq!(
-            queue.lock().unwrap().len(),
-            1,
-            "drain should re-arm wakeup"
-        );
+        assert_eq!(queue.lock().unwrap().len(), 1, "drain should re-arm wakeup");
         let task2 = queue.lock().unwrap().remove(0);
         task2();
         assert_eq!(*received.borrow(), vec![vec![1, 2, 3], vec![4]]);

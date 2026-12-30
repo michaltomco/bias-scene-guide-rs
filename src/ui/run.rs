@@ -829,8 +829,7 @@ pub fn run(
     app.borrow_mut().tuner_emit = Some(tuner_emit);
 
     // Practice Recording engine event drain -> coalesced GTK main-thread wakeup via MainThreadChannel
-    let (practice_ch, practice_tx) =
-        MainThreadChannel::<crate::practice_rec::PracticeEvent>::new();
+    let (practice_ch, practice_tx) = MainThreadChannel::<crate::practice_rec::PracticeEvent>::new();
     let app_p = app.clone();
     let practice_drain = practice_ch.attach_batch(move |batch| {
         handle_practice_events(&app_p, &batch);
