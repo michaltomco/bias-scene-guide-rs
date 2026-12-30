@@ -978,3 +978,62 @@ assert_contains "$out" "Recording slot" "glossary Recording slot term"
 assert_contains "$out" "src/ui/sample.rs:6:" "glossary dynamic widget gizmo line 6"
 assert_contains "$out" "widget gizmo" "glossary dynamic widget gizmo term"
 echo "PASS: dynamic glossary _Avoid_ guardrail negative fixture"
+
+# Test 10: scripts/check --shellcheck invokes shellcheck -x on all 5 harness scripts
+sc_pass_bin="$TMPDIR_ROOT/sc-pass-bin"
+mkdir -p "$sc_pass_bin"
+sc_args_file="$TMPDIR_ROOT/sc-args.txt"
+cat >"$sc_pass_bin/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$SC_ARGS_FILE"
+exit 0
+EOF
+chmod +x "$sc_pass_bin/shellcheck"
+
+sc_pass_out="$(env -u CI SC_ARGS_FILE="$sc_args_file" PATH="$sc_pass_bin:$empty_bin" "$CHECK_SCRIPT" --shellcheck 2>&1)" \
+  || fail "shellcheck pass stub failed: $sc_pass_out"
+expected_sc_args="$(cat <<'EOF'
+-x
+scripts/check
+scripts/capture-ui
+scripts/cargo-env.sh
+scripts/check-guardrails
+scripts/test-guardrails
+EOF
+)"
+actual_sc_args="$(<"$sc_args_file")"
+if [[ "$actual_sc_args" != "$expected_sc_args" ]]; then
+  fail "shellcheck args mismatch: expected:
+$expected_sc_args
+got:
+$actual_sc_args"
+fi
+echo "PASS: scripts/check --shellcheck invokes shellcheck -x on all 5 harness scripts"
+
+# Slice 2: shellcheck failure is propagated
+sc_fail_bin="$TMPDIR_ROOT/sc-fail-bin"
+mkdir -p "$sc_fail_bin"
+cat >"$sc_fail_bin/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+echo "SC2086: Double quote to prevent globbing" >&2
+exit 1
+EOF
+chmod +x "$sc_fail_bin/shellcheck"
+
+out="$(run_expect_fail "shellcheck failure propagated" env -u CI PATH="$sc_fail_bin:$empty_bin" "$CHECK_SCRIPT" --shellcheck)"
+assert_contains "$out" "SC2086" "shellcheck failure propagated"
+echo "PASS: scripts/check --shellcheck propagates shellcheck failures"
+
+# Slice 3: missing shellcheck skips locally (CI unset) and fails fast in CI (CI=true)
+sc_skip_out="$(env -u CI PATH="$empty_bin" "$CHECK_SCRIPT" --shellcheck 2>&1)" \
+  || fail "missing shellcheck locally should skip cleanly, got: $sc_skip_out"
+echo "PASS: scripts/check --shellcheck skips cleanly when shellcheck absent locally"
+
+out="$(run_expect_fail "missing shellcheck in CI" env CI=true PATH="$empty_bin" "$CHECK_SCRIPT" --shellcheck)"
+assert_contains "$out" "shellcheck" "missing shellcheck in CI"
+assert_contains "$out" "CI" "missing shellcheck in CI"
+echo "PASS: scripts/check --shellcheck fails fast when shellcheck absent in CI"
+
+# Slice 4: Live-repo shellcheck -x passes cleanly
+live_sc_out="$("$CHECK_SCRIPT" --shellcheck 2>&1)" || fail "live-repo shellcheck failed: $live_sc_out"
+echo "PASS: live-repo shellcheck"
