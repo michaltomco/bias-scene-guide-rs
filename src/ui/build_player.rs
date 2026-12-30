@@ -354,7 +354,7 @@ fn build_compact_overflow_popover(
     let app_ot = app.clone();
     open_tuner_btn.connect_clicked(move |_| {
         set_compact_overflow_open(&app_ot, false);
-        set_toolbar_dropdown_open(&app_ot, ToolbarDropdown::Tuner, true);
+        set_toolbar_dropdown_open(&app_ot, OverlayId::Tuner, true);
     });
     tun_body.append(&open_tuner_btn);
     stack.add_named(&make_sub_page("Tuner", &tun_body, &stack), Some("tuner"));
@@ -375,7 +375,7 @@ fn build_compact_overflow_popover(
     let app_oe = app.clone();
     open_edit_btn.connect_clicked(move |_| {
         set_compact_overflow_open(&app_oe, false);
-        set_toolbar_dropdown_open(&app_oe, ToolbarDropdown::Edit, true);
+        set_toolbar_dropdown_open(&app_oe, OverlayId::Edit, true);
     });
     edit_body.append(&open_edit_btn);
     stack.add_named(
@@ -388,7 +388,10 @@ fn build_compact_overflow_popover(
 
     let app_ob = app.clone();
     overflow_btn.connect_clicked(move |_| {
-        let next_open = !app_ob.borrow().shell_ui.compact_overflow_open;
+        let next_open = !app_ob
+            .borrow()
+            .dropdowns
+            .is_open(OverlayId::CompactOverflow);
         set_compact_overflow_open(&app_ob, next_open);
     });
 
@@ -430,7 +433,7 @@ pub(super) fn build_player(
     kit::add_class(&panel, kit::UiClass::PlayerStrip);
     kit::add_class(&panel, kit::UiClass::PlayerCard);
     panel.set_hexpand(true);
-    panel.set_vexpand(app.borrow().tabs_open || app.borrow().rec_open());
+    panel.set_vexpand(app.borrow().dropdowns.is_tabs_open() || app.borrow().rec_open());
 
     // Row 1: Single-line 9-icon Audio Mix bar
     let seg = gtk4::Box::new(Orientation::Horizontal, 2);
@@ -672,18 +675,18 @@ pub(super) fn build_player(
                     vol: a.player.volume().round().clamp(0.0, 100.0) as u8,
                     muted: a.player.muted(),
                 },
-                a.dropdowns.is_pinned(ToolbarDropdown::Sound),
+                a.dropdowns.is_pinned(OverlayId::Sound),
             )
         },
         {
             let app_vc = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_vc, ToolbarDropdown::Sound)
+            move || click_toggle_toolbar_dropdown(&app_vc, OverlayId::Sound)
         },
     );
     let vol_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_vs = app.clone();
     vol_sc.connect_scroll(move |_c, _dx, dy| {
-        hover_enter_toolbar_dropdown(&app_vs, ToolbarDropdown::Sound);
+        hover_enter_toolbar_dropdown(&app_vs, OverlayId::Sound);
         adjust_volume(&app_vs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
         glib::Propagation::Stop
     });
@@ -703,7 +706,7 @@ pub(super) fn build_player(
         |a| {
             let mk = a.pb().mix_mode.as_str();
             let (kind, crossed, _) = mix_icon_spec(mk);
-            let active = a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
+            let active = a.dropdowns.is_pinned(OverlayId::AudioMix);
             (
                 UiIcon::AudioMix {
                     kind,
@@ -716,7 +719,7 @@ pub(super) fn build_player(
         },
         {
             let app_mc = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_mc, ToolbarDropdown::AudioMix)
+            move || click_toggle_toolbar_dropdown(&app_mc, OverlayId::AudioMix)
         },
     );
     left_ctrls.append(&mix_btn);
@@ -725,12 +728,12 @@ pub(super) fn build_player(
     let mix_drawer = mix_frame.root.clone();
     mix_drawer.set_visible(false);
     mix_frame.zone_1.append(&seg);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::AudioMix, &mix_btn, &mix_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::AudioMix, &mix_btn, &mix_drawer);
 
     let sound_frame = kit::popover_frame(DropdownAlign::Start, 220);
     let sound_drawer = sound_frame.root.clone();
     sound_drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Sound, &vol_btn, &sound_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::Sound, &vol_btn, &sound_drawer);
     let sd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_sds = app.clone();
     sd_sc.connect_scroll(move |_c, _dx, dy| {
@@ -860,12 +863,12 @@ pub(super) fn build_player(
     connect_dropdown_entry_focus_leave(
         &transpose_entry,
         app,
-        ToolbarDropdown::Sound,
+        OverlayId::Sound,
         move |app_c, txt| {
             let should_commit = {
                 let a = app_c.borrow();
                 should_commit_transpose_focus_leave(
-                    a.dropdowns.is_open(ToolbarDropdown::Sound),
+                    a.dropdowns.is_open(OverlayId::Sound),
                     a.setup_session.song().map(|s| s.slug.as_str()),
                     &transpose_song_slug,
                 )
@@ -913,15 +916,15 @@ pub(super) fn build_player(
                     visible: a.bias_state == BiasWinState::Visible,
                     hidden: a.bias_state == BiasWinState::Hidden,
                     launching: a.bias_launching,
-                    pinned: a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+                    pinned: a.dropdowns.is_pinned(OverlayId::BiasSound),
                     alert: bias_has_alert(a),
                 }),
-                a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+                a.dropdowns.is_pinned(OverlayId::BiasSound),
             )
         },
         {
             let app_bb = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_bb, ToolbarDropdown::BiasSound)
+            move || click_toggle_toolbar_dropdown(&app_bb, OverlayId::BiasSound)
         },
     );
     let bias_rclick = GestureClick::new();
@@ -932,7 +935,7 @@ pub(super) fn build_player(
     let bias_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_bs = app.clone();
     bias_sc.connect_scroll(move |_c, _dx, dy| {
-        hover_enter_toolbar_dropdown(&app_bs, ToolbarDropdown::BiasSound);
+        hover_enter_toolbar_dropdown(&app_bs, OverlayId::BiasSound);
         adjust_instrument_volume(&app_bs, if dy > 0.0 { -VOL_STEP } else { VOL_STEP });
         glib::Propagation::Stop
     });
@@ -943,7 +946,7 @@ pub(super) fn build_player(
     bias_frame.show_zone_3(true);
     let bias_drawer = bias_frame.root.clone();
     bias_drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::BiasSound, &bias_btn, &bias_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::BiasSound, &bias_btn, &bias_drawer);
     let bd_sc = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let app_bds = app.clone();
     bd_sc.connect_scroll(move |_c, _dx, dy| {
@@ -1028,7 +1031,7 @@ pub(super) fn build_player(
 
     let bias_presets_menu = gtk4::Box::new(Orientation::Vertical, 0);
     bias_presets_menu.set_visible(false);
-    wire_floating_submenu_motion(app, ToolbarDropdown::BiasSound, &bias_presets_menu);
+    wire_floating_submenu_motion(app, OverlayId::BiasSound, &bias_presets_menu);
     let bias_presets_scroll = ScrolledWindow::new();
     bias_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     bias_presets_scroll.set_propagate_natural_width(false);
@@ -1165,7 +1168,7 @@ pub(super) fn build_player(
 
     let bias_sinks_menu = gtk4::Box::new(Orientation::Vertical, 0);
     bias_sinks_menu.set_visible(false);
-    wire_floating_submenu_motion(app, ToolbarDropdown::BiasSound, &bias_sinks_menu);
+    wire_floating_submenu_motion(app, OverlayId::BiasSound, &bias_sinks_menu);
     let bias_sinks_scroll = ScrolledWindow::new();
     bias_sinks_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     bias_sinks_scroll.set_propagate_natural_width(false);
@@ -1179,13 +1182,13 @@ pub(super) fn build_player(
         let app_bp = app.clone();
         bias_preset_btn.connect_clicked(move |_| {
             rebuild_bias_presets(&app_bp);
-            toggle_floating_submenu(&app_bp, FloatingSubmenu::BiasPresets);
+            toggle_floating_submenu(&app_bp, OverlayId::BiasPresets);
         });
     }
     {
         let app_bs = app.clone();
         bias_sink_toggle_btn.connect_clicked(move |_| {
-            toggle_floating_submenu(&app_bs, FloatingSubmenu::BiasSinks);
+            toggle_floating_submenu(&app_bs, OverlayId::BiasSinks);
         });
     }
 
@@ -1203,12 +1206,12 @@ pub(super) fn build_player(
         |a| {
             (
                 UiIcon::Metronome,
-                a.pb().metronome_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
+                a.pb().metronome_enabled || a.dropdowns.is_pinned(OverlayId::Metronome),
             )
         },
         {
             let app_mc = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_mc, ToolbarDropdown::Metronome)
+            move || click_toggle_toolbar_dropdown(&app_mc, OverlayId::Metronome)
         },
     );
     kit::set_state(
@@ -1220,7 +1223,7 @@ pub(super) fn build_player(
     let metro_frame = kit::popover_frame(DropdownAlign::Start, 232);
     let metro_drawer = metro_frame.root.clone();
     metro_drawer.set_focusable(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Metronome, &metro_btn, &metro_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::Metronome, &metro_btn, &metro_drawer);
 
     let init_metro_on = app.borrow().pb().metronome_enabled;
     let init_metro_vol = app.borrow().metronome_volume;
@@ -1397,7 +1400,7 @@ pub(super) fn build_player(
     connect_dropdown_entry_focus_leave(
         &metro_offset_entry,
         app,
-        ToolbarDropdown::Metronome,
+        OverlayId::Metronome,
         |app_c, txt| {
             commit_metronome_offset(app_c, txt);
         },
@@ -1420,14 +1423,14 @@ pub(super) fn build_player(
         &mo_minus,
         Rc::new(move || nudge_metronome_offset(&app_mom, -METRO_OFFSET_STEP_MS)),
         app.clone(),
-        |a| a.dropdowns.is_open(ToolbarDropdown::Metronome),
+        |a| a.dropdowns.is_open(OverlayId::Metronome),
     );
     let app_mop = app.clone();
     attach_hold_repeat(
         &mo_plus,
         Rc::new(move || nudge_metronome_offset(&app_mop, METRO_OFFSET_STEP_MS)),
         app.clone(),
-        |a| a.dropdowns.is_open(ToolbarDropdown::Metronome),
+        |a| a.dropdowns.is_open(OverlayId::Metronome),
     );
     let mo_anchor = kit::icon_btn(
         UiIcon::Follow,
@@ -1466,7 +1469,7 @@ pub(super) fn build_player(
     let ms_c = metro_scale.clone();
     let app_ms = app.clone();
     ms_scroll.connect_scroll(move |_c, _dx, dy| {
-        hover_enter_toolbar_dropdown(&app_ms, ToolbarDropdown::Metronome);
+        hover_enter_toolbar_dropdown(&app_ms, OverlayId::Metronome);
         let nv = (ms_c.value() + if dy > 0.0 { -VOL_STEP } else { VOL_STEP }).clamp(0.0, 100.0);
         ms_c.set_value(nv);
         glib::Propagation::Stop
@@ -1485,16 +1488,16 @@ pub(super) fn build_player(
         },
         18,
         16,
-        |a| (UiIcon::Tuner, a.dropdowns.is_pinned(ToolbarDropdown::Tuner)),
+        |a| (UiIcon::Tuner, a.dropdowns.is_pinned(OverlayId::Tuner)),
         {
             let app_tc = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_tc, ToolbarDropdown::Tuner)
+            move || click_toggle_toolbar_dropdown(&app_tc, OverlayId::Tuner)
         },
     );
     kit::set_state(
         &tuner_btn,
         kit::UiState::Open,
-        app.borrow().dropdowns.is_pinned(ToolbarDropdown::Tuner),
+        app.borrow().dropdowns.is_pinned(OverlayId::Tuner),
     );
     left_ctrls.append(&tuner_btn);
 
@@ -1518,12 +1521,12 @@ pub(super) fn build_player(
             } else {
                 None
             };
-            let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Edit);
+            let pinned = a.dropdowns.is_pinned(OverlayId::Edit);
             (UiIcon::EditScene { scene, pinned }, pinned)
         },
         {
             let app_ec = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_ec, ToolbarDropdown::Edit)
+            move || click_toggle_toolbar_dropdown(&app_ec, OverlayId::Edit)
         },
     );
     left_ctrls.append(&edit_btn);
@@ -1531,7 +1534,7 @@ pub(super) fn build_player(
     let tuner_frame = kit::popover_frame(DropdownAlign::End, 244);
     let tuner_drawer = tuner_frame.root.clone();
     tuner_drawer.set_focusable(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Tuner, &tuner_btn, &tuner_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::Tuner, &tuner_btn, &tuner_drawer);
 
     let tuner_canvas = DrawingArea::new();
     tuner_canvas.set_content_width(228);
@@ -1737,12 +1740,12 @@ pub(super) fn build_player(
         18,
         16,
         |a| {
-            let active = a.pb().loop_enabled || a.dropdowns.is_pinned(ToolbarDropdown::Looper);
+            let active = a.pb().loop_enabled || a.dropdowns.is_pinned(OverlayId::Looper);
             (UiIcon::Loop, active)
         },
         {
             let app_lc = app.clone();
-            move || click_toggle_toolbar_dropdown(&app_lc, ToolbarDropdown::Looper)
+            move || click_toggle_toolbar_dropdown(&app_lc, OverlayId::Looper)
         },
     );
     let (rec_btn, rec_icon) = make_themed_icon_btn(

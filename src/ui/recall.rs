@@ -367,7 +367,7 @@ pub(super) fn build_recall_pill(app: &Rc<RefCell<App>>) -> (Button, kit::IconVie
     ib.button.set_focus_on_click(false);
     let app_c = app.clone();
     ib.button.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_c, ToolbarDropdown::Recall);
+        click_toggle_toolbar_dropdown(&app_c, OverlayId::Recall);
     });
     (ib.button, ib.icon)
 }
@@ -383,7 +383,7 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     sheet.root.set_visible(false);
     let app_close = app.clone();
     sheet.set_close_handler(move || {
-        set_toolbar_dropdown_open(&app_close, ToolbarDropdown::Recall, false);
+        set_toolbar_dropdown_open(&app_close, OverlayId::Recall, false);
     });
 
     // Header actions: live/frozen refresh pill, Pause/Resume, inline two-step Clear -> Confirm?, Gear -> App Settings
@@ -465,8 +465,8 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     settings_ib.button.set_focus_on_click(false);
     let app_gs = app.clone();
     settings_ib.button.connect_clicked(move |_| {
-        set_toolbar_dropdown_open(&app_gs, ToolbarDropdown::Recall, false);
-        set_toolbar_dropdown_open(&app_gs, ToolbarDropdown::AppSettings, true);
+        set_toolbar_dropdown_open(&app_gs, OverlayId::Recall, false);
+        set_toolbar_dropdown_open(&app_gs, OverlayId::AppSettings, true);
     });
 
     sheet.action_slot.append(&refresh_badge_btn);
@@ -909,11 +909,11 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
                 } else {
                     PlaybackFollowUps::default()
                 };
-                (!on && a.dropdowns.is_open(ToolbarDropdown::Recall), follow)
+                (!on && a.dropdowns.is_open(OverlayId::Recall), follow)
             };
             run_playback_followups(&app_ec, follow);
             if should_close {
-                set_toolbar_dropdown_open(&app_ec, ToolbarDropdown::Recall, false);
+                set_toolbar_dropdown_open(&app_ec, OverlayId::Recall, false);
             }
             refresh_recall_ui(&app_ec.borrow());
             schedule_prefs_save(&app_ec, true);
@@ -1018,7 +1018,7 @@ pub(super) fn refresh_recall_btn(a: &App) {
         return;
     }
     btn.set_sensitive(!a.rec_running());
-    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Recall);
+    let pinned = a.dropdowns.is_pinned(OverlayId::Recall);
     kit::set_state(btn, kit::UiState::Open, pinned);
     if let Some(ref ic) = a.recall.pill_icon {
         ic.set_active(pinned);

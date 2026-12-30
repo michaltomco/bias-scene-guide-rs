@@ -109,8 +109,19 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         a.songs_expand = None;
         a.repertoire.on_overlay_closed();
     }
-    let mut a = app.borrow_mut();
-    a.songs_open = open;
+    let plan = {
+        let mut a = app.borrow_mut();
+        if open {
+            let ctx = dropdown_context(&a);
+            a.dropdowns.open_overlay(OverlayId::Songs, ctx)
+        } else {
+            a.dropdowns.close_overlay(OverlayId::Songs)
+        }
+    };
+    let a = app.borrow();
+    if let Some(ref host) = a.shell_ui.sheet_host {
+        host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
+    }
     if open {
         refresh_songs_add_btn(&a);
         reposition_songs_drawer(&a);
@@ -563,7 +574,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
 }
 
 fn collapse_bias_presets_dropdown(app: &Rc<RefCell<App>>) {
-    set_floating_submenu_open(app, FloatingSubmenu::BiasPresets, false);
+    set_floating_submenu_open(app, OverlayId::BiasPresets, false);
 }
 
 pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
@@ -721,7 +732,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
             let st_e = item.title.clone();
             let set_e = pset.clone();
             edit_ib.button.connect_clicked(move |_| {
-                set_toolbar_dropdown_open(&app_e, ToolbarDropdown::BiasSound, false);
+                set_toolbar_dropdown_open(&app_e, OverlayId::BiasSound, false);
                 open_preset_set_dialog(&app_e, &sl_e, &st_e, Some(set_e.clone()), false);
             });
             row_wrap.append(&edit_ib.button);
@@ -922,7 +933,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
     let sl_ns = item.slug.clone();
     let st_ns = item.title.clone();
     new_set_btn.connect_clicked(move |_| {
-        set_toolbar_dropdown_open(&app_ns, ToolbarDropdown::BiasSound, false);
+        set_toolbar_dropdown_open(&app_ns, OverlayId::BiasSound, false);
         open_preset_set_dialog(&app_ns, &sl_ns, &st_ns, None, false);
     });
     pset_actions.append(&new_set_btn);
@@ -935,7 +946,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
     let sl_cp = item.slug.clone();
     let st_cp = item.title.clone();
     copy_set_btn.connect_clicked(move |_| {
-        set_toolbar_dropdown_open(&app_cp, ToolbarDropdown::BiasSound, false);
+        set_toolbar_dropdown_open(&app_cp, OverlayId::BiasSound, false);
         open_preset_set_dialog(&app_cp, &sl_cp, &st_cp, None, true);
     });
     pset_actions.append(&copy_set_btn);
@@ -1034,7 +1045,7 @@ pub(super) fn sync_app_after_preset_set_change(
         plan
     };
     execute_setup_plan(app, plan);
-    if app.borrow().songs_open {
+    if app.borrow().dropdowns.is_open(OverlayId::Songs) {
         rebuild_songs_rows(app);
     }
 }
@@ -1076,8 +1087,9 @@ pub(super) fn open_preset_set_dialog(
         a.songs_tab = SongsDialogTab::Catalog;
         a.songs_expand = Some(slug.to_string());
         sync_songs_dialog_tab_visibility(&a);
-        if !a.songs_open {
-            a.songs_open = true;
+        if !a.dropdowns.is_open(OverlayId::Songs) {
+            let ctx = dropdown_context(&a);
+            let _ = a.dropdowns.open_overlay(OverlayId::Songs, ctx);
             if let Some(ref drawer) = a.songs_drawer {
                 drawer.set_visible(true);
             }

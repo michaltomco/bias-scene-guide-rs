@@ -82,7 +82,7 @@ fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
 pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
     let host_opt = {
         let mut a = app.borrow_mut();
-        a.stem_modal_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::SeparateAudioMixes);
         a.shell_ui.sheet_host.clone()
     };
     if let Some(host) = host_opt {
@@ -620,7 +620,12 @@ pub(super) fn open_stem_dialog(
         a.stem_last_finished = None;
     }
     if let Some(host) = host_opt {
-        app.borrow_mut().stem_modal_open = true;
+        let plan = {
+            let mut a = app.borrow_mut();
+            let ctx = dropdown_context(&a);
+            a.dropdowns.open_overlay(OverlayId::SeparateAudioMixes, ctx)
+        };
+        execute_dropdown_plan(app, plan);
         host.present_widget(&dw.root, 480, 48, true, true);
     }
 }
@@ -694,7 +699,7 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 }
                 refresh_songs_add_btn(&a);
                 let reload = ok && !a.rec_running() && !a.pb().playing;
-                (a.songs_open && ok, reload)
+                (a.dropdowns.is_open(OverlayId::Songs) && ok, reload)
             };
             if songs_op {
                 rebuild_songs_rows(app);

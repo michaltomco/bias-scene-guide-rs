@@ -2,14 +2,15 @@
 //! `MpvPlayer` Lick Mode UI.
 
 use super::*;
+use crate::audio_codec::AudioCodec;
 use crate::audio_io::AudioPlayback;
-use crate::ffmpeg_decoder::CodecLickAudioDecoder;
+use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::lick_library::{
-    Lick, LickAbCommand, LickAudioDecoder, LickCatalog, LickEphemeralLoopDraft, LickFilter,
-    LickInstrument, LickMetadataPatch, LickPreviewController, LickPreviewEvent, LickSort,
-    ReconcileReport, SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags, delete_lick,
-    filter_and_sort_licks, import_local_lick, import_unindexed_files, load_lick_catalog,
-    parse_tags_csv, reconcile_licks_dir, toggle_lick_favorite, update_lick_metadata,
+    Lick, LickAbCommand, LickCatalog, LickEphemeralLoopDraft, LickFilter, LickInstrument,
+    LickMetadataPatch, LickPreviewController, LickPreviewEvent, LickSort, ReconcileReport,
+    SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags, delete_lick, filter_and_sort_licks,
+    import_local_lick, import_unindexed_files, load_lick_catalog, parse_tags_csv,
+    reconcile_licks_dir, toggle_lick_favorite, update_lick_metadata,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -67,7 +68,7 @@ pub(super) struct LickModeState {
     pub(super) tab: prefs::PracticeHubTab,
     pub(super) expanded_edit_id: Option<String>,
     pub(super) error_msg: Option<String>,
-    pub(super) decoder: Arc<dyn LickAudioDecoder>,
+    pub(super) decoder: Arc<dyn AudioCodec>,
     pub(super) preview: LickPreviewController,
     pub(super) preview_emit: Option<LickPreviewEmit>,
     pub(super) active_lick: Option<Lick>,
@@ -107,7 +108,7 @@ impl LickModeState {
     pub(super) fn new(playback: Arc<dyn AudioPlayback>) -> Self {
         let licks_dir = crate::util::licks_dir_path();
         let licks_json_path = crate::util::licks_file_path();
-        let decoder: Arc<dyn LickAudioDecoder> = Arc::new(CodecLickAudioDecoder);
+        let decoder: Arc<dyn AudioCodec> = Arc::new(SystemAudioCodec);
         let (catalog, error_msg) = match load_lick_catalog(&licks_json_path) {
             Ok(c) => (c, None),
             Err(e) => {
@@ -204,7 +205,7 @@ pub(super) fn refresh_practice_hub_btn(a: &App) {
     let Some(ref btn) = a.licks.hub_btn else {
         return;
     };
-    let active = a.dropdowns.is_pinned(ToolbarDropdown::PracticeHub)
+    let active = a.dropdowns.is_pinned(OverlayId::PracticeHub)
         || a.routines.active_routine_progress().is_some();
     kit::set_state(btn, kit::UiState::Active, active);
     if let Some(ref ic) = a.licks.hub_icon {
@@ -229,7 +230,7 @@ pub(super) fn build_practice_hub_btn(app: &Rc<RefCell<App>>) -> (Button, kit::Ic
     ib.button.set_focus_on_click(false);
     let app_c = app.clone();
     ib.button.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_c, ToolbarDropdown::PracticeHub);
+        click_toggle_toolbar_dropdown(&app_c, OverlayId::PracticeHub);
     });
     (ib.button, ib.icon)
 }
@@ -438,7 +439,7 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
 
     let app_cl = app.clone();
     sheet.set_close_handler(move || {
-        set_toolbar_dropdown_open(&app_cl, ToolbarDropdown::PracticeHub, false);
+        set_toolbar_dropdown_open(&app_cl, OverlayId::PracticeHub, false);
     });
 
     let drawer = sheet.root.clone();
@@ -461,7 +462,7 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
     }
 
     sync_practice_hub_tabs(&app.borrow());
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::PracticeHub, anchor_btn, &drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::PracticeHub, anchor_btn, &drawer);
     drawer
 }
 
@@ -1389,7 +1390,7 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
     }
 
     // Close PracticeHub popover & stop any active preview.
-    set_toolbar_dropdown_open(app, ToolbarDropdown::PracticeHub, false);
+    set_toolbar_dropdown_open(app, OverlayId::PracticeHub, false);
 
     let (midi_to_send, teardown_follow, looper_open) = {
         let mut a = app.borrow_mut();
@@ -1436,7 +1437,7 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
         (
             target,
             teardown_follow,
-            a.dropdowns.is_open(ToolbarDropdown::Looper),
+            a.dropdowns.is_open(OverlayId::Looper),
         )
     };
 
@@ -1575,7 +1576,7 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         refresh_edit_set_bar(&a);
         refresh_play_metronome_beats(&a);
         apply_lick_mode_chrome(&mut a);
-        (follow, a.dropdowns.is_open(ToolbarDropdown::Looper))
+        (follow, a.dropdowns.is_open(OverlayId::Looper))
     };
 
     run_playback_followups(app, follow);

@@ -77,8 +77,9 @@ use crate::tabs_session::{
     map_record_playhead,
 };
 use crate::toolbar_dropdowns::{
-    DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, HOVER_CLOSE_DELAY_MS,
-    OverlayId, ToolbarDropdown, ToolbarDropdownManager, compute_floating_dropdown_pos,
+    DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, EscapeAction, EscapeContext,
+    HOVER_CLOSE_DELAY_MS, OverlayId, OverlayTier, ToolbarDropdownManager,
+    compute_floating_dropdown_pos,
 };
 use crate::tuner::{DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ, NotePitch, TunerEngine, TunerUpdate};
 use crate::util::{
@@ -178,7 +179,6 @@ struct ShellUiWidgets {
     compact_overflow_met_scale: Option<Scale>,
     compact_overflow_met_pct: Option<Label>,
     compact_overflow_met_sound_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
-    compact_overflow_open: bool,
     compact_mode: bool,
     sheet_host: Option<kit::SheetHost>,
     top_dock: Option<gtk4::Box>,
@@ -203,7 +203,6 @@ struct RecUiWidgets {
     reset_lbl: Option<Label>,
     tabs_toggle_icon: Option<kit::IconView>,
     tab_part_lbl: Option<Label>,
-    scene_picker_open: bool,
     scene_picker_btn: Option<Button>,
     scene_picker_lbl: Option<Label>,
     scene_picker_dot: Option<DrawingArea>,
@@ -381,7 +380,6 @@ pub struct App {
     dragging: bool,
     drag_start_x: f64,
 
-    songs_open: bool,
     songs_tab: SongsDialogTab,
     songs_expand: Option<String>,
     repertoire: crate::repertoire::RepertoireViewState,
@@ -403,13 +401,12 @@ pub struct App {
     live_theme_slug: String,
     css_provider: Option<CssProvider>,
     dropdowns: ToolbarDropdownManager,
-    dropdown_hover_timers: [Option<SourceId>; ToolbarDropdown::COUNT],
+    dropdown_hover_timers: [Option<SourceId>; OverlayId::COUNT],
     syncing_loop_speed: Cell<bool>,
     saved_loops: Vec<SavedLoop>,
     editing_loop_id: Option<String>,
     editing_loop_entry: Option<Entry>,
     count_in_timer: Option<SourceId>,
-    tabs_open: bool,
 
     tabs_session: TabsSession,
     anim_active: bool,
@@ -460,7 +457,6 @@ pub struct App {
     stem_stage: String,
     stem_log_lines: Vec<String>,
     stem_last_finished: Option<(String, String, bool)>,
-    stem_modal_open: bool,
     stem_dialog: Option<StemDialogWidgets>,
     play_btn: Option<Button>,
     play_icon: Option<DrawingArea>,
@@ -554,7 +550,6 @@ pub struct App {
     rec_play_mode: WaveformPlayMode,
     rec_anim_active: bool,
     syncing_rec_controls: bool,
-    rec_tab_parts_open: bool,
 
     // Recording widgets
     rec_btn: Option<Button>,
@@ -851,7 +846,7 @@ fn refresh_bias_btn(a: &App) {
         kit::set_state(
             btn,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(ToolbarDropdown::BiasSound),
+            a.dropdowns.is_pinned(OverlayId::BiasSound),
         );
         kit::set_state(btn, kit::UiState::Warn, alert);
     }
@@ -1017,7 +1012,7 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                     .request_switch_output(target_sink.clone(), true, true);
                 a.inst_audio.request_refresh();
             }
-            set_floating_submenu_open(&app_c, FloatingSubmenu::BiasSinks, false);
+            set_floating_submenu_open(&app_c, OverlayId::BiasSinks, false);
             schedule_prefs_save(&app_c, true);
         });
         container.append(&btn);
@@ -1169,11 +1164,11 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             reload_song_opt,
             !plan.reload_song_audio_ui
                 && plan.rebuild_edit_rows
-                && a.dropdowns.is_open(ToolbarDropdown::Edit),
+                && a.dropdowns.is_open(OverlayId::Edit),
             !plan.reload_song_audio_ui
                 && plan.rebuild_loop_rows
-                && a.dropdowns.is_open(ToolbarDropdown::Looper),
-            !plan.reload_song_audio_ui && plan.refresh_tabs_widgets && a.tabs_open,
+                && a.dropdowns.is_open(OverlayId::Looper),
+            !plan.reload_song_audio_ui && plan.refresh_tabs_widgets && a.dropdowns.is_tabs_open(),
             plan.rebuild_scene_semaphore,
             plan.refresh_scene_buttons,
             plan.refresh_player_widgets,
@@ -1228,7 +1223,7 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
         (
             a.scene_semaphore_box.clone(),
             a.active_scene_capacity(),
-            a.dropdowns.is_open(ToolbarDropdown::Edit),
+            a.dropdowns.is_open(OverlayId::Edit),
             a.kit_ctx(),
         )
     };
@@ -1293,10 +1288,10 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         a.scene_btns = scene_btns;
         refresh_scene_btns(&a);
-        edit_open && a.dropdowns.is_open(ToolbarDropdown::Edit)
+        edit_open && a.dropdowns.is_open(OverlayId::Edit)
     };
     if should_reposition {
-        position_toolbar_dropdown(&app.borrow(), ToolbarDropdown::Edit);
+        position_toolbar_dropdown(&app.borrow(), OverlayId::Edit);
     }
 }
 
@@ -1350,7 +1345,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             a.rec_takes_scroll.clone(),
             card_w,
             card_h,
-            a.tabs_open,
+            a.dropdowns.is_tabs_open(),
             a.rec_open(),
             a.timeline.clone(),
             a.tab_canvas.as_ref().map(|t| t.widget()),
@@ -1397,7 +1392,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         if let Some(ref b) = a.shell_ui.compact_overflow_btn {
             b.set_visible(is_compact);
         }
-        if !is_compact && a.shell_ui.compact_overflow_open {
+        if !is_compact && a.dropdowns.is_open(OverlayId::CompactOverflow) {
             close_overflow = true;
         }
         refresh_tab_toolbar_btn_visibility(&a);
@@ -1524,7 +1519,7 @@ fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
 }
 
 fn refresh_app_settings_btn(a: &App) {
-    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::AppSettings);
+    let pinned = a.dropdowns.is_pinned(OverlayId::AppSettings);
     if let Some(ref btn) = a.app_settings_btn {
         kit::set_state(btn, kit::UiState::Open, pinned);
     }
@@ -1534,7 +1529,7 @@ fn refresh_app_settings_btn(a: &App) {
 }
 
 fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
-    set_toolbar_dropdown_open(app, ToolbarDropdown::AppSettings, open);
+    set_toolbar_dropdown_open(app, OverlayId::AppSettings, open);
 }
 
 fn preset_connected_for_auto(a: &App) -> bool {
@@ -1567,7 +1562,7 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
     let Some(ref tc) = a.tab_canvas else {
         return;
     };
-    if !a.tabs_open || !a.tabs_session.has_score() {
+    if !a.dropdowns.is_tabs_open() || !a.tabs_session.has_score() {
         return;
     }
     let raw_pos = if interpolated {
@@ -1590,7 +1585,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
     let tc_opt = {
         let mut a = app.borrow_mut();
         if a.anim_active
-            || !a.tabs_open
+            || !a.dropdowns.is_tabs_open()
             || !a.pb().playing
             || !a.win.is_visible()
             || !a.tabs_session.has_score()
@@ -1605,7 +1600,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
         widget.add_tick_callback(move |_w, fc| {
             let mut a = app_c.borrow_mut();
             if !a.anim_active
-                || !a.tabs_open
+                || !a.dropdowns.is_tabs_open()
                 || !a.pb().playing
                 || !a.win.is_visible()
                 || !a.tabs_session.has_score()
@@ -1704,7 +1699,7 @@ fn update_hover_pill(a: &App) {
 }
 
 fn refresh_mix_btn(a: &App) {
-    let active = a.dropdowns.is_pinned(ToolbarDropdown::AudioMix);
+    let active = a.dropdowns.is_pinned(OverlayId::AudioMix);
     if let Some(ref btn) = a.mix_btn {
         kit::set_state(btn, kit::UiState::Active, active);
     }
@@ -1833,8 +1828,9 @@ fn render_song_info(
                     .iter()
                     .map(|(k, v)| (k.clone(), PathBuf::from(v)))
                     .collect();
-                eng.update_tracks(Arc::new(
-                    crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks_map),
+                eng.update_tracks(crate::practice_rec::BackingTracks::new(
+                    tracks_map,
+                    Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
                 ));
             }
             if slug_changed {
@@ -1885,10 +1881,10 @@ fn render_song_info(
                 refresh_player_widgets(&a);
             }
             (
-                a.songs_open,
-                a.dropdowns.is_open(ToolbarDropdown::Edit),
-                a.dropdowns.is_open(ToolbarDropdown::Looper) && loops_changed,
-                a.tabs_open && preset_changed,
+                a.dropdowns.is_open(OverlayId::Songs),
+                a.dropdowns.is_open(OverlayId::Edit),
+                a.dropdowns.is_open(OverlayId::Looper) && loops_changed,
+                a.dropdowns.is_tabs_open() && preset_changed,
             )
         };
         if songs_op {
@@ -1947,17 +1943,17 @@ fn render_song_info(
             *sm = song.clone();
         }
         refresh_edit_set_bar(&a);
-        a.songs_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::Songs);
         a.songs_expand = None;
         a.player.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         if let Some(ref tc) = a.tab_canvas {
             tc.set_transpose(crate::mpv::DEFAULT_TRANSPOSE);
         }
         a.saved_loops = song.loops.clone();
-        a.tabs_open = false;
+        a.dropdowns.set_tabs_open(false);
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
-        a.rec_tab_parts_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
         a.rec_controller.close_session();
         a.rec_explicit_dir = None;
         a.play_metro.stop();
@@ -2008,7 +2004,7 @@ fn render_song_info(
     );
     let app_sb = app.clone();
     songs_btn.connect_clicked(move |_| {
-        let op = !app_sb.borrow().songs_open;
+        let op = !app_sb.borrow().dropdowns.is_open(OverlayId::Songs);
         set_songs_open(&app_sb, op);
     });
 
@@ -2067,7 +2063,7 @@ fn render_song_info(
             h as f64,
             icons::UiIcon::Gear,
             &pal,
-            a.dropdowns.is_pinned(ToolbarDropdown::AppSettings),
+            a.dropdowns.is_pinned(OverlayId::AppSettings),
         );
     });
     ctx.registry.register_area(&app_settings_icon);
@@ -2082,7 +2078,7 @@ fn render_song_info(
     );
     let app_asb = app.clone();
     app_settings_btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_asb, ToolbarDropdown::AppSettings);
+        click_toggle_toolbar_dropdown(&app_asb, OverlayId::AppSettings);
     });
 
     let help_pill = app.borrow().help_ctrl.help_pill.clone();
@@ -2099,7 +2095,7 @@ fn render_song_info(
 
     let (recall_pill, recall_icon) = build_recall_pill(app);
     let (recall_drawer, recall_widgets) = build_recall_drawer(app);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Recall, &recall_pill, &recall_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::Recall, &recall_pill, &recall_drawer);
 
     let header_row = CenterBox::new();
     kit::add_class(&header_row, kit::UiClass::Header);
@@ -2216,12 +2212,7 @@ fn render_song_info(
             schedule_prefs_save(&app_rpe, false);
         }
     });
-    connect_dropdown_entry_focus_leave(
-        &rec_port_entry,
-        app,
-        ToolbarDropdown::AppSettings,
-        |_, _| {},
-    );
+    connect_dropdown_entry_focus_leave(&rec_port_entry, app, OverlayId::AppSettings, |_, _| {});
     settings_body.append(&rec_port_entry);
 
     #[cfg(windows)]
@@ -2273,12 +2264,7 @@ fn render_song_info(
                 schedule_prefs_save(&app_mp, false);
             }
         });
-        connect_dropdown_entry_focus_leave(
-            &midi_entry,
-            app,
-            ToolbarDropdown::AppSettings,
-            |_, _| {},
-        );
+        connect_dropdown_entry_focus_leave(&midi_entry, app, OverlayId::AppSettings, |_, _| {});
         settings_body.append(&midi_entry);
         settings_body.append(&midi_status_lbl);
     }
@@ -2402,7 +2388,7 @@ fn render_song_info(
     app_settings_drawer.append(&settings_scroll);
     wire_toolbar_dropdown_motion(
         app,
-        ToolbarDropdown::AppSettings,
+        OverlayId::AppSettings,
         &app_settings_btn,
         &app_settings_drawer,
     );
@@ -2496,7 +2482,11 @@ fn render_song_info(
     {
         let app_sc = app.clone();
         sheet_host.set_on_scrim_click(move || {
-            if app_sc.borrow().stem_modal_open {
+            if app_sc
+                .borrow()
+                .dropdowns
+                .is_open(OverlayId::SeparateAudioMixes)
+            {
                 close_stem_dialog(&app_sc);
                 return;
             }
@@ -2523,7 +2513,12 @@ fn render_song_info(
 
     // Mount CompactOverflow popover onto card_overlay
     if let Some(ov_drawer) = app.borrow().shell_ui.compact_overflow_drawer.clone() {
-        configure_floating_dropdown(&card_overlay, &ov_drawer, 236, DropdownAlign::Start);
+        configure_floating_dropdown(
+            &card_overlay,
+            &ov_drawer,
+            OverlayId::CompactOverflow.spec().width,
+            OverlayId::CompactOverflow.spec().align,
+        );
     }
 
     {
@@ -2543,13 +2538,11 @@ fn render_song_info(
         a.recall
             .attach_header_widgets(recall_pill, recall_icon, recall_drawer, recall_widgets);
     }
-    for &dd in ToolbarDropdown::ALL {
+    for &dd in OverlayId::TOOLBAR_POPOVERS {
         let drawer = toolbar_dropdown_widgets(&app.borrow(), dd).1;
         if let Some(d) = drawer {
             let spec = dd.spec();
-            if OverlayId::from_toolbar_dropdown(dd).tier()
-                == crate::toolbar_dropdowns::OverlayTier::Tier2Sheet
-            {
+            if dd.tier() == OverlayTier::Tier2Sheet {
                 d.set_halign(gtk_halign_for_dropdown(spec.align));
                 d.set_valign(Align::Start);
                 if spec.width > 0 {
@@ -2564,9 +2557,13 @@ fn render_song_info(
         }
     }
     // Mount floating sub-menus AFTER parent popovers so they stack above them in Z-order.
-    for sm in FloatingSubmenu::ALL {
+    for &sm in OverlayId::SUBMENUS {
         if let Some(menu) = floating_submenu_widgets(&app.borrow(), sm).1 {
-            configure_floating_dropdown(&card_overlay, &menu, 0, sm.parent().spec().align);
+            let align = sm
+                .parent()
+                .map(|p| p.spec().align)
+                .unwrap_or(sm.spec().align);
+            configure_floating_dropdown(&card_overlay, &menu, 0, align);
         }
     }
 
@@ -2788,7 +2785,7 @@ mod tests {
 
     #[test]
     fn test_edit_dropdown_extra_h_and_right_align_with_multi_row_semaphore() {
-        let spec = ToolbarDropdown::Edit.spec();
+        let spec = OverlayId::Edit.spec();
         let (min_h, max_h) = spec.scroll_bounds.expect("Edit scroll bounds");
         assert_eq!(spec.align, DropdownAlign::End);
         assert_eq!(edit_dropdown_extra_h(1, false), 100);
@@ -2859,7 +2856,7 @@ mod tests {
         assert_eq!(edit_set_actions_visibility(true, true), (true, true));
 
         // Edit dropdown stays right-aligned (DropdownAlign::End) at expanded multi-Preset heights with set bar
-        let spec = ToolbarDropdown::Edit.spec();
+        let spec = OverlayId::Edit.spec();
         let (min_h, max_h) = spec.scroll_bounds.expect("Edit scroll bounds");
         let extra_with_bar = edit_dropdown_extra_h(4, true);
         assert!(extra_with_bar > edit_dropdown_extra_h(4, false));

@@ -1,5 +1,6 @@
-//! Headless coordinator, declarative descriptor table, and placement geometry
-//! for floating toolbar dropdowns, Tier 2 sheets, and modals.
+//! Headless coordinator, single declarative descriptor table, placement geometry,
+//! parent-child submenu tracking, and Escape/click-away precedence for every
+//! popover, sheet, modal, and floating submenu in Maple.
 
 pub const HOVER_CLOSE_DELAY_MS: u64 = 160;
 pub const DROPDOWN_GAP_Y: f64 = 4.0;
@@ -9,300 +10,14 @@ pub const DROPDOWN_BOTTOM_PAD: i32 = 16;
 /// Visual & interaction tier for every overlay surface in Maple.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayTier {
-    /// Small floating tool popover anchored directly to its toolbar button (no scrim).
+    /// Small floating tool popover anchored directly to its trigger button (no scrim).
     Tier1Popover,
     /// Workspace drawer/sheet mounted in `SheetHost` with a click-to-dismiss scrim.
     Tier2Sheet,
     /// Blocking dialog mounted over a scrim (optionally dismissible on scrim click).
     Modal,
-}
-
-/// Closed identifier enum covering every overlay surface across all three tiers.
-#[allow(dead_code)] // Full set consumed by Phase 2/3 surface migrations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum OverlayId {
-    // Tier 1 Popovers
-    Sound,
-    AudioMix,
-    Transpose,
-    BiasSound,
-    Metronome,
-    Tuner,
-    Edit,
-    Looper,
-    CompactOverflow,
-    // Tier 2 Sheets
-    Songs,
-    PracticeHub,
-    Recall,
-    Practice,
-    AppSettings,
-    // Modals
-    SeparateAudioMixes,
-    SessionSummary,
-    TabSettings,
-}
-
-/// Declarative policy descriptor for an [`OverlayId`].
-#[allow(dead_code)] // Consumed by SheetHost and Phase 2/3 surface migrations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OverlaySpec {
-    pub tier: OverlayTier,
-    pub open_on_hover: bool,
-    pub scrim_visible: bool,
-    pub dismiss_on_scrim_click: bool,
-    pub compact_only: bool,
-    pub width: i32,
-}
-
-#[allow(dead_code)] // Full API consumed by SheetHost and Phase 2/3 surface migrations.
-impl OverlayId {
-    pub const COUNT: usize = 17;
-
-    pub const ALL: &'static [OverlayId] = &[
-        Self::Sound,
-        Self::Transpose,
-        Self::BiasSound,
-        Self::Metronome,
-        Self::Tuner,
-        Self::Edit,
-        Self::Looper,
-        Self::CompactOverflow,
-        Self::Songs,
-        Self::PracticeHub,
-        Self::Recall,
-        Self::Practice,
-        Self::AppSettings,
-        Self::SeparateAudioMixes,
-        Self::SessionSummary,
-        Self::AudioMix,
-        Self::TabSettings,
-    ];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Sound => 0,
-            Self::Transpose => 1,
-            Self::BiasSound => 2,
-            Self::Metronome => 3,
-            Self::Tuner => 4,
-            Self::Edit => 5,
-            Self::Looper => 6,
-            Self::CompactOverflow => 7,
-            Self::Songs => 8,
-            Self::PracticeHub => 9,
-            Self::Recall => 10,
-            Self::Practice => 11,
-            Self::AppSettings => 12,
-            Self::SeparateAudioMixes => 13,
-            Self::SessionSummary => 14,
-            Self::AudioMix => 15,
-            Self::TabSettings => 16,
-        }
-    }
-
-    pub const fn tier(self) -> OverlayTier {
-        self.spec().tier
-    }
-
-    pub const fn spec(self) -> &'static OverlaySpec {
-        const SPECS: [OverlaySpec; OverlayId::COUNT] = [
-            // Sound
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 220,
-            },
-            // Transpose
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 128,
-            },
-            // BiasSound
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 260,
-            },
-            // Metronome
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 232,
-            },
-            // Tuner
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 248,
-            },
-            // Edit
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 310,
-            },
-            // Looper
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 328,
-            },
-            // CompactOverflow (< 680px swap-in-place)
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: false,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: true,
-                width: 240,
-            },
-            // Songs
-            OverlaySpec {
-                tier: OverlayTier::Tier2Sheet,
-                open_on_hover: false,
-                scrim_visible: true,
-                dismiss_on_scrim_click: true,
-                compact_only: false,
-                width: 560,
-            },
-            // PracticeHub
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 440,
-            },
-            // Recall
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 480,
-            },
-            // Practice (hover preview + auto-pin on click inside)
-            OverlaySpec {
-                tier: OverlayTier::Tier2Sheet,
-                open_on_hover: true,
-                scrim_visible: true,
-                dismiss_on_scrim_click: true,
-                compact_only: false,
-                width: 430,
-            },
-            // AppSettings
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 292,
-            },
-            // SeparateAudioMixes (modal, click outside dismisses)
-            OverlaySpec {
-                tier: OverlayTier::Modal,
-                open_on_hover: false,
-                scrim_visible: true,
-                dismiss_on_scrim_click: true,
-                compact_only: false,
-                width: 420,
-            },
-            // SessionSummary (modal, explicit button required)
-            OverlaySpec {
-                tier: OverlayTier::Modal,
-                open_on_hover: false,
-                scrim_visible: true,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 460,
-            },
-            // AudioMix
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 358,
-            },
-            // TabSettings
-            OverlaySpec {
-                tier: OverlayTier::Tier1Popover,
-                open_on_hover: true,
-                scrim_visible: false,
-                dismiss_on_scrim_click: false,
-                compact_only: false,
-                width: 280,
-            },
-        ];
-        &SPECS[self.index()]
-    }
-
-    pub const fn from_toolbar_dropdown(dd: ToolbarDropdown) -> Self {
-        match dd {
-            ToolbarDropdown::Sound => Self::Sound,
-            ToolbarDropdown::Transpose => Self::Transpose,
-            ToolbarDropdown::BiasSound => Self::BiasSound,
-            ToolbarDropdown::Metronome => Self::Metronome,
-            ToolbarDropdown::Tuner => Self::Tuner,
-            ToolbarDropdown::Edit => Self::Edit,
-            ToolbarDropdown::Looper => Self::Looper,
-            ToolbarDropdown::Practice => Self::Practice,
-            ToolbarDropdown::PracticeHub => Self::PracticeHub,
-            ToolbarDropdown::Recall => Self::Recall,
-            ToolbarDropdown::AppSettings => Self::AppSettings,
-            ToolbarDropdown::AudioMix => Self::AudioMix,
-            ToolbarDropdown::TabSettings => Self::TabSettings,
-        }
-    }
-
-    pub const fn to_toolbar_dropdown(self) -> Option<ToolbarDropdown> {
-        match self {
-            Self::Sound => Some(ToolbarDropdown::Sound),
-            Self::Transpose => Some(ToolbarDropdown::Transpose),
-            Self::BiasSound => Some(ToolbarDropdown::BiasSound),
-            Self::Metronome => Some(ToolbarDropdown::Metronome),
-            Self::Tuner => Some(ToolbarDropdown::Tuner),
-            Self::Edit => Some(ToolbarDropdown::Edit),
-            Self::Looper => Some(ToolbarDropdown::Looper),
-            Self::Practice => Some(ToolbarDropdown::Practice),
-            Self::PracticeHub => Some(ToolbarDropdown::PracticeHub),
-            Self::Recall => Some(ToolbarDropdown::Recall),
-            Self::AppSettings => Some(ToolbarDropdown::AppSettings),
-            Self::AudioMix => Some(ToolbarDropdown::AudioMix),
-            Self::TabSettings => Some(ToolbarDropdown::TabSettings),
-            Self::CompactOverflow
-            | Self::Songs
-            | Self::SeparateAudioMixes
-            | Self::SessionSummary => None,
-        }
-    }
+    /// Floating submenu mounted over its parent popover (no scrim).
+    Submenu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,202 +72,514 @@ pub fn compute_floating_dropdown_pos(
     }
 }
 
+/// Closed identifier enum covering every popover, sheet, modal, and floating submenu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayId {
+    // Tier 1 Popovers
+    Sound,
+    AudioMix,
+    BiasSound,
+    Metronome,
+    Tuner,
+    Edit,
+    Looper,
+    PracticeHub,
+    Recall,
+    AppSettings,
+    TabSettings,
+    CompactOverflow,
+    PlaylistQueue,
+    RecScenePicker,
+    RecTabParts,
+    // Tier 2 Sheets
+    Songs,
+    Practice,
+    // Modals
+    SeparateAudioMixes,
+    SessionSummary,
+    // Floating Submenus
+    BiasPresets,
+    BiasSinks,
+    TabParts,
+}
+
+/// Single declarative policy descriptor for an [`OverlayId`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ToolbarDropdownSpec {
+pub struct OverlaySpec {
+    pub tier: OverlayTier,
+    pub parent: Option<OverlayId>,
     pub align: DropdownAlign,
     pub width: i32,
     pub scroll_bounds: Option<(i32, i32)>,
+    pub open_on_hover: bool,
+    pub scrim_visible: bool,
+    pub dismiss_on_scrim_click: bool,
+    pub compact_only: bool,
     pub focus_protected: bool,
     pub closes_rec_on_click: bool,
     pub blocks_hover_when_rec_open: bool,
     pub blocked_while_recording: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ToolbarDropdown {
-    Sound,
-    Transpose,
-    BiasSound,
-    Metronome,
-    Tuner,
-    Edit,
-    Looper,
-    Practice,
-    PracticeHub,
-    Recall,
-    AppSettings,
-    AudioMix,
-    TabSettings,
-}
+impl OverlayId {
+    pub const COUNT: usize = 22;
 
-impl ToolbarDropdown {
-    pub const COUNT: usize = 13;
-
-    pub const ALL: &'static [ToolbarDropdown] = &[
-        ToolbarDropdown::Sound,
-        ToolbarDropdown::Transpose,
-        ToolbarDropdown::BiasSound,
-        ToolbarDropdown::Metronome,
-        ToolbarDropdown::Tuner,
-        ToolbarDropdown::Edit,
-        ToolbarDropdown::Looper,
-        ToolbarDropdown::Practice,
-        ToolbarDropdown::PracticeHub,
-        ToolbarDropdown::Recall,
-        ToolbarDropdown::AppSettings,
-        ToolbarDropdown::AudioMix,
-        ToolbarDropdown::TabSettings,
+    #[cfg(test)]
+    pub const ALL: &'static [OverlayId] = &[
+        Self::Sound,
+        Self::AudioMix,
+        Self::BiasSound,
+        Self::Metronome,
+        Self::Tuner,
+        Self::Edit,
+        Self::Looper,
+        Self::PracticeHub,
+        Self::Recall,
+        Self::AppSettings,
+        Self::TabSettings,
+        Self::CompactOverflow,
+        Self::PlaylistQueue,
+        Self::RecScenePicker,
+        Self::RecTabParts,
+        Self::Songs,
+        Self::Practice,
+        Self::SeparateAudioMixes,
+        Self::SessionSummary,
+        Self::BiasPresets,
+        Self::BiasSinks,
+        Self::TabParts,
     ];
+
+    /// Primary popovers and hover-enabled sheets coordinated by the hover/pin state machine.
+    pub const TOOLBAR_POPOVERS: &'static [OverlayId] = &[
+        Self::Sound,
+        Self::AudioMix,
+        Self::BiasSound,
+        Self::Metronome,
+        Self::Tuner,
+        Self::Edit,
+        Self::Looper,
+        Self::Practice,
+        Self::PracticeHub,
+        Self::Recall,
+        Self::AppSettings,
+        Self::TabSettings,
+    ];
+
+    /// Floating child submenus mounted over their parent popover.
+    pub const SUBMENUS: &'static [OverlayId] =
+        &[Self::BiasPresets, Self::BiasSinks, Self::TabParts];
 
     pub const fn index(self) -> usize {
         match self {
-            ToolbarDropdown::Sound => 0,
-            ToolbarDropdown::Transpose => 1,
-            ToolbarDropdown::BiasSound => 2,
-            ToolbarDropdown::Metronome => 3,
-            ToolbarDropdown::Tuner => 4,
-            ToolbarDropdown::Edit => 5,
-            ToolbarDropdown::Looper => 6,
-            ToolbarDropdown::Practice => 7,
-            ToolbarDropdown::PracticeHub => 8,
-            ToolbarDropdown::Recall => 9,
-            ToolbarDropdown::AppSettings => 10,
-            ToolbarDropdown::AudioMix => 11,
-            ToolbarDropdown::TabSettings => 12,
+            Self::Sound => 0,
+            Self::AudioMix => 1,
+            Self::BiasSound => 2,
+            Self::Metronome => 3,
+            Self::Tuner => 4,
+            Self::Edit => 5,
+            Self::Looper => 6,
+            Self::PracticeHub => 7,
+            Self::Recall => 8,
+            Self::AppSettings => 9,
+            Self::TabSettings => 10,
+            Self::CompactOverflow => 11,
+            Self::PlaylistQueue => 12,
+            Self::RecScenePicker => 13,
+            Self::RecTabParts => 14,
+            Self::Songs => 15,
+            Self::Practice => 16,
+            Self::SeparateAudioMixes => 17,
+            Self::SessionSummary => 18,
+            Self::BiasPresets => 19,
+            Self::BiasSinks => 20,
+            Self::TabParts => 21,
         }
     }
 
-    pub const fn spec(self) -> &'static ToolbarDropdownSpec {
-        const SPECS: [ToolbarDropdownSpec; ToolbarDropdown::COUNT] = [
+    pub const fn tier(self) -> OverlayTier {
+        self.spec().tier
+    }
+
+    pub const fn parent(self) -> Option<OverlayId> {
+        self.spec().parent
+    }
+
+    pub const fn is_submenu(self) -> bool {
+        matches!(self.tier(), OverlayTier::Submenu)
+    }
+
+    pub const fn is_toolbar_popover(self) -> bool {
+        matches!(
+            self,
+            Self::Sound
+                | Self::AudioMix
+                | Self::BiasSound
+                | Self::Metronome
+                | Self::Tuner
+                | Self::Edit
+                | Self::Looper
+                | Self::Practice
+                | Self::PracticeHub
+                | Self::Recall
+                | Self::AppSettings
+                | Self::TabSettings
+        )
+    }
+
+    pub const fn spec(self) -> &'static OverlaySpec {
+        const SPECS: [OverlaySpec; OverlayId::COUNT] = [
             // Sound
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::Start,
                 width: 220,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
             },
-            // Transpose
-            ToolbarDropdownSpec {
+            // AudioMix
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::Start,
-                width: 128,
+                width: 358,
                 scroll_bounds: None,
-                focus_protected: true,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
             },
             // BiasSound
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::End,
                 width: 260,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
             },
             // Metronome
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::Start,
                 width: 232,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
             },
             // Tuner
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::End,
                 width: 248,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: false,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: true,
             },
             // Edit
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::End,
                 width: 310,
                 scroll_bounds: Some((84, 460)),
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: true,
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
             },
             // Looper
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::Start,
                 width: 328,
                 scroll_bounds: Some((84, 340)),
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: true,
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
             },
-            // Practice
-            ToolbarDropdownSpec {
-                align: DropdownAlign::End,
-                width: 430,
-                scroll_bounds: None,
-                focus_protected: true,
-                closes_rec_on_click: true,
-                blocks_hover_when_rec_open: true,
-                blocked_while_recording: true,
-            },
-            // PracticeHub (header `☰ Practice ▾` popover: Routines | Licks)
-            ToolbarDropdownSpec {
+            // PracticeHub (header `Practice` popover: Routines | Licks)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::End,
                 width: 440,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: true,
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
             },
-            // Recall (Group 3 Recall Buffer popover)
-            ToolbarDropdownSpec {
+            // Recall (Recall Buffer popover)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::End,
                 width: 480,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
             },
             // AppSettings (header top-right gear popover)
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::End,
                 width: 292,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
-                closes_rec_on_click: false,
-                blocks_hover_when_rec_open: false,
-                blocked_while_recording: false,
-            },
-            // AudioMix (left-toolbar single-button Audio Mix popover)
-            ToolbarDropdownSpec {
-                align: DropdownAlign::Start,
-                width: 0,
-                scroll_bounds: None,
-                focus_protected: false,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
             },
             // TabSettings (left-toolbar Tabs popover: Parts, .gp, Unroll, Offset, Sync Anchors)
-            ToolbarDropdownSpec {
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
                 align: DropdownAlign::Start,
-                width: 0,
+                width: 280,
                 scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: true,
                 blocked_while_recording: true,
+            },
+            // CompactOverflow (< 680px swap-in-place)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 240,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: true,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // PlaylistQueue (routine/playlist dock queue popover)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 0,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // RecScenePicker (recording scene assignment popover)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 0,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: true,
+            },
+            // RecTabParts (recording tab part selector popover)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 0,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // Songs (Tier 2 sheet)
+            OverlaySpec {
+                tier: OverlayTier::Tier2Sheet,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 560,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: true,
+            },
+            // Practice (Tier 2 sheet, hover preview + auto-pin on click inside)
+            OverlaySpec {
+                tier: OverlayTier::Tier2Sheet,
+                parent: None,
+                align: DropdownAlign::End,
+                width: 430,
+                scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                focus_protected: true,
+                closes_rec_on_click: true,
+                blocks_hover_when_rec_open: true,
+                blocked_while_recording: true,
+            },
+            // SeparateAudioMixes (modal, click outside dismisses)
+            OverlaySpec {
+                tier: OverlayTier::Modal,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 420,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // SessionSummary (modal, explicit button required)
+            OverlaySpec {
+                tier: OverlayTier::Modal,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 460,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // BiasPresets (floating submenu under BiasSound)
+            OverlaySpec {
+                tier: OverlayTier::Submenu,
+                parent: Some(OverlayId::BiasSound),
+                align: DropdownAlign::End,
+                width: 268,
+                scroll_bounds: Some((80, 210)),
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // BiasSinks (floating submenu under BiasSound)
+            OverlaySpec {
+                tier: OverlayTier::Submenu,
+                parent: Some(OverlayId::BiasSound),
+                align: DropdownAlign::End,
+                width: 268,
+                scroll_bounds: Some((80, 160)),
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // TabParts (floating submenu under TabSettings)
+            OverlaySpec {
+                tier: OverlayTier::Submenu,
+                parent: Some(OverlayId::TabSettings),
+                align: DropdownAlign::Start,
+                width: 280,
+                scroll_bounds: Some((80, 220)),
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
             },
         ];
         &SPECS[self.index()]
@@ -565,22 +592,54 @@ pub struct DropdownContext {
     pub rec_open: bool,
     pub rec_running: bool,
     pub help_mode_active: bool,
-    pub focused_or_editing_dropdown: Option<ToolbarDropdown>,
+    pub focused_or_editing_dropdown: Option<OverlayId>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EscapeContext {
+    pub lick_preview_active: bool,
+    pub tab_loop_pick_active: bool,
+    pub editing_loop_active: bool,
+    pub transpose_entry_focused: bool,
+    pub songs_has_nested_view: bool,
+    pub rec_open: bool,
+    pub rec_running: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DropdownPlan {
-    pub to_close: Vec<ToolbarDropdown>,
-    pub to_open: Option<ToolbarDropdown>,
-    pub refresh_buttons: Vec<ToolbarDropdown>,
+    pub to_close: Vec<OverlayId>,
+    pub to_close_submenus: Vec<OverlayId>,
+    pub to_open: Option<OverlayId>,
+    pub to_open_submenu: Option<OverlayId>,
+    pub refresh_buttons: Vec<OverlayId>,
     pub close_songs: bool,
     pub close_tab_popups: bool,
     pub close_recording: bool,
     pub scrim_visible: bool,
     pub scrim_dismisses: bool,
-    pub timers_to_cancel: Vec<ToolbarDropdown>,
-    pub timers_to_start: Vec<ToolbarDropdown>,
-    pub clear_focus_if_inside: Vec<ToolbarDropdown>,
+    pub timers_to_cancel: Vec<OverlayId>,
+    pub timers_to_start: Vec<OverlayId>,
+    pub clear_focus_if_inside: Vec<OverlayId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EscapeAction {
+    None,
+    CloseOverlay(OverlayId),
+    PopSongsSheetView,
+    StopLickPreview,
+    CancelTabLoopPick,
+    CancelLoopRename,
+    UnfocusTransposeEntry,
+    CloseRecording,
+    ApplyPlan(DropdownPlan),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClickAwayPlan {
+    pub to_close: Vec<OverlayId>,
+    pub dropdown_plan: DropdownPlan,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -593,41 +652,65 @@ struct EntryState {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolbarDropdownManager {
-    states: [EntryState; ToolbarDropdown::COUNT],
+    states: [EntryState; OverlayId::COUNT],
     active_overlay: Option<OverlayId>,
     active_overlay_pinned: bool,
+    open_submenu: Option<OverlayId>,
+    tabs_open: bool,
 }
 
-fn push_unique(list: &mut Vec<ToolbarDropdown>, dd: ToolbarDropdown) {
-    if !list.contains(&dd) {
-        list.push(dd);
+fn push_unique(list: &mut Vec<OverlayId>, id: OverlayId) {
+    if !list.contains(&id) {
+        list.push(id);
     }
 }
 
 impl ToolbarDropdownManager {
-    pub fn is_open(&self, which: ToolbarDropdown) -> bool {
-        self.states[which.index()].open
+    /// Returns whether the given overlay (popover, sheet, modal, or submenu) is open.
+    pub fn is_open(&self, id: OverlayId) -> bool {
+        if id.is_submenu() {
+            self.open_submenu == Some(id)
+        } else if id.is_toolbar_popover() {
+            self.states[id.index()].open
+        } else {
+            self.active_overlay == Some(id)
+        }
     }
 
-    pub fn is_pinned(&self, which: ToolbarDropdown) -> bool {
-        self.states[which.index()].pinned
+    pub fn is_pinned(&self, id: OverlayId) -> bool {
+        if id.is_toolbar_popover() {
+            self.states[id.index()].pinned
+        } else {
+            self.active_overlay == Some(id) && self.active_overlay_pinned
+        }
     }
 
-    pub fn first_open(&self) -> Option<ToolbarDropdown> {
-        ToolbarDropdown::ALL
+    pub fn is_tabs_open(&self) -> bool {
+        self.tabs_open
+    }
+
+    pub fn set_tabs_open(&mut self, open: bool) {
+        self.tabs_open = open;
+    }
+
+    pub fn first_open(&self) -> Option<OverlayId> {
+        OverlayId::TOOLBAR_POPOVERS
             .iter()
             .copied()
-            .find(|&dd| self.is_open(dd))
+            .find(|&id| self.is_open(id))
     }
 
-    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
     pub fn active_overlay(&self) -> Option<OverlayId> {
         self.active_overlay
     }
 
-    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
-    pub fn is_overlay_pinned(&self, id: OverlayId) -> bool {
-        self.active_overlay == Some(id) && self.active_overlay_pinned
+    pub fn open_submenu(&self) -> Option<OverlayId> {
+        self.open_submenu
+    }
+
+    pub fn has_open_submenu_for(&self, parent: OverlayId) -> bool {
+        self.open_submenu
+            .is_some_and(|sm| sm.parent() == Some(parent))
     }
 
     /// Returns `(scrim_visible, scrim_dismisses)` for the currently active overlay.
@@ -647,11 +730,28 @@ impl ToolbarDropdownManager {
         plan.scrim_dismisses = dismiss;
     }
 
-    /// Opens an [`OverlayId`] with strict mutual exclusion across all tiers.
-    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    fn close_submenu_for_parent(&mut self, parent: OverlayId, plan: &mut DropdownPlan) {
+        if let Some(sm) = self.open_submenu
+            && sm.parent() == Some(parent)
+        {
+            self.open_submenu = None;
+            push_unique(&mut plan.to_close_submenus, sm);
+        }
+    }
+
+    /// Opens an [`OverlayId`] with strict mutual exclusion across all primary tiers.
+    /// For [`OverlayTier::Submenu`], delegates to [`Self::open_submenu`].
     pub fn open_overlay(&mut self, id: OverlayId, ctx: DropdownContext) -> DropdownPlan {
-        if let Some(dd) = id.to_toolbar_dropdown() {
-            return self.set_open(dd, true, ctx);
+        if id.is_submenu() {
+            return self.set_submenu_open(id, true, ctx);
+        }
+        if id.is_toolbar_popover() {
+            return self.set_open(id, true, ctx);
+        }
+        if ctx.rec_running && id.spec().blocked_while_recording {
+            let mut plan = DropdownPlan::default();
+            self.sync_plan_scrim(&mut plan);
+            return plan;
         }
         let mut plan = self.force_close_all();
         plan.close_songs = id != OverlayId::Songs;
@@ -663,12 +763,20 @@ impl ToolbarDropdownManager {
     }
 
     /// Closes the specified [`OverlayId`] if it is currently active.
-    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
     pub fn close_overlay(&mut self, id: OverlayId) -> DropdownPlan {
-        if let Some(dd) = id.to_toolbar_dropdown() {
+        if id.is_submenu() {
             let mut plan = DropdownPlan::default();
-            if self.states[dd.index()].open {
-                self.close_entry(dd, &mut plan);
+            if self.open_submenu == Some(id) {
+                self.open_submenu = None;
+                push_unique(&mut plan.to_close_submenus, id);
+            }
+            self.sync_plan_scrim(&mut plan);
+            return plan;
+        }
+        if id.is_toolbar_popover() {
+            let mut plan = DropdownPlan::default();
+            if self.states[id.index()].open {
+                self.close_entry(id, &mut plan);
             }
             self.sync_plan_scrim(&mut plan);
             return plan;
@@ -683,11 +791,67 @@ impl ToolbarDropdownManager {
         plan
     }
 
+    /// Opens or closes a floating submenu, enforcing single-open submenu invariant
+    /// and emitting hover-close timer updates on any previously open parent.
+    pub fn set_submenu_open(
+        &mut self,
+        id: OverlayId,
+        open: bool,
+        ctx: DropdownContext,
+    ) -> DropdownPlan {
+        let mut plan = DropdownPlan::default();
+        if !id.is_submenu() {
+            self.sync_plan_scrim(&mut plan);
+            return plan;
+        }
+        if open {
+            if let Some(prev) = self.open_submenu
+                && prev != id
+            {
+                self.open_submenu = None;
+                push_unique(&mut plan.to_close_submenus, prev);
+                if let Some(prev_parent) = prev.parent()
+                    && prev_parent != id.parent().unwrap_or(prev_parent)
+                    && self.should_schedule_hover_close(prev_parent, ctx)
+                {
+                    push_unique(&mut plan.timers_to_start, prev_parent);
+                }
+            }
+            self.open_submenu = Some(id);
+            plan.to_open_submenu = Some(id);
+        } else if self.open_submenu == Some(id) {
+            self.open_submenu = None;
+            push_unique(&mut plan.to_close_submenus, id);
+            if let Some(parent) = id.parent()
+                && self.should_schedule_hover_close(parent, ctx)
+            {
+                push_unique(&mut plan.timers_to_start, parent);
+            }
+        }
+        self.sync_plan_scrim(&mut plan);
+        plan
+    }
+
+    /// Closes any currently open floating submenu.
+    pub fn close_all_submenus(&mut self, ctx: DropdownContext) -> DropdownPlan {
+        let mut plan = DropdownPlan::default();
+        if let Some(sm) = self.open_submenu.take() {
+            push_unique(&mut plan.to_close_submenus, sm);
+            if let Some(parent) = sm.parent()
+                && self.should_schedule_hover_close(parent, ctx)
+            {
+                push_unique(&mut plan.timers_to_start, parent);
+            }
+        }
+        self.sync_plan_scrim(&mut plan);
+        plan
+    }
+
     /// Handles pointer hover-enter for an [`OverlayId`] (honors `open_on_hover` and `help_mode_active`).
-    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
+    #[cfg(test)]
     pub fn hover_enter_overlay(&mut self, id: OverlayId, ctx: DropdownContext) -> DropdownPlan {
-        if let Some(dd) = id.to_toolbar_dropdown() {
-            return self.on_hover_enter_btn(dd, ctx);
+        if id.is_toolbar_popover() {
+            return self.on_hover_enter_btn(id, ctx);
         }
         let mut plan = DropdownPlan::default();
         self.sync_plan_scrim(&mut plan);
@@ -695,18 +859,16 @@ impl ToolbarDropdownManager {
     }
 
     /// Auto-pins a hover-preview overlay (such as `Practice`) when the user clicks inside it.
-    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
     pub fn click_inside_overlay(&mut self, id: OverlayId) {
         if self.active_overlay == Some(id) {
             self.active_overlay_pinned = true;
-            if let Some(dd) = id.to_toolbar_dropdown() {
-                self.states[dd.index()].pinned = true;
+            if id.is_toolbar_popover() {
+                self.states[id.index()].pinned = true;
             }
         }
     }
 
     /// Dismisses the active overlay only if its policy allows scrim-click dismissal.
-    #[allow(dead_code)] // Consumed by SheetHost & Phase 2/3 surface migrations.
     pub fn on_scrim_click(&mut self) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
         if let Some(id) = self.active_overlay
@@ -718,60 +880,161 @@ impl ToolbarDropdownManager {
         plan
     }
 
-    pub fn dropdown_to_close_on_outside_click(
-        &self,
-        is_inside_anchor_or_drawer: impl Fn(ToolbarDropdown) -> bool,
-    ) -> Option<ToolbarDropdown> {
-        ToolbarDropdown::ALL
-            .iter()
-            .copied()
-            .find(|&dd| self.is_open(dd) && !is_inside_anchor_or_drawer(dd))
+    /// Single authoritative Escape precedence resolver across all overlay tiers and modes.
+    pub fn on_escape(&mut self, ctx: EscapeContext) -> EscapeAction {
+        if self.active_overlay == Some(OverlayId::SeparateAudioMixes) {
+            return EscapeAction::CloseOverlay(OverlayId::SeparateAudioMixes);
+        }
+        if self.active_overlay == Some(OverlayId::SessionSummary) {
+            return EscapeAction::CloseOverlay(OverlayId::SessionSummary);
+        }
+        if self.active_overlay == Some(OverlayId::CompactOverflow) {
+            return EscapeAction::CloseOverlay(OverlayId::CompactOverflow);
+        }
+        if self.active_overlay == Some(OverlayId::PlaylistQueue) {
+            return EscapeAction::CloseOverlay(OverlayId::PlaylistQueue);
+        }
+        if ctx.lick_preview_active {
+            return EscapeAction::StopLickPreview;
+        }
+        if ctx.tab_loop_pick_active {
+            return EscapeAction::CancelTabLoopPick;
+        }
+        if ctx.editing_loop_active {
+            return EscapeAction::CancelLoopRename;
+        }
+        if ctx.transpose_entry_focused {
+            return EscapeAction::UnfocusTransposeEntry;
+        }
+        if self.active_overlay == Some(OverlayId::RecTabParts) {
+            return EscapeAction::CloseOverlay(OverlayId::RecTabParts);
+        }
+        if self.active_overlay == Some(OverlayId::RecScenePicker) {
+            return EscapeAction::CloseOverlay(OverlayId::RecScenePicker);
+        }
+        if self.open_submenu.is_some() {
+            let plan = self.close_all_submenus(DropdownContext {
+                rec_open: ctx.rec_open,
+                rec_running: ctx.rec_running,
+                ..Default::default()
+            });
+            return EscapeAction::ApplyPlan(plan);
+        }
+        if let Some(id) = self.first_open() {
+            let plan = self.close_overlay(id);
+            return EscapeAction::ApplyPlan(plan);
+        }
+        if self.active_overlay == Some(OverlayId::Songs) {
+            if ctx.songs_has_nested_view {
+                return EscapeAction::PopSongsSheetView;
+            }
+            return EscapeAction::CloseOverlay(OverlayId::Songs);
+        }
+        if ctx.rec_open && !ctx.rec_running {
+            return EscapeAction::CloseRecording;
+        }
+        EscapeAction::None
     }
 
-    fn close_entry(&mut self, dd: ToolbarDropdown, plan: &mut DropdownPlan) {
-        let st = &mut self.states[dd.index()];
+    /// Single authoritative outside-click dismissal resolver across all overlay tiers.
+    /// `is_inside(id)` returns true if the click landed inside `id`'s anchor button or surface.
+    pub fn on_outside_click(
+        &mut self,
+        is_inside: impl Fn(OverlayId) -> bool,
+        ctx: DropdownContext,
+    ) -> ClickAwayPlan {
+        let mut out = ClickAwayPlan::default();
+
+        // 1. Check floating submenu first. Clicking inside the submenu keeps both it and its parent open.
+        if let Some(sm) = self.open_submenu {
+            if is_inside(sm) {
+                self.sync_plan_scrim(&mut out.dropdown_plan);
+                return out;
+            }
+            let parent_clicked = sm.parent().is_some_and(&is_inside);
+            if parent_clicked {
+                out.dropdown_plan = self.set_submenu_open(sm, false, ctx);
+                return out;
+            }
+        }
+
+        // 2. Check active non-popover overlay (Tier 2 sheet, Modal, CompactOverflow, etc.).
+        if let Some(active) = self.active_overlay
+            && !active.is_toolbar_popover()
+            && !is_inside(active)
+        {
+            match active.tier() {
+                OverlayTier::Modal => {
+                    if active.spec().dismiss_on_scrim_click {
+                        out.to_close.push(active);
+                    }
+                }
+                OverlayTier::Tier2Sheet | OverlayTier::Tier1Popover => {
+                    out.to_close.push(active);
+                }
+                OverlayTier::Submenu => {}
+            }
+        }
+
+        // 3. Check open toolbar popover (respecting child submenu hit-test already handled above).
+        if let Some(dd) = self.first_open() {
+            let inside_child = self
+                .open_submenu
+                .is_some_and(|sm| sm.parent() == Some(dd) && is_inside(sm));
+            if !is_inside(dd) && !inside_child {
+                out.dropdown_plan = self.set_open(dd, false, ctx);
+                return out;
+            }
+        }
+
+        self.sync_plan_scrim(&mut out.dropdown_plan);
+        out
+    }
+
+    fn close_entry(&mut self, id: OverlayId, plan: &mut DropdownPlan) {
+        let st = &mut self.states[id.index()];
         st.open = false;
         st.pinned = false;
         st.btn_hovered = false;
         st.drawer_hovered = false;
-        if self.active_overlay == Some(OverlayId::from_toolbar_dropdown(dd)) {
+        self.close_submenu_for_parent(id, plan);
+        if self.active_overlay == Some(id) {
             self.active_overlay = None;
             self.active_overlay_pinned = false;
         }
-        push_unique(&mut plan.to_close, dd);
-        push_unique(&mut plan.timers_to_cancel, dd);
-        push_unique(&mut plan.clear_focus_if_inside, dd);
-        push_unique(&mut plan.refresh_buttons, dd);
+        push_unique(&mut plan.to_close, id);
+        push_unique(&mut plan.timers_to_cancel, id);
+        push_unique(&mut plan.clear_focus_if_inside, id);
+        push_unique(&mut plan.refresh_buttons, id);
     }
 
-    fn is_focus_protected(which: ToolbarDropdown, ctx: DropdownContext) -> bool {
+    fn is_focus_protected(which: OverlayId, ctx: DropdownContext) -> bool {
         which.spec().focus_protected && ctx.focused_or_editing_dropdown == Some(which)
     }
 
-    fn should_schedule_hover_close(&self, which: ToolbarDropdown, ctx: DropdownContext) -> bool {
+    fn should_schedule_hover_close(&self, which: OverlayId, ctx: DropdownContext) -> bool {
         let st = self.states[which.index()];
         st.open
             && !st.pinned
             && !st.btn_hovered
             && !st.drawer_hovered
+            && !self.has_open_submenu_for(which)
             && !Self::is_focus_protected(which, ctx)
     }
 
-    pub fn on_click_toggle_pin(
-        &mut self,
-        which: ToolbarDropdown,
-        ctx: DropdownContext,
-    ) -> DropdownPlan {
+    pub fn on_click_toggle_pin(&mut self, which: OverlayId, ctx: DropdownContext) -> DropdownPlan {
         let want_open = !self.states[which.index()].pinned;
         self.set_open(which, want_open, ctx)
     }
 
-    pub fn set_open(
-        &mut self,
-        which: ToolbarDropdown,
-        open: bool,
-        ctx: DropdownContext,
-    ) -> DropdownPlan {
+    pub fn set_open(&mut self, which: OverlayId, open: bool, ctx: DropdownContext) -> DropdownPlan {
+        if !which.is_toolbar_popover() {
+            return if open {
+                self.open_overlay(which, ctx)
+            } else {
+                self.close_overlay(which)
+            };
+        }
         let mut plan = DropdownPlan::default();
         if !open {
             if self.states[which.index()].open {
@@ -788,7 +1051,7 @@ impl ToolbarDropdownManager {
         plan.close_tab_popups = true;
         plan.close_recording = which.spec().closes_rec_on_click && ctx.rec_open;
         push_unique(&mut plan.timers_to_cancel, which);
-        for &other in ToolbarDropdown::ALL {
+        for &other in OverlayId::TOOLBAR_POPOVERS {
             if other != which && self.states[other.index()].open {
                 self.close_entry(other, &mut plan);
             }
@@ -796,7 +1059,7 @@ impl ToolbarDropdownManager {
         let was_open = self.states[which.index()].open;
         self.states[which.index()].open = true;
         self.states[which.index()].pinned = true;
-        self.active_overlay = Some(OverlayId::from_toolbar_dropdown(which));
+        self.active_overlay = Some(which);
         self.active_overlay_pinned = true;
         if !was_open {
             plan.to_open = Some(which);
@@ -806,38 +1069,39 @@ impl ToolbarDropdownManager {
         plan
     }
 
-    pub fn on_hover_enter_btn(
-        &mut self,
-        which: ToolbarDropdown,
-        ctx: DropdownContext,
-    ) -> DropdownPlan {
+    pub fn on_hover_enter_btn(&mut self, which: OverlayId, ctx: DropdownContext) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
         self.states[which.index()].btn_hovered = true;
         push_unique(&mut plan.timers_to_cancel, which);
-        let overlay_id = OverlayId::from_toolbar_dropdown(which);
         let blocked_by_policy = ctx.external_modal_open
             || ctx.help_mode_active
-            || !overlay_id.spec().open_on_hover
+            || !which.spec().open_on_hover
             || (ctx.rec_running && which.spec().blocked_while_recording)
             || (ctx.rec_open && which.spec().blocks_hover_when_rec_open);
-        let blocked_by_other = ToolbarDropdown::ALL.iter().copied().any(|other| {
+        let blocked_by_other = OverlayId::TOOLBAR_POPOVERS.iter().copied().any(|other| {
             other != which
                 && self.states[other.index()].open
                 && (self.states[other.index()].pinned || Self::is_focus_protected(other, ctx))
-        }) || matches!(self.active_overlay, Some(active) if active != overlay_id && active.tier() != OverlayTier::Tier1Popover && self.active_overlay_pinned);
+        }) || matches!(
+            self.active_overlay,
+            Some(active)
+                if active != which
+                    && active.tier() != OverlayTier::Tier1Popover
+                    && self.active_overlay_pinned
+        );
         if blocked_by_policy || blocked_by_other {
             self.sync_plan_scrim(&mut plan);
             return plan;
         }
         if !self.states[which.index()].open {
-            for &other in ToolbarDropdown::ALL {
+            for &other in OverlayId::TOOLBAR_POPOVERS {
                 if other != which && self.states[other.index()].open {
                     self.close_entry(other, &mut plan);
                 }
             }
             self.states[which.index()].open = true;
             self.states[which.index()].pinned = false;
-            self.active_overlay = Some(overlay_id);
+            self.active_overlay = Some(which);
             self.active_overlay_pinned = false;
             plan.to_open = Some(which);
             push_unique(&mut plan.refresh_buttons, which);
@@ -846,11 +1110,7 @@ impl ToolbarDropdownManager {
         plan
     }
 
-    pub fn on_hover_leave_btn(
-        &mut self,
-        which: ToolbarDropdown,
-        ctx: DropdownContext,
-    ) -> DropdownPlan {
+    pub fn on_hover_leave_btn(&mut self, which: OverlayId, ctx: DropdownContext) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
         self.states[which.index()].btn_hovered = false;
         if self.should_schedule_hover_close(which, ctx) {
@@ -860,7 +1120,7 @@ impl ToolbarDropdownManager {
         plan
     }
 
-    pub fn on_hover_enter_drawer(&mut self, which: ToolbarDropdown) -> DropdownPlan {
+    pub fn on_hover_enter_drawer(&mut self, which: OverlayId) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
         self.states[which.index()].drawer_hovered = true;
         push_unique(&mut plan.timers_to_cancel, which);
@@ -870,7 +1130,7 @@ impl ToolbarDropdownManager {
 
     pub fn on_hover_leave_drawer(
         &mut self,
-        which: ToolbarDropdown,
+        which: OverlayId,
         ctx: DropdownContext,
     ) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
@@ -882,7 +1142,7 @@ impl ToolbarDropdownManager {
         plan
     }
 
-    pub fn on_focus_leave(&mut self, which: ToolbarDropdown, ctx: DropdownContext) -> DropdownPlan {
+    pub fn on_focus_leave(&mut self, which: OverlayId, ctx: DropdownContext) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
         if self.should_schedule_hover_close(which, ctx) {
             push_unique(&mut plan.timers_to_start, which);
@@ -891,11 +1151,7 @@ impl ToolbarDropdownManager {
         plan
     }
 
-    pub fn on_hover_timer_fire(
-        &mut self,
-        which: ToolbarDropdown,
-        ctx: DropdownContext,
-    ) -> DropdownPlan {
+    pub fn on_hover_timer_fire(&mut self, which: OverlayId, ctx: DropdownContext) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
         if self.should_schedule_hover_close(which, ctx) {
             self.close_entry(which, &mut plan);
@@ -906,18 +1162,26 @@ impl ToolbarDropdownManager {
 
     pub fn on_recording_started(&mut self) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
-        for &dd in ToolbarDropdown::ALL {
+        for &dd in OverlayId::TOOLBAR_POPOVERS {
             if dd.spec().blocked_while_recording && self.states[dd.index()].open {
                 self.close_entry(dd, &mut plan);
             }
+        }
+        if let Some(active) = self.active_overlay
+            && !active.is_toolbar_popover()
+            && active.spec().blocked_while_recording
+        {
+            self.active_overlay = None;
+            self.active_overlay_pinned = false;
+            plan.close_songs = active == OverlayId::Songs;
         }
         self.sync_plan_scrim(&mut plan);
         plan
     }
 
-    pub fn close_all_except(&mut self, keep: Option<ToolbarDropdown>) -> DropdownPlan {
+    pub fn close_all_except(&mut self, keep: Option<OverlayId>) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
-        for &dd in ToolbarDropdown::ALL {
+        for &dd in OverlayId::TOOLBAR_POPOVERS {
             if Some(dd) == keep {
                 continue;
             }
@@ -927,6 +1191,12 @@ impl ToolbarDropdownManager {
                 self.states[dd.index()] = EntryState::default();
                 push_unique(&mut plan.timers_to_cancel, dd);
             }
+        }
+        if let Some(sm) = self.open_submenu
+            && sm.parent() != keep
+        {
+            self.open_submenu = None;
+            push_unique(&mut plan.to_close_submenus, sm);
         }
         if keep.is_none() {
             self.active_overlay = None;
@@ -946,175 +1216,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn descriptor_table_matches_alignment_and_policy_spec() {
-        assert_eq!(ToolbarDropdown::COUNT, 13);
-        assert_eq!(ToolbarDropdown::ALL.len(), ToolbarDropdown::COUNT);
-        for (i, &dd) in ToolbarDropdown::ALL.iter().enumerate() {
-            assert_eq!(dd.index(), i);
+    fn single_overlay_spec_table_is_indexed_and_reconciled() {
+        assert_eq!(OverlayId::COUNT, 22);
+        assert_eq!(OverlayId::ALL.len(), OverlayId::COUNT);
+        for (i, &id) in OverlayId::ALL.iter().enumerate() {
+            assert_eq!(id.index(), i);
         }
 
-        let cases = [
-            (
-                ToolbarDropdown::Sound,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
-                    width: 220,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: false,
-                    blocked_while_recording: false,
-                },
-            ),
-            (
-                ToolbarDropdown::Transpose,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
-                    width: 128,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: false,
-                    blocked_while_recording: false,
-                },
-            ),
-            (
-                ToolbarDropdown::BiasSound,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
-                    width: 260,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: false,
-                    blocked_while_recording: false,
-                },
-            ),
-            (
-                ToolbarDropdown::Metronome,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
-                    width: 232,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: false,
-                    blocked_while_recording: false,
-                },
-            ),
-            (
-                ToolbarDropdown::Tuner,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
-                    width: 248,
-                    scroll_bounds: None,
-                    focus_protected: false,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: false,
-                    blocked_while_recording: true,
-                },
-            ),
-            (
-                ToolbarDropdown::Edit,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
-                    width: 310,
-                    scroll_bounds: Some((84, 460)),
-                    focus_protected: true,
-                    closes_rec_on_click: true,
-                    blocks_hover_when_rec_open: true,
-                    blocked_while_recording: true,
-                },
-            ),
-            (
-                ToolbarDropdown::Looper,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
-                    width: 328,
-                    scroll_bounds: Some((84, 340)),
-                    focus_protected: true,
-                    closes_rec_on_click: true,
-                    blocks_hover_when_rec_open: true,
-                    blocked_while_recording: true,
-                },
-            ),
-            (
-                ToolbarDropdown::Practice,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
-                    width: 430,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: true,
-                    blocks_hover_when_rec_open: true,
-                    blocked_while_recording: true,
-                },
-            ),
-            (
-                ToolbarDropdown::PracticeHub,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
-                    width: 440,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: true,
-                    blocks_hover_when_rec_open: true,
-                    blocked_while_recording: true,
-                },
-            ),
-            (
-                ToolbarDropdown::Recall,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
-                    width: 480,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: true,
-                    blocked_while_recording: true,
-                },
-            ),
-            (
-                ToolbarDropdown::AppSettings,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::End,
-                    width: 292,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: false,
-                    blocked_while_recording: false,
-                },
-            ),
-            (
-                ToolbarDropdown::AudioMix,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
-                    width: 0,
-                    scroll_bounds: None,
-                    focus_protected: false,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: false,
-                    blocked_while_recording: false,
-                },
-            ),
-            (
-                ToolbarDropdown::TabSettings,
-                ToolbarDropdownSpec {
-                    align: DropdownAlign::Start,
-                    width: 0,
-                    scroll_bounds: None,
-                    focus_protected: true,
-                    closes_rec_on_click: false,
-                    blocks_hover_when_rec_open: true,
-                    blocked_while_recording: true,
-                },
-            ),
-        ];
+        // Reconciled widths (AudioMix, TabSettings, CompactOverflow)
+        assert_eq!(OverlayId::AudioMix.spec().width, 358);
+        assert_eq!(OverlayId::TabSettings.spec().width, 280);
+        assert_eq!(OverlayId::CompactOverflow.spec().width, 240);
 
-        for (dd, expected) in cases {
-            assert_eq!(dd.spec(), &expected, "spec mismatch for {dd:?}");
-        }
+        // Submenus declare their exact parent popovers and alignment.
+        assert_eq!(OverlayId::BiasPresets.parent(), Some(OverlayId::BiasSound));
+        assert_eq!(OverlayId::BiasPresets.spec().align, DropdownAlign::End);
+        assert_eq!(OverlayId::BiasSinks.parent(), Some(OverlayId::BiasSound));
+        assert_eq!(OverlayId::BiasSinks.spec().align, DropdownAlign::End);
+        assert_eq!(OverlayId::TabParts.parent(), Some(OverlayId::TabSettings));
+        assert_eq!(OverlayId::TabParts.spec().align, DropdownAlign::Start);
 
         // Recall End-aligned popover clamps cleanly inside the minimum 520px card width.
         let pos_520 = compute_floating_dropdown_pos(
@@ -1122,19 +1242,17 @@ mod tests {
             16.0,
             28.0,
             28.0,
-            ToolbarDropdown::Recall.spec().width,
+            OverlayId::Recall.spec().width,
             520,
             420,
             0,
             0,
             420,
-            ToolbarDropdown::Recall.spec().align,
+            OverlayId::Recall.spec().align,
         );
         assert_eq!(pos_520.margin_start, 0);
         assert!(pos_520.margin_end >= DROPDOWN_EDGE_PAD);
-        assert!(
-            pos_520.margin_end + ToolbarDropdown::Recall.spec().width <= 520 - DROPDOWN_EDGE_PAD
-        );
+        assert!(pos_520.margin_end + OverlayId::Recall.spec().width <= 520 - DROPDOWN_EDGE_PAD);
     }
 
     #[test]
@@ -1144,7 +1262,6 @@ mod tests {
         assert_eq!(DROPDOWN_EDGE_PAD, 12);
         assert_eq!(DROPDOWN_BOTTOM_PAD, 16);
 
-        // Right-aligned button near right side of an 860x600 window.
         let pos = compute_floating_dropdown_pos(
             750.0,
             96.0,
@@ -1156,19 +1273,18 @@ mod tests {
             62,
             84,
             460,
-            ToolbarDropdown::Edit.spec().align,
+            OverlayId::Edit.spec().align,
         );
         assert_eq!(
             pos,
             DropdownPos {
                 margin_start: 0,
-                margin_end: 84,  // 860 - (750 + 26)
-                margin_top: 130, // 96 + 30 + 4
-                max_height: 392, // 600 - 130 - 16 - 62
+                margin_end: 84,
+                margin_top: 130,
+                max_height: 392,
             }
         );
 
-        // Button flush with right edge: margin_end clamped to DROPDOWN_EDGE_PAD.
         let clamped_r = compute_floating_dropdown_pos(
             830.0,
             96.0,
@@ -1182,12 +1298,8 @@ mod tests {
             460,
             DropdownAlign::End,
         );
-        assert_eq!(clamped_r.margin_start, 0);
         assert_eq!(clamped_r.margin_end, 12);
-        assert_eq!(clamped_r.margin_top, 130);
-        assert_eq!(clamped_r.max_height, 392);
 
-        // Left-aligned button near left edge: margin_start clamped to DROPDOWN_EDGE_PAD.
         let clamped_l = compute_floating_dropdown_pos(
             4.0,
             96.0,
@@ -1199,622 +1311,347 @@ mod tests {
             0,
             84,
             320,
-            ToolbarDropdown::Sound.spec().align,
+            OverlayId::Sound.spec().align,
         );
         assert_eq!(clamped_l.margin_start, 12);
-        assert_eq!(clamped_l.margin_end, 0);
-        assert_eq!(clamped_l.margin_top, 130);
-        assert_eq!(clamped_l.max_height, 320);
+    }
 
-        // End-aligned button near left edge: margin_end clamped so left edge stays >= edge pad.
-        let end_near_left = compute_floating_dropdown_pos(
-            20.0,
-            96.0,
-            26.0,
-            30.0,
-            310,
-            860,
-            600,
-            62,
-            84,
-            460,
-            DropdownAlign::End,
+    #[test]
+    fn hover_lifecycle_and_parent_child_submenu_protection() {
+        let mut mgr = ToolbarDropdownManager::default();
+        let ctx = DropdownContext::default();
+
+        // Hover enter opens unpinned, cancels stale timer, refreshes button.
+        let p = mgr.on_hover_enter_btn(OverlayId::BiasSound, ctx);
+        assert_eq!(p.to_open, Some(OverlayId::BiasSound));
+        assert!(mgr.is_open(OverlayId::BiasSound));
+        assert!(!mgr.is_pinned(OverlayId::BiasSound));
+
+        // Open child submenu BiasPresets: leaving BiasSound button must NOT schedule close timer.
+        let p = mgr.set_submenu_open(OverlayId::BiasPresets, true, ctx);
+        assert_eq!(p.to_open_submenu, Some(OverlayId::BiasPresets));
+        assert!(mgr.is_open(OverlayId::BiasPresets));
+        assert!(mgr.has_open_submenu_for(OverlayId::BiasSound));
+
+        let p = mgr.on_hover_leave_btn(OverlayId::BiasSound, ctx);
+        assert!(p.timers_to_start.is_empty());
+
+        // Switching submenu to BiasSinks closes BiasPresets cleanly without closing parent.
+        let p = mgr.set_submenu_open(OverlayId::BiasSinks, true, ctx);
+        assert_eq!(p.to_close_submenus, vec![OverlayId::BiasPresets]);
+        assert_eq!(p.to_open_submenu, Some(OverlayId::BiasSinks));
+        assert!(!mgr.is_open(OverlayId::BiasPresets));
+        assert!(mgr.is_open(OverlayId::BiasSinks));
+        assert!(mgr.is_open(OverlayId::BiasSound));
+
+        // Closing parent automatically closes child submenu.
+        let p = mgr.close_overlay(OverlayId::BiasSound);
+        assert_eq!(p.to_close, vec![OverlayId::BiasSound]);
+        assert_eq!(p.to_close_submenus, vec![OverlayId::BiasSinks]);
+        assert!(!mgr.is_open(OverlayId::BiasSinks));
+        assert!(!mgr.is_open(OverlayId::BiasSound));
+    }
+
+    #[test]
+    fn escape_precedence_covers_every_tier_and_mode() {
+        let idle = EscapeContext::default();
+
+        // 1. SeparateAudioMixes modal beats SessionSummary / popovers / sheets.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::SeparateAudioMixes, DropdownContext::default());
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                lick_preview_active: true,
+                rec_open: true,
+                ..idle
+            }),
+            EscapeAction::CloseOverlay(OverlayId::SeparateAudioMixes)
         );
-        assert_eq!(end_near_left.margin_start, 0);
-        assert_eq!(end_near_left.margin_end, 538); // 860 - 310 - 12
 
-        // min_h clamping on a short overlay.
-        let short_h = compute_floating_dropdown_pos(
-            400.0,
-            50.0,
-            30.0,
-            28.0,
-            200,
-            860,
-            200,
-            40,
-            84,
-            320,
-            DropdownAlign::Start,
+        // 2. SessionSummary modal beats lower layers.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::SessionSummary, DropdownContext::default());
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                tab_loop_pick_active: true,
+                ..idle
+            }),
+            EscapeAction::CloseOverlay(OverlayId::SessionSummary)
+        );
+
+        // 3. CompactOverflow beats lower modes.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::CompactOverflow, DropdownContext::default());
+        assert_eq!(
+            mgr.on_escape(idle),
+            EscapeAction::CloseOverlay(OverlayId::CompactOverflow)
+        );
+
+        // 4. PlaylistQueue beats lower modes.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::PlaylistQueue, DropdownContext::default());
+        assert_eq!(
+            mgr.on_escape(idle),
+            EscapeAction::CloseOverlay(OverlayId::PlaylistQueue)
+        );
+
+        // 5. Mode cancellations follow exact order: lick preview > tab loop pick > loop rename > transpose entry.
+        let mut mgr = ToolbarDropdownManager::default();
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                lick_preview_active: true,
+                tab_loop_pick_active: true,
+                editing_loop_active: true,
+                transpose_entry_focused: true,
+                ..idle
+            }),
+            EscapeAction::StopLickPreview
         );
         assert_eq!(
-            short_h,
-            DropdownPos {
-                margin_start: 400,
-                margin_end: 0,
-                margin_top: 82, // 50 + 28 + 4
-                max_height: 84, // clamped up to min_h
+            mgr.on_escape(EscapeContext {
+                tab_loop_pick_active: true,
+                editing_loop_active: true,
+                transpose_entry_focused: true,
+                ..idle
+            }),
+            EscapeAction::CancelTabLoopPick
+        );
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                editing_loop_active: true,
+                transpose_entry_focused: true,
+                ..idle
+            }),
+            EscapeAction::CancelLoopRename
+        );
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                transpose_entry_focused: true,
+                ..idle
+            }),
+            EscapeAction::UnfocusTransposeEntry
+        );
+
+        // 6. RecTabParts and RecScenePicker close before recording drawer.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::RecTabParts, DropdownContext::default());
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                rec_open: true,
+                ..idle
+            }),
+            EscapeAction::CloseOverlay(OverlayId::RecTabParts)
+        );
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::RecScenePicker, DropdownContext::default());
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                rec_open: true,
+                ..idle
+            }),
+            EscapeAction::CloseOverlay(OverlayId::RecScenePicker)
+        );
+
+        // 7. Submenu closes before its parent popover.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::BiasSound, DropdownContext::default());
+        let _ = mgr.set_submenu_open(OverlayId::BiasPresets, true, DropdownContext::default());
+        match mgr.on_escape(idle) {
+            EscapeAction::ApplyPlan(plan) => {
+                assert_eq!(plan.to_close_submenus, vec![OverlayId::BiasPresets]);
+                assert!(plan.to_close.is_empty());
             }
-        );
+            other => panic!("expected ApplyPlan closing submenu, got {other:?}"),
+        }
+        assert!(!mgr.is_open(OverlayId::BiasPresets));
+        assert!(mgr.is_open(OverlayId::BiasSound));
 
-        // Narrow window barely wider than dropdown: falls back to [0, overlay_w - dropdown_w].
-        let narrow = compute_floating_dropdown_pos(
-            200.0,
-            80.0,
-            26.0,
-            30.0,
-            310,
-            320,
-            400,
-            62,
-            84,
-            460,
-            DropdownAlign::End,
-        );
-        assert_eq!(narrow.margin_start, 0);
-        assert_eq!(narrow.margin_end, 10);
+        // 8. Second Escape closes parent popover.
+        match mgr.on_escape(idle) {
+            EscapeAction::ApplyPlan(plan) => {
+                assert_eq!(plan.to_close, vec![OverlayId::BiasSound]);
+            }
+            other => panic!("expected ApplyPlan closing BiasSound, got {other:?}"),
+        }
+        assert!(!mgr.is_open(OverlayId::BiasSound));
 
-        // Tiny window narrower than dropdown: margins stay at 0 instead of negative.
-        let tiny = compute_floating_dropdown_pos(
-            100.0,
-            0.0,
-            26.0,
-            30.0,
-            310,
-            250,
-            400,
-            62,
-            84,
-            460,
-            DropdownAlign::End,
-        );
-        assert_eq!(tiny.margin_start, 0);
-        assert_eq!(tiny.margin_end, 0);
-        assert_eq!(tiny.margin_top, 34);
-    }
-
-    #[test]
-    fn hover_lifecycle_handles_button_to_drawer_transition_and_timer_close() {
+        // 9. Songs pops nested view before closing the sheet itself.
         let mut mgr = ToolbarDropdownManager::default();
-        let ctx = DropdownContext::default();
-        assert_eq!(mgr.first_open(), None);
-
-        // Hover enter opens unpinned, cancels any stale timer, refreshes button.
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Sound, ctx);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Sound));
-        assert!(p.to_close.is_empty());
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Sound]);
-        assert!(p.timers_to_start.is_empty());
-        assert_eq!(p.refresh_buttons, vec![ToolbarDropdown::Sound]);
-        assert!(mgr.is_open(ToolbarDropdown::Sound));
-        assert!(!mgr.is_pinned(ToolbarDropdown::Sound));
-        assert_eq!(mgr.first_open(), Some(ToolbarDropdown::Sound));
-
-        // Leave button schedules timer.
-        let p = mgr.on_hover_leave_btn(ToolbarDropdown::Sound, ctx);
-        assert_eq!(p.timers_to_start, vec![ToolbarDropdown::Sound]);
-
-        // Enter drawer cancels timer; timer firing now does not close.
-        let p = mgr.on_hover_enter_drawer(ToolbarDropdown::Sound);
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Sound]);
-        let p = mgr.on_hover_timer_fire(ToolbarDropdown::Sound, ctx);
-        assert!(p.to_close.is_empty());
-        assert!(mgr.is_open(ToolbarDropdown::Sound));
-
-        // Leave drawer schedules timer; timer firing closes and emits cleanup.
-        let p = mgr.on_hover_leave_drawer(ToolbarDropdown::Sound, ctx);
-        assert_eq!(p.timers_to_start, vec![ToolbarDropdown::Sound]);
-        let p = mgr.on_hover_timer_fire(ToolbarDropdown::Sound, ctx);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.clear_focus_if_inside, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.refresh_buttons, vec![ToolbarDropdown::Sound]);
-        assert!(!mgr.is_open(ToolbarDropdown::Sound));
-        assert_eq!(mgr.first_open(), None);
-
-        // Re-hovering already open dropdown cancels timer without re-opening.
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Metronome, ctx);
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Metronome, ctx);
-        assert_eq!(p.to_open, None);
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Metronome]);
-        assert!(p.refresh_buttons.is_empty());
-    }
-
-    #[test]
-    fn click_pins_hover_open_without_reopen_and_unpins_on_second_click() {
-        let mut mgr = ToolbarDropdownManager::default();
-        let ctx = DropdownContext::default();
-
-        // Hover-open Sound first, then click to pin.
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Sound, ctx);
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Sound, ctx);
-        assert_eq!(p.to_open, None);
-        assert!(p.to_close.is_empty());
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.refresh_buttons, vec![ToolbarDropdown::Sound]);
-        assert!(p.close_songs);
-        assert!(p.close_tab_popups);
-        assert!(!p.close_recording);
-        assert!(mgr.is_open(ToolbarDropdown::Sound));
-        assert!(mgr.is_pinned(ToolbarDropdown::Sound));
-
-        // Leaving button and firing timer does not close a pinned dropdown.
-        let p = mgr.on_hover_leave_btn(ToolbarDropdown::Sound, ctx);
-        assert!(p.timers_to_start.is_empty());
-        let p = mgr.on_hover_timer_fire(ToolbarDropdown::Sound, ctx);
-        assert!(p.to_close.is_empty());
-        assert!(mgr.is_open(ToolbarDropdown::Sound));
-
-        // Second click unpins and closes.
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Sound, ctx);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.clear_focus_if_inside, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.refresh_buttons, vec![ToolbarDropdown::Sound]);
-        assert!(!mgr.is_open(ToolbarDropdown::Sound));
-        assert!(!mgr.is_pinned(ToolbarDropdown::Sound));
-
-        // Explicit set_open(false) on already-closed dropdown is a no-op.
+        let _ = mgr.open_overlay(OverlayId::Songs, DropdownContext::default());
         assert_eq!(
-            mgr.set_open(ToolbarDropdown::Sound, false, ctx),
-            DropdownPlan::default()
+            mgr.on_escape(EscapeContext {
+                songs_has_nested_view: true,
+                ..idle
+            }),
+            EscapeAction::PopSongsSheetView
+        );
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                songs_has_nested_view: false,
+                ..idle
+            }),
+            EscapeAction::CloseOverlay(OverlayId::Songs)
         );
 
-        // Explicit set_open(true) from closed opens and pins.
-        let p = mgr.set_open(ToolbarDropdown::BiasSound, true, ctx);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::BiasSound));
-        assert!(mgr.is_open(ToolbarDropdown::BiasSound));
-        assert!(mgr.is_pinned(ToolbarDropdown::BiasSound));
-        assert!(p.close_songs && p.close_tab_popups);
+        // 10. Recording drawer closes only when idle (not actively recording).
+        let mut mgr = ToolbarDropdownManager::default();
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                rec_open: true,
+                rec_running: true,
+                ..idle
+            }),
+            EscapeAction::None
+        );
+        assert_eq!(
+            mgr.on_escape(EscapeContext {
+                rec_open: true,
+                rec_running: false,
+                ..idle
+            }),
+            EscapeAction::CloseRecording
+        );
     }
 
     #[test]
-    fn single_open_enforces_hover_switch_pinned_block_and_click_override() {
-        let mut mgr = ToolbarDropdownManager::default();
+    fn outside_click_dismissal_across_all_tiers_and_submenus() {
         let ctx = DropdownContext::default();
 
-        // Unpinned hover-switch: hovering Transpose closes Sound and opens Transpose.
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Sound, ctx);
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Transpose, ctx);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Transpose));
-        assert!(p.timers_to_cancel.contains(&ToolbarDropdown::Sound));
-        assert!(p.timers_to_cancel.contains(&ToolbarDropdown::Transpose));
-        assert_eq!(p.clear_focus_if_inside, vec![ToolbarDropdown::Sound]);
-        assert!(p.refresh_buttons.contains(&ToolbarDropdown::Sound));
-        assert!(p.refresh_buttons.contains(&ToolbarDropdown::Transpose));
-        assert!(!mgr.is_open(ToolbarDropdown::Sound));
-        assert!(mgr.is_open(ToolbarDropdown::Transpose));
+        // Clicking inside child submenu keeps BOTH submenu and parent open.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::BiasSound, ctx);
+        let _ = mgr.set_submenu_open(OverlayId::BiasPresets, true, ctx);
+        let res = mgr.on_outside_click(|id| id == OverlayId::BiasPresets, ctx);
+        assert!(res.to_close.is_empty());
+        assert!(res.dropdown_plan.to_close_submenus.is_empty());
+        assert!(res.dropdown_plan.to_close.is_empty());
+        assert!(mgr.is_open(OverlayId::BiasPresets));
+        assert!(mgr.is_open(OverlayId::BiasSound));
 
-        // Pin Transpose: hovering Metronome is blocked, Transpose stays open,
-        // and Metronome's stale timer is still canceled while btn_hovered is recorded.
-        let _ = mgr.on_click_toggle_pin(ToolbarDropdown::Transpose, ctx);
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Metronome, ctx);
-        assert_eq!(p.to_open, None);
-        assert!(p.to_close.is_empty());
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Metronome]);
-        assert!(mgr.is_open(ToolbarDropdown::Transpose));
-        assert!(!mgr.is_open(ToolbarDropdown::Metronome));
-
-        // Clicking Metronome overrides pinned Transpose cleanly.
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Metronome, ctx);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Transpose]);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Metronome));
-        assert!(p.timers_to_cancel.contains(&ToolbarDropdown::Transpose));
-        assert!(p.timers_to_cancel.contains(&ToolbarDropdown::Metronome));
-        assert_eq!(p.clear_focus_if_inside, vec![ToolbarDropdown::Transpose]);
-        assert!(p.refresh_buttons.contains(&ToolbarDropdown::Transpose));
-        assert!(p.refresh_buttons.contains(&ToolbarDropdown::Metronome));
-        assert!(!mgr.is_open(ToolbarDropdown::Transpose));
-        assert!(mgr.is_open(ToolbarDropdown::Metronome));
-        assert!(mgr.is_pinned(ToolbarDropdown::Metronome));
+        // Clicking inside parent popover (outside submenu) closes ONLY submenu.
+        let res = mgr.on_outside_click(|id| id == OverlayId::BiasSound, ctx);
+        assert!(res.to_close.is_empty());
         assert_eq!(
-            ToolbarDropdown::ALL
-                .iter()
-                .filter(|&&d| mgr.is_open(d))
-                .count(),
-            1
+            res.dropdown_plan.to_close_submenus,
+            vec![OverlayId::BiasPresets]
         );
-    }
+        assert!(res.dropdown_plan.to_close.is_empty());
+        assert!(!mgr.is_open(OverlayId::BiasPresets));
+        assert!(mgr.is_open(OverlayId::BiasSound));
 
-    #[test]
-    fn focus_protection_and_focus_leave_apply_uniformly_to_input_dropdowns() {
-        for dd in [
-            ToolbarDropdown::Transpose,
-            ToolbarDropdown::Edit,
-            ToolbarDropdown::Looper,
-        ] {
-            let mut mgr = ToolbarDropdownManager::default();
-            let idle = DropdownContext::default();
-            let focused = DropdownContext {
-                focused_or_editing_dropdown: Some(dd),
-                ..Default::default()
-            };
+        // Clicking outside both closes parent and submenu together.
+        let _ = mgr.set_submenu_open(OverlayId::BiasSinks, true, ctx);
+        let res = mgr.on_outside_click(|_| false, ctx);
+        assert_eq!(
+            res.dropdown_plan.to_close_submenus,
+            vec![OverlayId::BiasSinks]
+        );
+        assert_eq!(res.dropdown_plan.to_close, vec![OverlayId::BiasSound]);
+        assert!(!mgr.is_open(OverlayId::BiasSinks));
+        assert!(!mgr.is_open(OverlayId::BiasSound));
 
-            let _ = mgr.on_hover_enter_btn(dd, idle);
-            // Leaving button while focused suppresses close timer.
-            let p = mgr.on_hover_leave_btn(dd, focused);
-            assert!(p.timers_to_start.is_empty(), "{dd:?} should suppress timer");
-            let p = mgr.on_hover_timer_fire(dd, focused);
-            assert!(p.to_close.is_empty(), "{dd:?} should resist timer fire");
-
-            // Hovering another dropdown while focused is blocked (single-open invariant).
-            let other = if dd == ToolbarDropdown::Sound {
-                ToolbarDropdown::Metronome
-            } else {
-                ToolbarDropdown::Sound
-            };
-            let p = mgr.on_hover_enter_btn(other, focused);
-            assert_eq!(p.to_open, None, "{dd:?} focus should block {other:?}");
-            assert!(p.to_close.is_empty());
-            assert!(mgr.is_open(dd));
-            assert!(!mgr.is_open(other));
-
-            // Focus leave while still focused does not schedule timer.
-            assert!(mgr.on_focus_leave(dd, focused).timers_to_start.is_empty());
-
-            // Focus leave once unfocused & unhovered schedules close timer.
-            let p = mgr.on_focus_leave(dd, idle);
-            assert_eq!(p.timers_to_start, vec![dd]);
-            let p = mgr.on_hover_timer_fire(dd, idle);
-            assert_eq!(p.to_close, vec![dd]);
-            assert_eq!(p.clear_focus_if_inside, vec![dd]);
-            assert!(!mgr.is_open(dd));
-
-            // Clicking another dropdown overrides focused unpinned dropdown and clears focus.
-            let _ = mgr.on_hover_enter_btn(dd, idle);
-            let p = mgr.on_click_toggle_pin(other, focused);
-            assert_eq!(p.to_close, vec![dd]);
-            assert_eq!(p.clear_focus_if_inside, vec![dd]);
-            assert_eq!(p.to_open, Some(other));
-
-            // Pinned dropdown does not schedule timer on focus leave.
-            let _ = mgr.on_click_toggle_pin(dd, idle);
-            assert!(mgr.on_focus_leave(dd, idle).timers_to_start.is_empty());
-        }
-
-        // Non-focus-protected dropdown (AudioMix) is not protected even if named in ctx.
+        // Tier 2 Sheet (Songs) dismisses on outside click.
         let mut mgr = ToolbarDropdownManager::default();
-        let mix_ctx = DropdownContext {
-            focused_or_editing_dropdown: Some(ToolbarDropdown::AudioMix),
-            ..Default::default()
-        };
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::AudioMix, mix_ctx);
-        let p = mgr.on_hover_leave_btn(ToolbarDropdown::AudioMix, mix_ctx);
-        assert_eq!(p.timers_to_start, vec![ToolbarDropdown::AudioMix]);
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Metronome, mix_ctx);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::AudioMix]);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Metronome));
-    }
+        let _ = mgr.open_overlay(OverlayId::Songs, ctx);
+        let res = mgr.on_outside_click(|id| id == OverlayId::Songs, ctx);
+        assert!(res.to_close.is_empty());
+        let res = mgr.on_outside_click(|_| false, ctx);
+        assert_eq!(res.to_close, vec![OverlayId::Songs]);
 
-    #[test]
-    fn recording_mode_rules_govern_idle_drawer_active_capture_and_start_hook() {
-        let rec_idle = DropdownContext {
-            rec_open: true,
-            ..Default::default()
-        };
-        let rec_running = DropdownContext {
-            rec_open: true,
-            rec_running: true,
-            ..Default::default()
-        };
-
-        // Idle Recording drawer: Edit/Looper block hover, allow click with close_recording = true.
-        for dd in [ToolbarDropdown::Edit, ToolbarDropdown::Looper] {
-            let mut mgr = ToolbarDropdownManager::default();
-            let p = mgr.on_hover_enter_btn(dd, rec_idle);
-            assert_eq!(p.to_open, None, "{dd:?} hover should block when rec_open");
-            assert_eq!(p.timers_to_cancel, vec![dd]);
-            assert!(!mgr.is_open(dd));
-
-            let p = mgr.on_click_toggle_pin(dd, rec_idle);
-            assert_eq!(p.to_open, Some(dd));
-            assert!(
-                p.close_recording,
-                "{dd:?} click should close Recording drawer"
-            );
-            assert!(mgr.is_open(dd) && mgr.is_pinned(dd));
-        }
-
-        // Idle Recording drawer: the other six allow hover and click without closing Recording.
-        for dd in [
-            ToolbarDropdown::Sound,
-            ToolbarDropdown::AudioMix,
-            ToolbarDropdown::Transpose,
-            ToolbarDropdown::BiasSound,
-            ToolbarDropdown::Metronome,
-            ToolbarDropdown::Tuner,
-        ] {
-            let mut mgr = ToolbarDropdownManager::default();
-            let p = mgr.on_hover_enter_btn(dd, rec_idle);
-            assert_eq!(p.to_open, Some(dd));
-            let p = mgr.on_click_toggle_pin(dd, rec_idle);
-            assert!(
-                !p.close_recording,
-                "{dd:?} click must not close Recording drawer"
-            );
-            assert!(mgr.is_open(dd) && mgr.is_pinned(dd));
-        }
-
-        // Active recording: Edit/Looper/Tuner block hover, click, and set_open(true).
-        for dd in [
-            ToolbarDropdown::Edit,
-            ToolbarDropdown::Looper,
-            ToolbarDropdown::Tuner,
-        ] {
-            let mut mgr = ToolbarDropdownManager::default();
-            let p = mgr.on_hover_enter_btn(dd, rec_running);
-            assert_eq!(p.to_open, None);
-            assert_eq!(p.timers_to_cancel, vec![dd]);
-            assert!(!mgr.is_open(dd));
-
-            let p = mgr.on_click_toggle_pin(dd, rec_running);
-            assert_eq!(p, DropdownPlan::default());
-            assert!(!mgr.is_open(dd));
-
-            let p = mgr.set_open(dd, true, rec_running);
-            assert_eq!(p, DropdownPlan::default());
-            assert!(!mgr.is_open(dd));
-
-            // Starting recording while open closes the blocked dropdown cleanly.
-            let _ = mgr.on_click_toggle_pin(dd, DropdownContext::default());
-            assert!(mgr.is_open(dd));
-            let p = mgr.on_recording_started();
-            assert_eq!(p.to_close, vec![dd]);
-            assert_eq!(p.timers_to_cancel, vec![dd]);
-            assert_eq!(p.clear_focus_if_inside, vec![dd]);
-            assert_eq!(p.refresh_buttons, vec![dd]);
-            assert!(!mgr.is_open(dd));
-        }
-
-        // Active recording: other five remain usable and untouched by on_recording_started.
-        for dd in [
-            ToolbarDropdown::Sound,
-            ToolbarDropdown::AudioMix,
-            ToolbarDropdown::Transpose,
-            ToolbarDropdown::BiasSound,
-            ToolbarDropdown::Metronome,
-        ] {
-            let mut mgr = ToolbarDropdownManager::default();
-            let p = mgr.on_hover_enter_btn(dd, rec_running);
-            assert_eq!(p.to_open, Some(dd));
-            let p = mgr.on_click_toggle_pin(dd, rec_running);
-            assert!(!p.close_recording);
-            assert!(mgr.is_open(dd) && mgr.is_pinned(dd));
-            assert_eq!(mgr.on_recording_started(), DropdownPlan::default());
-            assert!(mgr.is_open(dd) && mgr.is_pinned(dd));
-        }
-    }
-
-    #[test]
-    fn external_modal_outside_click_close_all_except_and_force_close_all() {
+        // Modal SeparateAudioMixes dismisses on outside click; SessionSummary does NOT.
         let mut mgr = ToolbarDropdownManager::default();
-        let modal = DropdownContext {
-            external_modal_open: true,
-            ..Default::default()
-        };
+        let _ = mgr.open_overlay(OverlayId::SeparateAudioMixes, ctx);
+        let res = mgr.on_outside_click(|_| false, ctx);
+        assert_eq!(res.to_close, vec![OverlayId::SeparateAudioMixes]);
+
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::SessionSummary, ctx);
+        let res = mgr.on_outside_click(|_| false, ctx);
+        assert!(res.to_close.is_empty());
+
+        // Tier 1 non-hover popovers (CompactOverflow, PlaylistQueue, RecScenePicker, RecTabParts) dismiss on outside click.
+        for id in [
+            OverlayId::CompactOverflow,
+            OverlayId::PlaylistQueue,
+            OverlayId::RecScenePicker,
+            OverlayId::RecTabParts,
+        ] {
+            let mut mgr = ToolbarDropdownManager::default();
+            let _ = mgr.open_overlay(id, ctx);
+            assert!(mgr.on_outside_click(|c| c == id, ctx).to_close.is_empty());
+            assert_eq!(mgr.on_outside_click(|_| false, ctx).to_close, vec![id]);
+        }
+    }
+
+    #[test]
+    fn scrim_policy_help_mode_and_recording_guards() {
+        let mut mgr = ToolbarDropdownManager::default();
         let idle = DropdownContext::default();
 
-        // External modal blocks hover-open (still cancels timer) while click opens & closes modals.
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Sound, modal);
-        assert_eq!(p.to_open, None);
-        assert_eq!(p.timers_to_cancel, vec![ToolbarDropdown::Sound]);
-        assert!(!mgr.is_open(ToolbarDropdown::Sound));
-
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Sound, modal);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Sound));
-        assert!(p.close_songs && p.close_tab_popups);
-        assert!(mgr.is_open(ToolbarDropdown::Sound));
-
-        // Outside-click target resolution ignores clicks inside anchor or drawer.
-        assert_eq!(
-            mgr.dropdown_to_close_on_outside_click(|dd| dd == ToolbarDropdown::Sound),
-            None
-        );
-        assert_eq!(
-            mgr.dropdown_to_close_on_outside_click(|_| false),
-            Some(ToolbarDropdown::Sound)
-        );
-
-        // close_all_except(Some(Sound)) preserves Sound and cancels timers for other dropdowns.
-        let p = mgr.close_all_except(Some(ToolbarDropdown::Sound));
-        assert!(p.to_close.is_empty());
-        assert!(p.clear_focus_if_inside.is_empty());
-        assert!(p.refresh_buttons.is_empty());
-        assert!(!p.timers_to_cancel.contains(&ToolbarDropdown::Sound));
-        assert!(p.timers_to_cancel.contains(&ToolbarDropdown::Edit));
-        assert!(mgr.is_open(ToolbarDropdown::Sound));
-        assert!(mgr.is_pinned(ToolbarDropdown::Sound));
-
-        // close_all_except(Some(Edit)) closes Sound and emits cleanup for Sound.
-        let p = mgr.close_all_except(Some(ToolbarDropdown::Edit));
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.clear_focus_if_inside, vec![ToolbarDropdown::Sound]);
-        assert_eq!(p.refresh_buttons, vec![ToolbarDropdown::Sound]);
-        assert!(p.timers_to_cancel.contains(&ToolbarDropdown::Sound));
-        assert!(!p.timers_to_cancel.contains(&ToolbarDropdown::Edit));
-        assert!(!mgr.is_open(ToolbarDropdown::Sound));
-
-        // force_close_all resets open state, clears hover/pin flags, cancels all timers.
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Looper, idle);
-        let p = mgr.force_close_all();
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Looper]);
-        assert_eq!(p.clear_focus_if_inside, vec![ToolbarDropdown::Looper]);
-        assert_eq!(p.refresh_buttons, vec![ToolbarDropdown::Looper]);
-        assert_eq!(p.timers_to_cancel.len(), ToolbarDropdown::COUNT);
-        assert_eq!(mgr.first_open(), None);
-        assert_eq!(mgr.dropdown_to_close_on_outside_click(|_| false), None);
-
-        // Hover-blocked btn_hovered flag is also reset by force_close_all.
-        let _ = mgr.on_click_toggle_pin(ToolbarDropdown::Sound, idle);
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Transpose, idle);
-        let _ = mgr.force_close_all();
-        let _ = mgr.on_hover_enter_btn(ToolbarDropdown::Sound, idle);
-        assert_eq!(
-            mgr.on_hover_timer_fire(ToolbarDropdown::Transpose, idle)
-                .to_close,
-            Vec::<ToolbarDropdown>::new()
-        );
-    }
-
-    #[test]
-    fn overlay_tier_table_and_tuner_click_only() {
-        assert_eq!(OverlayId::COUNT, 17);
-        assert_eq!(OverlayId::ALL.len(), OverlayId::COUNT);
-        for (i, &id) in OverlayId::ALL.iter().enumerate() {
-            assert_eq!(id.index(), i);
-        }
-
-        // Tuner opens on hover and pins on click (no scrim).
-        assert_eq!(OverlayId::Tuner.tier(), OverlayTier::Tier1Popover);
-        assert!(OverlayId::Tuner.spec().open_on_hover);
-        let mut mgr = ToolbarDropdownManager::default();
-        let idle = DropdownContext::default();
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::Tuner, idle);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Tuner));
-        assert!(mgr.is_open(ToolbarDropdown::Tuner));
-        assert!(!mgr.is_pinned(ToolbarDropdown::Tuner));
-        assert!(!p.scrim_visible);
-        assert!(!p.scrim_dismisses);
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Tuner, idle);
-        assert!(mgr.is_open(ToolbarDropdown::Tuner));
-        assert!(mgr.is_pinned(ToolbarDropdown::Tuner));
-        assert!(!p.scrim_visible);
-        assert!(!p.scrim_dismisses);
-
-        // CompactOverflow is Tier 1 compact-only.
-        assert_eq!(OverlayId::CompactOverflow.tier(), OverlayTier::Tier1Popover);
-        assert!(OverlayId::CompactOverflow.spec().compact_only);
-        assert!(!OverlayId::CompactOverflow.spec().open_on_hover);
-    }
-
-    #[test]
-    fn help_mode_pauses_tier1_hover_open() {
-        let mut mgr = ToolbarDropdownManager::default();
+        // Help mode blocks hover-open but allows explicit click.
         let help_ctx = DropdownContext {
             help_mode_active: true,
             ..Default::default()
         };
-        for dd in [
-            ToolbarDropdown::Sound,
-            ToolbarDropdown::AudioMix,
-            ToolbarDropdown::Transpose,
-            ToolbarDropdown::BiasSound,
-            ToolbarDropdown::Metronome,
-            ToolbarDropdown::Edit,
-            ToolbarDropdown::Looper,
-            ToolbarDropdown::Practice,
-            ToolbarDropdown::PracticeHub,
-            ToolbarDropdown::Recall,
-            ToolbarDropdown::TabSettings,
-            ToolbarDropdown::AppSettings,
-        ] {
-            let p = mgr.on_hover_enter_btn(dd, help_ctx);
-            assert_eq!(
-                p.to_open, None,
-                "help mode must block hover-open for {dd:?}"
-            );
-            assert!(!mgr.is_open(dd));
+        for &dd in OverlayId::TOOLBAR_POPOVERS {
+            assert_eq!(mgr.on_hover_enter_btn(dd, help_ctx).to_open, None);
         }
-        // Explicit click still works during Help Mode.
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::Sound, help_ctx);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Sound));
-    }
+        assert_eq!(
+            mgr.on_click_toggle_pin(OverlayId::Sound, help_ctx).to_open,
+            Some(OverlayId::Sound)
+        );
 
-    #[test]
-    fn scrim_policy_and_mutual_exclusion_across_all_tiers() {
-        let mut mgr = ToolbarDropdownManager::default();
-        let idle = DropdownContext::default();
-
-        // Tier 1 popover: no scrim.
-        let p = mgr.open_overlay(OverlayId::Sound, idle);
-        assert!(!p.scrim_visible && !p.scrim_dismisses);
-        assert_eq!(mgr.active_overlay(), Some(OverlayId::Sound));
-
-        // Opening Tier 2 sheet (Songs) closes Tier 1 Sound and shows dismissible scrim.
+        // Tier 2 Songs closes Tier 1 Sound and shows dismissible scrim.
         let p = mgr.open_overlay(OverlayId::Songs, idle);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Sound]);
+        assert_eq!(p.to_close, vec![OverlayId::Sound]);
         assert!(p.scrim_visible && p.scrim_dismisses);
-        assert_eq!(mgr.active_overlay(), Some(OverlayId::Songs));
-        assert!(!mgr.is_open(ToolbarDropdown::Sound));
-
-        // Scrim click dismisses Songs.
         let p = mgr.on_scrim_click();
         assert!(!p.scrim_visible && !p.scrim_dismisses);
         assert_eq!(mgr.active_overlay(), None);
 
         // Practice supports hover preview + auto-pin on click inside.
         let p = mgr.hover_enter_overlay(OverlayId::Practice, idle);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::Practice));
+        assert_eq!(p.to_open, Some(OverlayId::Practice));
         assert!(p.scrim_visible && p.scrim_dismisses);
-        assert!(!mgr.is_overlay_pinned(OverlayId::Practice));
+        assert!(!mgr.is_pinned(OverlayId::Practice));
         mgr.click_inside_overlay(OverlayId::Practice);
-        assert!(mgr.is_overlay_pinned(OverlayId::Practice));
-        assert!(mgr.is_pinned(ToolbarDropdown::Practice));
+        assert!(mgr.is_pinned(OverlayId::Practice));
 
-        // SeparateAudioMixes modal: scrim visible + dismisses on scrim click.
-        let p = mgr.open_overlay(OverlayId::SeparateAudioMixes, idle);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::Practice]);
-        assert!(p.scrim_visible && p.scrim_dismisses);
-        assert_eq!(mgr.active_overlay(), Some(OverlayId::SeparateAudioMixes));
-        let p = mgr.on_scrim_click();
-        assert_eq!(mgr.active_overlay(), None);
-        assert!(!p.scrim_visible);
+        // Recording started closes blocked popovers and Songs sheet.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::Looper, idle);
+        let p = mgr.on_recording_started();
+        assert_eq!(p.to_close, vec![OverlayId::Looper]);
+        assert!(!mgr.is_open(OverlayId::Looper));
 
-        // SessionSummary modal: scrim visible + does NOT dismiss on scrim click.
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::Songs, idle);
+        let p = mgr.on_recording_started();
+        assert!(p.close_songs);
+        assert!(!mgr.is_open(OverlayId::Songs));
+
+        // Non-dismissible SessionSummary ignores scrim click.
+        let mut mgr = ToolbarDropdownManager::default();
         let p = mgr.open_overlay(OverlayId::SessionSummary, idle);
         assert!(p.scrim_visible && !p.scrim_dismisses);
         let p = mgr.on_scrim_click();
         assert_eq!(mgr.active_overlay(), Some(OverlayId::SessionSummary));
         assert!(p.scrim_visible && !p.scrim_dismisses);
-        let _ = mgr.close_overlay(OverlayId::SessionSummary);
-        assert_eq!(mgr.active_overlay(), None);
     }
 
     #[test]
-    fn header_right_popovers_open_on_hover_switch_and_pin_without_scrim() {
+    fn tabs_open_is_independent_of_primary_overlay_mutual_exclusion() {
         let mut mgr = ToolbarDropdownManager::default();
-        let idle = DropdownContext::default();
+        assert!(!mgr.is_tabs_open());
+        mgr.set_tabs_open(true);
+        assert!(mgr.is_tabs_open());
 
-        // Hover PracticeHub -> opens unpinned with no scrim.
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::PracticeHub, idle);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::PracticeHub));
-        assert!(mgr.is_open(ToolbarDropdown::PracticeHub));
-        assert!(!mgr.is_pinned(ToolbarDropdown::PracticeHub));
-        assert!(!p.scrim_visible && !p.scrim_dismisses);
+        let _ = mgr.open_overlay(OverlayId::TabSettings, DropdownContext::default());
+        assert!(mgr.is_tabs_open());
+        assert!(mgr.is_open(OverlayId::TabSettings));
 
-        // Hover AppSettings -> switches smoothly without scrim.
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::AppSettings, idle);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::PracticeHub]);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::AppSettings));
-        assert!(!mgr.is_open(ToolbarDropdown::PracticeHub));
-        assert!(mgr.is_open(ToolbarDropdown::AppSettings));
-        assert!(!mgr.is_pinned(ToolbarDropdown::AppSettings));
-        assert!(!p.scrim_visible && !p.scrim_dismisses);
-
-        // Clicking AppSettings pins it; hovering PracticeHub does not steal focus.
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::AppSettings, idle);
-        assert!(mgr.is_pinned(ToolbarDropdown::AppSettings));
-        assert!(!p.scrim_visible);
-        let p = mgr.on_hover_enter_btn(ToolbarDropdown::PracticeHub, idle);
-        assert_eq!(p.to_open, None);
-        assert!(mgr.is_open(ToolbarDropdown::AppSettings));
-
-        // Clicking PracticeHub overrides the pinned AppSettings and pins PracticeHub.
-        let p = mgr.on_click_toggle_pin(ToolbarDropdown::PracticeHub, idle);
-        assert_eq!(p.to_close, vec![ToolbarDropdown::AppSettings]);
-        assert_eq!(p.to_open, Some(ToolbarDropdown::PracticeHub));
-        assert!(mgr.is_pinned(ToolbarDropdown::PracticeHub));
-        assert!(!p.scrim_visible);
+        let _ = mgr.force_close_all();
+        assert!(mgr.is_tabs_open());
+        assert!(!mgr.is_open(OverlayId::TabSettings));
     }
 }

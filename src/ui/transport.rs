@@ -279,8 +279,8 @@ pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFol
     if follow.close_rec_drawer {
         let mut a = app.borrow_mut();
         a.rec_anim_active = false;
-        a.rec_tab_parts_open = false;
-        a.rec_ui.scene_picker_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+        let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
         if let Some(ref d) = a.rec_drawer {
             d.set_visible(false);
         }
@@ -351,7 +351,7 @@ pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: b
 }
 
 pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
-    let practice_popover_open = app.borrow().dropdowns.is_open(ToolbarDropdown::Practice);
+    let practice_popover_open = app.borrow().dropdowns.is_open(OverlayId::Practice);
     let plan = dispatch_playback(
         app,
         PlaybackIntent::TogglePlay {
@@ -359,7 +359,7 @@ pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
         },
     );
     if plan.effects.contains(&PlaybackEffect::StopPracticeCapture) {
-        set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+        set_toolbar_dropdown_open(app, OverlayId::Practice, true);
     }
 }
 
@@ -455,7 +455,7 @@ pub(super) fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
             if plan_tuner_open_async_mute(
-                a.dropdowns.is_open(ToolbarDropdown::Tuner),
+                a.dropdowns.is_open(OverlayId::Tuner),
                 volume.muted,
                 &mut a.tuner_muted_bias,
             ) {
@@ -590,7 +590,7 @@ pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
     let refresh_parts = {
         let a = app.borrow();
-        a.dropdowns.is_open(ToolbarDropdown::TabSettings) && a.tabs_session.has_score()
+        a.dropdowns.is_open(OverlayId::TabSettings) && a.tabs_session.has_score()
     };
     if refresh_parts {
         refresh_tabs_widgets(app);
@@ -615,7 +615,7 @@ pub(super) fn refresh_sound_btn_style(a: &App) {
         kit::set_state(
             b,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(ToolbarDropdown::Sound),
+            a.dropdowns.is_pinned(OverlayId::Sound),
         );
         kit::set_state(b, kit::UiState::Muted, a.player.muted());
     }
@@ -686,7 +686,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
             (follow, snap.eof_seq)
         };
         let mut adjusted_follow = follow;
-        if adjusted_follow.ensure_tab_anim && !app_c.borrow().tabs_open {
+        if adjusted_follow.ensure_tab_anim && !app_c.borrow().dropdowns.is_tabs_open() {
             adjusted_follow.ensure_tab_anim = false;
         }
         run_playback_followups(&app_c, adjusted_follow);
@@ -751,7 +751,7 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
         kit::set_state(
             mb,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
+            a.dropdowns.is_pinned(OverlayId::Metronome),
         );
     }
     if let Some(ref mi) = a.metro_icon {
@@ -915,25 +915,50 @@ mod tests {
 
     struct ContinuousFakeReader;
 
-    impl crate::lick_library::PcmChunkReader for ContinuousFakeReader {
-        fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
+    impl crate::audio_codec::PcmStream for ContinuousFakeReader {
+        fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            Ok(Some(vec![0.1f32; 128]))
+            let frames = (out.len() / 2).min(64);
+            for s in &mut out[..frames * 2] {
+                *s = 0.1;
+            }
+            Ok(frames)
         }
     }
 
     struct ContinuousFakeDecoder;
 
-    impl crate::lick_library::LickAudioDecoder for ContinuousFakeDecoder {
+    impl crate::audio_codec::AudioCodec for ContinuousFakeDecoder {
         fn probe_duration_s(&self, _path: &std::path::Path) -> Result<f64, String> {
             Ok(10.0)
         }
 
-        fn open_pcm_48k_stereo(
+        fn open_stream(
+            &self,
+            _spec: &crate::audio_codec::AudioDecodeSpec,
+        ) -> Result<Box<dyn crate::audio_codec::PcmStream>, String> {
+            Ok(Box::new(ContinuousFakeReader))
+        }
+
+        fn decode_window_stereo_f32(
             &self,
             _path: &std::path::Path,
-        ) -> Result<Box<dyn crate::lick_library::PcmChunkReader>, String> {
-            Ok(Box::new(ContinuousFakeReader))
+            _start_s: f64,
+            _duration_s: f64,
+        ) -> Result<Vec<f32>, String> {
+            Ok(vec![0.1f32; 128])
+        }
+
+        fn compute_waveform_peaks(
+            &self,
+            _path: &std::path::Path,
+            _duration_hint_s: f64,
+            bins: usize,
+        ) -> Result<crate::audio_codec::WaveformPeaks, String> {
+            Ok(crate::audio_codec::WaveformPeaks {
+                peaks: vec![0.1; bins],
+                rms: vec![0.1; bins],
+            })
         }
     }
 
