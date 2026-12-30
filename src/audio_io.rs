@@ -9,9 +9,7 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 #[cfg(unix)]
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-#[cfg(unix)]
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -1588,9 +1586,13 @@ pub mod win_audio {
             .ok_or_else(|| "No Windows audio input device found".to_string())
     }
 
+    enum PlaybackCmd {
+        Stop,
+    }
+
     struct CpalPlaybackStream {
-        stream: Option<cpal::Stream>,
         ring: Arc<Mutex<VecDeque<f32>>>,
+        cmd_tx: mpsc::Sender<PlaybackCmd>,
         stopped: bool,
     }
 
@@ -1632,10 +1634,7 @@ pub mod win_audio {
 
         fn stop(&mut self) {
             self.stopped = true;
-            if let Some(s) = self.stream.take() {
-                let _ = s.pause();
-                drop(s);
-            }
+            let _ = self.cmd_tx.send(PlaybackCmd::Stop);
             if let Ok(mut g) = self.ring.lock() {
                 g.clear();
             }
@@ -1654,30 +1653,39 @@ pub mod win_audio {
             _chunk_frames: usize,
             _profile: PlaybackProfile,
         ) -> Result<Box<dyn PlaybackStream>, String> {
-            let host = cpal::default_host();
-            let device = host
-                .default_output_device()
-                .ok_or_else(|| "No Windows audio output device found".to_string())?;
-            let supported = device
-                .default_output_config()
-                .map_err(|e| format!("WASAPI output config error: {e}"))?;
-            let out_ch = supported.channels() as usize;
-            let out_sr = supported.sample_rate().0 as f64;
-            let ratio = SAMPLE_RATE as f64 / out_sr.max(1.0);
             let ring = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(
                 SAMPLE_RATE as usize,
             )));
-            let ring_cb = ring.clone();
-            let mut src_pos: f64 = 0.0;
-            let mut cur_l = 0.0f32;
-            let mut cur_r = 0.0f32;
-            let mut next_l = 0.0f32;
-            let mut next_r = 0.0f32;
-            let mut have_pair = false;
+            let ring_thread = ring.clone();
+            let (cmd_tx, cmd_rx) = mpsc::channel::<PlaybackCmd>();
+            let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
 
-            let config: cpal::StreamConfig = supported.into();
-            let stream = device
-                .build_output_stream(
+            thread::spawn(move || {
+                let host = cpal::default_host();
+                let Some(device) = host.default_output_device() else {
+                    let _ = init_tx.send(Err("No Windows audio output device found".to_string()));
+                    return;
+                };
+                let supported = match device.default_output_config() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(format!("WASAPI output config error: {e}")));
+                        return;
+                    }
+                };
+                let out_ch = supported.channels() as usize;
+                let out_sr = supported.sample_rate().0 as f64;
+                let ratio = SAMPLE_RATE as f64 / out_sr.max(1.0);
+                let ring_cb = ring_thread;
+                let mut src_pos: f64 = 0.0;
+                let mut cur_l = 0.0f32;
+                let mut cur_r = 0.0f32;
+                let mut next_l = 0.0f32;
+                let mut next_r = 0.0f32;
+                let mut have_pair = false;
+
+                let config: cpal::StreamConfig = supported.into();
+                let stream = match device.build_output_stream(
                     &config,
                     move |data: &mut [f32], _| {
                         let Ok(mut g) = ring_cb.lock() else {
@@ -1727,15 +1735,30 @@ pub mod win_audio {
                     },
                     |err| eprintln!("[wasapi-out] stream error: {err}"),
                     None,
-                )
-                .map_err(|e| format!("failed to build WASAPI output stream: {e}"))?;
-            stream
-                .play()
-                .map_err(|e| format!("failed to start WASAPI output stream: {e}"))?;
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ =
+                            init_tx.send(Err(format!("failed to build WASAPI output stream: {e}")));
+                        return;
+                    }
+                };
+                if let Err(e) = stream.play() {
+                    let _ = init_tx.send(Err(format!("failed to start WASAPI output stream: {e}")));
+                    return;
+                }
+                let _ = init_tx.send(Ok(()));
+                let _ = cmd_rx.recv();
+                let _ = stream.pause();
+            });
+
+            init_rx
+                .recv()
+                .map_err(|_| "WASAPI output thread exited during init".to_string())??;
 
             Ok(Box::new(CpalPlaybackStream {
-                stream: Some(stream),
                 ring,
+                cmd_tx,
                 stopped: false,
             }))
         }
@@ -1923,11 +1946,11 @@ pub mod win_audio {
                 PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
                 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX,
             };
-            use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_IEEE_FLOAT;
-            use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
             use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
             use windows::Win32::System::Variant::VT_BLOB;
             use windows::core::Interface;
+
+            const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
 
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -1943,26 +1966,37 @@ pub mod win_audio {
                 },
             };
 
-            let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
-            unsafe {
-                let inner = &mut (*pv.Anonymous.Anonymous);
-                inner.vt = VT_BLOB;
-                inner.Anonymous.blob.cbSize =
-                    std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32;
-                inner.Anonymous.blob.pBlobData = &mut params as *mut _ as *mut u8;
+            #[repr(C)]
+            struct RawBlobPropVariant {
+                vt: u16,
+                reserved1: u16,
+                reserved2: u16,
+                reserved3: u16,
+                cb_size: u32,
+                pad: u32,
+                p_blob_data: *mut u8,
             }
+            let raw_pv = RawBlobPropVariant {
+                vt: VT_BLOB.0,
+                reserved1: 0,
+                reserved2: 0,
+                reserved3: 0,
+                cb_size: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                pad: 0,
+                p_blob_data: &mut params as *mut _ as *mut u8,
+            };
 
             let done = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
             let handler: IActivateAudioInterfaceCompletionHandler =
                 LoopbackHandler { done: done.clone() }.into();
 
-            // `pv` is wrapped in `ManuallyDrop` so `PropVariantClear` is never called
-            // on the stack-allocated `params` buffer; `params` remains live through wait.
+            // Passing a stack-backed `VT_BLOB` avoids `PropVariantClear` on stack memory;
+            // `params` and `raw_pv` remain live through the async activation wait below.
             let activate_res = unsafe {
                 ActivateAudioInterfaceAsync(
                     VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
                     &IAudioClient::IID,
-                    Some(&*pv),
+                    Some((&raw_pv as *const RawBlobPropVariant).cast()),
                     &handler,
                 )
             };
@@ -1995,7 +2029,7 @@ pub mod win_audio {
             };
 
             let wfx = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+                wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
                 nChannels: 2,
                 nSamplesPerSec: SAMPLE_RATE,
                 nAvgBytesPerSec: SAMPLE_RATE * 2 * 4,

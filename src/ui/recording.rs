@@ -1774,6 +1774,7 @@ pub(super) fn start_ctl_ipc_listener(on_cmd: impl Fn(CtlIpcCommand) + Send + 'st
 
 #[cfg(windows)]
 pub(super) fn start_ctl_ipc_listener(on_cmd: impl Fn(CtlIpcCommand) + Send + 'static) {
+    use std::time::Duration;
     use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
     use windows::Win32::System::Pipes::{

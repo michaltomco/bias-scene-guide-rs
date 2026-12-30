@@ -103,7 +103,9 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader};
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;

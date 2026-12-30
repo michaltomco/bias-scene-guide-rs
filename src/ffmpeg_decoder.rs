@@ -588,11 +588,9 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    #[cfg(unix)]
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    #[cfg(unix)]
     static PATH_LOCK: Mutex<()> = Mutex::new(());
 
     fn tmp_dir(name: &str) -> PathBuf {
