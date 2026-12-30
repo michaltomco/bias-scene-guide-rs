@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -102,6 +103,7 @@ pub fn format_wpctl_volume(pct: f64) -> String {
     format!("{:.2}", clamp_instrument_pct(pct) / 100.0)
 }
 
+#[cfg(unix)]
 pub fn query_bias_audio() -> InstrumentAudioState {
     let Ok(status_out) = Command::new("wpctl").arg("status").output() else {
         return InstrumentAudioState::Unavailable;
@@ -126,6 +128,7 @@ pub fn query_bias_audio() -> InstrumentAudioState {
     parse_instrument_state(&status_txt, Some(&vol_txt))
 }
 
+#[cfg(unix)]
 pub fn set_stream_volume(id: u32, pct: f64) -> Result<(), String> {
     let out = Command::new("wpctl")
         .args(["set-volume", &id.to_string(), &format_wpctl_volume(pct)])
@@ -138,6 +141,7 @@ pub fn set_stream_volume(id: u32, pct: f64) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 pub fn set_stream_mute(id: u32, muted: bool) -> Result<(), String> {
     let flag = if muted { "1" } else { "0" };
     let out = Command::new("wpctl")
@@ -150,6 +154,95 @@ pub fn set_stream_mute(id: u32, muted: bool) -> Result<(), String> {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
+
+#[cfg(windows)]
+mod win_audio_mixer {
+    use super::{InstrumentAudioState, InstrumentVolume};
+    use crate::bias_library::find_bias_process_id;
+    use windows::Win32::Media::Audio::{
+        IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+        MMDeviceEnumerator, eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::core::Interface;
+
+    fn ensure_com() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+    }
+
+    fn with_bias_session_volume<T>(
+        f: impl FnOnce(u32, &ISimpleAudioVolume) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let target_pid =
+            find_bias_process_id().ok_or_else(|| "BIAS FX 2 is not running".to_string())?;
+        ensure_com();
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| e.to_string())?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .map_err(|e| e.to_string())?;
+            let manager: IAudioSessionManager2 = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| e.to_string())?;
+            let sessions = manager.GetSessionEnumerator().map_err(|e| e.to_string())?;
+            let count = sessions.GetCount().map_err(|e| e.to_string())?;
+            for i in 0..count {
+                let Ok(ctrl) = sessions.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if pid == target_pid
+                    && let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>()
+                {
+                    return f(pid, &vol);
+                }
+            }
+        }
+        Err("Unavailable (ASIO mode or no active WASAPI session)".to_string())
+    }
+
+    pub fn query_bias_audio() -> InstrumentAudioState {
+        with_bias_session_volume(|pid, vol| unsafe {
+            let level = vol.GetMasterVolume().map_err(|e| e.to_string())?;
+            let muted = vol.GetMute().map_err(|e| e.to_string())?.as_bool();
+            let percent = (level.clamp(0.0, 1.0) * 100.0).round() as f64;
+            Ok(InstrumentAudioState::Available {
+                id: pid,
+                volume: InstrumentVolume { percent, muted },
+            })
+        })
+        .unwrap_or(InstrumentAudioState::Unavailable)
+    }
+
+    pub fn set_stream_volume(_id: u32, pct: f64) -> Result<(), String> {
+        let level = (pct / 100.0).clamp(0.0, 1.0) as f32;
+        with_bias_session_volume(|_, vol| unsafe {
+            vol.SetMasterVolume(level, std::ptr::null())
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn set_stream_mute(_id: u32, muted: bool) -> Result<(), String> {
+        with_bias_session_volume(|_, vol| unsafe {
+            vol.SetMute(muted, std::ptr::null())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+#[cfg(windows)]
+pub use win_audio_mixer::{query_bias_audio, set_stream_mute, set_stream_volume};
 
 struct PendingOps {
     refresh: bool,

@@ -1,10 +1,84 @@
 use crate::bias_library::BiasLibrary;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+static MIDI_OUTPUT_PORT_OVERRIDE: OnceLock<Mutex<String>> = OnceLock::new();
+
+#[allow(dead_code)]
+pub fn set_midi_output_port(port: String) {
+    let lock = MIDI_OUTPUT_PORT_OVERRIDE.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut g) = lock.lock() {
+        *g = port.trim().to_string();
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn configured_midi_output_port() -> String {
+    MIDI_OUTPUT_PORT_OVERRIDE
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn select_midi_out_port(available: &[String], preferred: &str) -> Option<usize> {
+    let pref = preferred.trim().to_ascii_lowercase();
+    if !pref.is_empty() {
+        if let Some(idx) = available
+            .iter()
+            .position(|name| name.to_ascii_lowercase() == pref)
+        {
+            return Some(idx);
+        }
+        return available
+            .iter()
+            .position(|name| name.to_ascii_lowercase().contains(&pref));
+    }
+    for hint in ["maple midi", "loopmidi", "midi through"] {
+        if let Some(idx) = available
+            .iter()
+            .position(|name| name.to_ascii_lowercase().contains(hint))
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn parse_raw_midi_cc(bytes: &[u8]) -> Option<(u8, u8)> {
+    if bytes.len() >= 3 && (bytes[0] & 0xF0) == 0xB0 {
+        Some((bytes[1] & 0x7F, bytes[2] & 0x7F))
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+pub fn list_midi_output_ports() -> Vec<String> {
+    let Ok(midi_out) = midir::MidiOutput::new("Maple") else {
+        return Vec::new();
+    };
+    midi_out
+        .ports()
+        .into_iter()
+        .filter_map(|p| midi_out.port_name(&p).ok())
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn has_virtual_midi_output_port(preferred: &str) -> bool {
+    let ports = list_midi_output_ports();
+    select_midi_out_port(&ports, preferred).is_some()
+}
 
 pub const DEFAULT_SETTLE_DELAY: Duration = Duration::from_millis(200);
 
@@ -171,7 +245,7 @@ impl MidiSwitcher {
                 DEFAULT_SETTLE_DELAY,
                 Arc::new(|| BiasLibrary::global().load_preset_pc_map()),
                 Arc::new(|| BiasLibrary::global().load_scene_cc_map()),
-                Arc::new(dispatch_aseqsend),
+                Arc::new(dispatch_platform_midi),
             )
         })
     }
@@ -221,6 +295,14 @@ impl Drop for MidiSwitcher {
     }
 }
 
+fn dispatch_platform_midi(msg: MidiMessage) {
+    #[cfg(unix)]
+    dispatch_aseqsend(msg);
+    #[cfg(windows)]
+    dispatch_winmm(msg);
+}
+
+#[cfg(unix)]
 fn dispatch_aseqsend(msg: MidiMessage) {
     let payload = match msg {
         MidiMessage::ProgramChange(pc) => format!("C0 {:02X}", pc),
@@ -232,6 +314,30 @@ fn dispatch_aseqsend(msg: MidiMessage) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+#[cfg(windows)]
+fn dispatch_winmm(msg: MidiMessage) {
+    let Ok(midi_out) = midir::MidiOutput::new("Maple") else {
+        return;
+    };
+    let ports = midi_out.ports();
+    let names: Vec<String> = ports
+        .iter()
+        .map(|p| midi_out.port_name(p).unwrap_or_default())
+        .collect();
+    let pref = configured_midi_output_port();
+    let Some(idx) = select_midi_out_port(&names, &pref) else {
+        return;
+    };
+    let Ok(mut conn) = midi_out.connect(&ports[idx], "maple-out") else {
+        return;
+    };
+    let bytes: &[u8] = match msg {
+        MidiMessage::ProgramChange(pc) => &[0xC0, pc & 0x7F],
+        MidiMessage::SceneCC { cc, .. } => &[0xB0, cc & 0x7F, 0x7F],
+    };
+    let _ = conn.send(bytes);
 }
 
 pub fn send_target(target: SwitchTarget) -> bool {
@@ -263,6 +369,7 @@ pub fn parse_aseqdump_cc_line(line: &str) -> Option<(u8, u8)> {
     Some((ctrl, val))
 }
 
+#[cfg(unix)]
 fn find_footswitch_port() -> Option<String> {
     let out = Command::new("/usr/bin/aseqdump")
         .arg("-l")
@@ -293,6 +400,7 @@ fn find_footswitch_port() -> Option<String> {
     fallback
 }
 
+#[cfg(unix)]
 pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
     std::thread::spawn(move || {
         loop {
@@ -335,6 +443,61 @@ pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
     });
 }
 
+#[cfg(windows)]
+pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
+    let cb = Arc::new(Mutex::new(on_scene));
+    std::thread::spawn(move || {
+        let mut active_conn: Option<(String, midir::MidiInputConnection<()>)> = None;
+        loop {
+            if let Ok(midi_in) = midir::MidiInput::new("Maple Footswitch") {
+                let ports = midi_in.ports();
+                let found = ports.into_iter().find_map(|p| {
+                    let name = midi_in.port_name(&p).ok()?;
+                    if name.to_ascii_lowercase().contains("fbv express mk ii") {
+                        Some((name, p))
+                    } else {
+                        None
+                    }
+                });
+                match (found, active_conn.as_ref().map(|(n, _)| n.as_str())) {
+                    (Some((name, port)), Some(cur)) if cur == name => {
+                        let _ = port;
+                    }
+                    (Some((name, port)), _) => {
+                        active_conn = None;
+                        let cb_w = cb.clone();
+                        if let Ok(conn) = midi_in.connect(
+                            &port,
+                            "maple-footswitch",
+                            move |_stamp, message, _| {
+                                if let Some((cc, val)) = parse_raw_midi_cc(message)
+                                    && val > 0
+                                {
+                                    let map = BiasLibrary::global().load_scene_cc_map();
+                                    if let Some((&sc, _)) =
+                                        map.iter().find(|&(_, &mapped_cc)| mapped_cc == cc)
+                                        && let Ok(f) = cb_w.lock()
+                                    {
+                                        f(sc);
+                                    }
+                                }
+                            },
+                            (),
+                        ) {
+                            active_conn = Some((name, conn));
+                        }
+                    }
+                    (None, Some(_)) => {
+                        active_conn = None;
+                    }
+                    (None, None) => {}
+                }
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +516,26 @@ mod tests {
             parse_aseqdump_cc_line(" 28:0   Program change          0, program 3"),
             None
         );
+    }
+
+    #[test]
+    fn test_select_midi_out_port_and_raw_cc() {
+        let ports = vec![
+            "Microsoft GS Wavetable Synth".to_string(),
+            "loopMIDI Port".to_string(),
+            "Maple MIDI".to_string(),
+        ];
+        assert_eq!(select_midi_out_port(&ports, ""), Some(2));
+        assert_eq!(select_midi_out_port(&ports, "loopmidi"), Some(1));
+        assert_eq!(select_midi_out_port(&ports, "missing"), None);
+        assert_eq!(
+            select_midi_out_port(&["Microsoft GS Wavetable Synth".to_string()], ""),
+            None
+        );
+
+        assert_eq!(parse_raw_midi_cc(&[0xB0, 2, 127]), Some((2, 127)));
+        assert_eq!(parse_raw_midi_cc(&[0xB3, 1, 0]), Some((1, 0)));
+        assert_eq!(parse_raw_midi_cc(&[0xC0, 5]), None);
     }
 
     #[test]

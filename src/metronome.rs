@@ -1,5 +1,5 @@
 use crate::audio_codec::STREAM_CHUNK_FRAMES;
-use crate::audio_io::{AudioPlayback, PipeWireAudioIo, PlaybackProfile};
+use crate::audio_io::{AudioPlayback, PlatformAudioIo, PlaybackProfile};
 use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
 use crate::ffmpeg_decoder::{FfmpegDecodeSpec, FfmpegPcmStream};
 use crate::gp_parser::{PlaybackSlot, TabScore};
@@ -1082,7 +1082,7 @@ struct ClickVoice {
 
 impl PlayMetronome {
     pub fn new(player: MpvPlayer, audio_settings: Arc<AudioMixSettings>) -> Self {
-        Self::with_audio_io(player, audio_settings, Arc::new(PipeWireAudioIo::new()))
+        Self::with_audio_io(player, audio_settings, Arc::new(PlatformAudioIo::new()))
     }
 
     pub fn with_audio_io(
@@ -1660,7 +1660,7 @@ fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
 /// playback adapter at `volume_pct` (0–100%).
 /// Uses its own PipeWire stream so ongoing `mpv` playback is never interrupted.
 pub fn play_click_preview(sound: MetronomeSound, volume_pct: f32) {
-    play_click_preview_with(sound, volume_pct, Arc::new(PipeWireAudioIo::new()));
+    play_click_preview_with(sound, volume_pct, Arc::new(PlatformAudioIo::new()));
 }
 
 /// Play a single non-blocking accented preview click via the injected `AudioPlayback` adapter
@@ -1779,6 +1779,7 @@ mod tests {
         assert!(!beats[9].accent && (beats[9].time_s - 4.25).abs() < 1e-6);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_pipe_sz_shrink() {
         let pipe_sz = crate::audio_io::LOW_LATENCY_PIPE_SZ_BYTES;

@@ -1720,6 +1720,41 @@ pub(super) enum CtlIpcCommand {
     BiasOutput { sink: String },
 }
 
+fn dispatch_ctl_ipc_line(line: &str, on_cmd: &(impl Fn(CtlIpcCommand) + Send + 'static)) {
+    if !line.trim().is_empty()
+        && let Ok(v) = serde_json::from_str::<Value>(line)
+    {
+        match v.get("cmd").and_then(|c| c.as_str()) {
+            Some("record") => {
+                let slug = v
+                    .get("slug")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let explicit_dir = v
+                    .get("dir")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
+                on_cmd(CtlIpcCommand::Record(RecordLaunchRequest {
+                    slug,
+                    explicit_dir,
+                }));
+            }
+            Some("bias_output") => {
+                let sink = v
+                    .get("sink")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                on_cmd(CtlIpcCommand::BiasOutput { sink });
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
 pub(super) fn start_ctl_ipc_listener(on_cmd: impl Fn(CtlIpcCommand) + Send + 'static) {
     let sock_path = ctl_sock_path();
     let _ = fs::remove_file(&sock_path);
@@ -1730,37 +1765,68 @@ pub(super) fn start_ctl_ipc_listener(on_cmd: impl Fn(CtlIpcCommand) + Send + 'st
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
-            if reader.read_line(&mut line).is_ok()
-                && !line.trim().is_empty()
-                && let Ok(v) = serde_json::from_str::<Value>(&line)
-            {
-                match v.get("cmd").and_then(|c| c.as_str()) {
-                    Some("record") => {
-                        let slug = v
-                            .get("slug")
-                            .and_then(|s| s.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(|s| s.to_string());
-                        let explicit_dir = v
-                            .get("dir")
-                            .and_then(|s| s.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(PathBuf::from);
-                        on_cmd(CtlIpcCommand::Record(RecordLaunchRequest {
-                            slug,
-                            explicit_dir,
-                        }));
+            if reader.read_line(&mut line).is_ok() {
+                dispatch_ctl_ipc_line(&line, &on_cmd);
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+pub(super) fn start_ctl_ipc_listener(on_cmd: impl Fn(CtlIpcCommand) + Send + 'static) {
+    use std::time::Duration;
+    use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+    use windows::core::w;
+
+    std::thread::spawn(move || {
+        loop {
+            let pipe = unsafe {
+                CreateNamedPipeW(
+                    w!(r"\\.\pipe\maple-ctl"),
+                    PIPE_ACCESS_INBOUND,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                    1,
+                    0,
+                    4096,
+                    0,
+                    None,
+                )
+            };
+            if pipe == INVALID_HANDLE_VALUE || pipe.is_invalid() {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            let connected = unsafe { ConnectNamedPipe(pipe, None) }.is_ok();
+            if connected {
+                let mut data = Vec::new();
+                let mut buf = [0u8; 1024];
+                loop {
+                    let mut read: u32 = 0;
+                    if unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut read), None) }.is_err()
+                        || read == 0
+                    {
+                        break;
                     }
-                    Some("bias_output") => {
-                        let sink = v
-                            .get("sink")
-                            .and_then(|s| s.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        on_cmd(CtlIpcCommand::BiasOutput { sink });
+                    data.extend_from_slice(&buf[..read as usize]);
+                    if data.len() > 64 * 1024 {
+                        break;
                     }
-                    _ => {}
                 }
+                let text = String::from_utf8_lossy(&data);
+                for line in text.lines() {
+                    dispatch_ctl_ipc_line(line, &on_cmd);
+                }
+                unsafe {
+                    let _ = DisconnectNamedPipe(pipe);
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(pipe);
             }
         }
     });

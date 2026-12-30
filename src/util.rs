@@ -4,15 +4,43 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+    #[cfg(windows)]
+    {
+        if let Some(p) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return PathBuf::from(p);
+        }
+        if let (Some(drive), Some(path)) = (
+            std::env::var_os("HOMEDRIVE").filter(|v| !v.is_empty()),
+            std::env::var_os("HOMEPATH").filter(|v| !v.is_empty()),
+        ) {
+            let mut joined = drive;
+            joined.push(path);
+            return PathBuf::from(joined);
+        }
+        return std::env::temp_dir();
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+    }
 }
 
 pub fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("Maple").join("run");
+        }
+        return std::env::temp_dir().join("maple-run");
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+    }
 }
 
 pub fn songs_dir_path() -> PathBuf {
@@ -24,7 +52,31 @@ pub fn songs_file_path() -> PathBuf {
 }
 
 pub fn state_file_path() -> PathBuf {
-    home_dir().join(".local/share/bias-guide/state.json")
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("Maple").join("state.json");
+        }
+        return home_dir().join("AppData/Local/Maple/state.json");
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().join(".local/share/bias-guide/state.json")
+    }
+}
+
+pub fn pending_bundle_dir_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("Maple").join("pending-bundle");
+        }
+        return home_dir().join("AppData/Local/Maple/pending-bundle");
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().join(".local/share/bias-guide/pending-bundle")
+    }
 }
 
 pub fn playalong_dir_path() -> PathBuf {
@@ -43,20 +95,109 @@ pub fn recall_dir_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/recalls")
 }
 
-pub fn local_timestamp_ymd_hm() -> String {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::localtime_r(&t, &mut tm);
+pub fn resolve_bundled_tool(name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let exe_name = if name.ends_with(".exe") {
+            name.to_string()
+        } else {
+            format!("{name}.exe")
+        };
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            for candidate in [dir.join(&exe_name), dir.join("bin").join(&exe_name)] {
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+        PathBuf::from(exe_name)
     }
-    format!(
-        "{:04}-{:02}-{:02}_{:02}{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min
-    )
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(name)
+    }
+}
+
+pub fn local_timestamp_parts() -> (i32, u32, u32, u32, u32, u32) {
+    #[cfg(unix)]
+    {
+        let t = unsafe { libc::time(std::ptr::null_mut()) };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::localtime_r(&t, &mut tm);
+        }
+        (
+            tm.tm_year + 1900,
+            (tm.tm_mon + 1) as u32,
+            tm.tm_mday as u32,
+            tm.tm_hour as u32,
+            tm.tm_min as u32,
+            tm.tm_sec as u32,
+        )
+    }
+    #[cfg(windows)]
+    {
+        let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        (
+            st.wYear as i32,
+            st.wMonth as u32,
+            st.wDay as u32,
+            st.wHour as u32,
+            st.wMinute as u32,
+            st.wSecond as u32,
+        )
+    }
+}
+
+pub fn local_timestamp_ymd_hm() -> String {
+    let (y, mo, d, h, mi, _) = local_timestamp_parts();
+    format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}")
+}
+
+pub fn local_timestamp_compact() -> String {
+    let (y, mo, d, h, mi, s) = local_timestamp_parts();
+    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
+}
+
+pub fn local_timestamp_hms() -> String {
+    let (_, _, _, h, mi, s) = local_timestamp_parts();
+    format!("{h:02}:{mi:02}:{s:02}")
+}
+
+pub fn atomic_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        use windows::core::PCWSTR;
+        let mut src_w: Vec<u16> = src.as_os_str().encode_wide().collect();
+        src_w.push(0);
+        let mut dst_w: Vec<u16> = dst.as_os_str().encode_wide().collect();
+        dst_w.push(0);
+        let res = unsafe {
+            MoveFileExW(
+                PCWSTR(src_w.as_ptr()),
+                PCWSTR(dst_w.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if res.is_ok() {
+            return Ok(());
+        }
+        // Fallback if MoveFileExW failed on a locked/cross-volume path.
+        if dst.exists() {
+            let _ = fs::remove_file(dst);
+        }
+        fs::rename(src, dst)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
 }
 
 #[allow(dead_code)] // Consumed by Practice Routine UI wiring in follow-up ticket #110.
@@ -83,6 +224,23 @@ pub fn configure_parent_death_sigterm(cmd: &mut std::process::Command) {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
             Ok(())
         });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
+/// Configure a helper child process to run without a console window on Windows
+/// and terminate with its parent on Linux.
+pub fn configure_background_command(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        configure_parent_death_sigterm(cmd);
     }
 }
 
@@ -183,7 +341,7 @@ pub fn atomic_write_json(path: &Path, val: &Value) -> std::io::Result<()> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     text.push('\n');
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, &target)?;
+    atomic_replace_file(&tmp, &target)?;
     Ok(())
 }
 

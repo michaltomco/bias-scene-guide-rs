@@ -1,4 +1,4 @@
-use crate::audio_io::{AudioCapture, CaptureEvent, CaptureSource, PipeWireAudioIo};
+use crate::audio_io::{AudioCapture, CaptureEvent, CaptureSource, PlatformAudioIo};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -88,7 +88,7 @@ pub struct TunerEngine {
 
 impl TunerEngine {
     pub fn new(a4_hz: f64) -> Self {
-        Self::with_capture(a4_hz, Arc::new(PipeWireAudioIo::new()))
+        Self::with_capture(a4_hz, Arc::new(PlatformAudioIo::new()))
     }
 
     pub fn with_capture(a4_hz: f64, capture: Arc<dyn AudioCapture>) -> Self {

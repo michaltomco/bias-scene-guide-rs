@@ -852,7 +852,7 @@ pub fn import_local_lick(
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed to copy {}: {e}", source_path.display()));
     }
-    if let Err(e) = fs::rename(&tmp, &dest) {
+    if let Err(e) = crate::util::atomic_replace_file(&tmp, &dest) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed to finalize copy {}: {e}", dest.display()));
     }

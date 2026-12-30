@@ -1,6 +1,7 @@
 use crate::sync_data::resolve_repo_dir;
 use crate::util::home_dir;
 use std::io::{BufReader, Read};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -122,11 +123,23 @@ pub fn resolve_separator_script() -> Result<PathBuf, String> {
 }
 
 pub fn resolve_python_bin() -> PathBuf {
-    let venv_py = home_dir().join(".local/share/bias-stems/.venv/bin/python");
-    if venv_py.is_file() {
-        venv_py
-    } else {
-        PathBuf::from("python3")
+    #[cfg(windows)]
+    {
+        let venv_py = home_dir().join(".local/share/bias-stems/.venv/Scripts/python.exe");
+        if venv_py.is_file() {
+            venv_py
+        } else {
+            PathBuf::from("python.exe")
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let venv_py = home_dir().join(".local/share/bias-stems/.venv/bin/python");
+        if venv_py.is_file() {
+            venv_py
+        } else {
+            PathBuf::from("python3")
+        }
     }
 }
 
@@ -293,6 +306,7 @@ impl StemRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // Put Python + any child processes (yt-dlp, ffmpeg) in their own process group for clean cancel.
+        #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
                 libc::setpgid(0, 0);
@@ -300,6 +314,7 @@ impl StemRunner {
             });
         }
         crate::util::configure_parent_death_sigterm(&mut cmd);
+        crate::util::configure_background_command(&mut cmd);
 
         let mut child = cmd
             .spawn()
@@ -378,8 +393,20 @@ impl StemRunner {
             .and_then(|g| g.as_ref().map(|j| (j.pid, j.cancelled.clone())));
         if let Some((pid, cancelled)) = info {
             cancelled.store(true, Ordering::Release);
+            #[cfg(unix)]
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGTERM);
+            }
+            #[cfg(windows)]
+            {
+                let mut cmd = Command::new("taskkill");
+                cmd.args(["/T", "/F", "/PID", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                crate::util::configure_parent_death_sigterm(&mut cmd);
+                crate::util::configure_background_command(&mut cmd);
+                let _ = cmd.status();
             }
         }
     }

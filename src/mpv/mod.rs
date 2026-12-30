@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use self::transport::NamedPipeMpvTransport;
+#[cfg(unix)]
 use self::transport::UnixSocketMpvTransport;
 use self::worker::{MpvTransport, worker_loop};
 
@@ -271,8 +274,17 @@ pub struct MpvPlayer {
 
 impl MpvPlayer {
     pub fn new() -> Self {
-        let sock_path = runtime_dir().join("maple-mpv.sock");
-        Self::with_transport(Box::new(UnixSocketMpvTransport::new(sock_path)))
+        #[cfg(unix)]
+        {
+            let sock_path = runtime_dir().join("maple-mpv.sock");
+            Self::with_transport(Box::new(UnixSocketMpvTransport::new(sock_path)))
+        }
+        #[cfg(windows)]
+        {
+            let _ = runtime_dir();
+            let pipe_name = self::transport::format_windows_pipe_name(std::process::id(), 1);
+            Self::with_transport(Box::new(NamedPipeMpvTransport::new(pipe_name)))
+        }
     }
 
     fn with_transport(mut transport: Box<dyn MpvTransport>) -> Self {

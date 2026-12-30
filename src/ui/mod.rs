@@ -103,8 +103,11 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -426,6 +429,7 @@ pub struct App {
     bias_win_icon: Option<DrawingArea>,
     bias_output_sink: String,
     bias_output_sink_shared: Arc<Mutex<String>>,
+    midi_output_port: String,
     tuner_suppress_unmute: Arc<AtomicBool>,
     bias_route_worker: BiasRouteWorker,
     bias_route_status: BiasRouteStatus,
@@ -607,7 +611,7 @@ pub struct App {
     // Practice Recording state & widgets (Play-mode wet capture & self-review)
     playback_coord: PlaybackCoordinator,
     practice_latency_ms: i32,
-    practice_audio_io: Arc<crate::audio_io::PipeWireAudioIo>,
+    practice_audio_io: Arc<crate::audio_io::PlatformAudioIo>,
     practice_wet_hub: crate::audio_io::WetAudioHub,
     practice_engine: Option<crate::practice_rec::PracticeRecEngine>,
     practice_engine_slug: String,
@@ -1480,6 +1484,7 @@ fn save_current_prefs(a: &App) {
             last_preset_set_id,
             rec_input_port: a.rec_input_port.clone(),
             bias_output_sink: a.bias_output_sink.clone(),
+            midi_output_port: a.midi_output_port.clone(),
             metronome_volume: a.metronome_volume,
             launch_bias_on_start: a.launch_bias_on_start,
             metronome_sound: a.metronome_sound,
@@ -2112,22 +2117,24 @@ fn render_song_info(
     // Section 1: Appearance & Help
     settings_body.append(&kit::section_header("APPEARANCE & HELP"));
     let init_theme_mode = app.borrow().theme_mode;
-    let theme_seg = kit::segmented_group(
-        &[
-            (crate::theme::ThemeMode::System, "System", None),
-            (crate::theme::ThemeMode::Dark, "Dark", None),
-            (crate::theme::ThemeMode::Light, "Light", None),
-        ],
-        init_theme_mode,
-        &ctx,
-        {
-            let app_th = app.clone();
-            move |mode| {
-                run::apply_theme_mode(&app_th, mode);
-                schedule_prefs_save(&app_th, true);
-            }
-        },
-    );
+    #[cfg(windows)]
+    let theme_choices = &[
+        (crate::theme::ThemeMode::Dark, "Dark", None),
+        (crate::theme::ThemeMode::Light, "Light", None),
+    ];
+    #[cfg(not(windows))]
+    let theme_choices = &[
+        (crate::theme::ThemeMode::System, "System", None),
+        (crate::theme::ThemeMode::Dark, "Dark", None),
+        (crate::theme::ThemeMode::Light, "Light", None),
+    ];
+    let theme_seg = kit::segmented_group(theme_choices, init_theme_mode, &ctx, {
+        let app_th = app.clone();
+        move |mode| {
+            run::apply_theme_mode(&app_th, mode);
+            schedule_prefs_save(&app_th, true);
+        }
+    });
     settings_body.append(&theme_seg.widget);
 
     let init_delay = app.borrow().help_ctrl.delay();
@@ -2216,6 +2223,121 @@ fn render_song_info(
         |_, _| {},
     );
     settings_body.append(&rec_port_entry);
+
+    #[cfg(windows)]
+    {
+        let midi_hdr = Label::builder()
+            .label("MIDI Output Port")
+            .xalign(0.0)
+            .build();
+        kit::add_class(&midi_hdr, kit::UiClass::TextBody);
+        settings_body.append(&midi_hdr);
+
+        let midi_entry = Entry::new();
+        kit::add_class(&midi_entry, kit::UiClass::Input);
+        midi_entry.set_placeholder_text(Some("Auto (Maple MIDI / loopMIDI)"));
+        let cur_midi_port = app.borrow().midi_output_port.clone();
+        midi_entry.set_text(&cur_midi_port);
+
+        let midi_status_lbl = Label::builder().xalign(0.0).wrap(true).build();
+        kit::add_class(&midi_status_lbl, kit::UiClass::TextMuted);
+        let update_midi_status = {
+            let lbl = midi_status_lbl.clone();
+            move |port: &str| {
+                if crate::midi::has_virtual_midi_output_port(port) {
+                    lbl.set_label("Virtual MIDI port ready for AUTO scene switching.");
+                } else {
+                    lbl.set_label(
+                        "No virtual MIDI port detected. Start loopMIDI (create a port named \"Maple MIDI\") for AUTO scene switching.",
+                    );
+                }
+            }
+        };
+        update_midi_status(&cur_midi_port);
+
+        let app_mp = app.clone();
+        midi_entry.connect_changed(move |e| {
+            let txt = e.text().trim().to_string();
+            let changed = {
+                let mut a = app_mp.borrow_mut();
+                if a.midi_output_port != txt {
+                    a.midi_output_port = txt.clone();
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                crate::midi::set_midi_output_port(txt.clone());
+                update_midi_status(&txt);
+                schedule_prefs_save(&app_mp, false);
+            }
+        });
+        connect_dropdown_entry_focus_leave(
+            &midi_entry,
+            app,
+            ToolbarDropdown::AppSettings,
+            |_, _| {},
+        );
+        settings_body.append(&midi_entry);
+        settings_body.append(&midi_status_lbl);
+    }
+
+    let pending_bundle = crate::util::pending_bundle_dir_path();
+    if pending_bundle.join("banks.json").is_file() {
+        let bundle_box = gtk4::Box::new(Orientation::Vertical, 6);
+        let bundle_sep = gtk4::Separator::new(Orientation::Horizontal);
+        kit::add_class(&bundle_sep, kit::UiClass::Divider);
+        bundle_box.append(&bundle_sep);
+        bundle_box.append(&kit::section_header("BUNDLED PRESETS"));
+
+        let bundle_status = Label::builder()
+            .label("Launch BIAS FX 2 once, close it, then click Import.")
+            .xalign(0.0)
+            .wrap(true)
+            .build();
+        kit::add_class(&bundle_status, kit::UiClass::TextMuted);
+        bundle_box.append(&bundle_status);
+
+        let import_btn = kit::action_btn(
+            "Import Pneuma Presets",
+            None,
+            kit::ButtonVariant::Primary,
+            None,
+            &ctx,
+        );
+        let bundle_box_c = bundle_box.clone();
+        let bundle_status_c = bundle_status.clone();
+        let app_imp = app.clone();
+        import_btn.connect_clicked(move |_| {
+            let dir = crate::util::pending_bundle_dir_path();
+            let res = crate::sync_data::install_bundle_presets(
+                &dir,
+                BiasLibrary::global(),
+                &dir,
+                crate::bias_library::is_bias_process_running,
+            );
+            match res {
+                Ok(crate::sync_data::BundleImportOutcome::Imported { presets_added, .. }) => {
+                    BiasLibrary::global().invalidate_cache();
+                    songs_dialog::rebuild_bias_presets(&app_imp);
+                    songs_dialog::rebuild_songs_rows(&app_imp);
+                    bundle_status_c.set_label(&format!(
+                        "Imported {presets_added} preset(s) into BIAS FX 2."
+                    ));
+                    bundle_box_c.set_visible(false);
+                }
+                Ok(crate::sync_data::BundleImportOutcome::StagedPending { reason }) => {
+                    bundle_status_c.set_label(&reason);
+                }
+                Err(e) => {
+                    bundle_status_c.set_label(&format!("Import failed: {e}"));
+                }
+            }
+        });
+        bundle_box.append(&import_btn);
+        settings_body.append(&bundle_box);
+    }
 
     let launch_bias_sw = kit::switch_row(
         "Launch BIAS FX 2 on start",

@@ -1,4 +1,5 @@
 /target
+/dist
 **/*.rs.bk
 state.json
 .DS_Store
