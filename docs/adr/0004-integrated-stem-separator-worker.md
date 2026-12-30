@@ -1,6 +1,6 @@
-# Integrated stem separator worker in Fretline
+# Integrated stem separator worker in Maple
 
-We house the GPU **Audio Mix** separator (`stems/separate_song.py` and `stems/msst_runner.py`) inside the public Fretline repository alongside a Rust orchestrator (`src/stems.rs`), CLI subcommand (`separate`), and GTK4 **Separate Audio Mixes** dialog. This supersedes the separate-private-repository decision in [ADR 0002](0002-pre-rendered-audio-mixes-and-private-separator.md) while keeping pre-rendered 16-bit 48 kHz FLAC **Audio Mixes** and local-only model weights/audio (pipeline recipes and guardrails updated via [#146](https://github.com/michaltomco/fretline/issues/146)).
+We house the GPU **Audio Mix** separator (`stems/separate_song.py` and `stems/msst_runner.py`) inside the public Maple repository alongside a Rust orchestrator (`src/stems.rs`), CLI subcommand (`separate`), and GTK4 **Separate Audio Mixes** dialog. This supersedes the separate-private-repository decision in [ADR 0002](0002-pre-rendered-audio-mixes-and-private-separator.md) while keeping pre-rendered 16-bit 48 kHz FLAC **Audio Mixes** and local-only model weights/audio (pipeline recipes and guardrails updated via [#146](https://github.com/michaltomco/maple/issues/146)).
 
 ## Context
 
@@ -9,7 +9,7 @@ We house the GPU **Audio Mix** separator (`stems/separate_song.py` and `stems/ms
 
 ## Decision
 
-- House `stems/separate_song.py` and `stems/msst_runner.py` inside Fretline so the repository remains the single home for the app.
+- House `stems/separate_song.py` and `stems/msst_runner.py` inside Maple so the repository remains the single home for the app.
 - Keep Rust (`src/stems.rs`) as the orchestrator: validates inputs, spawns the Python CUDA worker inside its own process group (`setpgid`) for clean cancellation (`SIGTERM` to the group), parses machine-readable `@@PROGRESS` lines, streams logs to the GTK4 dialog, and triggers live `songs.json` cache reloads on completion.
 - Lock two user-facing quality tiers sharing the [ADR 0002](0002-pre-rendered-audio-mixes-and-private-separator.md) unified DSP floor (`-3.0 dBFS` pre-scale, boundary-hardened `147/160` rational resampling, strict `Full - Isolated` complement, single shared `<= -1.0 dBTP` gain, dithered `PCM_16` 48 kHz FLAC):
   - **`SOTA`** (default, `overlap=4`, `bigshifts=1`, `use_tta=False`): Stage 1 `gabox + big_beta6x` (50/50 avg via `audio-separator`) → Stage 2 `sub_roformer_4stem` (`float16`) + `bs_roformer_4stem` + `bs_roformer_sw` (3-model `smooth_softmax_stft(power=3.0)` Bass, 3-model `avg_wave` Drums; drops `scnet_xl_ihf` to avoid its `+20 dB` `ComplexHalf` high-frequency hiss) → Stage 3 `bs_roformer_sw` + `becruily_guitar` + `mvsep_mega_53` (parent `guitar` stem, 3-model magnitude-ordered `median_fft`).
@@ -19,6 +19,6 @@ We house the GPU **Audio Mix** separator (`stems/separate_song.py` and `stems/ms
 
 ## Consequences
 
-- Fretline stays public and lightweight (zero new Cargo dependencies); local audio files and optional `--url` downloads run strictly on the user's machine.
+- Maple stays public and lightweight (zero new Cargo dependencies); local audio files and optional `--url` downloads run strictly on the user's machine.
 - Upgrading separation models or tuning optional inference flags remains a small Python config change in `stems/msst_runner.py` and `stems/separate_song.py` without recompiling or re-porting RoFormer architectures in Rust.
 - Fresh-machine setup can fetch every production checkpoint deterministically without manual local file placement.
