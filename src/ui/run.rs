@@ -150,7 +150,6 @@ pub fn run(
         hover_x: None,
         dragging: false,
         drag_start_x: 0.0,
-        songs_open: false,
         songs_tab: SongsDialogTab::default(),
         songs_expand: None,
         repertoire: crate::repertoire::RepertoireViewState {
@@ -179,7 +178,6 @@ pub fn run(
         editing_loop_id: None,
         editing_loop_entry: None,
         count_in_timer: None,
-        tabs_open: false,
         tabs_session: TabsSession::new(),
         anim_active: false,
         tick_id: None,
@@ -227,7 +225,6 @@ pub fn run(
         stem_stage: String::new(),
         stem_log_lines: Vec::new(),
         stem_last_finished: None,
-        stem_modal_open: false,
         stem_dialog: None,
         play_btn: None,
         play_icon: None,
@@ -323,7 +320,6 @@ pub fn run(
         rec_play_mode: WaveformPlayMode::Idle,
         rec_anim_active: false,
         syncing_rec_controls: false,
-        rec_tab_parts_open: false,
         rec_btn: None,
         rec_icon: None,
         rec_drawer: None,
@@ -422,69 +418,25 @@ pub fn run(
     wc.set_propagation_phase(PropagationPhase::Capture);
     let app_wc = app.clone();
     wc.connect_pressed(move |_g, _n, x, y| {
-        let (
-            picked,
-            close_songs,
-            close_dd,
-            close_overflow,
-            close_rec_parts,
-            close_rec_scene_picker,
-            close_pl_queue,
-            close_submenus,
-            unfocus,
-        ) = {
-            let a = app_wc.borrow();
+        let (click_plan, unfocus) = {
+            let mut a = app_wc.borrow_mut();
             let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
             let p_ref = picked.as_ref();
-            let csub: Vec<FloatingSubmenu> = FloatingSubmenu::ALL
-                .into_iter()
-                .filter(|&sm| {
-                    let (btn_opt, menu_opt, _, _) = floating_submenu_widgets(&a, sm);
-                    menu_opt.as_ref().is_some_and(|m| m.is_visible())
-                        && !is_descendant(p_ref, btn_opt.as_ref().map(|w| w.upcast_ref()))
-                        && !is_descendant(p_ref, menu_opt.as_ref().map(|w| w.upcast_ref()))
-                })
-                .collect();
-            let cs = a.songs_open
-                && !is_descendant(p_ref, a.songs_btn.as_ref().map(|w| w.upcast_ref()))
-                && !is_descendant(p_ref, a.songs_drawer.as_ref().map(|w| w.upcast_ref()));
-            let cdd = active_toolbar_dropdown_to_close_on_click(&a, p_ref);
-            let cov = a.shell_ui.compact_overflow_open
-                && !is_descendant(
-                    p_ref,
-                    a.shell_ui
-                        .compact_overflow_btn
-                        .as_ref()
-                        .map(|w| w.upcast_ref()),
-                )
-                && !is_descendant(
-                    p_ref,
-                    a.shell_ui
-                        .compact_overflow_drawer
-                        .as_ref()
-                        .map(|w| w.upcast_ref()),
+            let ctx = dropdown_context(&a);
+            let click_plan = {
+                // Borrow `a` immutably inside the hit-test closure, then write back updated state.
+                let mut mgr = a.dropdowns.clone();
+                let res = mgr.on_outside_click(
+                    |id| {
+                        let (btn, drawer) = toolbar_dropdown_widgets(&a, id);
+                        is_descendant(p_ref, btn.as_ref().map(|w| w.upcast_ref()))
+                            || is_descendant(p_ref, drawer.as_ref().map(|w| w.upcast_ref()))
+                    },
+                    ctx,
                 );
-            let crp = a.rec_tab_parts_open
-                && !is_descendant(p_ref, a.rec_tab_part_btn.as_ref().map(|w| w.upcast_ref()))
-                && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
-            let crs = a.rec_ui.scene_picker_open
-                && !is_descendant(
-                    p_ref,
-                    a.rec_ui.scene_picker_btn.as_ref().map(|w| w.upcast_ref()),
-                )
-                && !is_descendant(
-                    p_ref,
-                    a.rec_ui.scene_picker_box.as_ref().map(|w| w.upcast_ref()),
-                );
-            let cpq = a.routines.playlist_queue_open
-                && !is_descendant(
-                    p_ref,
-                    a.routines.queue_popover.as_ref().map(|w| w.upcast_ref()),
-                )
-                && !is_descendant(
-                    p_ref,
-                    a.routines.dock_center_btn.as_ref().map(|w| w.upcast_ref()),
-                );
+                a.dropdowns = mgr;
+                res
+            };
             let mut uf = false;
             if let Some(fw) = RootExt::focus(&a.win)
                 && (fw.is::<Text>() || fw.is::<Entry>())
@@ -498,30 +450,25 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cdd, cov, crp, crs, cpq, csub, uf)
+            (click_plan, uf)
         };
-        let _ = picked;
-        for sm in close_submenus {
-            set_floating_submenu_open(&app_wc, sm, false);
-        }
-        if close_pl_queue {
-            set_playlist_queue_open(&app_wc, false);
-        }
-        if close_songs {
-            set_songs_open(&app_wc, false);
-        }
-        if close_overflow {
-            set_compact_overflow_open(&app_wc, false);
-        }
-        if let Some(dd) = close_dd {
-            set_toolbar_dropdown_open(&app_wc, dd, false);
-        }
-        if close_rec_parts {
-            app_wc.borrow_mut().rec_tab_parts_open = false;
-            refresh_rec_tabs(&app_wc);
-        }
-        if close_rec_scene_picker {
-            set_rec_scene_picker_open(&app_wc, false);
+        execute_dropdown_plan(&app_wc, click_plan.dropdown_plan);
+        for id in click_plan.to_close {
+            match id {
+                OverlayId::PlaylistQueue => set_playlist_queue_open(&app_wc, false),
+                OverlayId::Songs => set_songs_open(&app_wc, false),
+                OverlayId::CompactOverflow => set_compact_overflow_open(&app_wc, false),
+                OverlayId::RecTabParts => {
+                    let _ = app_wc
+                        .borrow_mut()
+                        .dropdowns
+                        .close_overlay(OverlayId::RecTabParts);
+                    refresh_rec_tabs(&app_wc);
+                }
+                OverlayId::RecScenePicker => set_rec_scene_picker_open(&app_wc, false),
+                OverlayId::SeparateAudioMixes => close_stem_dialog(&app_wc),
+                _ => {}
+            }
         }
         if unfocus {
             RootExt::set_focus(&app_wc.borrow().win, None::<&Widget>);
@@ -557,90 +504,102 @@ pub fn run(
         let shift = state.contains(ModifierType::SHIFT_MASK);
         let k = keyval.to_lower();
         if k == Key::Escape {
-            if app_k.borrow().stem_modal_open {
-                close_stem_dialog(&app_k);
-                return glib::Propagation::Stop;
-            }
-            if app_k.borrow().routines.summary.is_some() {
-                dismiss_session_summary(&app_k);
-                return glib::Propagation::Stop;
-            }
-            if app_k.borrow().shell_ui.compact_overflow_open {
-                set_compact_overflow_open(&app_k, false);
-                return glib::Propagation::Stop;
-            }
-            if app_k.borrow().routines.playlist_queue_open {
-                set_playlist_queue_open(&app_k, false);
-                return glib::Propagation::Stop;
-            }
-            if app_k.borrow().licks.preview.active_lick_id().is_some() {
+            let action = {
                 let mut a = app_k.borrow_mut();
-                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
-                drop(a);
-                rebuild_lick_rows(&app_k);
-                return glib::Propagation::Stop;
-            }
-            if app_k.borrow().tabs_session.loop_pick() != crate::tabs_session::TabLoopPick::Idle {
-                cancel_tab_loop_pick(&mut app_k.borrow_mut());
-                return glib::Propagation::Stop;
-            }
-            if app_k.borrow().editing_loop_id.is_some() {
-                {
-                    let mut a = app_k.borrow_mut();
-                    a.editing_loop_id = None;
-                    a.editing_loop_entry = None;
-                }
-                rebuild_loop_rows(&app_k);
-                notify_dropdown_focus_leave(&app_k, ToolbarDropdown::Looper);
-                return glib::Propagation::Stop;
-            }
-            let transpose_entry_focused = {
-                let a = app_k.borrow();
-                a.transpose_entry.as_ref().is_some_and(|e| {
+                let transpose_entry_focused = a.transpose_entry.as_ref().is_some_and(|e| {
                     is_descendant(RootExt::focus(&a.win).as_ref(), Some(e.upcast_ref()))
-                })
-            };
-            if transpose_entry_focused {
-                let win = {
-                    let a = app_k.borrow();
-                    refresh_transpose_widgets(&a);
-                    a.win.clone()
+                });
+                let esc_ctx = EscapeContext {
+                    lick_preview_active: a.licks.preview.active_lick_id().is_some(),
+                    tab_loop_pick_active: a.tabs_session.loop_pick()
+                        != crate::tabs_session::TabLoopPick::Idle,
+                    editing_loop_active: a.editing_loop_id.is_some(),
+                    transpose_entry_focused,
+                    songs_has_nested_view: false,
+                    rec_open: a.rec_open(),
+                    rec_running: a.rec_running(),
                 };
-                RootExt::set_focus(&win, None::<&Widget>);
-                return glib::Propagation::Stop;
-            }
-            let a_snap = {
-                let a = app_k.borrow();
-                (
-                    a.rec_tab_parts_open,
-                    a.dropdowns.first_open(),
-                    a.songs_open,
-                    a.tabs_open,
-                    a.rec_open(),
-                    a.rec_running(),
-                )
+                a.dropdowns.on_escape(esc_ctx)
             };
-            if a_snap.0 {
-                app_k.borrow_mut().rec_tab_parts_open = false;
-                refresh_rec_tabs(&app_k);
-                return glib::Propagation::Stop;
-            }
-            if close_all_floating_submenus(&app_k) {
-                return glib::Propagation::Stop;
-            }
-            if let Some(dd) = a_snap.1 {
-                set_toolbar_dropdown_open(&app_k, dd, false);
-                return glib::Propagation::Stop;
-            }
-            if a_snap.2 {
-                if !pop_songs_sheet_view(&app_k) {
-                    set_songs_open(&app_k, false);
+            match action {
+                EscapeAction::None => {}
+                EscapeAction::CloseOverlay(OverlayId::SeparateAudioMixes) => {
+                    close_stem_dialog(&app_k);
+                    return glib::Propagation::Stop;
                 }
-                return glib::Propagation::Stop;
-            }
-            if a_snap.4 && !a_snap.5 {
-                set_rec_open(&app_k, false);
-                return glib::Propagation::Stop;
+                EscapeAction::CloseOverlay(OverlayId::SessionSummary) => {
+                    dismiss_session_summary(&app_k);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseOverlay(OverlayId::CompactOverflow) => {
+                    set_compact_overflow_open(&app_k, false);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseOverlay(OverlayId::PlaylistQueue) => {
+                    set_playlist_queue_open(&app_k, false);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseOverlay(OverlayId::RecTabParts) => {
+                    let _ = app_k
+                        .borrow_mut()
+                        .dropdowns
+                        .close_overlay(OverlayId::RecTabParts);
+                    refresh_rec_tabs(&app_k);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseOverlay(OverlayId::RecScenePicker) => {
+                    set_rec_scene_picker_open(&app_k, false);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseOverlay(OverlayId::Songs) => {
+                    if !pop_songs_sheet_view(&app_k) {
+                        set_songs_open(&app_k, false);
+                    }
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseOverlay(_) => return glib::Propagation::Stop,
+                EscapeAction::PopSongsSheetView => {
+                    pop_songs_sheet_view(&app_k);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::StopLickPreview => {
+                    let mut a = app_k.borrow_mut();
+                    let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
+                    drop(a);
+                    rebuild_lick_rows(&app_k);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CancelTabLoopPick => {
+                    cancel_tab_loop_pick(&mut app_k.borrow_mut());
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CancelLoopRename => {
+                    {
+                        let mut a = app_k.borrow_mut();
+                        a.editing_loop_id = None;
+                        a.editing_loop_entry = None;
+                    }
+                    rebuild_loop_rows(&app_k);
+                    notify_dropdown_focus_leave(&app_k, OverlayId::Looper);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::UnfocusTransposeEntry => {
+                    let win = {
+                        let a = app_k.borrow();
+                        refresh_transpose_widgets(&a);
+                        a.win.clone()
+                    };
+                    RootExt::set_focus(&win, None::<&Widget>);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseRecording => {
+                    set_rec_open(&app_k, false);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::ApplyPlan(plan) => {
+                    execute_dropdown_plan(&app_k, plan);
+                    return glib::Propagation::Stop;
+                }
             }
         }
         if is_editable_focus {
@@ -731,7 +690,7 @@ pub fn run(
         }
         match k {
             Key::space | Key::KP_Space => {
-                if app_k.borrow().dropdowns.is_open(ToolbarDropdown::Recall) {
+                if app_k.borrow().dropdowns.is_open(OverlayId::Recall) {
                     toggle_recall_audition(&app_k);
                 } else {
                     toggle_play(&app_k);
@@ -771,11 +730,11 @@ pub fn run(
                 glib::Propagation::Stop
             }
             Key::u => {
-                click_toggle_toolbar_dropdown(&app_k, ToolbarDropdown::Tuner);
+                click_toggle_toolbar_dropdown(&app_k, OverlayId::Tuner);
                 glib::Propagation::Stop
             }
             Key::s => {
-                let op = !app_k.borrow().songs_open;
+                let op = !app_k.borrow().dropdowns.is_open(OverlayId::Songs);
                 set_songs_open(&app_k, op);
                 glib::Propagation::Stop
             }
@@ -783,7 +742,7 @@ pub fn run(
                 let (so, exp, cur_sl) = {
                     let a = app_k.borrow();
                     (
-                        a.songs_open,
+                        a.dropdowns.is_open(OverlayId::Songs),
                         a.songs_expand.is_some(),
                         a.setup_session.song().map(|s| s.slug.clone()),
                     )
@@ -836,7 +795,7 @@ pub fn run(
                 let _ = crate::instrument_audio::set_stream_mute(id, false);
             }
             a.stem_runner.cancel();
-            a.stem_modal_open = false;
+            let _ = a.dropdowns.close_overlay(OverlayId::SeparateAudioMixes);
             if let Some(ref host) = a.shell_ui.sheet_host {
                 host.dismiss();
             }
@@ -950,7 +909,7 @@ pub fn run(
         }
         if let Some(u) = latest {
             let mut a = app_t.borrow_mut();
-            if !a.dropdowns.is_open(ToolbarDropdown::Tuner) {
+            if !a.dropdowns.is_open(OverlayId::Tuner) {
                 return;
             }
             match u {
@@ -1326,38 +1285,36 @@ pub fn run(
         match surface {
             "songs" => set_songs_open(&app, true),
             "settings" | "app-settings" => set_app_settings_open(&app, true),
-            "sound" | "transpose" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Sound, true),
-            "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, ToolbarDropdown::AudioMix, true),
+            "sound" | "transpose" => set_toolbar_dropdown_open(&app, OverlayId::Sound, true),
+            "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, OverlayId::AudioMix, true),
             "tabs" | "tab-settings" => {
-                set_toolbar_dropdown_open(&app, ToolbarDropdown::TabSettings, true)
+                set_toolbar_dropdown_open(&app, OverlayId::TabSettings, true)
             }
-            "bias" | "bias-sound" => {
-                set_toolbar_dropdown_open(&app, ToolbarDropdown::BiasSound, true)
-            }
+            "bias" | "bias-sound" => set_toolbar_dropdown_open(&app, OverlayId::BiasSound, true),
             "bias-presets" => {
-                set_toolbar_dropdown_open(&app, ToolbarDropdown::BiasSound, true);
+                set_toolbar_dropdown_open(&app, OverlayId::BiasSound, true);
                 let app_sub = app.clone();
                 glib::idle_add_local_once(move || {
                     rebuild_bias_presets(&app_sub);
-                    set_floating_submenu_open(&app_sub, FloatingSubmenu::BiasPresets, true);
+                    set_floating_submenu_open(&app_sub, OverlayId::BiasPresets, true);
                 });
             }
             "tabs-parts" => {
-                set_toolbar_dropdown_open(&app, ToolbarDropdown::TabSettings, true);
+                set_toolbar_dropdown_open(&app, OverlayId::TabSettings, true);
                 let app_sub = app.clone();
                 glib::idle_add_local_once(move || {
-                    set_floating_submenu_open(&app_sub, FloatingSubmenu::TabParts, true);
+                    set_floating_submenu_open(&app_sub, OverlayId::TabParts, true);
                     refresh_tabs_widgets(&app_sub);
                     reposition_open_toolbar_dropdowns(&app_sub.borrow());
                 });
             }
-            "metronome" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Metronome, true),
-            "tuner" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Tuner, true),
-            "edit" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Edit, true),
-            "looper" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Looper, true),
-            "practice" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Practice, true),
-            "practice-hub" => set_toolbar_dropdown_open(&app, ToolbarDropdown::PracticeHub, true),
-            "recall" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Recall, true),
+            "metronome" => set_toolbar_dropdown_open(&app, OverlayId::Metronome, true),
+            "tuner" => set_toolbar_dropdown_open(&app, OverlayId::Tuner, true),
+            "edit" => set_toolbar_dropdown_open(&app, OverlayId::Edit, true),
+            "looper" => set_toolbar_dropdown_open(&app, OverlayId::Looper, true),
+            "practice" => set_toolbar_dropdown_open(&app, OverlayId::Practice, true),
+            "practice-hub" => set_toolbar_dropdown_open(&app, OverlayId::PracticeHub, true),
+            "recall" => set_toolbar_dropdown_open(&app, OverlayId::Recall, true),
             "rec" | "recording" => set_rec_open(&app, true),
             _ => {}
         }

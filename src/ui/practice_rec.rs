@@ -449,7 +449,7 @@ pub(super) fn handle_practice_events(app: &Rc<RefCell<App>>, events: &[PracticeE
         rebuild_practice_pass_pills(app);
     }
     if eff.open_popover_on_complete {
-        set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+        set_toolbar_dropdown_open(app, OverlayId::Practice, true);
     }
     if eff.need_refresh {
         let a = app.borrow();
@@ -471,7 +471,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             crate::practice_routine::AutoPauseReason::PracticeRec,
             false,
         );
-        set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+        set_toolbar_dropdown_open(app, OverlayId::Practice, true);
         return;
     }
 
@@ -567,7 +567,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             true,
         );
         // Auto-open/pin Practice popover on capture start.
-        set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+        set_toolbar_dropdown_open(app, OverlayId::Practice, true);
     }
 }
 
@@ -977,7 +977,7 @@ pub(super) fn build_practice_toolbar_btn(app: &Rc<RefCell<App>>) -> Button {
     btn.set_valign(Align::Center);
     let app_c = app.clone();
     btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_c, ToolbarDropdown::Practice);
+        click_toggle_toolbar_dropdown(&app_c, OverlayId::Practice);
     });
     btn
 }
@@ -987,9 +987,7 @@ fn pin_practice_preview_on_click(app: &Rc<RefCell<App>>) {
         let Ok(mut a) = app.try_borrow_mut() else {
             return;
         };
-        if !a.dropdowns.is_open(ToolbarDropdown::Practice)
-            || a.dropdowns.is_pinned(ToolbarDropdown::Practice)
-        {
+        if !a.dropdowns.is_open(OverlayId::Practice) || a.dropdowns.is_pinned(OverlayId::Practice) {
             return;
         }
         a.dropdowns.click_inside_overlay(OverlayId::Practice);
@@ -1314,12 +1312,12 @@ pub(super) fn build_practice_drawer(app: &Rc<RefCell<App>>, anchor_btn: &Button)
     sheet.action_slot.append(&scope_chip);
     let app_close = app.clone();
     sheet.set_close_handler(move || {
-        set_toolbar_dropdown_open(&app_close, ToolbarDropdown::Practice, false);
+        set_toolbar_dropdown_open(&app_close, OverlayId::Practice, false);
     });
     sheet.root.set_visible(false);
 
     // Hover-preview (safe-triangle) on trigger + auto-pin on any click inside sheet
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Practice, anchor_btn, &sheet.root);
+    wire_toolbar_dropdown_motion(app, OverlayId::Practice, anchor_btn, &sheet.root);
     let pin_click = GestureClick::new();
     pin_click.set_propagation_phase(PropagationPhase::Capture);
     let app_pin = app.clone();
@@ -1361,7 +1359,7 @@ pub(super) fn refresh_practice_toolbar_btn(a: &App) {
     let Some(ref btn) = a.practice_btn else {
         return;
     };
-    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::Practice);
+    let pinned = a.dropdowns.is_pinned(OverlayId::Practice);
     let snap = a.practice_engine.as_ref().map(|e| e.snapshot());
     let capturing = snap.as_ref().is_some_and(|s| s.is_capturing());
     kit::set_state(btn, kit::UiState::RecLive, capturing);

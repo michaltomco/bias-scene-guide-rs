@@ -1,248 +1,21 @@
-#[cfg(unix)]
-use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-pub const BIAS_STREAM_NAME: &str = "BIAS FX 2_x64";
-pub const MAX_INSTRUMENT_PCT: f64 = 150.0;
+#[cfg(test)]
+use crate::audio_io::{
+    BIAS_STREAM_NAME, InstrumentVolume, find_stream_id, format_wpctl_volume,
+    parse_instrument_state, parse_volume,
+};
+use crate::audio_io::{InstrumentAudio, PlatformAudioIo};
+pub use crate::audio_io::{InstrumentAudioState, MAX_INSTRUMENT_PCT, clamp_instrument_pct};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct InstrumentVolume {
-    pub percent: f64,
-    pub muted: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum InstrumentAudioState {
-    Unavailable,
-    Available { id: u32, volume: InstrumentVolume },
-}
-
-fn strip_tree_prefix(line: &str) -> &str {
-    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─'))
-}
-
-pub fn find_stream_id(wpctl_status: &str, stream_name: &str) -> Option<u32> {
-    let mut in_audio = false;
-    let mut in_streams = false;
-    for raw_line in wpctl_status.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !raw_line.starts_with(char::is_whitespace)
-            && !matches!(trimmed.chars().next(), Some('│' | '├' | '└'))
-        {
-            in_audio = trimmed == "Audio";
-            in_streams = false;
-            continue;
-        }
-        if !in_audio {
-            continue;
-        }
-        let body = strip_tree_prefix(raw_line).trim();
-        if body.ends_with(':') {
-            in_streams = body == "Streams:";
-            continue;
-        }
-        if !in_streams {
-            continue;
-        }
-        let entry = body.strip_prefix('*').map(str::trim_start).unwrap_or(body);
-        let Some((id_str, rest)) = entry.split_once('.') else {
-            continue;
-        };
-        let Ok(id) = id_str.trim().parse::<u32>() else {
-            continue;
-        };
-        let name = rest.split(" [").next().unwrap_or(rest).trim();
-        if name == stream_name {
-            return Some(id);
-        }
-    }
-    None
-}
-
-pub fn clamp_instrument_pct(pct: f64) -> f64 {
-    if !pct.is_finite() {
-        0.0
-    } else {
-        pct.clamp(0.0, MAX_INSTRUMENT_PCT)
-    }
-}
-
-pub fn parse_volume(wpctl_get_volume: &str) -> Option<InstrumentVolume> {
-    let rest = wpctl_get_volume.trim().strip_prefix("Volume:")?.trim();
-    let num_str = rest.split_whitespace().next()?;
-    let linear = num_str.parse::<f64>().ok()?;
-    if !linear.is_finite() {
-        return None;
-    }
-    let percent = clamp_instrument_pct((linear * 100.0).round());
-    let muted = rest.contains("[MUTED]");
-    Some(InstrumentVolume { percent, muted })
-}
-
-pub fn parse_instrument_state(
-    wpctl_status: &str,
-    wpctl_get_volume: Option<&str>,
-) -> InstrumentAudioState {
-    let Some(id) = find_stream_id(wpctl_status, BIAS_STREAM_NAME) else {
-        return InstrumentAudioState::Unavailable;
-    };
-    let Some(vol_out) = wpctl_get_volume else {
-        return InstrumentAudioState::Unavailable;
-    };
-    let Some(volume) = parse_volume(vol_out) else {
-        return InstrumentAudioState::Unavailable;
-    };
-    InstrumentAudioState::Available { id, volume }
-}
-
-pub fn format_wpctl_volume(pct: f64) -> String {
-    format!("{:.2}", clamp_instrument_pct(pct) / 100.0)
-}
-
-#[cfg(unix)]
 pub fn query_bias_audio() -> InstrumentAudioState {
-    let Ok(status_out) = Command::new("wpctl").arg("status").output() else {
-        return InstrumentAudioState::Unavailable;
-    };
-    if !status_out.status.success() {
-        return InstrumentAudioState::Unavailable;
-    }
-    let status_txt = String::from_utf8_lossy(&status_out.stdout);
-    let Some(id) = find_stream_id(&status_txt, BIAS_STREAM_NAME) else {
-        return InstrumentAudioState::Unavailable;
-    };
-    let Ok(vol_out) = Command::new("wpctl")
-        .args(["get-volume", &id.to_string()])
-        .output()
-    else {
-        return InstrumentAudioState::Unavailable;
-    };
-    if !vol_out.status.success() {
-        return InstrumentAudioState::Unavailable;
-    }
-    let vol_txt = String::from_utf8_lossy(&vol_out.stdout);
-    parse_instrument_state(&status_txt, Some(&vol_txt))
+    PlatformAudioIo::new().query_bias_audio()
 }
 
-#[cfg(unix)]
-pub fn set_stream_volume(id: u32, pct: f64) -> Result<(), String> {
-    let out = Command::new("wpctl")
-        .args(["set-volume", &id.to_string(), &format_wpctl_volume(pct)])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
-}
-
-#[cfg(unix)]
 pub fn set_stream_mute(id: u32, muted: bool) -> Result<(), String> {
-    let flag = if muted { "1" } else { "0" };
-    let out = Command::new("wpctl")
-        .args(["set-mute", &id.to_string(), flag])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    PlatformAudioIo::new().set_stream_mute(id, muted)
 }
-
-#[cfg(windows)]
-mod win_audio_mixer {
-    use super::{InstrumentAudioState, InstrumentVolume};
-    use crate::bias_library::find_bias_process_id;
-    use windows::Win32::Media::Audio::{
-        IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
-        MMDeviceEnumerator, eConsole, eRender,
-    };
-    use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-    };
-    use windows::core::Interface;
-
-    fn ensure_com() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-    }
-
-    fn with_bias_session_volume<T>(
-        f: impl FnOnce(u32, &ISimpleAudioVolume) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let target_pid =
-            find_bias_process_id().ok_or_else(|| "BIAS FX 2 is not running".to_string())?;
-        ensure_com();
-        unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    .map_err(|e| e.to_string())?;
-            let device = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .map_err(|e| e.to_string())?;
-            let manager: IAudioSessionManager2 = device
-                .Activate(CLSCTX_ALL, None)
-                .map_err(|e| e.to_string())?;
-            let sessions = manager.GetSessionEnumerator().map_err(|e| e.to_string())?;
-            let count = sessions.GetCount().map_err(|e| e.to_string())?;
-            for i in 0..count {
-                let Ok(ctrl) = sessions.GetSession(i) else {
-                    continue;
-                };
-                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
-                    continue;
-                };
-                let Ok(pid) = ctrl2.GetProcessId() else {
-                    continue;
-                };
-                if pid == target_pid
-                    && let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>()
-                {
-                    return f(pid, &vol);
-                }
-            }
-        }
-        Err("Unavailable (ASIO mode or no active WASAPI session)".to_string())
-    }
-
-    pub fn query_bias_audio() -> InstrumentAudioState {
-        with_bias_session_volume(|pid, vol| unsafe {
-            let level = vol.GetMasterVolume().map_err(|e| e.to_string())?;
-            let muted = vol.GetMute().map_err(|e| e.to_string())?.as_bool();
-            let percent = (level.clamp(0.0, 1.0) * 100.0).round() as f64;
-            Ok(InstrumentAudioState::Available {
-                id: pid,
-                volume: InstrumentVolume { percent, muted },
-            })
-        })
-        .unwrap_or(InstrumentAudioState::Unavailable)
-    }
-
-    pub fn set_stream_volume(_id: u32, pct: f64) -> Result<(), String> {
-        let level = (pct / 100.0).clamp(0.0, 1.0) as f32;
-        with_bias_session_volume(|_, vol| unsafe {
-            vol.SetMasterVolume(level, std::ptr::null())
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    pub fn set_stream_mute(_id: u32, muted: bool) -> Result<(), String> {
-        with_bias_session_volume(|_, vol| unsafe {
-            vol.SetMute(muted, std::ptr::null())
-                .map_err(|e| e.to_string())
-        })
-    }
-}
-
-#[cfg(windows)]
-pub use win_audio_mixer::{query_bias_audio, set_stream_mute, set_stream_volume};
 
 struct PendingOps {
     refresh: bool,
@@ -258,6 +31,13 @@ pub struct InstrumentAudioWorker {
 
 impl InstrumentAudioWorker {
     pub fn new<F>(on_state: F) -> Self
+    where
+        F: Fn(InstrumentAudioState) + Send + 'static,
+    {
+        Self::with_adapter(Arc::new(PlatformAudioIo::new()), on_state)
+    }
+
+    pub fn with_adapter<F>(adapter: Arc<dyn InstrumentAudio>, on_state: F) -> Self
     where
         F: Fn(InstrumentAudioState) + Send + 'static,
     {
@@ -291,7 +71,9 @@ impl InstrumentAudioWorker {
 
                 if set_vol.is_some() || set_mute.is_some() {
                     if known_id.is_none() {
-                        if let InstrumentAudioState::Available { id, .. } = query_bias_audio() {
+                        if let InstrumentAudioState::Available { id, .. } =
+                            adapter.query_bias_audio()
+                        {
                             known_id = Some(id);
                             lock.lock().unwrap().known_id = Some(id);
                         } else {
@@ -300,12 +82,12 @@ impl InstrumentAudioWorker {
                     }
                     if let Some(id) = known_id {
                         if let Some(muted) = set_mute
-                            && set_stream_mute(id, muted).is_err()
+                            && adapter.set_stream_mute(id, muted).is_err()
                         {
                             refresh = true;
                         }
                         if let Some(pct) = set_vol
-                            && set_stream_volume(id, pct).is_err()
+                            && adapter.set_stream_volume(id, pct).is_err()
                         {
                             refresh = true;
                         }
@@ -313,7 +95,7 @@ impl InstrumentAudioWorker {
                 }
 
                 if refresh {
-                    let st = query_bias_audio();
+                    let st = adapter.query_bias_audio();
                     let next_id = match st {
                         InstrumentAudioState::Available { id, .. } => Some(id),
                         InstrumentAudioState::Unavailable => None,
@@ -502,5 +284,186 @@ Video
         assert_eq!(format_wpctl_volume(150.0), "1.50");
         assert_eq!(format_wpctl_volume(200.0), "1.50");
         assert_eq!(format_wpctl_volume(f64::NAN), "0.00");
+    }
+
+    struct GatedInstrumentAudio {
+        inner: crate::audio_io::FakeAudioIo,
+        gate_next_query: std::sync::atomic::AtomicBool,
+        entered_tx: std::sync::mpsc::Sender<()>,
+        release_rx: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl InstrumentAudio for GatedInstrumentAudio {
+        fn query_bias_audio(&self) -> InstrumentAudioState {
+            if self
+                .gate_next_query
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                let _ = self.entered_tx.send(());
+                let _ = self.release_rx.lock().unwrap().recv();
+            }
+            self.inner.query_bias_audio()
+        }
+
+        fn set_stream_volume(&self, id: u32, pct: f64) -> Result<(), String> {
+            self.inner.set_stream_volume(id, pct)
+        }
+
+        fn set_stream_mute(&self, id: u32, muted: bool) -> Result<(), String> {
+            self.inner.set_stream_mute(id, muted)
+        }
+    }
+
+    fn wait_until(mut cond: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if cond() {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("timed out waiting for condition");
+    }
+
+    #[test]
+    fn worker_discovers_stream_id_and_applies_mute_and_volume() {
+        let fake = crate::audio_io::FakeAudioIo::ready_bias();
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 77,
+            volume: InstrumentVolume {
+                percent: 100.0,
+                muted: false,
+            },
+        });
+        let worker = InstrumentAudioWorker::with_adapter(Arc::new(fake.clone()), |_| {});
+
+        worker.request_set_mute(true);
+        worker.request_set_volume(120.0);
+
+        wait_until(|| {
+            fake.mute_calls() == vec![(77, true)] && fake.volume_calls() == vec![(77, 120.0)]
+        });
+        assert_eq!(fake.query_bias_audio_calls(), 1);
+    }
+
+    #[test]
+    fn worker_coalesces_rapid_volume_and_mute_requests_to_latest_value() {
+        let fake = crate::audio_io::FakeAudioIo::ready_bias();
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 42,
+            volume: InstrumentVolume {
+                percent: 80.0,
+                muted: false,
+            },
+        });
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let gated = Arc::new(GatedInstrumentAudio {
+            inner: fake.clone(),
+            gate_next_query: std::sync::atomic::AtomicBool::new(true),
+            entered_tx,
+            release_rx: Mutex::new(release_rx),
+        });
+        let (state_tx, state_rx) = std::sync::mpsc::channel();
+        let worker = InstrumentAudioWorker::with_adapter(gated, move |st| {
+            let _ = state_tx.send(st);
+        });
+
+        // Hold worker inside an initial refresh so subsequent requests coalesce in PendingOps.
+        worker.request_refresh();
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker entered gated refresh");
+
+        worker.request_set_volume(25.0);
+        worker.request_set_volume(60.0);
+        worker.request_set_volume(175.0); // clamped to MAX_INSTRUMENT_PCT (150.0)
+        worker.request_set_mute(true);
+        worker.request_set_mute(false);
+
+        release_tx.send(()).unwrap();
+        let _ = state_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("initial refresh state");
+
+        wait_until(|| fake.volume_calls().len() == 1 && fake.mute_calls().len() == 1);
+        assert_eq!(fake.volume_calls(), vec![(42, 150.0)]);
+        assert_eq!(fake.mute_calls(), vec![(42, false)]);
+    }
+
+    #[test]
+    fn worker_refreshes_on_error_and_retries_against_new_stream_id() {
+        let fake = crate::audio_io::FakeAudioIo::ready_bias();
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 10,
+            volume: InstrumentVolume {
+                percent: 90.0,
+                muted: false,
+            },
+        });
+        let (state_tx, state_rx) = std::sync::mpsc::channel();
+        let worker = InstrumentAudioWorker::with_adapter(Arc::new(fake.clone()), move |st| {
+            let _ = state_tx.send(st);
+        });
+
+        worker.request_refresh();
+        assert_eq!(
+            state_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            InstrumentAudioState::Available {
+                id: 10,
+                volume: InstrumentVolume {
+                    percent: 90.0,
+                    muted: false
+                }
+            }
+        );
+
+        // Simulate BIAS FX 2 restarting with stream id 99 while worker still caches 10.
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 99,
+            volume: InstrumentVolume {
+                percent: 100.0,
+                muted: false,
+            },
+        });
+        fake.fail_next_set_volume("stream 10 stale");
+        worker.request_set_volume(75.0);
+
+        assert_eq!(
+            state_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            InstrumentAudioState::Available {
+                id: 99,
+                volume: InstrumentVolume {
+                    percent: 100.0,
+                    muted: false
+                }
+            }
+        );
+
+        // Next volume change uses refreshed id 99 and succeeds.
+        worker.request_set_volume(75.0);
+        wait_until(|| fake.volume_calls() == vec![(10, 75.0), (99, 75.0)]);
+    }
+
+    #[test]
+    fn worker_reports_unavailable_when_bias_missing_on_mute() {
+        let fake = crate::audio_io::FakeAudioIo::new(crate::audio_io::BiasPortStatus::Unavailable);
+        let (state_tx, state_rx) = std::sync::mpsc::channel();
+        let worker = InstrumentAudioWorker::with_adapter(Arc::new(fake.clone()), move |st| {
+            let _ = state_tx.send(st);
+        });
+
+        worker.request_set_mute(true);
+        assert_eq!(
+            state_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            InstrumentAudioState::Unavailable
+        );
+        assert!(fake.mute_calls().is_empty());
     }
 }

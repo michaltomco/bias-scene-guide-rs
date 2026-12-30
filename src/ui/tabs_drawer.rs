@@ -249,7 +249,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         if let Some(ref b) = a.shell_ui.tab_delete_btn {
             b.set_visible(real_tab);
         }
-        let settings_open = a.dropdowns.is_open(ToolbarDropdown::TabSettings);
+        let settings_open = a.dropdowns.is_open(OverlayId::TabSettings);
         let parts_open = a
             .shell_ui
             .tab_parts_menu
@@ -359,7 +359,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                     let mut a = app_c.borrow_mut();
                     select_active_tabs_part(&mut a, pi);
                 }
-                set_floating_submenu_open(&app_c, FloatingSubmenu::TabParts, false);
+                set_floating_submenu_open(&app_c, OverlayId::TabParts, false);
                 refresh_tabs_widgets(&app_c);
             });
             list.append(&ib);
@@ -424,12 +424,12 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_open() {
             set_rec_open(app, false);
         }
-        if app.borrow().songs_open {
+        if app.borrow().dropdowns.is_open(OverlayId::Songs) {
             set_songs_open(app, false);
         }
         {
             let mut a = app.borrow_mut();
-            a.tabs_open = true;
+            a.dropdowns.set_tabs_open(true);
             load_song_tabs_state(&mut a, false);
         }
         refresh_tabs_widgets(app);
@@ -443,10 +443,10 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         ensure_tab_anim(app);
     } else {
         stop_nudge_repeat(app);
-        set_toolbar_dropdown_open(app, ToolbarDropdown::TabSettings, false);
+        set_toolbar_dropdown_open(app, OverlayId::TabSettings, false);
         let mut a = app.borrow_mut();
         a.anim_active = false;
-        a.tabs_open = false;
+        a.dropdowns.set_tabs_open(false);
         cancel_tab_loop_pick(&mut a);
         if let Some(fw) = RootExt::focus(&a.win)
             && is_descendant(
@@ -572,7 +572,7 @@ pub(super) struct TabToolbarWidgets {
 }
 
 pub(super) fn refresh_tab_settings_btn(a: &App) {
-    let pinned = a.dropdowns.is_pinned(ToolbarDropdown::TabSettings);
+    let pinned = a.dropdowns.is_pinned(OverlayId::TabSettings);
     if let Some(ref sb) = a.tab_settings_btn {
         kit::set_state(sb, UiState::Active, pinned);
     }
@@ -671,7 +671,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     let tab_settings_icon = settings_ib.icon;
     let app_sc_b = app.clone();
     tab_settings_btn.connect_clicked(move |_| {
-        click_toggle_toolbar_dropdown(&app_sc_b, ToolbarDropdown::TabSettings);
+        click_toggle_toolbar_dropdown(&app_sc_b, OverlayId::TabSettings);
     });
 
     // Bounded scrollable floating Tabs popover (Parts + file actions + Offset + Sync Anchors)
@@ -680,7 +680,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tab_settings_box.set_visible(false);
     wire_toolbar_dropdown_motion(
         app,
-        ToolbarDropdown::TabSettings,
+        OverlayId::TabSettings,
         &tab_settings_btn,
         &tab_settings_box,
     );
@@ -733,7 +733,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
 
     let tab_parts_menu = gtk4::Box::new(Orientation::Vertical, 0);
     tab_parts_menu.set_visible(false);
-    wire_floating_submenu_motion(app, ToolbarDropdown::TabSettings, &tab_parts_menu);
+    wire_floating_submenu_motion(app, OverlayId::TabSettings, &tab_parts_menu);
     let tp_scroll = ScrolledWindow::new();
     tp_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     tp_scroll.set_overlay_scrolling(true);
@@ -748,7 +748,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     {
         let app_tp = app.clone();
         tab_part_toggle_btn.connect_clicked(move |_| {
-            toggle_floating_submenu(&app_tp, FloatingSubmenu::TabParts);
+            toggle_floating_submenu(&app_tp, OverlayId::TabParts);
             refresh_tabs_widgets(&app_tp);
             reposition_open_toolbar_dropdowns(&app_tp.borrow());
         });
@@ -882,7 +882,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     connect_dropdown_entry_focus_leave(
         &tab_offset_entry,
         app,
-        ToolbarDropdown::TabSettings,
+        OverlayId::TabSettings,
         |app_c, txt| {
             commit_tab_offset(app_c, txt);
         },
@@ -905,14 +905,14 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         &off_minus,
         Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)),
         app.clone(),
-        |a| a.tabs_open && a.dropdowns.is_open(ToolbarDropdown::TabSettings),
+        |a| a.dropdowns.is_tabs_open() && a.dropdowns.is_open(OverlayId::TabSettings),
     );
     let app_op = app.clone();
     attach_hold_repeat(
         &off_plus,
         Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)),
         app.clone(),
-        |a| a.tabs_open && a.dropdowns.is_open(ToolbarDropdown::TabSettings),
+        |a| a.dropdowns.is_tabs_open() && a.dropdowns.is_open(OverlayId::TabSettings),
     );
     let off_anchor = kit::icon_btn(
         UiIcon::Follow,
