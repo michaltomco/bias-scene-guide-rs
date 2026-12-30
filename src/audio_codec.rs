@@ -1,17 +1,161 @@
-//! Pure-domain PCM audio codec and waveform peak binning.
+//! Pure-domain PCM audio codec trait, native FLAC/WAV fast-paths, and waveform peak binning.
 //!
-//! Owns 48 kHz mono/stereo FLAC decoding (windowed and streaming), FLAC/WAV
-//! duration probing, seek-based RIFF/WAVE parsing (16/24/32-bit PCM and 32-bit
-//! IEEE float), mono/stereo 16-bit RIFF/WAVE encoding, and the single canonical
-//! waveform peak binning implementation. Zero `gtk4`, `libc`, or subprocess calls.
+//! Defines the unified `AudioCodec`, `PcmStream`, and `AudioDecodeSpec` seam covering
+//! duration probing, streaming PCM decoding, windowed decoding, streaming waveform
+//! binning, and WAV/FLAC encoding. Owns 48 kHz mono/stereo FLAC decoding (windowed
+//! and streaming), FLAC/WAV duration probing, seek-based RIFF/WAVE parsing (16/24/32-bit
+//! PCM and 32-bit IEEE float), and mono/stereo 16-bit RIFF/WAVE & FLAC encoding.
+//! Zero `gtk4`, `libc`, or subprocess calls.
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const STREAM_CHUNK_FRAMES: usize = 768;
 const STEREO_CHUNK_SAMPLES: usize = STREAM_CHUNK_FRAMES * 2;
+
+/// Specification for streaming PCM decoding through [`AudioCodec`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioDecodeSpec {
+    pub path: PathBuf,
+    pub start_s: Option<f64>,
+    pub duration_s: Option<f64>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub speed: f64,
+    pub transpose_semitones: i32,
+    pub audio_filter: Option<String>,
+}
+
+impl AudioDecodeSpec {
+    /// Default unity decode spec: full file at 48 kHz interleaved stereo `f32`.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            start_s: None,
+            duration_s: None,
+            sample_rate: SAMPLE_RATE,
+            channels: 2,
+            speed: 1.0,
+            transpose_semitones: 0,
+            audio_filter: None,
+        }
+    }
+
+    pub fn with_range(mut self, start_s: Option<f64>, duration_s: Option<f64>) -> Self {
+        self.start_s = start_s;
+        self.duration_s = duration_s;
+        self
+    }
+
+    pub fn with_sample_rate(mut self, sample_rate: u32) -> Self {
+        self.sample_rate = sample_rate.max(1);
+        self
+    }
+
+    // Exercised in tests; non-stereo production callers migrate in #190.
+    #[allow(dead_code)]
+    pub fn with_channels(mut self, channels: u16) -> Self {
+        self.channels = channels.max(1);
+        self
+    }
+
+    pub fn with_speed_and_transpose(mut self, speed: f64, transpose_semitones: i32) -> Self {
+        self.speed = speed.clamp(0.5, 1.5);
+        self.transpose_semitones = transpose_semitones.clamp(-12, 12);
+        self
+    }
+
+    /// True when playback speed is 1.0x and Transpose is 0 semitones.
+    pub fn is_unity(&self) -> bool {
+        (self.speed - 1.0).abs() < 1e-4 && self.transpose_semitones == 0
+    }
+
+    /// Effective audio filter string, synthesizing a `rubberband` filter when
+    /// speed/Transpose is non-unity and no explicit filter was provided.
+    pub fn effective_audio_filter(&self) -> Option<String> {
+        if let Some(ref filter) = self.audio_filter
+            && !filter.is_empty()
+        {
+            return Some(filter.clone());
+        }
+        if self.is_unity() {
+            return None;
+        }
+        let speed = self.speed.clamp(0.5, 1.5);
+        let pitch = 2.0f64.powf(self.transpose_semitones as f64 / 12.0);
+        Some(format!("rubberband=tempo={speed:.6}:pitch={pitch:.6}"))
+    }
+}
+
+/// Streaming interleaved `f32` PCM reader yielded by [`AudioCodec::open_stream`].
+pub trait PcmStream: Send {
+    /// Fill `out` with up to `out.len() / channels` interleaved frames, returning
+    /// the number of frames written (`0` indicates EOF).
+    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String>;
+
+    /// Read the next chunk of up to `chunk_frames` stereo frames, returning `None` at EOF.
+    fn next_chunk(&mut self, chunk_frames: usize) -> Result<Option<Vec<f32>>, String> {
+        let frames = if chunk_frames == 0 {
+            STREAM_CHUNK_FRAMES
+        } else {
+            chunk_frames
+        };
+        let mut buf = vec![0.0f32; frames * 2];
+        let got = self.read_frames(&mut buf)?;
+        if got == 0 {
+            return Ok(None);
+        }
+        buf.truncate(got * 2);
+        Ok(Some(buf))
+    }
+}
+
+/// Unified Audio Mix codec seam owning duration probing, streaming PCM decoding,
+/// windowed decoding, streaming waveform binning, and WAV/FLAC encoding.
+pub trait AudioCodec: Send + Sync {
+    /// Probe total duration in seconds for an audio file.
+    fn probe_duration_s(&self, path: &Path) -> Result<f64, String>;
+
+    /// Open a streaming PCM decoder matching `spec`.
+    fn open_stream(&self, spec: &AudioDecodeSpec) -> Result<Box<dyn PcmStream>, String>;
+
+    /// Decode a window of an audio file into interleaved stereo 48 kHz `f32`.
+    fn decode_window_stereo_f32(
+        &self,
+        path: &Path,
+        start_s: f64,
+        duration_s: f64,
+    ) -> Result<Vec<f32>, String>;
+
+    /// Extract normalized overview waveform peaks without buffering full-song PCM.
+    fn compute_waveform_peaks(
+        &self,
+        path: &Path,
+        duration_hint_s: f64,
+        bins: usize,
+    ) -> Result<WaveformPeaks, String>;
+
+    /// Encode 16-bit signed PCM samples into a RIFF/WAVE byte buffer.
+    // Exercised in tests; production encoding callers migrate onto AudioCodec in #190.
+    #[allow(dead_code)]
+    fn encode_wav_pcm16(&self, samples_i16: &[i16], channels: u16, sample_rate: u32) -> Vec<u8> {
+        encode_wav_pcm16(samples_i16, channels, sample_rate)
+    }
+
+    /// Encode 16-bit signed PCM samples (mono or interleaved stereo) into FLAC bytes.
+    // Exercised in tests; production encoding callers migrate onto AudioCodec in #190.
+    #[allow(dead_code)]
+    fn encode_flac_pcm16(
+        &self,
+        samples_i16: &[i16],
+        channels: u16,
+        sample_rate: u32,
+    ) -> Result<Vec<u8>, String> {
+        encode_flac_pcm16(samples_i16, channels, sample_rate)
+    }
+}
 
 /// Normalized waveform envelope bins in `[0.0, 1.0]`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -566,6 +710,16 @@ impl FlacStereoStream {
     }
 }
 
+impl PcmStream for FlacStereoStream {
+    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
+        FlacStereoStream::read_frames(self, out)
+    }
+
+    fn next_chunk(&mut self, chunk_frames: usize) -> Result<Option<Vec<f32>>, String> {
+        FlacStereoStream::next_chunk(self, chunk_frames)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct WavHeader {
     audio_format: u16, // 1 = PCM, 3 = IEEE float
@@ -754,6 +908,8 @@ pub struct WavStereoStream {
     reader: BufReader<File>,
     fmt: WavHeader,
     remaining_bytes: u64,
+    pending: Vec<f32>,
+    pending_pos: usize,
 }
 
 impl WavStereoStream {
@@ -782,6 +938,8 @@ impl WavStereoStream {
             reader: BufReader::new(file),
             fmt,
             remaining_bytes: fmt.data_len,
+            pending: Vec::new(),
+            pending_pos: 0,
         }))
     }
 
@@ -838,6 +996,48 @@ impl WavStereoStream {
         }
         Ok(Some(out))
     }
+
+    pub fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
+        let want_frames = out.len() / 2;
+        let mut written = 0usize;
+        while written < want_frames {
+            if self.pending_pos >= self.pending.len() {
+                match self.next_chunk(STREAM_CHUNK_FRAMES)? {
+                    Some(chunk) => {
+                        self.pending = chunk;
+                        self.pending_pos = 0;
+                    }
+                    None => break,
+                }
+            }
+            let avail = (self.pending.len() - self.pending_pos) / 2;
+            let take = avail.min(want_frames - written);
+            let src_start = self.pending_pos;
+            let src_end = src_start + take * 2;
+            let dst_start = written * 2;
+            let dst_end = dst_start + take * 2;
+            out[dst_start..dst_end].copy_from_slice(&self.pending[src_start..src_end]);
+            self.pending_pos = src_end;
+            written += take;
+        }
+        Ok(written)
+    }
+}
+
+impl PcmStream for WavStereoStream {
+    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
+        WavStereoStream::read_frames(self, out)
+    }
+
+    fn next_chunk(&mut self, chunk_frames: usize) -> Result<Option<Vec<f32>>, String> {
+        if self.pending_pos < self.pending.len() {
+            let take_samples = (chunk_frames.max(1) * 2).min(self.pending.len() - self.pending_pos);
+            let chunk = self.pending[self.pending_pos..self.pending_pos + take_samples].to_vec();
+            self.pending_pos += take_samples;
+            return Ok(Some(chunk));
+        }
+        WavStereoStream::next_chunk(self, chunk_frames)
+    }
 }
 
 /// Encode 16-bit signed PCM samples into a RIFF/WAVE byte buffer.
@@ -884,6 +1084,211 @@ pub fn encode_wav_mono_f32(mono: &[f32], sample_rate: u32) -> Vec<u8> {
         })
         .collect();
     encode_wav_pcm16(&i16_samples, 1, sample_rate)
+}
+
+/// Encode 16-bit signed PCM samples (mono or interleaved stereo) into FLAC bytes.
+// Exercised in tests; production encoding callers migrate onto AudioCodec in #190.
+#[allow(dead_code)]
+pub fn encode_flac_pcm16(
+    samples_i16: &[i16],
+    channels: u16,
+    sample_rate: u32,
+) -> Result<Vec<u8>, String> {
+    use flacenc::component::BitRepr;
+    let ch = channels as usize;
+    if !matches!(ch, 1 | 2) {
+        return Err(format!("Unsupported FLAC channel count {ch}"));
+    }
+    if sample_rate == 0 {
+        return Err("FLAC sample rate must be > 0".to_string());
+    }
+    if !samples_i16.len().is_multiple_of(ch) {
+        return Err(format!(
+            "FLAC sample buffer length {} is not a multiple of {ch} channels",
+            samples_i16.len()
+        ));
+    }
+    let wide: Vec<i32> = samples_i16.iter().map(|&s| s as i32).collect();
+    let cfg = flacenc::config::Encoder::default();
+    let verified = flacenc::error::Verify::into_verified(cfg)
+        .map_err(|(_, e)| format!("FLAC encoder config error: {e:?}"))?;
+    let source = flacenc::source::MemSource::from_samples(&wide, ch, 16, sample_rate as usize);
+    let stream = flacenc::encode_with_fixed_block_size(&verified, source, 1024)
+        .map_err(|e| format!("FLAC encode error: {e:?}"))?;
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream
+        .write(&mut sink)
+        .map_err(|e| format!("FLAC serialize error: {e:?}"))?;
+    Ok(sink.as_slice().to_vec())
+}
+
+#[cfg(test)]
+pub(crate) use fake_codec::FakeAudioCodec;
+
+#[cfg(test)]
+mod fake_codec {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct FakeTrack {
+        stereo_pcm: Vec<f32>,
+        sample_rate: u32,
+        duration_s: f64,
+    }
+
+    #[derive(Default)]
+    struct FakeState {
+        tracks: BTreeMap<PathBuf, FakeTrack>,
+        errors: BTreeMap<PathBuf, String>,
+        opened_specs: Vec<AudioDecodeSpec>,
+    }
+
+    /// Pure-domain in-memory [`AudioCodec`] test adapter that records every opened
+    /// [`AudioDecodeSpec`] and serves deterministic stereo PCM without filesystem
+    /// or subprocess dependencies.
+    #[derive(Clone, Default)]
+    pub struct FakeAudioCodec {
+        state: Arc<Mutex<FakeState>>,
+    }
+
+    impl FakeAudioCodec {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn insert_stereo_track(
+            &self,
+            path: impl Into<PathBuf>,
+            stereo_pcm: Vec<f32>,
+            sample_rate: u32,
+        ) {
+            let sr = sample_rate.max(1);
+            let duration_s = (stereo_pcm.len() / 2) as f64 / sr as f64;
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.tracks.insert(
+                path.into(),
+                FakeTrack {
+                    stereo_pcm,
+                    sample_rate: sr,
+                    duration_s,
+                },
+            );
+        }
+
+        pub fn insert_error(&self, path: impl Into<PathBuf>, err: impl Into<String>) {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.errors.insert(path.into(), err.into());
+        }
+
+        pub fn opened_specs(&self) -> Vec<AudioDecodeSpec> {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .opened_specs
+                .clone()
+        }
+
+        fn lookup(&self, path: &Path) -> Result<FakeTrack, String> {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(err) = st.errors.get(path) {
+                return Err(err.clone());
+            }
+            st.tracks
+                .get(path)
+                .cloned()
+                .ok_or_else(|| format!("FakeAudioCodec: missing track {}", path.display()))
+        }
+    }
+
+    struct VecPcmStream {
+        pcm: Vec<f32>,
+        pos: usize,
+    }
+
+    impl PcmStream for VecPcmStream {
+        fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
+            let want_frames = out.len() / 2;
+            let avail_frames = (self.pcm.len().saturating_sub(self.pos)) / 2;
+            let take = want_frames.min(avail_frames);
+            if take == 0 {
+                return Ok(0);
+            }
+            let src_end = self.pos + take * 2;
+            out[..take * 2].copy_from_slice(&self.pcm[self.pos..src_end]);
+            self.pos = src_end;
+            Ok(take)
+        }
+    }
+
+    impl AudioCodec for FakeAudioCodec {
+        fn probe_duration_s(&self, path: &Path) -> Result<f64, String> {
+            Ok(self.lookup(path)?.duration_s)
+        }
+
+        fn open_stream(&self, spec: &AudioDecodeSpec) -> Result<Box<dyn PcmStream>, String> {
+            {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.opened_specs.push(spec.clone());
+            }
+            let track = self.lookup(&spec.path)?;
+            let total_frames = track.stereo_pcm.len() / 2;
+            let start_frame = spec
+                .start_s
+                .map(|s| (s.max(0.0) * track.sample_rate as f64).round() as usize)
+                .unwrap_or(0)
+                .min(total_frames);
+            let end_frame = spec
+                .duration_s
+                .filter(|&d| d > 0.0)
+                .map(|d| {
+                    let span = (d * track.sample_rate as f64).round() as usize;
+                    start_frame.saturating_add(span).min(total_frames)
+                })
+                .unwrap_or(total_frames);
+            Ok(Box::new(VecPcmStream {
+                pcm: track.stereo_pcm[start_frame * 2..end_frame * 2].to_vec(),
+                pos: 0,
+            }))
+        }
+
+        fn decode_window_stereo_f32(
+            &self,
+            path: &Path,
+            start_s: f64,
+            duration_s: f64,
+        ) -> Result<Vec<f32>, String> {
+            let track = self.lookup(path)?;
+            let total_frames = track.stereo_pcm.len() / 2;
+            let start_frame = (start_s.max(0.0) * track.sample_rate as f64).round() as usize;
+            let target_frames = (duration_s.max(0.5) * track.sample_rate as f64).round() as usize;
+            if start_frame >= total_frames || target_frames == 0 {
+                return Err(format!(
+                    "No audio frames decoded from {} at {start_s:.2}s",
+                    path.display()
+                ));
+            }
+            let end_frame = (start_frame + target_frames).min(total_frames);
+            Ok(track.stereo_pcm[start_frame * 2..end_frame * 2].to_vec())
+        }
+
+        fn compute_waveform_peaks(
+            &self,
+            path: &Path,
+            _duration_hint_s: f64,
+            bins: usize,
+        ) -> Result<WaveformPeaks, String> {
+            if bins == 0 {
+                return Ok(WaveformPeaks::default());
+            }
+            let track = self.lookup(path)?;
+            let mut binner =
+                StreamingWaveformBinner::new(bins, (track.stereo_pcm.len() / 2) as u64);
+            binner.push_interleaved_stereo(&track.stereo_pcm);
+            Ok(binner.finish())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1151,5 +1556,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fake_audio_codec_and_flac_encoding_roundtrip() {
+        let codec = FakeAudioCodec::new();
+        let path = PathBuf::from("virtual/full.opus");
+        let frames = SAMPLE_RATE as usize; // 1.0s
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = if i < frames / 2 { 0.25 } else { 0.75 };
+            pcm.push(v);
+            pcm.push(-v);
+        }
+        codec.insert_stereo_track(&path, pcm, SAMPLE_RATE);
+
+        let dur = codec.probe_duration_s(&path).expect("probe fake dur");
+        assert!((dur - 1.0).abs() < 1e-6);
+
+        let spec = AudioDecodeSpec::new(&path)
+            .with_range(Some(0.5), Some(0.25))
+            .with_channels(2)
+            .with_speed_and_transpose(0.85, -2);
+        assert!(!spec.is_unity());
+        assert!(
+            spec.effective_audio_filter()
+                .is_some_and(|f| f.starts_with("rubberband="))
+        );
+        let mut stream = codec.open_stream(&spec).expect("open fake stream");
+        let chunk = stream.next_chunk(64).expect("chunk").expect("some");
+        assert_eq!(chunk.len(), 64 * 2);
+        assert!((chunk[0] - 0.75).abs() < 1e-6);
+        assert!((chunk[1] + 0.75).abs() < 1e-6);
+        assert_eq!(codec.opened_specs().len(), 1);
+        assert_eq!(codec.opened_specs()[0], spec);
+
+        let win = codec
+            .decode_window_stereo_f32(&path, 0.5, 0.2)
+            .expect("fake window");
+        assert_eq!(win.len(), (SAMPLE_RATE / 2) as usize * 2);
+
+        let peaks = codec
+            .compute_waveform_peaks(&path, 1.0, 8)
+            .expect("fake peaks");
+        assert_eq!(peaks.peaks.len(), 8);
+        assert!(peaks.peaks[0] < peaks.peaks[7]);
+
+        // WAV & FLAC encoding roundtrip through the trait seam.
+        let src_i16: Vec<i16> = (0..2048)
+            .map(|i| ((i as f32 * 0.05).sin() * 16_000.0) as i16)
+            .collect();
+        let wav_bytes = codec.encode_wav_pcm16(&src_i16, 2, SAMPLE_RATE);
+        let wav_path = tmp_path("codec_roundtrip.wav");
+        fs::write(&wav_path, &wav_bytes).expect("write wav");
+        let wav_dur = probe_wav_duration_s(&wav_path).expect("probe encoded wav");
+        assert!((wav_dur - 1024.0 / SAMPLE_RATE as f64).abs() < 1e-6);
+        let _ = fs::remove_file(&wav_path);
+
+        let flac_bytes = codec
+            .encode_flac_pcm16(&src_i16, 2, SAMPLE_RATE)
+            .expect("encode flac");
+        let flac_path = tmp_path("codec_roundtrip.flac");
+        fs::write(&flac_path, &flac_bytes).expect("write flac");
+        let decoded_dur = probe_flac_duration_s(&flac_path).expect("probe encoded flac");
+        assert!((decoded_dur - 1024.0 / SAMPLE_RATE as f64).abs() < 1e-6);
+        let _ = fs::remove_file(&flac_path);
+
+        // Error injection.
+        let bad = PathBuf::from("virtual/missing.opus");
+        codec.insert_error(&bad, "corrupt fixture");
+        assert!(
+            codec
+                .probe_duration_s(&bad)
+                .unwrap_err()
+                .contains("corrupt fixture")
+        );
     }
 }

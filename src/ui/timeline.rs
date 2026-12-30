@@ -1,5 +1,5 @@
 use super::*;
-use crate::audio_codec::WaveformPeaks;
+use crate::audio_codec::{AudioCodec, WaveformPeaks};
 use crate::theme::{ThemeColor, ThemePalette};
 use gtk4::cairo::{Format, ImageSurface, SurfaceType};
 use std::collections::{HashMap, VecDeque};
@@ -62,11 +62,12 @@ impl TimelineWaveformWorker {
                         guard.priority.take().or_else(|| guard.prefetch.pop_front())
                     };
                     if let Some(j) = job
-                        && let Ok(peaks) = crate::ffmpeg_decoder::compute_audio_file_waveform_peaks(
-                            &j.key.0,
-                            j.duration_hint_s,
-                            TIMELINE_WAVEFORM_BINS,
-                        )
+                        && let Ok(peaks) = crate::ffmpeg_decoder::SystemAudioCodec
+                            .compute_waveform_peaks(
+                                &j.key.0,
+                                j.duration_hint_s,
+                                TIMELINE_WAVEFORM_BINS,
+                            )
                     {
                         on_done(TimelineWaveformResult {
                             key: j.key,
