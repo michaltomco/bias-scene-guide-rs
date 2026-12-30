@@ -20,9 +20,9 @@ fi
 resolve_test_cmd() {
   local mode="${1:-quiet}"
   if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
-    TEST_CMD=(cargo test)
+    TEST_CMD=(cargo test --locked)
   elif command -v xvfb-run >/dev/null 2>&1; then
-    TEST_CMD=(xvfb-run -a cargo test)
+    TEST_CMD=(xvfb-run -a cargo test --locked)
   else
     echo "error: no display server (DISPLAY or WAYLAND_DISPLAY) and xvfb-run is not installed (install xorg-server-xvfb)" >&2
     return 1
@@ -71,7 +71,7 @@ if [[ "${1:-}" == "--shellcheck" ]]; then
 fi
 
 if [[ "${1:-}" == "--check" ]]; then
-  exec cargo check --all-targets
+  exec cargo check --locked --all-targets
 fi
 
 resolve_stems_python() {
@@ -117,6 +117,6 @@ else
 fi
 run_shellcheck
 ./scripts/check-guardrails
-cargo clippy --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 ./scripts/test-guardrails
 "${TEST_CMD[@]}"

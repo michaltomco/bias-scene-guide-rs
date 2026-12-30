@@ -159,6 +159,12 @@ pub fn run(
         inst_vol_muted: false,
         syncing_inst_vol: false,
         edit_picker_row: None,
+        tab_archive_dir: prefs.tab_archive_dir.clone(),
+        tab_archive_filter: String::new(),
+        tab_archive_syncing: false,
+        tab_convert_gen: 0,
+        tab_convert_emit: None,
+        tab_sourcing_ui: TabSourcingWidgets::default(),
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared,
         metronome_volume: prefs.metronome_volume,
@@ -637,6 +643,16 @@ pub fn run(
     let stem_emit: Arc<dyn Fn(StemEvent) + Send + Sync> = Arc::new(move |ev| stem_tx.send(ev));
     app.borrow_mut().stem_emit = Some(stem_emit);
 
+    // Tab format converter completion drain -> instant GTK main-thread wakeup
+    let (tab_convert_ch, tab_convert_tx) = MainThreadChannel::<TabConvertDone>::new();
+    let app_tc = app.clone();
+    let tab_convert_drain = tab_convert_ch.attach_batch(move |batch| {
+        handle_tab_convert_results(&app_tc, batch);
+    });
+    let tab_convert_emit: Arc<dyn Fn(TabConvertDone) + Send + Sync> =
+        Arc::new(move |ev| tab_convert_tx.send(ev));
+    app.borrow_mut().tab_convert_emit = Some(tab_convert_emit);
+
     // Chromatic tuner event drain -> keep latest reading and redraw gauge
     let (tuner_ch, tuner_tx) = MainThreadChannel::<TunerUpdate>::new();
     let app_t = app.clone();
@@ -808,6 +824,7 @@ pub fn run(
         rec_drain,
         lick_drain,
         stem_drain,
+        tab_convert_drain,
         tuner_drain,
         practice_drain,
         recall_drain,
@@ -936,7 +953,36 @@ pub fn run(
             "sound" | "transpose" => set_toolbar_dropdown_open(&app, OverlayId::Sound, true),
             "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, OverlayId::AudioMix, true),
             "tabs" | "tab-settings" => {
-                set_toolbar_dropdown_open(&app, OverlayId::TabSettings, true)
+                set_tabs_open(&app, true);
+                set_toolbar_dropdown_open(&app, OverlayId::TabSettings, true);
+            }
+            "tabs-empty" => {
+                set_tabs_open(&app, true);
+                {
+                    let mut a = app.borrow_mut();
+                    if let Some(song) = a.setup_session.song().cloned() {
+                        let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                        let dur = if a.pb().duration_s > 0.0 {
+                            a.pb().duration_s
+                        } else {
+                            song.duration
+                        };
+                        let bpm = resolve_fallback_bpm(&a);
+                        let plan = a.tabs_session.load_empty_for_song(
+                            &song.slug,
+                            &song.title,
+                            dur,
+                            bpm,
+                            &song.default_inst,
+                            &tcfg,
+                            false,
+                            true,
+                        );
+                        execute_tabs_plan(&mut a, plan);
+                    }
+                }
+                refresh_tabs_widgets(&app);
+                refresh_tabs_sourcing_ui(&app);
             }
             "bias" | "bias-sound" => set_toolbar_dropdown_open(&app, OverlayId::BiasSound, true),
             "bias-presets" => {

@@ -144,6 +144,7 @@ pub struct UserPrefs {
     pub recall_duration_mins: u16,
     pub recall_export_format: RecallExportFormat,
     pub recall_export_dir: String,
+    pub tab_archive_dir: String,
     pub theme_mode: ThemeMode,
     pub hover_help_delay: HoverHelpDelay,
     pub practice_hub_tab: PracticeHubTab,
@@ -198,6 +199,7 @@ impl Default for UserPrefs {
             recall_duration_mins: DEFAULT_RECALL_DURATION_MINS,
             recall_export_format: RecallExportFormat::Flac,
             recall_export_dir: String::new(),
+            tab_archive_dir: String::new(),
             theme_mode: default_theme_mode(),
             hover_help_delay: HoverHelpDelay::default(),
             practice_hub_tab: PracticeHubTab::default(),
@@ -321,6 +323,12 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let tab_archive_dir = raw
+        .get("tab_archive_dir")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
     let theme_mode = raw
         .get("theme_mode")
         .and_then(|v| v.as_str())
@@ -359,6 +367,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         recall_duration_mins,
         recall_export_format,
         recall_export_dir,
+        tab_archive_dir,
         theme_mode,
         hover_help_delay,
         practice_hub_tab,
@@ -396,6 +405,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "recall_duration_mins": normalize_recall_duration_mins(prefs.recall_duration_mins),
             "recall_export_format": prefs.recall_export_format.as_str(),
             "recall_export_dir": prefs.recall_export_dir,
+            "tab_archive_dir": prefs.tab_archive_dir,
             "theme_mode": prefs.theme_mode.as_str(),
             "hover_help_delay": prefs.hover_help_delay.as_str(),
             "practice_hub_tab": prefs.practice_hub_tab.as_str(),
@@ -933,6 +943,36 @@ mod tests {
             load_prefs(&state_file).bias_output_sink,
             "alsa_output.pci-0000_06_00.1.hdmi-stereo"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_tab_archive_dir_defaults_roundtrips_and_clears() {
+        let dir = mk_temp_dir("tab_archive_dir");
+        let state_file = dir.join("state.json");
+
+        assert_eq!(UserPrefs::default().tab_archive_dir, "");
+
+        fs::write(&state_file, r#"{"auto_switch":true,"last_song":"schism"}"#).unwrap();
+        assert_eq!(load_prefs(&state_file).tab_archive_dir, "");
+
+        let prefs = UserPrefs {
+            tab_archive_dir: "/home/user/Documents/Tabs".to_string(),
+            ..UserPrefs::default()
+        };
+        save_prefs(&state_file, &prefs).unwrap();
+        assert_eq!(
+            load_prefs(&state_file).tab_archive_dir,
+            "/home/user/Documents/Tabs"
+        );
+
+        let cleared = UserPrefs {
+            tab_archive_dir: String::new(),
+            ..prefs
+        };
+        save_prefs(&state_file, &cleared).unwrap();
+        assert_eq!(load_prefs(&state_file).tab_archive_dir, "");
 
         let _ = fs::remove_dir_all(&dir);
     }

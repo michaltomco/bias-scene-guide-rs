@@ -402,6 +402,12 @@ pub struct App {
     inst_vol_muted: bool,
     syncing_inst_vol: bool,
     edit_picker_row: Option<usize>,
+    tab_archive_dir: String,
+    tab_archive_filter: String,
+    tab_archive_syncing: bool,
+    tab_convert_gen: u64,
+    tab_convert_emit: Option<Arc<dyn Fn(TabConvertDone) + Send + Sync>>,
+    tab_sourcing_ui: TabSourcingWidgets,
 
     // Recording state
     rec_input_port: String,
@@ -460,6 +466,8 @@ struct StemDialogWidgets {
     slug_manual: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     details_open: Rc<Cell<bool>>,
+    auto_title: Rc<RefCell<stem_dialog::AutoTitleState>>,
+    title_fetch_timer: Rc<RefCell<Option<SourceId>>>,
     mode_seg: kit::SegmentedGroup<StemSourceMode>,
     src_row: gtk4::Box,
     src_entry: Entry,
@@ -1048,6 +1056,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     }
     if refresh_tabs {
         refresh_tabs_widgets(app);
+        refresh_tabs_sourcing_ui(app);
     }
     if rebuild_semaphore {
         rebuild_scene_semaphore(app);
@@ -1356,6 +1365,7 @@ fn save_current_prefs(a: &App) {
             recall_duration_mins: a.recall.duration_mins,
             recall_export_format: a.recall.export_format,
             recall_export_dir: a.recall.export_dir.clone(),
+            tab_archive_dir: a.tab_archive_dir.clone(),
             theme_mode: a.theme_mode,
             hover_help_delay: a.help_ctrl.delay(),
             practice_hub_tab: a.licks.tab,

@@ -54,6 +54,11 @@ pub enum StemEvent {
         cancelled: bool,
         message: String,
     },
+    TitleFetched {
+        generation: u64,
+        video_id: String,
+        result: Result<String, String>,
+    },
 }
 
 pub fn slugify(raw: &str) -> String {
@@ -91,6 +96,275 @@ pub fn validate_slug(raw: &str) -> Result<String, String> {
         return Err("Slug may only contain lowercase letters, digits, and '-'.".to_string());
     }
     Ok(s.to_string())
+}
+
+fn is_valid_youtube_id(s: &str) -> bool {
+    s.len() == 11
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn extract_youtube_video_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_valid_youtube_id(trimmed) {
+        return Some(trimmed.to_string());
+    }
+
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let after_scheme = if without_fragment.len() >= 8
+        && without_fragment[..8].eq_ignore_ascii_case("https://")
+    {
+        &without_fragment[8..]
+    } else if without_fragment.len() >= 7 && without_fragment[..7].eq_ignore_ascii_case("http://") {
+        &without_fragment[7..]
+    } else {
+        without_fragment
+    };
+
+    let (authority_and_path, query) = match after_scheme.split_once('?') {
+        Some((before, q)) => (before, q),
+        None => (after_scheme, ""),
+    };
+    let (authority, path) = match authority_and_path.split_once('/') {
+        Some((auth, rest)) => (auth, rest),
+        None => (authority_and_path, ""),
+    };
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if host == "youtu.be" || host == "www.youtu.be" {
+        let seg = path.split('/').next().unwrap_or("");
+        return is_valid_youtube_id(seg).then(|| seg.to_string());
+    }
+
+    if matches!(
+        host.as_str(),
+        "youtube.com"
+            | "www.youtube.com"
+            | "m.youtube.com"
+            | "music.youtube.com"
+            | "youtube-nocookie.com"
+            | "www.youtube-nocookie.com"
+    ) {
+        for pair in query.split('&') {
+            if let Some(val) = pair.strip_prefix("v=")
+                && is_valid_youtube_id(val)
+            {
+                return Some(val.to_string());
+            }
+        }
+        let mut segments = path.split('/').filter(|s| !s.is_empty());
+        if let (Some(prefix), Some(id)) = (segments.next(), segments.next())
+            && matches!(prefix, "shorts" | "embed" | "live" | "v")
+            && is_valid_youtube_id(id)
+        {
+            return Some(id.to_string());
+        }
+    }
+
+    None
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_youtube_boilerplate_tag(raw_tag: &str) -> bool {
+    let norm = collapse_whitespace(raw_tag).to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        "official video"
+            | "official music video"
+            | "official audio"
+            | "official lyric video"
+            | "official lyrics video"
+            | "official lyrics"
+            | "official visualizer"
+            | "official hd video"
+            | "official 4k video"
+            | "official mv"
+            | "official m/v"
+            | "official track"
+            | "official"
+            | "music video"
+            | "lyric video"
+            | "lyrics video"
+            | "lyrics"
+            | "with lyrics"
+            | "audio"
+            | "audio only"
+            | "visualizer"
+            | "mv"
+            | "m/v"
+            | "hd"
+            | "hq"
+            | "4k"
+            | "hd 1080p"
+            | "1080p"
+            | "720p"
+            | "full song"
+            | "full audio"
+            | "video"
+            | "explicit"
+            | "clean"
+    )
+}
+
+pub fn clean_youtube_title(raw: &str) -> String {
+    let fallback = collapse_whitespace(raw);
+    if fallback.is_empty() {
+        return String::new();
+    }
+
+    // Strip bracketed boilerplate segments: (...), [...], 【...】
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let close = match chars[i] {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '【' => Some('】'),
+            _ => None,
+        };
+        if let Some(c_end) = close {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != c_end {
+                j += 1;
+            }
+            if j < chars.len() {
+                let inner: String = chars[i + 1..j].iter().collect();
+                if is_youtube_boilerplate_tag(&inner) {
+                    out.push(' ');
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+
+    let mut cleaned = collapse_whitespace(&out);
+    // Iteratively strip trailing `| <tag>` or `// <tag>` boilerplate segments.
+    loop {
+        if let Some((head, tail)) = cleaned.rsplit_once('|')
+            && is_youtube_boilerplate_tag(tail)
+        {
+            cleaned = head.trim().to_string();
+        } else if let Some((head, tail)) = cleaned.rsplit_once("//")
+            && is_youtube_boilerplate_tag(tail)
+        {
+            cleaned = head.trim().to_string();
+        } else {
+            break;
+        }
+    }
+
+    let cleaned = cleaned
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '|' || c == '-')
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        fallback
+    } else {
+        cleaned
+    }
+}
+
+pub fn parse_oembed_title(json_body: &str) -> Result<String, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(json_body).map_err(|e| format!("Invalid oEmbed JSON: {e}"))?;
+    let title = val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "oEmbed response missing non-empty 'title'.".to_string())?;
+    Ok(title.to_string())
+}
+
+pub fn fetch_youtube_title_with<O, Y>(
+    input: &str,
+    fetch_oembed: O,
+    fetch_yt_dlp: Y,
+) -> Result<String, String>
+where
+    O: FnOnce(&str) -> Result<String, String>,
+    Y: FnOnce(&str) -> Result<String, String>,
+{
+    let video_id = extract_youtube_video_id(input)
+        .ok_or_else(|| "Not a valid YouTube URL or video ID.".to_string())?;
+    let oembed_err = match fetch_oembed(&video_id) {
+        Ok(raw) if !raw.trim().is_empty() => return Ok(clean_youtube_title(&raw)),
+        Ok(_) => "oEmbed returned an empty title".to_string(),
+        Err(e) => e,
+    };
+    let canonical_url = format!("https://www.youtube.com/watch?v={video_id}");
+    match fetch_yt_dlp(&canonical_url) {
+        Ok(raw) if !raw.trim().is_empty() => Ok(clean_youtube_title(&raw)),
+        Ok(_) => Err(format!(
+            "oEmbed: {oembed_err}; yt-dlp: returned an empty title"
+        )),
+        Err(e) => Err(format!("oEmbed: {oembed_err}; yt-dlp: {e}")),
+    }
+}
+
+fn run_tool_stdout(tool: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new(crate::util::resolve_bundled_tool(tool));
+    cmd.args(args).stdin(Stdio::null());
+    crate::util::configure_background_command(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("{tool} failed: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("{tool} exited with {}", out.status)
+        } else {
+            stderr
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn fetch_oembed_via_curl(video_id: &str) -> Result<String, String> {
+    let oembed_url = format!(
+        "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+    );
+    let body = run_tool_stdout("curl", &["-fsSL", "--max-time", "5", &oembed_url])?;
+    parse_oembed_title(&body)
+}
+
+fn fetch_title_via_yt_dlp(canonical_url: &str) -> Result<String, String> {
+    let stdout = run_tool_stdout(
+        "yt-dlp",
+        &[
+            "--skip-download",
+            "--no-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "8",
+            "--print",
+            "title",
+            "--",
+            canonical_url,
+        ],
+    )?;
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "yt-dlp returned no title".to_string())
+}
+
+pub fn fetch_youtube_title(input: &str) -> Result<String, String> {
+    fetch_youtube_title_with(input, fetch_oembed_via_curl, fetch_title_via_yt_dlp)
 }
 
 pub fn parse_progress_line(line: &str) -> Option<(f64, String)> {
@@ -476,5 +750,188 @@ mod tests {
         assert_eq!(resolve_separator_script_in(&tmp), Ok(script));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_extract_youtube_video_id_supported_formats() {
+        let cases = [
+            "https://www.youtube.com/watch?v=dGR65RWwzg8",
+            "https://www.youtube.com/watch?v=dGR65RWwzg8&list=RDdGR65RWwzg8&t=42s",
+            "http://m.youtube.com/watch?si=abc&v=dGR65RWwzg8",
+            "https://music.youtube.com/watch?v=dGR65RWwzg8",
+            "https://youtu.be/dGR65RWwzg8?si=xyz",
+            "https://www.youtube.com/shorts/dGR65RWwzg8",
+            "https://www.youtube.com/embed/dGR65RWwzg8",
+            "https://www.youtube.com/live/dGR65RWwzg8",
+            "youtube.com/watch?v=dGR65RWwzg8",
+            "youtu.be/dGR65RWwzg8",
+            "  dGR65RWwzg8  ",
+        ];
+        for input in cases {
+            assert_eq!(
+                extract_youtube_video_id(input),
+                Some("dGR65RWwzg8".to_string()),
+                "failed for input: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_extract_youtube_video_id_rejections() {
+        let invalid = [
+            "",
+            "   ",
+            "dGR65R",
+            "dGR65RWwzg89",
+            "dGR65RWwzg$",
+            "https://example.com/watch?v=dGR65RWwzg8",
+            "https://www.youtube.com/playlist?list=PL1234567890",
+        ];
+        for input in invalid {
+            assert_eq!(
+                extract_youtube_video_id(input),
+                None,
+                "expected None for input: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_clean_youtube_title_strips_boilerplate_and_preserves_qualifiers() {
+        let cases = [
+            (
+                "Avril Lavigne - I'm With You (Official Video)",
+                "Avril Lavigne - I'm With You",
+            ),
+            ("Tool - Pneuma (Audio)", "Tool - Pneuma"),
+            (
+                "Metallica: Master of Puppets (Official Music Video) [HD]",
+                "Metallica: Master of Puppets",
+            ),
+            (
+                "Red Hot Chili Peppers - Californication [Official Music Video] | 4K",
+                "Red Hot Chili Peppers - Californication",
+            ),
+            ("Song Title [Official Lyric Video]", "Song Title"),
+            ("Song Title | Official Audio", "Song Title"),
+            (
+                "Daft Punk - Get Lucky (feat. Pharrell Williams) (Official Audio)",
+                "Daft Punk - Get Lucky (feat. Pharrell Williams)",
+            ),
+            (
+                "Alice In Chains - Nutshell (MTV Unplugged)",
+                "Alice In Chains - Nutshell (MTV Unplugged)",
+            ),
+            (
+                "Tool - Pneuma (Live at Red Rocks) [Official Video]",
+                "Tool - Pneuma (Live at Red Rocks)",
+            ),
+            (
+                "Pink Floyd - Time (2011 Remastered Version)",
+                "Pink Floyd - Time (2011 Remastered Version)",
+            ),
+            (
+                "Queen - Bohemian Rhapsody (4K Remastered)",
+                "Queen - Bohemian Rhapsody (4K Remastered)",
+            ),
+            (
+                "Avril Lavigne - I'm With You (Official 4K Video)",
+                "Avril Lavigne - I'm With You",
+            ),
+            ("(Official Video)", "(Official Video)"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(clean_youtube_title(raw), expected, "raw: {raw}");
+        }
+    }
+
+    #[test]
+    fn test_parse_oembed_title_valid_and_errors() {
+        let ok_json = r#"{"title":"Avril Lavigne - I\u0027m With You (Official Video)","author_name":"AvrilLavigneVEVO"}"#;
+        assert_eq!(
+            parse_oembed_title(ok_json),
+            Ok("Avril Lavigne - I'm With You (Official Video)".to_string())
+        );
+        assert!(parse_oembed_title(r#"{"author_name":"Nobody"}"#).is_err());
+        assert!(parse_oembed_title(r#"{"title":"   "}"#).is_err());
+        assert!(parse_oembed_title("not json").is_err());
+    }
+
+    #[test]
+    fn test_fetch_youtube_title_with_oembed_success_skips_yt_dlp() {
+        let mut yt_dlp_called = false;
+        let res = fetch_youtube_title_with(
+            "https://youtu.be/dGR65RWwzg8",
+            |id| {
+                assert_eq!(id, "dGR65RWwzg8");
+                Ok("Avril Lavigne - I'm With You (Official Video)".to_string())
+            },
+            |_| {
+                yt_dlp_called = true;
+                Ok("Fallback".to_string())
+            },
+        );
+        assert_eq!(res, Ok("Avril Lavigne - I'm With You".to_string()));
+        assert!(!yt_dlp_called);
+    }
+
+    #[test]
+    fn test_fetch_youtube_title_with_oembed_error_falls_back_to_yt_dlp() {
+        let res = fetch_youtube_title_with(
+            "dGR65RWwzg8",
+            |_| Err("oEmbed HTTP 403".to_string()),
+            |url| {
+                assert_eq!(url, "https://www.youtube.com/watch?v=dGR65RWwzg8");
+                Ok("Tool - Pneuma [Official Audio]".to_string())
+            },
+        );
+        assert_eq!(res, Ok("Tool - Pneuma".to_string()));
+    }
+
+    #[test]
+    fn test_fetch_youtube_title_with_blank_oembed_falls_back_to_yt_dlp() {
+        let res = fetch_youtube_title_with(
+            "dGR65RWwzg8",
+            |_| Ok("   ".to_string()),
+            |url| {
+                assert_eq!(url, "https://www.youtube.com/watch?v=dGR65RWwzg8");
+                Ok("Tool - Lateralus (HD)".to_string())
+            },
+        );
+        assert_eq!(res, Ok("Tool - Lateralus".to_string()));
+    }
+
+    #[test]
+    fn test_fetch_youtube_title_with_both_fail_reports_both_errors() {
+        let err = fetch_youtube_title_with(
+            "dGR65RWwzg8",
+            |_| Err("oembed down".to_string()),
+            |_| Err("yt-dlp missing".to_string()),
+        )
+        .expect_err("expected failure when both adapters fail");
+        assert!(err.contains("oembed down"), "missing oembed error: {err}");
+        assert!(
+            err.contains("yt-dlp missing"),
+            "missing yt-dlp error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_fetch_youtube_title_with_invalid_url_skips_adapters() {
+        let called = std::cell::Cell::new(false);
+        let err = fetch_youtube_title_with(
+            "https://example.com/not-youtube",
+            |_| {
+                called.set(true);
+                Ok("nope".to_string())
+            },
+            |_| {
+                called.set(true);
+                Ok("nope".to_string())
+            },
+        )
+        .expect_err("expected error for invalid URL");
+        assert!(!called.get());
+        assert!(!err.is_empty());
     }
 }

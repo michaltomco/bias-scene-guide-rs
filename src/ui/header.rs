@@ -2,9 +2,10 @@ use super::audio_popovers::{make_themed_icon_btn, metronome_sound_label};
 use super::{
     App, adjust_transpose, append_recall_settings_section, click_toggle_toolbar_dropdown,
     connect_dropdown_entry_focus_leave, format_transpose_semitones, kit,
-    refresh_metro_dropdown_widgets, run, schedule_prefs_save, select_metronome_sound,
-    set_app_settings_open, set_compact_overflow_open, set_songs_open, set_toolbar_dropdown_open,
-    set_transpose, toggle_global_metronome, wire_toolbar_dropdown_motion,
+    refresh_metro_dropdown_widgets, refresh_tabs_sourcing_ui, run, schedule_prefs_save,
+    select_metronome_sound, set_app_settings_open, set_compact_overflow_open, set_songs_open,
+    set_toolbar_dropdown_open, set_transpose, toggle_global_metronome,
+    wire_toolbar_dropdown_motion,
 };
 use crate::bias_library::BiasLibrary;
 use crate::click_audio;
@@ -13,8 +14,8 @@ use crate::prefs;
 use crate::toolbar_dropdowns::{DropdownAlign, OverlayId};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Button, CenterBox, DrawingArea, Entry, Label, Orientation, Overlay, PolicyType, Scale,
-    ScrolledWindow,
+    Align, Button, CenterBox, DrawingArea, Entry, FileDialog, Label, Orientation, Overlay,
+    PolicyType, Scale, ScrolledWindow, gio,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -665,6 +666,121 @@ pub(super) fn build_app_settings_drawer(
         },
     );
     settings_body.append(&routine_chime_sw.row);
+
+    let sep_tabs = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&sep_tabs, kit::UiClass::Divider);
+    settings_body.append(&sep_tabs);
+
+    // Section: Tabs (optional local archive directory)
+    settings_body.append(&kit::section_header("TABS"));
+    let tab_arch_hdr = Label::builder()
+        .label("Local Tab Archive")
+        .xalign(0.0)
+        .build();
+    kit::add_class(&tab_arch_hdr, kit::UiClass::TextBody);
+    settings_body.append(&tab_arch_hdr);
+
+    let tab_arch_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let tab_arch_entry = Entry::new();
+    kit::add_class(&tab_arch_entry, kit::UiClass::Input);
+    tab_arch_entry.set_hexpand(true);
+    tab_arch_entry.set_placeholder_text(Some("Disabled (optional folder)"));
+    let init_tab_arch = app.borrow().tab_archive_dir.clone();
+    tab_arch_entry.set_text(&init_tab_arch);
+
+    let tab_arch_clear_btn = kit::icon_btn(
+        icons::UiIcon::Close,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Clear local archive",
+            shortcut: None,
+            body: None,
+        },
+        ctx,
+    )
+    .button;
+    tab_arch_clear_btn.set_focusable(false);
+    tab_arch_clear_btn.set_focus_on_click(false);
+    tab_arch_clear_btn.set_visible(!init_tab_arch.is_empty());
+
+    let tab_arch_browse_btn = kit::icon_btn(
+        icons::UiIcon::Folder,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Choose archive folder",
+            shortcut: None,
+            body: Some("Pick a local folder of Guitar Pro files to search offline."),
+        },
+        ctx,
+    )
+    .button;
+    tab_arch_browse_btn.set_focusable(false);
+    tab_arch_browse_btn.set_focus_on_click(false);
+
+    {
+        let app_ta = app.clone();
+        let clear_c = tab_arch_clear_btn.clone();
+        tab_arch_entry.connect_changed(move |e| {
+            let txt = e.text().trim().to_string();
+            let changed = {
+                let mut a = app_ta.borrow_mut();
+                if a.tab_archive_dir != txt {
+                    a.tab_archive_dir = txt.clone();
+                    true
+                } else {
+                    false
+                }
+            };
+            clear_c.set_visible(!txt.is_empty());
+            if changed {
+                schedule_prefs_save(&app_ta, false);
+                refresh_tabs_sourcing_ui(&app_ta);
+            }
+        });
+    }
+    connect_dropdown_entry_focus_leave(&tab_arch_entry, app, OverlayId::AppSettings, |_, _| {});
+    {
+        let app_br = app.clone();
+        let entry_br = tab_arch_entry.clone();
+        let clear_br = tab_arch_clear_btn.clone();
+        tab_arch_browse_btn.connect_clicked(move |_| {
+            let win = app_br.borrow().win.clone();
+            let dialog = FileDialog::builder()
+                .title("Choose Local Tab Archive Folder")
+                .build();
+            let entry_c = entry_br.clone();
+            let clear_c = clear_br.clone();
+            let app_c = app_br.clone();
+            dialog.select_folder(Some(&win), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res
+                    && let Some(path) = file.path()
+                {
+                    let path_str = path.to_string_lossy().to_string();
+                    app_c.borrow_mut().tab_archive_dir = path_str.clone();
+                    entry_c.set_text(&path_str);
+                    clear_c.set_visible(!path_str.is_empty());
+                    schedule_prefs_save(&app_c, true);
+                    refresh_tabs_sourcing_ui(&app_c);
+                }
+            });
+        });
+    }
+    {
+        let app_cl = app.clone();
+        let entry_cl = tab_arch_entry.clone();
+        let clear_cl = tab_arch_clear_btn.clone();
+        tab_arch_clear_btn.connect_clicked(move |_| {
+            entry_cl.set_text("");
+            clear_cl.set_visible(false);
+            app_cl.borrow_mut().tab_archive_dir.clear();
+            schedule_prefs_save(&app_cl, true);
+            refresh_tabs_sourcing_ui(&app_cl);
+        });
+    }
+    tab_arch_row.append(&tab_arch_entry);
+    tab_arch_row.append(&tab_arch_browse_btn);
+    tab_arch_row.append(&tab_arch_clear_btn);
+    settings_body.append(&tab_arch_row);
 
     let sep3 = gtk4::Separator::new(Orientation::Horizontal);
     kit::add_class(&sep3, kit::UiClass::Divider);

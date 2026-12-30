@@ -381,7 +381,10 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
         }
         OverlayId::PracticeHub => on_practice_hub_open(app),
         OverlayId::Recall => on_recall_open(app),
-        OverlayId::TabSettings => refresh_tabs_widgets(app),
+        OverlayId::TabSettings => {
+            refresh_tabs_widgets(app);
+            refresh_tabs_sourcing_ui(app);
+        }
         _ => {}
     }
 }

@@ -95,6 +95,82 @@ pub fn recall_dir_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/recalls")
 }
 
+fn expand_home_path(raw: &str, home: &Path) -> Option<PathBuf> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expanded = if trimmed == "$HOME" {
+        return Some(home.to_path_buf());
+    } else if let Some(rest) = trimmed.strip_prefix("$HOME/") {
+        return Some(home.join(rest));
+    } else if let Some(rest) = trimmed.strip_prefix("${HOME}/") {
+        return Some(home.join(rest));
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if expanded.is_absolute() {
+        Some(expanded)
+    } else {
+        None
+    }
+}
+
+/// Parses `XDG_DOWNLOAD_DIR` from XDG `user-dirs.dirs` file content.
+pub fn parse_xdg_download_dir(content: &str, home: &Path) -> Option<PathBuf> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(val) = trimmed.strip_prefix("XDG_DOWNLOAD_DIR=") {
+            return expand_home_path(val, home);
+        }
+    }
+    None
+}
+
+/// Resolves the user's Downloads directory from explicit inputs (testable seam).
+pub fn resolve_downloads_dir_with(
+    home: &Path,
+    xdg_download_env: Option<&str>,
+    xdg_config_home: Option<&Path>,
+) -> PathBuf {
+    if let Some(raw) = xdg_download_env
+        && let Some(p) = expand_home_path(raw, home)
+    {
+        return p;
+    }
+    if let Some(cfg_home) = xdg_config_home {
+        let user_dirs = cfg_home.join("user-dirs.dirs");
+        if let Ok(content) = fs::read_to_string(&user_dirs)
+            && let Some(p) = parse_xdg_download_dir(&content, home)
+        {
+            return p;
+        }
+    }
+    home.join("Downloads")
+}
+
+/// Resolves the user's OS Downloads directory, honoring `XDG_DOWNLOAD_DIR` and
+/// `~/.config/user-dirs.dirs` on Linux with fallback to `<home>/Downloads`.
+pub fn downloads_dir_path() -> PathBuf {
+    let home = home_dir();
+    let xdg_env = std::env::var("XDG_DOWNLOAD_DIR").ok();
+    #[cfg(windows)]
+    {
+        resolve_downloads_dir_with(&home, xdg_env.as_deref(), None)
+    }
+    #[cfg(not(windows))]
+    {
+        let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        resolve_downloads_dir_with(&home, xdg_env.as_deref(), Some(&cfg_home))
+    }
+}
+
 pub fn resolve_bundled_tool(name: &str) -> PathBuf {
     #[cfg(windows)]
     {
@@ -473,5 +549,70 @@ mod tests {
         assert_ne!(fp1, fp2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_dir_resolves_env_user_dirs_and_fallback() {
+        let home = PathBuf::from("/tmp/maple_dl_home");
+        let unique = format!(
+            "maple_dl_cfg_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let cfg_home = std::env::temp_dir().join(unique);
+        let _ = fs::create_dir_all(&cfg_home);
+
+        // Explicit XDG_DOWNLOAD_DIR env override (absolute and $HOME expansion).
+        assert_eq!(
+            resolve_downloads_dir_with(&home, Some("/custom/dl"), Some(&cfg_home)),
+            PathBuf::from("/custom/dl")
+        );
+        assert_eq!(
+            resolve_downloads_dir_with(&home, Some("$HOME/My Downloads"), Some(&cfg_home)),
+            home.join("My Downloads")
+        );
+
+        // user-dirs.dirs parsing with comments, spaces, and $HOME expansion.
+        fs::write(
+            cfg_home.join("user-dirs.dirs"),
+            "# comment\n# XDG_DOWNLOAD_DIR=\"$HOME/Wrong\"\nXDG_DOWNLOAD_DIR=\"$HOME/Custom DL\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_downloads_dir_with(&home, None, Some(&cfg_home)),
+            home.join("Custom DL")
+        );
+
+        // Absolute path in user-dirs.dirs.
+        assert_eq!(
+            parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"/mnt/fast/Downloads\"\n", &home),
+            Some(PathBuf::from("/mnt/fast/Downloads"))
+        );
+
+        // Malformed values ignored -> fallback to $HOME/Downloads.
+        assert_eq!(parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"\"", &home), None);
+        assert_eq!(
+            parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"relative/path\"", &home),
+            None
+        );
+        fs::write(
+            cfg_home.join("user-dirs.dirs"),
+            "XDG_DOWNLOAD_DIR=\"relative/oops\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_downloads_dir_with(&home, None, Some(&cfg_home)),
+            home.join("Downloads")
+        );
+
+        // Missing config file -> fallback to $HOME/Downloads.
+        let _ = fs::remove_dir_all(&cfg_home);
+        assert_eq!(
+            resolve_downloads_dir_with(&home, None, Some(&cfg_home)),
+            home.join("Downloads")
+        );
     }
 }

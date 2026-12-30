@@ -35,6 +35,7 @@ pub struct TabsCfg {
     pub offset: f64,
     pub unroll_repeats: bool,
     pub sync_anchors: Vec<SyncAnchor>,
+    pub songsterr_url: String,
 }
 
 pub fn track_title(mode: &str) -> &'static str {
@@ -397,6 +398,8 @@ struct TabsEntry {
     unroll_repeats: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sync_anchors: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    songsterr_url: Option<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -408,6 +411,7 @@ impl TabsEntry {
             && self.offset.is_none()
             && self.unroll_repeats.is_none()
             && self.sync_anchors.is_none()
+            && self.songsterr_url.is_none()
             && self.extra.is_empty()
     }
 }
@@ -1613,6 +1617,12 @@ fn parse_tabs_from_entry(entry: &SongEntry) -> TabsCfg {
         offset: (raw.offset.unwrap_or(0.0) * 100.0).round() / 100.0,
         unroll_repeats: raw.unroll_repeats.unwrap_or(false),
         sync_anchors: anchors,
+        songsterr_url: raw
+            .songsterr_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
     }
 }
 
@@ -1646,6 +1656,10 @@ fn write_tabs_into_song_entry(entry: &mut SongEntry, tcfg: &TabsCfg) {
                 })
                 .collect()
         }),
+        songsterr_url: {
+            let trimmed = tcfg.songsterr_url.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        },
         extra,
     };
     entry.tabs = (!next.is_empty()).then_some(next);
@@ -3852,6 +3866,69 @@ mod tests {
         assert_eq!(catalog.song_tabs_cfg("schism"), initial_tabs);
         assert_eq!(catalog.preferred_tabs_part("schism", "p1"), None);
         assert_eq!(fs::read(&songs_file).unwrap(), bytes_before);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_songsterr_url_roundtrip_preservation_and_omission() {
+        let dir = mk_temp_dir("songsterr_url");
+        let (songs_file, songs_dir) = seed_catalog(&dir);
+        let url = "https://www.songsterr.com/a/wsa/tool-schism-bass-tab-s123";
+
+        // Absent songsterr_url defaults to empty string and is omitted on write.
+        let mut raw: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw["songs"][0]["tabs"]["songsterr_url"] = json!(url);
+        atomic_write_json(&songs_file, &raw).unwrap();
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir.clone());
+        assert_eq!(catalog.song_tabs_cfg("schism").songsterr_url, url);
+
+        // Preserved across offset, part selection, import, and remove.
+        let after_off = catalog.update_tabs_offset("schism", -0.5).unwrap();
+        assert_eq!(after_off.songsterr_url, url);
+
+        catalog
+            .select_tabs_part("schism", None, 2)
+            .expect("select default part");
+        assert_eq!(catalog.song_tabs_cfg("schism").songsterr_url, url);
+
+        let gp_src = dir.join("schism-new.gp");
+        write_minimal_gp_file(&gp_src, "Schism New");
+        let after_import = catalog
+            .import_song_tab_file("schism", &gp_src)
+            .expect("import valid gp");
+        assert_eq!(after_import.songsterr_url, url);
+
+        let after_remove = catalog
+            .remove_song_tab_file("schism")
+            .expect("remove tab file");
+        assert_eq!(after_remove.songsterr_url, url);
+
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(
+            persisted["songs"][0]["tabs"]["songsterr_url"].as_str(),
+            Some(url)
+        );
+
+        // Empty or whitespace songsterr_url is omitted from serialized JSON.
+        let mut raw2: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        raw2["songs"][0]["tabs"]["songsterr_url"] = json!("   ");
+        atomic_write_json(&songs_file, &raw2).unwrap();
+        let mut catalog2 = SongCatalog::new(songs_file.clone(), songs_dir);
+        assert_eq!(catalog2.song_tabs_cfg("schism").songsterr_url, "");
+        catalog2.update_tabs_offset("schism", 0.25).unwrap();
+        let persisted2: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert!(
+            persisted2["songs"][0]["tabs"]
+                .get("songsterr_url")
+                .is_none(),
+            "empty/whitespace songsterr_url must be omitted"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

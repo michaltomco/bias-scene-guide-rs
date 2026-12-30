@@ -819,6 +819,7 @@ mod tests {
             offset: 0.0,
             unroll_repeats: false,
             sync_anchors: Vec::new(),
+            songsterr_url: String::new(),
         };
         let p1 = sess.load_for_song(
             TabsLoadRequest {
