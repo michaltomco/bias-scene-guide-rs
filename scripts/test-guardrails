@@ -6,6 +6,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 CHECK_GUARDRAILS="$REPO_ROOT/scripts/check-guardrails"
 CHECK_SCRIPT="$REPO_ROOT/scripts/check"
+CAPTURE_SCRIPT="$REPO_ROOT/scripts/capture-ui"
+CARGO_ENV_SCRIPT="$REPO_ROOT/scripts/cargo-env.sh"
 
 TMPDIR_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_ROOT"' EXIT
@@ -443,16 +445,18 @@ assert_contains "$out" "src/lib.rs:1:" "multiline multi-lint outer clippy allow"
 assert_contains "$out" "clippy::too_many_arguments" "multiline multi-lint outer clippy allow"
 echo "PASS: multiline multi-lint outer clippy-allow negative fixture"
 
-# Test 8: Linked-worktree shared CARGO_TARGET_DIR detection via scripts/check --print-target-dir
+# Test 8: Linked-worktree shared CARGO_TARGET_DIR detection via scripts/check & scripts/capture-ui
 wt_main="$TMPDIR_ROOT/wt-main"
 wt_linked="$TMPDIR_ROOT/wt-linked"
 mkdir -p "$wt_main/scripts"
 cp "$CHECK_SCRIPT" "$wt_main/scripts/check"
-chmod +x "$wt_main/scripts/check"
+cp "$CAPTURE_SCRIPT" "$wt_main/scripts/capture-ui"
+cp "$CARGO_ENV_SCRIPT" "$wt_main/scripts/cargo-env.sh"
+chmod +x "$wt_main/scripts/check" "$wt_main/scripts/capture-ui"
 git -C "$wt_main" init -q -b main
 git -C "$wt_main" config user.email "test@example.com"
 git -C "$wt_main" config user.name "Test"
-git -C "$wt_main" add scripts/check
+git -C "$wt_main" add scripts/
 git -C "$wt_main" commit -q -m "init"
 git -C "$wt_main" worktree add -q -b test-wt "$wt_linked"
 
@@ -491,6 +495,99 @@ if [[ "$target_out" != "<unset>" ]]; then
 fi
 echo "PASS: CARGO_TARGET_DIR stays <unset> when git absent"
 
+# Test 8b: scripts/capture-ui shares cargo-env detection & supports read-only --dry-run batching
+dry_out_dir="$TMPDIR_ROOT/nonexistent-dry-run-dir"
+
+cap_wrap="$(env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER PATH="$stub_bin:$PATH" "$CAPTURE_SCRIPT" --out "$dry_out_dir" --print-rustc-wrapper)" \
+  || fail "capture-ui sccache stub test failed"
+[[ "$cap_wrap" == "sccache" ]] || fail "capture-ui sccache stub: expected 'sccache', got '$cap_wrap'"
+cap_wrap="$(env RUSTC_WRAPPER="/custom/wrapper" PATH="$stub_bin:$PATH" "$CAPTURE_SCRIPT" --out "$dry_out_dir" --print-rustc-wrapper)" \
+  || fail "capture-ui explicit RUSTC_WRAPPER test failed"
+[[ "$cap_wrap" == "/custom/wrapper" ]] || fail "capture-ui explicit RUSTC_WRAPPER: expected '/custom/wrapper', got '$cap_wrap'"
+cap_wrap="$(env -u RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER="/custom/cargo-wrapper" PATH="$stub_bin:$PATH" "$CAPTURE_SCRIPT" --out "$dry_out_dir" --print-rustc-wrapper)" \
+  || fail "capture-ui CARGO_BUILD_RUSTC_WRAPPER test failed"
+[[ "$cap_wrap" == "<unset>" ]] || fail "capture-ui CARGO_BUILD_RUSTC_WRAPPER: expected '<unset>', got '$cap_wrap'"
+cap_wrap="$(env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER PATH="$empty_bin" "$CAPTURE_SCRIPT" --out "$dry_out_dir" --print-rustc-wrapper)" \
+  || fail "capture-ui absent sccache test failed"
+[[ "$cap_wrap" == "<unset>" ]] || fail "capture-ui absent sccache: expected '<unset>', got '$cap_wrap'"
+echo "PASS: capture-ui --print-rustc-wrapper precedence"
+
+cap_target="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_main/scripts/capture-ui" --out "$dry_out_dir" --print-target-dir)" \
+  || fail "capture-ui wt-main target-dir check failed"
+[[ "$cap_target" == "<unset>" ]] || fail "capture-ui wt-main: expected '<unset>', got '$cap_target'"
+cap_target="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/capture-ui" --out "$dry_out_dir" --print-target-dir)" \
+  || fail "capture-ui wt-linked target-dir check failed"
+[[ "$cap_target" == "$wt_main/target" ]] || fail "capture-ui wt-linked: expected '$wt_main/target', got '$cap_target'"
+cap_target="$(env -u CARGO_BUILD_TARGET_DIR CARGO_TARGET_DIR="/custom/target" "$wt_linked/scripts/capture-ui" --out "$dry_out_dir" --print-target-dir)" \
+  || fail "capture-ui explicit CARGO_TARGET_DIR check failed"
+[[ "$cap_target" == "/custom/target" ]] || fail "capture-ui explicit CARGO_TARGET_DIR: expected '/custom/target', got '$cap_target'"
+cap_target="$(env -u CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR="/custom/cargo-target" "$wt_linked/scripts/capture-ui" --out "$dry_out_dir" --print-target-dir)" \
+  || fail "capture-ui CARGO_BUILD_TARGET_DIR check failed"
+[[ "$cap_target" == "<unset>" ]] || fail "capture-ui CARGO_BUILD_TARGET_DIR: expected '<unset>', got '$cap_target'"
+cap_target="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR PATH="$empty_bin" "$wt_linked/scripts/capture-ui" --out "$dry_out_dir" --print-target-dir)" \
+  || fail "capture-ui absent git target-dir check failed"
+[[ "$cap_target" == "<unset>" ]] || fail "capture-ui absent git: expected '<unset>', got '$cap_target'"
+echo "PASS: capture-ui --print-target-dir precedence"
+
+dry_default="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/capture-ui" --out "$dry_out_dir" --dry-run)" \
+  || fail "capture-ui default --dry-run failed: $dry_default"
+assert_contains "$dry_default" "mode=window" "capture-ui default dry-run mode"
+assert_contains "$dry_default" "build=yes" "capture-ui default dry-run build"
+assert_contains "$dry_default" "bin=$wt_main/target/debug/maple" "capture-ui default dry-run linked bin"
+assert_contains "$dry_default" "$dry_out_dir/maple-dark-1260x780.png" "capture-ui default dry-run wide"
+assert_contains "$dry_default" "$dry_out_dir/maple-dark-560x720.png" "capture-ui default dry-run compact"
+
+dry_nobuild="$(env -u CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR="/custom/cargo-target" "$wt_linked/scripts/capture-ui" --no-build --out "$dry_out_dir" --dry-run)" \
+  || fail "capture-ui --no-build --dry-run failed: $dry_nobuild"
+assert_contains "$dry_nobuild" "build=no" "capture-ui no-build dry-run"
+assert_contains "$dry_nobuild" "bin=/custom/cargo-target/debug/maple" "capture-ui CARGO_BUILD_TARGET_DIR bin"
+
+dry_csv="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/capture-ui" --theme dark,light --surface main,looper,edit --size 1260x780 --out "$dry_out_dir" --dry-run)" \
+  || fail "capture-ui csv batch --dry-run failed: $dry_csv"
+expected_csv_targets="$(cat <<EOF
+target theme=dark surface=none size=1260x780 out=$dry_out_dir/maple-dark-1260x780.png
+target theme=dark surface=looper size=1260x780 out=$dry_out_dir/maple-dark-1260x780-looper.png
+target theme=dark surface=edit size=1260x780 out=$dry_out_dir/maple-dark-1260x780-edit.png
+target theme=light surface=none size=1260x780 out=$dry_out_dir/maple-light-1260x780.png
+target theme=light surface=looper size=1260x780 out=$dry_out_dir/maple-light-1260x780-looper.png
+target theme=light surface=edit size=1260x780 out=$dry_out_dir/maple-light-1260x780-edit.png
+EOF
+)"
+assert_contains "$dry_csv" "build=yes" "capture-ui csv batch single build"
+assert_contains "$dry_csv" "$expected_csv_targets" "capture-ui csv batch order"
+
+dry_rep="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/capture-ui" --theme dark --theme light --surface looper --surface edit --size 1260x780 --size 560x720 --out "$dry_out_dir" --dry-run)" \
+  || fail "capture-ui repeated batch --dry-run failed: $dry_rep"
+expected_rep_targets="$(cat <<EOF
+target theme=dark surface=looper size=1260x780 out=$dry_out_dir/maple-dark-1260x780-looper.png
+target theme=dark surface=looper size=560x720 out=$dry_out_dir/maple-dark-560x720-looper.png
+target theme=dark surface=edit size=1260x780 out=$dry_out_dir/maple-dark-1260x780-edit.png
+target theme=dark surface=edit size=560x720 out=$dry_out_dir/maple-dark-560x720-edit.png
+target theme=light surface=looper size=1260x780 out=$dry_out_dir/maple-light-1260x780-looper.png
+target theme=light surface=looper size=560x720 out=$dry_out_dir/maple-light-560x720-looper.png
+target theme=light surface=edit size=1260x780 out=$dry_out_dir/maple-light-1260x780-edit.png
+target theme=light surface=edit size=560x720 out=$dry_out_dir/maple-light-560x720-edit.png
+EOF
+)"
+assert_contains "$dry_rep" "$expected_rep_targets" "capture-ui repeated batch order"
+
+dry_empty_surf="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/capture-ui" --surface "" --size 1260x780 --out "$dry_out_dir" --dry-run)" \
+  || fail "capture-ui empty surface --dry-run failed: $dry_empty_surf"
+assert_contains "$dry_empty_surf" "target theme=dark surface=none size=1260x780 out=$dry_out_dir/maple-dark-1260x780.png" "capture-ui empty surface maps to main"
+
+dry_components="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/scripts/capture-ui" --components --out "$dry_out_dir" --dry-run)" \
+  || fail "capture-ui --components --dry-run failed: $dry_components"
+assert_contains "$dry_components" "mode=components" "capture-ui components dry-run mode"
+assert_contains "$dry_components" "target out=$dry_out_dir/components" "capture-ui components dry-run out"
+
+out="$(run_expect_fail "capture-ui components --no-build rejected" "$wt_linked/scripts/capture-ui" --components --no-build --out "$dry_out_dir" --dry-run)"
+assert_contains "$out" "--no-build" "capture-ui components --no-build error"
+
+if [[ -e "$dry_out_dir" ]]; then
+  fail "capture-ui inspection flags must not create output directory '$dry_out_dir'"
+fi
+echo "PASS: capture-ui --dry-run batching and read-only guarantee"
+
 # Test 9: Subprocess .spawn() PR_SET_PDEATHSIG guardrail positive & negative fixtures
 spawn_ok_repo="$TMPDIR_ROOT/spawn-ok"
 make_valid_repo "$spawn_ok_repo"
@@ -516,6 +613,24 @@ pub fn detached() {
     let _ = std::process::Command::new("bias").spawn();
 }
 EOF
+cat >"$spawn_ok_repo/src/test_only_spawn.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_spawn() {
+    let _ = std::process::Command::new("true").spawn();
+}
+
+pub fn prod_without_spawn() -> i32 {
+    42
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn trailing_test_spawn() {
+        let _ = std::process::Command::new("true").spawn();
+    }
+}
+EOF
 spawn_ok_out="$("$CHECK_GUARDRAILS" "$spawn_ok_repo" 2>&1)" \
   || fail "spawn-ok fixture failed: $spawn_ok_out"
 echo "PASS: PR_SET_PDEATHSIG guardrail positive fixtures"
@@ -531,6 +646,25 @@ out="$(run_expect_fail "missing PDEATHSIG spawn fixture" "$CHECK_GUARDRAILS" "$s
 assert_contains "$out" "src/worker.rs:2:" "missing PDEATHSIG spawn fixture"
 assert_contains "$out" "PR_SET_PDEATHSIG" "missing PDEATHSIG spawn fixture"
 echo "PASS: PR_SET_PDEATHSIG guardrail negative fixture"
+
+spawn_midfile_bad_repo="$TMPDIR_ROOT/spawn-midfile-bad"
+make_valid_repo "$spawn_midfile_bad_repo"
+cat >"$spawn_midfile_bad_repo/src/worker_after_test.rs" <<'EOF'
+#[cfg(test)]
+fn test_helper() {
+    let mut cmd = std::process::Command::new("true");
+    crate::util::configure_parent_death_sigterm(&mut cmd);
+    let _ = cmd.spawn();
+}
+
+pub fn bad_after_test_helper() {
+    let _ = std::process::Command::new("ffmpeg").spawn();
+}
+EOF
+out="$(run_expect_fail "missing PDEATHSIG after mid-file cfg(test)" "$CHECK_GUARDRAILS" "$spawn_midfile_bad_repo")"
+assert_contains "$out" "src/worker_after_test.rs:9:" "missing PDEATHSIG after mid-file cfg(test)"
+assert_contains "$out" "PR_SET_PDEATHSIG" "missing PDEATHSIG after mid-file cfg(test)"
+echo "PASS: PR_SET_PDEATHSIG guardrail mid-file cfg(test) negative fixture"
 
 # Design System CSS color purity: positive fixture (transparent + color-mix black/white allowed)
 css_ok_repo="$TMPDIR_ROOT/css-ok"
@@ -579,6 +713,11 @@ glyph_ok_repo="$TMPDIR_ROOT/glyph-ok"
 make_valid_repo "$glyph_ok_repo"
 mkdir -p "$glyph_ok_repo/src/ui"
 cat >"$glyph_ok_repo/src/ui/new_panel.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_helper() -> &'static str {
+    "☰ 1/2 ▾"
+}
+
 pub fn label() -> &'static str {
     "Tune · E♭ / F♯ — ready…"
 }
@@ -607,6 +746,28 @@ out="$(run_expect_fail "banned unicode glyph negative fixture" "$CHECK_GUARDRAIL
 assert_contains "$out" "src/ui/new_panel.rs:2:" "banned unicode glyph fixture"
 assert_contains "$out" "banned Unicode UI glyph" "banned unicode glyph fixture"
 echo "PASS: Unicode UI glyph guardrail negative fixture"
+
+# Banned Unicode UI glyphs: negative fixture (after mid-file #[cfg(test)] helper)
+glyph_midfile_bad_repo="$TMPDIR_ROOT/glyph-midfile-bad"
+make_valid_repo "$glyph_midfile_bad_repo"
+mkdir -p "$glyph_midfile_bad_repo/src/ui"
+cat >"$glyph_midfile_bad_repo/src/ui/after_test_panel.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_helper() -> &'static str {
+    "☰ test ▾"
+}
+
+pub fn label() -> &'static str {
+    "Play ▶"
+}
+EOF
+out="$(run_expect_fail "banned unicode glyph after mid-file cfg(test)" "$CHECK_GUARDRAILS" "$glyph_midfile_bad_repo")"
+assert_contains "$out" "src/ui/after_test_panel.rs:7:" "banned unicode glyph after mid-file cfg(test)"
+assert_contains "$out" "banned Unicode UI glyph" "banned unicode glyph after mid-file cfg(test)"
+if [[ "$out" == *"src/ui/after_test_panel.rs:3:"* ]]; then
+  fail "banned unicode glyph after mid-file cfg(test): mid-file test helper should be ignored, got: $out"
+fi
+echo "PASS: Unicode UI glyph guardrail mid-file cfg(test) negative fixture"
 
 # disallowed_methods lock: negative fixture (unauthorized allow on non-exempt file)
 allow_bad_repo="$TMPDIR_ROOT/allow-bad"
@@ -643,3 +804,177 @@ out="$(run_expect_fail "legacy ui/mod.rs mod allow rejected" "$CHECK_GUARDRAILS"
 assert_contains "$out" "src/ui/mod.rs:1:" "legacy ui/mod.rs mod allow rejected"
 assert_contains "$out" "unauthorized #[allow(clippy::disallowed_methods)]" "legacy ui/mod.rs mod allow rejected"
 echo "PASS: zero legacy exemption paths accepted"
+
+# HelpSpec "Click ..." filler guardrail: positive fixture
+help_click_ok_repo="$TMPDIR_ROOT/help-click-ok"
+make_valid_repo "$help_click_ok_repo"
+mkdir -p "$help_click_ok_repo/src/ui"
+cat >"$help_click_ok_repo/src/ui/sample.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_helper() {
+    let _ = HelpSpec {
+        title: "Test helper",
+        shortcut: None,
+        body: Some("Click to test"),
+    };
+}
+
+pub fn prod() {
+    let _ = HelpSpec {
+        title: "Preset",
+        shortcut: None,
+        body: Some("Choose a Preset"),
+    };
+    let _ = HelpSpec {
+        title: "BIAS FX 2",
+        shortcut: None,
+        body: Some("Instrument amp & routing · Right-click shows window"),
+    };
+    let _ = HelpSpec {
+        title: "Metronome",
+        shortcut: None,
+        body: Some("Click sound & volume"),
+    };
+    let _ = HelpSpec {
+        title: "Mute metronome",
+        shortcut: None,
+        body: Some("Mute click audio"),
+    };
+    let _ = HelpSpec {
+        title: "Count-In",
+        shortcut: None,
+        body: Some("Plays click beats before recording starts."),
+    };
+    let _outside = "Hover any control · Click to run";
+    // HelpSpec { title: "X", shortcut: None, body: Some("Click to open") }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ignores_test_mod() {
+        let _ = HelpSpec {
+            title: "X",
+            shortcut: None,
+            body: Some("Click to test"),
+        };
+    }
+}
+EOF
+help_click_ok_out="$("$CHECK_GUARDRAILS" "$help_click_ok_repo" 2>&1)" \
+  || fail "help-click-ok fixture failed: $help_click_ok_out"
+echo "PASS: HelpSpec Click filler guardrail positive fixture"
+
+# HelpSpec "Click ..." filler guardrail: negative fixture (after early #[cfg(test)] fn)
+help_click_bad_repo="$TMPDIR_ROOT/help-click-bad"
+make_valid_repo "$help_click_bad_repo"
+mkdir -p "$help_click_bad_repo/src/ui"
+cat >"$help_click_bad_repo/src/ui/sample.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_helper() {
+    let _ = HelpSpec {
+        title: "Ignored",
+        shortcut: None,
+        body: Some("Click to ignore"),
+    };
+}
+
+pub fn prod() {
+    let _ = HelpSpec {
+        title: "Preset",
+        shortcut: None,
+        body: Some("Click to choose a preset"),
+    };
+    let _ = HelpSpec {
+        title: "Remove",
+        shortcut: None,
+        body: Some("Click twice to detach"),
+    };
+}
+EOF
+out="$(run_expect_fail "HelpSpec Click filler negative fixture" "$CHECK_GUARDRAILS" "$help_click_bad_repo")"
+assert_contains "$out" "src/ui/sample.rs:14:" "HelpSpec Click filler line 14"
+assert_contains "$out" "src/ui/sample.rs:19:" "HelpSpec Click filler line 19"
+assert_contains "$out" "Click ..." "HelpSpec Click filler diagnostic"
+echo "PASS: HelpSpec Click filler guardrail negative fixture"
+
+# Dynamic Glossary _Avoid_ guardrail: positive fixture
+glossary_ok_repo="$TMPDIR_ROOT/glossary-ok"
+make_valid_repo "$glossary_ok_repo"
+cat >"$glossary_ok_repo/GLOSSARY.md" <<'EOF'
+# Test Glossary
+
+_Avoid_: A-B loop, practice loop, range
+_Avoid_: Stick click, pre-roll, lead-in
+_Avoid_: Recording slot
+_Avoid_: wet take
+_Avoid_: copy, mode, pass, queue, recording, clip
+_Avoid_: widget gizmo
+EOF
+mkdir -p "$glossary_ok_repo/src/ui/kit"
+cat >"$glossary_ok_repo/src/ui/css.rs" <<'EOF'
+pub(super) const COMPONENT_CSS: &str = r#"
+.a-b-loop { color: var(--fg); }
+"#;
+EOF
+cat >"$glossary_ok_repo/src/ui/kit/classes.rs" <<'EOF'
+pub const CLASS_LEAD_IN: &str = "lead-in";
+EOF
+cat >"$glossary_ok_repo/src/ui/sample.rs" <<'EOF'
+#[allow(dead_code, reason = "A-B loop")]
+pub fn ok(key: &str) {
+    let _ = "Loop range";
+    let _ = "Count-In";
+    let _ = "Recording Loop";
+    let _ = "Practice Recording";
+    let _ = "Copy Preset Set";
+    let _ = "Help Mode";
+    let _ = "New Pass";
+    let _ = "Queue (3)";
+    let _ = "{} CLIP";
+    // A-B loop and Recording slot in comment
+    eprintln!("failed to load widget gizmo");
+    match key {
+        "lead-in" => {}
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ignores_tests() {
+        let _ = "A-B loop";
+        let _ = "Recording slot";
+    }
+}
+EOF
+glossary_ok_out="$("$CHECK_GUARDRAILS" "$glossary_ok_repo" 2>&1)" \
+  || fail "glossary-ok fixture failed: $glossary_ok_out"
+echo "PASS: dynamic glossary _Avoid_ guardrail positive fixture"
+
+# Dynamic Glossary _Avoid_ guardrail: negative fixture
+glossary_bad_repo="$TMPDIR_ROOT/glossary-bad"
+make_valid_repo "$glossary_bad_repo"
+cp "$glossary_ok_repo/GLOSSARY.md" "$glossary_bad_repo/GLOSSARY.md"
+mkdir -p "$glossary_bad_repo/src/ui"
+cat >"$glossary_bad_repo/src/ui/sample.rs" <<'EOF'
+pub fn bad() -> [&'static str; 4] {
+    [
+        "Toggle A-B loop",
+        "Adjust lead-in beats",
+        "Add Recording slot",
+        "Configure Widget Gizmo",
+    ]
+}
+EOF
+out="$(run_expect_fail "dynamic glossary negative fixture" "$CHECK_GUARDRAILS" "$glossary_bad_repo")"
+assert_contains "$out" "src/ui/sample.rs:3:" "glossary A-B loop line 3"
+assert_contains "$out" "A-B loop" "glossary A-B loop term"
+assert_contains "$out" "src/ui/sample.rs:4:" "glossary lead-in line 4"
+assert_contains "$out" "lead-in" "glossary lead-in term"
+assert_contains "$out" "src/ui/sample.rs:5:" "glossary Recording slot line 5"
+assert_contains "$out" "Recording slot" "glossary Recording slot term"
+assert_contains "$out" "src/ui/sample.rs:6:" "glossary dynamic widget gizmo line 6"
+assert_contains "$out" "widget gizmo" "glossary dynamic widget gizmo term"
+echo "PASS: dynamic glossary _Avoid_ guardrail negative fixture"

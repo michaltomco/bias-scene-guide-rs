@@ -120,9 +120,7 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
         a.syncing_loop_speed.set(false);
     }
     if let Some(ref btn) = a.loop_speed_reset_btn {
-        if let Some(lbl) = btn.child().and_then(|w| w.downcast::<Label>().ok()) {
-            lbl.set_text(&format!("{}%", pct as i32));
-        }
+        kit::set_button_label(btn, &format!("{}%", pct as i32));
         kit::set_state(
             btn,
             kit::UiState::Active,
@@ -600,9 +598,7 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
         .tabs_session
         .loop_pick_ui_state(a.pb().loop_range.is_some());
     if let Some(ref b) = a.tab_loop_btn {
-        if let Some(lbl) = b.child().and_then(|w| w.downcast::<Label>().ok()) {
-            lbl.set_text(&ui.label);
-        }
+        kit::set_button_label(b, &ui.label);
         b.set_visible(ui.pick_mode);
         kit::set_state(b, kit::UiState::Active, ui.active);
     }

@@ -2,7 +2,7 @@ disallowed-methods = [
   # Buttons, toggles & switches
   { path = "gtk4::Button::with_label", reason = "Use crate::ui::kit::action_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
   { path = "gtk4::Button::with_mnemonic", reason = "Use crate::ui::kit::action_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
-  { path = "gtk4::prelude::ButtonExt::set_label", reason = "Use crate::ui::kit::<fn> (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::prelude::ButtonExt::set_label", reason = "Use crate::ui::kit::set_button_label — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
   { path = "gtk4::ToggleButton::with_label", reason = "Use crate::ui::kit::toggle_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
   { path = "gtk4::ToggleButton::with_mnemonic", reason = "Use crate::ui::kit::toggle_btn (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
   { path = "gtk4::CheckButton::new", reason = "Use crate::ui::kit::switch_row (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
@@ -14,6 +14,7 @@ disallowed-methods = [
   { path = "gtk4::prelude::WidgetExt::set_tooltip_text", reason = "Use crate::ui::kit::HelpSpec (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
   { path = "gtk4::prelude::WidgetExt::set_tooltip_markup", reason = "Use crate::ui::kit::HelpSpec (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
   { path = "gtk4::prelude::WidgetExt::set_has_tooltip", reason = "Use crate::ui::kit::HelpSpec (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
+  { path = "gtk4::prelude::WidgetExt::set_opacity", reason = "Use semantic UI state classes via crate::ui::kit::set_state / crate::ui::kit::add_class — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },
 
   # CSS classes, inline markup & raw providers
   { path = "gtk4::prelude::WidgetExt::add_css_class", reason = "Use crate::ui::kit::add_class (or crate::theme::<fn>) — do NOT add #[allow] or invent a new class/token; stop and ask the user to approve a Design System amendment." },

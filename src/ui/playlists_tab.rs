@@ -261,7 +261,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
     };
     set_playlist_tab_error(&app.borrow(), err_msg.as_deref());
     if let Some(ref btn) = app.borrow().repertoire_ui.tab_playlists_btn {
-        set_btn_label_text(btn, &format!("Playlists ({})", playlists.len()));
+        kit::set_button_label(btn, &format!("Playlists ({})", playlists.len()));
     }
     clear_box(&rows_box);
 

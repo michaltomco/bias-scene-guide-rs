@@ -726,7 +726,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         HelpSpec {
             title: "Tab part",
             shortcut: None,
-            body: Some("Click to choose an instrument track from the Guitar Pro file."),
+            body: Some("Choose an instrument Part from the Guitar Pro file."),
         },
     );
     tab_parts_section.append(&tab_part_toggle_btn);
@@ -777,7 +777,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         HelpSpec {
             title: "Guitar Pro file",
             shortcut: None,
-            body: Some("Click to browse for a .gp, .gpx, .gp5, .gp4, or .gp3 file."),
+            body: Some("Browse for a .gp, .gpx, .gp5, .gp4, or .gp3 file."),
         },
     );
     let app_tf = app.clone();
@@ -789,7 +789,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         HelpSpec {
             title: "Remove Guitar Pro file",
             shortcut: None,
-            body: Some("Click twice to detach the .gp tab from this song."),
+            body: Some("Detach the Guitar Pro Tabs from this Song (confirm twice)."),
         },
         &kit_ctx,
     );

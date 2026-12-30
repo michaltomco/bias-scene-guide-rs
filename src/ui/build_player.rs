@@ -1018,7 +1018,7 @@ pub(super) fn build_player(
         kit::HelpSpec {
             title: "BIAS FX 2 preset",
             shortcut: None,
-            body: Some("Click to choose a preset or preset set for this song"),
+            body: Some("Choose a Preset or Preset Set for this Song"),
         },
     );
     bias_ctrl_row.append(&bias_preset_btn);
@@ -1158,7 +1158,7 @@ pub(super) fn build_player(
         kit::HelpSpec {
             title: "BIAS FX 2 output",
             shortcut: None,
-            body: Some("Click to choose an audio output device"),
+            body: Some("Choose an audio output device"),
         },
     );
     bias_frame.zone_3.append(&bias_sink_toggle_btn);

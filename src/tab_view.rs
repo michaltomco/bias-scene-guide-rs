@@ -2124,7 +2124,6 @@ impl TabCanvas {
 pub(crate) mod tests {
     use super::*;
     use crate::gp_parser;
-    use std::path::Path;
     use std::time::Instant;
 
     pub(crate) fn with_gtk_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
@@ -2156,26 +2155,92 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn test_uniform_3_bar_layout_and_cache_bench() {
-        with_gtk_thread(run_uniform_3_bar_layout_and_cache_bench);
+    fn make_dense_mixed_meter_score() -> (TabPart, Vec<PlaybackSlot>) {
+        use crate::gp_parser::{TabBeat, TabMeasure, TabNote, TabScore};
+
+        let meters = [(4i32, 4i32), (7, 4), (5, 8), (6, 8)];
+        let measures: Vec<TabMeasure> = (0usize..60)
+            .map(|idx| {
+                let bar_number = (idx + 1) as i32;
+                let (time_num, time_den) = match bar_number {
+                    50 => (4, 4),
+                    52 => (7, 4),
+                    53 => (5, 8),
+                    _ => meters[idx % meters.len()],
+                };
+                let beat_count = (time_num as usize).max(1);
+                let beat_quarters = (4.0 / time_den as f64).max(0.25);
+                let beats = (0..beat_count)
+                    .map(|b| TabBeat {
+                        start_frac: b as f64 / beat_count as f64,
+                        dur_quarters: beat_quarters,
+                        rest: false,
+                        notes: vec![TabNote {
+                            string: b % 4,
+                            fret: Some(((idx * 3 + b * 2) % 12) as i32),
+                            midi: Some(28 + ((idx + b) % 24) as i32),
+                            label: String::new(),
+                            tied: false,
+                            dead: false,
+                            ghost: false,
+                            hopo: String::new(),
+                            slide: false,
+                            vibrato: false,
+                            bend: false,
+                            palm_mute: false,
+                        }],
+                        palm_mute: false,
+                        text: String::new(),
+                    })
+                    .collect();
+                TabMeasure {
+                    index: idx,
+                    bar_number,
+                    time_num,
+                    time_den,
+                    tempo_bpm: 100.0,
+                    tempo_changes: Vec::new(),
+                    repeat_start: false,
+                    repeat_end: 0,
+                    alt_endings: Vec::new(),
+                    section: String::new(),
+                    beats,
+                }
+            })
+            .collect();
+
+        let bass = TabPart {
+            index: 0,
+            name: "Bass".to_string(),
+            is_percussion: false,
+            is_fretted: true,
+            string_count: 4,
+            tuning_midi: vec![43, 38, 33, 28],
+            tuning_labels: vec!["G", "D", "A", "E"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            measures,
+        };
+        let score = TabScore {
+            title: "Synthetic Mixed Meter".to_string(),
+            artist: "Maple Test Fixture".to_string(),
+            parts: vec![bass.clone()],
+            bar_count: 60,
+            source_path: String::new(),
+        };
+        let slots =
+            gp_parser::compute_slot_timings(&gp_parser::build_playback_slots(&score), &[], 0.78);
+        (bass, slots)
     }
 
-    fn run_uniform_3_bar_layout_and_cache_bench() {
-        let p = Path::new("/home/mito/Downloads/Tool - Pneuma.gp5");
-        if !p.is_file() {
-            return;
-        }
-        let sc = gp_parser::parse_tab_file(p).unwrap();
-        let slots =
-            gp_parser::compute_slot_timings(&gp_parser::build_playback_slots(&sc), &[], 0.78);
-        let bass = sc
-            .parts
-            .iter()
-            .find(|pt| pt.name.to_ascii_lowercase().contains("bass"))
-            .unwrap()
-            .clone();
+    #[test]
+    fn test_mixed_meter_layout_hidpi_cache_and_loop_picking() {
+        with_gtk_thread(run_mixed_meter_layout_hidpi_cache_and_loop_picking);
+    }
 
+    fn run_mixed_meter_layout_hidpi_cache_and_loop_picking() {
+        let (bass, slots) = make_dense_mixed_meter_score();
         let tc = TabCanvas::new(|_| {}, |_| {});
         tc.set_data(Some(bass), slots, false);
         tc.inner.borrow_mut().ensure_layout(782);
@@ -2190,66 +2255,18 @@ pub(crate) mod tests {
             let v50 = speed(50);
             let v52 = speed(52);
             let v53 = speed(53);
-            println!(
-                "Playhead px/s: bar50(4/4)={:.2} bar52(7/4)={:.2} bar53(5/8)={:.2}",
-                v50, v52, v53
-            );
             assert!((v50 - v52).abs() / v50 < 0.005);
             assert!((v50 - v53).abs() / v50 < 0.005);
+            assert!(
+                st.rows.len() >= 5,
+                "expected at least 5 wrapped rows, got {}",
+                st.rows.len()
+            );
             for r in &st.rows {
                 let rw: f64 = r.iter().map(|c| c.w).sum();
                 assert!(rw <= 782.0 - PAD_X * 2.0 - TUNING_GUTTER + 1.5);
             }
         }
-
-        let surf = ImageSurface::create(Format::ARgb32, 782, 340).unwrap();
-        let cr = Context::new(&surf).unwrap();
-        tc.set_state(120.0);
-        let scroll_y = {
-            let st = tc.inner.borrow();
-            let ac = st
-                .cells
-                .iter()
-                .find(|c| Some(c.visual_idx) == st.active_visual_idx)
-                .unwrap();
-            (ac.y - 36.0).max(0.0)
-        };
-        let draw_at = |t: f64| {
-            tc.set_state(t);
-            let _ = cr.save();
-            cr.translate(0.0, -scroll_y);
-            cr.rectangle(0.0, scroll_y, 782.0, 340.0);
-            cr.clip();
-            tc.inner
-                .borrow_mut()
-                .draw(&cr, 782, (scroll_y + 420.0) as i32);
-            let _ = cr.restore();
-            surf.flush();
-        };
-        for i in 0..10 {
-            draw_at(120.0 + i as f64 / 160.0);
-        }
-        let mut times = Vec::with_capacity(320);
-        for i in 0..320 {
-            let t0 = Instant::now();
-            draw_at(120.0 + i as f64 / 160.0);
-            times.push(t0.elapsed().as_secs_f64() * 1000.0);
-        }
-        times.sort_by(|a, b| a.total_cmp(b));
-        let avg = times.iter().sum::<f64>() / times.len() as f64;
-        let p95 = times[(times.len() as f64 * 0.95) as usize];
-        let p99 = times[(times.len() as f64 * 0.99) as usize];
-        let mx = *times.last().unwrap();
-        println!(
-            "Rust TabCanvas ZERO-ALLOC (per-row cache, 5 dense rows @ 160 Hz): avg={:.4} ms p95={:.4} ms p99={:.4} ms max={:.4} ms ({:.2}% of 1 core, ~{:.0} FPS)",
-            avg,
-            p95,
-            p99,
-            mx,
-            avg / 6.25 * 100.0,
-            1000.0 / avg
-        );
-        assert!(avg < 0.25);
 
         // Verify 2.0x HiDPI row-cache rasterization on the same GTK test thread
         let hsurf = ImageSurface::create(Format::ARgb32, 1600, 680).unwrap();
@@ -2277,6 +2294,68 @@ pub(crate) mod tests {
         run_two_click_loop_picking_and_hover_preview();
         run_multi_loop_repeat_signs_visibility_and_row_sig();
         run_seamless_barline_playhead_and_zero_bar_cache_miss();
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_tab_canvas_row_cache_frame_time() {
+        with_gtk_thread(run_tab_canvas_row_cache_frame_time_bench);
+    }
+
+    fn run_tab_canvas_row_cache_frame_time_bench() {
+        let (bass, slots) = make_dense_mixed_meter_score();
+        let tc = TabCanvas::new(|_| {}, |_| {});
+        tc.set_data(Some(bass), slots, false);
+        tc.inner.borrow_mut().ensure_layout(782);
+
+        let surf = ImageSurface::create(Format::ARgb32, 782, 340).unwrap();
+        let cr = Context::new(&surf).unwrap();
+        tc.set_state(60.0);
+        let scroll_y = {
+            let st = tc.inner.borrow();
+            let ac = st
+                .cells
+                .iter()
+                .find(|c| Some(c.visual_idx) == st.active_visual_idx)
+                .unwrap();
+            (ac.y - 36.0).max(0.0)
+        };
+        let draw_at = |t: f64| {
+            tc.set_state(t);
+            let _ = cr.save();
+            cr.translate(0.0, -scroll_y);
+            cr.rectangle(0.0, scroll_y, 782.0, 340.0);
+            cr.clip();
+            tc.inner
+                .borrow_mut()
+                .draw(&cr, 782, (scroll_y + 420.0) as i32);
+            let _ = cr.restore();
+            surf.flush();
+        };
+        for i in 0..10 {
+            draw_at(60.0 + i as f64 / 160.0);
+        }
+        let mut times = Vec::with_capacity(320);
+        for i in 0..320 {
+            let t0 = Instant::now();
+            draw_at(60.0 + i as f64 / 160.0);
+            times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(|a, b| a.total_cmp(b));
+        let avg = times.iter().sum::<f64>() / times.len() as f64;
+        let p95 = times[(times.len() as f64 * 0.95) as usize];
+        let p99 = times[(times.len() as f64 * 0.99) as usize];
+        let mx = *times.last().unwrap();
+        println!(
+            "Rust TabCanvas ZERO-ALLOC (per-row cache, dense synthetic rows @ 160 Hz): avg={:.4} ms p95={:.4} ms p99={:.4} ms max={:.4} ms ({:.2}% of 1 core, ~{:.0} FPS)",
+            avg,
+            p95,
+            p99,
+            mx,
+            avg / 6.25 * 100.0,
+            1000.0 / avg
+        );
+        assert!(avg < 0.25);
     }
 
     fn make_mixed_meter_fixture() -> (TabPart, Vec<PlaybackSlot>) {

@@ -694,7 +694,7 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
             ic.set_active(fav_on);
         }
         if let Some(ref b) = a.licks.sort_btn {
-            set_btn_label_text(b, sort_lbl);
+            kit::set_button_label(b, sort_lbl);
         }
         if let Some(ref seg) = a.licks.inst_seg
             && seg.active() != inst
@@ -1673,7 +1673,7 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
         }
         if let Some(ref rbtn) = a.licks.header_return_btn {
             if let Some(ref ctx_ret) = a.licks.return_context {
-                set_btn_label_text(rbtn, &ctx_ret.song_title);
+                kit::set_button_label(rbtn, &ctx_ret.song_title);
                 rbtn.set_visible(true);
             } else {
                 rbtn.set_visible(false);

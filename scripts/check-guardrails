@@ -360,8 +360,7 @@ def check_spawn_parent_death(repo_root: pathlib.Path, out_errors: list[str]) -> 
             continue
         raw = path.read_text(encoding="utf-8")
         masked = strip_rust_comments(raw, mask_literals=True)
-        cfg_test = CFG_TEST_RE.search(masked)
-        prod_src = masked[: cfg_test.start()] if cfg_test else masked
+        prod_src = strip_cfg_test_items(masked)
         first_spawn = SPAWN_CALL_RE.search(prod_src)
         if not first_spawn:
             continue
@@ -477,8 +476,7 @@ def check_banned_unicode_ui_glyphs(repo_root: pathlib.Path, out_errors: list[str
         rel = path.relative_to(repo_root).as_posix()
         raw = path.read_text(encoding="utf-8")
         no_comments = strip_rust_comments(raw, mask_literals=False)
-        cfg_test = CFG_TEST_RE.search(no_comments)
-        prod_src = no_comments[: cfg_test.start()] if cfg_test else no_comments
+        prod_src = strip_cfg_test_items(no_comments)
         for m in STRING_LITERAL_RE.finditer(prod_src):
             lit = m.group(0)
             for idx, ch in enumerate(lit):
@@ -538,6 +536,343 @@ def check_disallowed_methods_lock(repo_root: pathlib.Path, out_errors: list[str]
             )
 
 
+def skip_rust_literal(src: str, i: int) -> int:
+    """If a Rust string/raw-string/char literal starts at `i`, return end offset; else -1."""
+    n = len(src)
+    ch = src[i]
+    nxt = src[i + 1] if i + 1 < n else ""
+    at_boundary = i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+
+    # Raw string literal: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#
+    raw_prefix_len = 0
+    if at_boundary:
+        if ch == "r":
+            raw_prefix_len = 1
+        elif ch in ("b", "c") and nxt == "r":
+            raw_prefix_len = 2
+    if raw_prefix_len:
+        j = i + raw_prefix_len
+        while j < n and src[j] == "#":
+            j += 1
+        if j < n and src[j] == '"':
+            end_delim = '"' + ("#" * (j - (i + raw_prefix_len)))
+            k = src.find(end_delim, j + 1)
+            return k + len(end_delim) if k >= 0 else n
+
+    # Char / byte-char literal: 'a', '\'', '"', b'"', b'\''
+    char_q = -1
+    if ch == "'":
+        char_q = i
+    elif ch == "b" and nxt == "'" and at_boundary:
+        char_q = i + 1
+    if char_q >= 0:
+        if char_q + 1 < n and src[char_q + 1] == "\\":
+            k = char_q + 3
+            limit = min(n, char_q + 12)
+            while k < limit and src[k] not in ("\n", "'"):
+                k += 1
+            if k < limit and src[k] == "'":
+                return k + 1
+        elif char_q + 2 < n and src[char_q + 1] != "\n" and src[char_q + 2] == "'":
+            return char_q + 3
+
+    # Normal string literal: "...", b"...", c"..."
+    str_q = -1
+    if ch == '"':
+        str_q = i
+    elif ch in ("b", "c") and nxt == '"' and at_boundary:
+        str_q = i + 1
+    if str_q >= 0:
+        k = str_q + 1
+        while k < n:
+            if src[k] == "\\" and k + 1 < n:
+                k += 2
+                continue
+            if src[k] == '"':
+                return k + 1
+            k += 1
+        return n
+
+    return -1
+
+
+def _find_matching_delimiter(src: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+    """Given `src[open_idx] == open_ch`, return offset just past its matching `close_ch`."""
+    n = len(src)
+    j = open_idx + 1
+    depth = 1
+    while j < n and depth > 0:
+        sk = skip_rust_literal(src, j)
+        if sk > j:
+            j = sk
+            continue
+        if src[j] == open_ch:
+            depth += 1
+        elif src[j] == close_ch:
+            depth -= 1
+        j += 1
+    return j
+
+
+def strip_cfg_test_items(source: str) -> str:
+    """Replace each `#[cfg(test)]`-annotated item with spaces, preserving newlines."""
+    chars = list(source)
+    n = len(source)
+    pos = 0
+    while True:
+        match = CFG_TEST_RE.search(source, pos)
+        if not match:
+            break
+        start = match.start()
+        i = match.end()
+        # Skip whitespace and any following attributes #[...].
+        while i < n:
+            while i < n and source[i].isspace():
+                i += 1
+            if source.startswith("#[", i):
+                i = _find_matching_delimiter(source, i + 1, "[", "]")
+            else:
+                break
+        # Scan until top-level `{ ... }` closes or `;` terminates the item.
+        brace_depth = 0
+        paren_depth = 0
+        while i < n:
+            sk = skip_rust_literal(source, i)
+            if sk > i:
+                i = sk
+                continue
+            ch = source[i]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+                if brace_depth <= 0 and paren_depth == 0:
+                    i += 1
+                    break
+            elif ch == ";" and brace_depth == 0 and paren_depth == 0:
+                i += 1
+                break
+            i += 1
+        for k in range(start, min(i, n)):
+            if chars[k] != "\n":
+                chars[k] = " "
+        pos = i
+    return "".join(chars)
+
+
+def extract_rust_string_literals(source: str):
+    """Yield `(start_offset, end_offset, content)` for normal and raw string literals."""
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        at_boundary = i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")
+
+        # Skip byte/c string and char literals without yielding.
+        if at_boundary and ch in ("b", "c"):
+            if nxt == '"' or nxt == "'" or (nxt == "r" and i + 2 < n and source[i + 2] in ('"', "#")):
+                sk = skip_rust_literal(source, i)
+                if sk > i:
+                    i = sk
+                    continue
+        if ch == "'":
+            sk = skip_rust_literal(source, i)
+            if sk > i:
+                i = sk
+                continue
+
+        # Raw string literal: r"..." or r#"..."#
+        if at_boundary and ch == "r":
+            j = i + 1
+            while j < n and source[j] == "#":
+                j += 1
+            if j < n and source[j] == '"':
+                hashes = j - (i + 1)
+                end_delim = '"' + ("#" * hashes)
+                k = source.find(end_delim, j + 1)
+                if k >= 0:
+                    yield (i, k + len(end_delim), source[j + 1 : k])
+                    i = k + len(end_delim)
+                    continue
+                yield (i, n, source[j + 1 :])
+                return
+
+        # Normal string literal: "..."
+        if ch == '"':
+            sk = skip_rust_literal(source, i)
+            if sk > i:
+                yield (i, sk, source[i + 1 : sk - 1])
+                i = sk
+                continue
+
+        i += 1
+
+
+HELP_SPEC_RE = re.compile(r"\bHelpSpec\s*\{")
+HELP_CLICK_FILLER_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])click\s+(?!(?:sound|audio|beats?|volume)\b)",
+    re.IGNORECASE,
+)
+
+
+def check_help_spec_click_filler(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    ui_dir = repo_root / "src/ui"
+    if not ui_dir.is_dir():
+        return
+    for path in sorted(ui_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        no_comments = strip_rust_comments(raw, mask_literals=False)
+        prod_src = strip_cfg_test_items(no_comments)
+        for match in HELP_SPEC_RE.finditer(prod_src):
+            block_start = match.start()
+            block_end = _find_matching_delimiter(prod_src, match.end() - 1, "{", "}")
+            block = prod_src[block_start:block_end]
+            for lit_start, _lit_end, content in extract_rust_string_literals(block):
+                if HELP_CLICK_FILLER_RE.search(content):
+                    line_no = prod_src.count("\n", 0, block_start + lit_start) + 1
+                    out_errors.append(
+                        f"{rel}:{line_no}: delayed-help HelpSpec copy contains 'Click ...' filler "
+                        f"(use direct musician-facing present tense without 'Click ...')"
+                    )
+
+
+GLOSSARY_AVOID_LINE_RE = re.compile(r"^\s*_Avoid_:\s*(.+?)\s*$")
+GLOSSARY_AMBIGUOUS_SINGLE_WORDS = {
+    "copy",
+    "mode",
+    "pass",
+    "queue",
+    "range",
+    "recording",
+    "clip",
+}
+GLOSSARY_SKIP_FILES = {
+    "src/ui/css.rs",
+    "src/ui/kit/classes.rs",
+}
+NON_UI_MACRO_CALL_RE = re.compile(
+    r"\b(?:eprintln|println|eprint|print|panic|unreachable|todo|unimplemented|"
+    r"assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne)!\s*[\(\[{]$"
+)
+
+
+def parse_glossary_avoid_terms(repo_root: pathlib.Path) -> list[str]:
+    glossary = repo_root / "GLOSSARY.md"
+    if not glossary.is_file():
+        return []
+    seen = set()
+    terms = []
+    for line in glossary.read_text(encoding="utf-8").splitlines():
+        m = GLOSSARY_AVOID_LINE_RE.match(line)
+        if not m:
+            continue
+        for raw_term in m.group(1).split(","):
+            term = raw_term.strip().strip("`*_")
+            if not term:
+                continue
+            low = term.lower()
+            if low in GLOSSARY_AMBIGUOUS_SINGLE_WORDS or low in seen:
+                continue
+            seen.add(low)
+            terms.append(term)
+    terms.sort(key=lambda t: (-len(t), t.lower()))
+    return terms
+
+
+def _compute_attribute_and_macro_spans(src: str) -> list[tuple[int, int]]:
+    """Return `(start, end)` byte spans for Rust attributes and non-UI diagnostic/assert macros."""
+    spans = []
+    n = len(src)
+    i = 0
+    while i < n:
+        sk = skip_rust_literal(src, i)
+        if sk > i:
+            i = sk
+            continue
+        # Attribute #[...] or #![...]
+        if src.startswith("#[", i) or src.startswith("#![", i):
+            open_idx = i + (2 if src[i + 1] == "!" else 1)
+            j = _find_matching_delimiter(src, open_idx, "[", "]")
+            spans.append((i, j))
+            i = j
+            continue
+        # Non-UI macro invocation: eprintln!(...), assert_eq!(...), etc.
+        if src[i] == "!" and i + 1 < n:
+            k = i + 1
+            while k < n and src[k].isspace():
+                k += 1
+            if k < n and src[k] in "([{":
+                prefix = src[max(0, i - 24) : k + 1]
+                if NON_UI_MACRO_CALL_RE.search(prefix):
+                    open_ch = src[k]
+                    close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
+                    j = _find_matching_delimiter(src, k, open_ch, close_ch)
+                    spans.append((k, j))
+                    i = j
+                    continue
+        i += 1
+    return spans
+
+
+def _is_in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
+    for start, end in spans:
+        if start <= offset < end:
+            return True
+    return False
+
+
+def _is_match_arm_pattern_literal(src: str, lit_start: int, lit_end: int) -> bool:
+    after = src[lit_end:].lstrip()
+    if after.startswith("=>") or after.startswith("|"):
+        return True
+    before = src[:lit_start].rstrip()
+    if before.endswith("|"):
+        return True
+    return False
+
+
+def check_glossary_avoid_terms(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    terms = parse_glossary_avoid_terms(repo_root)
+    if not terms:
+        return
+    patterns = [
+        (term, re.compile(r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])", re.IGNORECASE))
+        for term in terms
+    ]
+    ui_dir = repo_root / "src/ui"
+    if not ui_dir.is_dir():
+        return
+    for path in sorted(ui_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        if rel in GLOSSARY_SKIP_FILES:
+            continue
+        raw = path.read_text(encoding="utf-8")
+        no_comments = strip_rust_comments(raw, mask_literals=False)
+        prod_src = strip_cfg_test_items(no_comments)
+        skip_spans = _compute_attribute_and_macro_spans(prod_src)
+        for lit_start, lit_end, content in extract_rust_string_literals(prod_src):
+            if _is_in_spans(lit_start, skip_spans):
+                continue
+            if _is_match_arm_pattern_literal(prod_src, lit_start, lit_end):
+                continue
+            if content.startswith("/") or content.startswith(".") or "://" in content:
+                continue
+            for term, pat in patterns:
+                if pat.search(content):
+                    line_no = prod_src.count("\n", 0, lit_start) + 1
+                    out_errors.append(
+                        f"{rel}:{line_no}: avoided glossary term '{term}' in UI string literal "
+                        f"(use canonical term from GLOSSARY.md)"
+                    )
+                    break
+
+
 check_inner_clippy_allows(root, errors)
 check_outer_clippy_allows(root, errors)
 check_spawn_parent_death(root, errors)
@@ -545,6 +880,8 @@ check_doc_pointers(root, errors)
 check_css_color_purity(root, errors)
 check_banned_unicode_ui_glyphs(root, errors)
 check_disallowed_methods_lock(root, errors)
+check_help_spec_click_filler(root, errors)
+check_glossary_avoid_terms(root, errors)
 
 if errors:
     for err in errors:

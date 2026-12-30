@@ -956,9 +956,7 @@ fn refresh_bias_route_labels(a: &App, status_txt: &str, status_tone: kit::Tone) 
             } else {
                 "Route to Focusrite"
             };
-            if let Some(lbl) = fix_btn.child().and_then(|c| c.downcast::<Label>().ok()) {
-                lbl.set_text(label);
-            }
+            kit::set_button_label(fix_btn, label);
         }
     }
 }

@@ -497,7 +497,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             let Some(emit) = emit_opt else {
                 set_stem_status(
                     &dw_c,
-                    "Separator channel not initialized.",
+                    "Separator worker not initialized.",
                     kit::Tone::Danger,
                 );
                 return;

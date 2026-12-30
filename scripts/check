@@ -1,34 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$(readlink -f "$0")")/.."
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+cd "$SCRIPT_DIR/.."
 
-if [[ -z "${RUSTC_WRAPPER+x}" && -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]] && command -v sccache >/dev/null 2>&1; then
-  export RUSTC_WRAPPER=sccache
-fi
+# shellcheck source=scripts/cargo-env.sh
+source "$SCRIPT_DIR/cargo-env.sh"
+maple_setup_cargo_env
 
 if [[ "${1:-}" == "--print-rustc-wrapper" ]]; then
-  if [[ -n "${RUSTC_WRAPPER+x}" ]]; then
-    printf '%s\n' "$RUSTC_WRAPPER"
-  else
-    printf '<unset>\n'
-  fi
+  maple_print_rustc_wrapper
   exit 0
 fi
 
-if [[ -z "${CARGO_TARGET_DIR+x}" && -z "${CARGO_BUILD_TARGET_DIR+x}" ]] && command -v git >/dev/null 2>&1; then
-  git_dir="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
-  git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-  if [[ -n "$git_dir" && -n "$git_common_dir" && "$git_dir" != "$git_common_dir" && "$(basename "$git_common_dir")" == ".git" ]]; then
-    export CARGO_TARGET_DIR="$(dirname "$git_common_dir")/target"
-  fi
-fi
-
 if [[ "${1:-}" == "--print-target-dir" ]]; then
-  if [[ -n "${CARGO_TARGET_DIR+x}" ]]; then
-    printf '%s\n' "$CARGO_TARGET_DIR"
-  else
-    printf '<unset>\n'
-  fi
+  maple_print_target_dir
   exit 0
 fi
 
