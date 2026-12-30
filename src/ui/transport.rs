@@ -279,8 +279,8 @@ pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFol
     if follow.close_rec_drawer {
         let mut a = app.borrow_mut();
         a.rec_anim_active = false;
-        a.rec_tab_parts_open = false;
-        a.rec_ui.scene_picker_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+        let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
         if let Some(ref d) = a.rec_drawer {
             d.set_visible(false);
         }
@@ -351,7 +351,7 @@ pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: b
 }
 
 pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
-    let practice_popover_open = app.borrow().dropdowns.is_open(ToolbarDropdown::Practice);
+    let practice_popover_open = app.borrow().dropdowns.is_open(OverlayId::Practice);
     let plan = dispatch_playback(
         app,
         PlaybackIntent::TogglePlay {
@@ -359,7 +359,7 @@ pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
         },
     );
     if plan.effects.contains(&PlaybackEffect::StopPracticeCapture) {
-        set_toolbar_dropdown_open(app, ToolbarDropdown::Practice, true);
+        set_toolbar_dropdown_open(app, OverlayId::Practice, true);
     }
 }
 
@@ -455,7 +455,7 @@ pub(super) fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
             if plan_tuner_open_async_mute(
-                a.dropdowns.is_open(ToolbarDropdown::Tuner),
+                a.dropdowns.is_open(OverlayId::Tuner),
                 volume.muted,
                 &mut a.tuner_muted_bias,
             ) {
@@ -590,7 +590,7 @@ pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
     let refresh_parts = {
         let a = app.borrow();
-        a.dropdowns.is_open(ToolbarDropdown::TabSettings) && a.tabs_session.has_score()
+        a.dropdowns.is_open(OverlayId::TabSettings) && a.tabs_session.has_score()
     };
     if refresh_parts {
         refresh_tabs_widgets(app);
@@ -615,7 +615,7 @@ pub(super) fn refresh_sound_btn_style(a: &App) {
         kit::set_state(
             b,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(ToolbarDropdown::Sound),
+            a.dropdowns.is_pinned(OverlayId::Sound),
         );
         kit::set_state(b, kit::UiState::Muted, a.player.muted());
     }
@@ -686,7 +686,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
             (follow, snap.eof_seq)
         };
         let mut adjusted_follow = follow;
-        if adjusted_follow.ensure_tab_anim && !app_c.borrow().tabs_open {
+        if adjusted_follow.ensure_tab_anim && !app_c.borrow().dropdowns.is_tabs_open() {
             adjusted_follow.ensure_tab_anim = false;
         }
         run_playback_followups(&app_c, adjusted_follow);
@@ -751,7 +751,7 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
         kit::set_state(
             mb,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(ToolbarDropdown::Metronome),
+            a.dropdowns.is_pinned(OverlayId::Metronome),
         );
     }
     if let Some(ref mi) = a.metro_icon {

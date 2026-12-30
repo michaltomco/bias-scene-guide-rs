@@ -225,7 +225,6 @@ pub(super) struct RoutinesUiState {
     pub(super) notice_msg: Option<String>,
     pub(super) last_eof_seq: u64,
     pub(super) last_tick_instant: Option<Instant>,
-    pub(super) playlist_queue_open: bool,
     pub(super) summary: Option<RoutineSummary>,
     pub(super) adhoc_to_save: Option<PracticeRoutine>,
     pub(super) suppress_oob_depth: u32,
@@ -306,7 +305,6 @@ impl RoutinesUiState {
             notice_msg: None,
             last_eof_seq: 0,
             last_tick_instant: None,
-            playlist_queue_open: false,
             summary: None,
             adhoc_to_save: None,
             suppress_oob_depth: 0,
@@ -526,7 +524,7 @@ pub(super) fn start_quick_queue_from_repertoire(
         a.routines.summary = None;
         a.routines.adhoc_to_save = Some(routine.clone());
         a.routines.last_tick_instant = Some(Instant::now());
-        a.routines.playlist_queue_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App {
             catalog,
             licks,
@@ -610,7 +608,7 @@ pub(super) fn notify_out_of_band_navigation(
             target_loop_id,
         );
         if close_queue {
-            a.routines.playlist_queue_open = false;
+            let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         }
         changed
     };
@@ -775,7 +773,10 @@ pub(super) fn apply_playlist_effects(app: &Rc<RefCell<App>>, effects: Vec<Playli
                 );
             }
             PlaylistEffect::Stop => {
-                app.borrow_mut().routines.playlist_queue_open = false;
+                let _ = app
+                    .borrow_mut()
+                    .dropdowns
+                    .close_overlay(OverlayId::PlaylistQueue);
                 if let Some(ref qp) = app.borrow().routines.queue_popover {
                     qp.set_visible(false);
                 }
@@ -969,7 +970,7 @@ pub(super) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
         a.routines.summary = None;
         a.routines.adhoc_to_save = None;
         a.routines.last_tick_instant = Some(Instant::now());
-        a.routines.playlist_queue_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App {
             catalog,
             licks,
@@ -983,7 +984,7 @@ pub(super) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
             .start_routine(&routine, false, chime, &resolver)
     };
     schedule_prefs_save(app, false);
-    set_toolbar_dropdown_open(app, ToolbarDropdown::PracticeHub, false);
+    set_toolbar_dropdown_open(app, OverlayId::PracticeHub, false);
     apply_routine_effects(app, effects);
     let a = app.borrow();
     refresh_top_dock(&a);
@@ -999,7 +1000,7 @@ pub(super) fn start_playlist_by_id(app: &Rc<RefCell<App>>, playlist_id: &str, st
         let all_presets = BiasLibrary::global().list_presets();
         a.routines.summary = None;
         a.routines.adhoc_to_save = None;
-        a.routines.playlist_queue_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App {
             catalog, routines, ..
         } = &mut *a;
@@ -1084,7 +1085,7 @@ pub(super) fn dock_toggle_pause(app: &Rc<RefCell<App>>) {
 pub(super) fn dock_stop(app: &Rc<RefCell<App>>) {
     let summary = {
         let mut a = app.borrow_mut();
-        a.routines.playlist_queue_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         a.routines.last_tick_instant = None;
         a.routines.session_mgr.stop_current()
     };
@@ -1122,7 +1123,16 @@ pub(super) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool) {
         ActiveSession::Playlist(p) if !p.is_stopped()
     );
     let actual = open && is_pl;
-    app.borrow_mut().routines.playlist_queue_open = actual;
+    let plan = {
+        let mut a = app.borrow_mut();
+        if actual {
+            let ctx = dropdown_context(&a);
+            a.dropdowns.open_overlay(OverlayId::PlaylistQueue, ctx)
+        } else {
+            a.dropdowns.close_overlay(OverlayId::PlaylistQueue)
+        }
+    };
+    execute_dropdown_plan(app, plan);
     if actual {
         rebuild_playlist_queue_popover(app);
     }
@@ -1286,7 +1296,10 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     center_btn.connect_clicked(move |_| {
         let (mode, open) = {
             let a = app_cb.borrow();
-            (a.routines.dock_mode(), a.routines.playlist_queue_open)
+            (
+                a.routines.dock_mode(),
+                a.dropdowns.is_open(OverlayId::PlaylistQueue),
+            )
         };
         match mode {
             DockMode::Playlist => {

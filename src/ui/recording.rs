@@ -374,7 +374,12 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
         if open && snap.selected_loop.is_none() {
             return;
         }
-        a.rec_ui.scene_picker_open = open;
+        if open {
+            let ctx = dropdown_context(&a);
+            let _ = a.dropdowns.open_overlay(OverlayId::RecScenePicker, ctx);
+        } else {
+            let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
+        }
         (
             a.rec_ui.scene_picker_box.clone(),
             a.rec_ui.scene_picker_list.clone(),
@@ -882,7 +887,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             part_name,
             part_opt,
             sliced_slots,
-            a.rec_tab_parts_open,
+            a.dropdowns.is_open(OverlayId::RecTabParts),
             a.rec_tab_parts_list.clone(),
             a.rec_tab_parts_box.clone(),
             a.rec_tabs_toggle_btn.clone(),
@@ -933,7 +938,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             ib.connect_clicked(move |_| {
                 {
                     let mut a = app_p.borrow_mut();
-                    a.rec_tab_parts_open = false;
+                    let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
                     select_active_tabs_part(&mut a, idx);
                 }
                 refresh_rec_tabs(&app_p);
@@ -1592,11 +1597,11 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         open,
     );
     if open {
-        if app.borrow().songs_open {
+        if app.borrow().dropdowns.is_open(OverlayId::Songs) {
             set_songs_open(app, false);
         }
         close_other_toolbar_dropdowns(app, None);
-        if app.borrow().tabs_open {
+        if app.borrow().dropdowns.is_tabs_open() {
             set_tabs_open(app, false);
         }
         {
@@ -1639,7 +1644,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         let mut a = app.borrow_mut();
         let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
         a.rec_anim_active = false;
-        a.rec_tab_parts_open = false;
+        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
         a.rec_explicit_dir = None;
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
@@ -1655,7 +1660,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         refresh_rec_btn(&a);
         refresh_tab_toolbar_btn_visibility(&a);
         drop(a);
-        if !app.borrow().tabs_open {
+        if !app.borrow().dropdowns.is_tabs_open() {
             set_tabs_open(app, true);
         } else {
             update_window_geometry(app);
@@ -1994,7 +1999,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     scene_picker_btn.set_child(Some(&sp_inner));
     let app_sp = app.clone();
     scene_picker_btn.connect_clicked(move |_| {
-        let open = !app_sp.borrow().rec_ui.scene_picker_open;
+        let open = !app_sp.borrow().dropdowns.is_open(OverlayId::RecScenePicker);
         set_rec_scene_picker_open(&app_sp, open);
     });
     band1_row1.append(&scene_picker_btn);
@@ -2171,7 +2176,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             let mut a = app_rtt.borrow_mut();
             a.rec_tabs_visible = !a.rec_tabs_visible;
             if !a.rec_tabs_visible {
-                a.rec_tab_parts_open = false;
+                let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
             }
         }
         refresh_rec_tabs(&app_rtt);
@@ -2218,7 +2223,12 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
     rec_tab_part_btn.connect_clicked(move |_| {
         {
             let mut a = app_rtpb.borrow_mut();
-            a.rec_tab_parts_open = !a.rec_tab_parts_open;
+            if a.dropdowns.is_open(OverlayId::RecTabParts) {
+                let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+            } else {
+                let ctx = dropdown_context(&a);
+                let _ = a.dropdowns.open_overlay(OverlayId::RecTabParts, ctx);
+            }
         }
         refresh_rec_tabs(&app_rtpb);
     });
@@ -2518,7 +2528,6 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
             reset_lbl: Some(reset_lbl),
             tabs_toggle_icon: Some(rec_tabs_toggle_icon),
             tab_part_lbl: Some(rec_tab_part_lbl),
-            scene_picker_open: false,
             scene_picker_btn: Some(scene_picker_btn),
             scene_picker_lbl: Some(sp_lbl),
             scene_picker_dot: Some(sp_dot),
