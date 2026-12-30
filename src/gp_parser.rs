@@ -850,7 +850,7 @@ fn decompress_bcfz(raw: &[u8], reversed_order: bool) -> Result<Vec<u8>, String> 
                     if reader.eof() {
                         break;
                     }
-                    out.push(reader.read_bits_reversed(8) as u8);
+                    out.push(reader.read_bits(8) as u8);
                 }
             } else {
                 out.push(reader.read_bits(8) as u8);
@@ -889,17 +889,18 @@ fn decompress_bcfz(raw: &[u8], reversed_order: bool) -> Result<Vec<u8>, String> 
 
 fn extract_bcfs_file(bcfs: &[u8], target: &str) -> Result<Vec<u8>, String> {
     let sec_sz = 0x1000usize;
-    if bcfs.len() < sec_sz || &bcfs[..4] != b"BCFS" {
+    if bcfs.len() < 4 + sec_sz || &bcfs[..4] != b"BCFS" {
         return Err("Invalid BCFS container header".to_string());
     }
+    let body = &bcfs[4..];
     let target_l = target.to_ascii_lowercase();
-    for sec in 1..(bcfs.len() / sec_sz) {
+    for sec in 0..(body.len() / sec_sz) {
         let base = sec * sec_sz;
-        let etype = u32::from_le_bytes(bcfs[base..base + 4].try_into().unwrap());
+        let etype = u32::from_le_bytes(body[base..base + 4].try_into().unwrap());
         if etype != 2 {
             continue;
         }
-        let raw_name = &bcfs[base + 4..base + 132];
+        let raw_name = &body[base + 4..base + 132];
         let name_end = raw_name
             .iter()
             .position(|&b| b == 0)
@@ -911,20 +912,20 @@ fn extract_bcfs_file(bcfs: &[u8], target: &str) -> Result<Vec<u8>, String> {
             continue;
         }
         let file_size =
-            u32::from_le_bytes(bcfs[base + 140..base + 144].try_into().unwrap()) as usize;
+            u32::from_le_bytes(body[base + 140..base + 144].try_into().unwrap()) as usize;
         let mut data = Vec::with_capacity(file_size);
         let mut off = base + 148;
         while off + 4 <= base + sec_sz {
-            let s_idx = u32::from_le_bytes(bcfs[off..off + 4].try_into().unwrap()) as usize;
+            let s_idx = u32::from_le_bytes(body[off..off + 4].try_into().unwrap()) as usize;
             if s_idx == 0 {
                 break;
             }
             let s_off = s_idx * sec_sz;
-            if s_off >= bcfs.len() {
+            if s_off >= body.len() {
                 break;
             }
-            let end = (s_off + sec_sz).min(bcfs.len());
-            data.extend_from_slice(&bcfs[s_off..end]);
+            let end = (s_off + sec_sz).min(body.len());
+            data.extend_from_slice(&body[s_off..end]);
             if data.len() >= file_size {
                 break;
             }
@@ -946,7 +947,7 @@ fn extract_gpx_gpif(raw: &[u8]) -> Result<Vec<u8>, String> {
         return extract_bcfs_file(raw, "score.gpif");
     }
     if &raw[..4] == b"BCFZ" {
-        for rev in [false, true] {
+        for rev in [true, false] {
             if let Ok(bcfs) = decompress_bcfz(raw, rev)
                 && bcfs.starts_with(b"BCFS")
                 && let Ok(xml) = extract_bcfs_file(&bcfs, "score.gpif")
@@ -1100,7 +1101,7 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
         r.skip(1);
     }
     let _ = r.i32()?; // key
-    if ver >= (5, 0) {
+    if ver >= (4, 0) {
         let _ = r.i8()?; // octave
     }
     for _ in 0..64 {
@@ -2069,5 +2070,198 @@ mod tests {
             measures: Vec::new(),
         };
         assert_eq!(transpose_tuning_labels(&keys, -2), vec!["C", "E", "G"]);
+    }
+
+    fn push_byte_size_str(out: &mut Vec<u8>, max_len: usize, s: &str) {
+        let bytes = s.as_bytes();
+        let len = bytes.len().min(max_len);
+        out.push(len as u8);
+        out.extend_from_slice(&bytes[..len]);
+        out.resize(out.len() + (max_len - len), 0);
+    }
+
+    fn push_int_byte_size_str(out: &mut Vec<u8>, s: &str) {
+        let bytes = s.as_bytes();
+        out.extend_from_slice(&(1 + bytes.len() as i32).to_le_bytes());
+        out.push(bytes.len() as u8);
+        out.extend_from_slice(bytes);
+    }
+
+    fn build_minimal_gp34(version_str: &str, is_v4: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        push_byte_size_str(&mut out, 30, version_str);
+        for s in ["Test Title", "", "Test Artist", "", "", "", "", ""] {
+            push_int_byte_size_str(&mut out, s);
+        }
+        out.extend_from_slice(&0i32.to_le_bytes()); // notice_count
+        out.push(0); // triplet feel
+        if is_v4 {
+            out.extend_from_slice(&0i32.to_le_bytes()); // lyric track
+            for _ in 0..5 {
+                out.extend_from_slice(&1i32.to_le_bytes()); // lyric bar
+                out.extend_from_slice(&0i32.to_le_bytes()); // empty int_size_str
+            }
+        }
+        out.extend_from_slice(&72i32.to_le_bytes()); // tempo
+        out.extend_from_slice(&3i32.to_le_bytes()); // key
+        if is_v4 {
+            out.push(0); // octave
+        }
+        out.resize(out.len() + 64 * 12, 0); // 64 MIDI channels
+        out.extend_from_slice(&1i32.to_le_bytes()); // measure_count
+        out.extend_from_slice(&1i32.to_le_bytes()); // track_count
+
+        // Measure 1 header (no flags)
+        out.push(0);
+
+        // Track 1 metadata
+        out.push(0); // flags
+        push_byte_size_str(&mut out, 40, "Guitar");
+        out.extend_from_slice(&6i32.to_le_bytes()); // string count
+        for midi in [64i32, 59, 55, 50, 45, 40, 0] {
+            out.extend_from_slice(&midi.to_le_bytes());
+        }
+        out.extend_from_slice(&1i32.to_le_bytes()); // port
+        out.extend_from_slice(&1i32.to_le_bytes()); // channel
+        out.extend_from_slice(&2i32.to_le_bytes()); // fx channel
+        out.extend_from_slice(&24i32.to_le_bytes()); // frets
+        out.extend_from_slice(&0i32.to_le_bytes()); // capo
+        out.extend_from_slice(&0i32.to_le_bytes()); // color
+
+        // Measure 1, Track 1: 1 beat with 1 note on string 0 (high E, bit 6) fret 5
+        out.extend_from_slice(&1i32.to_le_bytes()); // beat_count
+        out.push(0); // beat flags
+        out.push(0); // duration exp (quarter note)
+        out.push(1 << 6); // string mask: string 0
+        out.push(0x20); // note flags: has note type + fret
+        out.push(1); // normal note
+        out.push(5); // fret 5 -> MIDI 69 (A4)
+        out
+    }
+
+    #[test]
+    fn parse_gp4_and_gp3_header_octave_alignment() {
+        let gp4 = build_minimal_gp34("FICHIER GUITAR PRO v4.06", true);
+        let sc4 = parse_gp345(&gp4, "test.gp4").expect("parse minimal GP4");
+        assert_eq!(sc4.bar_count, 1);
+        assert_eq!(sc4.parts.len(), 1);
+        assert_eq!(sc4.parts[0].measures[0].tempo_bpm, 72.0);
+        let n4 = &sc4.parts[0].measures[0].beats[0].notes[0];
+        assert_eq!(n4.fret, Some(5));
+        assert_eq!(n4.midi, Some(69));
+
+        let gp3 = build_minimal_gp34("FICHIER GUITAR PRO v3.00", false);
+        let sc3 = parse_gp345(&gp3, "test.gp3").expect("parse minimal GP3");
+        assert_eq!(sc3.bar_count, 1);
+        assert_eq!(sc3.parts.len(), 1);
+        assert_eq!(sc3.parts[0].measures[0].tempo_bpm, 72.0);
+        let n3 = &sc3.parts[0].measures[0].beats[0].notes[0];
+        assert_eq!(n3.fret, Some(5));
+        assert_eq!(n3.midi, Some(69));
+    }
+
+    struct BitWriter {
+        out: Vec<u8>,
+        cur: u8,
+        bit: u8,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                out: Vec::new(),
+                cur: 0,
+                bit: 0,
+            }
+        }
+        fn write_bit(&mut self, b: u32) {
+            self.cur |= ((b & 1) as u8) << (7 - self.bit);
+            self.bit += 1;
+            if self.bit == 8 {
+                self.out.push(self.cur);
+                self.cur = 0;
+                self.bit = 0;
+            }
+        }
+        fn write_bits(&mut self, val: u32, count: usize) {
+            for i in (0..count).rev() {
+                self.write_bit((val >> i) & 1);
+            }
+        }
+        fn write_bits_reversed(&mut self, val: u32, count: usize) {
+            for i in 0..count {
+                self.write_bit((val >> i) & 1);
+            }
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if self.bit > 0 {
+                self.out.push(self.cur);
+            }
+            self.out
+        }
+    }
+
+    fn encode_bcfz_gp6(bcfs: &[u8]) -> Vec<u8> {
+        let mut bw = BitWriter::new();
+        let mut i = 0usize;
+        // Emit the first 4 bytes ("BCFS") as literals in chunks of <= 3 bytes,
+        // use one back-reference for a zero run to cover both literal and backref paths.
+        while i < bcfs.len() {
+            if i >= 16 && bcfs[i - 1] == 0 && bcfs[i..].starts_with(&[0u8; 8]) {
+                let mut run = 0usize;
+                while i + run < bcfs.len() && bcfs[i + run] == 0 && run < 255 {
+                    run += 1;
+                }
+                if run >= 4 {
+                    // Use offset 1 (previous byte is guaranteed 0 at i>=16 in sector 0)
+                    let ws = 8usize;
+                    bw.write_bit(1);
+                    bw.write_bits(ws as u32, 4);
+                    bw.write_bits_reversed(1, ws);
+                    bw.write_bits_reversed(run as u32, ws);
+                    i += run;
+                    continue;
+                }
+            }
+            let chunk = (bcfs.len() - i).min(3);
+            bw.write_bit(0);
+            bw.write_bits_reversed(chunk as u32, 2);
+            for &b in &bcfs[i..i + chunk] {
+                bw.write_bits(b as u32, 8);
+            }
+            i += chunk;
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"BCFZ");
+        out.extend_from_slice(&(bcfs.len() as u32).to_le_bytes());
+        out.extend_from_slice(&bw.finish());
+        out
+    }
+
+    #[test]
+    fn extract_gpx_gpif_decodes_bcfs_and_bcfz_with_header_offset() {
+        let sec_sz = 0x1000usize;
+        let xml = b"<?xml version=\"1.0\"?><GPIF><Score><Title>Test</Title></Score></GPIF>";
+        let mut bcfs = Vec::with_capacity(4 + 3 * sec_sz);
+        bcfs.extend_from_slice(b"BCFS");
+        bcfs.resize(4 + 3 * sec_sz, 0);
+
+        // Sector 1 (at body offset sec_sz): file entry for "score.gpif" -> sector 2
+        let entry_base = 4 + sec_sz;
+        bcfs[entry_base..entry_base + 4].copy_from_slice(&2u32.to_le_bytes());
+        bcfs[entry_base + 4..entry_base + 4 + b"score.gpif".len()].copy_from_slice(b"score.gpif");
+        bcfs[entry_base + 140..entry_base + 144].copy_from_slice(&(xml.len() as u32).to_le_bytes());
+        bcfs[entry_base + 148..entry_base + 152].copy_from_slice(&2u32.to_le_bytes());
+
+        // Sector 2 (at body offset 2 * sec_sz): XML payload
+        let data_base = 4 + 2 * sec_sz;
+        bcfs[data_base..data_base + xml.len()].copy_from_slice(xml);
+
+        let extracted_bcfs = extract_gpx_gpif(&bcfs).expect("extract raw BCFS");
+        assert_eq!(extracted_bcfs.as_slice(), xml);
+
+        let bcfz = encode_bcfz_gp6(&bcfs);
+        let extracted_bcfz = extract_gpx_gpif(&bcfz).expect("extract compressed BCFZ");
+        assert_eq!(extracted_bcfz.as_slice(), xml);
     }
 }
