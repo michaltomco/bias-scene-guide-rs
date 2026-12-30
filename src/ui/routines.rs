@@ -87,6 +87,51 @@ pub(super) fn parse_duration_mmss(input: &str) -> Option<Option<u32>> {
     }
 }
 
+pub(super) fn duration_chip_label(target_s: Option<u32>) -> String {
+    if let Some((_, label)) = DURATION_PRESETS.iter().find(|(d, _)| *d == target_s) {
+        return (*label).to_string();
+    }
+    match target_s {
+        Some(secs) => format_secs_mmss(secs as u64),
+        None => "Off".to_string(),
+    }
+}
+
+pub(super) fn next_duration_preset(current: Option<u32>) -> Option<u32> {
+    let pos = DURATION_PRESETS
+        .iter()
+        .position(|(d, _)| *d == current)
+        .unwrap_or(0);
+    DURATION_PRESETS[(pos + 1) % DURATION_PRESETS.len()].0
+}
+
+pub(super) fn resolve_commit_name(raw: &str, current: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == current.trim() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub(super) fn resolve_commit_note(raw: &str, current: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed == current.trim() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub(super) fn resolve_commit_duration(raw: &str, current: Option<u32>) -> Option<Option<u32>> {
+    let parsed = parse_duration_mmss(raw)?;
+    if parsed == current {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
 pub(super) fn dock_show_secondary_text(card_width: i32) -> bool {
     card_width >= DOCK_SECONDARY_MIN_WIDTH
 }
@@ -188,8 +233,8 @@ pub(super) struct RoutinesUiState {
     pub(super) pane: Option<gtk4::Box>,
     pub(super) error_lbl: Option<Label>,
     pub(super) rows_box: Option<gtk4::Box>,
-    pub(super) chime_btn: Option<gtk4::ToggleButton>,
     pub(super) new_name_entry: Option<Entry>,
+    pub(super) adder_list_box: Option<gtk4::Box>,
     // Top Dock widgets (30px shared bar)
     pub(super) dock_box: Option<gtk4::Box>,
     pub(super) dock_prev_btn: Option<Button>,
@@ -201,6 +246,7 @@ pub(super) struct RoutinesUiState {
     pub(super) dock_missing_rm_btn: Option<Button>,
     pub(super) dock_save_btn: Option<Button>,
     pub(super) dock_pause_btn: Option<Button>,
+    pub(super) dock_pause_icon: Option<kit::IconView>,
     pub(super) dock_auto_next_btn: Option<Button>,
     pub(super) dock_loop_all_btn: Option<Button>,
     pub(super) dock_next_btn: Option<Button>,
@@ -267,8 +313,8 @@ impl RoutinesUiState {
             pane: None,
             error_lbl: None,
             rows_box: None,
-            chime_btn: None,
             new_name_entry: None,
+            adder_list_box: None,
             dock_box: None,
             dock_prev_btn: None,
             dock_center_btn: None,
@@ -279,6 +325,7 @@ impl RoutinesUiState {
             dock_missing_rm_btn: None,
             dock_save_btn: None,
             dock_pause_btn: None,
+            dock_pause_icon: None,
             dock_auto_next_btn: None,
             dock_loop_all_btn: None,
             dock_next_btn: None,
@@ -1242,7 +1289,8 @@ fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
         clear_box(&lb);
         if summary.practiced_loops.is_empty() {
             let empty = Label::new(Some("No Loops practiced in this session."));
-            empty.add_css_class("preset-hint");
+            kit::add_class(&empty, kit::UiClass::TextMuted);
+            kit::add_class(&empty, kit::UiClass::TextBody);
             lb.append(&empty);
         } else {
             for pl in &summary.practiced_loops {
@@ -1252,7 +1300,7 @@ fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
                     .xalign(0.0)
                     .hexpand(true)
                     .build();
-                l.add_css_class("pl-song-title");
+                kit::add_class(&l, kit::UiClass::TextBody);
                 row.append(&l);
                 lb.append(&row);
             }
@@ -1268,39 +1316,48 @@ fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
 // ---------------------------------------------------------------------------
 
 pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
+    let ctx = app.borrow().kit_ctx();
     let dock = gtk4::Box::new(Orientation::Horizontal, 6);
-    dock.add_css_class("top-routine-dock");
+    kit::add_class(&dock, kit::UiClass::Banner);
     dock.set_visible(false);
 
-    let prev_btn = Button::with_label("|◀");
-    prev_btn.add_css_class("dock-icon-btn");
-    prev_btn.set_focusable(false);
-    prev_btn.set_focus_on_click(false);
-    prev_btn.set_tooltip_text(Some("Previous item (Alt+Left)"));
+    let prev_ib = kit::icon_btn(
+        crate::icons::UiIcon::Prev,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Previous item",
+            shortcut: Some("Alt+Left"),
+            body: None,
+        },
+        &ctx,
+    );
+    prev_ib.button.set_focusable(false);
+    prev_ib.button.set_focus_on_click(false);
     let app_p = app.clone();
-    prev_btn.connect_clicked(move |_| dock_prev(&app_p));
+    prev_ib.button.connect_clicked(move |_| dock_prev(&app_p));
 
     let center_btn = Button::new();
-    center_btn.add_css_class("dock-center-btn");
+    kit::add_class(&center_btn, kit::UiClass::BtnGhost);
     center_btn.set_hexpand(true);
     center_btn.set_focusable(false);
     center_btn.set_focus_on_click(false);
     let center_inner = gtk4::Box::new(Orientation::Horizontal, 6);
     let pos_lbl = Label::new(Some(""));
-    pos_lbl.add_css_class("dock-pos-lbl");
+    kit::add_class(&pos_lbl, kit::UiClass::TextMono);
     let title_lbl = Label::builder()
         .label("")
         .xalign(0.0)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    title_lbl.add_css_class("dock-title-lbl");
+    kit::add_class(&title_lbl, kit::UiClass::TextBody);
     let secondary_lbl = Label::builder()
         .label("")
         .xalign(0.0)
         .hexpand(true)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    secondary_lbl.add_css_class("dock-secondary-lbl");
+    kit::add_class(&secondary_lbl, kit::UiClass::TextBody);
+    kit::add_class(&secondary_lbl, kit::UiClass::TextMuted);
     center_inner.append(&pos_lbl);
     center_inner.append(&title_lbl);
     center_inner.append(&secondary_lbl);
@@ -1349,14 +1406,22 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     });
 
     let timer_lbl = Label::new(Some(""));
-    timer_lbl.add_css_class("dock-timer-lbl");
+    kit::add_class(&timer_lbl, kit::UiClass::Chip);
 
-    let missing_rm_btn = Button::with_label("Remove");
-    missing_rm_btn.add_css_class("lick-chip");
+    let missing_rm_btn = kit::action_btn(
+        "Remove",
+        None,
+        kit::ButtonVariant::Ghost,
+        Some(kit::HelpSpec {
+            title: "Remove missing item",
+            shortcut: None,
+            body: Some("Drop this missing item from the active Routine."),
+        }),
+        &ctx,
+    );
     missing_rm_btn.set_focusable(false);
     missing_rm_btn.set_focus_on_click(false);
     missing_rm_btn.set_visible(false);
-    missing_rm_btn.set_tooltip_text(Some("Remove missing item from Routine"));
     let app_mrm = app.clone();
     missing_rm_btn.connect_clicked(move |_| {
         let effects = {
@@ -1389,12 +1454,20 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         rebuild_routines_pane(&app_mrm);
     });
 
-    let save_btn = Button::with_label("Save");
-    save_btn.add_css_class("lick-chip");
+    let save_btn = kit::action_btn(
+        "Save",
+        None,
+        kit::ButtonVariant::Primary,
+        Some(kit::HelpSpec {
+            title: "Save Routine",
+            shortcut: None,
+            body: Some("Keep this ad-hoc queue as a named Practice Routine."),
+        }),
+        &ctx,
+    );
     save_btn.set_focusable(false);
     save_btn.set_focus_on_click(false);
     save_btn.set_visible(false);
-    save_btn.set_tooltip_text(Some("Save ad-hoc queue as a Practice Routine"));
     let app_ds = app.clone();
     save_btn.connect_clicked(move |_| {
         let saved_ok = {
@@ -1431,19 +1504,36 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         rebuild_routines_pane(&app_ds);
     });
 
-    let pause_btn = Button::with_label("⏸");
-    pause_btn.add_css_class("dock-icon-btn");
-    pause_btn.set_focusable(false);
-    pause_btn.set_focus_on_click(false);
-    pause_btn.set_tooltip_text(Some("Pause / Resume Routine timer"));
+    let pause_ib = kit::icon_btn(
+        crate::icons::UiIcon::Play { playing: true },
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Pause / Resume",
+            shortcut: None,
+            body: Some("Pause or resume the active Routine item timer."),
+        },
+        &ctx,
+    );
+    pause_ib.button.set_focusable(false);
+    pause_ib.button.set_focus_on_click(false);
     let app_pa = app.clone();
-    pause_btn.connect_clicked(move |_| dock_toggle_pause(&app_pa));
+    pause_ib
+        .button
+        .connect_clicked(move |_| dock_toggle_pause(&app_pa));
 
-    let auto_next_btn = Button::with_label("⇥");
-    auto_next_btn.add_css_class("dock-icon-btn");
+    let auto_next_btn = kit::action_btn(
+        "Auto",
+        None,
+        kit::ButtonVariant::Pill,
+        Some(kit::HelpSpec {
+            title: "Auto-Next",
+            shortcut: None,
+            body: Some("Advance to the next Song when playback ends."),
+        }),
+        &ctx,
+    );
     auto_next_btn.set_focusable(false);
     auto_next_btn.set_focus_on_click(false);
-    auto_next_btn.set_tooltip_text(Some("Toggle Auto-Next on Song end"));
     let app_an = app.clone();
     auto_next_btn.connect_clicked(move |_| {
         {
@@ -1455,11 +1545,19 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         refresh_top_dock(&app_an.borrow());
     });
 
-    let loop_all_btn = Button::with_label("⟳");
-    loop_all_btn.add_css_class("dock-icon-btn");
+    let loop_all_btn = kit::action_btn(
+        "Loop",
+        None,
+        kit::ButtonVariant::Pill,
+        Some(kit::HelpSpec {
+            title: "Loop All",
+            shortcut: None,
+            body: Some("Restart the Playlist after its last Song."),
+        }),
+        &ctx,
+    );
     loop_all_btn.set_focusable(false);
     loop_all_btn.set_focus_on_click(false);
-    loop_all_btn.set_tooltip_text(Some("Toggle Loop All"));
     let app_la = app.clone();
     loop_all_btn.connect_clicked(move |_| {
         {
@@ -1471,37 +1569,51 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         refresh_top_dock(&app_la.borrow());
     });
 
-    let next_btn = Button::with_label("▶|");
-    next_btn.add_css_class("dock-icon-btn");
-    next_btn.set_focusable(false);
-    next_btn.set_focus_on_click(false);
-    next_btn.set_tooltip_text(Some("Next item (Alt+Right)"));
+    let next_ib = kit::icon_btn(
+        crate::icons::UiIcon::Next,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Next item",
+            shortcut: Some("Alt+Right"),
+            body: None,
+        },
+        &ctx,
+    );
+    next_ib.button.set_focusable(false);
+    next_ib.button.set_focus_on_click(false);
     let app_nx = app.clone();
-    next_btn.connect_clicked(move |_| dock_next(&app_nx));
+    next_ib.button.connect_clicked(move |_| dock_next(&app_nx));
 
-    let stop_btn = Button::with_label("■");
-    stop_btn.add_css_class("dock-icon-btn");
-    stop_btn.set_focusable(false);
-    stop_btn.set_focus_on_click(false);
-    stop_btn.set_tooltip_text(Some("Stop session"));
+    let stop_ib = kit::icon_btn(
+        crate::icons::UiIcon::Close,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "End session",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    stop_ib.button.set_focusable(false);
+    stop_ib.button.set_focus_on_click(false);
     let app_st = app.clone();
-    stop_btn.connect_clicked(move |_| dock_stop(&app_st));
+    stop_ib.button.connect_clicked(move |_| dock_stop(&app_st));
 
-    dock.append(&prev_btn);
+    dock.append(&prev_ib.button);
     dock.append(&center_btn);
     dock.append(&timer_lbl);
     dock.append(&missing_rm_btn);
     dock.append(&save_btn);
-    dock.append(&pause_btn);
+    dock.append(&pause_ib.button);
     dock.append(&auto_next_btn);
     dock.append(&loop_all_btn);
-    dock.append(&next_btn);
-    dock.append(&stop_btn);
+    dock.append(&next_ib.button);
+    dock.append(&stop_ib.button);
 
     {
         let mut a = app.borrow_mut();
         a.routines.dock_box = Some(dock.clone());
-        a.routines.dock_prev_btn = Some(prev_btn);
+        a.routines.dock_prev_btn = Some(prev_ib.button);
         a.routines.dock_center_btn = Some(center_btn);
         a.routines.dock_pos_lbl = Some(pos_lbl);
         a.routines.dock_title_lbl = Some(title_lbl);
@@ -1509,11 +1621,12 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         a.routines.dock_timer_lbl = Some(timer_lbl);
         a.routines.dock_missing_rm_btn = Some(missing_rm_btn);
         a.routines.dock_save_btn = Some(save_btn);
-        a.routines.dock_pause_btn = Some(pause_btn);
+        a.routines.dock_pause_btn = Some(pause_ib.button);
+        a.routines.dock_pause_icon = Some(pause_ib.icon);
         a.routines.dock_auto_next_btn = Some(auto_next_btn);
         a.routines.dock_loop_all_btn = Some(loop_all_btn);
-        a.routines.dock_next_btn = Some(next_btn);
-        a.routines.dock_stop_btn = Some(stop_btn);
+        a.routines.dock_next_btn = Some(next_ib.button);
+        a.routines.dock_stop_btn = Some(stop_ib.button);
     }
     dock
 }
@@ -1526,12 +1639,14 @@ pub(super) fn refresh_top_dock(a: &App) {
     match a.routines.session_mgr.active() {
         ActiveSession::Routine(r) => {
             dock.set_visible(true);
-            dock.remove_css_class("playlist");
-            if r.current_due() {
-                dock.add_css_class("due");
-            } else {
-                dock.remove_css_class("due");
-            }
+            kit::set_tone(
+                dock,
+                if r.current_due() {
+                    kit::Tone::Warn
+                } else {
+                    kit::Tone::Neutral
+                },
+            );
             let total = r.items().len();
             let idx = r.current_idx();
             let cur = r.current_item();
@@ -1554,6 +1669,16 @@ pub(super) fn refresh_top_dock(a: &App) {
             }
             if let Some(ref lbl) = a.routines.dock_timer_lbl {
                 lbl.set_visible(true);
+                kit::set_tone(
+                    lbl,
+                    if r.current_missing() {
+                        kit::Tone::Danger
+                    } else if r.current_due() {
+                        kit::Tone::Warn
+                    } else {
+                        kit::Tone::Accent
+                    },
+                );
                 if r.current_missing() {
                     lbl.set_label("Missing");
                 } else {
@@ -1572,7 +1697,11 @@ pub(super) fn refresh_top_dock(a: &App) {
             }
             if let Some(ref btn) = a.routines.dock_pause_btn {
                 btn.set_visible(!r.current_missing());
-                btn.set_label(if r.is_timer_paused() { "▶" } else { "⏸" });
+            }
+            if let Some(ref ic) = a.routines.dock_pause_icon {
+                ic.set_icon(crate::icons::UiIcon::Play {
+                    playing: !r.is_timer_paused(),
+                });
             }
             if let Some(ref btn) = a.routines.dock_auto_next_btn {
                 btn.set_visible(false);
@@ -1581,27 +1710,12 @@ pub(super) fn refresh_top_dock(a: &App) {
                 btn.set_visible(false);
             }
             if let Some(ref btn) = a.routines.dock_next_btn {
-                if r.current_due() {
-                    btn.add_css_class("pulse");
-                } else {
-                    btn.remove_css_class("pulse");
-                }
-            }
-            if let Some(ref btn) = a.routines.dock_center_btn {
-                let away = r
-                    .auto_pause_reasons()
-                    .contains(&AutoPauseReason::OutOfBandSong);
-                btn.set_tooltip_text(if away {
-                    Some("Click to snap back to active item")
-                } else {
-                    None
-                });
+                kit::set_state(btn, kit::UiState::Active, r.current_due());
             }
         }
         ActiveSession::Playlist(p) if !p.is_stopped() => {
             dock.set_visible(true);
-            dock.add_css_class("playlist");
-            dock.remove_css_class("due");
+            kit::set_tone(dock, kit::Tone::Neutral);
             let slugs = p.song_slugs();
             let total = slugs.len();
             let idx = p.current_idx();
@@ -1618,7 +1732,7 @@ pub(super) fn refresh_top_dock(a: &App) {
                     .unwrap_or_else(|| slug.to_string())
             };
             if let Some(ref lbl) = a.routines.dock_pos_lbl {
-                lbl.set_label(&format!("♪ {}/{}", idx + 1, total.max(1)));
+                lbl.set_label(&format!("{}/{}", idx + 1, total.max(1)));
             }
             if let Some(ref lbl) = a.routines.dock_title_lbl {
                 lbl.set_label(&title_of(p.current_song_slug().unwrap_or("")));
@@ -1645,78 +1759,46 @@ pub(super) fn refresh_top_dock(a: &App) {
             }
             if let Some(ref btn) = a.routines.dock_auto_next_btn {
                 btn.set_visible(true);
-                if p.auto_next {
-                    btn.add_css_class("dock-toggle-on");
-                } else {
-                    btn.remove_css_class("dock-toggle-on");
-                }
+                kit::set_state(btn, kit::UiState::Active, p.auto_next);
             }
             if let Some(ref btn) = a.routines.dock_loop_all_btn {
                 btn.set_visible(true);
-                if p.loop_all {
-                    btn.add_css_class("dock-toggle-on");
-                } else {
-                    btn.remove_css_class("dock-toggle-on");
-                }
+                kit::set_state(btn, kit::UiState::Active, p.loop_all);
             }
             if let Some(ref btn) = a.routines.dock_next_btn {
-                btn.remove_css_class("pulse");
-            }
-            if let Some(ref btn) = a.routines.dock_center_btn {
-                btn.set_tooltip_text(Some("Click to open Playlist tracks"));
+                kit::set_state(btn, kit::UiState::Active, false);
             }
         }
         _ => {
             dock.set_visible(false);
-            dock.remove_css_class("due");
-            dock.remove_css_class("playlist");
+            kit::set_tone(dock, kit::Tone::Neutral);
         }
     }
 }
 
 pub(super) fn build_playlist_queue_popover(app: &Rc<RefCell<App>>) -> gtk4::Box {
-    let pop = gtk4::Box::new(Orientation::Vertical, 6);
-    pop.add_css_class("playlist-queue-popover");
-    pop.set_halign(Align::Center);
-    pop.set_valign(Align::Start);
-    pop.set_margin_top(44);
-    pop.set_size_request(360, -1);
-    pop.set_visible(false);
+    let ctx = app.borrow().kit_ctx();
+    let rows_box = gtk4::Box::new(Orientation::Vertical, 4);
+    let sheet = kit::SheetFrame::new("Playlist Tracks", &rows_box, &ctx);
+    sheet.set_max_content_height(260);
+    sheet.root.set_halign(Align::Center);
+    sheet.root.set_valign(Align::Start);
+    sheet.root.set_margin_top(44);
+    sheet.root.set_size_request(360, -1);
+    sheet.root.set_visible(false);
 
-    let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let title_lbl = Label::builder()
-        .label("Playlist Tracks")
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    title_lbl.add_css_class("song-row-title");
-    let end_btn = Button::with_label("End Playlist");
-    end_btn.add_css_class("lick-chip");
+    let end_btn = kit::action_btn("End Playlist", None, kit::ButtonVariant::Ghost, None, &ctx);
     end_btn.set_focusable(false);
     end_btn.set_focus_on_click(false);
     let app_ep = app.clone();
     end_btn.connect_clicked(move |_| dock_stop(&app_ep));
+    sheet.action_slot.append(&end_btn);
 
-    let close_btn = Button::with_label("×");
-    close_btn.add_css_class("edit-del");
-    close_btn.set_focusable(false);
-    close_btn.set_focus_on_click(false);
     let app_cl = app.clone();
-    close_btn.connect_clicked(move |_| set_playlist_queue_open(&app_cl, false));
+    sheet.set_close_handler(move || set_playlist_queue_open(&app_cl, false));
 
-    hdr.append(&title_lbl);
-    hdr.append(&end_btn);
-    hdr.append(&close_btn);
-    pop.append(&hdr);
-
-    let scroll = ScrolledWindow::new();
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    scroll.set_propagate_natural_height(true);
-    scroll.set_max_content_height(260);
-    let rows_box = gtk4::Box::new(Orientation::Vertical, 3);
-    scroll.set_child(Some(&rows_box));
-    pop.append(&scroll);
-
+    let pop = sheet.root;
+    let title_lbl = sheet.title_label;
     {
         let mut a = app.borrow_mut();
         a.routines.queue_popover = Some(pop.clone());
@@ -1727,6 +1809,7 @@ pub(super) fn build_playlist_queue_popover(app: &Rc<RefCell<App>>) -> gtk4::Box 
 }
 
 pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
+    let ctx = app.borrow().kit_ctx();
     let (title_lbl, rows_box, info) = {
         let a = app.borrow();
         let (Some(tl), Some(rb)) = (
@@ -1749,7 +1832,7 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
     let Some((name, cur_idx, slugs)) = info else {
         return;
     };
-    title_lbl.set_label(&format!("♪ {name}  {}/{}", cur_idx + 1, slugs.len()));
+    title_lbl.set_label(&format!("{name}  {}/{}", cur_idx + 1, slugs.len()));
     let song_map: BTreeMap<String, String> = app
         .borrow()
         .catalog
@@ -1759,9 +1842,9 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
         .collect();
     for (idx, slug) in slugs.iter().enumerate() {
         let row = gtk4::Box::new(Orientation::Horizontal, 6);
-        row.add_css_class("pl-song-row");
+        kit::add_class(&row, kit::UiClass::ListRow);
         if idx == cur_idx {
-            row.add_css_class("pl-song-row-active");
+            kit::set_state(&row, kit::UiState::Selected, true);
         }
         let title = song_map
             .get(slug)
@@ -1773,13 +1856,17 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        lbl.add_css_class("pl-song-title");
-        let btn = Button::with_label(if idx == cur_idx { "Playing" } else { "Play" });
-        btn.add_css_class(if idx == cur_idx {
-            "lick-chip-on"
-        } else {
-            "lick-chip"
-        });
+        kit::add_class(&lbl, kit::UiClass::TextBody);
+        let btn = kit::action_btn(
+            if idx == cur_idx { "Playing" } else { "Play" },
+            None,
+            kit::ButtonVariant::Pill,
+            None,
+            &ctx,
+        );
+        if idx == cur_idx {
+            kit::set_state(&btn, kit::UiState::Active, true);
+        }
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
         let app_j = app.clone();
@@ -1808,8 +1895,9 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box {
+    let ctx = app.borrow().kit_ctx();
     let ov = gtk4::Box::new(Orientation::Vertical, 8);
-    ov.add_css_class("session-summary-overlay");
+    kit::add_class(&ov, kit::UiClass::ModalFrame);
     ov.set_halign(Align::Center);
     ov.set_valign(Align::Center);
     ov.set_size_request(380, -1);
@@ -1819,21 +1907,21 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
         .label("Session Summary")
         .xalign(0.0)
         .build();
-    title_lbl.add_css_class("song-row-title");
+    kit::add_class(&title_lbl, kit::UiClass::TextTitle);
     let stats_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
-    stats_lbl.add_css_class("pl-meta-lbl");
+    kit::add_class(&stats_lbl, kit::UiClass::TextMono);
 
     let loops_box = gtk4::Box::new(Orientation::Vertical, 4);
-    loops_box.add_css_class("pl-inline-picker");
+    kit::add_class(&loops_box, kit::UiClass::Card);
 
     let error_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
-    error_lbl.add_css_class("pset-err-lbl");
+    kit::add_class(&error_lbl, kit::UiClass::Banner);
+    kit::set_tone(&error_lbl, kit::Tone::Danger);
     error_lbl.set_visible(false);
 
     let footer = gtk4::Box::new(Orientation::Horizontal, 6);
     footer.set_halign(Align::End);
-    let save_btn = Button::with_label("Save Routine");
-    save_btn.add_css_class("lick-chip");
+    let save_btn = kit::action_btn("Save Routine", None, kit::ButtonVariant::Action, None, &ctx);
     save_btn.set_focusable(false);
     save_btn.set_focus_on_click(false);
     save_btn.set_visible(false);
@@ -1870,8 +1958,7 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
         }
     });
 
-    let done_btn = Button::with_label("Done");
-    done_btn.add_css_class("sm-btn-primary");
+    let done_btn = kit::action_btn("Done", None, kit::ButtonVariant::Primary, None, &ctx);
     done_btn.set_focusable(false);
     done_btn.set_focus_on_click(false);
     let app_dn = app.clone();
@@ -1899,18 +1986,19 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
 }
 
 // ---------------------------------------------------------------------------
-// `☰ Practice ▾` → `Routines` Pane CRUD + Songs | Loops | Licks adder
+// Practice Hub -> `Routines` Pane CRUD + SheetFrame push-view item adder
 // ---------------------------------------------------------------------------
 
 pub(super) fn build_routines_pane(app: &Rc<RefCell<App>>) -> gtk4::Box {
-    let pane = gtk4::Box::new(Orientation::Vertical, 6);
+    let ctx = app.borrow().kit_ctx();
+    let pane = gtk4::Box::new(Orientation::Vertical, 8);
     pane.set_visible(false);
 
-    // Top row: New routine input + [+] + Cue Chime toggle
-    let top_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    // Top bar: New routine input + [+] (Cue Chime lives solely in App Settings).
+    let top_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let name_entry = Entry::new();
     name_entry.set_placeholder_text(Some("New routine…"));
-    name_entry.add_css_class("lick-search");
+    kit::add_class(&name_entry, kit::UiClass::Input);
     name_entry.set_hexpand(true);
     let app_chg = app.clone();
     name_entry.connect_changed(move |ent| {
@@ -1919,57 +2007,44 @@ pub(super) fn build_routines_pane(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let app_act = app.clone();
     name_entry.connect_activate(move |_| create_routine_from_draft(&app_act));
 
-    let add_btn = Button::with_label("+");
-    add_btn.add_css_class("lick-add-btn");
-    add_btn.set_focusable(false);
-    add_btn.set_focus_on_click(false);
-    add_btn.set_tooltip_text(Some("Create Practice Routine"));
+    let add_btn = kit::icon_btn(
+        crate::icons::UiIcon::Plus,
+        kit::ButtonVariant::Primary,
+        kit::HelpSpec {
+            title: "Create Routine",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    add_btn.icon.set_active(true);
+    add_btn.button.set_size_request(28, 28);
+    add_btn.button.set_focusable(false);
+    add_btn.button.set_focus_on_click(false);
     let app_ad = app.clone();
-    add_btn.connect_clicked(move |_| create_routine_from_draft(&app_ad));
-
-    let chime_btn = gtk4::ToggleButton::with_label("🔔");
-    chime_btn.add_css_class("lick-icon-btn");
-    chime_btn.set_active(app.borrow().routines.routine_cue_chime);
-    chime_btn.set_focusable(false);
-    chime_btn.set_focus_on_click(false);
-    chime_btn.set_tooltip_text(Some("Cue chime when item timer finishes"));
-    let app_ch = app.clone();
-    chime_btn.connect_toggled(move |btn| {
-        let on = btn.is_active();
-        {
-            let mut a = app_ch.borrow_mut();
-            a.routines.routine_cue_chime = on;
-            if let ActiveSession::Routine(r) = a.routines.session_mgr.active_mut() {
-                r.set_cue_chime_enabled(on);
-            }
-        }
-        schedule_prefs_save(&app_ch, false);
-    });
+    add_btn
+        .button
+        .connect_clicked(move |_| create_routine_from_draft(&app_ad));
 
     top_row.append(&name_entry);
-    top_row.append(&add_btn);
-    top_row.append(&chime_btn);
+    top_row.append(&add_btn.button);
     pane.append(&top_row);
 
     let error_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
-    error_lbl.add_css_class("pset-err-lbl");
+    kit::add_class(&error_lbl, kit::UiClass::Banner);
+    kit::set_tone(&error_lbl, kit::Tone::Danger);
     error_lbl.set_visible(false);
     pane.append(&error_lbl);
 
-    let scroll = ScrolledWindow::new();
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    scroll.set_propagate_natural_height(true);
-    scroll.set_max_content_height(360);
-    let rows_box = gtk4::Box::new(Orientation::Vertical, 5);
-    scroll.set_child(Some(&rows_box));
-    pane.append(&scroll);
+    // Scroll is owned by the parent SheetFrame (no nested ScrolledWindow).
+    let rows_box = gtk4::Box::new(Orientation::Vertical, 6);
+    pane.append(&rows_box);
 
     {
         let mut a = app.borrow_mut();
         a.routines.pane = Some(pane.clone());
         a.routines.error_lbl = Some(error_lbl);
         a.routines.rows_box = Some(rows_box);
-        a.routines.chime_btn = Some(chime_btn);
         a.routines.new_name_entry = Some(name_entry);
     }
     pane
@@ -1995,8 +2070,78 @@ fn create_routine_from_draft(app: &Rc<RefCell<App>>) {
     rebuild_routines_pane(app);
 }
 
+fn commit_routine_rename(app: &Rc<RefCell<App>>, routine_id: &str, raw: &str, current: &str) {
+    let Some(next_name) = resolve_commit_name(raw, current) else {
+        return;
+    };
+    let changed = {
+        let mut a = app.borrow_mut();
+        let ok = a.routines.routine_store.rename(routine_id, &next_name);
+        if ok {
+            persist_routines(&mut a.routines);
+        }
+        ok
+    };
+    if changed {
+        rebuild_routines_pane(app);
+    }
+}
+
+fn commit_item_note(
+    app: &Rc<RefCell<App>>,
+    routine_id: &str,
+    item_id: &str,
+    raw: &str,
+    current: &str,
+) {
+    let Some(next_note) = resolve_commit_note(raw, current) else {
+        return;
+    };
+    let rid = routine_id.to_string();
+    let iid = item_id.to_string();
+    mutate_routine_and_sync(app, routine_id, move |store| {
+        store.update_item(
+            &rid,
+            &iid,
+            RoutineItemPatch {
+                target_duration_s: None,
+                note: Some(next_note),
+                preset_override: None,
+                start_ramp: None,
+            },
+        );
+    });
+}
+
+fn commit_item_duration(
+    app: &Rc<RefCell<App>>,
+    routine_id: &str,
+    item_id: &str,
+    raw: &str,
+    current: Option<u32>,
+) {
+    let Some(next_dur) = resolve_commit_duration(raw, current) else {
+        return;
+    };
+    let rid = routine_id.to_string();
+    let iid = item_id.to_string();
+    mutate_routine_and_sync(app, routine_id, move |store| {
+        store.update_item(
+            &rid,
+            &iid,
+            RoutineItemPatch {
+                target_duration_s: Some(next_dur),
+                note: None,
+                preset_override: None,
+                start_ramp: None,
+            },
+        );
+    });
+}
+
 pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
-    let (rows_box, error_lbl, routines, expanded_id, adder_id, adder_tab, adder_query, err_msg) = {
+    let ctx = app.borrow().kit_ctx();
+    let (rows_box, error_lbl, routines, expanded_id, err_msg) = {
         let a = app.borrow();
         let Some(rb) = a.routines.rows_box.clone() else {
             return;
@@ -2006,9 +2151,6 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
             a.routines.error_lbl.clone(),
             a.routines.routine_store.all().to_vec(),
             a.routines.expanded_routine_id.clone(),
-            a.routines.adder_open_for_id.clone(),
-            a.routines.adder_tab,
-            a.routines.adder_query.clone(),
             a.routines.error_msg.clone(),
         )
     };
@@ -2030,47 +2172,58 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
             .wrap(true)
             .hexpand(true)
             .build();
-        empty.add_css_class("lick-empty-lbl");
+        kit::add_class(&empty, kit::UiClass::EmptyState);
         rows_box.append(&empty);
         return;
     }
 
     for rt in &routines {
         let is_expanded = expanded_id.as_deref() == Some(rt.id.as_str());
-        let card = gtk4::Box::new(Orientation::Vertical, 4);
-        card.add_css_class("pl-card");
+        let card = gtk4::Box::new(Orientation::Vertical, 6);
+        kit::add_class(&card, kit::UiClass::Card);
 
-        // Header row
-        let hdr = gtk4::Box::new(Orientation::Horizontal, 4);
+        // Header row: expand toggle + Start icon button
+        let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
         let toggle = Button::new();
-        toggle.add_css_class("card-click-hdr");
+        kit::add_class(&toggle, kit::UiClass::BtnGhost);
         toggle.set_hexpand(true);
         toggle.set_focusable(false);
         toggle.set_focus_on_click(false);
         let hi = gtk4::Box::new(Orientation::Vertical, 1);
-        let top_h = gtk4::Box::new(Orientation::Horizontal, 5);
-        let chev = Label::new(Some(if is_expanded { "▾" } else { "▸" }));
-        chev.add_css_class("pl-chev");
+        let top_h = gtk4::Box::new(Orientation::Horizontal, 6);
+        let chev = kit::IconView::new(
+            if is_expanded {
+                crate::icons::UiIcon::ChevronDown
+            } else {
+                crate::icons::UiIcon::ChevronRight
+            },
+            14,
+            &ctx.registry,
+        );
         let name_lbl = Label::builder()
             .label(&rt.name)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        name_lbl.add_css_class("song-row-title");
-        top_h.append(&chev);
+        kit::add_class(&name_lbl, kit::UiClass::TextTitle);
+        top_h.append(&chev.area);
         top_h.append(&name_lbl);
         let missing_count = count_missing_items(&app.borrow(), &rt.items);
         if missing_count > 0 {
-            let mb = Label::new(Some(&format!("{missing_count} missing")));
-            mb.add_css_class("lick-badge-missing");
+            let mb = kit::pill_label(
+                &format!("{missing_count} missing"),
+                kit::Tone::Danger,
+                None,
+                &ctx,
+            );
             top_h.append(&mb);
         }
         let meta_lbl = Label::builder()
             .label(format_routine_meta(&rt.items))
             .xalign(0.0)
             .build();
-        meta_lbl.add_css_class("pl-meta-lbl");
+        kit::add_class(&meta_lbl, kit::UiClass::TextMono);
         hi.append(&top_h);
         hi.append(&meta_lbl);
         toggle.set_child(Some(&hi));
@@ -2088,99 +2241,125 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
             rebuild_routines_pane(&app_tg);
         });
 
-        let start_btn = Button::with_label("▶");
-        start_btn.add_css_class("sm-btn-primary");
-        start_btn.set_sensitive(!rt.items.is_empty());
-        start_btn.set_focusable(false);
-        start_btn.set_focus_on_click(false);
-        start_btn.set_tooltip_text(Some("Start Practice Routine"));
+        let start_ib = kit::icon_btn(
+            crate::icons::UiIcon::Play { playing: false },
+            kit::ButtonVariant::Primary,
+            kit::HelpSpec {
+                title: "Start Routine",
+                shortcut: None,
+                body: None,
+            },
+            &ctx,
+        );
+        start_ib.icon.set_active(true);
+        start_ib.button.set_size_request(28, 28);
+        start_ib.button.set_sensitive(!rt.items.is_empty());
+        start_ib.button.set_focusable(false);
+        start_ib.button.set_focus_on_click(false);
         let app_st = app.clone();
         let rid_st = rt.id.clone();
-        start_btn.connect_clicked(move |_| start_routine_by_id(&app_st, &rid_st));
-
-        let dup_btn = Button::with_label("⎘");
-        dup_btn.add_css_class("lick-icon-btn");
-        dup_btn.set_focusable(false);
-        dup_btn.set_focus_on_click(false);
-        dup_btn.set_tooltip_text(Some("Duplicate Practice Routine"));
-        let app_dp = app.clone();
-        let rid_dp = rt.id.clone();
-        dup_btn.connect_clicked(move |_| {
-            {
-                let mut a = app_dp.borrow_mut();
-                if let Some(copy_id) = a
-                    .routines
-                    .routine_store
-                    .duplicate(&rid_dp)
-                    .map(|r| r.id.clone())
-                {
-                    a.routines.expanded_routine_id = Some(copy_id);
-                    persist_routines(&mut a.routines);
-                }
-            }
-            rebuild_routines_pane(&app_dp);
-        });
-
-        let del_btn = Button::with_label("×");
-        del_btn.add_css_class("edit-del");
-        del_btn.set_focusable(false);
-        del_btn.set_focus_on_click(false);
-        del_btn.set_tooltip_text(Some("Delete Practice Routine"));
-        let app_dl = app.clone();
-        let rid_dl = rt.id.clone();
-        del_btn.connect_clicked(move |_| {
-            {
-                let mut a = app_dl.borrow_mut();
-                a.routines.routine_store.delete(&rid_dl);
-                if a.routines.expanded_routine_id.as_deref() == Some(rid_dl.as_str()) {
-                    a.routines.expanded_routine_id = None;
-                }
-                if a.routines.adder_open_for_id.as_deref() == Some(rid_dl.as_str()) {
-                    a.routines.adder_open_for_id = None;
-                }
-                persist_routines(&mut a.routines);
-            }
-            rebuild_routines_pane(&app_dl);
-        });
+        start_ib
+            .button
+            .connect_clicked(move |_| start_routine_by_id(&app_st, &rid_st));
 
         hdr.append(&toggle);
-        hdr.append(&start_btn);
-        hdr.append(&dup_btn);
-        hdr.append(&del_btn);
+        hdr.append(&start_ib.button);
         card.append(&hdr);
 
         if is_expanded {
-            let body = gtk4::Box::new(Orientation::Vertical, 3);
-            body.add_css_class("pl-body");
+            let sep = gtk4::Separator::new(Orientation::Horizontal);
+            kit::add_class(&sep, kit::UiClass::Divider);
+            card.append(&sep);
 
-            // Inline rename input
+            let body = gtk4::Box::new(Orientation::Vertical, 6);
+
+            // Inline rename (commits on Enter + blur) + Copy + two-step Delete
             let rename_row = gtk4::Box::new(Orientation::Horizontal, 4);
             let rename_entry = Entry::new();
-            rename_entry.add_css_class("lick-search");
+            kit::add_class(&rename_entry, kit::UiClass::Input);
             rename_entry.set_hexpand(true);
             rename_entry.set_text(&rt.name);
             rename_entry.set_placeholder_text(Some("Routine name…"));
-            rename_entry.set_tooltip_text(Some("Press Enter to rename Practice Routine"));
             let app_rn = app.clone();
             let rid_rn = rt.id.clone();
+            let cur_rn = rt.name.clone();
             rename_entry.connect_activate(move |ent| {
-                let next_name = ent.text().trim().to_string();
-                if next_name.is_empty() {
-                    return;
-                }
-                let changed = {
-                    let mut a = app_rn.borrow_mut();
-                    let ok = a.routines.routine_store.rename(&rid_rn, &next_name);
-                    if ok {
+                commit_routine_rename(&app_rn, &rid_rn, &ent.text(), &cur_rn);
+            });
+            let rn_focus = EventControllerFocus::new();
+            let app_rf = app.clone();
+            let rid_rf = rt.id.clone();
+            let cur_rf = rt.name.clone();
+            let ent_rf = rename_entry.clone();
+            rn_focus.connect_leave(move |_| {
+                commit_routine_rename(&app_rf, &rid_rf, &ent_rf.text(), &cur_rf);
+            });
+            rename_entry.add_controller(rn_focus);
+
+            let dup_btn = kit::action_btn(
+                "Copy",
+                None,
+                kit::ButtonVariant::Ghost,
+                Some(kit::HelpSpec {
+                    title: "Duplicate Routine",
+                    shortcut: None,
+                    body: None,
+                }),
+                &ctx,
+            );
+            dup_btn.set_focusable(false);
+            dup_btn.set_focus_on_click(false);
+            let app_dp = app.clone();
+            let rid_dp = rt.id.clone();
+            dup_btn.connect_clicked(move |_| {
+                {
+                    let mut a = app_dp.borrow_mut();
+                    if let Some(copy_id) = a
+                        .routines
+                        .routine_store
+                        .duplicate(&rid_dp)
+                        .map(|r| r.id.clone())
+                    {
+                        a.routines.expanded_routine_id = Some(copy_id);
                         persist_routines(&mut a.routines);
                     }
-                    ok
-                };
-                if changed {
-                    rebuild_routines_pane(&app_rn);
                 }
+                rebuild_routines_pane(&app_dp);
             });
+
+            let app_dl = app.clone();
+            let rid_dl = rt.id.clone();
+            let del_cb = kit::confirm_btn(
+                "Delete",
+                "Confirm?",
+                Some(crate::icons::UiIcon::Trash),
+                Some(kit::HelpSpec {
+                    title: "Delete Routine",
+                    shortcut: None,
+                    body: None,
+                }),
+                &ctx,
+                move || {
+                    {
+                        let mut a = app_dl.borrow_mut();
+                        a.routines.routine_store.delete(&rid_dl);
+                        if a.routines.expanded_routine_id.as_deref() == Some(rid_dl.as_str()) {
+                            a.routines.expanded_routine_id = None;
+                        }
+                        if a.routines.adder_open_for_id.as_deref() == Some(rid_dl.as_str()) {
+                            a.routines.adder_open_for_id = None;
+                        }
+                        persist_routines(&mut a.routines);
+                    }
+                    rebuild_routines_pane(&app_dl);
+                },
+            );
+            del_cb.button.set_focusable(false);
+            del_cb.button.set_focus_on_click(false);
+
             rename_row.append(&rename_entry);
+            rename_row.append(&dup_btn);
+            rename_row.append(&del_cb.button);
             body.append(&rename_row);
 
             let count = rt.items.len();
@@ -2193,11 +2372,10 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                     ResolvedTarget::Found { title, .. } => (title, false),
                     ResolvedTarget::Missing { fallback_title } => (fallback_title, true),
                 };
-                let irow_wrap = gtk4::Box::new(Orientation::Vertical, 2);
-                irow_wrap.add_css_class("pl-song-row");
-                if is_missing {
-                    irow_wrap.add_css_class("pl-song-missing");
-                }
+                let irow_wrap = gtk4::Box::new(Orientation::Vertical, 4);
+                kit::add_class(&irow_wrap, kit::UiClass::ListRow);
+
+                // Row 1: idx. <ellipsized title> + compact timer pill + inline MM:SS + Up/Down/Close
                 let irow = gtk4::Box::new(Orientation::Horizontal, 4);
                 let tlbl = Label::builder()
                     .label(format!("{}. {title}", idx + 1))
@@ -2205,49 +2383,38 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                     .hexpand(true)
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
                     .build();
-                tlbl.add_css_class("pl-song-title");
+                kit::add_class(&tlbl, kit::UiClass::TextBody);
+                if is_missing {
+                    kit::add_class(&tlbl, kit::UiClass::TextMuted);
+                }
                 irow.append(&tlbl);
 
                 if is_missing {
-                    let mb = Label::new(Some(&format!("Missing: {title}")));
-                    mb.add_css_class("lick-badge-missing");
+                    let mb = kit::pill_label("Missing", kit::Tone::Danger, None, &ctx);
                     irow.append(&mb);
-
-                    let rm_missing = Button::with_label("Remove");
-                    rm_missing.add_css_class("lick-chip");
-                    rm_missing.set_focusable(false);
-                    rm_missing.set_focus_on_click(false);
-                    let app_rmm = app.clone();
-                    let rid_rmm = rt.id.clone();
-                    rm_missing.connect_clicked(move |_| {
-                        mutate_routine_and_sync(&app_rmm, &rid_rmm, |store| {
-                            store.remove_item(&rid_rmm, idx);
-                        });
-                    });
-                    irow.append(&rm_missing);
                 }
 
-                // Duration quick-preset button (cycles Off -> 1m -> 2m -> 3m -> 5m -> 10m -> Off)
-                let dur_lbl = DURATION_PRESETS
-                    .iter()
-                    .find(|(d, _)| *d == item.target_duration_s)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("Custom");
-                let dur_btn = Button::with_label(dur_lbl);
-                dur_btn.add_css_class("lick-chip");
+                // Duration quick-preset pill
+                let dur_lbl = duration_chip_label(item.target_duration_s);
+                let dur_btn = kit::action_btn(
+                    &dur_lbl,
+                    None,
+                    kit::ButtonVariant::Pill,
+                    Some(kit::HelpSpec {
+                        title: "Item timer",
+                        shortcut: None,
+                        body: Some("Cycles Off / 1m / 2m / 3m / 5m / 10m."),
+                    }),
+                    &ctx,
+                );
                 dur_btn.set_focusable(false);
                 dur_btn.set_focus_on_click(false);
-                dur_btn.set_tooltip_text(Some("Cycle item timer (Off / 1m / 2m / 3m / 5m / 10m)"));
                 let app_d = app.clone();
                 let rid_d = rt.id.clone();
                 let iid_d = item.id.clone();
                 let cur_d = item.target_duration_s;
                 dur_btn.connect_clicked(move |_| {
-                    let pos = DURATION_PRESETS
-                        .iter()
-                        .position(|(d, _)| *d == cur_d)
-                        .unwrap_or(0);
-                    let next_d = DURATION_PRESETS[(pos + 1) % DURATION_PRESETS.len()].0;
+                    let next_d = next_duration_preset(cur_d);
                     mutate_routine_and_sync(&app_d, &rid_d, |store| {
                         store.update_item(
                             &rid_d,
@@ -2263,110 +2430,127 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                 });
                 irow.append(&dur_btn);
 
-                // Compact custom MM:SS duration entry
+                // Compact custom MM:SS duration entry (commits on Enter + blur)
                 let dur_entry = Entry::new();
-                dur_entry.add_css_class("lick-search");
+                kit::add_class(&dur_entry, kit::UiClass::Input);
                 dur_entry.set_width_chars(5);
                 dur_entry.set_max_length(6);
                 dur_entry.set_placeholder_text(Some("MM:SS"));
-                dur_entry
-                    .set_tooltip_text(Some("Custom timer MM:SS (Enter to apply, blank = Off)"));
                 if let Some(secs) = item.target_duration_s {
                     dur_entry.set_text(&format_secs_mmss(secs as u64));
                 }
                 let app_de = app.clone();
                 let rid_de = rt.id.clone();
                 let iid_de = item.id.clone();
+                let cur_de = item.target_duration_s;
                 dur_entry.connect_activate(move |ent| {
-                    if let Some(parsed) = parse_duration_mmss(&ent.text()) {
-                        mutate_routine_and_sync(&app_de, &rid_de, |store| {
-                            store.update_item(
-                                &rid_de,
-                                &iid_de,
-                                RoutineItemPatch {
-                                    target_duration_s: Some(parsed),
-                                    note: None,
-                                    preset_override: None,
-                                    start_ramp: None,
-                                },
-                            );
-                        });
-                    }
+                    commit_item_duration(&app_de, &rid_de, &iid_de, &ent.text(), cur_de);
                 });
+                let de_focus = EventControllerFocus::new();
+                let app_df = app.clone();
+                let rid_df = rt.id.clone();
+                let iid_df = item.id.clone();
+                let ent_df = dur_entry.clone();
+                de_focus.connect_leave(move |_| {
+                    commit_item_duration(&app_df, &rid_df, &iid_df, &ent_df.text(), cur_de);
+                });
+                dur_entry.add_controller(de_focus);
                 irow.append(&dur_entry);
 
-                let up = Button::with_label("↑");
-                up.add_css_class("lick-icon-btn");
-                up.set_sensitive(idx > 0);
-                up.set_focusable(false);
-                up.set_focus_on_click(false);
+                let up_ib = kit::icon_btn(
+                    crate::icons::UiIcon::Up,
+                    kit::ButtonVariant::FlatIcon,
+                    kit::HelpSpec {
+                        title: "Move up",
+                        shortcut: None,
+                        body: None,
+                    },
+                    &ctx,
+                );
+                up_ib.button.set_sensitive(idx > 0);
+                up_ib.button.set_focusable(false);
+                up_ib.button.set_focus_on_click(false);
                 let app_u = app.clone();
                 let rid_u = rt.id.clone();
-                up.connect_clicked(move |_| {
+                up_ib.button.connect_clicked(move |_| {
                     mutate_routine_and_sync(&app_u, &rid_u, |store| {
                         store.move_item(&rid_u, idx, -1);
                     });
                 });
 
-                let dn = Button::with_label("↓");
-                dn.add_css_class("lick-icon-btn");
-                dn.set_sensitive(idx + 1 < count);
-                dn.set_focusable(false);
-                dn.set_focus_on_click(false);
+                let dn_ib = kit::icon_btn(
+                    crate::icons::UiIcon::Down,
+                    kit::ButtonVariant::FlatIcon,
+                    kit::HelpSpec {
+                        title: "Move down",
+                        shortcut: None,
+                        body: None,
+                    },
+                    &ctx,
+                );
+                dn_ib.button.set_sensitive(idx + 1 < count);
+                dn_ib.button.set_focusable(false);
+                dn_ib.button.set_focus_on_click(false);
                 let app_dn = app.clone();
                 let rid_dn = rt.id.clone();
-                dn.connect_clicked(move |_| {
+                dn_ib.button.connect_clicked(move |_| {
                     mutate_routine_and_sync(&app_dn, &rid_dn, |store| {
                         store.move_item(&rid_dn, idx, 1);
                     });
                 });
 
-                let rm = Button::with_label("×");
-                rm.add_css_class("edit-del");
-                rm.set_focusable(false);
-                rm.set_focus_on_click(false);
+                let rm_ib = kit::icon_btn(
+                    crate::icons::UiIcon::Close,
+                    kit::ButtonVariant::FlatIcon,
+                    kit::HelpSpec {
+                        title: "Remove item",
+                        shortcut: None,
+                        body: None,
+                    },
+                    &ctx,
+                );
+                rm_ib.button.set_focusable(false);
+                rm_ib.button.set_focus_on_click(false);
                 let app_r = app.clone();
                 let rid_r = rt.id.clone();
-                rm.connect_clicked(move |_| {
+                rm_ib.button.connect_clicked(move |_| {
                     mutate_routine_and_sync(&app_r, &rid_r, |store| {
                         store.remove_item(&rid_r, idx);
                     });
                 });
 
-                irow.append(&up);
-                irow.append(&dn);
-                irow.append(&rm);
+                irow.append(&up_ib.button);
+                irow.append(&dn_ib.button);
+                irow.append(&rm_ib.button);
                 irow_wrap.append(&irow);
 
-                // Second compact control row: note input + Preset/Set override + Loop Start Ramp
+                // Row 2: Note input (commits on Enter + blur) + Tone override pill.
+                // Unwired [Ramp] toggle is intentionally hidden until Speed Ramp lands.
                 let meta_row = gtk4::Box::new(Orientation::Horizontal, 4);
                 let note_entry = Entry::new();
-                note_entry.add_css_class("lick-search");
+                kit::add_class(&note_entry, kit::UiClass::Input);
                 note_entry.set_hexpand(true);
                 note_entry.set_placeholder_text(Some("Note…"));
                 note_entry.set_text(&item.note);
-                note_entry.set_tooltip_text(Some("One-line practice note (Enter to save)"));
                 let app_nt = app.clone();
                 let rid_nt = rt.id.clone();
                 let iid_nt = item.id.clone();
+                let cur_nt = item.note.clone();
                 note_entry.connect_activate(move |ent| {
-                    let next_note = ent.text().trim().to_string();
-                    mutate_routine_and_sync(&app_nt, &rid_nt, |store| {
-                        store.update_item(
-                            &rid_nt,
-                            &iid_nt,
-                            RoutineItemPatch {
-                                target_duration_s: None,
-                                note: Some(next_note),
-                                preset_override: None,
-                                start_ramp: None,
-                            },
-                        );
-                    });
+                    commit_item_note(&app_nt, &rid_nt, &iid_nt, &ent.text(), &cur_nt);
                 });
+                let nt_focus = EventControllerFocus::new();
+                let app_nf = app.clone();
+                let rid_nf = rt.id.clone();
+                let iid_nf = item.id.clone();
+                let cur_nf = item.note.clone();
+                let ent_nf = note_entry.clone();
+                nt_focus.connect_leave(move |_| {
+                    commit_item_note(&app_nf, &rid_nf, &iid_nf, &ent_nf.text(), &cur_nf);
+                });
+                note_entry.add_controller(nt_focus);
                 meta_row.append(&note_entry);
 
-                // Optional Preset / Preset Set override selector (for Song / Loop items)
                 let song_slug_opt = match &item.target {
                     RoutineItemTarget::Song { song_slug }
                     | RoutineItemTarget::Loop { song_slug, .. } => Some(song_slug.clone()),
@@ -2400,11 +2584,19 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                             .unwrap_or_else(|| "Tone: Custom".to_string());
                         (opts, cur_lbl)
                     };
-                    let ov_btn = Button::with_label(&cur_label);
-                    ov_btn.add_css_class("lick-chip");
+                    let ov_btn = kit::action_btn(
+                        &cur_label,
+                        None,
+                        kit::ButtonVariant::Pill,
+                        Some(kit::HelpSpec {
+                            title: "Tone override",
+                            shortcut: None,
+                            body: Some("Cycle Preset or Preset Set for this item."),
+                        }),
+                        &ctx,
+                    );
                     ov_btn.set_focusable(false);
                     ov_btn.set_focus_on_click(false);
-                    ov_btn.set_tooltip_text(Some("Cycle Preset / Preset Set override"));
                     let app_ov = app.clone();
                     let rid_ov = rt.id.clone();
                     let iid_ov = item.id.clone();
@@ -2434,79 +2626,64 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                     meta_row.append(&ov_btn);
                 }
 
-                // Start Ramp toggle on Loop item rows
-                if let RoutineItemTarget::Loop { start_ramp, .. } = &item.target {
-                    let ramp_btn =
-                        Button::with_label(if *start_ramp { "Ramp ✓" } else { "Ramp" });
-                    ramp_btn.add_css_class(if *start_ramp {
-                        "lick-chip-on"
-                    } else {
-                        "lick-chip"
-                    });
-                    ramp_btn.set_focusable(false);
-                    ramp_btn.set_focus_on_click(false);
-                    ramp_btn.set_tooltip_text(Some("Start speed ramp when this Loop loads"));
-                    let app_rp = app.clone();
-                    let rid_rp = rt.id.clone();
-                    let iid_rp = item.id.clone();
-                    let next_ramp = !*start_ramp;
-                    ramp_btn.connect_clicked(move |_| {
-                        mutate_routine_and_sync(&app_rp, &rid_rp, |store| {
-                            store.update_item(
-                                &rid_rp,
-                                &iid_rp,
-                                RoutineItemPatch {
-                                    target_duration_s: None,
-                                    note: None,
-                                    preset_override: None,
-                                    start_ramp: Some(next_ramp),
-                                },
-                            );
-                        });
-                    });
-                    meta_row.append(&ramp_btn);
-                }
-
                 irow_wrap.append(&meta_row);
                 body.append(&irow_wrap);
             }
 
-            // Inline item adder toggle: Songs | Loops | Licks
-            let is_adder_open = adder_id.as_deref() == Some(rt.id.as_str());
-            let add_toggle = Button::with_label(if is_adder_open {
-                "Add Item ▴"
-            } else {
-                "+ ▾"
-            });
-            add_toggle.add_css_class("pl-picker-toggle");
-            add_toggle.set_halign(Align::Start);
-            add_toggle.set_focusable(false);
-            add_toggle.set_focus_on_click(false);
+            // `+ Add Item` opens an in-drawer SheetFrame push-view (zero nested scrollbars).
+            let add_item_btn = kit::action_btn(
+                "Add Item",
+                Some(crate::icons::UiIcon::Plus),
+                kit::ButtonVariant::Action,
+                None,
+                &ctx,
+            );
+            add_item_btn.set_halign(Align::Start);
+            add_item_btn.set_focusable(false);
+            add_item_btn.set_focus_on_click(false);
             let app_at = app.clone();
             let rid_at = rt.id.clone();
-            add_toggle.connect_clicked(move |_| {
-                {
-                    let mut a = app_at.borrow_mut();
-                    if a.routines.adder_open_for_id.as_deref() == Some(rid_at.as_str()) {
-                        a.routines.adder_open_for_id = None;
-                        a.routines.adder_query.clear();
-                    } else {
-                        a.routines.adder_open_for_id = Some(rid_at.clone());
-                    }
-                }
-                rebuild_routines_pane(&app_at);
+            let rname_at = rt.name.clone();
+            add_item_btn.connect_clicked(move |_| {
+                open_routine_item_adder(&app_at, &rid_at, &rname_at);
             });
-            body.append(&add_toggle);
-
-            if is_adder_open {
-                let adder_box = build_routine_item_adder(app, &rt.id, adder_tab, &adder_query);
-                body.append(&adder_box);
-            }
+            body.append(&add_item_btn);
 
             card.append(&body);
         }
         rows_box.append(&card);
     }
+}
+
+pub(super) fn pop_practice_hub_push_views(app: &Rc<RefCell<App>>) {
+    let sheet = {
+        let mut a = app.borrow_mut();
+        a.routines.adder_open_for_id = None;
+        a.routines.adder_list_box = None;
+        a.licks.hub_sheet.clone()
+    };
+    if let Some(sh) = sheet {
+        while sh.pop_view() {}
+    }
+}
+
+fn open_routine_item_adder(app: &Rc<RefCell<App>>, routine_id: &str, routine_name: &str) {
+    let (tab, query, sheet) = {
+        let mut a = app.borrow_mut();
+        a.routines.adder_open_for_id = Some(routine_id.to_string());
+        a.routines.adder_query.clear();
+        (
+            a.routines.adder_tab,
+            a.routines.adder_query.clone(),
+            a.licks.hub_sheet.clone(),
+        )
+    };
+    let Some(sheet) = sheet else {
+        return;
+    };
+    while sheet.pop_view() {}
+    let adder_box = build_routine_item_adder(app, routine_id, tab, &query);
+    sheet.push_view(routine_name, &adder_box);
 }
 
 fn build_routine_item_adder(
@@ -2515,38 +2692,36 @@ fn build_routine_item_adder(
     tab: RoutineAdderTab,
     query: &str,
 ) -> gtk4::Box {
-    let box_ = gtk4::Box::new(Orientation::Vertical, 4);
-    box_.add_css_class("pl-inline-picker");
+    let ctx = app.borrow().kit_ctx();
+    let box_ = gtk4::Box::new(Orientation::Vertical, 6);
 
-    let seg = gtk4::Box::new(Orientation::Horizontal, 2);
-    seg.add_css_class("seg-group");
-    for (t, label) in [
-        (RoutineAdderTab::Songs, "Songs"),
-        (RoutineAdderTab::Loops, "Loops"),
-        (RoutineAdderTab::Licks, "Licks"),
-    ] {
-        let b = Button::with_label(label);
-        b.add_css_class("seg-btn");
-        if tab == t {
-            b.add_css_class("seg-on");
-        }
-        b.set_hexpand(true);
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        let app_t = app.clone();
-        b.connect_clicked(move |_| {
-            app_t.borrow_mut().routines.adder_tab = t;
-            rebuild_routines_pane(&app_t);
-        });
-        seg.append(&b);
-    }
-    box_.append(&seg);
+    let list_box = gtk4::Box::new(Orientation::Vertical, 4);
+    let app_seg = app.clone();
+    let rid_seg = routine_id.to_string();
+    let lb_seg = list_box.clone();
+    let seg = kit::segmented_group(
+        &[
+            (RoutineAdderTab::Songs, "Songs", None),
+            (RoutineAdderTab::Loops, "Loops", None),
+            (RoutineAdderTab::Licks, "Licks", None),
+        ],
+        tab,
+        &ctx,
+        move |next_tab| {
+            let q = {
+                let mut a = app_seg.borrow_mut();
+                a.routines.adder_tab = next_tab;
+                a.routines.adder_query.clone()
+            };
+            populate_routine_adder_list(&app_seg, &lb_seg, &rid_seg, next_tab, &q);
+        },
+    );
+    box_.append(&seg.widget);
 
     let search = Entry::new();
     search.set_placeholder_text(Some("Filter items to add…"));
-    search.add_css_class("lick-search");
+    kit::add_class(&search, kit::UiClass::Input);
     search.set_text(query);
-    let list_box = gtk4::Box::new(Orientation::Vertical, 2);
     populate_routine_adder_list(app, &list_box, routine_id, tab, query);
 
     let app_sq = app.clone();
@@ -2554,17 +2729,18 @@ fn build_routine_item_adder(
     let lb_c = list_box.clone();
     search.connect_changed(move |ent| {
         let q = ent.text().to_string();
-        app_sq.borrow_mut().routines.adder_query = q.clone();
-        populate_routine_adder_list(&app_sq, &lb_c, &rid_sq, tab, &q);
+        let active_tab = {
+            let mut a = app_sq.borrow_mut();
+            a.routines.adder_query = q.clone();
+            a.routines.adder_tab
+        };
+        populate_routine_adder_list(&app_sq, &lb_c, &rid_sq, active_tab, &q);
     });
     box_.append(&search);
+    // Flat list inside SheetFrame scroll — zero nested scrollbars.
+    box_.append(&list_box);
 
-    let sc = ScrolledWindow::new();
-    sc.set_policy(PolicyType::Never, PolicyType::Automatic);
-    sc.set_propagate_natural_height(true);
-    sc.set_max_content_height(140);
-    sc.set_child(Some(&list_box));
-    box_.append(&sc);
+    app.borrow_mut().routines.adder_list_box = Some(list_box);
     box_
 }
 
@@ -2625,7 +2801,8 @@ fn populate_routine_adder_list(
     }
     if count == 0 {
         let lbl = Label::new(Some("No matching items"));
-        lbl.add_css_class("preset-hint");
+        kit::add_class(&lbl, kit::UiClass::TextMuted);
+        kit::add_class(&lbl, kit::UiClass::TextBody);
         container.append(&lbl);
     }
 }
@@ -2637,8 +2814,9 @@ fn append_adder_row(
     label: &str,
     item: RoutineItem,
 ) {
+    let ctx = app.borrow().kit_ctx();
     let btn = Button::new();
-    btn.add_css_class("pl-picker-row");
+    kit::add_class(&btn, kit::UiClass::BtnCardRow);
     btn.set_focusable(false);
     btn.set_focus_on_click(false);
     let row = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -2648,11 +2826,10 @@ fn append_adder_row(
         .hexpand(true)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    tl.add_css_class("pl-song-title");
-    let plus = Label::new(Some("+"));
-    plus.add_css_class("pl-dup-badge");
+    kit::add_class(&tl, kit::UiClass::TextBody);
+    let plus = kit::IconView::new(crate::icons::UiIcon::Plus, 14, &ctx.registry);
     row.append(&tl);
-    row.append(&plus);
+    row.append(&plus.area);
     btn.set_child(Some(&row));
 
     let app_a = app.clone();
@@ -2867,5 +3044,45 @@ mod tests {
             playlist_next_title(&slugs, 1, true, map),
             Some("Song a".to_string())
         );
+    }
+
+    #[test]
+    fn duration_chip_label_shows_preset_or_mmss() {
+        assert_eq!(duration_chip_label(None), "Off");
+        assert_eq!(duration_chip_label(Some(60)), "1m");
+        assert_eq!(duration_chip_label(Some(300)), "5m");
+        assert_eq!(duration_chip_label(Some(150)), "2:30");
+        assert_eq!(duration_chip_label(Some(45)), "0:45");
+    }
+
+    #[test]
+    fn next_duration_preset_cycles_and_wraps() {
+        assert_eq!(next_duration_preset(None), Some(60));
+        assert_eq!(next_duration_preset(Some(60)), Some(120));
+        assert_eq!(next_duration_preset(Some(600)), None);
+        assert_eq!(next_duration_preset(Some(150)), Some(60));
+    }
+
+    #[test]
+    fn resolve_commit_helpers_skip_noop_and_invalid_inputs() {
+        assert_eq!(resolve_commit_name("  Warmup  ", "Warmup"), None);
+        assert_eq!(resolve_commit_name("   ", "Warmup"), None);
+        assert_eq!(
+            resolve_commit_name("  Speed Drill ", "Warmup"),
+            Some("Speed Drill".to_string())
+        );
+
+        assert_eq!(resolve_commit_note("  focus  ", "focus"), None);
+        assert_eq!(
+            resolve_commit_note("  keep wrist loose ", "focus"),
+            Some("keep wrist loose".to_string())
+        );
+        assert_eq!(resolve_commit_note("", "focus"), Some(String::new()));
+
+        assert_eq!(resolve_commit_duration("2:30", Some(150)), None);
+        assert_eq!(resolve_commit_duration("1:60", Some(150)), None);
+        assert_eq!(resolve_commit_duration("off", None), None);
+        assert_eq!(resolve_commit_duration("2:30", None), Some(Some(150)));
+        assert_eq!(resolve_commit_duration("", Some(150)), Some(None));
     }
 }

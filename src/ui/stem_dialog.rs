@@ -2,17 +2,7 @@ use super::*;
 
 pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option<&str>) {
     let mode = d.mode.get();
-    for (btn, active) in [
-        (&d.mode_url_btn, mode == StemSourceMode::Url),
-        (&d.mode_file_btn, mode == StemSourceMode::LocalFile),
-        (&d.mode_resep_btn, mode == StemSourceMode::Reseparate),
-    ] {
-        if active {
-            btn.add_css_class("seg-on");
-        } else {
-            btn.remove_css_class("seg-on");
-        }
-    }
+    d.mode_seg.set_active(mode);
     match mode {
         StemSourceMode::Url => {
             d.src_row.set_visible(true);
@@ -43,13 +33,33 @@ pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option
 }
 
 pub(super) fn sync_stem_dialog_quality(d: &StemDialogWidgets) {
-    let q = d.quality.get();
-    if q == StemQuality::Sota {
-        d.qual_sota_btn.add_css_class("seg-on");
-        d.qual_fast_btn.remove_css_class("seg-on");
+    d.qual_seg.set_active(d.quality.get());
+}
+
+fn sync_stem_details_disclosure(d: &StemDialogWidgets) {
+    let open = d.details_open.get();
+    d.details_box.set_visible(open);
+    d.details_chev.set_icon(if open {
+        icons::UiIcon::ChevronDown
     } else {
-        d.qual_sota_btn.remove_css_class("seg-on");
-        d.qual_fast_btn.add_css_class("seg-on");
+        icons::UiIcon::ChevronRight
+    });
+}
+
+fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
+    d.status_lbl.set_label(text);
+    kit::set_tone(&d.status_lbl, tone);
+    kit::set_tone(&d.progress_bar, tone);
+}
+
+pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
+    let host_opt = {
+        let mut a = app.borrow_mut();
+        a.stem_modal_open = false;
+        a.shell_ui.sheet_host.clone()
+    };
+    if let Some(host) = host_opt {
+        host.dismiss();
     }
 }
 
@@ -57,57 +67,98 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     if let Some(existing) = app.borrow().stem_dialog.clone() {
         return existing;
     }
-    let parent = app.borrow().win.clone();
-    let dwin = Window::builder()
-        .title("Separate Audio Mixes")
-        .default_width(520)
-        .resizable(true)
-        .modal(false)
-        .transient_for(&parent)
-        .build();
-    dwin.add_css_class("stem-dialog");
-    dwin.connect_close_request(|w| {
-        w.set_visible(false);
-        glib::Propagation::Stop
-    });
+    let ctx = app.borrow().kit_ctx();
 
     let root = gtk4::Box::new(Orientation::Vertical, 10);
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
+    kit::add_class(&root, kit::UiClass::ModalFrame);
 
     let mode = Rc::new(Cell::new(StemSourceMode::Url));
     let quality = Rc::new(Cell::new(StemQuality::Sota));
     let slug_manual = Rc::new(Cell::new(false));
     let syncing = Rc::new(Cell::new(false));
+    let details_open = Rc::new(Cell::new(false));
 
-    let src_hdr = Label::builder().label("SOURCE").xalign(0.0).build();
-    src_hdr.add_css_class("edit-hdr");
-    root.append(&src_hdr);
+    // Header
+    let header = gtk4::Box::new(Orientation::Horizontal, 6);
+    let title_hdr_lbl = Label::builder()
+        .label("Separate Audio Mixes")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    kit::add_class(&title_hdr_lbl, kit::UiClass::TextTitle);
+    header.append(&title_hdr_lbl);
 
-    let mode_row = gtk4::Box::new(Orientation::Horizontal, 2);
-    mode_row.add_css_class("seg-group");
-    mode_row.set_homogeneous(true);
-    let mode_url_btn = Button::with_label("YouTube URL");
-    let mode_file_btn = Button::with_label("Local File");
-    let mode_resep_btn = Button::with_label("Re-separate");
-    for b in [&mode_url_btn, &mode_file_btn, &mode_resep_btn] {
-        b.add_css_class("seg-btn");
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        mode_row.append(b);
-    }
-    root.append(&mode_row);
+    let min_ib = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Minimize",
+            shortcut: None,
+            body: Some("Keeps separation running with a live progress badge in Songs."),
+        },
+        &ctx,
+    );
+    min_ib.button.set_focusable(false);
+    min_ib.button.set_focus_on_click(false);
+    header.append(&min_ib.button);
+
+    let close_ib = kit::icon_btn(
+        icons::UiIcon::Close,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Close",
+            shortcut: Some("Esc"),
+            body: None,
+        },
+        &ctx,
+    );
+    close_ib.button.set_focusable(false);
+    close_ib.button.set_focus_on_click(false);
+    header.append(&close_ib.button);
+    root.append(&header);
+
+    let hdr_sep = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&hdr_sep, kit::UiClass::Divider);
+    root.append(&hdr_sep);
+
+    // Source selector
+    root.append(&kit::section_header("SOURCE"));
+
+    let mode_for_cb = mode.clone();
+    let dw_slot: Rc<RefCell<Option<StemDialogWidgets>>> = Rc::new(RefCell::new(None));
+    let dw_mode_cb = dw_slot.clone();
+    let mode_seg = kit::segmented_group(
+        &[
+            (StemSourceMode::Url, "YouTube URL", None),
+            (StemSourceMode::LocalFile, "Local File", None),
+            (StemSourceMode::Reseparate, "Re-separate", None),
+        ],
+        StemSourceMode::Url,
+        &ctx,
+        move |target| {
+            mode_for_cb.set(target);
+            if let Some(ref dw) = *dw_mode_cb.borrow() {
+                sync_stem_dialog_mode(dw, None);
+            }
+        },
+    );
+    mode_seg.widget.set_halign(Align::Fill);
+    mode_seg.widget.set_homogeneous(true);
+    root.append(&mode_seg.widget);
 
     let src_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let src_entry = Entry::new();
-    src_entry.add_css_class("tab-setup-entry");
+    kit::add_class(&src_entry, kit::UiClass::Input);
     src_entry.set_hexpand(true);
     src_row.append(&src_entry);
 
-    let browse_btn = Button::with_label("Browse…");
-    browse_btn.add_css_class("tab-small-btn");
+    let browse_btn = kit::action_btn(
+        "Browse…",
+        Some(icons::UiIcon::Folder),
+        kit::ButtonVariant::Action,
+        None,
+        &ctx,
+    );
     browse_btn.set_focusable(false);
     browse_btn.set_focus_on_click(false);
     browse_btn.set_visible(false);
@@ -119,68 +170,82 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         .xalign(0.0)
         .wrap(true)
         .build();
-    resep_info_lbl.add_css_class("rec-status-lbl");
+    kit::add_class(&resep_info_lbl, kit::UiClass::TextMono);
+    kit::add_class(&resep_info_lbl, kit::UiClass::TextMuted);
     resep_info_lbl.set_visible(false);
     root.append(&resep_info_lbl);
 
-    let title_hdr = Label::builder().label("TITLE").xalign(0.0).build();
-    title_hdr.add_css_class("edit-hdr");
-    root.append(&title_hdr);
+    // Title
+    root.append(&kit::section_header("TITLE"));
     let title_entry = Entry::new();
-    title_entry.add_css_class("tab-setup-entry");
+    kit::add_class(&title_entry, kit::UiClass::Input);
     title_entry.set_placeholder_text(Some("e.g. Tool - Lateralus"));
     root.append(&title_entry);
 
-    let slug_hdr = Label::builder()
-        .label("SLUG (FOLDER NAME)")
-        .xalign(0.0)
-        .build();
-    slug_hdr.add_css_class("edit-hdr");
-    root.append(&slug_hdr);
-    let slug_entry = Entry::new();
-    slug_entry.add_css_class("tab-setup-entry");
-    slug_entry.set_placeholder_text(Some("e.g. lateralus"));
-    root.append(&slug_entry);
+    // Quality selector
+    root.append(&kit::section_header("QUALITY"));
+    let qual_for_cb = quality.clone();
+    let qual_seg = kit::segmented_group(
+        &[
+            (StemQuality::Sota, "Best", None),
+            (StemQuality::Fast, "Fast", None),
+        ],
+        StemQuality::Sota,
+        &ctx,
+        move |q| {
+            qual_for_cb.set(q);
+        },
+    );
+    qual_seg.widget.set_halign(Align::Fill);
+    qual_seg.widget.set_homogeneous(true);
+    root.append(&qual_seg.widget);
 
-    let qual_hdr = Label::builder().label("QUALITY").xalign(0.0).build();
-    qual_hdr.add_css_class("edit-hdr");
-    root.append(&qual_hdr);
-    let qual_row = gtk4::Box::new(Orientation::Horizontal, 2);
-    qual_row.add_css_class("seg-group");
-    qual_row.set_homogeneous(true);
-    let qual_sota_btn = Button::with_label("SOTA (3-Stage, Best)");
-    let qual_fast_btn = Button::with_label("Fast (Quick Preview)");
-    for b in [&qual_sota_btn, &qual_fast_btn] {
-        b.add_css_class("seg-btn");
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        qual_row.append(b);
-    }
-    root.append(&qual_row);
+    let mid_sep = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&mid_sep, kit::UiClass::Divider);
+    root.append(&mid_sep);
 
-    let sep = gtk4::Box::new(Orientation::Horizontal, 0);
-    sep.add_css_class("settings-sep");
-    root.append(&sep);
-
+    // Status + Progress
     let status_lbl = Label::builder()
         .label("Ready to separate 9 lossless 48 kHz Audio Mixes.")
         .xalign(0.0)
         .wrap(true)
         .build();
-    status_lbl.add_css_class("rec-status-lbl");
+    kit::add_class(&status_lbl, kit::UiClass::TextMono);
     root.append(&status_lbl);
 
     let progress_bar = ProgressBar::new();
-    progress_bar.add_css_class("stem-progress");
     progress_bar.set_fraction(0.0);
     root.append(&progress_bar);
 
+    // Collapsible Details disclosure (Slug + stdout log) — starts closed
+    let details_toggle_btn = Button::new();
+    kit::add_class(&details_toggle_btn, kit::UiClass::BtnGhost);
+    details_toggle_btn.set_halign(Align::Start);
+    details_toggle_btn.set_focusable(false);
+    details_toggle_btn.set_focus_on_click(false);
+    let details_toggle_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let details_chev = kit::IconView::new(icons::UiIcon::ChevronRight, 14, &ctx.registry);
+    let details_lbl = Label::new(Some("Details"));
+    kit::add_class(&details_lbl, kit::UiClass::TextBody);
+    details_toggle_row.append(&details_chev.area);
+    details_toggle_row.append(&details_lbl);
+    details_toggle_btn.set_child(Some(&details_toggle_row));
+    root.append(&details_toggle_btn);
+
+    let details_box = gtk4::Box::new(Orientation::Vertical, 6);
+    details_box.set_visible(false);
+
+    details_box.append(&kit::section_header("SLUG"));
+    let slug_entry = Entry::new();
+    kit::add_class(&slug_entry, kit::UiClass::Input);
+    slug_entry.set_placeholder_text(Some("e.g. lateralus"));
+    details_box.append(&slug_entry);
+
     let log_scroll = ScrolledWindow::new();
-    log_scroll.add_css_class("edit-scroll");
-    log_scroll.add_css_class("stem-log-scroll");
+    kit::add_class(&log_scroll, kit::UiClass::Card);
     log_scroll.set_policy(PolicyType::Automatic, PolicyType::Automatic);
-    log_scroll.set_min_content_height(100);
-    log_scroll.set_max_content_height(140);
+    log_scroll.set_min_content_height(90);
+    log_scroll.set_max_content_height(130);
     log_scroll.set_propagate_natural_height(true);
     let log_lbl = Label::builder()
         .label("")
@@ -189,13 +254,18 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         .wrap(false)
         .selectable(true)
         .build();
-    log_lbl.add_css_class("stem-log");
+    kit::add_class(&log_lbl, kit::UiClass::TextMono);
+    log_lbl.set_margin_top(4);
+    log_lbl.set_margin_bottom(4);
+    log_lbl.set_margin_start(6);
+    log_lbl.set_margin_end(6);
     log_scroll.set_child(Some(&log_lbl));
-    root.append(&log_scroll);
+    details_box.append(&log_scroll);
+    root.append(&details_box);
 
-    let footer = gtk4::Box::new(Orientation::Horizontal, 8);
-    let load_btn = Button::with_label("Load Song");
-    load_btn.add_css_class("tab-small-btn");
+    // Footer
+    let footer = gtk4::Box::new(Orientation::Horizontal, 6);
+    let load_btn = kit::action_btn("Load Song", None, kit::ButtonVariant::Action, None, &ctx);
     load_btn.set_focusable(false);
     load_btn.set_focus_on_click(false);
     load_btn.set_visible(false);
@@ -205,45 +275,40 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     f_spacer.set_hexpand(true);
     footer.append(&f_spacer);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn.add_css_class("stem-cancel-btn");
+    let cancel_btn = kit::action_btn("Cancel", None, kit::ButtonVariant::Danger, None, &ctx);
     cancel_btn.set_focusable(false);
     cancel_btn.set_focus_on_click(false);
     cancel_btn.set_visible(false);
     footer.append(&cancel_btn);
 
-    let start_btn = Button::with_label("Start Separation");
-    start_btn.add_css_class("stem-primary-btn");
+    let start_btn = kit::action_btn("Start", None, kit::ButtonVariant::Primary, None, &ctx);
     start_btn.set_focusable(false);
     start_btn.set_focus_on_click(false);
     footer.append(&start_btn);
 
-    let close_btn = Button::with_label("Close");
-    close_btn.add_css_class("tab-small-btn");
+    let close_btn = kit::action_btn("Close", None, kit::ButtonVariant::Ghost, None, &ctx);
     close_btn.set_focusable(false);
     close_btn.set_focus_on_click(false);
     footer.append(&close_btn);
     root.append(&footer);
 
-    dwin.set_child(Some(&root));
-
     let dw = StemDialogWidgets {
-        win: dwin,
+        root,
         mode,
         quality,
         slug_manual,
         syncing,
-        mode_url_btn,
-        mode_file_btn,
-        mode_resep_btn,
+        details_open,
+        mode_seg,
         src_row,
         src_entry,
         browse_btn,
         resep_info_lbl,
         title_entry,
         slug_entry,
-        qual_sota_btn,
-        qual_fast_btn,
+        qual_seg,
+        details_chev,
+        details_box,
         status_lbl,
         progress_bar,
         log_scroll,
@@ -252,9 +317,41 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         cancel_btn,
         start_btn,
     };
+    *dw_slot.borrow_mut() = Some(dw.clone());
 
     sync_stem_dialog_mode(&dw, None);
     sync_stem_dialog_quality(&dw);
+    sync_stem_details_disclosure(&dw);
+
+    // Details disclosure toggle
+    {
+        let dw_c = dw.clone();
+        details_toggle_btn.connect_clicked(move |_| {
+            let next = !dw_c.details_open.get();
+            dw_c.details_open.set(next);
+            sync_stem_details_disclosure(&dw_c);
+        });
+    }
+
+    // Minimize / Close buttons hide the modal while keeping running jobs alive
+    {
+        let app_c = app.clone();
+        min_ib.button.connect_clicked(move |_| {
+            close_stem_dialog(&app_c);
+        });
+    }
+    {
+        let app_c = app.clone();
+        close_ib.button.connect_clicked(move |_| {
+            close_stem_dialog(&app_c);
+        });
+    }
+    {
+        let app_c = app.clone();
+        close_btn.connect_clicked(move |_| {
+            close_stem_dialog(&app_c);
+        });
+    }
 
     // Title -> auto-slugify unless user manually edited slug
     {
@@ -285,33 +382,12 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             }
         });
     }
-    // Source mode buttons
-    for (btn, target_mode) in [
-        (&dw.mode_url_btn, StemSourceMode::Url),
-        (&dw.mode_file_btn, StemSourceMode::LocalFile),
-        (&dw.mode_resep_btn, StemSourceMode::Reseparate),
-    ] {
-        let dw_c = dw.clone();
-        btn.connect_clicked(move |_| {
-            dw_c.mode.set(target_mode);
-            sync_stem_dialog_mode(&dw_c, None);
-        });
-    }
-    // Quality buttons
-    for (btn, q) in [
-        (&dw.qual_sota_btn, StemQuality::Sota),
-        (&dw.qual_fast_btn, StemQuality::Fast),
-    ] {
-        let dw_c = dw.clone();
-        btn.connect_clicked(move |_| {
-            dw_c.quality.set(q);
-            sync_stem_dialog_quality(&dw_c);
-        });
-    }
     // Browse audio file
     {
+        let app_c = app.clone();
         let dw_c = dw.clone();
         dw.browse_btn.connect_clicked(move |_| {
+            let parent_win = app_c.borrow().win.clone();
             let dialog = FileDialog::builder().title("Choose Audio File").build();
             let filter = FileFilter::new();
             filter.set_name(Some(
@@ -325,7 +401,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             filters.append(&filter);
             dialog.set_filters(Some(&filters));
             let dw_f = dw_c.clone();
-            dialog.open(Some(&dw_c.win), gio::Cancellable::NONE, move |res| {
+            dialog.open(Some(&parent_win), gio::Cancellable::NONE, move |res| {
                 if let Ok(file) = res
                     && let Some(path) = file.path()
                 {
@@ -340,7 +416,6 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             });
         });
     }
-    // Close hides window (keeps running job alive) — handled by connect_close_request above.
     // Cancel running job
     {
         let app_c = app.clone();
@@ -348,15 +423,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             let runner = app_c.borrow().stem_runner.clone();
             runner.cancel();
             if let Some(ref d) = app_c.borrow().stem_dialog {
-                d.status_lbl.set_label("Cancelling…");
+                set_stem_status(d, "Cancelling…", kit::Tone::Neutral);
             }
-        });
-    }
-    // Close button
-    {
-        let w = dw.win.clone();
-        close_btn.connect_clicked(move |_| {
-            w.set_visible(false);
         });
     }
     // Load finished song
@@ -369,6 +437,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 .as_ref()
                 .and_then(|(s, _, ok)| if *ok { Some(s.clone()) } else { None });
             if let Some(slug) = slug_opt {
+                close_stem_dialog(&app_c);
                 load_song_by_slug_into_app(&app_c, &slug);
             }
         });
@@ -382,9 +451,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             let slug = match stems::validate_slug(&raw_slug) {
                 Ok(s) => s,
                 Err(msg) => {
-                    dw_c.status_lbl.set_label(&msg);
-                    dw_c.progress_bar.remove_css_class("stem-ok");
-                    dw_c.progress_bar.add_css_class("stem-err");
+                    set_stem_status(&dw_c, &msg, kit::Tone::Danger);
                     return;
                 }
             };
@@ -393,10 +460,11 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 StemSourceMode::Url => {
                     let url = dw_c.src_entry.text().trim().to_string();
                     if url.is_empty() {
-                        dw_c.status_lbl
-                            .set_label("Please enter a YouTube URL or video ID.");
-                        dw_c.progress_bar.remove_css_class("stem-ok");
-                        dw_c.progress_bar.add_css_class("stem-err");
+                        set_stem_status(
+                            &dw_c,
+                            "Please enter a YouTube URL or video ID.",
+                            kit::Tone::Danger,
+                        );
                         return;
                     }
                     StemSource::Url(url)
@@ -404,10 +472,11 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 StemSourceMode::LocalFile => {
                     let raw = dw_c.src_entry.text().trim().to_string();
                     if raw.is_empty() {
-                        dw_c.status_lbl
-                            .set_label("Please choose a local audio file.");
-                        dw_c.progress_bar.remove_css_class("stem-ok");
-                        dw_c.progress_bar.add_css_class("stem-err");
+                        set_stem_status(
+                            &dw_c,
+                            "Please choose a local audio file.",
+                            kit::Tone::Danger,
+                        );
                         return;
                     }
                     StemSource::LocalFile(PathBuf::from(raw))
@@ -426,8 +495,11 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 (a.stem_runner.clone(), a.stem_emit.clone())
             };
             let Some(emit) = emit_opt else {
-                dw_c.status_lbl
-                    .set_label("Separator channel not initialized.");
+                set_stem_status(
+                    &dw_c,
+                    "Separator worker not initialized.",
+                    kit::Tone::Danger,
+                );
                 return;
             };
             match runner.start(spec, emit) {
@@ -438,10 +510,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                     a.stem_stage = "Starting separator…".to_string();
                     a.stem_log_lines.clear();
                     a.stem_last_finished = None;
-                    dw_c.progress_bar.remove_css_class("stem-ok");
-                    dw_c.progress_bar.remove_css_class("stem-err");
                     dw_c.progress_bar.set_fraction(0.0);
-                    dw_c.status_lbl.set_label("Starting separator…");
+                    set_stem_status(&dw_c, "Starting separator…", kit::Tone::Neutral);
                     dw_c.log_lbl.set_label("");
                     dw_c.start_btn.set_sensitive(false);
                     dw_c.cancel_btn.set_visible(true);
@@ -449,9 +519,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                     refresh_songs_add_btn(&a);
                 }
                 Err(err) => {
-                    dw_c.status_lbl.set_label(&err);
-                    dw_c.progress_bar.remove_css_class("stem-ok");
-                    dw_c.progress_bar.add_css_class("stem-err");
+                    set_stem_status(&dw_c, &err, kit::Tone::Danger);
                 }
             }
         });
@@ -465,8 +533,12 @@ pub(super) fn open_stem_dialog(
     app: &Rc<RefCell<App>>,
     reseparate_target: Option<(String, String)>,
 ) {
+    close_other_toolbar_dropdowns(app, None);
     let dw = ensure_stem_dialog(app);
-    let running = app.borrow().stem_runner.is_running();
+    let (running, host_opt) = {
+        let a = app.borrow();
+        (a.stem_runner.is_running(), a.shell_ui.sheet_host.clone())
+    };
     if !running {
         dw.syncing.set(true);
         if let Some((slug, title)) = reseparate_target {
@@ -486,11 +558,14 @@ pub(super) fn open_stem_dialog(
         dw.syncing.set(false);
         dw.quality.set(StemQuality::Sota);
         sync_stem_dialog_quality(&dw);
-        dw.progress_bar.remove_css_class("stem-ok");
-        dw.progress_bar.remove_css_class("stem-err");
+        dw.details_open.set(false);
+        sync_stem_details_disclosure(&dw);
         dw.progress_bar.set_fraction(0.0);
-        dw.status_lbl
-            .set_label("Ready to separate 9 lossless 48 kHz Audio Mixes.");
+        set_stem_status(
+            &dw,
+            "Ready to separate 9 lossless 48 kHz Audio Mixes.",
+            kit::Tone::Neutral,
+        );
         dw.log_lbl.set_label("");
         dw.start_btn.set_sensitive(true);
         dw.cancel_btn.set_visible(false);
@@ -499,7 +574,10 @@ pub(super) fn open_stem_dialog(
         a.stem_log_lines.clear();
         a.stem_last_finished = None;
     }
-    dw.win.present();
+    if let Some(host) = host_opt {
+        app.borrow_mut().stem_modal_open = true;
+        host.present_widget(&dw.root, 480, 48, true, true);
+    }
 }
 
 pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
@@ -509,14 +587,12 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
             a.stem_progress = fraction;
             a.stem_stage = stage.clone();
             if let Some(ref d) = a.stem_dialog {
-                d.progress_bar.remove_css_class("stem-ok");
-                d.progress_bar.remove_css_class("stem-err");
                 d.progress_bar.set_fraction(fraction);
-                d.status_lbl.set_label(&format!(
-                    "{} ({:.0}%)",
-                    stage,
-                    (fraction * 100.0).clamp(0.0, 100.0)
-                ));
+                set_stem_status(
+                    d,
+                    &format!("{} ({:.0}%)", stage, (fraction * 100.0).clamp(0.0, 100.0)),
+                    kit::Tone::Neutral,
+                );
             }
             refresh_songs_add_btn(&a);
         }
@@ -562,17 +638,13 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                     d.start_btn.set_sensitive(true);
                     d.cancel_btn.set_visible(false);
                     d.load_btn.set_visible(ok);
-                    d.status_lbl.set_label(&message);
                     if ok {
                         d.progress_bar.set_fraction(1.0);
-                        d.progress_bar.remove_css_class("stem-err");
-                        d.progress_bar.add_css_class("stem-ok");
+                        set_stem_status(d, &message, kit::Tone::Ok);
                     } else if cancelled {
-                        d.progress_bar.remove_css_class("stem-ok");
-                        d.progress_bar.remove_css_class("stem-err");
+                        set_stem_status(d, &message, kit::Tone::Neutral);
                     } else {
-                        d.progress_bar.remove_css_class("stem-ok");
-                        d.progress_bar.add_css_class("stem-err");
+                        set_stem_status(d, &message, kit::Tone::Danger);
                     }
                 }
                 refresh_songs_add_btn(&a);

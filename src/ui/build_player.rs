@@ -1018,7 +1018,7 @@ pub(super) fn build_player(
         kit::HelpSpec {
             title: "BIAS FX 2 preset",
             shortcut: None,
-            body: Some("Click to choose a preset or preset set for this song"),
+            body: Some("Choose a Preset or Preset Set for this Song"),
         },
     );
     bias_ctrl_row.append(&bias_preset_btn);
@@ -1158,7 +1158,7 @@ pub(super) fn build_player(
         kit::HelpSpec {
             title: "BIAS FX 2 output",
             shortcut: None,
-            body: Some("Click to choose an audio output device"),
+            body: Some("Choose an audio output device"),
         },
     );
     bias_frame.zone_3.append(&bias_sink_toggle_btn);
@@ -1557,6 +1557,7 @@ pub(super) fn build_player(
         },
         &ctx,
     );
+    kit::set_state(&tuner_ref_minus_ib.button, kit::UiState::Compact, true);
     let app_trm = app.clone();
     tuner_ref_minus_ib.button.connect_clicked(move |_| {
         let hz = app_trm.borrow().tuner_a4_hz - 1.0;
@@ -1594,6 +1595,7 @@ pub(super) fn build_player(
         },
         &ctx,
     );
+    kit::set_state(&tuner_ref_plus_ib.button, kit::UiState::Compact, true);
     let app_trp = app.clone();
     tuner_ref_plus_ib.button.connect_clicked(move |_| {
         let hz = app_trp.borrow().tuner_a4_hz + 1.0;
@@ -1763,7 +1765,7 @@ pub(super) fn build_player(
         },
     );
     let practice_btn = build_practice_toolbar_btn(app);
-    let practice_drawer = build_practice_drawer(app, &practice_btn);
+    let practice_drawer = build_practice_drawer(app, &practice_rec_btn);
     // Keep practice_btn hidden from Row 4 (single plain solid red circle ● trigger only)
     practice_btn.set_visible(false);
 

@@ -22,16 +22,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const CLEAR_CONFIRM_TIMEOUT_MS: u64 = 3_000;
-const TOAST_SUCCESS_TIMEOUT_MS: u64 = 6_000;
-const TOAST_UNDO_TIMEOUT_MS: u64 = 8_000;
 const HANDLE_HIT_PX: f64 = 10.0;
 const DRAG_SEEK_THRESHOLD_PX: f64 = 4.0;
 const RECALL_POPOVER_BASE_W: i32 = 480;
 const RECALL_POPOVER_MIN_W: i32 = 280;
 
-const AMBER: (f64, f64, f64) = (0.918, 0.620, 0.141);
-const CYAN: (f64, f64, f64) = (0.36, 0.74, 0.72);
+const TOAST_SUCCESS_TIMEOUT_MS: u64 = 6_000;
+const TOAST_UNDO_TIMEOUT_MS: u64 = 8_000;
 
 thread_local! {
     pub(super) static RECALL_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
@@ -78,19 +75,19 @@ struct RecallSessionContext {
 
 pub(super) fn format_ctx_chip_label(kind: &str, value: &str, attached: bool) -> String {
     if attached {
-        format!("{kind}: {value} ×")
+        format!("{kind}: {value}")
     } else {
         format!("+ {kind}")
     }
 }
 
 pub(super) fn format_saved_lick_toast(title: &str) -> String {
-    format!("✓ Saved \"{title}\"")
+    format!("Saved \"{title}\"")
 }
 
-fn build_ctx_chip(on_click: impl Fn() + 'static) -> (Button, Label) {
+fn build_ctx_chip(ctx: &kit::UiKitContext, on_click: impl Fn() + 'static) -> (Button, Label) {
     let btn = Button::new();
-    btn.add_css_class("recall-ctx-chip");
+    kit::add_class(&btn, kit::UiClass::BtnPill);
     btn.set_focusable(false);
     btn.set_focus_on_click(false);
     btn.set_visible(false);
@@ -99,7 +96,16 @@ fn build_ctx_chip(on_click: impl Fn() + 'static) -> (Button, Label) {
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .max_width_chars(18)
         .build();
+    kit::add_class(&lbl, kit::UiClass::TextMono);
     btn.set_child(Some(&lbl));
+    ctx.register_help(
+        &btn,
+        kit::HelpSpec {
+            title: "Attach context",
+            shortcut: None,
+            body: Some("Toggle linking the active preset or song to this saved lick"),
+        },
+    );
     btn.connect_clicked(move |_| on_click());
     (btn, lbl)
 }
@@ -110,20 +116,13 @@ fn refresh_ctx_chip(
     kind: &str,
     ctx: Option<&(String, String)>,
     attached: bool,
-    detach_tooltip: &str,
 ) {
     let (Some(btn), Some(lbl)) = (btn, lbl) else {
         return;
     };
     if let Some((_, value)) = ctx {
         lbl.set_text(&format_ctx_chip_label(kind, value, attached));
-        if attached {
-            btn.add_css_class("chip-on");
-            btn.set_tooltip_text(Some(detach_tooltip));
-        } else {
-            btn.remove_css_class("chip-on");
-            btn.set_tooltip_text(Some(&format!("Click to attach {kind}: {value}")));
-        }
+        kit::set_state(btn, kit::UiState::Active, attached);
         btn.set_visible(true);
     } else {
         btn.set_visible(false);
@@ -188,8 +187,6 @@ pub(super) struct RecallUiState {
     pub(super) lick_attach_preset: bool,
     pub(super) lick_ctx_song: Option<(String, String)>,
     pub(super) lick_attach_song: bool,
-    pub(super) clear_armed: bool,
-    pub(super) clear_timer: Option<SourceId>,
     pub(super) toast: Option<RecallToast>,
     pub(super) toast_timer: Option<SourceId>,
     pub(super) ui_emit: Option<RecallUiEmit>,
@@ -203,30 +200,32 @@ pub(super) struct RecallUiState {
     pub(super) pill_btn: Option<Button>,
     pub(super) pill_icon: Option<kit::IconView>,
     pub(super) drawer: Option<gtk4::Box>,
-    pub(super) refresh_badge_btn: Option<Button>,
-    pub(super) pause_btn: Option<Button>,
-    pub(super) clear_btn: Option<Button>,
+    pub(super) refresh_badge_lbl: Option<Label>,
+    pub(super) pause_lbl: Option<Label>,
+    pub(super) clear_confirm: Option<kit::ConfirmButton>,
     pub(super) bias_banner: Option<gtk4::Box>,
     pub(super) reamp_banner: Option<Label>,
+    pub(super) empty_state: Option<gtk4::Box>,
     pub(super) wave_da: Option<DrawingArea>,
-    pub(super) mode_export_btn: Option<Button>,
-    pub(super) mode_lick_btn: Option<Button>,
+    pub(super) mode_seg: Option<kit::SegmentedGroup<RecallPopoverMode>>,
+    pub(super) action_row: Option<gtk4::Box>,
     pub(super) rail_stack: Option<Stack>,
-    pub(super) audition_btn: Option<Button>,
-    pub(super) loop_btn: Option<Button>,
+    pub(super) audition_btn: Option<kit::IconButton>,
+    pub(super) loop_btn: Option<kit::IconButton>,
     pub(super) filename_entry: Option<Entry>,
-    pub(super) fmt_flac_btn: Option<Button>,
-    pub(super) fmt_wav_btn: Option<Button>,
+    pub(super) fmt_seg: Option<kit::SegmentedGroup<RecallExportFormat>>,
     pub(super) export_btn: Option<Button>,
+    pub(super) export_lbl: Option<Label>,
     pub(super) lick_title_entry: Option<Entry>,
-    pub(super) lick_inst_bass_btn: Option<Button>,
-    pub(super) lick_inst_guitar_btn: Option<Button>,
+    pub(super) lick_inst_seg: Option<kit::SegmentedGroup<LickInstrument>>,
     pub(super) lick_tags_entry: Option<Entry>,
+    pub(super) lick_chips_row: Option<gtk4::Box>,
     pub(super) lick_preset_chip_btn: Option<Button>,
     pub(super) lick_preset_chip_lbl: Option<Label>,
     pub(super) lick_song_chip_btn: Option<Button>,
     pub(super) lick_song_chip_lbl: Option<Label>,
     pub(super) lick_save_btn: Option<Button>,
+    pub(super) lick_save_lbl: Option<Label>,
     pub(super) toast_box: Option<gtk4::Box>,
     pub(super) toast_lbl: Option<Label>,
     pub(super) toast_undo_btn: Option<Button>,
@@ -271,8 +270,6 @@ impl RecallUiState {
             lick_attach_preset: false,
             lick_ctx_song: None,
             lick_attach_song: false,
-            clear_armed: false,
-            clear_timer: None,
             toast: None,
             toast_timer: None,
             ui_emit: Some(ui_emit),
@@ -285,30 +282,32 @@ impl RecallUiState {
             pill_btn: None,
             pill_icon: None,
             drawer: None,
-            refresh_badge_btn: None,
-            pause_btn: None,
-            clear_btn: None,
+            refresh_badge_lbl: None,
+            pause_lbl: None,
+            clear_confirm: None,
             bias_banner: None,
             reamp_banner: None,
+            empty_state: None,
             wave_da: None,
-            mode_export_btn: None,
-            mode_lick_btn: None,
+            mode_seg: None,
+            action_row: None,
             rail_stack: None,
             audition_btn: None,
             loop_btn: None,
             filename_entry: None,
-            fmt_flac_btn: None,
-            fmt_wav_btn: None,
+            fmt_seg: None,
             export_btn: None,
+            export_lbl: None,
             lick_title_entry: None,
-            lick_inst_bass_btn: None,
-            lick_inst_guitar_btn: None,
+            lick_inst_seg: None,
             lick_tags_entry: None,
+            lick_chips_row: None,
             lick_preset_chip_btn: None,
             lick_preset_chip_lbl: None,
             lick_song_chip_btn: None,
             lick_song_chip_lbl: None,
             lick_save_btn: None,
+            lick_save_lbl: None,
             toast_box: None,
             toast_lbl: None,
             toast_undo_btn: None,
@@ -323,11 +322,10 @@ impl RecallUiState {
         self.audition_active_seq = None;
     }
 
-    pub(super) fn cancel_clear_timer(&mut self) {
-        if let Some(tid) = self.clear_timer.take() {
-            tid.remove();
+    pub(super) fn cancel_clear_confirm(&mut self) {
+        if let Some(ref confirm) = self.clear_confirm {
+            confirm.cancel();
         }
-        self.clear_armed = false;
     }
 
     pub(super) fn cancel_toast_timer(&mut self) {
@@ -345,7 +343,7 @@ impl RecallUiState {
 
     pub(super) fn shutdown(&mut self) {
         self.stop_audition();
-        self.cancel_clear_timer();
+        self.cancel_clear_confirm();
         self.cancel_toast_timer();
         self.snapshot = None;
         self.engine.shutdown();
@@ -375,32 +373,59 @@ pub(super) fn build_recall_pill(app: &Rc<RefCell<App>>) -> (Button, kit::IconVie
 }
 
 pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallDrawerWidgets) {
-    let drawer = gtk4::Box::new(Orientation::Vertical, 8);
-    drawer.add_css_class("recall-popover");
-    drawer.set_visible(false);
+    let (ctx, init_fmt) = {
+        let a = app.borrow();
+        (a.kit_ctx(), a.recall.export_format)
+    };
 
-    // Header strip: title + clickable frozen refresh badge + spacer + Pause/Resume + two-step Clear
-    let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let title = Label::builder().label("Recall Buffer").xalign(0.0).build();
-    title.add_css_class("recall-title");
+    let body = gtk4::Box::new(Orientation::Vertical, 8);
+    let sheet = kit::SheetFrame::new("Recall Buffer", &body, &ctx);
+    sheet.root.set_visible(false);
+    let app_close = app.clone();
+    sheet.set_close_handler(move || {
+        set_toolbar_dropdown_open(&app_close, ToolbarDropdown::Recall, false);
+    });
 
-    let refresh_badge_btn = Button::with_label("FROZEN 0:00");
-    refresh_badge_btn.add_css_class("recall-frozen-badge");
+    // Header actions: live/frozen refresh pill, Pause/Resume, inline two-step Clear -> Confirm?, Gear -> App Settings
+    let refresh_badge_btn = Button::new();
+    kit::add_class(&refresh_badge_btn, kit::UiClass::BtnPill);
     refresh_badge_btn.set_focusable(false);
     refresh_badge_btn.set_focus_on_click(false);
-    refresh_badge_btn.set_tooltip_text(Some("Click to refresh snapshot from live Recall Buffer"));
+    let refresh_badge_lbl = Label::builder()
+        .label("FROZEN 0:00")
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .max_width_chars(22)
+        .build();
+    kit::add_class(&refresh_badge_lbl, kit::UiClass::TextMono);
+    refresh_badge_btn.set_child(Some(&refresh_badge_lbl));
+    ctx.register_help(
+        &refresh_badge_btn,
+        kit::HelpSpec {
+            title: "Refresh snapshot",
+            shortcut: None,
+            body: Some("Capture a fresh snapshot from the live Recall Buffer"),
+        },
+    );
     let app_rf = app.clone();
     refresh_badge_btn.connect_clicked(move |_| {
         refresh_recall_snapshot(&app_rf);
     });
 
-    let sp = gtk4::Box::new(Orientation::Horizontal, 0);
-    sp.set_hexpand(true);
-
-    let pause_btn = Button::with_label("Pause");
-    pause_btn.add_css_class("recall-action-btn");
+    let pause_btn = Button::new();
+    kit::add_class(&pause_btn, kit::UiClass::BtnAction);
     pause_btn.set_focusable(false);
     pause_btn.set_focus_on_click(false);
+    let pause_lbl = Label::new(Some("Pause"));
+    kit::add_class(&pause_lbl, kit::UiClass::TextBody);
+    pause_btn.set_child(Some(&pause_lbl));
+    ctx.register_help(
+        &pause_btn,
+        kit::HelpSpec {
+            title: "Pause capture",
+            shortcut: None,
+            body: Some("Freeze or resume background wet audio capture"),
+        },
+    );
     let app_pb = app.clone();
     pause_btn.connect_clicked(move |_| {
         {
@@ -410,33 +435,64 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
         refresh_recall_ui(&app_pb.borrow());
     });
 
-    let clear_btn = Button::with_label("Clear");
-    clear_btn.add_css_class("recall-action-btn");
-    clear_btn.set_focusable(false);
-    clear_btn.set_focus_on_click(false);
     let app_cb = app.clone();
-    clear_btn.connect_clicked(move |_| on_recall_clear_clicked(&app_cb));
+    let clear_confirm = kit::confirm_btn(
+        "Clear",
+        "Confirm?",
+        None,
+        Some(kit::HelpSpec {
+            title: "Clear buffer",
+            shortcut: None,
+            body: Some("Discard captured audio"),
+        }),
+        &ctx,
+        move || on_recall_clear_confirmed(&app_cb),
+    );
+    clear_confirm.button.set_focusable(false);
+    clear_confirm.button.set_focus_on_click(false);
 
-    hdr.append(&title);
-    hdr.append(&refresh_badge_btn);
-    hdr.append(&sp);
-    hdr.append(&pause_btn);
-    hdr.append(&clear_btn);
-    drawer.append(&hdr);
+    let settings_ib = kit::icon_btn(
+        icons::UiIcon::Gear,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Recall settings",
+            shortcut: None,
+            body: Some("Open App Settings to configure buffer length & export folder"),
+        },
+        &ctx,
+    );
+    settings_ib.button.set_focusable(false);
+    settings_ib.button.set_focus_on_click(false);
+    let app_gs = app.clone();
+    settings_ib.button.connect_clicked(move |_| {
+        set_toolbar_dropdown_open(&app_gs, ToolbarDropdown::Recall, false);
+        set_toolbar_dropdown_open(&app_gs, ToolbarDropdown::AppSettings, true);
+    });
+
+    sheet.action_slot.append(&refresh_badge_btn);
+    sheet.action_slot.append(&pause_btn);
+    sheet.action_slot.append(&clear_confirm.button);
+    sheet.action_slot.append(&settings_ib.button);
 
     // Explicit "BIAS FX 2 not running" banner (no silent dry DI fallback)
     let bias_banner = gtk4::Box::new(Orientation::Horizontal, 8);
-    bias_banner.add_css_class("recall-bias-banner");
+    kit::add_class(&bias_banner, kit::UiClass::Banner);
+    kit::set_tone(&bias_banner, kit::Tone::Warn);
     bias_banner.set_visible(false);
     let bias_msg = Label::builder()
-        .label("BIAS FX 2 not running — wet Recall Buffer paused (no dry DI fallback)")
+        .label("BIAS FX 2 not running - wet Recall Buffer paused (no dry DI fallback)")
         .xalign(0.0)
         .wrap(true)
         .hexpand(true)
         .build();
-    bias_msg.add_css_class("recall-bias-banner-lbl");
-    let launch_btn = Button::with_label("Launch BIAS FX 2");
-    launch_btn.add_css_class("recall-action-btn");
+    kit::add_class(&bias_msg, kit::UiClass::TextBody);
+    let launch_btn = kit::action_btn(
+        "Launch BIAS FX 2",
+        None,
+        kit::ButtonVariant::Action,
+        None,
+        &ctx,
+    );
     launch_btn.set_focusable(false);
     launch_btn.set_focus_on_click(false);
     launch_btn.connect_clicked(move |_| {
@@ -444,87 +500,106 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     });
     bias_banner.append(&bias_msg);
     bias_banner.append(&launch_btn);
-    drawer.append(&bias_banner);
+    body.append(&bias_banner);
 
     // Re-amp suppression notice
     let reamp_banner = Label::builder()
-        .label("Offline re-amp active — Recall Buffer paused to protect buffered audio.")
+        .label("Offline re-amp active - Recall Buffer paused to protect buffered audio.")
         .xalign(0.0)
         .wrap(true)
         .build();
-    reamp_banner.add_css_class("recall-reamp-banner");
+    kit::add_class(&reamp_banner, kit::UiClass::Banner);
+    kit::set_tone(&reamp_banner, kit::Tone::Warn);
     reamp_banner.set_visible(false);
-    drawer.append(&reamp_banner);
+    body.append(&reamp_banner);
 
-    // Full-width single-track mirror stereo Cairo waveform
+    // Clean prose-free empty state shown at 0:00 (hides blank waveform and disabled tabs)
+    let empty_state = gtk4::Box::new(Orientation::Vertical, 6);
+    kit::add_class(&empty_state, kit::UiClass::EmptyState);
+    empty_state.set_halign(Align::Fill);
+    empty_state.set_valign(Align::Center);
+    let empty_icon = kit::IconView::new(icons::UiIcon::Recall, 24, &ctx.registry);
+    empty_icon.area.set_halign(Align::Center);
+    let empty_lbl = Label::builder()
+        .label("Play through BIAS FX 2 to capture")
+        .justify(gtk4::Justification::Center)
+        .wrap(true)
+        .build();
+    kit::add_class(&empty_lbl, kit::UiClass::TextSecondary);
+    empty_state.append(&empty_icon.area);
+    empty_state.append(&empty_lbl);
+    body.append(&empty_state);
+
+    // Full-width single-track mirror stereo Cairo waveform (theme-reactive)
     let wave_da = DrawingArea::new();
-    wave_da.add_css_class("recall-wave-box");
     wave_da.set_content_height(84);
     wave_da.set_hexpand(true);
+    ctx.registry.register_area(&wave_da);
     let app_wd = app.clone();
+    let reg_wd = ctx.registry.clone();
     wave_da.set_draw_func(move |_da, cr, w, h| {
-        draw_recall_waveform(cr, w as f64, h as f64, &app_wd.borrow().recall);
+        let palette = reg_wd.palette();
+        draw_recall_waveform(cr, w as f64, h as f64, &app_wd.borrow().recall, &palette);
     });
     wire_recall_waveform_drag(&wave_da, app);
-    drawer.append(&wave_da);
+    body.append(&wave_da);
 
     // Variant B segmented mode switch: [Export File | Save as Lick]
-    let mode_seg = gtk4::Box::new(Orientation::Horizontal, 2);
-    mode_seg.add_css_class("seg-group");
-    mode_seg.set_homogeneous(true);
+    let app_ms = app.clone();
+    let mode_seg = kit::segmented_group(
+        &[
+            (RecallPopoverMode::ExportFile, "Export File", None),
+            (RecallPopoverMode::SaveAsLick, "Save as Lick", None),
+        ],
+        RecallPopoverMode::ExportFile,
+        &ctx,
+        move |mode| {
+            app_ms.borrow_mut().recall.mode = mode;
+            refresh_recall_ui(&app_ms.borrow());
+        },
+    );
+    mode_seg.widget.set_halign(Align::Fill);
+    mode_seg.widget.set_hexpand(true);
+    mode_seg.widget.set_homogeneous(true);
+    body.append(&mode_seg.widget);
 
-    let mode_export_btn = Button::with_label("Export File");
-    mode_export_btn.add_css_class("seg-btn");
-    mode_export_btn.add_css_class("recall-mode-tab");
-    mode_export_btn.add_css_class("seg-on");
-    mode_export_btn.set_hexpand(true);
-    mode_export_btn.set_focusable(false);
-    mode_export_btn.set_focus_on_click(false);
-    let app_me = app.clone();
-    mode_export_btn.connect_clicked(move |_| {
-        app_me.borrow_mut().recall.mode = RecallPopoverMode::ExportFile;
-        refresh_recall_ui(&app_me.borrow());
-    });
-
-    let mode_lick_btn = Button::with_label("Save as Lick");
-    mode_lick_btn.add_css_class("seg-btn");
-    mode_lick_btn.add_css_class("recall-mode-tab");
-    mode_lick_btn.set_hexpand(true);
-    mode_lick_btn.set_focusable(false);
-    mode_lick_btn.set_focus_on_click(false);
-    let app_ml = app.clone();
-    mode_lick_btn.connect_clicked(move |_| {
-        app_ml.borrow_mut().recall.mode = RecallPopoverMode::SaveAsLick;
-        refresh_recall_ui(&app_ml.borrow());
-    });
-
-    mode_seg.append(&mode_export_btn);
-    mode_seg.append(&mode_lick_btn);
-    drawer.append(&mode_seg);
-
-    // Bottom action row: persistent icon-only [▶] [⟳] + height-stable Stack(Export File | Save as Lick)
-    let action_row = gtk4::Box::new(Orientation::Horizontal, 5);
+    // Bottom action row: persistent audition icon buttons + Stack(Export File | Save as Lick)
+    let action_row = gtk4::Box::new(Orientation::Horizontal, 6);
 
     let aud_box = gtk4::Box::new(Orientation::Horizontal, 4);
     aud_box.set_valign(Align::Start);
 
-    let audition_btn = Button::with_label("▶");
-    audition_btn.add_css_class("recall-action-btn");
-    audition_btn.add_css_class("recall-icon-btn");
-    audition_btn.set_focusable(false);
-    audition_btn.set_focus_on_click(false);
-    audition_btn.set_tooltip_text(Some("Audition selection (Space)"));
+    let audition_btn = kit::icon_btn(
+        icons::UiIcon::Play { playing: false },
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Audition selection",
+            shortcut: Some("Space"),
+            body: None,
+        },
+        &ctx,
+    );
+    audition_btn.button.set_focusable(false);
+    audition_btn.button.set_focus_on_click(false);
     let app_aud = app.clone();
-    audition_btn.connect_clicked(move |_| toggle_recall_audition(&app_aud));
+    audition_btn
+        .button
+        .connect_clicked(move |_| toggle_recall_audition(&app_aud));
 
-    let loop_btn = Button::with_label("⟳");
-    loop_btn.add_css_class("recall-action-btn");
-    loop_btn.add_css_class("recall-icon-btn");
-    loop_btn.set_focusable(false);
-    loop_btn.set_focus_on_click(false);
-    loop_btn.set_tooltip_text(Some("Loop audition selection"));
+    let loop_btn = kit::icon_btn(
+        icons::UiIcon::Loop,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Loop audition",
+            shortcut: None,
+            body: Some("Repeat playback within the trim selection"),
+        },
+        &ctx,
+    );
+    loop_btn.button.set_focusable(false);
+    loop_btn.button.set_focus_on_click(false);
     let app_lp = app.clone();
-    loop_btn.connect_clicked(move |_| {
+    loop_btn.button.connect_clicked(move |_| {
         {
             let mut a = app_lp.borrow_mut();
             a.recall.audition_loop = !a.recall.audition_loop;
@@ -534,14 +609,14 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
         refresh_recall_ui(&app_lp.borrow());
     });
 
-    aud_box.append(&audition_btn);
-    aud_box.append(&loop_btn);
+    aud_box.append(&audition_btn.button);
+    aud_box.append(&loop_btn.button);
     action_row.append(&aud_box);
 
     let rail_stack = Stack::new();
     rail_stack.set_hexpand(true);
-    rail_stack.set_vhomogeneous(true);
-    rail_stack.set_hhomogeneous(true);
+    rail_stack.set_vhomogeneous(false);
+    rail_stack.set_hhomogeneous(false);
     rail_stack.set_transition_type(StackTransitionType::None);
 
     // Export File page: [filename Entry] [FLAC | WAV] [Export]
@@ -550,103 +625,97 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     export_row.set_valign(Align::Start);
 
     let filename_entry = Entry::new();
-    filename_entry.add_css_class("recall-entry");
+    kit::add_class(&filename_entry, kit::UiClass::Input);
     filename_entry.set_hexpand(true);
+    filename_entry.set_width_chars(8);
     filename_entry.set_placeholder_text(Some("recall-filename"));
 
-    let fmt_box = gtk4::Box::new(Orientation::Horizontal, 2);
-    let fmt_flac_btn = Button::with_label("FLAC");
-    fmt_flac_btn.add_css_class("recall-action-btn");
-    fmt_flac_btn.set_focusable(false);
-    fmt_flac_btn.set_focus_on_click(false);
-    let app_fl = app.clone();
-    fmt_flac_btn
-        .connect_clicked(move |_| set_recall_export_format(&app_fl, RecallExportFormat::Flac));
+    let app_fm = app.clone();
+    let fmt_seg = kit::segmented_group(
+        &[
+            (RecallExportFormat::Flac, "FLAC", None),
+            (RecallExportFormat::Wav, "WAV", None),
+        ],
+        init_fmt,
+        &ctx,
+        move |fmt| set_recall_export_format(&app_fm, fmt),
+    );
 
-    let fmt_wav_btn = Button::with_label("WAV");
-    fmt_wav_btn.add_css_class("recall-action-btn");
-    fmt_wav_btn.set_focusable(false);
-    fmt_wav_btn.set_focus_on_click(false);
-    let app_wv = app.clone();
-    fmt_wav_btn
-        .connect_clicked(move |_| set_recall_export_format(&app_wv, RecallExportFormat::Wav));
-    fmt_box.append(&fmt_flac_btn);
-    fmt_box.append(&fmt_wav_btn);
-
-    let export_btn = Button::with_label("Export");
-    export_btn.add_css_class("recall-export-btn");
+    let export_btn = Button::new();
+    kit::add_class(&export_btn, kit::UiClass::BtnPrimary);
     export_btn.set_focusable(false);
     export_btn.set_focus_on_click(false);
+    let export_lbl = Label::new(Some("Export"));
+    kit::add_class(&export_lbl, kit::UiClass::TextBody);
+    export_btn.set_child(Some(&export_lbl));
     let app_ex = app.clone();
     export_btn.connect_clicked(move |_| start_recall_export(&app_ex));
 
     export_row.append(&filename_entry);
-    export_row.append(&fmt_box);
+    export_row.append(&fmt_seg.widget);
     export_row.append(&export_btn);
     export_page.append(&export_row);
     rail_stack.add_named(&export_page, Some("export"));
 
     // Save as Lick page:
     // Row 1: [Title Entry] [Bass | Guitar] [Save]
-    // Row 2: [Tags Entry] [Preset chip] [Song chip]
+    // Row 2: [Tags Entry]
+    // Row 3: [Preset chip] [Song chip] (wraps cleanly below 480px, never overflows 520px)
     let lick_page = gtk4::Box::new(Orientation::Vertical, 5);
 
     let lick_row1 = gtk4::Box::new(Orientation::Horizontal, 5);
     let lick_title_entry = Entry::new();
-    lick_title_entry.add_css_class("recall-entry");
+    kit::add_class(&lick_title_entry, kit::UiClass::Input);
     lick_title_entry.set_hexpand(true);
+    lick_title_entry.set_width_chars(8);
     lick_title_entry.set_placeholder_text(Some("Lick title"));
     let app_lt = app.clone();
     lick_title_entry.connect_activate(move |_| start_recall_save_lick(&app_lt));
 
-    let inst_box = gtk4::Box::new(Orientation::Horizontal, 2);
-    let lick_inst_bass_btn = Button::with_label("Bass");
-    lick_inst_bass_btn.add_css_class("recall-action-btn");
-    lick_inst_bass_btn.add_css_class("recall-inst-btn");
-    lick_inst_bass_btn.set_focusable(false);
-    lick_inst_bass_btn.set_focus_on_click(false);
-    let app_ib = app.clone();
-    lick_inst_bass_btn.connect_clicked(move |_| {
-        app_ib.borrow_mut().recall.lick_instrument = LickInstrument::Bass;
-        refresh_recall_ui(&app_ib.borrow());
-    });
+    let app_in = app.clone();
+    let lick_inst_seg = kit::segmented_group(
+        &[
+            (LickInstrument::Bass, "Bass", None),
+            (LickInstrument::Guitar, "Guitar", None),
+        ],
+        LickInstrument::Bass,
+        &ctx,
+        move |inst| {
+            app_in.borrow_mut().recall.lick_instrument = inst;
+            refresh_recall_ui(&app_in.borrow());
+        },
+    );
 
-    let lick_inst_guitar_btn = Button::with_label("Guitar");
-    lick_inst_guitar_btn.add_css_class("recall-action-btn");
-    lick_inst_guitar_btn.add_css_class("recall-inst-btn");
-    lick_inst_guitar_btn.set_focusable(false);
-    lick_inst_guitar_btn.set_focus_on_click(false);
-    let app_ig = app.clone();
-    lick_inst_guitar_btn.connect_clicked(move |_| {
-        app_ig.borrow_mut().recall.lick_instrument = LickInstrument::Guitar;
-        refresh_recall_ui(&app_ig.borrow());
-    });
-    inst_box.append(&lick_inst_bass_btn);
-    inst_box.append(&lick_inst_guitar_btn);
-
-    let lick_save_btn = Button::with_label("Save");
-    lick_save_btn.add_css_class("recall-export-btn");
+    let lick_save_btn = Button::new();
+    kit::add_class(&lick_save_btn, kit::UiClass::BtnPrimary);
     lick_save_btn.set_focusable(false);
     lick_save_btn.set_focus_on_click(false);
+    let lick_save_lbl = Label::new(Some("Save"));
+    kit::add_class(&lick_save_lbl, kit::UiClass::TextBody);
+    lick_save_btn.set_child(Some(&lick_save_lbl));
     let app_sv = app.clone();
     lick_save_btn.connect_clicked(move |_| start_recall_save_lick(&app_sv));
 
     lick_row1.append(&lick_title_entry);
-    lick_row1.append(&inst_box);
+    lick_row1.append(&lick_inst_seg.widget);
     lick_row1.append(&lick_save_btn);
     lick_page.append(&lick_row1);
 
-    let lick_row2 = gtk4::Box::new(Orientation::Horizontal, 5);
+    let lick_row2 = gtk4::Box::new(Orientation::Vertical, 4);
     let lick_tags_entry = Entry::new();
-    lick_tags_entry.add_css_class("recall-entry");
+    kit::add_class(&lick_tags_entry, kit::UiClass::Input);
     lick_tags_entry.set_hexpand(true);
     lick_tags_entry.set_width_chars(10);
     lick_tags_entry.set_placeholder_text(Some("tags, comma-separated"));
     let app_tg = app.clone();
     lick_tags_entry.connect_activate(move |_| start_recall_save_lick(&app_tg));
 
+    let lick_chips_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    lick_chips_row.set_halign(Align::Start);
+    lick_chips_row.set_visible(false);
+
     let app_pc = app.clone();
-    let (lick_preset_chip_btn, lick_preset_chip_lbl) = build_ctx_chip(move || {
+    let (lick_preset_chip_btn, lick_preset_chip_lbl) = build_ctx_chip(&ctx, move || {
         {
             let mut a = app_pc.borrow_mut();
             a.recall.lick_attach_preset = !a.recall.lick_attach_preset;
@@ -655,7 +724,7 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     });
 
     let app_sc = app.clone();
-    let (lick_song_chip_btn, lick_song_chip_lbl) = build_ctx_chip(move || {
+    let (lick_song_chip_btn, lick_song_chip_lbl) = build_ctx_chip(&ctx, move || {
         {
             let mut a = app_sc.borrow_mut();
             a.recall.lick_attach_song = !a.recall.lick_attach_song;
@@ -663,19 +732,20 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
         refresh_recall_ui(&app_sc.borrow());
     });
 
+    lick_chips_row.append(&lick_preset_chip_btn);
+    lick_chips_row.append(&lick_song_chip_btn);
     lick_row2.append(&lick_tags_entry);
-    lick_row2.append(&lick_preset_chip_btn);
-    lick_row2.append(&lick_song_chip_btn);
+    lick_row2.append(&lick_chips_row);
     lick_page.append(&lick_row2);
     rail_stack.add_named(&lick_page, Some("lick"));
     rail_stack.set_visible_child_name("export");
 
     action_row.append(&rail_stack);
-    drawer.append(&action_row);
+    body.append(&action_row);
 
     // Inline confirmation / error / Undo toast row
     let toast_box = gtk4::Box::new(Orientation::Horizontal, 6);
-    toast_box.add_css_class("recall-toast-row");
+    kit::add_class(&toast_box, kit::UiClass::Banner);
     toast_box.set_visible(false);
     let toast_lbl = Label::builder()
         .label("")
@@ -684,9 +754,8 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
         .hexpand(true)
         .ellipsize(gtk4::pango::EllipsizeMode::Middle)
         .build();
-    toast_lbl.add_css_class("recall-toast");
-    let toast_undo_btn = Button::with_label("Undo");
-    toast_undo_btn.add_css_class("recall-undo-btn");
+    kit::add_class(&toast_lbl, kit::UiClass::TextMono);
+    let toast_undo_btn = kit::action_btn("Undo", None, kit::ButtonVariant::Action, None, &ctx);
     toast_undo_btn.set_focusable(false);
     toast_undo_btn.set_focus_on_click(false);
     toast_undo_btn.set_visible(false);
@@ -694,65 +763,69 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     toast_undo_btn.connect_clicked(move |_| on_recall_undo_saved_lick(&app_un));
     toast_box.append(&toast_lbl);
     toast_box.append(&toast_undo_btn);
-    drawer.append(&toast_box);
+    body.append(&toast_box);
 
     let widgets = RecallDrawerWidgets {
-        refresh_badge_btn,
-        pause_btn,
-        clear_btn,
+        refresh_badge_lbl,
+        pause_lbl,
+        clear_confirm,
         bias_banner,
         reamp_banner,
+        empty_state,
         wave_da,
-        mode_export_btn,
-        mode_lick_btn,
+        mode_seg,
+        action_row,
         rail_stack,
         audition_btn,
         loop_btn,
         filename_entry,
-        fmt_flac_btn,
-        fmt_wav_btn,
+        fmt_seg,
         export_btn,
+        export_lbl,
         lick_title_entry,
-        lick_inst_bass_btn,
-        lick_inst_guitar_btn,
+        lick_inst_seg,
         lick_tags_entry,
+        lick_chips_row,
         lick_preset_chip_btn,
         lick_preset_chip_lbl,
         lick_song_chip_btn,
         lick_song_chip_lbl,
         lick_save_btn,
+        lick_save_lbl,
         toast_box,
         toast_lbl,
         toast_undo_btn,
     };
-    (drawer, widgets)
+    (sheet.root, widgets)
 }
 
 pub(super) struct RecallDrawerWidgets {
-    pub(super) refresh_badge_btn: Button,
-    pub(super) pause_btn: Button,
-    pub(super) clear_btn: Button,
+    pub(super) refresh_badge_lbl: Label,
+    pub(super) pause_lbl: Label,
+    pub(super) clear_confirm: kit::ConfirmButton,
     pub(super) bias_banner: gtk4::Box,
     pub(super) reamp_banner: Label,
+    pub(super) empty_state: gtk4::Box,
     pub(super) wave_da: DrawingArea,
-    pub(super) mode_export_btn: Button,
-    pub(super) mode_lick_btn: Button,
+    pub(super) mode_seg: kit::SegmentedGroup<RecallPopoverMode>,
+    pub(super) action_row: gtk4::Box,
     pub(super) rail_stack: Stack,
-    pub(super) audition_btn: Button,
-    pub(super) loop_btn: Button,
+    pub(super) audition_btn: kit::IconButton,
+    pub(super) loop_btn: kit::IconButton,
     pub(super) filename_entry: Entry,
-    pub(super) fmt_flac_btn: Button,
-    pub(super) fmt_wav_btn: Button,
+    pub(super) fmt_seg: kit::SegmentedGroup<RecallExportFormat>,
     pub(super) export_btn: Button,
+    pub(super) export_lbl: Label,
     pub(super) lick_title_entry: Entry,
-    pub(super) lick_inst_bass_btn: Button,
-    pub(super) lick_inst_guitar_btn: Button,
+    pub(super) lick_inst_seg: kit::SegmentedGroup<LickInstrument>,
     pub(super) lick_tags_entry: Entry,
+    pub(super) lick_chips_row: gtk4::Box,
     pub(super) lick_preset_chip_btn: Button,
     pub(super) lick_preset_chip_lbl: Label,
     pub(super) lick_song_chip_btn: Button,
     pub(super) lick_song_chip_lbl: Label,
     pub(super) lick_save_btn: Button,
+    pub(super) lick_save_lbl: Label,
     pub(super) toast_box: gtk4::Box,
     pub(super) toast_lbl: Label,
     pub(super) toast_undo_btn: Button,
@@ -769,30 +842,32 @@ impl RecallUiState {
         self.pill_btn = Some(pill_btn);
         self.pill_icon = Some(pill_icon);
         self.drawer = Some(drawer);
-        self.refresh_badge_btn = Some(w.refresh_badge_btn);
-        self.pause_btn = Some(w.pause_btn);
-        self.clear_btn = Some(w.clear_btn);
+        self.refresh_badge_lbl = Some(w.refresh_badge_lbl);
+        self.pause_lbl = Some(w.pause_lbl);
+        self.clear_confirm = Some(w.clear_confirm);
         self.bias_banner = Some(w.bias_banner);
         self.reamp_banner = Some(w.reamp_banner);
+        self.empty_state = Some(w.empty_state);
         self.wave_da = Some(w.wave_da);
-        self.mode_export_btn = Some(w.mode_export_btn);
-        self.mode_lick_btn = Some(w.mode_lick_btn);
+        self.mode_seg = Some(w.mode_seg);
+        self.action_row = Some(w.action_row);
         self.rail_stack = Some(w.rail_stack);
         self.audition_btn = Some(w.audition_btn);
         self.loop_btn = Some(w.loop_btn);
         self.filename_entry = Some(w.filename_entry);
-        self.fmt_flac_btn = Some(w.fmt_flac_btn);
-        self.fmt_wav_btn = Some(w.fmt_wav_btn);
+        self.fmt_seg = Some(w.fmt_seg);
         self.export_btn = Some(w.export_btn);
+        self.export_lbl = Some(w.export_lbl);
         self.lick_title_entry = Some(w.lick_title_entry);
-        self.lick_inst_bass_btn = Some(w.lick_inst_bass_btn);
-        self.lick_inst_guitar_btn = Some(w.lick_inst_guitar_btn);
+        self.lick_inst_seg = Some(w.lick_inst_seg);
         self.lick_tags_entry = Some(w.lick_tags_entry);
+        self.lick_chips_row = Some(w.lick_chips_row);
         self.lick_preset_chip_btn = Some(w.lick_preset_chip_btn);
         self.lick_preset_chip_lbl = Some(w.lick_preset_chip_lbl);
         self.lick_song_chip_btn = Some(w.lick_song_chip_btn);
         self.lick_song_chip_lbl = Some(w.lick_song_chip_lbl);
         self.lick_save_btn = Some(w.lick_save_btn);
+        self.lick_save_lbl = Some(w.lick_save_lbl);
         self.toast_box = Some(w.toast_box);
         self.toast_lbl = Some(w.toast_lbl);
         self.toast_undo_btn = Some(w.toast_undo_btn);
@@ -954,7 +1029,7 @@ pub(super) fn refresh_recall_ui(a: &App) {
     refresh_recall_btn(a);
     let eng_snap = a.recall.engine.ui_snapshot();
 
-    if let Some(ref badge) = a.recall.refresh_badge_btn {
+    if let Some(ref badge_lbl) = a.recall.refresh_badge_lbl {
         let snap_dur = a
             .recall
             .snapshot
@@ -962,29 +1037,26 @@ pub(super) fn refresh_recall_ui(a: &App) {
             .map(|s| s.duration_s())
             .unwrap_or(0.0);
         let live_added_s = eng_snap.live_added_frames / SAMPLE_RATE as u64;
-        badge.set_label(&format_frozen_badge_label(snap_dur, live_added_s));
+        badge_lbl.set_text(&format_frozen_badge_label(snap_dur, live_added_s));
     }
-    if let Some(ref pb) = a.recall.pause_btn {
-        pb.set_label(if eng_snap.manual_paused {
+    if let Some(ref pl) = a.recall.pause_lbl {
+        pl.set_text(if eng_snap.manual_paused {
             "Resume"
         } else {
             "Pause"
         });
     }
-    if let Some(ref cb) = a.recall.clear_btn {
-        if a.recall.clear_armed {
-            cb.set_label("Confirm Clear?");
-            cb.add_css_class("recall-clear-confirm");
-        } else {
-            cb.set_label("Clear");
-            cb.remove_css_class("recall-clear-confirm");
+    let has_snap = a
+        .recall
+        .snapshot
+        .as_ref()
+        .is_some_and(|s| s.frame_count() > 0 && s.duration_s() > 0.001);
+    if let Some(ref cc) = a.recall.clear_confirm {
+        let has_audio = eng_snap.filled_frames > 0 || has_snap;
+        cc.button.set_sensitive(has_audio);
+        if !has_audio {
+            cc.cancel();
         }
-        let has_audio = eng_snap.filled_frames > 0
-            || a.recall
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.frame_count() > 0);
-        cb.set_sensitive(has_audio);
     }
     if let Some(ref b) = a.recall.bias_banner {
         b.set_visible(eng_snap.status == RecallStatus::NoBias);
@@ -992,27 +1064,20 @@ pub(super) fn refresh_recall_ui(a: &App) {
     if let Some(ref rb) = a.recall.reamp_banner {
         rb.set_visible(eng_snap.status == RecallStatus::SuppressedReamp);
     }
-
-    let has_snap = a
-        .recall
-        .snapshot
-        .as_ref()
-        .is_some_and(|s| s.frame_count() > 0);
+    if let Some(ref es) = a.recall.empty_state {
+        es.set_visible(!has_snap);
+    }
+    if let Some(ref da) = a.recall.wave_da {
+        da.set_visible(has_snap);
+    }
+    if let Some(ref ms) = a.recall.mode_seg {
+        ms.set_active(a.recall.mode);
+        ms.widget.set_visible(has_snap);
+    }
+    if let Some(ref ar) = a.recall.action_row {
+        ar.set_visible(has_snap);
+    }
     let is_playing = a.recall.audition.is_playing();
-    if let Some(ref mb) = a.recall.mode_export_btn {
-        if a.recall.mode == RecallPopoverMode::ExportFile {
-            mb.add_css_class("seg-on");
-        } else {
-            mb.remove_css_class("seg-on");
-        }
-    }
-    if let Some(ref mb) = a.recall.mode_lick_btn {
-        if a.recall.mode == RecallPopoverMode::SaveAsLick {
-            mb.add_css_class("seg-on");
-        } else {
-            mb.remove_css_class("seg-on");
-        }
-    }
     if let Some(ref st) = a.recall.rail_stack {
         let target = match a.recall.mode {
             RecallPopoverMode::ExportFile => "export",
@@ -1023,59 +1088,30 @@ pub(super) fn refresh_recall_ui(a: &App) {
         }
     }
     if let Some(ref ab) = a.recall.audition_btn {
-        ab.set_sensitive(has_snap);
-        if is_playing {
-            ab.set_label("■");
-            ab.add_css_class("playing");
-            ab.set_tooltip_text(Some("Stop audition (Space)"));
-        } else {
-            ab.set_label("▶");
-            ab.remove_css_class("playing");
-            ab.set_tooltip_text(Some("Audition selection (Space)"));
-        }
+        ab.button.set_sensitive(has_snap);
+        ab.set_icon(icons::UiIcon::Play {
+            playing: is_playing,
+        });
+        ab.set_active(is_playing);
     }
     if let Some(ref lb) = a.recall.loop_btn {
-        if a.recall.audition_loop {
-            lb.add_css_class("chip-on");
-        } else {
-            lb.remove_css_class("chip-on");
-        }
+        lb.set_active(a.recall.audition_loop);
     }
-    if let Some(ref fb) = a.recall.fmt_flac_btn {
-        if a.recall.export_format == RecallExportFormat::Flac {
-            fb.add_css_class("chip-on");
-        } else {
-            fb.remove_css_class("chip-on");
-        }
+    if let Some(ref fs) = a.recall.fmt_seg {
+        fs.set_active(a.recall.export_format);
     }
-    if let Some(ref wb) = a.recall.fmt_wav_btn {
-        if a.recall.export_format == RecallExportFormat::Wav {
-            wb.add_css_class("chip-on");
-        } else {
-            wb.remove_css_class("chip-on");
-        }
-    }
-    if let Some(ref eb) = a.recall.export_btn {
-        eb.set_label(if a.recall.exporting {
-            "Exporting…"
+    if let Some(ref el) = a.recall.export_lbl {
+        el.set_text(if a.recall.exporting {
+            "Exporting..."
         } else {
             "Export"
         });
+    }
+    if let Some(ref eb) = a.recall.export_btn {
         eb.set_sensitive(has_snap && !a.recall.exporting);
     }
-    if let Some(ref bb) = a.recall.lick_inst_bass_btn {
-        if a.recall.lick_instrument == LickInstrument::Bass {
-            bb.add_css_class("chip-on");
-        } else {
-            bb.remove_css_class("chip-on");
-        }
-    }
-    if let Some(ref gb) = a.recall.lick_inst_guitar_btn {
-        if a.recall.lick_instrument == LickInstrument::Guitar {
-            gb.add_css_class("chip-on");
-        } else {
-            gb.remove_css_class("chip-on");
-        }
+    if let Some(ref iseg) = a.recall.lick_inst_seg {
+        iseg.set_active(a.recall.lick_instrument);
     }
     refresh_ctx_chip(
         a.recall.lick_preset_chip_btn.as_ref(),
@@ -1083,7 +1119,6 @@ pub(super) fn refresh_recall_ui(a: &App) {
         "Preset",
         a.recall.lick_ctx_preset.as_ref(),
         a.recall.lick_attach_preset,
-        "Click to detach active Preset from this Lick",
     );
     refresh_ctx_chip(
         a.recall.lick_song_chip_btn.as_ref(),
@@ -1091,26 +1126,33 @@ pub(super) fn refresh_recall_ui(a: &App) {
         "Song",
         a.recall.lick_ctx_song.as_ref(),
         a.recall.lick_attach_song,
-        "Click to detach loaded Song from this Lick",
     );
-    if let Some(ref sb) = a.recall.lick_save_btn {
-        sb.set_label(if a.recall.saving_lick {
-            "Saving…"
+    if let Some(ref cr) = a.recall.lick_chips_row {
+        cr.set_visible(a.recall.lick_ctx_preset.is_some() || a.recall.lick_ctx_song.is_some());
+    }
+    if let Some(ref sl) = a.recall.lick_save_lbl {
+        sl.set_text(if a.recall.saving_lick {
+            "Saving..."
         } else {
             "Save"
         });
+    }
+    if let Some(ref sb) = a.recall.lick_save_btn {
         sb.set_sensitive(has_snap && !a.recall.saving_lick);
     }
     if let Some(ref tb) = a.recall.toast_box {
         if let Some(ref toast) = a.recall.toast {
             if let Some(ref tl) = a.recall.toast_lbl {
                 tl.set_text(&toast.message);
-                if toast.is_error {
-                    tl.add_css_class("recall-toast-err");
-                } else {
-                    tl.remove_css_class("recall-toast-err");
-                }
             }
+            kit::set_tone(
+                tb,
+                if toast.is_error {
+                    kit::Tone::Danger
+                } else {
+                    kit::Tone::Ok
+                },
+            );
             if let Some(ref ub) = a.recall.toast_undo_btn {
                 ub.set_visible(toast.undo_lick_id.is_some());
             }
@@ -1125,7 +1167,9 @@ pub(super) fn refresh_recall_ui(a: &App) {
             tb.set_visible(false);
         }
     }
-    if let Some(ref da) = a.recall.wave_da {
+    if let Some(ref da) = a.recall.wave_da
+        && has_snap
+    {
         da.queue_draw();
     }
 }
@@ -1190,7 +1234,7 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
 pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
     let (file_entry, default_stem, title_entry, default_title, tags_entry) = {
         let mut a = app.borrow_mut();
-        a.recall.cancel_clear_timer();
+        a.recall.cancel_clear_confirm();
         let snap = a.recall.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
         a.recall.snapshot = Some(snap);
         a.recall.sync_audition_bounds();
@@ -1231,7 +1275,7 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
 pub(super) fn on_recall_close(app: &Rc<RefCell<App>>) {
     let mut a = app.borrow_mut();
     let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
-    a.recall.cancel_clear_timer();
+    a.recall.cancel_clear_confirm();
     a.recall.snapshot = None;
 }
 
@@ -1260,45 +1304,20 @@ fn set_recall_export_format(app: &Rc<RefCell<App>>, fmt: RecallExportFormat) {
     schedule_prefs_save(app, true);
 }
 
-fn on_recall_clear_clicked(app: &Rc<RefCell<App>>) {
-    let already_armed = app.borrow().recall.clear_armed;
-    if already_armed {
-        let follow = {
-            let mut a = app.borrow_mut();
-            a.recall.cancel_clear_timer();
-            let (_, follow) =
-                dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
-            a.recall.engine.clear();
-            a.recall.snapshot = Some(RecallSnapshot::from_samples(
-                Vec::new(),
-                DEFAULT_WAVEFORM_BINS,
-            ));
-            a.recall.sync_audition_bounds();
-            follow
-        };
-        run_playback_followups(app, follow);
-        refresh_recall_ui(&app.borrow());
-    } else {
-        let app_t = app.clone();
-        let tid = glib::timeout_add_local_once(
-            std::time::Duration::from_millis(CLEAR_CONFIRM_TIMEOUT_MS),
-            move || {
-                {
-                    let mut a = app_t.borrow_mut();
-                    a.recall.clear_timer = None;
-                    a.recall.clear_armed = false;
-                }
-                refresh_recall_ui(&app_t.borrow());
-            },
-        );
-        {
-            let mut a = app.borrow_mut();
-            a.recall.cancel_clear_timer();
-            a.recall.clear_armed = true;
-            a.recall.clear_timer = Some(tid);
-        }
-        refresh_recall_ui(&app.borrow());
-    }
+fn on_recall_clear_confirmed(app: &Rc<RefCell<App>>) {
+    let follow = {
+        let mut a = app.borrow_mut();
+        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
+        a.recall.engine.clear();
+        a.recall.snapshot = Some(RecallSnapshot::from_samples(
+            Vec::new(),
+            DEFAULT_WAVEFORM_BINS,
+        ));
+        a.recall.sync_audition_bounds();
+        follow
+    };
+    run_playback_followups(app, follow);
+    refresh_recall_ui(&app.borrow());
 }
 
 pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
@@ -1636,7 +1655,7 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
             app.borrow_mut().recall.exporting = false;
             match res {
                 Ok(path) => {
-                    set_recall_toast(app, format!("✓ Exported {}", path.display()), false);
+                    set_recall_toast(app, format!("Exported {}", path.display()), false);
                 }
                 Err(err) => {
                     eprintln!("recall export failed: {err}");
@@ -1786,33 +1805,33 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
     area.add_controller(drag);
 }
 
-fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
-    cr.set_source_rgb(0.07, 0.07, 0.08);
+fn draw_recall_waveform(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    st: &RecallUiState,
+    palette: &crate::theme::ThemePalette,
+) {
+    kit::cairo_set_rgb(cr, palette.wave_bg);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
+
+    // Subtle border frame so the waveform well reads cleanly on both dark and light themes.
+    kit::cairo_set_color(cr, palette.border, 0.9);
+    cr.set_line_width(1.0);
+    cr.rectangle(0.5, 0.5, (w - 1.0).max(0.0), (h - 1.0).max(0.0));
+    let _ = cr.stroke();
 
     let Some(ref snap) = st.snapshot else {
         return;
     };
     let dur = snap.duration_s();
     if dur <= 0.001 || snap.waveform.is_empty() {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
-        cr.select_font_face(
-            "sans-serif",
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(11.0);
-        let msg = "Buffer empty — play through BIAS FX 2 to capture";
-        if let Ok(ext) = cr.text_extents(msg) {
-            cr.move_to(((w - ext.width()) / 2.0).max(8.0), (h + ext.height()) / 2.0);
-            let _ = cr.show_text(msg);
-        }
         return;
     }
 
     let mid = h / 2.0;
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.06);
+    kit::cairo_set_color(cr, palette.tab_string, 0.45);
     cr.set_line_width(1.0);
     cr.move_to(0.0, mid);
     cr.line_to(w, mid);
@@ -1835,9 +1854,9 @@ fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
         let hl = (bin.peak_l as f64 * half_max).max(1.0);
         let hr = (bin.peak_r as f64 * half_max).max(1.0);
         if in_sel {
-            cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.50);
+            kit::cairo_set_color(cr, palette.accent, 0.50);
         } else {
-            cr.set_source_rgba(0.42, 0.56, 0.70, 0.28);
+            kit::cairo_set_color(cr, palette.wave_peak, 0.45);
         }
         cr.rectangle(x, mid - hl, bw, hl + hr);
         let _ = cr.fill();
@@ -1845,16 +1864,16 @@ fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
         let rl = (bin.rms_l as f64 * half_max).max(0.5);
         let rr = (bin.rms_r as f64 * half_max).max(0.5);
         if in_sel {
-            cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.92);
+            kit::cairo_set_color(cr, palette.accent, 0.92);
         } else {
-            cr.set_source_rgba(0.42, 0.56, 0.70, 0.55);
+            kit::cairo_set_color(cr, palette.wave_rms, 0.70);
         }
         cr.rectangle(x, mid - rl, bw, rl + rr);
         let _ = cr.fill();
     }
 
     // Dim outside trim selection.
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.48);
+    kit::cairo_set_color(cr, palette.surface_well, 0.56);
     if sel_x0 > 0.0 {
         cr.rectangle(0.0, 0.0, sel_x0, h);
         let _ = cr.fill();
@@ -1864,8 +1883,8 @@ fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
         let _ = cr.fill();
     }
 
-    // Amber top/bottom selection highlight.
-    cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.65);
+    // Accent top/bottom selection highlight.
+    kit::cairo_set_color(cr, palette.accent, 0.72);
     cr.set_line_width(1.5);
     cr.move_to(sel_x0, 0.75);
     cr.line_to(sel_x1, 0.75);
@@ -1875,7 +1894,7 @@ fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
 
     // Trim handles with grip pills.
     for hx in [sel_x0, sel_x1] {
-        cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 1.0);
+        kit::cairo_set_color(cr, palette.accent, 1.0);
         cr.set_line_width(2.5);
         cr.move_to(hx, 0.0);
         cr.line_to(hx, h);
@@ -1890,7 +1909,7 @@ fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
     // Floating timestamp / duration pill.
     let sel_len = (snap.trim_end_s - snap.trim_start_s).max(0.0);
     let pill_txt = format!(
-        "{} – {} ({sel_len:.1}s)",
+        "{} - {} ({sel_len:.1}s)",
         fmt_time(snap.trim_start_s),
         fmt_time(snap.trim_end_s)
     );
@@ -1905,18 +1924,22 @@ fn draw_recall_waveform(cr: &Context, w: f64, h: f64, st: &RecallUiState) {
         let ph = 16.0;
         let px = ((sel_x0 + sel_x1) / 2.0 - pw / 2.0).clamp(4.0, (w - pw - 4.0).max(4.0));
         let py = 4.0;
-        cr.set_source_rgba(0.08, 0.08, 0.10, 0.88);
+        kit::cairo_set_color(cr, palette.surface_raised, 0.90);
         cr.rectangle(px, py, pw, ph);
         let _ = cr.fill();
-        cr.set_source_rgba(AMBER.0, AMBER.1, AMBER.2, 0.95);
+        kit::cairo_set_color(cr, palette.border_strong, 0.75);
+        cr.set_line_width(1.0);
+        cr.rectangle(px, py, pw, ph);
+        let _ = cr.stroke();
+        kit::cairo_set_color(cr, palette.accent, 1.0);
         cr.move_to(px + 5.0, py + 11.5);
         let _ = cr.show_text(&pill_txt);
     }
 
-    // Cyan audition playhead.
+    // Audition playhead.
     if st.audition.is_playing() || snap.playhead_s > snap.trim_start_s + 0.05 {
         let px = (snap.playhead_s / dur).clamp(0.0, 1.0) * w;
-        cr.set_source_rgba(CYAN.0, CYAN.1, CYAN.2, 1.0);
+        kit::cairo_set_color(cr, palette.wave_cyan, 1.0);
         cr.set_line_width(2.0);
         cr.move_to(px, 0.0);
         cr.line_to(px, h);
@@ -1974,7 +1997,7 @@ mod tests {
     fn context_chips_and_saved_lick_toast_format_cleanly() {
         assert_eq!(
             format_ctx_chip_label("Preset", "Wal Bridge", true),
-            "Preset: Wal Bridge ×"
+            "Preset: Wal Bridge"
         );
         assert_eq!(
             format_ctx_chip_label("Preset", "Wal Bridge", false),
@@ -1982,12 +2005,12 @@ mod tests {
         );
         assert_eq!(
             format_ctx_chip_label("Song", "Schism", true),
-            "Song: Schism ×"
+            "Song: Schism"
         );
         assert_eq!(format_ctx_chip_label("Song", "Schism", false), "+ Song");
         assert_eq!(
             format_saved_lick_toast("Schism — Wal Bridge"),
-            "✓ Saved \"Schism — Wal Bridge\""
+            "Saved \"Schism — Wal Bridge\""
         );
     }
 }

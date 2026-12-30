@@ -1,37 +1,23 @@
 mod build_player;
 pub(crate) mod css;
 mod dropdowns;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod edit_drawer;
 #[allow(clippy::disallowed_methods)] // Permanent UI kit implementation seam.
 pub(crate) mod kit;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
-mod legacy_css;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod licks;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod looper;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod playlists_tab;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod practice_rec;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recall;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod recording;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod repertoire_tab;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod routines;
 mod run;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod songs_dialog;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod stem_dialog;
 mod tabs_drawer;
 mod timeline;
 mod transport;
-#[allow(clippy::disallowed_methods)] // legacy UI exemption
 mod tuner_view;
 
 use build_player::*;
@@ -39,7 +25,6 @@ use build_player::*;
 use css::*;
 use dropdowns::*;
 use edit_drawer::*;
-use legacy_css::*;
 use licks::*;
 use looper::*;
 use playlists_tab::*;
@@ -108,11 +93,11 @@ use gtk4::glib::{self, ControlFlow, SourceId};
 use gtk4::graphene::Point;
 use gtk4::prelude::*;
 use gtk4::{
-    Adjustment, Align, Button, CenterBox, CheckButton, CssProvider, DragSource, DrawingArea,
-    DropTarget, Entry, EventControllerFocus, EventControllerKey, EventControllerMotion,
-    EventControllerScroll, EventControllerScrollFlags, FileDialog, FileFilter, GestureClick,
-    GestureDrag, Label, Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale,
-    ScrolledWindow, SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
+    Adjustment, Align, Button, CenterBox, CssProvider, DragSource, DrawingArea, DropTarget, Entry,
+    EventControllerFocus, EventControllerKey, EventControllerMotion, EventControllerScroll,
+    EventControllerScrollFlags, FileDialog, FileFilter, GestureClick, GestureDrag, Label,
+    Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale, ScrolledWindow,
+    SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -197,32 +182,32 @@ struct ShellUiWidgets {
     help_mode_switch: Option<kit::SwitchRow>,
 }
 
-const SCENE_COLORS: [(f64, f64, f64); 17] = [
-    (0.24, 0.24, 0.24), // 0: inactive
-    (0.92, 0.62, 0.14), // 1: amber     #eb9e24
-    (0.88, 0.46, 0.34), // 2: coral     #e07557
-    (0.36, 0.74, 0.72), // 3: teal      #5cbdb8
-    (0.92, 0.34, 0.32), // 4: red       #eb5752
-    (0.58, 0.78, 0.32), // 5: lime      #94c752
-    (0.36, 0.58, 0.94), // 6: sky       #5c94f0
-    (0.72, 0.48, 0.92), // 7: lavender  #b87aeb
-    (0.94, 0.80, 0.26), // 8: yellow    #f0cc42
-    (0.92, 0.44, 0.70), // 9: pink      #eb70b3
-    (0.28, 0.82, 0.58), // 10: mint     #47d194
-    (0.96, 0.54, 0.24), // 11: tangerine #f58a3d
-    (0.50, 0.66, 0.86), // 12: steel    #80a8db
-    (0.84, 0.66, 0.44), // 13: sand     #d6a870
-    (0.54, 0.86, 0.88), // 14: aqua     #8adbdf
-    (0.80, 0.40, 0.52), // 15: rose     #cc6685
-    (0.66, 0.84, 0.58), // 16: sage     #a8d694
-];
-
-fn scene_color(scene: i32) -> (f64, f64, f64) {
-    if (1..=song_catalog::MAX_SCENES).contains(&scene) {
-        SCENE_COLORS[scene as usize]
-    } else {
-        SCENE_COLORS[0]
-    }
+#[derive(Default)]
+struct RecUiWidgets {
+    band1_row1: Option<gtk4::Box>,
+    band1_row2: Option<gtk4::Box>,
+    band1_window_box: Option<gtk4::Box>,
+    band3_row1: Option<gtk4::Box>,
+    band3_row2: Option<gtk4::Box>,
+    band3_status_row: Option<gtk4::Box>,
+    band3_bpm_reset_box: Option<gtk4::Box>,
+    band3_di_box: Option<gtk4::Box>,
+    compact_applied: Option<bool>,
+    record_icon: Option<kit::IconView>,
+    record_lbl: Option<Label>,
+    backing_icon: Option<kit::IconView>,
+    backing_lbl: Option<Label>,
+    reset_lbl: Option<Label>,
+    tabs_toggle_icon: Option<kit::IconView>,
+    tab_part_lbl: Option<Label>,
+    scene_picker_open: bool,
+    scene_picker_btn: Option<Button>,
+    scene_picker_lbl: Option<Label>,
+    scene_picker_dot: Option<DrawingArea>,
+    scene_picker_box: Option<gtk4::Box>,
+    scene_picker_list: Option<gtk4::Box>,
+    meter_da: Option<DrawingArea>,
+    meter_state: Rc<RefCell<(f64, f64)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,11 +439,13 @@ pub struct App {
     app_settings_btn: Option<Button>,
     app_settings_icon: Option<DrawingArea>,
     app_settings_drawer: Option<gtk4::Box>,
+    songs_sheet: Option<kit::SheetFrame>,
     songs_drawer: Option<gtk4::Box>,
     songs_scroll: Option<ScrolledWindow>,
     songs_rows_box: Option<gtk4::Box>,
     songs_link_box: Option<gtk4::Box>,
     songs_add_btn: Option<Button>,
+    songs_add_lbl: Option<Label>,
     playlists_tab: PlaylistsTabState,
     routines: RoutinesUiState,
     stem_runner: StemRunner,
@@ -468,6 +455,7 @@ pub struct App {
     stem_stage: String,
     stem_log_lines: Vec<String>,
     stem_last_finished: Option<(String, String, bool)>,
+    stem_modal_open: bool,
     stem_dialog: Option<StemDialogWidgets>,
     play_btn: Option<Button>,
     play_icon: Option<DrawingArea>,
@@ -503,7 +491,7 @@ pub struct App {
     inst_vol_scale: Option<Scale>,
     inst_vol_pct_lbl: Option<Label>,
     auto_btn: Option<Button>,
-    auto_icon: Option<DrawingArea>,
+    auto_icon: Option<kit::IconView>,
     edit_btn: Option<Button>,
     edit_icon: Option<DrawingArea>,
     edit_drawer: Option<gtk4::Box>,
@@ -583,11 +571,11 @@ pub struct App {
     rec_status_lbl: Option<Label>,
     rec_record_btn: Option<Button>,
     rec_backing_btn: Option<Button>,
-    rec_countin_chk: Option<CheckButton>,
+    rec_countin_switch: Option<kit::SwitchRow>,
     rec_bpm_spin: Option<SpinButton>,
     rec_reset_btn: Option<Button>,
-    rec_meter: Option<ProgressBar>,
-    rec_mix_prev_chk: Option<CheckButton>,
+    rec_mix_prev_switch: Option<kit::SwitchRow>,
+    rec_ui: RecUiWidgets,
     rec_takes_scroll: Option<ScrolledWindow>,
     rec_takes_box: Option<gtk4::Box>,
     rec_port_entry: Option<Entry>,
@@ -636,17 +624,19 @@ pub struct App {
     practice_bias_banner: Option<gtk4::Box>,
     practice_pass_pills_box: Option<gtk4::Box>,
     practice_new_pass_btn: Option<Button>,
-    practice_clear_btn: Option<Button>,
+    practice_new_pass_lbl: Option<Label>,
+    practice_clear_btn: Option<kit::ConfirmButton>,
     practice_empty_lbl: Option<Label>,
     practice_plots_box: Option<gtk4::Box>,
     practice_waveform_da: Option<DrawingArea>,
     practice_lollipop_da: Option<DrawingArea>,
     practice_overview_da: Option<DrawingArea>,
     practice_review_btn: Option<Button>,
-    practice_solo_mix_btn: Option<Button>,
-    practice_solo_both_btn: Option<Button>,
-    practice_solo_rec_btn: Option<Button>,
+    practice_review_icon: Option<kit::IconView>,
+    practice_review_lbl: Option<Label>,
+    practice_solo_group: Option<kit::SegmentedGroup<crate::practice_rec::SoloMode>>,
     practice_mute_rec_btn: Option<Button>,
+    practice_mute_rec_icon: Option<kit::IconView>,
     practice_ab_mix_lbl: Option<Label>,
     practice_ab_scale: Option<Scale>,
     practice_lat_val_lbl: Option<Label>,
@@ -664,22 +654,22 @@ enum StemSourceMode {
 
 #[derive(Clone)]
 struct StemDialogWidgets {
-    win: Window,
+    root: gtk4::Box,
     mode: Rc<Cell<StemSourceMode>>,
     quality: Rc<Cell<StemQuality>>,
     slug_manual: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
-    mode_url_btn: Button,
-    mode_file_btn: Button,
-    mode_resep_btn: Button,
+    details_open: Rc<Cell<bool>>,
+    mode_seg: kit::SegmentedGroup<StemSourceMode>,
     src_row: gtk4::Box,
     src_entry: Entry,
     browse_btn: Button,
     resep_info_lbl: Label,
     title_entry: Entry,
     slug_entry: Entry,
-    qual_sota_btn: Button,
-    qual_fast_btn: Button,
+    qual_seg: kit::SegmentedGroup<StemQuality>,
+    details_chev: kit::IconView,
+    details_box: gtk4::Box,
     status_lbl: Label,
     progress_bar: ProgressBar,
     log_scroll: ScrolledWindow,
@@ -964,9 +954,7 @@ fn refresh_bias_route_labels(a: &App, status_txt: &str, status_tone: kit::Tone) 
             } else {
                 "Route to Focusrite"
             };
-            if let Some(lbl) = fix_btn.child().and_then(|c| c.downcast::<Label>().ok()) {
-                lbl.set_text(label);
-            }
+            kit::set_button_label(fix_btn, label);
         }
     }
 }
@@ -1407,6 +1395,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             close_overflow = true;
         }
         refresh_tab_toolbar_btn_visibility(&a);
+        refresh_rec_layout(&a);
         if let Some(ref card) = a.shell_ui.player_card {
             let expanded = tabs_open || rec_open;
             kit::set_state(card, kit::UiState::TabsCollapsed, !expanded);
@@ -1478,7 +1467,6 @@ fn save_current_prefs(a: &App) {
     }
     let state_file = state_file_path();
     let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
-    let existing = prefs::load_prefs(&state_file);
     if let Err(e) = prefs::save_prefs(
         &state_file,
         &prefs::UserPrefs {
@@ -1506,7 +1494,7 @@ fn save_current_prefs(a: &App) {
             recall_export_dir: a.recall.export_dir.clone(),
             theme_mode: a.theme_mode,
             hover_help_delay: a.help_ctrl.delay(),
-            practice_hub_tab: existing.practice_hub_tab,
+            practice_hub_tab: a.licks.tab,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -1741,13 +1729,14 @@ fn refresh_player_widgets(a: &App) {
         ic.queue_draw();
     }
     refresh_mix_btn(a);
+    let auto_on = a.setup_session.auto_switch();
     if let Some(ref ab) = a.auto_btn {
         ab.set_sensitive(!a.setup_session.markers().is_empty());
         kit::set_state(ab, kit::UiState::Muted, !preset_connected_for_auto(a));
-        kit::set_state(ab, kit::UiState::Active, a.setup_session.auto_switch());
+        kit::set_state(ab, kit::UiState::Active, auto_on);
     }
     if let Some(ref ai) = a.auto_icon {
-        ai.queue_draw();
+        ai.set_active(auto_on);
     }
     if let Some(ref tc) = a.time_cur {
         tc.set_text(&fmt_time(a.display_pos()));
@@ -2261,6 +2250,11 @@ fn render_song_info(
                         return;
                     }
                     a.routines.routine_cue_chime = on;
+                    if let crate::practice_routine::ActiveSession::Routine(r) =
+                        a.routines.session_mgr.active_mut()
+                    {
+                        r.set_cue_chime_enabled(on);
+                    }
                 }
                 schedule_prefs_save(&app_rc, false);
             }
@@ -2289,20 +2283,13 @@ fn render_song_info(
         &app_settings_drawer,
     );
 
-    let songs_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    kit::add_class(&songs_drawer, kit::UiClass::SheetFrame);
-    songs_drawer.set_halign(Align::Center);
-    songs_drawer.set_valign(Align::Start);
-    songs_drawer.set_size_request(songs_drawer_width_for_card(init_card_w), -1);
-    songs_drawer.set_visible(false);
-
+    let songs_body_box = gtk4::Box::new(Orientation::Vertical, 6);
     let (songs_tab_strip, rep_tab_catalog_btn, rep_tab_parts_btn, rep_tab_playlists_btn) =
         build_songs_tab_strip(app);
-    songs_drawer.append(&songs_tab_strip);
+    songs_body_box.append(&songs_tab_strip);
 
     let catalog_pane = gtk4::Box::new(Orientation::Vertical, 6);
     let songs_scroll = ScrolledWindow::new();
-    kit::add_class(&songs_scroll, kit::UiClass::SheetBody);
     songs_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     songs_scroll.set_overlay_scrolling(true);
     songs_scroll.set_kinetic_scrolling(false);
@@ -2315,23 +2302,7 @@ fn render_song_info(
     let songs_link_box = gtk4::Box::new(Orientation::Vertical, 4);
     songs_link_box.set_visible(false);
     catalog_pane.append(&songs_link_box);
-
-    let songs_add_btn = kit::action_btn(
-        "Add / Separate Song",
-        Some(icons::UiIcon::Plus),
-        kit::ButtonVariant::Action,
-        None,
-        &ctx,
-    );
-    songs_add_btn.set_focusable(false);
-    songs_add_btn.set_focus_on_click(false);
-    let app_sab = app.clone();
-    songs_add_btn.connect_clicked(move |_| {
-        set_songs_open(&app_sab, false);
-        open_stem_dialog(&app_sab, None);
-    });
-    catalog_pane.append(&songs_add_btn);
-    songs_drawer.append(&catalog_pane);
+    songs_body_box.append(&catalog_pane);
 
     let init_rep_sort = app.borrow().repertoire.sort;
     let PartsPaneWidgets {
@@ -2343,10 +2314,47 @@ fn render_song_info(
         quick_queue_btn: parts_quick_queue_btn,
         error_lbl: parts_error_lbl,
     } = build_parts_pane(app, init_rep_sort);
-    songs_drawer.append(&parts_pane);
+    songs_body_box.append(&parts_pane);
 
     let playlists_pane = build_playlists_tab(app);
-    songs_drawer.append(&playlists_pane);
+    songs_body_box.append(&playlists_pane);
+
+    let songs_sheet = kit::SheetFrame::new("Songs", &songs_body_box, &ctx);
+    songs_sheet.root.set_halign(Align::Center);
+    songs_sheet.root.set_valign(Align::Start);
+    songs_sheet
+        .root
+        .set_size_request(songs_drawer_width_for_card(init_card_w), -1);
+    songs_sheet.root.set_visible(false);
+    {
+        let app_sc = app.clone();
+        songs_sheet.set_close_handler(move || {
+            set_songs_open(&app_sc, false);
+        });
+    }
+
+    let songs_add_btn = Button::new();
+    kit::add_class(&songs_add_btn, kit::UiClass::BtnAction);
+    songs_add_btn.set_hexpand(true);
+    songs_add_btn.set_focusable(false);
+    songs_add_btn.set_focus_on_click(false);
+    let songs_add_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    songs_add_row.set_halign(Align::Center);
+    songs_add_row.set_valign(Align::Center);
+    let songs_add_icon = kit::IconView::new(icons::UiIcon::Plus, 14, &ctx.registry);
+    let songs_add_lbl = Label::new(Some("Add Song"));
+    kit::add_class(&songs_add_lbl, kit::UiClass::TextBody);
+    songs_add_row.append(&songs_add_icon.area);
+    songs_add_row.append(&songs_add_lbl);
+    songs_add_btn.set_child(Some(&songs_add_row));
+    let app_sab = app.clone();
+    songs_add_btn.connect_clicked(move |_| {
+        set_songs_open(&app_sab, false);
+        open_stem_dialog(&app_sab, None);
+    });
+    songs_sheet.footer.append(&songs_add_btn);
+    songs_sheet.set_footer_visible(true);
+    let songs_drawer = songs_sheet.root.clone();
 
     let player_ov = build_player(app, &song, &practice_hub_btn, &recall_pill);
     player_ov.set_vexpand(true);
@@ -2365,6 +2373,10 @@ fn render_song_info(
     {
         let app_sc = app.clone();
         sheet_host.set_on_scrim_click(move || {
+            if app_sc.borrow().stem_modal_open {
+                close_stem_dialog(&app_sc);
+                return;
+            }
             let plan = app_sc.borrow_mut().dropdowns.on_scrim_click();
             execute_dropdown_plan(&app_sc, plan);
         });
@@ -2412,7 +2424,20 @@ fn render_song_info(
         let drawer = toolbar_dropdown_widgets(&app.borrow(), dd).1;
         if let Some(d) = drawer {
             let spec = dd.spec();
-            configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align);
+            if OverlayId::from_toolbar_dropdown(dd).tier()
+                == crate::toolbar_dropdowns::OverlayTier::Tier2Sheet
+            {
+                d.set_halign(gtk_halign_for_dropdown(spec.align));
+                d.set_valign(Align::Start);
+                if spec.width > 0 {
+                    d.set_size_request(spec.width, -1);
+                }
+                d.set_visible(false);
+                card_overlay.add_overlay(&d);
+                card_overlay.set_measure_overlay(&d, false);
+            } else {
+                configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align);
+            }
         }
     }
     // Mount floating sub-menus AFTER parent popovers so they stack above them in Z-order.
@@ -2428,11 +2453,13 @@ fn render_song_info(
         a.card_overlay = Some(card_overlay.clone());
         a.songs_btn = Some(songs_btn);
         a.rec_port_entry = Some(rec_port_entry);
+        a.songs_sheet = Some(songs_sheet);
         a.songs_drawer = Some(songs_drawer);
         a.songs_scroll = Some(songs_scroll);
         a.songs_rows_box = Some(songs_rows_box);
         a.songs_link_box = Some(songs_link_box);
         a.songs_add_btn = Some(songs_add_btn);
+        a.songs_add_lbl = Some(songs_add_lbl);
         a.repertoire_ui = RepertoireUiWidgets {
             tab_catalog_btn: Some(rep_tab_catalog_btn),
             tab_parts_btn: Some(rep_tab_parts_btn),
@@ -2584,34 +2611,19 @@ mod tests {
 
     #[test]
     fn test_scene_color_16_palette_and_css_coverage() {
-        // Scenes 1..=4 preserve original RGB triples
-        assert_eq!(scene_color(0), (0.24, 0.24, 0.24));
-        assert_eq!(scene_color(1), (0.92, 0.62, 0.14));
-        assert_eq!(scene_color(2), (0.88, 0.46, 0.34));
-        assert_eq!(scene_color(3), (0.36, 0.74, 0.72));
-        assert_eq!(scene_color(4), (0.92, 0.34, 0.32));
-        // Out of range falls back to inactive gray
-        assert_eq!(scene_color(-1), scene_color(0));
-        assert_eq!(scene_color(17), scene_color(0));
-
+        let dark = crate::theme::ThemePalette::dark();
         // All 16 scene colors are distinct and bright enough for dark UI
-        for i in 1..=16 {
-            let ci = scene_color(i);
+        for i in 1..=16usize {
+            let ci = dark.scenes[i - 1].rgb();
             assert!(ci.0.max(ci.1).max(ci.2) >= 0.65, "scene {i} color too dark");
-            for j in (i + 1)..=16 {
+            for j in (i + 1)..=16usize {
                 assert_ne!(
                     ci,
-                    scene_color(j),
+                    dark.scenes[j - 1].rgb(),
                     "scene {i} and {j} share identical color"
                 );
             }
-            assert!(
-                LEGACY_APP_CSS.contains(&format!(".loop-scene-dot.sc-on-{i} ")),
-                "LEGACY_APP_CSS missing .loop-scene-dot.sc-on-{i}"
-            );
         }
-        // Amber Sync MIDI warning pill (not red)
-        assert!(LEGACY_APP_CSS.contains(".song-pill-warn { background: rgba(234, 158, 36,"));
     }
 
     #[test]

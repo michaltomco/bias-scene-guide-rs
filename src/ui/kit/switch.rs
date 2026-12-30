@@ -14,6 +14,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub struct SwitchRow {
     pub row: GtkBox,
+    label: Label,
     track: GtkBox,
     state: Rc<Cell<bool>>,
 }
@@ -22,6 +23,12 @@ pub struct SwitchRow {
 impl SwitchRow {
     pub fn is_active(&self) -> bool {
         self.state.get()
+    }
+
+    pub fn set_label(&self, text: &str) {
+        self.label.set_text(text);
+        self.row
+            .update_property(&[gtk4::accessible::Property::Label(text)]);
     }
 
     pub fn set_active(&self, value: bool) {
@@ -72,6 +79,7 @@ pub fn switch_row(
     let state = Rc::new(Cell::new(initial));
     let sr = SwitchRow {
         row: row.clone(),
+        label: text,
         track: track.clone(),
         state: state.clone(),
     };
@@ -113,4 +121,23 @@ pub fn switch_row(
     }
 
     sr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tab_view::tests::with_gtk_thread;
+    use crate::theme::ThemePalette;
+    use crate::ui::kit::ThemeRegistry;
+
+    #[test]
+    fn switch_row_set_label_updates_text_and_preserves_state() {
+        with_gtk_thread(|| {
+            let ctx = UiKitContext::new(ThemeRegistry::new(ThemePalette::dark()));
+            let sw = switch_row("Count-In (4)", true, None, &ctx, |_| {});
+            sw.set_label("Count-In (2)");
+            assert_eq!(sw.label.text().as_str(), "Count-In (2)");
+            assert!(sw.is_active());
+        });
+    }
 }

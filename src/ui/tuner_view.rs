@@ -77,16 +77,18 @@ pub(super) fn clear_tuner_readout(a: &mut App) {
 }
 
 pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
+    let pal = a.theme_registry.palette();
+
     // Card background
     icons::rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 7.0);
-    cr.set_source_rgba(0.086, 0.086, 0.086, 1.0);
+    kit::cairo_set_color(cr, pal.surface_well, 1.0);
     let _ = cr.fill_preserve();
-    cr.set_source_rgba(0.165, 0.165, 0.165, 1.0);
+    kit::cairo_set_color(cr, pal.border, 1.0);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
 
     if let Some(ref err) = a.tuner_error {
-        cr.set_source_rgba(0.922, 0.341, 0.322, 0.95);
+        kit::cairo_set_color(cr, pal.sem_red, 0.95);
         cr.select_font_face(
             "sans-serif",
             gtk4::cairo::FontSlant::Normal,
@@ -98,7 +100,7 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
             cr.move_to((w - ext.width()) * 0.5 - ext.x_bearing(), h * 0.44);
             let _ = cr.show_text(title);
         }
-        cr.set_source_rgba(0.65, 0.65, 0.65, 0.9);
+        kit::cairo_set_color(cr, pal.fg_secondary, 0.9);
         cr.select_font_face(
             "sans-serif",
             gtk4::cairo::FontSlant::Normal,
@@ -118,11 +120,27 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         return;
     }
 
-    let emerald = (0.239, 0.780, 0.459, 1.0);
-    let amber = (0.918, 0.620, 0.141, 1.0);
-    let coral = (0.922, 0.341, 0.322, 1.0);
-    let dim_hold = (0.467, 0.467, 0.467, 1.0);
-    let idle_col = (0.282, 0.282, 0.282, 1.0);
+    // Quiet indicator while BIAS FX 2 output is muted for tuning.
+    if a.tuner_muted_bias || a.inst_vol_muted {
+        cr.select_font_face(
+            "monospace",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Bold,
+        );
+        cr.set_font_size(8.5);
+        let tag = "BIAS muted";
+        if let Ok(ext) = cr.text_extents(tag) {
+            kit::cairo_set_color(cr, pal.fg_muted, 0.9);
+            cr.move_to(w - 10.0 - ext.width() - ext.x_bearing(), 14.0);
+            let _ = cr.show_text(tag);
+        }
+    }
+
+    let emerald = pal.sem_green;
+    let amber = pal.sem_amber;
+    let coral = pal.sem_red;
+    let dim_hold = pal.fg_muted;
+    let idle_col = pal.border_strong;
 
     let pitch = a.tuner_pitch;
     let active = a.tuner_active;
@@ -136,7 +154,7 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
 
     // 1. Large Note + Octave
     let note_y = 48.0;
-    cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3);
+    kit::cairo_set_color(cr, status_col, 1.0);
     if let Some(p) = pitch {
         cr.select_font_face(
             "sans-serif",
@@ -155,12 +173,7 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         cr.move_to(start_x, note_y);
         let _ = cr.show_text(p.note_name);
         cr.set_font_size(18.0);
-        cr.set_source_rgba(
-            status_col.0,
-            status_col.1,
-            status_col.2,
-            status_col.3 * 0.85,
-        );
+        kit::cairo_set_color(cr, status_col, 0.85);
         cr.move_to(start_x + n_w + 1.0, note_y + 2.0);
         let _ = cr.show_text(&oct_str);
     } else {
@@ -185,13 +198,13 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
 
     // Subtle track
     icons::rounded_rect(cr, x0, meter_y - 3.0, x1 - x0, 6.0, 3.0);
-    cr.set_source_rgba(0.145, 0.145, 0.145, 1.0);
+    kit::cairo_set_color(cr, pal.border, 1.0);
     let _ = cr.fill();
 
     // Emerald center target zone (±5¢)
     let zone_half = half_w * (5.0 / 50.0);
     icons::rounded_rect(cr, cx - zone_half, meter_y - 3.0, zone_half * 2.0, 6.0, 2.0);
-    cr.set_source_rgba(emerald.0, emerald.1, emerald.2, 0.28);
+    kit::cairo_set_color(cr, emerald, 0.28);
     let _ = cr.fill();
 
     // Tick marks every 10¢
@@ -207,10 +220,10 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
             4.5
         };
         if step == 0 {
-            cr.set_source_rgba(emerald.0, emerald.1, emerald.2, 0.85);
+            kit::cairo_set_color(cr, emerald, 0.85);
             cr.set_line_width(1.6);
         } else {
-            cr.set_source_rgba(0.36, 0.36, 0.36, 0.85);
+            kit::cairo_set_color(cr, pal.fg_muted, 0.85);
             cr.set_line_width(1.0);
         }
         cr.move_to(tx, meter_y - tick_h);
@@ -221,12 +234,8 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     // Flat / Sharp end symbols (drawn as Cairo vectors to avoid missing font glyphs)
     let flat_lit = active && pitch.map(|p| p.cents < -5.0).unwrap_or(false);
     let sharp_lit = active && pitch.map(|p| p.cents > 5.0).unwrap_or(false);
-    let fc = if flat_lit {
-        status_col
-    } else {
-        (0.38, 0.38, 0.38, 1.0)
-    };
-    cr.set_source_rgba(fc.0, fc.1, fc.2, fc.3);
+    let fc = if flat_lit { status_col } else { pal.fg_muted };
+    kit::cairo_set_color(cr, fc, 1.0);
     cr.set_line_width(1.3);
     cr.set_line_cap(gtk4::cairo::LineCap::Round);
     cr.set_line_join(gtk4::cairo::LineJoin::Round);
@@ -239,12 +248,8 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         cr.curve_to(fx + 1.0, fy - 1.0, fx + 0.2, fy - 0.2, fx, fy + 0.4);
         let _ = cr.stroke();
     }
-    let sc = if sharp_lit {
-        status_col
-    } else {
-        (0.38, 0.38, 0.38, 1.0)
-    };
-    cr.set_source_rgba(sc.0, sc.1, sc.2, sc.3);
+    let sc = if sharp_lit { status_col } else { pal.fg_muted };
+    kit::cairo_set_color(cr, sc, 1.0);
     cr.set_line_width(1.2);
     {
         let sx = w - 12.0;
@@ -265,12 +270,12 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         let frac = (p.cents / 50.0).clamp(-1.0, 1.0);
         let nx = cx + frac * half_w;
         if active && p.cents.abs() <= 5.0 {
-            cr.set_source_rgba(emerald.0, emerald.1, emerald.2, 0.28);
+            kit::cairo_set_color(cr, emerald, 0.28);
             cr.arc(nx, meter_y, 9.0, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
         icons::rounded_rect(cr, nx - 3.0, meter_y - 11.0, 6.0, 22.0, 3.0);
-        cr.set_source_rgba(status_col.0, status_col.1, status_col.2, status_col.3);
+        kit::cairo_set_color(cr, status_col, 1.0);
         let _ = cr.fill();
     }
 
@@ -288,12 +293,16 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
             format!("{:.1} Hz", p.freq_hz),
             if active { status_col } else { dim_hold },
         ),
-        None => ("—".to_string(), "—".to_string(), (0.40, 0.40, 0.40, 1.0)),
+        None => ("—".to_string(), "—".to_string(), pal.fg_muted),
     };
-    cr.set_source_rgba(txt_col.0, txt_col.1, txt_col.2, txt_col.3);
+    kit::cairo_set_color(cr, txt_col, 1.0);
     cr.move_to(14.0, read_y);
     let _ = cr.show_text(&cents_txt);
-    cr.set_source_rgba(0.62, 0.62, 0.62, if pitch.is_some() { 1.0 } else { 0.55 });
+    kit::cairo_set_color(
+        cr,
+        pal.fg_secondary,
+        if pitch.is_some() { 1.0 } else { 0.55 },
+    );
     if let Ok(ext) = cr.text_extents(&hz_txt) {
         cr.move_to(w - 14.0 - ext.width() - ext.x_bearing(), read_y);
         let _ = cr.show_text(&hz_txt);
@@ -306,12 +315,12 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     let bar_y = h - 9.0;
     let bar_h = 3.0;
     icons::rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 1.5);
-    cr.set_source_rgba(0.14, 0.14, 0.14, 1.0);
+    kit::cairo_set_color(cr, pal.border, 1.0);
     let _ = cr.fill();
     if lvl > 0.01 {
         let lc = if lvl > 0.78 { amber } else { emerald };
         icons::rounded_rect(cr, bar_x, bar_y, (bar_w * lvl).max(3.0), bar_h, 1.5);
-        cr.set_source_rgba(lc.0, lc.1, lc.2, 0.9);
+        kit::cairo_set_color(cr, lc, 0.9);
         let _ = cr.fill();
     }
 }

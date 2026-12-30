@@ -18,9 +18,7 @@ pub fn run(
         crate::theme::resolve_palette(active_theme_mode);
     let theme_registry = kit::ThemeRegistry::new(init_palette.clone());
     let help_ctrl = kit::HelpController::new(prefs.hover_help_delay);
-    let mut combined_css = crate::theme::build_app_css(&init_palette);
-    combined_css.push('\n');
-    combined_css.push_str(LEGACY_APP_CSS);
+    let combined_css = crate::theme::build_app_css(&init_palette);
     #[allow(clippy::disallowed_methods)] // Sole runtime CssProvider seam.
     let css = CssProvider::new();
     #[allow(clippy::disallowed_methods, deprecated)] // Sole runtime CssProvider seam.
@@ -210,11 +208,13 @@ pub fn run(
         app_settings_btn: None,
         app_settings_icon: None,
         app_settings_drawer: None,
+        songs_sheet: None,
         songs_drawer: None,
         songs_scroll: None,
         songs_rows_box: None,
         songs_link_box: None,
         songs_add_btn: None,
+        songs_add_lbl: None,
         playlists_tab: PlaylistsTabState::new(),
         routines: RoutinesUiState::new(prefs.last_routine_id.clone(), prefs.routine_cue_chime),
         stem_runner: StemRunner::new(),
@@ -224,6 +224,7 @@ pub fn run(
         stem_stage: String::new(),
         stem_log_lines: Vec::new(),
         stem_last_finished: None,
+        stem_modal_open: false,
         stem_dialog: None,
         play_btn: None,
         play_icon: None,
@@ -335,11 +336,11 @@ pub fn run(
         rec_status_lbl: None,
         rec_record_btn: None,
         rec_backing_btn: None,
-        rec_countin_chk: None,
+        rec_countin_switch: None,
         rec_bpm_spin: None,
         rec_reset_btn: None,
-        rec_meter: None,
-        rec_mix_prev_chk: None,
+        rec_mix_prev_switch: None,
+        rec_ui: RecUiWidgets::default(),
         rec_takes_scroll: None,
         rec_takes_box: None,
         rec_port_entry: None,
@@ -384,6 +385,7 @@ pub fn run(
         practice_bias_banner: None,
         practice_pass_pills_box: None,
         practice_new_pass_btn: None,
+        practice_new_pass_lbl: None,
         practice_clear_btn: None,
         practice_empty_lbl: None,
         practice_plots_box: None,
@@ -391,15 +393,20 @@ pub fn run(
         practice_lollipop_da: None,
         practice_overview_da: None,
         practice_review_btn: None,
-        practice_solo_mix_btn: None,
-        practice_solo_both_btn: None,
-        practice_solo_rec_btn: None,
+        practice_review_icon: None,
+        practice_review_lbl: None,
+        practice_solo_group: None,
         practice_mute_rec_btn: None,
+        practice_mute_rec_icon: None,
         practice_ab_mix_lbl: None,
         practice_ab_scale: None,
         practice_lat_val_lbl: None,
         practice_auto_lat_btn: None,
-        licks: LickModeState::new(practice_audio_io.clone()),
+        licks: {
+            let mut l = LickModeState::new(practice_audio_io.clone());
+            l.tab = prefs.practice_hub_tab;
+            l
+        },
         recall: init_recall,
     }));
 
@@ -414,6 +421,7 @@ pub fn run(
             close_dd,
             close_overflow,
             close_rec_parts,
+            close_rec_scene_picker,
             close_pl_queue,
             close_submenus,
             unfocus,
@@ -452,6 +460,15 @@ pub fn run(
             let crp = a.rec_tab_parts_open
                 && !is_descendant(p_ref, a.rec_tab_part_btn.as_ref().map(|w| w.upcast_ref()))
                 && !is_descendant(p_ref, a.rec_tab_parts_box.as_ref().map(|w| w.upcast_ref()));
+            let crs = a.rec_ui.scene_picker_open
+                && !is_descendant(
+                    p_ref,
+                    a.rec_ui.scene_picker_btn.as_ref().map(|w| w.upcast_ref()),
+                )
+                && !is_descendant(
+                    p_ref,
+                    a.rec_ui.scene_picker_box.as_ref().map(|w| w.upcast_ref()),
+                );
             let cpq = a.routines.playlist_queue_open
                 && !is_descendant(
                     p_ref,
@@ -474,7 +491,7 @@ pub fn run(
                     uf = true;
                 }
             }
-            (picked, cs, cdd, cov, crp, cpq, csub, uf)
+            (picked, cs, cdd, cov, crp, crs, cpq, csub, uf)
         };
         let _ = picked;
         for sm in close_submenus {
@@ -495,6 +512,9 @@ pub fn run(
         if close_rec_parts {
             app_wc.borrow_mut().rec_tab_parts_open = false;
             refresh_rec_tabs(&app_wc);
+        }
+        if close_rec_scene_picker {
+            set_rec_scene_picker_open(&app_wc, false);
         }
         if unfocus {
             RootExt::set_focus(&app_wc.borrow().win, None::<&Widget>);
@@ -530,6 +550,10 @@ pub fn run(
         let shift = state.contains(ModifierType::SHIFT_MASK);
         let k = keyval.to_lower();
         if k == Key::Escape {
+            if app_k.borrow().stem_modal_open {
+                close_stem_dialog(&app_k);
+                return glib::Propagation::Stop;
+            }
             if app_k.borrow().routines.summary.is_some() {
                 dismiss_session_summary(&app_k);
                 return glib::Propagation::Stop;
@@ -602,7 +626,9 @@ pub fn run(
                 return glib::Propagation::Stop;
             }
             if a_snap.2 {
-                set_songs_open(&app_k, false);
+                if !pop_songs_sheet_view(&app_k) {
+                    set_songs_open(&app_k, false);
+                }
                 return glib::Propagation::Stop;
             }
             if a_snap.4 && !a_snap.5 {
@@ -793,7 +819,6 @@ pub fn run(
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.licks.stop_preview();
-            a.licks.cancel_delete_timer();
             a.recall.shutdown();
             a.play_metro.stop();
             a.tuner_engine.stop();
@@ -804,8 +829,9 @@ pub fn run(
                 let _ = crate::instrument_audio::set_stream_mute(id, false);
             }
             a.stem_runner.cancel();
-            if let Some(ref d) = a.stem_dialog {
-                d.win.set_visible(false);
+            a.stem_modal_open = false;
+            if let Some(ref host) = a.shell_ui.sheet_host {
+                host.dismiss();
             }
             stop_count_in_ui_timer(&mut a);
             a.player.stop_and_close();
@@ -1315,12 +1341,12 @@ pub fn run(
                 });
             }
             "metronome" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Metronome, true),
-            "tuner" => show_toolbar_dropdown(&app, ToolbarDropdown::Tuner, true),
-            "edit" => show_toolbar_dropdown(&app, ToolbarDropdown::Edit, true),
+            "tuner" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Tuner, true),
+            "edit" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Edit, true),
             "looper" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Looper, true),
-            "practice" => show_toolbar_dropdown(&app, ToolbarDropdown::Practice, true),
-            "practice-hub" => show_toolbar_dropdown(&app, ToolbarDropdown::PracticeHub, true),
-            "recall" => show_toolbar_dropdown(&app, ToolbarDropdown::Recall, true),
+            "practice" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Practice, true),
+            "practice-hub" => set_toolbar_dropdown_open(&app, ToolbarDropdown::PracticeHub, true),
+            "recall" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Recall, true),
             "rec" | "recording" => set_rec_open(&app, true),
             _ => {}
         }
@@ -1338,9 +1364,7 @@ pub(super) fn apply_live_theme_palette(
     app: &Rc<RefCell<App>>,
     palette: crate::theme::ThemePalette,
 ) {
-    let mut combined_css = crate::theme::build_app_css(&palette);
-    combined_css.push('\n');
-    combined_css.push_str(LEGACY_APP_CSS);
+    let combined_css = crate::theme::build_app_css(&palette);
     let (provider, registry, tab_canvas, rec_tab_canvas, rec_waveform) = {
         let a = app.borrow();
         (

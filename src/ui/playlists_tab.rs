@@ -1,16 +1,64 @@
-//! `[Song Title ▾]` Overlay → `Playlists` tab UI.
+//! `[Song Title]` Overlay → `Playlists` tab UI.
 //!
 //! Provides inline Playlist creation, full-card clickable Playlist headers,
 //! ordered Song rows with reorder/jump/remove controls, missing-Song badges,
-//! and a recessed inline filterable Song picker adder with duplicate count badges.
+//! inline two-step `Delete` -> `Confirm?` confirmation, and an in-drawer
+//! `SheetFrame` push-view Song picker (no nested scrollbars).
 
 use super::*;
 use crate::practice_routine::Playlist;
 use crate::song_catalog::RepertoireSongSource;
 
+const CREATE_PLAYLIST_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Create Playlist",
+    shortcut: None,
+    body: None,
+};
+
+const PLAY_PLAYLIST_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Play Playlist from start",
+    shortcut: None,
+    body: None,
+};
+
+const DELETE_PLAYLIST_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Delete Playlist",
+    shortcut: None,
+    body: None,
+};
+
+const PLAY_FROM_SONG_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Play from this Song",
+    shortcut: None,
+    body: None,
+};
+
+const MOVE_UP_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Move up",
+    shortcut: None,
+    body: None,
+};
+
+const MOVE_DOWN_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Move down",
+    shortcut: None,
+    body: None,
+};
+
+const REMOVE_SONG_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Remove Song from Playlist",
+    shortcut: None,
+    body: None,
+};
+
+const ADD_SONG_PLAYLIST_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Add Song",
+    shortcut: None,
+    body: Some("Open the searchable Song picker inside this drawer."),
+};
+
 pub(super) struct PlaylistsTabState {
     pub(super) expanded_playlist_id: Option<String>,
-    pub(super) picker_open_for_id: Option<String>,
     pub(super) picker_query: String,
     pub(super) new_playlist_draft: String,
     pub(super) root: Option<gtk4::Box>,
@@ -24,7 +72,6 @@ impl PlaylistsTabState {
     pub(super) fn new() -> Self {
         Self {
             expanded_playlist_id: None,
-            picker_open_for_id: None,
             picker_query: String::new(),
             new_playlist_draft: String::new(),
             root: None,
@@ -51,9 +98,9 @@ pub(super) fn format_playlist_summary(song_count: usize, total_duration_s: f64) 
 
 pub(super) fn playlist_picker_duplicate_badge(count: usize) -> String {
     match count {
-        0 => "+".to_string(),
-        1 => "✓".to_string(),
-        n => format!("✓ {n}"),
+        0 => "Add".to_string(),
+        1 => "Added".to_string(),
+        n => format!("Added ({n})"),
     }
 }
 
@@ -82,14 +129,15 @@ pub(super) fn count_slug_in_playlist(playlist: &Playlist, slug: &str) -> usize {
 }
 
 pub(super) fn build_playlists_tab(app: &Rc<RefCell<App>>) -> gtk4::Box {
+    let ctx = app.borrow().kit_ctx();
     let root = gtk4::Box::new(Orientation::Vertical, 6);
     root.set_visible(false);
 
     // Inline creation bar: name input + primary [+] button
-    let create_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    let create_row = gtk4::Box::new(Orientation::Horizontal, 6);
     let name_entry = Entry::new();
     name_entry.set_placeholder_text(Some("New playlist…"));
-    name_entry.add_css_class("lick-search");
+    kit::add_class(&name_entry, kit::UiClass::Input);
     name_entry.set_hexpand(true);
     let app_chg = app.clone();
     name_entry.connect_changed(move |ent| {
@@ -100,27 +148,30 @@ pub(super) fn build_playlists_tab(app: &Rc<RefCell<App>>) -> gtk4::Box {
         create_playlist_from_draft(&app_act);
     });
 
-    let add_btn = Button::with_label("+");
-    add_btn.add_css_class("lick-add-btn");
-    add_btn.set_focusable(false);
-    add_btn.set_focus_on_click(false);
-    add_btn.set_tooltip_text(Some("Create Playlist"));
+    let add_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::Primary,
+        CREATE_PLAYLIST_HELP,
+        &ctx,
+    );
+    add_ib.button.set_focusable(false);
+    add_ib.button.set_focus_on_click(false);
     let app_add = app.clone();
-    add_btn.connect_clicked(move |_| {
+    add_ib.button.connect_clicked(move |_| {
         create_playlist_from_draft(&app_add);
     });
 
     create_row.append(&name_entry);
-    create_row.append(&add_btn);
+    create_row.append(&add_ib.button);
     root.append(&create_row);
 
     let error_lbl = Label::builder().label("").xalign(0.0).wrap(true).build();
-    error_lbl.add_css_class("pset-err-lbl");
+    kit::add_class(&error_lbl, kit::UiClass::Banner);
+    kit::set_tone(&error_lbl, kit::Tone::Danger);
     error_lbl.set_visible(false);
     root.append(&error_lbl);
 
     let scroll = ScrolledWindow::new();
-    scroll.add_css_class("edit-scroll");
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_overlay_scrolling(true);
     scroll.set_kinetic_scrolling(false);
@@ -182,11 +233,10 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         playlists,
         catalog_songs,
         expanded_id,
-        picker_id,
-        picker_query,
         active_pl_id,
         active_pl_idx,
         err_msg,
+        ctx,
     ) = {
         let a = app.borrow();
         let Some(rb) = a.playlists_tab.rows_box.clone() else {
@@ -203,16 +253,15 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
             a.routines.playlist_store.all().to_vec(),
             a.catalog.list_repertoire_songs(),
             a.playlists_tab.expanded_playlist_id.clone(),
-            a.playlists_tab.picker_open_for_id.clone(),
-            a.playlists_tab.picker_query.clone(),
             apl_id,
             apl_idx,
             a.routines.error_msg.clone(),
+            a.kit_ctx(),
         )
     };
     set_playlist_tab_error(&app.borrow(), err_msg.as_deref());
     if let Some(ref btn) = app.borrow().repertoire_ui.tab_playlists_btn {
-        btn.set_label(&format!("Playlists ({})", playlists.len()));
+        kit::set_button_label(btn, &format!("Playlists ({})", playlists.len()));
     }
     clear_box(&rows_box);
 
@@ -223,7 +272,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
             .wrap(true)
             .hexpand(true)
             .build();
-        empty.add_css_class("edit-empty");
+        kit::add_class(&empty, kit::UiClass::EmptyState);
         rows_box.append(&empty);
         return;
     }
@@ -241,41 +290,52 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
             .sum();
 
         let card = gtk4::Box::new(Orientation::Vertical, 4);
-        card.add_css_class("pl-card");
-        if is_active_pl {
-            card.add_css_class("pl-card-active");
-        }
+        kit::add_class(&card, kit::UiClass::Accordion);
+        kit::set_state(&card, kit::UiState::Open, is_expanded);
+        kit::set_state(&card, kit::UiState::Selected, is_active_pl);
 
         // Full-card clickable header row
         let hdr = gtk4::Box::new(Orientation::Horizontal, 4);
+        hdr.set_margin_start(4);
+        hdr.set_margin_end(4);
+        hdr.set_margin_top(3);
+        hdr.set_margin_bottom(3);
+
         let toggle_btn = Button::new();
-        toggle_btn.add_css_class("card-click-hdr");
+        kit::add_class(&toggle_btn, kit::UiClass::BtnGhost);
         toggle_btn.set_hexpand(true);
         toggle_btn.set_focusable(false);
         toggle_btn.set_focus_on_click(false);
         let hdr_inner = gtk4::Box::new(Orientation::Horizontal, 6);
         hdr_inner.set_hexpand(true);
-        let chev = Label::new(Some(if is_expanded { "▾" } else { "▸" }));
-        chev.add_css_class("pl-chev");
+        let chev = kit::IconView::new(
+            if is_expanded {
+                icons::UiIcon::ChevronDown
+            } else {
+                icons::UiIcon::ChevronRight
+            },
+            14,
+            &ctx.registry,
+        );
         let name_lbl = Label::builder()
             .label(&pl.name)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        name_lbl.add_css_class("song-row-title");
-        hdr_inner.append(&chev);
+        kit::add_class(&name_lbl, kit::UiClass::TextBody);
+        hdr_inner.append(&chev.area);
         hdr_inner.append(&name_lbl);
         if is_active_pl {
-            let playing_badge = Label::new(Some("Playing"));
-            playing_badge.add_css_class("pl-playing-badge");
+            let playing_badge = kit::pill_label("Playing", kit::Tone::Accent, None, &ctx);
             hdr_inner.append(&playing_badge);
         }
         let meta_lbl = Label::new(Some(&format_playlist_summary(
             pl.song_slugs.len(),
             total_dur,
         )));
-        meta_lbl.add_css_class("pl-meta-lbl");
+        kit::add_class(&meta_lbl, kit::UiClass::TextMono);
+        kit::add_class(&meta_lbl, kit::UiClass::TextMuted);
         hdr_inner.append(&meta_lbl);
         toggle_btn.set_child(Some(&hdr_inner));
         let app_tg = app.clone();
@@ -285,9 +345,6 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
                 let mut a = app_tg.borrow_mut();
                 if a.playlists_tab.expanded_playlist_id.as_deref() == Some(pid_tg.as_str()) {
                     a.playlists_tab.expanded_playlist_id = None;
-                    if a.playlists_tab.picker_open_for_id.as_deref() == Some(pid_tg.as_str()) {
-                        a.playlists_tab.picker_open_for_id = None;
-                    }
                 } else {
                     a.playlists_tab.expanded_playlist_id = Some(pid_tg.clone());
                 }
@@ -295,65 +352,77 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
             rebuild_playlists_tab(&app_tg);
         });
 
-        let play_btn = Button::with_label("▶");
-        play_btn.add_css_class("sm-btn-primary");
-        play_btn.set_sensitive(!pl.song_slugs.is_empty());
-        play_btn.set_focusable(false);
-        play_btn.set_focus_on_click(false);
-        play_btn.set_tooltip_text(Some("Play Playlist from start"));
+        let play_ib = kit::icon_btn(
+            icons::UiIcon::Play { playing: false },
+            kit::ButtonVariant::Primary,
+            PLAY_PLAYLIST_HELP,
+            &ctx,
+        );
+        play_ib.button.set_sensitive(!pl.song_slugs.is_empty());
+        play_ib.button.set_focusable(false);
+        play_ib.button.set_focus_on_click(false);
         let app_pl = app.clone();
         let pid_pl = pl.id.clone();
-        play_btn.connect_clicked(move |_| {
+        play_ib.button.connect_clicked(move |_| {
             start_playlist_by_id(&app_pl, &pid_pl, 0);
         });
 
-        let del_btn = Button::with_label("×");
-        del_btn.add_css_class("edit-del");
-        del_btn.set_focusable(false);
-        del_btn.set_focus_on_click(false);
-        del_btn.set_tooltip_text(Some("Delete Playlist"));
         let app_dl = app.clone();
         let pid_dl = pl.id.clone();
-        del_btn.connect_clicked(move |_| {
-            let was_active = {
-                let mut a = app_dl.borrow_mut();
-                let active = matches!(
-                    a.routines.session_mgr.active(),
-                    crate::practice_routine::ActiveSession::Playlist(p)
-                        if p.playlist_id() == pid_dl
-                );
-                a.routines.playlist_store.delete(&pid_dl);
-                if a.playlists_tab.expanded_playlist_id.as_deref() == Some(pid_dl.as_str()) {
-                    a.playlists_tab.expanded_playlist_id = None;
+        let del_cb = kit::confirm_btn(
+            "Delete",
+            "Confirm?",
+            Some(icons::UiIcon::Trash),
+            Some(DELETE_PLAYLIST_HELP),
+            &ctx,
+            move || {
+                let was_active = {
+                    let mut a = app_dl.borrow_mut();
+                    let active = matches!(
+                        a.routines.session_mgr.active(),
+                        crate::practice_routine::ActiveSession::Playlist(p)
+                            if p.playlist_id() == pid_dl
+                    );
+                    a.routines.playlist_store.delete(&pid_dl);
+                    if a.playlists_tab.expanded_playlist_id.as_deref() == Some(pid_dl.as_str()) {
+                        a.playlists_tab.expanded_playlist_id = None;
+                    }
+                    persist_playlists(&mut a.routines);
+                    active
+                };
+                if was_active {
+                    dock_stop(&app_dl);
                 }
-                if a.playlists_tab.picker_open_for_id.as_deref() == Some(pid_dl.as_str()) {
-                    a.playlists_tab.picker_open_for_id = None;
-                }
-                persist_playlists(&mut a.routines);
-                active
-            };
-            if was_active {
-                dock_stop(&app_dl);
-            }
-            refresh_songs_dialog_tabs(&app_dl.borrow());
-            rebuild_playlists_tab(&app_dl);
-        });
+                refresh_songs_dialog_tabs(&app_dl.borrow());
+                rebuild_playlists_tab(&app_dl);
+            },
+        );
+        del_cb.button.set_focusable(false);
+        del_cb.button.set_focus_on_click(false);
 
         hdr.append(&toggle_btn);
-        hdr.append(&play_btn);
-        hdr.append(&del_btn);
+        hdr.append(&play_ib.button);
+        hdr.append(&del_cb.button);
         card.append(&hdr);
 
         if is_expanded {
-            let body = gtk4::Box::new(Orientation::Vertical, 3);
-            body.add_css_class("pl-body");
+            let sep = gtk4::Separator::new(Orientation::Horizontal);
+            kit::add_class(&sep, kit::UiClass::Divider);
+            card.append(&sep);
+
+            let body = gtk4::Box::new(Orientation::Vertical, 4);
+            body.set_margin_start(6);
+            body.set_margin_end(6);
+            body.set_margin_top(2);
+            body.set_margin_bottom(6);
 
             if pl.song_slugs.is_empty() {
                 let empty_lbl = Label::builder()
                     .label("Empty playlist — add Songs below.")
                     .xalign(0.0)
                     .build();
-                empty_lbl.add_css_class("preset-hint");
+                kit::add_class(&empty_lbl, kit::UiClass::TextBody);
+                kit::add_class(&empty_lbl, kit::UiClass::TextMuted);
                 body.append(&empty_lbl);
             }
 
@@ -364,13 +433,9 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
                 let is_cur_track = is_active_pl && active_pl_idx == Some(idx);
 
                 let srow = gtk4::Box::new(Orientation::Horizontal, 4);
-                srow.add_css_class("pl-song-row");
-                if is_cur_track {
-                    srow.add_css_class("pl-song-row-active");
-                }
-                if is_missing {
-                    srow.add_css_class("pl-song-missing");
-                }
+                kit::add_class(&srow, kit::UiClass::ListRow);
+                kit::set_state(&srow, kit::UiState::Selected, is_cur_track);
+                kit::set_state(&srow, kit::UiState::Muted, is_missing);
 
                 let title_str = found.map(|s| s.title.as_str()).unwrap_or(slug.as_str());
                 let title_lbl = Label::builder()
@@ -379,146 +444,107 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
                     .hexpand(true)
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
                     .build();
-                title_lbl.add_css_class("pl-song-title");
+                kit::add_class(&title_lbl, kit::UiClass::TextBody);
                 srow.append(&title_lbl);
 
                 if let Some(s) = found {
                     let dur_lbl = Label::new(Some(&format_duration_mmss(s.duration)));
-                    dur_lbl.add_css_class("pl-meta-lbl");
+                    kit::add_class(&dur_lbl, kit::UiClass::TextMono);
+                    kit::add_class(&dur_lbl, kit::UiClass::TextMuted);
                     srow.append(&dur_lbl);
                 } else {
-                    let miss_badge = Label::new(Some("Missing"));
-                    miss_badge.add_css_class("lick-badge-missing");
+                    let miss_badge = kit::pill_label("Missing", kit::Tone::Danger, None, &ctx);
                     srow.append(&miss_badge);
                 }
 
-                let row_play = Button::with_label("▶");
-                row_play.add_css_class("lick-icon-btn");
-                row_play.set_sensitive(!is_missing);
-                row_play.set_focusable(false);
-                row_play.set_focus_on_click(false);
-                row_play.set_tooltip_text(Some("Play from this Song"));
+                let row_play = kit::icon_btn(
+                    icons::UiIcon::Play { playing: false },
+                    kit::ButtonVariant::FlatIcon,
+                    PLAY_FROM_SONG_HELP,
+                    &ctx,
+                );
+                row_play.button.set_sensitive(!is_missing);
+                row_play.button.set_focusable(false);
+                row_play.button.set_focus_on_click(false);
                 let app_rp = app.clone();
                 let pid_rp = pl.id.clone();
-                row_play.connect_clicked(move |_| {
+                row_play.button.connect_clicked(move |_| {
                     start_playlist_by_id(&app_rp, &pid_rp, idx);
                 });
 
-                let up_btn = Button::with_label("↑");
-                up_btn.add_css_class("lick-icon-btn");
-                up_btn.set_sensitive(idx > 0);
-                up_btn.set_focusable(false);
-                up_btn.set_focus_on_click(false);
-                up_btn.set_tooltip_text(Some("Move up"));
+                let up_ib = kit::icon_btn(
+                    icons::UiIcon::Up,
+                    kit::ButtonVariant::FlatIcon,
+                    MOVE_UP_HELP,
+                    &ctx,
+                );
+                up_ib.button.set_sensitive(idx > 0);
+                up_ib.button.set_focusable(false);
+                up_ib.button.set_focus_on_click(false);
                 let app_up = app.clone();
                 let pid_up = pl.id.clone();
-                up_btn.connect_clicked(move |_| {
+                up_ib.button.connect_clicked(move |_| {
                     mutate_playlist_and_sync(&app_up, &pid_up, |store| {
                         store.move_item(&pid_up, idx, -1);
                     });
                 });
 
-                let dn_btn = Button::with_label("↓");
-                dn_btn.add_css_class("lick-icon-btn");
-                dn_btn.set_sensitive(idx + 1 < count);
-                dn_btn.set_focusable(false);
-                dn_btn.set_focus_on_click(false);
-                dn_btn.set_tooltip_text(Some("Move down"));
+                let dn_ib = kit::icon_btn(
+                    icons::UiIcon::Down,
+                    kit::ButtonVariant::FlatIcon,
+                    MOVE_DOWN_HELP,
+                    &ctx,
+                );
+                dn_ib.button.set_sensitive(idx + 1 < count);
+                dn_ib.button.set_focusable(false);
+                dn_ib.button.set_focus_on_click(false);
                 let app_dn = app.clone();
                 let pid_dn = pl.id.clone();
-                dn_btn.connect_clicked(move |_| {
+                dn_ib.button.connect_clicked(move |_| {
                     mutate_playlist_and_sync(&app_dn, &pid_dn, |store| {
                         store.move_item(&pid_dn, idx, 1);
                     });
                 });
 
-                let rm_btn = Button::with_label("×");
-                rm_btn.add_css_class("edit-del");
-                rm_btn.set_focusable(false);
-                rm_btn.set_focus_on_click(false);
-                rm_btn.set_tooltip_text(Some("Remove Song from Playlist"));
+                let rm_ib = kit::icon_btn(
+                    icons::UiIcon::Close,
+                    kit::ButtonVariant::FlatIcon,
+                    REMOVE_SONG_HELP,
+                    &ctx,
+                );
+                rm_ib.button.set_focusable(false);
+                rm_ib.button.set_focus_on_click(false);
                 let app_rm = app.clone();
                 let pid_rm = pl.id.clone();
-                rm_btn.connect_clicked(move |_| {
+                rm_ib.button.connect_clicked(move |_| {
                     mutate_playlist_and_sync(&app_rm, &pid_rm, |store| {
                         store.remove_item(&pid_rm, idx);
                     });
                 });
 
-                srow.append(&row_play);
-                srow.append(&up_btn);
-                srow.append(&dn_btn);
-                srow.append(&rm_btn);
+                srow.append(&row_play.button);
+                srow.append(&up_ib.button);
+                srow.append(&dn_ib.button);
+                srow.append(&rm_ib.button);
                 body.append(&srow);
             }
 
-            // Recessed dark filterable inline Song picker adder
-            let is_picker_open = picker_id.as_deref() == Some(pl.id.as_str());
-            let picker_toggle = Button::with_label(if is_picker_open {
-                "Add Song ▴"
-            } else {
-                "+ ▾"
+            let add_song_btn = kit::action_btn(
+                "Add Song",
+                Some(icons::UiIcon::Plus),
+                kit::ButtonVariant::Action,
+                Some(ADD_SONG_PLAYLIST_HELP),
+                &ctx,
+            );
+            add_song_btn.set_halign(Align::Start);
+            add_song_btn.set_focusable(false);
+            add_song_btn.set_focus_on_click(false);
+            let app_as = app.clone();
+            let pid_as = pl.id.clone();
+            add_song_btn.connect_clicked(move |_| {
+                open_playlist_add_song_view(&app_as, &pid_as);
             });
-            picker_toggle.add_css_class("pl-picker-toggle");
-            picker_toggle.set_halign(Align::Start);
-            picker_toggle.set_focusable(false);
-            picker_toggle.set_focus_on_click(false);
-            picker_toggle.set_tooltip_text(Some("Toggle inline Song picker"));
-            let app_pt = app.clone();
-            let pid_pt = pl.id.clone();
-            picker_toggle.connect_clicked(move |_| {
-                {
-                    let mut a = app_pt.borrow_mut();
-                    if a.playlists_tab.picker_open_for_id.as_deref() == Some(pid_pt.as_str()) {
-                        a.playlists_tab.picker_open_for_id = None;
-                        a.playlists_tab.picker_query.clear();
-                    } else {
-                        a.playlists_tab.picker_open_for_id = Some(pid_pt.clone());
-                    }
-                }
-                rebuild_playlists_tab(&app_pt);
-            });
-            body.append(&picker_toggle);
-
-            if is_picker_open {
-                let picker_box = gtk4::Box::new(Orientation::Vertical, 4);
-                picker_box.add_css_class("pl-inline-picker");
-
-                let search = Entry::new();
-                search.set_placeholder_text(Some("Filter songs to add…"));
-                search.add_css_class("lick-search");
-                search.set_text(&picker_query);
-                let picker_list = gtk4::Box::new(Orientation::Vertical, 2);
-                populate_picker_rows(app, &picker_list, pl, &catalog_songs, &picker_query);
-
-                let app_ps = app.clone();
-                let pid_ps = pl.id.clone();
-                let pl_list_c = picker_list.clone();
-                search.connect_changed(move |ent| {
-                    let q = ent.text().to_string();
-                    app_ps.borrow_mut().playlists_tab.picker_query = q.clone();
-                    let (cur_pl, songs) = {
-                        let a = app_ps.borrow();
-                        (
-                            a.routines.playlist_store.get(&pid_ps).cloned(),
-                            a.catalog.list_repertoire_songs(),
-                        )
-                    };
-                    if let Some(p) = cur_pl {
-                        populate_picker_rows(&app_ps, &pl_list_c, &p, &songs, &q);
-                    }
-                });
-
-                let pscroll = ScrolledWindow::new();
-                pscroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-                pscroll.set_propagate_natural_height(true);
-                pscroll.set_max_content_height(140);
-                pscroll.set_child(Some(&picker_list));
-
-                picker_box.append(&search);
-                picker_box.append(&pscroll);
-                body.append(&picker_box);
-            }
+            body.append(&add_song_btn);
 
             card.append(&body);
         }
@@ -527,8 +553,90 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
     }
 }
 
+/// Push an in-drawer `SheetFrame` view for adding Songs to a Playlist (no nested scrollbars).
+fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
+    let (sheet, pl, catalog_songs, initial_query, ctx) = {
+        let mut a = app.borrow_mut();
+        let Some(sheet) = a.songs_sheet.clone() else {
+            return;
+        };
+        let Some(pl) = a.routines.playlist_store.get(playlist_id).cloned() else {
+            return;
+        };
+        a.playlists_tab.picker_query.clear();
+        (
+            sheet,
+            pl,
+            a.catalog.list_repertoire_songs(),
+            String::new(),
+            a.kit_ctx(),
+        )
+    };
+
+    let view = gtk4::Box::new(Orientation::Vertical, 6);
+
+    let search = Entry::new();
+    search.set_placeholder_text(Some("Filter songs to add…"));
+    kit::add_class(&search, kit::UiClass::Input);
+    search.set_text(&initial_query);
+    view.append(&search);
+
+    let list_box = gtk4::Box::new(Orientation::Vertical, 4);
+    populate_picker_rows(app, &ctx, &list_box, &pl, &catalog_songs, &initial_query);
+    view.append(&list_box);
+
+    let done_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    done_row.set_halign(Align::End);
+    let done_btn = kit::action_btn("Done", None, kit::ButtonVariant::Primary, None, &ctx);
+    done_btn.set_focusable(false);
+    done_btn.set_focus_on_click(false);
+    let app_done = app.clone();
+    done_btn.connect_clicked(move |_| {
+        pop_songs_sheet_view(&app_done);
+    });
+    done_row.append(&done_btn);
+    view.append(&done_row);
+
+    let app_ps = app.clone();
+    let pid_ps = pl.id.clone();
+    let list_c = list_box.clone();
+    let ctx_c = ctx.clone();
+    search.connect_changed(move |ent| {
+        let q = ent.text().to_string();
+        app_ps.borrow_mut().playlists_tab.picker_query = q.clone();
+        let (cur_pl, songs) = {
+            let a = app_ps.borrow();
+            (
+                a.routines.playlist_store.get(&pid_ps).cloned(),
+                a.catalog.list_repertoire_songs(),
+            )
+        };
+        if let Some(p) = cur_pl {
+            populate_picker_rows(&app_ps, &ctx_c, &list_c, &p, &songs, &q);
+        }
+    });
+
+    // If the user pops via SheetFrame's built-in Back button, restore the footer & refresh.
+    let app_unmap = app.clone();
+    let sheet_unmap = sheet.clone();
+    view.connect_unmap(move |_| {
+        let app_i = app_unmap.clone();
+        let sheet_i = sheet_unmap.clone();
+        glib::idle_add_local_once(move || {
+            if sheet_i.push_depth() == 0 {
+                sheet_i.set_footer_visible(true);
+                rebuild_playlists_tab(&app_i);
+            }
+        });
+    });
+
+    sheet.set_footer_visible(false);
+    sheet.push_view(&pl.name, &view);
+}
+
 fn populate_picker_rows(
     app: &Rc<RefCell<App>>,
+    ctx: &kit::UiKitContext,
     container: &gtk4::Box,
     pl: &Playlist,
     catalog_songs: &[RepertoireSongSource],
@@ -538,14 +646,15 @@ fn populate_picker_rows(
     let filtered = filter_catalog_songs_for_picker(catalog_songs, query);
     if filtered.is_empty() {
         let lbl = Label::new(Some("No matching songs"));
-        lbl.add_css_class("preset-hint");
+        kit::add_class(&lbl, kit::UiClass::EmptyState);
         container.append(&lbl);
         return;
     }
     for s in filtered {
         let dup = count_slug_in_playlist(pl, &s.slug);
         let btn = Button::new();
-        btn.add_css_class("pl-picker-row");
+        kit::add_class(&btn, kit::UiClass::BtnCardRow);
+        kit::set_state(&btn, kit::UiState::Selected, dup > 0);
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
         let row = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -555,15 +664,20 @@ fn populate_picker_rows(
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        tl.add_css_class("pl-song-title");
+        kit::add_class(&tl, kit::UiClass::TextBody);
         let dur = Label::new(Some(&format_duration_mmss(s.duration)));
-        dur.add_css_class("pl-meta-lbl");
-        let badge = Label::new(Some(&playlist_picker_duplicate_badge(dup)));
-        badge.add_css_class(if dup > 0 {
-            "pl-dup-badge-on"
-        } else {
-            "pl-dup-badge"
-        });
+        kit::add_class(&dur, kit::UiClass::TextMono);
+        kit::add_class(&dur, kit::UiClass::TextMuted);
+        let badge = kit::pill_label(
+            &playlist_picker_duplicate_badge(dup),
+            if dup > 0 {
+                kit::Tone::Accent
+            } else {
+                kit::Tone::Neutral
+            },
+            None,
+            ctx,
+        );
         row.append(&tl);
         row.append(&dur);
         row.append(&badge);
@@ -572,10 +686,23 @@ fn populate_picker_rows(
         let app_ap = app.clone();
         let pid_ap = pl.id.clone();
         let slug_ap = s.slug.clone();
+        let cont_c = container.clone();
+        let ctx_c = ctx.clone();
         btn.connect_clicked(move |_| {
             mutate_playlist_and_sync(&app_ap, &pid_ap, |store| {
                 store.append_song(&pid_ap, &slug_ap);
             });
+            let (cur_pl, songs, q) = {
+                let a = app_ap.borrow();
+                (
+                    a.routines.playlist_store.get(&pid_ap).cloned(),
+                    a.catalog.list_repertoire_songs(),
+                    a.playlists_tab.picker_query.clone(),
+                )
+            };
+            if let Some(p) = cur_pl {
+                populate_picker_rows(&app_ap, &ctx_c, &cont_c, &p, &songs, &q);
+            }
         });
         container.append(&btn);
     }
@@ -645,10 +772,10 @@ mod tests {
 
     #[test]
     fn duplicate_badge_reflects_occurrence_count() {
-        assert_eq!(playlist_picker_duplicate_badge(0), "+");
-        assert_eq!(playlist_picker_duplicate_badge(1), "✓");
-        assert_eq!(playlist_picker_duplicate_badge(2), "✓ 2");
-        assert_eq!(playlist_picker_duplicate_badge(5), "✓ 5");
+        assert_eq!(playlist_picker_duplicate_badge(0), "Add");
+        assert_eq!(playlist_picker_duplicate_badge(1), "Added");
+        assert_eq!(playlist_picker_duplicate_badge(2), "Added (2)");
+        assert_eq!(playlist_picker_duplicate_badge(5), "Added (5)");
     }
 
     #[test]

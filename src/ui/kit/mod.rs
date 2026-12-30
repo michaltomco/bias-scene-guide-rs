@@ -7,7 +7,8 @@ mod switch;
 #[allow(unused_imports)] // Re-exported kit API consumed by Ticket #151 and Phase 2 migrations.
 pub use buttons::{
     CONFIRM_REVERT_MS, ConfirmButton, IconButton, PopoverFrame, SegmentedGroup, action_btn,
-    confirm_btn, icon_btn, pill_label, popover_frame, section_header, segmented_group, toggle_btn,
+    confirm_btn, icon_btn, pill_label, popover_frame, section_header, segmented_group,
+    set_button_label, toggle_btn,
 };
 #[allow(unused_imports)]
 pub use classes::{

@@ -280,11 +280,15 @@ pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFol
         let mut a = app.borrow_mut();
         a.rec_anim_active = false;
         a.rec_tab_parts_open = false;
+        a.rec_ui.scene_picker_open = false;
         if let Some(ref d) = a.rec_drawer {
             d.set_visible(false);
         }
         if let Some(ref pb) = a.rec_tab_parts_box {
             pb.set_visible(false);
+        }
+        if let Some(ref spb) = a.rec_ui.scene_picker_box {
+            spb.set_visible(false);
         }
         refresh_rec_btn(&a);
         drop(a);

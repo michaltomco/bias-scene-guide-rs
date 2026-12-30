@@ -28,6 +28,19 @@ pub(super) fn selected_saved_loop(a: &App) -> Option<&SavedLoop> {
     a.saved_loops.iter().find(|l| l.id == id)
 }
 
+pub(super) fn loop_mastery_display(
+    mastery: crate::song_catalog::MasteryState,
+    best_clean_speed_pct: Option<u16>,
+) -> (kit::Tone, Option<String>) {
+    let tone = match mastery {
+        crate::song_catalog::MasteryState::Learned => kit::Tone::Ok,
+        crate::song_catalog::MasteryState::InProgress => kit::Tone::Warn,
+        crate::song_catalog::MasteryState::NotStarted => kit::Tone::Neutral,
+    };
+    let speed_badge = best_clean_speed_pct.map(|pct| format!("{pct}%"));
+    (tone, speed_badge)
+}
+
 pub(super) fn update_loop_controls(a: &App) {
     let in_lick = a.licks.in_lick_mode();
     let dur = if a.pb().duration_s > 0.0 {
@@ -48,19 +61,10 @@ pub(super) fn update_loop_controls(a: &App) {
     }
     if let Some(ref w) = a.loop_add_btn {
         w.set_visible(!in_lick);
-        w.set_label("+");
         let has_score = a.tabs_session.has_score();
         w.set_sensitive(has_score);
-        w.set_tooltip_text(Some(if has_score {
-            "Click start and end bars on the tab"
-        } else {
-            "Load a song to create loops"
-        }));
     }
     if let Some(ref w) = a.loop_ab_bar {
-        w.set_visible(in_lick);
-    }
-    if let Some(ref w) = a.licks.looper_ab_row {
         w.set_visible(in_lick);
     }
     if let Some(ref w) = a.licks.looper_hint_lbl {
@@ -74,19 +78,11 @@ pub(super) fn update_loop_controls(a: &App) {
         let (start_v, end_v) = ab.unwrap_or((mark_a.unwrap_or(0.0), dur));
         if let Some(ref la) = a.loop_start_lbl {
             la.set_text(&fmt_time_cs(start_v));
-            if has_ab || mark_a.is_some() {
-                la.remove_css_class("dim");
-            } else {
-                la.add_css_class("dim");
-            }
+            kit::set_state(la, kit::UiState::Muted, !(has_ab || mark_a.is_some()));
         }
         if let Some(ref lb) = a.loop_end_lbl {
             lb.set_text(&fmt_time_cs(end_v));
-            if has_ab {
-                lb.remove_css_class("dim");
-            } else {
-                lb.add_css_class("dim");
-            }
+            kit::set_state(lb, kit::UiState::Muted, !has_ab);
         }
         for b in [
             &a.loop_start_minus_btn,
@@ -115,11 +111,7 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
     let pct = (clamped * 100.0).round();
     let speed_active = a.pb().loop_enabled || in_lick;
     if let Some(ref row) = a.loop_speed_row {
-        if speed_active {
-            row.remove_css_class("dim");
-        } else {
-            row.add_css_class("dim");
-        }
+        kit::set_state(row, kit::UiState::Muted, !speed_active);
     }
     if let Some(ref sc) = a.loop_speed_scale {
         a.syncing_loop_speed.set(true);
@@ -128,12 +120,12 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
         a.syncing_loop_speed.set(false);
     }
     if let Some(ref btn) = a.loop_speed_reset_btn {
-        btn.set_label(&format!("{}%", pct as i32));
-        if speed_active && (clamped - crate::mpv::DEFAULT_SPEED).abs() > 0.001 {
-            btn.add_css_class("speed-active");
-        } else {
-            btn.remove_css_class("speed-active");
-        }
+        kit::set_button_label(btn, &format!("{}%", pct as i32));
+        kit::set_state(
+            btn,
+            kit::UiState::Active,
+            speed_active && (clamped - crate::mpv::DEFAULT_SPEED).abs() > 0.001,
+        );
     }
 }
 
@@ -158,11 +150,11 @@ pub(super) fn refresh_count_in_badge(a: &App) {
             if lbl.text().as_str() != txt {
                 lbl.set_text(&txt);
             }
-            if st.mode == metronome::LoopCountInMode::PreRoll {
-                lbl.add_css_class("count-in-preroll");
-            } else {
-                lbl.remove_css_class("count-in-preroll");
-            }
+            kit::set_state(
+                lbl,
+                kit::UiState::Warn,
+                st.mode == metronome::LoopCountInMode::PreRoll,
+            );
             if !lbl.is_visible() {
                 lbl.set_visible(true);
             }
@@ -606,7 +598,7 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
         .tabs_session
         .loop_pick_ui_state(a.pb().loop_range.is_some());
     if let Some(ref b) = a.tab_loop_btn {
-        b.set_label(&ui.label);
+        kit::set_button_label(b, &ui.label);
         b.set_visible(ui.pick_mode);
         kit::set_state(b, kit::UiState::Active, ui.active);
     }
@@ -649,7 +641,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
         update_loop_controls(&a);
         return;
     }
-    let (rows_box, loops, selected_id, loop_enabled, editing_id, tab_grid) = {
+    let (rows_box, loops, selected_id, loop_enabled, editing_id, tab_grid, ctx) = {
         let mut a = app.borrow_mut();
         let Some(rb) = a.loop_rows_box.clone() else {
             return;
@@ -667,6 +659,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             a.pb().loop_enabled,
             a.editing_loop_id.clone(),
             tg,
+            a.kit_ctx(),
         )
     };
     app.borrow_mut().editing_loop_entry = None;
@@ -677,21 +670,19 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
             .xalign(0.5)
             .hexpand(true)
             .build();
-        empty.add_css_class("edit-empty");
+        kit::add_class(&empty, kit::UiClass::EmptyState);
         rows_box.append(&empty);
     } else {
         for item in &loops {
             let is_active = loop_enabled && selected_id.as_deref() == Some(item.id.as_str());
             let is_editing = editing_id.as_deref() == Some(item.id.as_str());
             let rb = gtk4::Box::new(Orientation::Horizontal, 4);
-            rb.add_css_class("loop-row-box");
-            if is_active {
-                rb.add_css_class("in-loop");
-            }
+            kit::add_class(&rb, kit::UiClass::ListRow);
+            kit::set_state(&rb, kit::UiState::Selected, is_active);
 
             if is_editing {
                 let ent = Entry::new();
-                ent.add_css_class("loop-rename-entry");
+                kit::add_class(&ent, kit::UiClass::Input);
                 ent.set_hexpand(true);
                 ent.set_text(&item.label);
                 let id_a = item.id.clone();
@@ -727,26 +718,61 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                     ent_g.select_region(0, -1);
                 });
             } else {
+                let (tone, best_pct_badge) =
+                    loop_mastery_display(item.mastery, item.best_clean_speed_pct);
                 let sel_btn = Button::new();
-                sel_btn.add_css_class("loop-select-btn");
+                kit::add_class(&sel_btn, kit::UiClass::BtnGhost);
                 sel_btn.set_hexpand(true);
                 sel_btn.set_focusable(false);
                 sel_btn.set_focus_on_click(false);
                 let inner = gtk4::Box::new(Orientation::Horizontal, 6);
+                inner.set_valign(Align::Center);
+
+                // Read-only Mastery State dot
+                let mdot = DrawingArea::new();
+                mdot.set_content_width(8);
+                mdot.set_content_height(8);
+                mdot.set_valign(Align::Center);
+                let mastery = item.mastery;
+                let app_md = app.clone();
+                mdot.set_draw_func(move |_da, cr, w, h| {
+                    let pal = app_md.borrow().theme_registry.palette();
+                    let col = match mastery {
+                        crate::song_catalog::MasteryState::Learned => pal.sem_green,
+                        crate::song_catalog::MasteryState::InProgress => pal.sem_amber,
+                        crate::song_catalog::MasteryState::NotStarted => pal.border_strong,
+                    };
+                    let cx = w as f64 * 0.5;
+                    let cy = h as f64 * 0.5;
+                    let r = (w.min(h) as f64 * 0.5) - 0.5;
+                    kit::cairo_set_color(cr, col, 1.0);
+                    cr.arc(cx, cy, r, 0.0, 2.0 * PI);
+                    let _ = cr.fill();
+                });
+                ctx.registry.register_area(&mdot);
+                inner.append(&mdot);
+
                 let name_lbl = Label::builder()
                     .label(&item.label)
                     .xalign(0.0)
                     .hexpand(true)
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
                     .build();
-                name_lbl.add_css_class("loop-name");
+                kit::add_class(&name_lbl, kit::UiClass::TextBody);
+                inner.append(&name_lbl);
+
+                if let Some(pct_txt) = best_pct_badge {
+                    let pill = kit::pill_label(&pct_txt, tone, None, &ctx);
+                    inner.append(&pill);
+                }
+
                 let (res_s, res_e) = metronome::resolve_saved_loop_bounds(item, tab_grid.as_ref());
                 let time_lbl = Label::builder()
                     .label(format!("{}–{}", fmt_time(res_s), fmt_time(res_e)))
                     .xalign(1.0)
                     .build();
-                time_lbl.add_css_class("loop-time-meta");
-                inner.append(&name_lbl);
+                kit::add_class(&time_lbl, kit::UiClass::TextMono);
+                kit::add_class(&time_lbl, kit::UiClass::TextMuted);
                 inner.append(&time_lbl);
                 sel_btn.set_child(Some(&inner));
                 let id_s = item.id.clone();
@@ -756,11 +782,19 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 });
                 rb.append(&sel_btn);
 
-                let ctx = app.borrow().kit_ctx();
-                let ren_btn = Button::new();
-                ren_btn.add_css_class("loop-rename-btn");
-                let ren_ic = kit::IconView::new(icons::UiIcon::Edit, 13, &ctx.registry);
-                ren_btn.set_child(Some(&ren_ic.area));
+                let ren_ib = kit::icon_btn(
+                    icons::UiIcon::Edit,
+                    kit::ButtonVariant::FlatIcon,
+                    kit::HelpSpec {
+                        title: "Rename loop",
+                        shortcut: None,
+                        body: None,
+                    },
+                    &ctx,
+                );
+                let ren_btn = ren_ib.button;
+                kit::set_state(&ren_btn, kit::UiState::Compact, true);
+                ren_btn.set_valign(Align::Center);
                 ren_btn.set_focusable(false);
                 ren_btn.set_focus_on_click(false);
                 let id_r = item.id.clone();
@@ -772,12 +806,23 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                 rb.append(&ren_btn);
             }
 
-            let del_btn = Button::with_label("×");
-            del_btn.add_css_class("edit-del");
-            del_btn.set_focusable(false);
-            del_btn.set_focus_on_click(false);
             let id_d = item.id.clone();
             let app_d = app.clone();
+            let del_ib = kit::icon_btn(
+                icons::UiIcon::Trash,
+                kit::ButtonVariant::FlatIcon,
+                kit::HelpSpec {
+                    title: "Delete loop",
+                    shortcut: None,
+                    body: None,
+                },
+                &ctx,
+            );
+            let del_btn = del_ib.button;
+            kit::set_state(&del_btn, kit::UiState::Compact, true);
+            del_btn.set_valign(Align::Center);
+            del_btn.set_focusable(false);
+            del_btn.set_focus_on_click(false);
             del_btn.connect_clicked(move |_| {
                 delete_saved_loop(&app_d, &id_d);
             });
@@ -789,18 +834,28 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
 
 pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     // Floating Looper dropdown (anchored below loop_btn via card_overlay)
-    let loop_drawer = gtk4::Box::new(Orientation::Vertical, 6);
-    loop_drawer.add_css_class("loop-drawer");
+    let frame = kit::popover_frame(DropdownAlign::Start, ToolbarDropdown::Looper.spec().width);
+    let loop_drawer = frame.root.clone();
     loop_drawer.set_visible(false);
     wire_toolbar_dropdown_motion(app, ToolbarDropdown::Looper, loop_btn, &loop_drawer);
+    let ctx = app.borrow().kit_ctx();
 
+    // Zone 1: Speed slider, compact -/+ steppers, and clickable 100% reset
     let loop_speed_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    loop_speed_row.add_css_class("loop-speed-row");
+    kit::add_class(&loop_speed_row, kit::UiClass::Card);
     loop_speed_row.set_valign(Align::Center);
-    let sp_minus = Button::with_label("−");
-    sp_minus.add_css_class("loop-nudge");
-    sp_minus.set_halign(Align::Center);
-    sp_minus.set_valign(Align::Center);
+    let sp_minus_ib = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Decrease loop speed",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let sp_minus = sp_minus_ib.button;
+    kit::set_state(&sp_minus, kit::UiState::Compact, true);
     sp_minus.set_focusable(false);
     sp_minus.set_focus_on_click(false);
     let app_spm = app.clone();
@@ -814,7 +869,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         crate::mpv::MAX_SPEED * 100.0,
         LOOP_SPEED_STEP_PCT,
     );
-    loop_speed_scale.add_css_class("vol-scale");
+    kit::add_class(&loop_speed_scale, kit::UiClass::Slider);
     loop_speed_scale.set_hexpand(true);
     loop_speed_scale.set_valign(Align::Center);
     loop_speed_scale.set_draw_value(false);
@@ -842,10 +897,18 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
             refresh_loop_speed_widgets(&a);
         }
     });
-    let sp_plus = Button::with_label("+");
-    sp_plus.add_css_class("loop-nudge");
-    sp_plus.set_halign(Align::Center);
-    sp_plus.set_valign(Align::Center);
+    let sp_plus_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Increase loop speed",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let sp_plus = sp_plus_ib.button;
+    kit::set_state(&sp_plus, kit::UiState::Compact, true);
     sp_plus.set_focusable(false);
     sp_plus.set_focus_on_click(false);
     let app_spp = app.clone();
@@ -853,8 +916,17 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         let next = app_spp.borrow().pb().loop_speed + LOOP_SPEED_STEP_PCT / 100.0;
         set_loop_speed_with_source(&app_spp, next, SpeedChangeSource::StepButton);
     });
-    let loop_speed_reset_btn = Button::with_label("100%");
-    loop_speed_reset_btn.add_css_class("loop-speed-val");
+    let loop_speed_reset_btn = kit::action_btn(
+        "100%",
+        None,
+        kit::ButtonVariant::Action,
+        Some(kit::HelpSpec {
+            title: "Reset speed",
+            shortcut: None,
+            body: Some("Return playback speed to 100%"),
+        }),
+        &ctx,
+    );
     loop_speed_reset_btn.set_focusable(false);
     loop_speed_reset_btn.set_focus_on_click(false);
     let app_spr = app.clone();
@@ -869,16 +941,25 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_speed_row.append(&loop_speed_scale);
     loop_speed_row.append(&sp_plus);
     loop_speed_row.append(&loop_speed_reset_btn);
-    loop_drawer.append(&loop_speed_row);
+    frame.zone_1.append(&loop_speed_row);
 
+    // Zone 2: Saved loops (Song mode) or ephemeral A-B nudgers (Lick mode)
     let ab_bar = gtk4::Box::new(Orientation::Horizontal, 6);
     ab_bar.set_valign(Align::Center);
     let ra_box = gtk4::Box::new(Orientation::Horizontal, 3);
     ra_box.set_hexpand(true);
-    let am = Button::with_label("−");
-    am.add_css_class("loop-nudge");
-    am.set_halign(Align::Center);
-    am.set_valign(Align::Center);
+    let am_ib = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge start earlier",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let am = am_ib.button;
+    kit::set_state(&am, kit::UiState::Compact, true);
     am.set_focusable(false);
     am.set_focus_on_click(false);
     let loop_start_lbl = Label::builder()
@@ -886,11 +967,20 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         .xalign(0.5)
         .hexpand(true)
         .build();
-    loop_start_lbl.add_css_class("loop-time-val");
-    let ap = Button::with_label("+");
-    ap.add_css_class("loop-nudge");
-    ap.set_halign(Align::Center);
-    ap.set_valign(Align::Center);
+    kit::add_class(&loop_start_lbl, kit::UiClass::Badge);
+    kit::add_class(&loop_start_lbl, kit::UiClass::TextMono);
+    let ap_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge start later",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let ap = ap_ib.button;
+    kit::set_state(&ap, kit::UiState::Compact, true);
     ap.set_focusable(false);
     ap.set_focus_on_click(false);
     ra_box.append(&am);
@@ -898,14 +988,22 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     ra_box.append(&ap);
 
     let dash = Label::builder().label("–").valign(Align::Center).build();
-    dash.add_css_class("loop-dash");
+    kit::add_class(&dash, kit::UiClass::TextMuted);
 
     let rb_box = gtk4::Box::new(Orientation::Horizontal, 3);
     rb_box.set_hexpand(true);
-    let bm = Button::with_label("−");
-    bm.add_css_class("loop-nudge");
-    bm.set_halign(Align::Center);
-    bm.set_valign(Align::Center);
+    let bm_ib = kit::icon_btn(
+        icons::UiIcon::Minus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge end earlier",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let bm = bm_ib.button;
+    kit::set_state(&bm, kit::UiState::Compact, true);
     bm.set_focusable(false);
     bm.set_focus_on_click(false);
     let loop_end_lbl = Label::builder()
@@ -913,11 +1011,20 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         .xalign(0.5)
         .hexpand(true)
         .build();
-    loop_end_lbl.add_css_class("loop-time-val");
-    let bp = Button::with_label("+");
-    bp.add_css_class("loop-nudge");
-    bp.set_halign(Align::Center);
-    bp.set_valign(Align::Center);
+    kit::add_class(&loop_end_lbl, kit::UiClass::Badge);
+    kit::add_class(&loop_end_lbl, kit::UiClass::TextMono);
+    let bp_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        kit::HelpSpec {
+            title: "Nudge end later",
+            shortcut: None,
+            body: None,
+        },
+        &ctx,
+    );
+    let bp = bp_ib.button;
+    kit::set_state(&bp, kit::UiState::Compact, true);
     bp.set_focusable(false);
     bp.set_focus_on_click(false);
     rb_box.append(&bm);
@@ -950,27 +1057,17 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
         );
     }
 
-    // Lick Mode ephemeral session-only A-B loop controls (shown instead of Song Loops in Lick Mode)
-    let looper_lick_ab_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    looper_lick_ab_row.set_homogeneous(true);
-    looper_lick_ab_row.set_visible(false);
-    let (looper_set_a_btn, looper_set_b_btn, looper_clear_ab_btn) = build_lick_ab_buttons(app);
-    looper_lick_ab_row.append(&looper_set_a_btn);
-    looper_lick_ab_row.append(&looper_set_b_btn);
-    looper_lick_ab_row.append(&looper_clear_ab_btn);
-    loop_drawer.append(&looper_lick_ab_row);
-
+    // Lick Mode ephemeral hint (Set A / Set B / Clear live in Row 1 Lick strip only)
     let looper_lick_hint_lbl = Label::builder()
         .label("Full-Lick repeat (session-only A–B)")
         .xalign(0.5)
         .wrap(true)
         .build();
-    looper_lick_hint_lbl.add_css_class("edit-empty");
+    kit::add_class(&looper_lick_hint_lbl, kit::UiClass::EmptyState);
     looper_lick_hint_lbl.set_visible(false);
-    loop_drawer.append(&looper_lick_hint_lbl);
+    frame.zone_2.append(&looper_lick_hint_lbl);
 
     let loop_scroll = ScrolledWindow::new();
-    loop_scroll.add_css_class("edit-scroll");
     loop_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     loop_scroll.set_overlay_scrolling(true);
     loop_scroll.set_kinetic_scrolling(false);
@@ -982,10 +1079,21 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     let loop_rows_box = gtk4::Box::new(Orientation::Vertical, 4);
     loop_rows_box.set_margin_end(8);
     loop_scroll.set_child(Some(&loop_rows_box));
-    loop_drawer.append(&loop_scroll);
+    frame.zone_2.append(&loop_scroll);
 
-    let loop_add_btn = Button::with_label("+");
-    loop_add_btn.add_css_class("edit-add");
+    let loop_add_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::Action,
+        kit::HelpSpec {
+            title: "Add loop from tabs",
+            shortcut: None,
+            body: Some("Select start and end bars on the tab to save a loop"),
+        },
+        &ctx,
+    );
+    let loop_add_btn = loop_add_ib.button;
+    loop_add_btn.set_hexpand(true);
+    loop_add_btn.set_halign(Align::Fill);
     loop_add_btn.set_focusable(false);
     loop_add_btn.set_focus_on_click(false);
     let app_la = app.clone();
@@ -1010,9 +1118,9 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
             set_toolbar_dropdown_open(&app_la, ToolbarDropdown::Looper, false);
         }
     });
-    loop_drawer.append(&loop_add_btn);
+    frame.zone_2.append(&loop_add_btn);
 
-    loop_drawer.append(&ab_bar);
+    frame.zone_2.append(&ab_bar);
 
     let mut a = app.borrow_mut();
     a.loop_drawer = Some(loop_drawer);
@@ -1030,10 +1138,6 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     a.loop_end_plus_btn = Some(bp);
     a.loop_add_btn = Some(loop_add_btn);
     a.loop_ab_bar = Some(ab_bar);
-    a.licks.looper_ab_row = Some(looper_lick_ab_row);
-    a.licks.looper_set_a_btn = Some(looper_set_a_btn);
-    a.licks.looper_set_b_btn = Some(looper_set_b_btn);
-    a.licks.looper_clear_ab_btn = Some(looper_clear_ab_btn);
     a.licks.looper_hint_lbl = Some(looper_lick_hint_lbl);
 }
 
@@ -1144,5 +1248,21 @@ mod tests {
         assert!((fb_nudged.end_s - 2.5).abs() < 1e-6);
         assert_eq!(fb_nudged.start_coord, None);
         assert_eq!(fb_nudged.end_coord, None);
+    }
+
+    #[test]
+    fn test_loop_mastery_display_maps_states_and_best_speed() {
+        assert_eq!(
+            loop_mastery_display(crate::song_catalog::MasteryState::NotStarted, None),
+            (kit::Tone::Neutral, None)
+        );
+        assert_eq!(
+            loop_mastery_display(crate::song_catalog::MasteryState::InProgress, Some(85)),
+            (kit::Tone::Warn, Some("85%".to_string()))
+        );
+        assert_eq!(
+            loop_mastery_display(crate::song_catalog::MasteryState::Learned, Some(100)),
+            (kit::Tone::Ok, Some("100%".to_string()))
+        );
     }
 }

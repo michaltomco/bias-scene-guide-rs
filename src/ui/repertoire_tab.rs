@@ -5,7 +5,7 @@ use crate::repertoire::{
 };
 use crate::song_catalog::MasteryState;
 
-/// Active tab inside the `[Song Title ▾]` floating overlay.
+/// Active tab inside the `[Song Title]` floating overlay.
 ///
 /// Defaults to [`SongsDialogTab::Catalog`] on fresh launch and stays in session
 /// memory when reopening the overlay during the same session.
@@ -19,9 +19,9 @@ pub(super) enum SongsDialogTab {
 
 #[derive(Clone, Default)]
 pub(super) struct RepertoireUiWidgets {
-    pub(super) tab_catalog_btn: Option<Button>,
-    pub(super) tab_parts_btn: Option<Button>,
-    pub(super) tab_playlists_btn: Option<Button>,
+    pub(super) tab_catalog_btn: Option<gtk4::ToggleButton>,
+    pub(super) tab_parts_btn: Option<gtk4::ToggleButton>,
+    pub(super) tab_playlists_btn: Option<gtk4::ToggleButton>,
     pub(super) catalog_pane: Option<gtk4::Box>,
     pub(super) parts_pane: Option<gtk4::Box>,
     pub(super) parts_scroll: Option<ScrolledWindow>,
@@ -34,6 +34,48 @@ pub(super) struct RepertoireUiWidgets {
 
 pub(super) const SONGS_DRAWER_MAX_W: i32 = 460;
 pub(super) const SONGS_DRAWER_SIDE_PAD: i32 = 16;
+
+const SORT_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Sort order",
+    shortcut: None,
+    body: Some("Cycle between Suggested, Weakest, and Title."),
+};
+
+const QUEUE_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Queue filtered items",
+    shortcut: None,
+    body: Some("Start an ad-hoc Practice Routine from the visible items."),
+};
+
+const ADD_SONG_ROUTINE_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Add Song to Practice Routine",
+    shortcut: None,
+    body: None,
+};
+
+const ADD_LOOP_ROUTINE_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Add Loop to Practice Routine",
+    shortcut: None,
+    body: None,
+};
+
+const LOAD_SONG_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Load Song",
+    shortcut: None,
+    body: Some("Open this Song paused and ready to play."),
+};
+
+const JUMP_LOOP_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Jump to Loop",
+    shortcut: None,
+    body: Some("Load the Song, enable the Looper, and start from this Loop."),
+};
+
+const CYCLE_MASTERY_HELP: kit::HelpSpec = kit::HelpSpec {
+    title: "Cycle Mastery State",
+    shortcut: None,
+    body: Some("Step between Not Started, In Progress, and Learned."),
+};
 
 /// Compute a drawer width that fits cleanly inside the card width at both `520px` and `1040px`
 /// without horizontal overflow.
@@ -57,6 +99,10 @@ pub(super) fn repertoire_sort_label(sort: RepertoireSort) -> &'static str {
     }
 }
 
+pub(super) fn quick_queue_label(count: usize) -> String {
+    format!("Queue ({count})")
+}
+
 pub(super) fn format_speed_pct(pct: Option<u16>) -> Option<String> {
     pct.map(|v| format!("{v}%"))
 }
@@ -76,20 +122,19 @@ pub(super) fn quick_queue_seeds(rows: &[RepertoireSongRow]) -> Vec<RepertoireQue
     build_quick_queue_seeds(rows)
 }
 
-pub(super) fn repertoire_status_pill_class(status: RepertoireStatus) -> &'static str {
+pub(super) fn repertoire_status_tone(status: RepertoireStatus) -> kit::Tone {
     match status {
-        RepertoireStatus::InProgress => "rep-pill-progress",
-        RepertoireStatus::NotStarted => "rep-pill-not-started",
-        RepertoireStatus::NoLoops => "rep-pill-no-loops",
-        RepertoireStatus::Learned => "rep-pill-learned",
+        RepertoireStatus::InProgress => kit::Tone::Accent,
+        RepertoireStatus::Learned => kit::Tone::Ok,
+        RepertoireStatus::NotStarted | RepertoireStatus::NoLoops => kit::Tone::Neutral,
     }
 }
 
-pub(super) fn mastery_pill_class(mastery: MasteryState) -> &'static str {
+pub(super) fn mastery_tone(mastery: MasteryState) -> kit::Tone {
     match mastery {
-        MasteryState::NotStarted => "rep-pill-not-started",
-        MasteryState::InProgress => "rep-pill-progress",
-        MasteryState::Learned => "rep-pill-learned",
+        MasteryState::NotStarted => kit::Tone::Neutral,
+        MasteryState::InProgress => kit::Tone::Accent,
+        MasteryState::Learned => kit::Tone::Ok,
     }
 }
 
@@ -124,49 +169,33 @@ pub(super) fn plan_jump_to_loop(
     }
 }
 
-/// Draw an upward-triangle-over-line (`⏏`) icon for loading a 0-loop Song paused.
-fn draw_load_song_icon(cr: &gtk4::cairo::Context, w: f64, h: f64) {
-    let cx = w * 0.5;
-    let cy = h * 0.5;
-    cr.set_source_rgba(0.08, 0.06, 0.02, 1.0);
-    // Upward triangle
-    cr.move_to(cx, cy - 4.5);
-    cr.line_to(cx - 4.5, cy + 1.0);
-    cr.line_to(cx + 4.5, cy + 1.0);
-    cr.close_path();
-    let _ = cr.fill();
-    // Horizontal bar beneath
-    cr.rectangle(cx - 4.5, cy + 2.8, 9.0, 1.8);
-    let _ = cr.fill();
-}
-
-/// Draw a compact right-pointing play triangle (`▶`) for jumping to a Loop.
-fn draw_jump_loop_icon(cr: &gtk4::cairo::Context, w: f64, h: f64) {
-    let cx = w * 0.5;
-    let cy = h * 0.5;
-    cr.set_source_rgba(0.08, 0.06, 0.02, 1.0);
-    cr.move_to(cx - 3.5, cy - 4.5);
-    cr.line_to(cx + 4.5, cy);
-    cr.line_to(cx - 3.5, cy + 4.5);
-    cr.close_path();
-    let _ = cr.fill();
-}
-
-/// Build the segmented `Catalog | Parts | Playlists (N)` tab strip at the top of `songs_drawer`.
-pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Button, Button, Button) {
+/// Build the segmented `Catalog | Repertoire | Playlists (N)` tab strip at the top of `songs_drawer`.
+pub(super) fn build_songs_tab_strip(
+    app: &Rc<RefCell<App>>,
+) -> (
+    gtk4::Box,
+    gtk4::ToggleButton,
+    gtk4::ToggleButton,
+    gtk4::ToggleButton,
+) {
+    let ctx = app.borrow().kit_ctx();
     let strip = gtk4::Box::new(Orientation::Horizontal, 4);
-    strip.add_css_class("rep-tab-strip");
     strip.set_hexpand(true);
 
     let seg = gtk4::Box::new(Orientation::Horizontal, 2);
-    seg.add_css_class("practice-seg-group");
+    kit::add_class(&seg, kit::UiClass::SegmentedWell);
     seg.set_hexpand(true);
     seg.set_homogeneous(true);
 
-    let catalog_btn = Button::with_label("Catalog");
-    catalog_btn.add_css_class("practice-seg-btn");
-    catalog_btn.add_css_class("rep-tab-btn");
-    catalog_btn.add_css_class("seg-on");
+    let catalog_btn = kit::toggle_btn(
+        Some("Catalog"),
+        None,
+        kit::ButtonVariant::Segmented,
+        None,
+        &ctx,
+    );
+    catalog_btn.set_active(true);
+    kit::set_state(&catalog_btn, kit::UiState::Active, true);
     catalog_btn.set_focusable(false);
     catalog_btn.set_focus_on_click(false);
     let app_cat = app.clone();
@@ -174,9 +203,14 @@ pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Butto
         set_songs_dialog_tab(&app_cat, SongsDialogTab::Catalog);
     });
 
-    let parts_btn = Button::with_label("Parts");
-    parts_btn.add_css_class("practice-seg-btn");
-    parts_btn.add_css_class("rep-tab-btn");
+    let parts_btn = kit::toggle_btn(
+        Some("Repertoire"),
+        None,
+        kit::ButtonVariant::Segmented,
+        None,
+        &ctx,
+    );
+    parts_btn.set_group(Some(&catalog_btn));
     parts_btn.set_focusable(false);
     parts_btn.set_focus_on_click(false);
     let app_parts = app.clone();
@@ -184,9 +218,14 @@ pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Butto
         set_songs_dialog_tab(&app_parts, SongsDialogTab::Parts);
     });
 
-    let playlists_btn = Button::with_label("Playlists (0)");
-    playlists_btn.add_css_class("practice-seg-btn");
-    playlists_btn.add_css_class("rep-tab-btn");
+    let playlists_btn = kit::toggle_btn(
+        Some("Playlists (0)"),
+        None,
+        kit::ButtonVariant::Segmented,
+        None,
+        &ctx,
+    );
+    playlists_btn.set_group(Some(&catalog_btn));
     playlists_btn.set_focusable(false);
     playlists_btn.set_focus_on_click(false);
     let app_pl = app.clone();
@@ -198,15 +237,6 @@ pub(super) fn build_songs_tab_strip(app: &Rc<RefCell<App>>) -> (gtk4::Box, Butto
     seg.append(&parts_btn);
     seg.append(&playlists_btn);
     strip.append(&seg);
-
-    let close_btn = Button::with_label("×");
-    close_btn.add_css_class("edit-del");
-    close_btn.set_focusable(false);
-    close_btn.set_focus_on_click(false);
-    close_btn.set_tooltip_text(Some("Close"));
-    let app_cl = app.clone();
-    close_btn.connect_clicked(move |_| set_songs_open(&app_cl, false));
-    strip.append(&close_btn);
 
     (strip, catalog_btn, parts_btn, playlists_btn)
 }
@@ -221,20 +251,17 @@ pub(super) struct PartsPaneWidgets {
     pub(super) error_lbl: Label,
 }
 
-/// Build the `Parts` (Repertoire overview) pane placed inside `songs_drawer`.
+/// Build the `Repertoire` overview pane placed inside `songs_drawer`.
 pub(super) fn build_parts_pane(
     app: &Rc<RefCell<App>>,
     initial_sort: RepertoireSort,
 ) -> PartsPaneWidgets {
+    let ctx = app.borrow().kit_ctx();
     let pane = gtk4::Box::new(Orientation::Vertical, 6);
-    pane.add_css_class("rep-pane");
     pane.set_visible(false);
 
-    let controls = gtk4::Box::new(Orientation::Horizontal, 4);
-    controls.add_css_class("rep-controls-row");
-    controls.set_hexpand(true);
-
-    let chips_box = gtk4::Box::new(Orientation::Horizontal, 3);
+    // Row 1: 4-way Mastery State filter chips (fits cleanly within 460px).
+    let chips_box = gtk4::Box::new(Orientation::Horizontal, 4);
     chips_box.set_hexpand(true);
     let filters = [
         (RepertoireFilter::All, "All"),
@@ -244,10 +271,9 @@ pub(super) fn build_parts_pane(
     ];
     let mut filter_btns = Vec::with_capacity(filters.len());
     for (filter, label) in filters {
-        let chip = Button::with_label(label);
-        chip.add_css_class("rep-chip");
+        let chip = kit::action_btn(label, None, kit::ButtonVariant::Pill, None, &ctx);
         if filter == RepertoireFilter::All {
-            chip.add_css_class("rep-chip-on");
+            kit::set_state(&chip, kit::UiState::Active, true);
         }
         chip.set_focusable(false);
         chip.set_focus_on_click(false);
@@ -262,11 +288,20 @@ pub(super) fn build_parts_pane(
         chips_box.append(&chip);
         filter_btns.push((filter, chip));
     }
-    controls.append(&chips_box);
+    pane.append(&chips_box);
 
-    let sort_btn = Button::with_label(repertoire_sort_label(initial_sort));
-    sort_btn.add_css_class("rep-sort-btn");
-    sort_btn.set_tooltip_text(Some("Cycle sort order (Suggested / Weakest / Title)"));
+    // Row 2: Sort cycle pill (left) + Queue (N) button (right).
+    let action_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    action_row.set_hexpand(true);
+
+    let sort_btn = kit::action_btn(
+        repertoire_sort_label(initial_sort),
+        None,
+        kit::ButtonVariant::Pill,
+        Some(SORT_HELP),
+        &ctx,
+    );
+    sort_btn.set_halign(Align::Start);
     sort_btn.set_focusable(false);
     sort_btn.set_focus_on_click(false);
     let app_s = app.clone();
@@ -278,16 +313,25 @@ pub(super) fn build_parts_pane(
             next
         };
         if let Some(ref btn) = app_s.borrow().repertoire_ui.sort_btn {
-            btn.set_label(repertoire_sort_label(next));
+            kit::set_button_label(btn, repertoire_sort_label(next));
         }
         schedule_prefs_save(&app_s, true);
         rebuild_parts_rows(&app_s);
     });
-    controls.append(&sort_btn);
+    action_row.append(&sort_btn);
 
-    let quick_queue_btn = Button::with_label("⚡ 0");
-    quick_queue_btn.add_css_class("rep-quick-btn");
-    quick_queue_btn.set_tooltip_text(Some("Queue filtered items into Practice Routine"));
+    let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    action_row.append(&spacer);
+
+    let quick_queue_btn = kit::action_btn(
+        &quick_queue_label(0),
+        None,
+        kit::ButtonVariant::Primary,
+        Some(QUEUE_HELP),
+        &ctx,
+    );
+    quick_queue_btn.set_halign(Align::End);
     quick_queue_btn.set_focusable(false);
     quick_queue_btn.set_focus_on_click(false);
     let app_qq = app.clone();
@@ -303,20 +347,20 @@ pub(super) fn build_parts_pane(
             start_quick_queue_from_repertoire(&app_qq, seeds);
         }
     });
-    controls.append(&quick_queue_btn);
+    action_row.append(&quick_queue_btn);
 
-    pane.append(&controls);
+    pane.append(&action_row);
 
     let error_lbl = Label::builder()
         .xalign(0.0)
         .wrap(true)
         .visible(false)
         .build();
-    error_lbl.add_css_class("rep-error-lbl");
+    kit::add_class(&error_lbl, kit::UiClass::Banner);
+    kit::set_tone(&error_lbl, kit::Tone::Danger);
     pane.append(&error_lbl);
 
     let scroll = ScrolledWindow::new();
-    scroll.add_css_class("edit-scroll");
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_overlay_scrolling(true);
     scroll.set_kinetic_scrolling(false);
@@ -359,26 +403,14 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
     let is_pl = a.songs_tab == SongsDialogTab::Playlists;
     let pl_count = a.routines.playlist_store.all().len();
     if let Some(ref btn) = a.repertoire_ui.tab_catalog_btn {
-        if is_cat {
-            btn.add_css_class("seg-on");
-        } else {
-            btn.remove_css_class("seg-on");
-        }
+        kit::set_state(btn, kit::UiState::Active, is_cat);
     }
     if let Some(ref btn) = a.repertoire_ui.tab_parts_btn {
-        if is_parts {
-            btn.add_css_class("seg-on");
-        } else {
-            btn.remove_css_class("seg-on");
-        }
+        kit::set_state(btn, kit::UiState::Active, is_parts);
     }
     if let Some(ref btn) = a.repertoire_ui.tab_playlists_btn {
-        btn.set_label(&format!("Playlists ({pl_count})"));
-        if is_pl {
-            btn.add_css_class("seg-on");
-        } else {
-            btn.remove_css_class("seg-on");
-        }
+        kit::set_button_label(btn, &format!("Playlists ({pl_count})"));
+        kit::set_state(btn, kit::UiState::Active, is_pl);
     }
     if let Some(ref pane) = a.repertoire_ui.catalog_pane {
         pane.set_visible(is_cat);
@@ -427,11 +459,11 @@ pub(super) fn reposition_songs_drawer(a: &App) {
                     .map(|l| l.is_visible())
                     .unwrap_or(false)
                 {
-                    22
+                    26
                 } else {
                     0
                 };
-                position_card_popup(a, drawer, scroll, btn, 72 + err_h);
+                position_card_popup(a, drawer, scroll, btn, 100 + err_h);
             }
         }
     }
@@ -453,7 +485,7 @@ fn set_parts_error(a: &App, msg: Option<&str>) {
 }
 
 pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
-    let (rows_box, rows, filter, sort, expanded_slug, filter_btns, sort_btn, quick_queue_btn) = {
+    let (rows_box, rows, filter, sort, expanded_slug, filter_btns, sort_btn, quick_queue_btn, ctx) = {
         let a = app.borrow();
         let Some(rb) = a.repertoire_ui.parts_rows_box.clone() else {
             return;
@@ -469,22 +501,19 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
             a.repertoire_ui.filter_btns.clone(),
             a.repertoire_ui.sort_btn.clone(),
             a.repertoire_ui.quick_queue_btn.clone(),
+            a.kit_ctx(),
         )
     };
 
     for (f, btn) in filter_btns {
-        if f == filter {
-            btn.add_css_class("rep-chip-on");
-        } else {
-            btn.remove_css_class("rep-chip-on");
-        }
+        kit::set_state(&btn, kit::UiState::Active, f == filter);
     }
     if let Some(btn) = sort_btn {
-        btn.set_label(repertoire_sort_label(sort));
+        kit::set_button_label(&btn, repertoire_sort_label(sort));
     }
     let qq_count = quick_queue_count(&rows);
     if let Some(btn) = quick_queue_btn {
-        btn.set_label(&format!("⚡ {qq_count}"));
+        kit::set_button_label(&btn, &quick_queue_label(qq_count));
         btn.set_sensitive(qq_count > 0);
     }
 
@@ -496,7 +525,7 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
             .xalign(0.5)
             .hexpand(true)
             .build();
-        empty.add_css_class("edit-empty");
+        kit::add_class(&empty, kit::UiClass::EmptyState);
         rows_box.append(&empty);
         return;
     }
@@ -504,14 +533,14 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
     for row in rows {
         let is_expanded = expanded_slug.as_deref() == Some(row.slug.as_str());
         let card = gtk4::Box::new(Orientation::Vertical, 4);
-        card.add_css_class("rep-song-card");
-        if is_expanded {
-            card.add_css_class("rep-song-card-expanded");
-        }
+        kit::add_class(&card, kit::UiClass::Accordion);
+        kit::set_state(&card, kit::UiState::Open, is_expanded);
+        card.set_margin_top(1);
+        card.set_margin_bottom(1);
 
         // Full-row clickable accordion header
         let hdr_btn = Button::new();
-        hdr_btn.add_css_class("rep-song-hdr");
+        kit::add_class(&hdr_btn, kit::UiClass::BtnGhost);
         hdr_btn.set_focusable(false);
         hdr_btn.set_focus_on_click(false);
         hdr_btn.set_hexpand(true);
@@ -519,31 +548,42 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
         let hdr_box = gtk4::Box::new(Orientation::Horizontal, 6);
         hdr_box.set_hexpand(true);
 
+        let chev = kit::IconView::new(
+            if is_expanded {
+                icons::UiIcon::ChevronDown
+            } else {
+                icons::UiIcon::ChevronRight
+            },
+            14,
+            &ctx.registry,
+        );
+        hdr_box.append(&chev.area);
+
         let title_lbl = Label::builder()
             .label(&row.title)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        title_lbl.add_css_class("rep-song-title");
+        kit::add_class(&title_lbl, kit::UiClass::TextBody);
         hdr_box.append(&title_lbl);
 
         if show_song_status_pill(row.status) {
-            let pill = Label::new(Some(row.status.label()));
-            pill.add_css_class("rep-pill");
-            pill.add_css_class(repertoire_status_pill_class(row.status));
+            let pill = kit::pill_label(
+                row.status.label(),
+                repertoire_status_tone(row.status),
+                None,
+                &ctx,
+            );
             hdr_box.append(&pill);
         }
 
         if row.total_loops > 0 {
             let frac = Label::new(Some(&format!("{}/{}", row.learned_count, row.total_loops)));
-            frac.add_css_class("rep-frac");
+            kit::add_class(&frac, kit::UiClass::TextMono);
+            kit::add_class(&frac, kit::UiClass::TextMuted);
             hdr_box.append(&frac);
         }
-
-        let chev = Label::new(Some(if is_expanded { "▴" } else { "▾" }));
-        chev.add_css_class("rep-chev");
-        hdr_box.append(&chev);
 
         hdr_btn.set_child(Some(&hdr_box));
         let slug_toggle = row.slug.clone();
@@ -559,29 +599,43 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
 
         let hdr_row = gtk4::Box::new(Orientation::Horizontal, 4);
         hdr_row.set_hexpand(true);
+        hdr_row.set_margin_start(4);
+        hdr_row.set_margin_end(4);
+        hdr_row.set_margin_top(3);
+        hdr_row.set_margin_bottom(3);
         hdr_row.append(&hdr_btn);
 
-        let song_add_btn = Button::with_label("+");
-        song_add_btn.add_css_class("rep-add-btn");
-        song_add_btn.set_tooltip_text(Some("Add Song to Practice Routine"));
-        song_add_btn.set_focusable(false);
-        song_add_btn.set_focus_on_click(false);
+        let song_add_ib = kit::icon_btn(
+            icons::UiIcon::Plus,
+            kit::ButtonVariant::FlatIcon,
+            ADD_SONG_ROUTINE_HELP,
+            &ctx,
+        );
+        song_add_ib.button.set_focusable(false);
+        song_add_ib.button.set_focus_on_click(false);
         let slug_add = row.slug.clone();
         let app_add = app.clone();
-        song_add_btn.connect_clicked(move |_| {
+        song_add_ib.button.connect_clicked(move |_| {
             quick_queue_repertoire_seed(&app_add, seed_for_song(&slug_add));
         });
-        hdr_row.append(&song_add_btn);
+        hdr_row.append(&song_add_ib.button);
 
         card.append(&hdr_row);
 
         if is_expanded {
+            let sep = gtk4::Separator::new(Orientation::Horizontal);
+            kit::add_class(&sep, kit::UiClass::Divider);
+            card.append(&sep);
+
             let sub_box = gtk4::Box::new(Orientation::Vertical, 3);
-            sub_box.add_css_class("rep-sub-list");
+            sub_box.set_margin_start(6);
+            sub_box.set_margin_end(6);
+            sub_box.set_margin_top(2);
+            sub_box.set_margin_bottom(6);
 
             if row.status == RepertoireStatus::NoLoops || row.loops.is_empty() {
                 let empty_row = gtk4::Box::new(Orientation::Horizontal, 6);
-                empty_row.add_css_class("rep-loop-row");
+                kit::add_class(&empty_row, kit::UiClass::ListRow);
 
                 let msg = Label::builder()
                     .label("No saved Loops yet")
@@ -589,32 +643,29 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
                     .hexpand(true)
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
                     .build();
-                msg.add_css_class("rep-muted-lbl");
+                kit::add_class(&msg, kit::UiClass::TextBody);
+                kit::add_class(&msg, kit::UiClass::TextMuted);
                 empty_row.append(&msg);
 
-                let load_btn = Button::new();
-                load_btn.add_css_class("rep-primary-icon-btn");
-                load_btn.set_tooltip_text(Some("Load Song"));
-                load_btn.set_focusable(false);
-                load_btn.set_focus_on_click(false);
-                let icon = DrawingArea::new();
-                icon.set_content_width(14);
-                icon.set_content_height(14);
-                icon.set_draw_func(|_da, cr, w, h| {
-                    draw_load_song_icon(cr, w as f64, h as f64);
-                });
-                load_btn.set_child(Some(&icon));
+                let load_ib = kit::icon_btn(
+                    icons::UiIcon::Folder,
+                    kit::ButtonVariant::Primary,
+                    LOAD_SONG_HELP,
+                    &ctx,
+                );
+                load_ib.button.set_focusable(false);
+                load_ib.button.set_focus_on_click(false);
                 let slug_load = row.slug.clone();
                 let app_load = app.clone();
-                load_btn.connect_clicked(move |_| {
+                load_ib.button.connect_clicked(move |_| {
                     load_zero_loop_song(&app_load, &slug_load);
                 });
-                empty_row.append(&load_btn);
+                empty_row.append(&load_ib.button);
 
                 sub_box.append(&empty_row);
             } else {
                 for lp in &row.loops {
-                    sub_box.append(&build_loop_sub_row(app, &row.slug, lp));
+                    sub_box.append(&build_loop_sub_row(app, &ctx, &row.slug, lp));
                 }
             }
 
@@ -627,11 +678,12 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
 
 fn build_loop_sub_row(
     app: &Rc<RefCell<App>>,
+    ctx: &kit::UiKitContext,
     song_slug: &str,
     lp: &RepertoireLoopRow,
 ) -> gtk4::Box {
-    let lrow = gtk4::Box::new(Orientation::Horizontal, 5);
-    lrow.add_css_class("rep-loop-row");
+    let lrow = gtk4::Box::new(Orientation::Horizontal, 6);
+    kit::add_class(&lrow, kit::UiClass::ListRow);
     lrow.set_hexpand(true);
 
     let lbl = Label::builder()
@@ -640,13 +692,18 @@ fn build_loop_sub_row(
         .hexpand(true)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    lbl.add_css_class("rep-loop-lbl");
+    kit::add_class(&lbl, kit::UiClass::TextBody);
     lrow.append(&lbl);
 
-    let pill_btn = Button::with_label(lp.mastery.label());
-    pill_btn.add_css_class("rep-mastery-btn");
-    pill_btn.add_css_class(mastery_pill_class(lp.mastery));
-    pill_btn.set_tooltip_text(Some("Cycle Mastery State"));
+    let pill_btn = kit::action_btn(
+        lp.mastery.label(),
+        None,
+        kit::ButtonVariant::Ghost,
+        Some(CYCLE_MASTERY_HELP),
+        ctx,
+    );
+    kit::add_class(&pill_btn, kit::UiClass::Chip);
+    kit::set_tone(&pill_btn, mastery_tone(lp.mastery));
     pill_btn.set_focusable(false);
     pill_btn.set_focus_on_click(false);
     let slug_c = song_slug.to_string();
@@ -659,43 +716,43 @@ fn build_loop_sub_row(
 
     if let Some(speed_txt) = format_speed_pct(lp.best_clean_speed_pct) {
         let sp = Label::new(Some(&speed_txt));
-        sp.add_css_class("rep-speed-lbl");
+        kit::add_class(&sp, kit::UiClass::TextMono);
+        kit::add_class(&sp, kit::UiClass::TextMuted);
         lrow.append(&sp);
     }
 
-    let play_btn = Button::new();
-    play_btn.add_css_class("rep-primary-icon-btn");
-    play_btn.set_tooltip_text(Some("Jump to Loop"));
-    play_btn.set_focusable(false);
-    play_btn.set_focus_on_click(false);
-    let p_icon = DrawingArea::new();
-    p_icon.set_content_width(14);
-    p_icon.set_content_height(14);
-    p_icon.set_draw_func(|_da, cr, w, h| {
-        draw_jump_loop_icon(cr, w as f64, h as f64);
-    });
-    play_btn.set_child(Some(&p_icon));
+    let play_ib = kit::icon_btn(
+        icons::UiIcon::Play { playing: false },
+        kit::ButtonVariant::Primary,
+        JUMP_LOOP_HELP,
+        ctx,
+    );
+    play_ib.button.set_focusable(false);
+    play_ib.button.set_focus_on_click(false);
     let slug_j = song_slug.to_string();
     let id_j = lp.id.clone();
     let start_s = lp.start_s;
     let app_j = app.clone();
-    play_btn.connect_clicked(move |_| {
+    play_ib.button.connect_clicked(move |_| {
         jump_to_loop(&app_j, &slug_j, &id_j, start_s);
     });
-    lrow.append(&play_btn);
+    lrow.append(&play_ib.button);
 
-    let loop_add_btn = Button::with_label("+");
-    loop_add_btn.add_css_class("rep-add-btn");
-    loop_add_btn.set_tooltip_text(Some("Add Loop to Practice Routine"));
-    loop_add_btn.set_focusable(false);
-    loop_add_btn.set_focus_on_click(false);
+    let loop_add_ib = kit::icon_btn(
+        icons::UiIcon::Plus,
+        kit::ButtonVariant::FlatIcon,
+        ADD_LOOP_ROUTINE_HELP,
+        ctx,
+    );
+    loop_add_ib.button.set_focusable(false);
+    loop_add_ib.button.set_focus_on_click(false);
     let slug_add = song_slug.to_string();
     let id_add = lp.id.clone();
     let app_add = app.clone();
-    loop_add_btn.connect_clicked(move |_| {
+    loop_add_ib.button.connect_clicked(move |_| {
         quick_queue_repertoire_seed(&app_add, seed_for_loop(&slug_add, &id_add));
     });
-    lrow.append(&loop_add_btn);
+    lrow.append(&loop_add_ib.button);
 
     lrow
 }
@@ -833,6 +890,36 @@ mod tests {
         assert!(show_song_status_pill(RepertoireStatus::InProgress));
         assert!(show_song_status_pill(RepertoireStatus::NotStarted));
         assert!(show_song_status_pill(RepertoireStatus::NoLoops));
+    }
+
+    #[test]
+    fn status_and_mastery_tones_map_semantically() {
+        assert_eq!(
+            repertoire_status_tone(RepertoireStatus::InProgress),
+            kit::Tone::Accent
+        );
+        assert_eq!(
+            repertoire_status_tone(RepertoireStatus::Learned),
+            kit::Tone::Ok
+        );
+        assert_eq!(
+            repertoire_status_tone(RepertoireStatus::NotStarted),
+            kit::Tone::Neutral
+        );
+        assert_eq!(
+            repertoire_status_tone(RepertoireStatus::NoLoops),
+            kit::Tone::Neutral
+        );
+
+        assert_eq!(mastery_tone(MasteryState::NotStarted), kit::Tone::Neutral);
+        assert_eq!(mastery_tone(MasteryState::InProgress), kit::Tone::Accent);
+        assert_eq!(mastery_tone(MasteryState::Learned), kit::Tone::Ok);
+    }
+
+    #[test]
+    fn quick_queue_label_uses_plain_text_count() {
+        assert_eq!(quick_queue_label(0), "Queue (0)");
+        assert_eq!(quick_queue_label(5), "Queue (5)");
     }
 
     #[test]
@@ -1081,7 +1168,7 @@ mod tests {
         let seeds = quick_queue_seeds(&projected);
         assert_eq!(seeds, vec![seed_for_loop("song-a", "weak")]);
 
-        // Start ad-hoc routine from ⚡ N quick-queue seeds.
+        // Start ad-hoc routine from Queue (N) quick-queue seeds.
         let items: Vec<RoutineItem> = seeds
             .into_iter()
             .map(|s| match s {
