@@ -1,5 +1,129 @@
 use super::*;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UrlChangeAction {
+    Noop,
+    CancelFetch,
+    ScheduleFetch { generation: u64, video_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TitleFetchOutcome {
+    Ignore,
+    Apply { title: String, slug: Option<String> },
+    Failed { error: String },
+}
+
+#[derive(Default)]
+pub(super) struct AutoTitleState {
+    title_manual: bool,
+    fetch_gen: u64,
+    in_flight_gen: Option<u64>,
+    last_video_id: Option<String>,
+}
+
+impl AutoTitleState {
+    fn invalidate_fetch(&mut self) {
+        self.fetch_gen = self.fetch_gen.wrapping_add(1);
+        self.in_flight_gen = None;
+        self.last_video_id = None;
+    }
+
+    fn cancel_pending_fetch(&mut self) {
+        if self.in_flight_gen.is_some() {
+            self.invalidate_fetch();
+        }
+    }
+
+    fn reset(&mut self, prefilled_manual: bool) {
+        self.invalidate_fetch();
+        self.title_manual = prefilled_manual;
+    }
+
+    fn on_title_edited(&mut self, title_text: &str) -> bool {
+        if title_text.trim().is_empty() {
+            self.title_manual = false;
+            self.last_video_id = None;
+            false
+        } else {
+            self.title_manual = true;
+            self.invalidate_fetch();
+            true
+        }
+    }
+
+    fn on_mode_changed(
+        &mut self,
+        target: StemSourceMode,
+        current_src_text: &str,
+    ) -> UrlChangeAction {
+        if target != StemSourceMode::Url {
+            self.invalidate_fetch();
+            UrlChangeAction::CancelFetch
+        } else {
+            self.on_url_changed(target, current_src_text)
+        }
+    }
+
+    fn on_url_changed(&mut self, mode: StemSourceMode, raw_src: &str) -> UrlChangeAction {
+        if mode != StemSourceMode::Url || self.title_manual {
+            return UrlChangeAction::Noop;
+        }
+        let Some(video_id) = stems::extract_youtube_video_id(raw_src) else {
+            let had_active = self.in_flight_gen.is_some() || self.last_video_id.is_some();
+            self.invalidate_fetch();
+            return if had_active {
+                UrlChangeAction::CancelFetch
+            } else {
+                UrlChangeAction::Noop
+            };
+        };
+        if self.last_video_id.as_deref() == Some(video_id.as_str()) {
+            return UrlChangeAction::Noop;
+        }
+        self.fetch_gen = self.fetch_gen.wrapping_add(1);
+        let generation = self.fetch_gen;
+        self.in_flight_gen = Some(generation);
+        self.last_video_id = Some(video_id.clone());
+        UrlChangeAction::ScheduleFetch {
+            generation,
+            video_id,
+        }
+    }
+
+    fn is_current_fetch(&self, generation: u64) -> bool {
+        self.in_flight_gen == Some(generation) && self.fetch_gen == generation
+    }
+
+    fn on_fetch_completed(
+        &mut self,
+        mode: StemSourceMode,
+        slug_manual: bool,
+        generation: u64,
+        video_id: &str,
+        result: Result<String, String>,
+    ) -> TitleFetchOutcome {
+        if mode != StemSourceMode::Url
+            || self.title_manual
+            || !self.is_current_fetch(generation)
+            || self.last_video_id.as_deref() != Some(video_id)
+        {
+            return TitleFetchOutcome::Ignore;
+        }
+        self.in_flight_gen = None;
+        match result {
+            Ok(title) => {
+                let slug = auto_slug_on_title_change(mode, slug_manual, &title);
+                TitleFetchOutcome::Apply { title, slug }
+            }
+            Err(error) => {
+                self.last_video_id = None;
+                TitleFetchOutcome::Failed { error }
+            }
+        }
+    }
+}
+
 fn auto_slug_on_title_change(
     mode: StemSourceMode,
     slug_manual: bool,
@@ -73,6 +197,72 @@ fn sync_stem_details_disclosure(d: &StemDialogWidgets) {
     });
 }
 
+const TITLE_PLACEHOLDER_DEFAULT: &str = "e.g. Tool - Lateralus";
+const TITLE_PLACEHOLDER_FETCHING: &str = "Fetching title from YouTube…";
+const TITLE_FETCH_DEBOUNCE_MS: u64 = 250;
+
+fn clear_title_fetch_timer(d: &StemDialogWidgets) {
+    if let Some(id) = d.title_fetch_timer.borrow_mut().take() {
+        id.remove();
+    }
+}
+
+fn restore_title_placeholder(d: &StemDialogWidgets) {
+    d.title_entry
+        .set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
+}
+
+fn cancel_title_fetch_timer(d: &StemDialogWidgets) {
+    clear_title_fetch_timer(d);
+    restore_title_placeholder(d);
+}
+
+fn apply_url_change_action(app: &Rc<RefCell<App>>, d: &StemDialogWidgets, action: UrlChangeAction) {
+    match action {
+        UrlChangeAction::Noop => {}
+        UrlChangeAction::CancelFetch => {
+            cancel_title_fetch_timer(d);
+        }
+        UrlChangeAction::ScheduleFetch {
+            generation,
+            video_id,
+        } => {
+            clear_title_fetch_timer(d);
+            d.title_entry
+                .set_placeholder_text(Some(TITLE_PLACEHOLDER_FETCHING));
+            let app_t = app.clone();
+            let dw_t = d.clone();
+            let tid = glib::timeout_add_local_once(
+                std::time::Duration::from_millis(TITLE_FETCH_DEBOUNCE_MS),
+                move || {
+                    dw_t.title_fetch_timer.borrow_mut().take();
+                    if dw_t.mode.get() != StemSourceMode::Url
+                        || !dw_t.auto_title.borrow().is_current_fetch(generation)
+                    {
+                        restore_title_placeholder(&dw_t);
+                        return;
+                    }
+                    let emit_opt = app_t.borrow().stem_emit.clone();
+                    let Some(emit) = emit_opt else {
+                        restore_title_placeholder(&dw_t);
+                        return;
+                    };
+                    let vid = video_id.clone();
+                    std::thread::spawn(move || {
+                        let result = stems::fetch_youtube_title(&vid);
+                        emit(StemEvent::TitleFetched {
+                            generation,
+                            video_id: vid,
+                            result,
+                        });
+                    });
+                },
+            );
+            *d.title_fetch_timer.borrow_mut() = Some(tid);
+        }
+    }
+}
+
 fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
     d.status_lbl.set_label(text);
     kit::set_tone(&d.status_lbl, tone);
@@ -80,11 +270,15 @@ fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
 }
 
 pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
-    let host_opt = {
+    let (host_opt, dw_opt) = {
         let mut a = app.borrow_mut();
         a.stem_modal_open = false;
-        a.shell_ui.sheet_host.clone()
+        (a.shell_ui.sheet_host.clone(), a.stem_dialog.clone())
     };
+    if let Some(ref dw) = dw_opt {
+        cancel_title_fetch_timer(dw);
+        dw.auto_title.borrow_mut().cancel_pending_fetch();
+    }
     if let Some(host) = host_opt {
         host.dismiss();
     }
@@ -105,6 +299,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     let slug_manual = Rc::new(Cell::new(false));
     let syncing = Rc::new(Cell::new(false));
     let details_open = Rc::new(Cell::new(false));
+    let auto_title = Rc::new(RefCell::new(AutoTitleState::default()));
+    let title_fetch_timer: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
 
     // Header
     let header = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -153,6 +349,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     root.append(&kit::section_header("SOURCE"));
 
     let mode_for_cb = mode.clone();
+    let app_mode_cb = app.clone();
     let dw_slot: Rc<RefCell<Option<StemDialogWidgets>>> = Rc::new(RefCell::new(None));
     let dw_mode_cb = dw_slot.clone();
     let mode_seg = kit::segmented_group(
@@ -179,6 +376,11 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                     dw.syncing.set(false);
                 }
                 sync_stem_dialog_mode(dw, next_slug.as_deref());
+                let action = dw
+                    .auto_title
+                    .borrow_mut()
+                    .on_mode_changed(target, &dw.src_entry.text());
+                apply_url_change_action(&app_mode_cb, dw, action);
             }
         },
     );
@@ -219,7 +421,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     root.append(&kit::section_header("TITLE"));
     let title_entry = Entry::new();
     kit::add_class(&title_entry, kit::UiClass::Input);
-    title_entry.set_placeholder_text(Some("e.g. Tool - Lateralus"));
+    title_entry.set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
     root.append(&title_entry);
 
     // Quality selector
@@ -339,6 +541,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         slug_manual,
         syncing,
         details_open,
+        auto_title,
+        title_fetch_timer,
         mode_seg,
         src_row,
         src_entry,
@@ -393,12 +597,30 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         });
     }
 
-    // Title -> auto-slugify unless user manually edited slug
+    // Source URL -> auto-fetch YouTube video title unless user manually edited title
+    {
+        let app_c = app.clone();
+        let dw_c = dw.clone();
+        dw.src_entry.connect_changed(move |e| {
+            if dw_c.syncing.get() {
+                return;
+            }
+            let action = dw_c
+                .auto_title
+                .borrow_mut()
+                .on_url_changed(dw_c.mode.get(), &e.text());
+            apply_url_change_action(&app_c, &dw_c, action);
+        });
+    }
+    // Title -> track manual edits (blocking auto-title overwrites) and auto-slugify
     {
         let dw_c = dw.clone();
         dw.title_entry.connect_changed(move |e| {
             if dw_c.syncing.get() {
                 return;
+            }
+            if dw_c.auto_title.borrow_mut().on_title_edited(&e.text()) {
+                cancel_title_fetch_timer(&dw_c);
             }
             if let Some(slug) =
                 auto_slug_on_title_change(dw_c.mode.get(), dw_c.slug_manual.get(), &e.text())
@@ -448,13 +670,22 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 if let Ok(file) = res
                     && let Some(path) = file.path()
                 {
+                    dw_f.syncing.set(true);
                     dw_f.src_entry.set_text(&path.to_string_lossy());
                     if dw_f.title_entry.text().trim().is_empty()
                         && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                     {
                         let clean = stem.replace('_', " ").trim().to_string();
                         dw_f.title_entry.set_text(&clean);
+                        if let Some(slug) = auto_slug_on_title_change(
+                            dw_f.mode.get(),
+                            dw_f.slug_manual.get(),
+                            &clean,
+                        ) {
+                            dw_f.slug_entry.set_text(&slug);
+                        }
                     }
+                    dw_f.syncing.set(false);
                 }
             });
         });
@@ -583,6 +814,10 @@ pub(super) fn open_stem_dialog(
         (a.stem_runner.is_running(), a.shell_ui.sheet_host.clone())
     };
     if !running {
+        cancel_title_fetch_timer(&dw);
+        dw.auto_title
+            .borrow_mut()
+            .reset(reseparate_target.is_some());
         dw.syncing.set(true);
         if let Some((slug, title)) = reseparate_target {
             *dw.resep_slug.borrow_mut() = Some(slug.clone());
@@ -703,6 +938,49 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 load_song_by_slug_into_app(app, &slug);
             }
         }
+        StemEvent::TitleFetched {
+            generation,
+            video_id,
+            result,
+        } => {
+            let (dw_opt, running) = {
+                let a = app.borrow();
+                (a.stem_dialog.clone(), a.stem_runner.is_running())
+            };
+            let Some(dw) = dw_opt else {
+                return;
+            };
+            let outcome = dw.auto_title.borrow_mut().on_fetch_completed(
+                dw.mode.get(),
+                dw.slug_manual.get(),
+                generation,
+                &video_id,
+                result,
+            );
+            match outcome {
+                TitleFetchOutcome::Ignore => {}
+                TitleFetchOutcome::Apply { title, slug } => {
+                    restore_title_placeholder(&dw);
+                    dw.syncing.set(true);
+                    dw.title_entry.set_text(&title);
+                    if let Some(ref s) = slug {
+                        dw.slug_entry.set_text(s);
+                    }
+                    dw.syncing.set(false);
+                }
+                TitleFetchOutcome::Failed { error } => {
+                    eprintln!("YouTube title lookup failed for {video_id}: {error}");
+                    restore_title_placeholder(&dw);
+                    if !running {
+                        set_stem_status(
+                            &dw,
+                            "Could not fetch YouTube title — enter one manually.",
+                            kit::Tone::Neutral,
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -775,6 +1053,298 @@ mod tests {
         assert_eq!(
             auto_slug_on_mode_change(StemSourceMode::Reseparate, false, "My Song", None),
             None
+        );
+    }
+
+    #[test]
+    fn auto_title_valid_url_schedules_and_applies_title_and_slug() {
+        let mut st = AutoTitleState::default();
+        assert_eq!(
+            st.on_url_changed(
+                StemSourceMode::Url,
+                "https://www.youtube.com/watch?v=dGR65RWwzg8"
+            ),
+            UrlChangeAction::ScheduleFetch {
+                generation: 1,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        assert!(st.is_current_fetch(1));
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                1,
+                "dGR65RWwzg8",
+                Ok("Avril Lavigne - I'm With You".to_string())
+            ),
+            TitleFetchOutcome::Apply {
+                title: "Avril Lavigne - I'm With You".to_string(),
+                slug: Some("avril-lavigne-i-m-with-you".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn auto_title_manual_edit_cancels_fetch_and_blocks_overwrites() {
+        let mut st = AutoTitleState::default();
+        let action = st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8");
+        assert!(matches!(
+            action,
+            UrlChangeAction::ScheduleFetch { generation: 1, .. }
+        ));
+        assert!(st.on_title_edited("My Custom Title"));
+        assert!(!st.is_current_fetch(1));
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                1,
+                "dGR65RWwzg8",
+                Ok("Fetched Title".to_string())
+            ),
+            TitleFetchOutcome::Ignore
+        );
+        assert_eq!(
+            st.on_url_changed(
+                StemSourceMode::Url,
+                "https://www.youtube.com/watch?v=abcDEF12345"
+            ),
+            UrlChangeAction::Noop
+        );
+    }
+
+    #[test]
+    fn auto_title_clearing_title_resumes_auto_fetching_on_next_url() {
+        let mut st = AutoTitleState::default();
+        assert!(st.on_title_edited("Manual"));
+        assert!(!st.on_title_edited("   "));
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 2,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn auto_title_replacing_url_drops_stale_fetch() {
+        let mut st = AutoTitleState::default();
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 1,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "abcDEF12345"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 2,
+                video_id: "abcDEF12345".to_string(),
+            }
+        );
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                1,
+                "dGR65RWwzg8",
+                Ok("Old".to_string())
+            ),
+            TitleFetchOutcome::Ignore
+        );
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                2,
+                "abcDEF12345",
+                Ok("New Song".to_string())
+            ),
+            TitleFetchOutcome::Apply {
+                title: "New Song".to_string(),
+                slug: Some("new-song".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn auto_title_same_video_id_query_param_edit_is_noop() {
+        let mut st = AutoTitleState::default();
+        assert!(matches!(
+            st.on_url_changed(
+                StemSourceMode::Url,
+                "https://www.youtube.com/watch?v=dGR65RWwzg8"
+            ),
+            UrlChangeAction::ScheduleFetch { generation: 1, .. }
+        ));
+        assert_eq!(
+            st.on_url_changed(
+                StemSourceMode::Url,
+                "https://www.youtube.com/watch?v=dGR65RWwzg8&t=30"
+            ),
+            UrlChangeAction::Noop
+        );
+    }
+
+    #[test]
+    fn auto_title_invalid_or_empty_url_cancels_fetch() {
+        let mut st = AutoTitleState::default();
+        assert!(matches!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch { generation: 1, .. }
+        ));
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "https://www.youtube.com/watch?v=dGR"),
+            UrlChangeAction::CancelFetch
+        );
+        assert!(!st.is_current_fetch(1));
+    }
+
+    #[test]
+    fn auto_title_mode_switch_cancels_and_reschedules_when_returning_to_url() {
+        let mut st = AutoTitleState::default();
+        assert!(matches!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch { generation: 1, .. }
+        ));
+        assert_eq!(
+            st.on_mode_changed(StemSourceMode::LocalFile, "dGR65RWwzg8"),
+            UrlChangeAction::CancelFetch
+        );
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::LocalFile,
+                false,
+                1,
+                "dGR65RWwzg8",
+                Ok("Should Ignore".to_string())
+            ),
+            TitleFetchOutcome::Ignore
+        );
+        assert_eq!(
+            st.on_mode_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 3,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn auto_title_reset_handles_fresh_and_reseparate_opens() {
+        let mut st = AutoTitleState::default();
+        let _ = st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8");
+        st.reset(true);
+        assert!(!st.is_current_fetch(1));
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::Noop
+        );
+
+        st.reset(false);
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 4,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn auto_title_failure_clears_last_video_id_for_retry_and_preserves_manual_slug() {
+        let mut st = AutoTitleState::default();
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 1,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                1,
+                "dGR65RWwzg8",
+                Err("timeout".to_string())
+            ),
+            TitleFetchOutcome::Failed {
+                error: "timeout".to_string(),
+            }
+        );
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 2,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                true,
+                2,
+                "dGR65RWwzg8",
+                Ok("Avril Lavigne - I'm With You".to_string())
+            ),
+            TitleFetchOutcome::Apply {
+                title: "Avril Lavigne - I'm With You".to_string(),
+                slug: None,
+            }
+        );
+    }
+
+    #[test]
+    fn auto_title_cancel_pending_fetch_only_invalidates_in_flight() {
+        let mut st = AutoTitleState::default();
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 1,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        st.cancel_pending_fetch();
+        assert!(!st.is_current_fetch(1));
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                1,
+                "dGR65RWwzg8",
+                Ok("Late".to_string())
+            ),
+            TitleFetchOutcome::Ignore
+        );
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::ScheduleFetch {
+                generation: 3,
+                video_id: "dGR65RWwzg8".to_string(),
+            }
+        );
+        assert_eq!(
+            st.on_fetch_completed(
+                StemSourceMode::Url,
+                false,
+                3,
+                "dGR65RWwzg8",
+                Ok("Resolved".to_string())
+            ),
+            TitleFetchOutcome::Apply {
+                title: "Resolved".to_string(),
+                slug: Some("resolved".to_string()),
+            }
+        );
+        // No fetch in flight: cancelling preserves last_video_id.
+        st.cancel_pending_fetch();
+        assert_eq!(
+            st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
+            UrlChangeAction::Noop
         );
     }
 }

@@ -666,6 +666,8 @@ struct StemDialogWidgets {
     slug_manual: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     details_open: Rc<Cell<bool>>,
+    auto_title: Rc<RefCell<stem_dialog::AutoTitleState>>,
+    title_fetch_timer: Rc<RefCell<Option<SourceId>>>,
     mode_seg: kit::SegmentedGroup<StemSourceMode>,
     src_row: gtk4::Box,
     src_entry: Entry,
