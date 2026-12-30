@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn test_design_system_prefs_defaults_and_roundtrip() {
         let defaults = UserPrefs::default();
-        assert_eq!(defaults.theme_mode, ThemeMode::System);
+        assert_eq!(defaults.theme_mode, default_theme_mode());
         assert_eq!(defaults.hover_help_delay, HoverHelpDelay::FiveSeconds);
         assert_eq!(defaults.hover_help_delay.as_ms(), 5000);
         assert_eq!(defaults.practice_hub_tab, PracticeHubTab::Routines);

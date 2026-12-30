@@ -2487,12 +2487,14 @@ mod tests {
             disk["scenes"]["scene_02"]["main_f32"]
                 .as_str()
                 .unwrap()
+                .replace('\\', "/")
                 .ends_with("scene_02/main.f32")
         );
         assert!(
             disk["scenes"]["scene_02"]["main_wav"]
                 .as_str()
                 .unwrap()
+                .replace('\\', "/")
                 .ends_with("scene_02/main.wav")
         );
         assert_eq!(
