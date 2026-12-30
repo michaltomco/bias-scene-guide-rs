@@ -158,7 +158,7 @@ pub(super) fn build_compact_overflow_popover(
         ctx,
     );
     let tr_lbl = Label::new(Some(&format_transpose_semitones(
-        app.borrow().player.transpose(),
+        app.borrow().player().transpose(),
     )));
     tr_lbl.set_hexpand(true);
     tr_lbl.set_xalign(0.5);
@@ -168,7 +168,7 @@ pub(super) fn build_compact_overflow_popover(
     tr_minus.button.connect_clicked(move |_| {
         adjust_transpose(&app_tm, -1);
         tr_lbl_m.set_text(&format_transpose_semitones(
-            app_tm.borrow().player.transpose(),
+            app_tm.borrow().player().transpose(),
         ));
     });
     let tr_plus = kit::icon_btn(
@@ -186,7 +186,7 @@ pub(super) fn build_compact_overflow_popover(
     tr_plus.button.connect_clicked(move |_| {
         adjust_transpose(&app_tp, 1);
         tr_lbl_p.set_text(&format_transpose_semitones(
-            app_tp.borrow().player.transpose(),
+            app_tp.borrow().player().transpose(),
         ));
     });
     let tr_reset = kit::icon_btn(
@@ -204,7 +204,7 @@ pub(super) fn build_compact_overflow_popover(
     tr_reset.button.connect_clicked(move |_| {
         set_transpose(&app_trr, crate::mpv::DEFAULT_TRANSPOSE);
         tr_lbl_r.set_text(&format_transpose_semitones(
-            app_trr.borrow().player.transpose(),
+            app_trr.borrow().player().transpose(),
         ));
     });
     tr_body.append(&tr_minus.button);

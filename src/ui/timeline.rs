@@ -523,7 +523,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let _ = cr.stroke();
 
     let tab_grid = if a.pb().loop_enabled
-        && a.saved_loops
+        && a.saved_loops()
             .iter()
             .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
     {
@@ -533,7 +533,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     };
     let brackets = resolve_timeline_loop_brackets(
         a.pb().loop_enabled,
-        &a.saved_loops,
+        a.saved_loops(),
         a.pb().selected_loop_id.as_deref(),
         tab_grid.as_ref(),
     );

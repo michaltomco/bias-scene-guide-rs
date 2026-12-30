@@ -796,7 +796,7 @@ fn load_routine_item_paused(
 ) {
     app.borrow_mut().routines.suppress_oob_depth += 1;
     // Stop active Count-In before transitioning.
-    app.borrow_mut().play_metro.cancel_count_in();
+    app.borrow_mut().play_metro_mut().cancel_count_in();
     match target {
         RoutineItemTarget::Song { song_slug } => {
             load_song_with_optional_override(app, song_slug, preset_override);

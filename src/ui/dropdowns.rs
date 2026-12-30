@@ -555,7 +555,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
 
 pub(super) fn refresh_compact_overflow_widgets(a: &App) {
     if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.header.overflow.tr_lbl) {
-        lbl.set_text(&format_transpose_semitones(a.player.transpose()));
+        lbl.set_text(&format_transpose_semitones(a.player().transpose()));
     }
     let met_on = a.pb().metronome_enabled;
     if let Some((btn, icon)) = a.shell.as_ref().map(|_s| &_s.header.overflow.met_toggle) {
