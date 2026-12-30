@@ -1556,7 +1556,7 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         });
         let follow = execute_playback_plan_borrowed(&mut a, &coord_plan);
         sync_timeline_waveform_borrowed(&mut a);
-        if let Some(ref ab) = a.auto_btn {
+        if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
             ab.set_sensitive(plan.auto_btn_sensitive);
         }
         refresh_edit_set_bar(&a);
@@ -1599,7 +1599,7 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     let gate = song_only_action_gate(in_lick);
 
     // Header center: swap [Song Title ▾] with [LICK badge + title + ← <Song>]
-    if let Some(ref sb) = a.songs_btn {
+    if let Some(sb) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
         sb.set_visible(!in_lick);
     }
     if let Some(ref lbox) = a.licks.header_lick_box {
@@ -1621,10 +1621,10 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     }
 
     // Audio Mix button & Scene Picker <-> single-track Lick info strip (preserving A-B quick controls sibling box)
-    if let Some(ref btn) = a.mix_btn {
+    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.transport.mix.btn) {
         btn.set_visible(!in_lick);
     }
-    if let Some(ref sb) = a.scene_semaphore_box {
+    if let Some(sb) = a.shell.as_ref().map(|_s| &_s.transport.scene_semaphore_box) {
         sb.set_visible(!in_lick);
     }
     if let Some(ref meta) = a.licks.info_meta_box {
@@ -1657,10 +1657,10 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
 
     // Song-only actions gated while in Lick Mode (help registered via kit::HelpSpec)
     for btn in [
-        &a.edit_btn,
-        &a.rec_btn,
-        &a.practice_rec_btn,
-        &a.practice_btn,
+        &a.shell.as_ref().map(|_s| &_s.transport.edit_btn),
+        &a.shell.as_ref().map(|_s| &_s.transport.rec_btn),
+        &a.shell.as_ref().map(|_s| &_s.drawers.practice.rec_btn),
+        &a.shell.as_ref().map(|_s| &_s.drawers.practice.btn),
     ]
     .into_iter()
     .flatten()
