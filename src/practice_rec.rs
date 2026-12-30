@@ -1,10 +1,12 @@
 //! Pure-Rust Play-mode Practice Recording engine, rolling 3-pass store,
-//! single-clock 48 kHz stereo `BackingSource` seam, and live A/B review mixer.
+//! single-clock 48 kHz stereo `AudioCodec`-backed `BackingTracks`, and live A/B review mixer.
 //!
 //! Domain, DSP, and session state logic contain zero `gtk4`, `libc`, or direct
 //! `std::process::Command` usage (enforced by `scripts/check-guardrails`).
 
-use crate::audio_codec::{WaveformPeaks, compute_waveform_peaks};
+use crate::audio_codec::{
+    AudioCodec, AudioDecodeSpec, PcmStream, WaveformPeaks, compute_waveform_peaks,
+};
 use crate::audio_io::{
     AudioPlayback, BiasPortStatus, PlaybackProfile, PlaybackStream, WetAudioHub, WetEvent,
     WetSubscription,
@@ -13,7 +15,6 @@ use crate::audio_settings::AudioMixSettings;
 use crate::practice_groove::{GrooveAnalysis, analyze_groove_stereo};
 use crate::prefs::clamp_practice_latency_ms;
 use crate::rec_audio::{MetronomeSound, make_click};
-#[cfg(test)]
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::fs::{self, File};
@@ -106,10 +107,6 @@ impl LockedPlaybackSettings {
             speed: safe_speed,
             transpose: transpose.clamp(-12, 12),
         }
-    }
-
-    pub fn is_unity(&self) -> bool {
-        (self.speed - 1.0).abs() < 1e-4 && self.transpose == 0
     }
 }
 
@@ -599,129 +596,167 @@ impl PracticePassStore {
 }
 
 // ---------------------------------------------------------------------------
-// Single-clock 48 kHz stereo BackingSource seam
+// Single-clock 48 kHz stereo backing stream backed by AudioCodec
 // ---------------------------------------------------------------------------
 
-pub trait BackingSource: Send {
-    /// Reads interleaved stereo f32 frames into `out`.
-    /// Returns the number of stereo frames written (`0` at EOF).
-    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String>;
-    fn seek_frame(&mut self, frame: usize) -> Result<(), String>;
-    #[allow(dead_code)]
-    fn current_frame(&self) -> usize;
+/// Song Audio Mix paths paired with the unified [`AudioCodec`] seam.
+#[derive(Clone)]
+pub struct BackingTracks {
+    tracks: BTreeMap<String, PathBuf>,
+    codec: Arc<dyn AudioCodec>,
 }
 
-pub trait BackingSourceFactory: Send + Sync {
-    fn open(
+impl BackingTracks {
+    pub fn new(tracks: BTreeMap<String, PathBuf>, codec: Arc<dyn AudioCodec>) -> Self {
+        Self { tracks, codec }
+    }
+
+    pub fn open(
         &self,
         mix_mode: &str,
         start_s: f64,
         duration_s: f64,
         locked: LockedPlaybackSettings,
-    ) -> Result<Box<dyn BackingSource>, String>;
-}
-
-#[cfg(test)]
-pub struct FakeBackingSource {
-    pcm: Vec<f32>,
-    cursor_frame: usize,
-}
-
-#[cfg(test)]
-impl FakeBackingSource {
-    pub fn new(pcm: Vec<f32>) -> Self {
-        Self {
-            pcm,
-            cursor_frame: 0,
-        }
-    }
-}
-
-#[cfg(test)]
-impl BackingSource for FakeBackingSource {
-    fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
-        let max_frames = out.len() / CHANNELS;
-        let total_frames = self.pcm.len() / CHANNELS;
-        if self.cursor_frame >= total_frames || max_frames == 0 {
-            return Ok(0);
-        }
-        let n = (total_frames - self.cursor_frame).min(max_frames);
-        let s0 = self.cursor_frame * CHANNELS;
-        let s1 = s0 + n * CHANNELS;
-        out[..n * CHANNELS].copy_from_slice(&self.pcm[s0..s1]);
-        self.cursor_frame += n;
-        Ok(n)
+    ) -> Result<CodecBackingStream, String> {
+        self.open_at_frame(mix_mode, start_s, duration_s, locked, 0)
     }
 
-    fn seek_frame(&mut self, frame: usize) -> Result<(), String> {
-        let total_frames = self.pcm.len() / CHANNELS;
-        self.cursor_frame = frame.min(total_frames);
-        Ok(())
-    }
-
-    fn current_frame(&self) -> usize {
-        self.cursor_frame
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq)]
-pub struct BackingOpenRecord {
-    pub mix_mode: String,
-    pub start_s: f64,
-    pub duration_s: f64,
-    #[allow(dead_code)]
-    pub locked: LockedPlaybackSettings,
-}
-
-#[cfg(test)]
-#[derive(Clone, Default)]
-pub struct FakeBackingSourceFactory {
-    mixes: Arc<std::sync::Mutex<BTreeMap<String, Vec<f32>>>>,
-    opens: Arc<std::sync::Mutex<Vec<BackingOpenRecord>>>,
-}
-
-#[cfg(test)]
-impl FakeBackingSourceFactory {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn insert_mix(&self, mode: &str, stereo_pcm: Vec<f32>) {
-        self.mixes
-            .lock()
-            .unwrap()
-            .insert(mode.to_string(), stereo_pcm);
-    }
-
-    pub fn open_history(&self) -> Vec<BackingOpenRecord> {
-        self.opens.lock().unwrap().clone()
-    }
-}
-
-#[cfg(test)]
-impl BackingSourceFactory for FakeBackingSourceFactory {
-    fn open(
+    pub fn open_at_frame(
         &self,
         mix_mode: &str,
         start_s: f64,
         duration_s: f64,
         locked: LockedPlaybackSettings,
-    ) -> Result<Box<dyn BackingSource>, String> {
-        self.opens.lock().unwrap().push(BackingOpenRecord {
-            mix_mode: mix_mode.to_string(),
+        start_frame: usize,
+    ) -> Result<CodecBackingStream, String> {
+        let path = self
+            .tracks
+            .get(mix_mode)
+            .or_else(|| self.tracks.get("full"))
+            .ok_or_else(|| format!("audio mix '{mix_mode}' not available"))?;
+        CodecBackingStream::open_at_frame(
+            self.codec.clone(),
+            path,
             start_s,
             duration_s,
             locked,
-        });
-        let pcm = self
-            .mixes
-            .lock()
-            .unwrap()
-            .get(mix_mode)
-            .cloned()
-            .ok_or_else(|| format!("unknown fake mix mode: {mix_mode}"))?;
-        Ok(Box::new(FakeBackingSource::new(pcm)))
+            start_frame,
+        )
+    }
+}
+
+/// Seekable 48 kHz stereo backing stream backed by [`AudioCodec`].
+pub struct CodecBackingStream {
+    codec: Arc<dyn AudioCodec>,
+    path: PathBuf,
+    start_s: f64,
+    duration_s: f64,
+    locked: LockedPlaybackSettings,
+    stream: Box<dyn PcmStream>,
+    current_frame: usize,
+}
+
+impl CodecBackingStream {
+    pub fn open_at_frame(
+        codec: Arc<dyn AudioCodec>,
+        path: &Path,
+        start_s: f64,
+        duration_s: f64,
+        locked: LockedPlaybackSettings,
+        start_frame: usize,
+    ) -> Result<Self, String> {
+        let offset_s = start_frame as f64 / SAMPLE_RATE as f64;
+        let stream =
+            Self::spawn_from_offset(codec.as_ref(), path, start_s, duration_s, locked, offset_s)?;
+        Ok(Self {
+            codec,
+            path: path.to_path_buf(),
+            start_s: start_s.max(0.0),
+            duration_s: duration_s.max(0.0),
+            locked,
+            stream,
+            current_frame: start_frame,
+        })
+    }
+
+    fn spawn_from_offset(
+        codec: &dyn AudioCodec,
+        path: &Path,
+        start_s: f64,
+        duration_s: f64,
+        locked: LockedPlaybackSettings,
+        stream_offset_s: f64,
+    ) -> Result<Box<dyn PcmStream>, String> {
+        let speed = locked.speed.clamp(0.5, 1.5);
+        let song_offset_s = (start_s + stream_offset_s * speed).max(0.0);
+        let rem_song_s = if duration_s > 0.0 {
+            let r = duration_s - stream_offset_s * speed;
+            Some(if r <= 0.0 { 0.001 } else { r })
+        } else {
+            None
+        };
+        let spec = AudioDecodeSpec::new(path)
+            .with_range(Some(song_offset_s), rem_song_s)
+            .with_speed_and_transpose(locked.speed, locked.transpose);
+        codec.open_stream(&spec)
+    }
+
+    pub fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
+        let got = self.stream.read_frames(out)?;
+        self.current_frame += got;
+        Ok(got)
+    }
+
+    pub fn seek_frame(&mut self, frame: usize) -> Result<(), String> {
+        let offset_s = frame as f64 / SAMPLE_RATE as f64;
+        let next = Self::spawn_from_offset(
+            self.codec.as_ref(),
+            &self.path,
+            self.start_s,
+            self.duration_s,
+            self.locked,
+            offset_s,
+        )?;
+        self.stream = next;
+        self.current_frame = frame;
+        Ok(())
+    }
+
+    #[allow(dead_code)] // Exposed for callers/tests inspecting playhead frame position.
+    pub fn current_frame(&self) -> usize {
+        self.current_frame
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+struct FakeBackingTracks {
+    codec: Arc<crate::audio_codec::FakeAudioCodec>,
+    tracks: Arc<Mutex<BTreeMap<String, PathBuf>>>,
+}
+
+#[cfg(test)]
+impl FakeBackingTracks {
+    fn new() -> Self {
+        Self {
+            codec: Arc::new(crate::audio_codec::FakeAudioCodec::new()),
+            tracks: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    fn insert_mix(&self, mode: &str, stereo_pcm: Vec<f32>) {
+        let path = PathBuf::from(format!("fake-mix/{mode}.flac"));
+        self.codec
+            .insert_stereo_track(&path, stereo_pcm, SAMPLE_RATE);
+        self.tracks.lock().unwrap().insert(mode.to_string(), path);
+    }
+
+    fn backing_tracks(&self) -> BackingTracks {
+        BackingTracks::new(self.tracks.lock().unwrap().clone(), self.codec.clone())
+    }
+
+    fn open_history(&self) -> Vec<AudioDecodeSpec> {
+        self.codec.opened_specs()
     }
 }
 
@@ -835,7 +870,7 @@ struct ActiveReview {
     scope: PracticeScope,
     locked: LockedPlaybackSettings,
     mix_mode: String,
-    backing: Box<dyn BackingSource>,
+    backing: CodecBackingStream,
     cursor_frame: usize,
     total_frames: usize,
     paused: bool,
@@ -1340,7 +1375,7 @@ impl PracticeSession {
     pub fn start_review(
         &mut self,
         mix_mode: &str,
-        factory: &dyn BackingSourceFactory,
+        tracks: &BackingTracks,
     ) -> Result<Vec<PracticeEvent>, String> {
         if self.active_capture.is_some() {
             return Err("cannot start review while capturing".to_string());
@@ -1349,7 +1384,7 @@ impl PracticeSession {
             .store
             .selected()
             .ok_or_else(|| "no recorded pass selected".to_string())?;
-        let backing = factory.open(
+        let backing = tracks.open(
             mix_mode,
             pass.scope.start_s(),
             pass.scope.duration_s(),
@@ -1433,18 +1468,18 @@ impl PracticeSession {
     pub fn hot_swap_mix(
         &mut self,
         new_mix_mode: &str,
-        factory: &dyn BackingSourceFactory,
+        tracks: &BackingTracks,
     ) -> Result<(), String> {
         let Some(rev) = self.active_review.as_mut() else {
             return Err("review is not active".to_string());
         };
-        let mut new_backing = factory.open(
+        let new_backing = tracks.open_at_frame(
             new_mix_mode,
             rev.scope.start_s(),
             rev.scope.duration_s(),
             rev.locked,
+            rev.cursor_frame,
         )?;
-        new_backing.seek_frame(rev.cursor_frame)?;
         rev.backing = new_backing;
         rev.mix_mode = new_mix_mode.to_string();
         Ok(())
@@ -1760,7 +1795,7 @@ enum WorkerCommand {
         reply: mpsc::Sender<Result<Option<i32>, String>>,
     },
     UpdateTracks {
-        backing_factory: Arc<dyn BackingSourceFactory>,
+        backing_tracks: BackingTracks,
         reply: mpsc::Sender<()>,
     },
     SongSwitch {
@@ -1775,7 +1810,7 @@ enum WorkerCommand {
 struct ActiveWorkerCapture {
     sub: WetSubscription,
     playback: Box<dyn PlaybackStream>,
-    backing: Box<dyn BackingSource>,
+    backing: CodecBackingStream,
     config: CaptureConfig,
     resolved_scope: PracticeScope,
     target_pass_frames: usize,
@@ -1829,7 +1864,7 @@ fn build_worker_pass(
 struct PracticeWorker {
     wet_hub: WetAudioHub,
     playback: Arc<dyn AudioPlayback>,
-    backing_factory: Arc<dyn BackingSourceFactory>,
+    backing_tracks: BackingTracks,
     audio_settings: Arc<AudioMixSettings>,
     session: PracticeSession,
     active_capture: Option<ActiveWorkerCapture>,
@@ -2333,7 +2368,7 @@ impl PracticeWorker {
             };
         config.silent_count_in = effective_silent;
 
-        let backing = self.backing_factory.open(
+        let backing = self.backing_tracks.open(
             &config.mix_mode,
             backing_start_s,
             backing_duration_s,
@@ -2408,9 +2443,7 @@ impl PracticeWorker {
                     let stream = self
                         .playback
                         .open_playback(crate::audio_io::CHUNK_FRAMES, PlaybackProfile::Standard)?;
-                    let evs = self
-                        .session
-                        .start_review(&mix_mode, self.backing_factory.as_ref())?;
+                    let evs = self.session.start_review(&mix_mode, &self.backing_tracks)?;
                     self.review_stream = Some(stream);
                     self.review_next_tick = None;
                     Ok(evs)
@@ -2445,7 +2478,7 @@ impl PracticeWorker {
             } => {
                 let res = self
                     .session
-                    .hot_swap_mix(&new_mix_mode, self.backing_factory.as_ref());
+                    .hot_swap_mix(&new_mix_mode, &self.backing_tracks);
                 self.publish_snapshot();
                 let _ = reply.send(res);
             }
@@ -2507,10 +2540,10 @@ impl PracticeWorker {
                 let _ = reply.send(res);
             }
             WorkerCommand::UpdateTracks {
-                backing_factory,
+                backing_tracks,
                 reply,
             } => {
-                self.backing_factory = backing_factory;
+                self.backing_tracks = backing_tracks;
                 let _ = reply.send(());
             }
             WorkerCommand::SongSwitch { slug, reply } => {
@@ -2664,13 +2697,13 @@ impl PracticeRecEngine {
     pub fn new(
         wet_hub: WetAudioHub,
         playback: Arc<dyn AudioPlayback>,
-        backing_factory: Arc<dyn BackingSourceFactory>,
+        backing_tracks: BackingTracks,
         audio_settings: Arc<AudioMixSettings>,
     ) -> Self {
         Self::with_temp_dir(
             wet_hub,
             playback,
-            backing_factory,
+            backing_tracks,
             audio_settings,
             practice_temp_dir(),
         )
@@ -2679,7 +2712,7 @@ impl PracticeRecEngine {
     pub fn with_temp_dir(
         wet_hub: WetAudioHub,
         playback: Arc<dyn AudioPlayback>,
-        backing_factory: Arc<dyn BackingSourceFactory>,
+        backing_tracks: BackingTracks,
         audio_settings: Arc<AudioMixSettings>,
         temp_dir: PathBuf,
     ) -> Self {
@@ -2697,7 +2730,7 @@ impl PracticeRecEngine {
         let worker = PracticeWorker {
             wet_hub,
             playback,
-            backing_factory,
+            backing_tracks,
             audio_settings: audio_settings.clone(),
             session,
             active_capture: None,
@@ -2932,12 +2965,12 @@ impl PracticeRecEngine {
             .map_err(|_| "practice worker dropped reply".to_string())?
     }
 
-    pub fn update_tracks(&self, backing_factory: Arc<dyn BackingSourceFactory>) {
+    pub fn update_tracks(&self, backing_tracks: BackingTracks) {
         let (reply, rx) = mpsc::channel();
         if self
             .cmd_tx
             .send(WorkerCommand::UpdateTracks {
-                backing_factory,
+                backing_tracks,
                 reply,
             })
             .is_ok()
@@ -3325,13 +3358,14 @@ mod tests {
     fn end_to_end_fake_audio_io_capture_review_and_live_mix_hot_swap() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
-        let frames = SAMPLE_RATE as usize * 2; // 2 s
+        let factory = FakeBackingTracks::new();
+        let frames = SAMPLE_RATE as usize * 14; // covers 10..12s loop
         factory.insert_mix("no_bass", burst_stereo(frames, 0.4));
         factory.insert_mix("full", burst_stereo(frames, 0.8));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
-        let mut engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
+        let mut engine =
+            PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
         let mut cfg = loop_config("demo", 10.0, 12.0);
         cfg.locked = LockedPlaybackSettings::clamped(0.75, -2);
         engine.start_capture(cfg).unwrap();
@@ -3377,9 +3411,10 @@ mod tests {
         }
 
         let history = factory.open_history();
-        assert_eq!(history.len(), 3); // 1 capture open + 2 review opens
-        assert_eq!(history[2].mix_mode, "full");
-        assert_eq!(history[2].locked, LockedPlaybackSettings::clamped(0.75, -2));
+        assert_eq!(history.len(), 4); // 1 capture open + 1 review open + 1 seek reopen + 1 hot-swap open
+        assert_eq!(history[3].path, PathBuf::from("fake-mix/full.flac"));
+        assert!((history[3].speed - 0.75).abs() < 1e-6);
+        assert_eq!(history[3].transpose_semitones, -2);
 
         let played = fake_io.playback_frames();
         assert!((played[review_offset] - 0.4).abs() < 1e-4);
@@ -3393,12 +3428,13 @@ mod tests {
     fn capture_opens_backing_and_playback_pumps_frames_and_silences_silent_count_in() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
-        let frames = SAMPLE_RATE as usize * 2;
+        let factory = FakeBackingTracks::new();
+        let frames = SAMPLE_RATE as usize * 8; // covers 4..6s loop
         factory.insert_mix("no_bass", burst_stereo(frames, 0.35));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
+        let engine =
+            PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
         let mut cfg = loop_config("ci-test", 4.0, 6.0);
         cfg.count_in_frames = 64;
         cfg.count_in_beat_frames = 32;
@@ -3406,8 +3442,11 @@ mod tests {
 
         engine.start_capture(cfg).unwrap();
         assert_eq!(factory.open_history().len(), 1);
-        assert_eq!(factory.open_history()[0].mix_mode, "no_bass");
-        assert!((factory.open_history()[0].start_s - 4.0).abs() < 1e-6);
+        assert_eq!(
+            factory.open_history()[0].path,
+            PathBuf::from("fake-mix/no_bass.flac")
+        );
+        assert!((factory.open_history()[0].start_s.unwrap_or(0.0) - 4.0).abs() < 1e-6);
         assert_eq!(fake_io.open_playback_count(), 1);
         assert!(engine.is_capture_worker_active());
 
@@ -3443,11 +3482,12 @@ mod tests {
     fn simulate_port_loss_during_capture_closes_playback_cleanly() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize * 2, 0.5));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
-        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
+        let engine =
+            PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
         engine
             .start_capture(loop_config("drop-test", 0.0, 2.0))
             .unwrap();
@@ -3525,12 +3565,17 @@ mod tests {
     fn practice_review_observes_live_audio_mix_settings_updates() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         let frames = SAMPLE_RATE as usize * 2;
         factory.insert_mix("no_bass", burst_stereo(frames, 0.8));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 60.0, false));
-        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
+        let engine = PracticeRecEngine::new(
+            hub,
+            fake_io.clone(),
+            factory.backing_tracks(),
+            settings.clone(),
+        );
         assert!(Arc::ptr_eq(engine.audio_settings(), &settings));
 
         // Seed a captured pass.
@@ -3614,12 +3659,13 @@ mod tests {
     fn capture_worker_pumps_playback_and_completes_pass_without_drain() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         let frames = SAMPLE_RATE as usize; // 1 s loop
-        factory.insert_mix("no_bass", burst_stereo(frames, 0.35));
+        factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize * 6, 0.35));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings);
+        let engine =
+            PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
         let cfg = loop_config("worker-no-drain", 4.0, 5.0);
         engine.start_capture(cfg).unwrap();
 
@@ -3650,15 +3696,20 @@ mod tests {
         let dir = mk_temp_dir("clicks-no-bleed");
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         let loop_frames = SAMPLE_RATE as usize; // 1.0 s loop
         // Silent backing so any energy in playback is strictly from clicks.
         factory.insert_mix("no_bass", burst_stereo(loop_frames, 0.0));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 80.0, false));
         settings.set_metronome_sound(MetronomeSound::Cowbell);
-        let engine =
-            PracticeRecEngine::with_temp_dir(hub, fake_io.clone(), factory, settings, dir.clone());
+        let engine = PracticeRecEngine::with_temp_dir(
+            hub,
+            fake_io.clone(),
+            factory.backing_tracks(),
+            settings,
+            dir.clone(),
+        );
 
         let ci_frames = SAMPLE_RATE as usize / 2; // 0.5 s count-in (2 beats)
         let ci_beat_frames = SAMPLE_RATE as usize / 4; // 0.25 s per beat
@@ -3734,16 +3785,18 @@ mod tests {
     fn non_silent_preroll_count_in_opens_earlier_and_flows_without_rewind() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         let ci_frames = SAMPLE_RATE as usize / 2; // 0.5 s pre-roll
         let loop_frames = SAMPLE_RATE as usize; // 1.0 s loop
 
-        let mut backing_pcm = burst_stereo(ci_frames, 0.2);
+        let mut backing_pcm = vec![0.0f32; (3.5 * SAMPLE_RATE as f64).round() as usize * CHANNELS];
+        backing_pcm.extend(burst_stereo(ci_frames, 0.2));
         backing_pcm.extend(burst_stereo(loop_frames, 0.6));
         factory.insert_mix("no_bass", backing_pcm);
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
+        let engine =
+            PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
 
         let mut cfg = loop_config("preroll-align", 4.0, 5.0);
         cfg.count_in_frames = ci_frames;
@@ -3755,13 +3808,13 @@ mod tests {
         let history = factory.open_history();
         assert_eq!(history.len(), 1);
         assert!(
-            (history[0].start_s - 3.5).abs() < 1e-6,
-            "expected backing opened at start_s - count_in (3.5), got {}",
+            (history[0].start_s.unwrap_or(0.0) - 3.5).abs() < 1e-6,
+            "expected backing opened at start_s - count_in (3.5), got {:?}",
             history[0].start_s
         );
         assert!(
-            (history[0].duration_s - 1.5).abs() < 1e-6,
-            "expected backing duration loop + count_in (1.5), got {}",
+            (history[0].duration_s.unwrap_or(0.0) - 1.5).abs() < 1e-6,
+            "expected backing duration loop + count_in (1.5), got {:?}",
             history[0].duration_s
         );
 
@@ -3800,20 +3853,27 @@ mod tests {
         );
 
         engine.stop_capture();
-        assert_eq!(factory.open_history().len(), 1);
+        let wrap_history = factory.open_history();
+        assert_eq!(wrap_history.len(), 2); // 1 initial pre-roll open + 1 seek reopen at loop start
+        assert!(
+            (wrap_history[1].start_s.unwrap_or(0.0) - 4.0).abs() < 1e-6,
+            "expected loop wrap seek to reopen at loop start_s (4.0), got {:?}",
+            wrap_history[1].start_s
+        );
     }
 
     #[test]
     fn near_zero_count_in_falls_back_to_silent_count_in() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         let ci_frames = SAMPLE_RATE as usize / 2; // 0.5 s count-in
         let loop_frames = SAMPLE_RATE as usize; // 1.0 s loop
         factory.insert_mix("no_bass", burst_stereo(loop_frames, 0.5));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory.clone(), settings);
+        let engine =
+            PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
 
         let mut cfg = loop_config("near-zero", 0.25, 1.25); // 0.25 s < 0.5 s count-in
         cfg.count_in_frames = ci_frames;
@@ -3833,13 +3893,13 @@ mod tests {
         let history = factory.open_history();
         assert_eq!(history.len(), 1);
         assert!(
-            (history[0].start_s - 0.25).abs() < 1e-6,
-            "expected backing opened at 0.25 on Silent Count-In fallback, got {}",
+            (history[0].start_s.unwrap_or(0.0) - 0.25).abs() < 1e-6,
+            "expected backing opened at 0.25 on Silent Count-In fallback, got {:?}",
             history[0].start_s
         );
         assert!(
-            (history[0].duration_s - 1.0).abs() < 1e-6,
-            "expected backing duration 1.0 on Silent Count-In fallback, got {}",
+            (history[0].duration_s.unwrap_or(0.0) - 1.0).abs() < 1e-6,
+            "expected backing duration 1.0 on Silent Count-In fallback, got {:?}",
             history[0].duration_s
         );
 
@@ -3872,11 +3932,16 @@ mod tests {
     fn capture_playback_applies_live_master_volume_and_mute_next_block() {
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
-        factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize, 0.8));
+        let factory = FakeBackingTracks::new();
+        factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize * 6, 0.8));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let engine = PracticeRecEngine::new(hub, fake_io.clone(), factory, settings.clone());
+        let engine = PracticeRecEngine::new(
+            hub,
+            fake_io.clone(),
+            factory.backing_tracks(),
+            settings.clone(),
+        );
         engine
             .start_capture(loop_config("cap-vol", 4.0, 5.0))
             .unwrap();
@@ -3929,16 +3994,16 @@ mod tests {
         let dir = mk_temp_dir("full-worker-lifecycle");
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         let loop_frames = SAMPLE_RATE as usize; // 1.0 s loop
-        factory.insert_mix("no_bass", burst_stereo(loop_frames, 0.4));
-        factory.insert_mix("full", burst_stereo(loop_frames, 0.8));
+        factory.insert_mix("no_bass", burst_stereo(SAMPLE_RATE as usize * 4, 0.4));
+        factory.insert_mix("full", burst_stereo(SAMPLE_RATE as usize * 4, 0.8));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
         let mut engine = PracticeRecEngine::with_temp_dir(
             hub,
             fake_io.clone(),
-            factory.clone(),
+            factory.backing_tracks(),
             settings.clone(),
             dir.clone(),
         );
@@ -4034,9 +4099,9 @@ mod tests {
         );
 
         // 4. In-place Song track factory update.
-        let factory2 = Arc::new(FakeBackingSourceFactory::new());
+        let factory2 = FakeBackingTracks::new();
         factory2.insert_mix("no_bass", burst_stereo(loop_frames, 0.25));
-        engine.update_tracks(factory2.clone());
+        engine.update_tracks(factory2.backing_tracks());
         assert_eq!(factory2.open_history().len(), 0);
 
         // 5. Clear passes stops review and empties store.
@@ -4065,13 +4130,18 @@ mod tests {
         let dir = mk_temp_dir("implicit-stop-events");
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let hub = WetAudioHub::new(fake_io.clone(), CHUNK_FRAMES);
-        let factory = Arc::new(FakeBackingSourceFactory::new());
+        let factory = FakeBackingTracks::new();
         let loop_frames = SAMPLE_RATE as usize * 2; // 2.0 s loop so 1.016 s is strictly partial
         factory.insert_mix("no_bass", burst_stereo(loop_frames, 0.4));
 
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
-        let mut engine =
-            PracticeRecEngine::with_temp_dir(hub, fake_io.clone(), factory, settings, dir.clone());
+        let mut engine = PracticeRecEngine::with_temp_dir(
+            hub,
+            fake_io.clone(),
+            factory.backing_tracks(),
+            settings,
+            dir.clone(),
+        );
 
         let observed = Arc::new(std::sync::Mutex::new(Vec::<PracticeEvent>::new()));
         let obs_cb = observed.clone();

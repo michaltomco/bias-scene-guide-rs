@@ -236,8 +236,11 @@ pub(super) fn create_practice_engine_with_hub(
     tracks: BTreeMap<String, PathBuf>,
     audio_settings: Arc<AudioMixSettings>,
 ) -> PracticeRecEngine {
-    let factory = Arc::new(crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks));
-    PracticeRecEngine::new(hub, io, factory, audio_settings)
+    let backing = crate::practice_rec::BackingTracks::new(
+        tracks,
+        Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+    );
+    PracticeRecEngine::new(hub, io, backing, audio_settings)
 }
 
 fn current_song_tracks_map(a: &App) -> BTreeMap<String, PathBuf> {
@@ -265,8 +268,9 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
     let tracks = current_song_tracks_map(a);
     if let Some(ref eng) = a.practice_engine {
         let _ = eng.on_song_switch(slug);
-        eng.update_tracks(Arc::new(
-            crate::ffmpeg_decoder::FileBackingSourceFactory::new(tracks),
+        eng.update_tracks(crate::practice_rec::BackingTracks::new(
+            tracks,
+            Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
         ));
         a.practice_engine_slug = slug.to_string();
         return;

@@ -915,25 +915,50 @@ mod tests {
 
     struct ContinuousFakeReader;
 
-    impl crate::lick_library::PcmChunkReader for ContinuousFakeReader {
-        fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
+    impl crate::audio_codec::PcmStream for ContinuousFakeReader {
+        fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, String> {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            Ok(Some(vec![0.1f32; 128]))
+            let frames = (out.len() / 2).min(64);
+            for s in &mut out[..frames * 2] {
+                *s = 0.1;
+            }
+            Ok(frames)
         }
     }
 
     struct ContinuousFakeDecoder;
 
-    impl crate::lick_library::LickAudioDecoder for ContinuousFakeDecoder {
+    impl crate::audio_codec::AudioCodec for ContinuousFakeDecoder {
         fn probe_duration_s(&self, _path: &std::path::Path) -> Result<f64, String> {
             Ok(10.0)
         }
 
-        fn open_pcm_48k_stereo(
+        fn open_stream(
+            &self,
+            _spec: &crate::audio_codec::AudioDecodeSpec,
+        ) -> Result<Box<dyn crate::audio_codec::PcmStream>, String> {
+            Ok(Box::new(ContinuousFakeReader))
+        }
+
+        fn decode_window_stereo_f32(
             &self,
             _path: &std::path::Path,
-        ) -> Result<Box<dyn crate::lick_library::PcmChunkReader>, String> {
-            Ok(Box::new(ContinuousFakeReader))
+            _start_s: f64,
+            _duration_s: f64,
+        ) -> Result<Vec<f32>, String> {
+            Ok(vec![0.1f32; 128])
+        }
+
+        fn compute_waveform_peaks(
+            &self,
+            _path: &std::path::Path,
+            _duration_hint_s: f64,
+            bins: usize,
+        ) -> Result<crate::audio_codec::WaveformPeaks, String> {
+            Ok(crate::audio_codec::WaveformPeaks {
+                peaks: vec![0.1; bins],
+                rms: vec![0.1; bins],
+            })
         }
     }
 

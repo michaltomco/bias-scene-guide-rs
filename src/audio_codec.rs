@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const STREAM_CHUNK_FRAMES: usize = 768;
+#[cfg(test)]
 const STEREO_CHUNK_SAMPLES: usize = STREAM_CHUNK_FRAMES * 2;
 
 /// Specification for streaming PCM decoding through [`AudioCodec`].
@@ -681,6 +682,7 @@ impl FlacStereoStream {
         Ok(Some(buf))
     }
 
+    #[cfg(test)]
     pub fn seek_frame(&mut self, frame: usize) -> Result<(), String> {
         let target_src = self.start_frame.saturating_add(frame as u64);
         let reader = claxon::FlacReader::open(&self.path)
@@ -705,6 +707,7 @@ impl FlacStereoStream {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn current_frame(&self) -> usize {
         self.read_frame
     }
@@ -1143,6 +1146,7 @@ mod fake_codec {
         tracks: BTreeMap<PathBuf, FakeTrack>,
         errors: BTreeMap<PathBuf, String>,
         opened_specs: Vec<AudioDecodeSpec>,
+        default_duration_s: Option<f64>,
     }
 
     /// Pure-domain in-memory [`AudioCodec`] test adapter that records every opened
@@ -1156,6 +1160,16 @@ mod fake_codec {
     impl FakeAudioCodec {
         pub fn new() -> Self {
             Self::default()
+        }
+
+        pub fn with_default_duration_s(duration_s: f64) -> Self {
+            let codec = Self::new();
+            codec
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .default_duration_s = Some(duration_s);
+            codec
         }
 
         pub fn insert_stereo_track(
@@ -1224,7 +1238,19 @@ mod fake_codec {
 
     impl AudioCodec for FakeAudioCodec {
         fn probe_duration_s(&self, path: &Path) -> Result<f64, String> {
-            Ok(self.lookup(path)?.duration_s)
+            {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(err) = st.errors.get(path) {
+                    return Err(err.clone());
+                }
+                if let Some(track) = st.tracks.get(path) {
+                    return Ok(track.duration_s);
+                }
+                if let Some(d) = st.default_duration_s {
+                    return Ok(d);
+                }
+            }
+            Err(format!("FakeAudioCodec: missing track {}", path.display()))
         }
 
         fn open_stream(&self, spec: &AudioDecodeSpec) -> Result<Box<dyn PcmStream>, String> {
