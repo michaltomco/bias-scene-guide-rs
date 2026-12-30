@@ -2491,9 +2491,9 @@ fn render_song_info(
                     && let Some(path) = file.path()
                 {
                     let path_str = path.to_string_lossy().to_string();
+                    app_c.borrow_mut().tab_archive_dir = path_str.clone();
                     entry_c.set_text(&path_str);
                     clear_c.set_visible(!path_str.is_empty());
-                    app_c.borrow_mut().tab_archive_dir = path_str;
                     schedule_prefs_save(&app_c, true);
                     refresh_tabs_sourcing_ui(&app_c);
                 }

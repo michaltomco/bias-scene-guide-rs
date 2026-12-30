@@ -183,6 +183,7 @@ pub(super) fn drain_tab_convert_queue(app: &Rc<RefCell<App>>) {
     let items = {
         let a = app.borrow();
         let Ok(mut q) = a.tab_convert_queue.lock() else {
+            eprintln!("tab convert queue mutex poisoned while draining");
             return;
         };
         std::mem::take(&mut *q)
@@ -257,11 +258,7 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
         }
         Some(TabFormatKind::Convertible) => {
             let converter = SystemTabConverter::new();
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
+            let ext = tabs_sourcing::normalized_extension(&path);
             if !converter.is_available() {
                 let err = TabImportError::ConverterNotInstalled {
                     extension: ext,
@@ -282,12 +279,17 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
             };
             std::thread::spawn(move || {
                 let result = tabs_sourcing::prepare_converted_tab_file(&path, &converter);
-                if let Ok(mut q) = queue.lock() {
-                    q.push(TabConvertDone {
-                        generation,
-                        song_slug,
-                        result,
-                    });
+                match queue.lock() {
+                    Ok(mut q) => {
+                        q.push(TabConvertDone {
+                            generation,
+                            song_slug,
+                            result,
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("tab convert queue mutex poisoned on push: {e}");
+                    }
                 }
                 glib::idle_add_once(|| {
                     let cb = TAB_CONVERT_DRAIN.with(|s| s.borrow().clone());
@@ -298,12 +300,8 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
             });
         }
         None => {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            let err = TabImportError::UnsupportedExtension(ext);
+            let err =
+                TabImportError::UnsupportedExtension(tabs_sourcing::normalized_extension(&path));
             set_tab_status(&app.borrow(), &err.to_string());
         }
     }
@@ -328,7 +326,7 @@ fn build_tab_sourcing_pane(
         UiIcon::Reset,
         ButtonVariant::FlatIcon,
         HelpSpec {
-            title: "Refresh Downloads",
+            title: "Refresh Tab Sources",
             shortcut: None,
             body: Some("Rescan Downloads and local archive for Guitar Pro files."),
         },
@@ -968,7 +966,7 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
         .build();
     let all_filter = FileFilter::new();
     all_filter.set_name(Some(
-        "Guitar Pro & Convertible (*.gp*, *.ptb, *.tg, *.xml, *.mxl, *.mid)",
+        "Guitar Pro & Convertible (*.gp*, *.ptb, *.tg, *.xml, *.mxl, *.mid, *.midi)",
     ));
     for ext in tabs_sourcing::all_importable_tab_exts() {
         all_filter.add_pattern(&format!("*.{ext}"));
@@ -1204,7 +1202,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         Some(HelpSpec {
             title: "Import Guitar Pro Tabs",
             shortcut: None,
-            body: Some("Attach a .gp, .gpx, .gp5, .gp4, .gp3, or convertible score."),
+            body: Some("Attach a .gp, .gpx, .gp5, .gp4, .gp3, or convertible notation file."),
         }),
         &kit_ctx,
     );

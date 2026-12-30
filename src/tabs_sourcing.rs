@@ -34,12 +34,17 @@ pub enum TabFormatKind {
     Convertible,
 }
 
+/// Extracts a path's file extension lowercased (empty string if absent or non-UTF-8).
+pub fn normalized_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 /// Classifies a path's extension case-insensitively as native Guitar Pro or convertible.
 pub fn classify_tab_extension(path: &Path) -> Option<TabFormatKind> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())?;
+    let ext = normalized_extension(path);
     if SUPPORTED_TAB_EXTS.contains(&ext.as_str()) {
         Some(TabFormatKind::NativeGp)
     } else if CONVERTIBLE_TAB_EXTS.contains(&ext.as_str()) {
@@ -370,13 +375,17 @@ fn compute_filter_score(file_name: &str, relative_dir: &str, filter_query: &str)
     score_against_tokens(&lower, &compact, &tokens, &full_compact)
 }
 
+struct ScanQuery<'a> {
+    song_title: &'a str,
+    song_slug: &'a str,
+    archive_filter: Option<&'a str>,
+}
+
 fn scan_directory(
     root: &Path,
     source: CandidateSource,
     recursive: bool,
-    song_title: &str,
-    song_slug: &str,
-    filter_query: &str,
+    query: &ScanQuery<'_>,
     bounds: TabScanBounds,
 ) -> SourceScanResult {
     if !root.exists() {
@@ -401,8 +410,6 @@ fn scan_directory(
         };
     }
 
-    let filter_trimmed = filter_query.trim();
-    let has_filter = !filter_trimmed.is_empty();
     let mut visited_dirs = HashSet::new();
     visited_dirs.insert(canon_root.clone());
 
@@ -449,19 +456,9 @@ fn scan_directory(
                 if !resolved.is_file() {
                     continue;
                 }
-                if let Some(cand) = maybe_build_candidate(
-                    &canon_root,
-                    &path,
-                    &resolved,
-                    source,
-                    song_title,
-                    song_slug,
-                    if has_filter {
-                        Some(filter_trimmed)
-                    } else {
-                        None
-                    },
-                ) {
+                if let Some(cand) =
+                    maybe_build_candidate(&canon_root, &path, &resolved, source, query)
+                {
                     candidates.push(cand);
                 }
                 continue;
@@ -480,19 +477,7 @@ fn scan_directory(
             }
 
             if ft.is_file()
-                && let Some(cand) = maybe_build_candidate(
-                    &canon_root,
-                    &path,
-                    &path,
-                    source,
-                    song_title,
-                    song_slug,
-                    if has_filter {
-                        Some(filter_trimmed)
-                    } else {
-                        None
-                    },
-                )
+                && let Some(cand) = maybe_build_candidate(&canon_root, &path, &path, source, query)
             {
                 candidates.push(cand);
             }
@@ -533,18 +518,12 @@ fn maybe_build_candidate(
     display_path: &Path,
     stat_path: &Path,
     source: CandidateSource,
-    song_title: &str,
-    song_slug: &str,
-    filter_query: Option<&str>,
+    query: &ScanQuery<'_>,
 ) -> Option<TabCandidate> {
     let format_kind = classify_tab_extension(display_path)?;
     let file_name = display_path.file_name()?.to_str()?.to_string();
     let file_stem = display_path.file_stem()?.to_str()?;
-    let extension = display_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let extension = normalized_extension(display_path);
 
     let relative_dir = display_path
         .parent()
@@ -557,14 +536,14 @@ fn maybe_build_candidate(
         })
         .unwrap_or_default();
 
-    let relevance = if let Some(filter) = filter_query {
+    let relevance = if let Some(filter) = query.archive_filter {
         let f_score = compute_filter_score(&file_name, &relative_dir, filter);
         if f_score <= 0 {
             return None;
         }
         f_score
     } else {
-        compute_song_relevance(file_stem, &relative_dir, song_title, song_slug)
+        compute_song_relevance(file_stem, &relative_dir, query.song_title, query.song_slug)
     };
 
     let modified = fs::metadata(stat_path).ok().and_then(|m| m.modified().ok());
@@ -585,14 +564,17 @@ fn maybe_build_candidate(
 /// the Downloads directory (top-level) and optional local archive (recursive).
 /// Never spawns external processes or performs network I/O.
 pub fn discover_tab_candidates(req: &TabDiscoveryRequest<'_>) -> TabDiscoveryResult {
+    let dl_query = ScanQuery {
+        song_title: req.song_title,
+        song_slug: req.song_slug,
+        archive_filter: None,
+    };
     let downloads = match req.downloads_dir {
         Some(dir) => scan_directory(
             dir,
             CandidateSource::Downloads,
             false,
-            req.song_title,
-            req.song_slug,
-            "",
+            &dl_query,
             req.bounds,
         ),
         None => SourceScanResult {
@@ -600,14 +582,22 @@ pub fn discover_tab_candidates(req: &TabDiscoveryRequest<'_>) -> TabDiscoveryRes
             candidates: Vec::new(),
         },
     };
+    let filter_trimmed = req.filter_query.trim();
+    let archive_query = ScanQuery {
+        song_title: req.song_title,
+        song_slug: req.song_slug,
+        archive_filter: if filter_trimmed.is_empty() {
+            None
+        } else {
+            Some(filter_trimmed)
+        },
+    };
     let archive = req.archive_dir.map(|dir| {
         scan_directory(
             dir,
             CandidateSource::LocalArchive,
             true,
-            req.song_title,
-            req.song_slug,
-            req.filter_query,
+            &archive_query,
             req.bounds,
         )
     });
@@ -768,11 +758,7 @@ pub fn prepare_converted_tab_file(
     src_path: &Path,
     converter: &dyn ExternalTabConverter,
 ) -> Result<StagedConvertedTab, TabImportError> {
-    let ext = src_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let ext = normalized_extension(src_path);
     if !CONVERTIBLE_TAB_EXTS.contains(&ext.as_str()) {
         return Err(TabImportError::UnsupportedExtension(ext));
     }
@@ -845,14 +831,9 @@ pub fn import_tab_candidate(
             drop(staged);
             res
         }
-        None => {
-            let ext = src_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            Err(TabImportError::UnsupportedExtension(ext))
-        }
+        None => Err(TabImportError::UnsupportedExtension(normalized_extension(
+            src_path,
+        ))),
     }
 }
 

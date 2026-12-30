@@ -4,8 +4,9 @@
 //! Kept outside the pure-domain `tabs_sourcing` module because it invokes OS
 //! subprocesses with bounded timeout and parent-death cleanup.
 
-use crate::tabs_sourcing::{ExternalTabConverter, TabConvertError};
+use crate::tabs_sourcing::{self, ExternalTabConverter, TabConvertError};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -15,6 +16,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Discovers and executes an optional user-installed external tab converter
 /// (e.g. `MAPLE_TAB_CONVERTER`, `tuxguitar-converter`, or `tuxguitar` on `PATH`).
+///
+/// The executable is invoked as `<bin> --convert <src> --output <out.gp5>`.
+/// If a local tool expects different CLI arguments, point `MAPLE_TAB_CONVERTER`
+/// at a small wrapper script that adapts them.
 #[derive(Clone, Debug)]
 pub struct SystemTabConverter {
     binary: Option<PathBuf>,
@@ -140,58 +145,32 @@ impl ExternalTabConverter for SystemTabConverter {
             TabConvertError::Failed(format!("could not start {}: {e}", bin.display()))
         })?;
 
+        // Drain stdout/stderr concurrently so verbose converters cannot deadlock
+        // when filling the OS pipe buffer before exit.
+        let stdout_handle = child.stdout.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = s.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = s.read_to_end(&mut buf);
+                buf
+            })
+        });
+
         let deadline = Instant::now() + self.timeout;
-        loop {
+        let status = loop {
             match child.try_wait() {
-                Ok(Some(_status)) => {
-                    let output = child
-                        .wait_with_output()
-                        .map_err(|e| TabConvertError::Failed(e.to_string()))?;
-                    if !output.status.success() {
-                        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        let detail = if !stderr.is_empty() {
-                            stderr
-                        } else if !stdout.is_empty() {
-                            stdout
-                        } else {
-                            format!("exit status {}", output.status)
-                        };
-                        return Err(TabConvertError::Failed(detail));
-                    }
-                    if out_path.is_file()
-                        && fs::metadata(&out_path)
-                            .map(|m| m.len() > 0)
-                            .unwrap_or(false)
-                    {
-                        return Ok(out_path);
-                    }
-                    // Fallback: converter may have written another .gp5/.gp file into out_dir.
-                    if let Ok(rd) = fs::read_dir(out_dir) {
-                        for ent in rd.flatten() {
-                            let p = ent.path();
-                            let ext = p
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .map(|s| s.to_ascii_lowercase())
-                                .unwrap_or_default();
-                            if matches!(ext.as_str(), "gp5" | "gp")
-                                && p.is_file()
-                                && fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false)
-                            {
-                                return Ok(p);
-                            }
-                        }
-                    }
-                    return Err(TabConvertError::Failed(
-                        "converter exited without producing a non-empty .gp5/.gp file".to_string(),
-                    ));
-                }
+                Ok(Some(status)) => break Ok(status),
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(TabConvertError::Timeout {
+                        break Err(TabConvertError::Timeout {
                             timeout_secs: self.timeout.as_secs().max(1),
                         });
                     }
@@ -200,10 +179,54 @@ impl ExternalTabConverter for SystemTabConverter {
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(TabConvertError::Failed(e.to_string()));
+                    break Err(TabConvertError::Failed(e.to_string()));
+                }
+            }
+        };
+
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr_bytes = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        let status = status?;
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+            let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+            let detail = if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                format!("exit status {status}")
+            };
+            return Err(TabConvertError::Failed(detail));
+        }
+        if out_path.is_file()
+            && fs::metadata(&out_path)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+        {
+            return Ok(out_path);
+        }
+        // Fallback: converter may have written another .gp5/.gp file into out_dir.
+        if let Ok(rd) = fs::read_dir(out_dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                let ext = tabs_sourcing::normalized_extension(&p);
+                if matches!(ext.as_str(), "gp5" | "gp")
+                    && p.is_file()
+                    && fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false)
+                {
+                    return Ok(p);
                 }
             }
         }
+        Err(TabConvertError::Failed(
+            "converter exited without producing a non-empty .gp5/.gp file".to_string(),
+        ))
     }
 }
 
@@ -279,6 +302,22 @@ mod tests {
         );
         let err = slow_conv.convert_to_gp(&src, &slow_out).unwrap_err();
         assert!(matches!(err, TabConvertError::Timeout { .. }));
+
+        // Verbose output (>128KB on stdout and stderr) must not deadlock pipes.
+        let verbose_script = write_script(
+            "verbose.sh",
+            "head -c 131072 /dev/zero | tr '\\0' 'a'\nhead -c 131072 /dev/zero | tr '\\0' 'b' >&2\nprintf 'GP5-BIG' > \"$4\"",
+        );
+        let verbose_out = dir.join("out_verbose");
+        fs::create_dir_all(&verbose_out).unwrap();
+        let verbose_conv = SystemTabConverter::with_binary_and_timeout(
+            Some(verbose_script),
+            Duration::from_secs(5),
+        );
+        let big = verbose_conv
+            .convert_to_gp(&src, &verbose_out)
+            .expect("verbose conversion must not deadlock");
+        assert_eq!(fs::read(&big).unwrap(), b"GP5-BIG");
 
         let _ = fs::remove_dir_all(&dir);
     }
