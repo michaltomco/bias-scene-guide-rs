@@ -7,10 +7,10 @@ use crate::audio_io::AudioPlayback;
 use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::lick_library::{
     Lick, LickAbCommand, LickCatalog, LickEphemeralLoopDraft, LickFilter, LickInstrument,
-    LickMetadataPatch, LickPreviewController, LickPreviewEvent, LickSort, ReconcileReport,
-    SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags, delete_lick, filter_and_sort_licks,
-    import_local_lick, import_unindexed_files, load_lick_catalog, parse_tags_csv,
-    reconcile_licks_dir, toggle_lick_favorite, update_lick_metadata,
+    LickMetadataPatch, LickPreviewEvent, LickSort, ReconcileReport, SUPPORTED_AUDIO_EXTENSIONS,
+    collect_catalog_tags, delete_lick, filter_and_sort_licks, import_local_lick,
+    import_unindexed_files, load_lick_catalog, parse_tags_csv, reconcile_licks_dir,
+    toggle_lick_favorite, update_lick_metadata,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -65,7 +65,6 @@ pub(super) struct LickModeState {
     pub(super) expanded_edit_id: Option<String>,
     pub(super) error_msg: Option<String>,
     pub(super) decoder: Arc<dyn AudioCodec>,
-    pub(super) preview: LickPreviewController,
     pub(super) preview_emit: Option<LickPreviewEmit>,
     pub(super) active_lick: Option<Lick>,
     pub(super) saved_song_mode_before_lick: Option<String>,
@@ -101,7 +100,7 @@ pub(super) struct LickModeState {
 }
 
 impl LickModeState {
-    pub(super) fn new(playback: Arc<dyn AudioPlayback>) -> Self {
+    pub(super) fn new(_playback: Arc<dyn AudioPlayback>) -> Self {
         let licks_dir = crate::util::licks_dir_path();
         let licks_json_path = crate::util::licks_file_path();
         let decoder: Arc<dyn AudioCodec> = Arc::new(SystemAudioCodec);
@@ -123,7 +122,6 @@ impl LickModeState {
             tab: prefs::PracticeHubTab::default(),
             expanded_edit_id: None,
             error_msg,
-            preview: LickPreviewController::new(decoder.clone(), playback),
             decoder,
             preview_emit: None,
             active_lick: None,
@@ -160,10 +158,6 @@ impl LickModeState {
 
     pub(super) fn in_lick_mode(&self) -> bool {
         self.active_lick.is_some()
-    }
-
-    pub(super) fn stop_preview(&mut self) {
-        self.preview.stop();
     }
 
     pub(super) fn reload_from_disk(&mut self) {
@@ -411,17 +405,19 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
         &ctx,
         move |next_tab| {
             pop_practice_hub_push_views(&app_tab);
-            let follow = {
+            let deferred = {
                 let mut a = app_tab.borrow_mut();
                 a.licks.tab = next_tab;
                 if next_tab == prefs::PracticeHubTab::Routines {
-                    Some(dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview).1)
+                    let outcome =
+                        dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
+                    Some(apply_dirty_ui_borrowed(&mut a, &outcome))
                 } else {
                     None
                 }
             };
-            if let Some(f) = follow {
-                run_playback_followups(&app_tab, f);
+            if let Some(d) = deferred {
+                run_deferred_ui_actions(&app_tab, d);
             }
             schedule_prefs_save(&app_tab, false);
             sync_practice_hub_tabs(&app_tab.borrow());
@@ -493,29 +489,27 @@ pub(super) fn on_practice_hub_open(app: &Rc<RefCell<App>>) {
 
 pub(super) fn on_practice_hub_close(app: &Rc<RefCell<App>>) {
     pop_practice_hub_push_views(app);
-    let follow = {
-        let mut a = app.borrow_mut();
-        dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview).1
-    };
-    run_playback_followups(app, follow);
+    let _ = dispatch_playback(app, PlaybackIntent::StopLickPreview);
 }
 
 pub(super) fn handle_lick_preview_event(app: &Rc<RefCell<App>>, ev: LickPreviewEvent) {
-    let follow = match ev {
+    let deferred = match ev {
         LickPreviewEvent::Finished { seq, .. } => {
             let mut a = app.borrow_mut();
-            a.licks.preview.clear_if_finished(seq);
-            dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded).1
+            a.playback.engines_mut().lick_preview.clear_if_finished(seq);
+            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded);
+            apply_dirty_ui_borrowed(&mut a, &outcome)
         }
         LickPreviewEvent::Error { seq, message, .. } => {
             let mut a = app.borrow_mut();
-            a.licks.preview.clear_if_finished(seq);
+            a.playback.engines_mut().lick_preview.clear_if_finished(seq);
             a.licks
                 .set_error(Some(format!("Preview failed: {message}")));
-            dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded).1
+            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded);
+            apply_dirty_ui_borrowed(&mut a, &outcome)
         }
     };
-    run_playback_followups(app, follow);
+    run_deferred_ui_actions(app, deferred);
     rebuild_lick_rows(app);
 }
 
@@ -567,40 +561,39 @@ fn open_import_lick_dialog(app: &Rc<RefCell<App>>) {
 }
 
 fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
-    let was_same = {
-        let mut a = app.borrow_mut();
-        if a.licks.preview.active_lick_id() == Some(lick.id.as_str()) {
-            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
-            true
-        } else {
-            false
-        }
-    };
+    let was_same = app.borrow().lick_preview().active_lick_id() == Some(lick.id.as_str());
     if was_same {
+        let _ = dispatch_playback(app, PlaybackIntent::StopLickPreview);
         rebuild_lick_rows(app);
         return;
     }
 
-    // Arbitrate exclusively through PlaybackCoordinator (stops Mpv, Count-In,
+    // Arbitrate exclusively through PlaybackRuntime (stops Mpv, Count-In,
     // metronome, Practice, Recording, and Recall audition).
-    let (follow, err) = {
+    let (deferred, err) = {
         let mut a = app.borrow_mut();
-        let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartLickPreview);
         let path = a.licks.licks_dir.join(&lick.file);
         let emit = a.licks.preview_emit.clone();
-        let res = a.licks.preview.start(lick.id.clone(), path, move |ev| {
-            if let Some(ref e) = emit {
-                e(ev);
-            }
-        });
-        if res.is_ok() {
+        a.playback
+            .engines_mut()
+            .lick_preview
+            .stage_preview(PendingLickPreview {
+                lick_id: lick.id.clone(),
+                path,
+                emit: Arc::new(move |ev| {
+                    if let Some(ref e) = emit {
+                        e(ev);
+                    }
+                }),
+            });
+        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartLickPreview);
+        if outcome.error.is_none() {
             a.licks.set_error(None);
-        } else {
-            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::LickPreviewEnded);
         }
-        (follow, res.err())
+        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
+        (deferred, outcome.error)
     };
-    run_playback_followups(app, follow);
+    run_deferred_ui_actions(app, deferred);
     if let Some(e) = err {
         app.borrow_mut()
             .licks
@@ -610,11 +603,14 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
 }
 
 fn execute_delete_lick(app: &Rc<RefCell<App>>, lick_id: &str) {
-    let res = {
+    let (res, deferred) = {
         let mut a = app.borrow_mut();
-        if a.licks.preview.active_lick_id() == Some(lick_id) {
-            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
-        }
+        let deferred = if a.lick_preview().active_lick_id() == Some(lick_id) {
+            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
+            Some(apply_dirty_ui_borrowed(&mut a, &outcome))
+        } else {
+            None
+        };
         let dir = a.licks.licks_dir.clone();
         let json = a.licks.licks_json_path.clone();
         let r = delete_lick(&dir, &json, &mut a.licks.catalog, lick_id);
@@ -625,8 +621,11 @@ fn execute_delete_lick(app: &Rc<RefCell<App>>, lick_id: &str) {
             }
             a.licks.set_error(None);
         }
-        r
+        (r, deferred)
     };
+    if let Some(d) = deferred {
+        run_deferred_ui_actions(app, d);
+    }
     if let Err(e) = res {
         app.borrow_mut().licks.set_error(Some(e));
     }
@@ -664,7 +663,7 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
             a.kit_ctx(),
             views,
             tags,
-            a.licks.preview.active_lick_id().map(|s| s.to_string()),
+            a.lick_preview().active_lick_id().map(|s| s.to_string()),
             a.licks.expanded_edit_id.clone(),
             a.licks.filter.favorites_only,
             a.licks.sort.label(),
@@ -1404,12 +1403,12 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
             .setup_session
             .enter_lick_mode(&all, playhead_s, lick.preset_uuid.as_deref());
 
-        // Route teardown through PlaybackCoordinator so any active Count-In,
+        // Route teardown through PlaybackRuntime so any active Count-In,
         // Practice Recording capture/review, or Recording Session engine is stopped
         // before loading the Lick (ADR 0003).
         let dur = lick.duration_s.max(0.1);
         let lick_slug = format!("lick:{}", lick.id);
-        let (_, teardown_follow) = dispatch_playback_borrowed(
+        let outcome = dispatch_playback_borrowed(
             &mut a,
             PlaybackIntent::EnterLickMode {
                 lick_id: lick.id.clone(),
@@ -1421,23 +1420,23 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
         a.licks.ephemeral_loop_draft.clear();
         sync_timeline_waveform_borrowed(&mut a);
 
-        // Clear persisted song loops view state & use ephemeral session-only A-B loop with full-Lick repeat default.
-        a.saved_loops.clear();
-
         // Load single audio file into MpvPlayer with full-Lick repeat enabled by default.
         let mut tracks = BTreeMap::new();
         tracks.insert("full".to_string(), audio_path.to_string_lossy().to_string());
-        a.player.load_song(&lick_slug, tracks, dur);
-        a.player.clear_ab_loop(true);
+        a.playback
+            .engines_mut()
+            .player
+            .load_song(&lick_slug, tracks, dur);
+        let clear_outcome =
+            dispatch_playback_borrowed(&mut a, PlaybackIntent::ClearLickEphemeralLoop);
+        let mut merged = outcome;
+        merged.dirty |= clear_outcome.dirty;
+        let deferred = apply_dirty_ui_borrowed(&mut a, &merged);
 
-        (
-            target,
-            teardown_follow,
-            a.dropdowns.is_open(OverlayId::Looper),
-        )
+        (target, deferred, a.dropdowns.is_open(OverlayId::Looper))
     };
 
-    run_playback_followups(app, teardown_follow);
+    run_deferred_ui_actions(app, teardown_follow);
 
     if let Some(target) = midi_to_send {
         send_target(target);
@@ -1456,15 +1455,16 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
 }
 
 pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
-    let (saved_mode, stop_follow) = {
+    let (saved_mode, stop_deferred) = {
         let mut a = app.borrow_mut();
-        let (_, stop_follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
+        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
+        let stop_deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
         let saved_mode = a.licks.saved_song_mode_before_lick.take();
         a.licks.active_lick = None;
         a.licks.ephemeral_loop_draft.clear();
-        (saved_mode, stop_follow)
+        (saved_mode, stop_deferred)
     };
-    run_playback_followups(app, stop_follow);
+    run_deferred_ui_actions(app, stop_deferred);
 
     let (ctx, plan) = {
         let mut a = app.borrow_mut();
@@ -1543,18 +1543,19 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         };
 
         // Reload playable Audio Mix tracks even when SetupSession already held this same Song.
-        a.player
+        a.playback
+            .engines_mut()
+            .player
             .load_song(&song.slug, song.tracks.clone(), song.duration);
-        a.saved_loops = song.loops.clone();
         a.editing_loop_id = None;
         a.editing_loop_entry = None;
 
-        let coord_plan = a.playback_coord.handle(PlaybackIntent::ExitLickMode {
+        let outcome = a.playback.handle(PlaybackIntent::ExitLickMode {
             song: snapshot,
             mix_mode: restored_mix,
             position_s: clamped_pos,
         });
-        let follow = execute_playback_plan_borrowed(&mut a, &coord_plan);
+        let follow = apply_dirty_ui_borrowed(&mut a, &outcome);
         sync_timeline_waveform_borrowed(&mut a);
         if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
             ab.set_sensitive(plan.auto_btn_sensitive);
@@ -1565,7 +1566,7 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         (follow, a.dropdowns.is_open(OverlayId::Looper))
     };
 
-    run_playback_followups(app, follow);
+    run_deferred_ui_actions(app, follow);
     if plan.rebuild_scene_semaphore {
         rebuild_scene_semaphore(app);
     }
@@ -1585,7 +1586,8 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
 
 /// Clear Lick Mode when user selects a Song from `[Song Title ▾]`.
 pub(super) fn clear_lick_mode_state(a: &mut App) {
-    let _ = dispatch_playback_borrowed(a, PlaybackIntent::StopLickPreview);
+    let outcome = dispatch_playback_borrowed(a, PlaybackIntent::StopLickPreview);
+    let _ = apply_dirty_ui_borrowed(a, &outcome);
     a.setup_session.clear_lick_mode();
     a.licks.active_lick = None;
     a.licks.ephemeral_loop_draft.clear();
@@ -1869,31 +1871,52 @@ mod tests {
             scene_marker_times: Vec::new(),
             loops: vec![saved_loop.clone()],
         };
-        let mut coord = PlaybackCoordinator::new();
-        let _ = coord.handle(PlaybackIntent::SwitchSong {
+        let fake_io = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+        let settings = Arc::new(crate::audio_settings::AudioMixSettings::default());
+        let mut rt = new_app_playback_runtime(
+            MpvPlayer::new(),
+            metronome::PlayMetronome::with_audio_io(
+                MpvPlayer::new(),
+                settings.clone(),
+                fake_io.clone(),
+            ),
+            None,
+            RecordingController::with_audio_io(fake_io.clone(), fake_io.clone(), settings, None),
+            crate::lick_library::LickPreviewController::new(
+                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+                fake_io.clone(),
+            ),
+            crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
+        );
+        let _ = rt.handle(PlaybackIntent::SwitchSong {
             song: return_song.clone(),
         });
-        let _ = coord.handle(PlaybackIntent::EnterLickMode {
+        let _ = rt.handle(PlaybackIntent::EnterLickMode {
             lick_id: "l1".to_string(),
             duration_s: 10.0,
         });
-        assert!(coord.state().loops.is_empty());
-        let _ = coord.handle(PlaybackIntent::SetLickEphemeralLoop {
+        assert!(rt.state().loops.is_empty());
+        let _ = rt.handle(PlaybackIntent::SetLickEphemeralLoop {
             start_s: 2.0,
             end_s: 5.1,
             seek: false,
         });
-        assert_eq!(coord.state().loop_range, Some((2.0, 5.1)));
-        assert!(coord.state().loops.is_empty());
-        let _ = coord.handle(PlaybackIntent::ClearLickEphemeralLoop);
-        assert_eq!(coord.state().loop_range, None);
-        let _ = coord.handle(PlaybackIntent::ExitLickMode {
+        assert_eq!(rt.state().loop_range, Some((2.0, 5.1)));
+        assert!(rt.state().loops.is_empty());
+        let _ = rt.handle(PlaybackIntent::ClearLickEphemeralLoop);
+        assert_eq!(rt.state().loop_range, None);
+        let _ = rt.handle(PlaybackIntent::ExitLickMode {
             song: return_song,
             mix_mode: "full".to_string(),
             position_s: 15.0,
         });
-        assert!(!coord.state().lick_mode);
-        assert_eq!(coord.state().loops, vec![saved_loop]);
+        assert!(!rt.state().lick_mode);
+        assert_eq!(rt.state().loops, vec![saved_loop]);
+        rt.engines_mut()
+            .metronome
+            .inner_mut()
+            .sync_playback(false, false);
+        rt.engines().recording.inner().shutdown();
         draft.clear();
     }
 }

@@ -768,7 +768,9 @@ fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &s
                 a.repertoire.on_inline_mastery_cycled(slug);
                 let is_active = a.setup_session.song().is_some_and(|s| s.slug == slug);
                 if is_active {
-                    if let Some(lp) = a.saved_loops.iter_mut().find(|l| l.id == loop_id) {
+                    if let Some(song) = a.setup_session.song_mut()
+                        && let Some(lp) = song.loops.iter_mut().find(|l| l.id == loop_id)
+                    {
                         lp.mastery = new_mastery;
                     }
                     if let Some(song) = a.setup_session.song_mut()
@@ -818,7 +820,7 @@ fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64)
             a.pb().selected_loop_id.as_deref(),
             a.pb().loop_enabled,
             a.pb().playing,
-            a.play_metro.is_count_in_active(),
+            a.play_metro().is_count_in_active(),
         )
     };
 
@@ -835,12 +837,12 @@ fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64)
     if plan.select_loop {
         select_saved_loop(app, loop_id);
     }
-    if plan.seek_to_start && !app.borrow().play_metro.is_count_in_active() {
+    if plan.seek_to_start && !app.borrow().play_metro().is_count_in_active() {
         seek_to(app, start_s, true);
     }
     if plan.start_playback
         && !app.borrow().pb().playing
-        && !app.borrow().play_metro.is_count_in_active()
+        && !app.borrow().play_metro().is_count_in_active()
     {
         toggle_play(app);
     }

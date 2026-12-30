@@ -86,7 +86,6 @@ pub fn run(
         win: win.clone(),
         main_loop: main_loop.clone(),
         channel_drains: Vec::new(),
-        player,
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
         setup_session: {
             let mut ss = SetupSession::new(auto_switch);
@@ -129,7 +128,6 @@ pub fn run(
         dropdowns: ToolbarDropdownManager::default(),
         dropdown_hover_timers: std::array::from_fn(|_| None),
         syncing_loop_speed: Cell::new(false),
-        saved_loops: Vec::new(),
         editing_loop_id: None,
         editing_loop_entry: None,
         count_in_timer: None,
@@ -166,13 +164,7 @@ pub fn run(
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         metronome_offset_ms: prefs.metronome_offset_ms,
-        play_metro: init_metro,
         audio_settings: audio_settings.clone(),
-        rec_controller: RecordingController::new(
-            audio_settings.clone(),
-            None,
-            Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-        ),
         rec_explicit_dir: None,
         rec_tabs_visible: true,
         rec_play_pos_s: None,
@@ -189,11 +181,24 @@ pub fn run(
         tuner_active: false,
         tuner_level: 0.0,
         tuner_error: None,
-        playback_coord: PlaybackCoordinator::with_prefs(false, false),
+        playback: new_app_playback_runtime(
+            player,
+            init_metro,
+            None,
+            RecordingController::new(
+                audio_settings.clone(),
+                None,
+                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+            ),
+            crate::lick_library::LickPreviewController::new(
+                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+                practice_audio_io.clone(),
+            ),
+            crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
+        ),
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io: practice_audio_io.clone(),
         practice_wet_hub,
-        practice_engine: None,
         practice_engine_slug: String::new(),
         practice_emit: None,
         practice_banner_override: None,
@@ -309,7 +314,7 @@ pub fn run(
                         is_descendant(RootExt::focus(&a.win).as_ref(), Some(e.upcast_ref()))
                     });
                 let esc_ctx = EscapeContext {
-                    lick_preview_active: a.licks.preview.active_lick_id().is_some(),
+                    lick_preview_active: a.lick_preview().active_lick_id().is_some(),
                     tab_loop_pick_active: a.tabs_session.loop_pick()
                         != crate::tabs_session::TabLoopPick::Idle,
                     editing_loop_active: a.editing_loop_id.is_some(),
@@ -362,10 +367,7 @@ pub fn run(
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::StopLickPreview => {
-                    let mut a = app_k.borrow_mut();
-                    let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
-                    drop(a);
-                    rebuild_lick_rows(&app_k);
+                    let _ = dispatch_playback(&app_k, PlaybackIntent::StopLickPreview);
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::CancelTabLoopPick => {
@@ -475,7 +477,7 @@ pub fn run(
                 toggle_rec_record(&app_k);
                 return glib::Propagation::Stop;
             }
-            let slot_count = app_k.borrow().rec_controller.snapshot().loops.len();
+            let slot_count = app_k.borrow().rec_controller().snapshot().loops.len();
             if let Some(idx) = rec_hotkey_to_slot_idx(k, slot_count) {
                 select_rec_slot(&app_k, idx);
                 return glib::Propagation::Stop;
@@ -583,9 +585,8 @@ pub fn run(
         {
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
-            a.licks.stop_preview();
             a.recall.shutdown();
-            a.play_metro.stop();
+            a.play_metro_mut().stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
                 && let InstrumentAudioState::Available { id, .. } =
@@ -599,7 +600,7 @@ pub fn run(
                 host.dismiss();
             }
             stop_count_in_ui_timer(&mut a);
-            a.player.stop_and_close();
+            a.playback.engines_mut().player.stop_and_close();
             a.main_loop.quit();
         }
         glib::Propagation::Proceed
@@ -614,7 +615,7 @@ pub fn run(
     let rec_emit: Arc<dyn Fn(RecordingControllerEvent) + Send + Sync> =
         Arc::new(move |ev| rec_tx.send(ev));
     app.borrow()
-        .rec_controller
+        .rec_controller()
         .set_event_callback(Some(rec_emit));
 
     // Lick quick-preview event drain -> instant GTK main-thread wakeup via MainThreadChannel

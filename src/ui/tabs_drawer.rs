@@ -55,16 +55,14 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
     }
     if plan.sync_loop_bounds_to_playback && a.pb().selected_loop_id.is_some() {
         let loops = resolved_loop_specs(a);
-        let (_, follow) = dispatch_playback_borrowed(
+        let outcome = dispatch_playback_borrowed(
             a,
             PlaybackIntent::SyncLoops {
                 loops,
                 seek_to_start: false,
             },
         );
-        if let Some(force) = follow.maybe_auto_switch_force {
-            let _ = force;
-        }
+        let _ = apply_dirty_ui_borrowed(a, &outcome);
     } else if plan.refresh_tab_loop_widgets {
         refresh_tab_loop_widgets(a);
     }
@@ -260,7 +258,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         if let Some(ps) = a.shell.as_ref().map(|_s| &_s.tabs.parts_section) {
             ps.set_visible(real_tab);
         }
-        let transpose = a.player.transpose();
+        let transpose = a.player().transpose();
         if real_tab
             && let Some(sc) = a.tabs_session.score()
             && let Some(pt) = sc
@@ -434,7 +432,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         refresh_tabs_widgets(app);
         {
             let mut a = app.borrow_mut();
-            let snap = a.player.snapshot();
+            let snap = a.player().snapshot();
             let live_pos = snap.extrapolated_pos();
             snap_tab_clock(&mut a, Some(live_pos));
             refresh_tab_canvas_pos(&a, snap.playing);

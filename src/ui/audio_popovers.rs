@@ -1,14 +1,14 @@
 use super::{
     App, METRO_OFFSET_STEP_MS, VOL_STEP, adjust_instrument_volume, adjust_transpose, adjust_volume,
-    anchor_metronome_offset_at_playhead, attach_hold_repeat, bias_has_alert,
-    click_toggle_toolbar_dropdown, commit_metronome_offset, commit_transpose_entry,
+    anchor_metronome_offset_at_playhead, apply_dirty_ui_borrowed, attach_hold_repeat,
+    bias_has_alert, click_toggle_toolbar_dropdown, commit_metronome_offset, commit_transpose_entry,
     connect_dropdown_entry_focus_leave, dispatch_playback, dispatch_playback_borrowed,
     format_transpose_semitones, hover_enter_toolbar_dropdown, kit, nudge_metronome_offset,
     rebuild_bias_presets, refresh_instrument_vol_widgets, refresh_metro_dropdown_widgets,
-    schedule_prefs_save, select_metronome_sound, should_commit_transpose_focus_leave,
-    toggle_bias_power, toggle_bias_window, toggle_floating_submenu, toggle_global_metronome,
-    toggle_instrument_mute, toggle_metronome_mute, toggle_mute, wire_floating_submenu_motion,
-    wire_toolbar_dropdown_motion,
+    run_deferred_ui_actions, schedule_prefs_save, select_metronome_sound,
+    should_commit_transpose_focus_leave, toggle_bias_power, toggle_bias_window,
+    toggle_floating_submenu, toggle_global_metronome, toggle_instrument_mute,
+    toggle_metronome_mute, toggle_mute, wire_floating_submenu_motion, wire_toolbar_dropdown_motion,
 };
 use crate::click_audio;
 use crate::hypr::BiasWinState;
@@ -285,7 +285,7 @@ pub(super) fn build_sound_popover(
     app: &Rc<RefCell<App>>,
     ctx: &kit::UiKitContext,
 ) -> SoundPopoverView {
-    let player = app.borrow().player.clone();
+    let player = app.borrow().player().clone();
     let (vol_btn, vol_icon) = make_themed_icon_btn(
         app,
         kit::ButtonVariant::FlatIcon,
@@ -299,8 +299,8 @@ pub(super) fn build_sound_popover(
         |a| {
             (
                 UiIcon::Volume {
-                    vol: a.player.volume().round().clamp(0.0, 100.0) as u8,
-                    muted: a.player.muted(),
+                    vol: a.player().volume().round().clamp(0.0, 100.0) as u8,
+                    muted: a.player().muted(),
                 },
                 a.dropdowns.is_pinned(OverlayId::Sound),
             )
@@ -350,8 +350,8 @@ pub(super) fn build_sound_popover(
         |a| {
             (
                 UiIcon::Volume {
-                    vol: a.player.volume().round().clamp(0.0, 100.0) as u8,
-                    muted: a.player.muted(),
+                    vol: a.player().volume().round().clamp(0.0, 100.0) as u8,
+                    muted: a.player().muted(),
                 },
                 false,
             )
@@ -377,12 +377,15 @@ pub(super) fn build_sound_popover(
     let (app_vv, vp_c) = (app.clone(), vol_pct.clone());
     vol_scale.connect_value_changed(move |sc| {
         let v = sc.value();
-        let should_unmute = {
+        let (deferred, should_unmute) = {
             let mut a = app_vv.borrow_mut();
-            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::SetVolume { volume: v });
+            let outcome =
+                dispatch_playback_borrowed(&mut a, PlaybackIntent::SetVolume { volume: v });
+            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             vp_c.set_text(&format!("{}%", v.round() as i32));
-            a.player.muted() && v > 0.5
+            (deferred, a.player().muted() && v > 0.5)
         };
+        run_deferred_ui_actions(&app_vv, deferred);
         if should_unmute {
             let _ = dispatch_playback(&app_vv, PlaybackIntent::ToggleMute);
         }
