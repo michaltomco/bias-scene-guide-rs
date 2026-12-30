@@ -324,17 +324,17 @@ echo "PASS: multi-lint inner clippy-allow negative fixture"
 # Test 6: Headless test runner detection via scripts/check --print-test-cmd
 test_cmd_out="$(env -u WAYLAND_DISPLAY DISPLAY=":0" PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
   || fail "DISPLAY-present test runner check failed"
-if [[ "$test_cmd_out" != "cargo test" ]]; then
-  fail "DISPLAY-present test runner check: expected 'cargo test', got '$test_cmd_out'"
+if [[ "$test_cmd_out" != "cargo test -q" ]]; then
+  fail "DISPLAY-present test runner check: expected 'cargo test -q', got '$test_cmd_out'"
 fi
-echo "PASS: test runner runs cargo test directly when DISPLAY is set"
+echo "PASS: default test runner runs cargo test -q directly when DISPLAY is set"
 
 test_cmd_out="$(env -u DISPLAY WAYLAND_DISPLAY="wayland-0" PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
   || fail "WAYLAND_DISPLAY-present test runner check failed"
-if [[ "$test_cmd_out" != "cargo test" ]]; then
-  fail "WAYLAND_DISPLAY-present test runner check: expected 'cargo test', got '$test_cmd_out'"
+if [[ "$test_cmd_out" != "cargo test -q" ]]; then
+  fail "WAYLAND_DISPLAY-present test runner check: expected 'cargo test -q', got '$test_cmd_out'"
 fi
-echo "PASS: test runner runs cargo test directly when WAYLAND_DISPLAY is set"
+echo "PASS: default test runner runs cargo test -q directly when WAYLAND_DISPLAY is set"
 
 xvfb_bin="$TMPDIR_ROOT/xvfb-bin"
 mkdir -p "$xvfb_bin"
@@ -346,15 +346,103 @@ chmod +x "$xvfb_bin/xvfb-run"
 
 test_cmd_out="$(env -u DISPLAY -u WAYLAND_DISPLAY PATH="$xvfb_bin:$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)" \
   || fail "headless with xvfb-run test runner check failed"
-if [[ "$test_cmd_out" != "xvfb-run -a cargo test" ]]; then
-  fail "headless with xvfb-run test runner check: expected 'xvfb-run -a cargo test', got '$test_cmd_out'"
+if [[ "$test_cmd_out" != "xvfb-run -a cargo test -q" ]]; then
+  fail "headless with xvfb-run test runner check: expected 'xvfb-run -a cargo test -q', got '$test_cmd_out'"
 fi
-echo "PASS: test runner wraps cargo test with xvfb-run -a when headless"
+echo "PASS: default test runner wraps cargo test -q with xvfb-run -a when headless"
 
 out="$(run_expect_fail "headless without xvfb-run" env -u DISPLAY -u WAYLAND_DISPLAY PATH="$empty_bin" "$CHECK_SCRIPT" --print-test-cmd)"
 assert_contains "$out" "xvfb-run" "headless without xvfb-run"
 assert_contains "$out" "xorg-server-xvfb" "headless without xvfb-run"
 echo "PASS: test runner fails fast with actionable error when headless without xvfb-run"
+
+# Test 6b: Default scripts/check invokes cargo test -q and surfaces failure diagnostics
+check_default_repo="$TMPDIR_ROOT/check-default-run"
+mkdir -p "$check_default_repo/scripts"
+cp "$CHECK_SCRIPT" "$check_default_repo/scripts/check"
+chmod +x "$check_default_repo/scripts/check"
+cat >"$check_default_repo/scripts/check-guardrails" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$check_default_repo/scripts/check-guardrails"
+cat >"$check_default_repo/scripts/test-guardrails" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$check_default_repo/scripts/test-guardrails"
+
+cargo_stub_bin="$TMPDIR_ROOT/cargo-stub-bin"
+mkdir -p "$cargo_stub_bin"
+cat >"$cargo_stub_bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${CARGO_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$CARGO_LOG"
+fi
+if [[ "${CARGO_FAIL_TEST:-0}" == "1" && "${1:-}" == "test" ]]; then
+  printf 'failures:\n    sample_failing_test\n' >&2
+  exit 101
+fi
+exit 0
+EOF
+chmod +x "$cargo_stub_bin/cargo"
+
+cargo_log="$TMPDIR_ROOT/default-cargo.log"
+: >"$cargo_log"
+default_out="$(env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR DISPLAY=":0" CARGO_LOG="$cargo_log" PATH="$cargo_stub_bin:$empty_bin" "$check_default_repo/scripts/check" 2>&1)" \
+  || fail "default scripts/check stub run failed: $default_out"
+default_log="$(<"$cargo_log")"
+assert_contains "$default_log" $'fmt --check\n' "default scripts/check cargo log"
+assert_contains "$default_log" $'clippy --all-targets -- -D warnings\n' "default scripts/check cargo log"
+found_quiet_test=0
+while IFS= read -r line; do
+  if [[ "$line" == "test -q" ]]; then
+    found_quiet_test=1
+  fi
+done <"$cargo_log"
+if [[ "$found_quiet_test" != "1" ]]; then
+  fail "default scripts/check cargo log: expected exact line 'test -q', got: $default_log"
+fi
+echo "PASS: default scripts/check invokes cargo test -q alongside fmt and clippy"
+
+cargo_fail_log="$TMPDIR_ROOT/default-cargo-fail.log"
+: >"$cargo_fail_log"
+fail_out="$(run_expect_fail "default scripts/check failing test" env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR DISPLAY=":0" CARGO_LOG="$cargo_fail_log" CARGO_FAIL_TEST=1 PATH="$cargo_stub_bin:$empty_bin" "$check_default_repo/scripts/check")"
+assert_contains "$fail_out" "failures:" "default scripts/check failing test"
+assert_contains "$fail_out" "sample_failing_test" "default scripts/check failing test"
+echo "PASS: default scripts/check surfaces failure diagnostics when cargo test fails"
+
+# Test 6c: Targeted --test <filter> stays verbose (no -q)
+targeted_log="$TMPDIR_ROOT/targeted-cargo.log"
+: >"$targeted_log"
+env -u WAYLAND_DISPLAY DISPLAY=":0" CARGO_LOG="$targeted_log" PATH="$cargo_stub_bin:$empty_bin" \
+  "$CHECK_SCRIPT" --test my_filter -- --nocapture \
+  || fail "targeted --test stub run failed"
+targeted_args="$(<"$targeted_log")"
+if [[ "$targeted_args" != "test my_filter -- --nocapture" ]]; then
+  fail "targeted --test with DISPLAY: expected 'test my_filter -- --nocapture', got '$targeted_args'"
+fi
+echo "PASS: targeted --test stays verbose (no -q) when DISPLAY is set"
+
+xvfb_log_bin="$TMPDIR_ROOT/xvfb-log-bin"
+mkdir -p "$xvfb_log_bin"
+cat >"$xvfb_log_bin/xvfb-run" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$XVFB_LOG"
+exit 0
+EOF
+chmod +x "$xvfb_log_bin/xvfb-run"
+
+xvfb_log="$TMPDIR_ROOT/targeted-xvfb.log"
+: >"$xvfb_log"
+env -u DISPLAY -u WAYLAND_DISPLAY XVFB_LOG="$xvfb_log" PATH="$xvfb_log_bin:$empty_bin" \
+  "$CHECK_SCRIPT" --test my_filter \
+  || fail "headless targeted --test stub run failed"
+xvfb_args="$(<"$xvfb_log")"
+if [[ "$xvfb_args" != "-a cargo test my_filter" ]]; then
+  fail "headless targeted --test: expected '-a cargo test my_filter', got '$xvfb_args'"
+fi
+echo "PASS: headless targeted --test wraps with xvfb-run -a and stays verbose (no -q)"
 
 # Test 7: Outer Clippy-allow justification guardrail positive & negative fixtures
 outer_ok_repo="$TMPDIR_ROOT/outer-clippy-ok"
