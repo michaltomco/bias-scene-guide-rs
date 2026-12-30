@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import gc
-import math
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -22,13 +21,28 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-import torch
-from scipy import ndimage, signal
+
+try:
+    import torch
+except ImportError:  # pragma: no cover - allows zero-PyTorch CI imports of registry/re-exports
+    torch = None
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from dsp import (  # noqa: E402
+    MODEL_SR_44K,
+    SAMPLE_RATE,
+    lag_samples,
+    resample_array,
+    rms_db,
+    smooth_softmax_stft,
+    smooth_softmax_stft_n,
+)
 
 MSST_DIR = Path.home() / ".local/share/bias-stems/msst"
 DEFAULT_MODEL_DIR = Path.home() / ".local/share/bias-stems/models"
-SAMPLE_RATE = 48000
-MODEL_SR_44K = 44100
 
 
 def _ensure_msst_path() -> None:
@@ -50,16 +64,6 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    "scnet_xl_ihf": ModelSpec(
-        key="scnet_xl_ihf",
-        model_type="scnet",
-        yaml_filename="config_musdb18_scnet_xl_more_wide_v5.yaml",
-        ckpt_filename="model_scnet_ep_36_sdr_10.0891.ckpt",
-        yaml_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.15/config_musdb18_scnet_xl_more_wide_v5.yaml",
-        ckpt_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.15/model_scnet_ep_36_sdr_10.0891.ckpt",
-        default_overlap=4,
-        default_amp_dtype="float16",
-    ),
     "sub_roformer_4stem": ModelSpec(
         key="sub_roformer_4stem",
         model_type="sub_roformer",
@@ -68,15 +72,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         yaml_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.23/subroformer_base_4stem.yaml",
         ckpt_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.23/sub_roformer_base_4stem.ckpt",
         default_overlap=4,
-    ),
-    "scformer_moises": ModelSpec(
-        key="scformer_moises",
-        model_type="sc_former",
-        yaml_filename="scformer_fp16_musdb_moises_sdr_9.3759.yaml",
-        ckpt_filename="scformer_fp16_musdb_moises_sdr_9.3759.ckpt",
-        yaml_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.yaml",
-        ckpt_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.ckpt",
-        default_overlap=4,
+        default_amp_dtype="float16",
     ),
     "bs_roformer_4stem": ModelSpec(
         key="bs_roformer_4stem",
@@ -105,7 +101,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ckpt_filename="mvsep_mega_model_bs_roformer_53_stems_v1.ckpt",
         yaml_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.21/mvsep_mega_model_bs_roformer_53_stems.yaml",
         ckpt_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.21/mvsep_mega_model_bs_roformer_53_stems_v1.ckpt",
-        default_overlap=2,
+        default_overlap=4,
         default_amp_dtype="float16",
     ),
     "bs_roformer_sw": ModelSpec(
@@ -113,8 +109,8 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         model_type="bs_roformer",
         yaml_filename="BS-Roformer-SW.yaml",
         ckpt_filename="BS-Roformer-SW.ckpt",
-        yaml_url=None,
-        ckpt_url=None,
+        yaml_url="https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/BS-Roformer-SW.yaml",
+        ckpt_url="https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/BS-Roformer-SW.ckpt",
         default_overlap=4,
         default_amp_dtype="float16",
     ),
@@ -162,88 +158,6 @@ def ensure_model_files(model_key: str, model_dir: Path = DEFAULT_MODEL_DIR) -> t
     return spec, yaml_path, ckpt_path
 
 
-def resample_array(x: np.ndarray, sr_in: int, sr_out: int, target_len: int | None = None) -> np.ndarray:
-    """Exact rational linear-phase polyphase resample on axis 0."""
-    if sr_in == sr_out:
-        out = x.astype(np.float32, copy=False)
-    elif sr_in == SAMPLE_RATE and sr_out == MODEL_SR_44K:
-        out = signal.resample_poly(x.astype(np.float32, copy=False), 147, 160, axis=0).astype(np.float32)
-    elif sr_in == MODEL_SR_44K and sr_out == SAMPLE_RATE:
-        out = signal.resample_poly(x.astype(np.float32, copy=False), 160, 147, axis=0).astype(np.float32)
-    else:
-        g = math.gcd(sr_out, sr_in)
-        out = signal.resample_poly(
-            x.astype(np.float32, copy=False), sr_out // g, sr_in // g, axis=0
-        ).astype(np.float32)
-    if target_len is not None:
-        if len(out) > target_len:
-            out = out[:target_len]
-        elif len(out) < target_len:
-            pad = np.zeros((target_len - len(out), out.shape[1]), dtype=np.float32)
-            out = np.concatenate([out, pad], axis=0)
-    return out
-
-
-def smooth_softmax_stft(
-    a: np.ndarray,
-    b: np.ndarray,
-    power: float = 3.0,
-    n_fft: int = 4096,
-    hop: int = 1024,
-    sigma: tuple[float, float] = (1.0, 1.5),
-) -> np.ndarray:
-    """Gaussian-smoothed soft-max complex STFT blend of two stereo waveforms.
-
-    Avoids the watery/chirpy bin-switching artifacts of hard max_spec while
-    preserving the stronger harmonic/low-end estimate from either model.
-    """
-    assert a.shape == b.shape, f"Shape mismatch: {a.shape} != {b.shape}"
-    out = np.empty_like(a, dtype=np.float32)
-    win = np.hanning(n_fft).astype(np.float32)
-    eps = 1e-12
-    target_len = a.shape[0]
-    for ch in range(a.shape[1]):
-        _, _, za = signal.stft(
-            a[:, ch],
-            fs=SAMPLE_RATE,
-            window=win,
-            nperseg=n_fft,
-            noverlap=n_fft - hop,
-            boundary="zeros",
-            padded=True,
-        )
-        _, _, zb = signal.stft(
-            b[:, ch],
-            fs=SAMPLE_RATE,
-            window=win,
-            nperseg=n_fft,
-            noverlap=n_fft - hop,
-            boundary="zeros",
-            padded=True,
-        )
-        ma = ndimage.gaussian_filter(np.abs(za).astype(np.float64), sigma=sigma)
-        mb = ndimage.gaussian_filter(np.abs(zb).astype(np.float64), sigma=sigma)
-        pa = np.power(ma + eps, power)
-        pb = np.power(mb + eps, power)
-        wa = (pa / (pa + pb)).astype(np.float32)
-        z = wa * za + (1.0 - wa) * zb
-        _, rec = signal.istft(
-            z,
-            fs=SAMPLE_RATE,
-            window=win,
-            nperseg=n_fft,
-            noverlap=n_fft - hop,
-            input_onesided=True,
-            boundary=True,
-        )
-        if len(rec) >= target_len:
-            out[:, ch] = rec[:target_len].astype(np.float32)
-        else:
-            out[: len(rec), ch] = rec.astype(np.float32)
-            out[len(rec) :, ch] = 0.0
-    return out
-
-
 def _clean_state_dict(raw_ckpt: object) -> dict:
     _ensure_msst_path()
     from utils.model_utils import strip_compile_prefix, unwrap_release_checkpoint
@@ -276,6 +190,8 @@ class MSSTModel:
         device: str | None = None,
         pbar: bool = False,
     ) -> None:
+        if torch is None:
+            raise ImportError("PyTorch is required to instantiate MSSTModel")
         self.model_key = model_key
         self.model_dir = Path(model_dir)
         self.num_overlap = num_overlap
@@ -310,9 +226,9 @@ class MSSTModel:
             self.num_overlap if self.num_overlap is not None else spec.default_overlap
         )
         config.inference.batch_size = 1
-        # Use training chunk_size for Mega 53-stem so it fits comfortably on 12 GB GPUs
+        # Lock 5.0 s chunk size for Mega 53-stem as a 12 GB VRAM guardrail
         if self.model_key == "mvsep_mega_53":
-            config.inference.chunk_size = int(getattr(config.audio, "chunk_size", 441000))
+            config.inference.chunk_size = 220500
         # Ensure training.use_amp and training.amp_dtype match our request
         use_amp_eff = bool(self.use_amp and self.device.type == "cuda")
         config.training.use_amp = use_amp_eff
@@ -454,30 +370,14 @@ class MSSTModel:
         return out
 
 
-def _rms_db(x: np.ndarray) -> float:
-    val = float(np.sqrt(np.mean(x.astype(np.float64) ** 2)))
-    return -120.0 if val <= 1e-6 else float(20.0 * math.log10(val))
-
-
-def _lag_samples(ref: np.ndarray, sig: np.ndarray, max_lag: int = 2048) -> int | None:
-    if _rms_db(sig) < -65.0 or _rms_db(ref) < -65.0:
-        return None
-    r = ref.mean(axis=1).astype(np.float64)
-    s = sig.mean(axis=1).astype(np.float64)
-    r -= r.mean()
-    s -= s.mean()
-    n = 1 << int(math.ceil(math.log2(len(r) + len(s))))
-    cc = np.fft.irfft(np.fft.rfft(s, n=n) * np.conj(np.fft.rfft(r, n=n)), n=n)
-    win = np.concatenate([cc[-max_lag:], cc[: max_lag + 1]])
-    return int(np.argmax(np.abs(win))) - max_lag
-
-
 def smoke_test(model_keys: list[str], clip_path: Path, start_s: float, dur_s: float, overlap: int | None) -> int:
+    if torch is None:
+        raise ImportError("PyTorch is required to run smoke_test")
     start = int(round(start_s * SAMPLE_RATE))
     stop = int(round((start_s + dur_s) * SAMPLE_RATE))
     audio, sr = sf.read(str(clip_path), start=start, stop=stop, dtype="float32", always_2d=True)
     assert sr == SAMPLE_RATE
-    print(f"Smoke test clip: {clip_path} [{start_s}..{start_s+dur_s}s] len={len(audio)} rms={_rms_db(audio):.2f} dB", flush=True)
+    print(f"Smoke test clip: {clip_path} [{start_s}..{start_s+dur_s}s] len={len(audio)} rms={rms_db(audio):.2f} dB", flush=True)
 
     for key in model_keys:
         print(f"\n--- Smoke test: {key} ---", flush=True)
@@ -489,19 +389,19 @@ def smoke_test(model_keys: list[str], clip_path: Path, start_s: float, dur_s: fl
                 for name, arr in sorted(stems.items()):
                     assert arr.shape == audio.shape, f"Shape mismatch {arr.shape} != {audio.shape}"
                     assert np.all(np.isfinite(arr)), f"Non-finite output in {key}:{name}"
-                    r = _rms_db(arr)
+                    r = rms_db(arr)
                     total += arr
                     if r > -55.0:
                         non_silent.append((name, r))
-                lag_sum = _lag_samples(audio, total)
-                diff_db = _rms_db(audio - total)
+                lag_sum = lag_samples(audio, total)
+                diff_db = rms_db(audio - total)
                 print(
-                    f"  total stems={len(stems)} sum_rms={_rms_db(total):.2f} dB "
+                    f"  total stems={len(stems)} sum_rms={rms_db(total):.2f} dB "
                     f"diff(full-sum)={diff_db:.2f} dB lag(sum)={lag_sum}",
                     flush=True,
                 )
                 for name, r in sorted(non_silent, key=lambda t: t[1], reverse=True):
-                    print(f"    {name:20s} rms={r:6.2f} dB lag={_lag_samples(audio, stems[name])}", flush=True)
+                    print(f"    {name:20s} rms={r:6.2f} dB lag={lag_samples(audio, stems[name])}", flush=True)
         except torch.cuda.OutOfMemoryError as e:
             print(f"  OOM in {key}: {e}", flush=True)
             gc.collect()
