@@ -7,7 +7,7 @@
 //! persistence + rollback off the GTK main thread.
 
 use crate::audio_codec::{self, WaveformPeaks};
-use crate::audio_io::{AudioCapture, AudioPlayback, PipeWireAudioIo};
+use crate::audio_io::{AudioCapture, AudioPlayback, PlatformAudioIo};
 use crate::audio_settings::AudioMixSettings;
 use crate::gp_parser::PlaybackSlot;
 use crate::rec_audio::{self, MetronomeSound, PreparedSlotLayout, SR};
@@ -1243,7 +1243,7 @@ impl RecordingController {
         audio_settings: Arc<AudioMixSettings>,
         event_cb: Option<RecControllerCallback>,
     ) -> Self {
-        let io = Arc::new(PipeWireAudioIo);
+        let io = Arc::new(PlatformAudioIo::new());
         Self::with_audio_io(io.clone(), io, audio_settings, event_cb)
     }
 

@@ -445,8 +445,7 @@ pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
 
 #[cfg(windows)]
 pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
-    use std::sync::Arc;
-    let cb = Arc::new(on_scene);
+    let cb = Arc::new(Mutex::new(on_scene));
     std::thread::spawn(move || {
         let mut active_conn: Option<(String, midir::MidiInputConnection<()>)> = None;
         loop {
@@ -477,8 +476,9 @@ pub fn start_footswitch_scene_watcher(on_scene: impl Fn(i32) + Send + 'static) {
                                     let map = BiasLibrary::global().load_scene_cc_map();
                                     if let Some((&sc, _)) =
                                         map.iter().find(|&(_, &mapped_cc)| mapped_cc == cc)
+                                        && let Ok(f) = cb_w.lock()
                                     {
-                                        cb_w(sc);
+                                        f(sc);
                                     }
                                 }
                             },
