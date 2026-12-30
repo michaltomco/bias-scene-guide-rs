@@ -83,7 +83,7 @@ pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
     let host_opt = {
         let mut a = app.borrow_mut();
         let _ = a.dropdowns.close_overlay(OverlayId::SeparateAudioMixes);
-        a.shell_ui.sheet_host.clone()
+        a.shell.as_ref().map(|_s| _s.header.sheet_host.clone())
     };
     if let Some(host) = host_opt {
         host.dismiss();
@@ -580,7 +580,10 @@ pub(super) fn open_stem_dialog(
     let dw = ensure_stem_dialog(app);
     let (running, host_opt) = {
         let a = app.borrow();
-        (a.stem_runner.is_running(), a.shell_ui.sheet_host.clone())
+        (
+            a.stem_runner.is_running(),
+            a.shell.as_ref().map(|_s| _s.header.sheet_host.clone()),
+        )
     };
     if !running {
         dw.syncing.set(true);

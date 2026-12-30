@@ -424,19 +424,21 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
 }
 
 pub(super) fn reposition_songs_drawer(a: &App) {
-    let (Some(drawer), Some(btn)) = (a.songs_drawer.as_ref(), a.songs_btn.as_ref()) else {
+    let (Some(drawer), Some(btn)) = (
+        a.shell.as_ref().map(|_s| &_s.drawers.songs.drawer),
+        a.shell.as_ref().map(|_s| &_s.header.songs_btn),
+    ) else {
         return;
     };
     let target_w = songs_drawer_width_for_card(a.size.0.max(520));
     drawer.set_size_request(target_w, -1);
     match a.songs_tab {
         SongsDialogTab::Catalog => {
-            if let Some(ref scroll) = a.songs_scroll {
+            if let Some(scroll) = a.shell.as_ref().map(|_s| &_s.drawers.songs.scroll) {
                 let extra_h = (if a
-                    .songs_link_box
+                    .shell
                     .as_ref()
-                    .map(|b| b.is_visible())
-                    .unwrap_or(false)
+                    .is_some_and(|_s| _s.drawers.songs.link_box.is_visible())
                 {
                     38
                 } else {
@@ -774,7 +776,7 @@ fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &s
                     {
                         lp.mastery = new_mastery;
                     }
-                    if let Some(ref tl) = a.timeline {
+                    if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
                         tl.queue_draw();
                     }
                 }

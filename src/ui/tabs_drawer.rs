@@ -16,7 +16,7 @@ const TAB_SETTINGS_MAX_SCROLL_H: i32 = 420;
 const TAB_SETTINGS_DEFAULT_SCROLL_H: i32 = 360;
 
 fn clamp_tab_settings_scroll(a: &App) {
-    let Some(sbox) = a.tab_settings_box.as_ref() else {
+    let Some(sbox) = a.shell.as_ref().map(|_s| &_s.tabs.settings_box) else {
         return;
     };
     if let Some(sw) = sbox.first_child().and_downcast::<ScrolledWindow>() {
@@ -42,14 +42,14 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
             .song()
             .map(|s| a.catalog.song_tabs_cfg(&s.slug).unroll_repeats)
             .unwrap_or(false);
-        if let Some(ref tc) = a.tab_canvas {
+        if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
             let part = a.tabs_session.active_part().cloned();
             let slots = a.tabs_session.timed_slots().to_vec();
             tc.set_data(part, slots, unroll);
             tc.set_state(a.pb().position_s);
         }
     } else if plan.refresh_play_canvas_pos
-        && let Some(ref tc) = a.tab_canvas
+        && let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas)
     {
         tc.set_state(a.pb().position_s);
     }
@@ -99,7 +99,7 @@ pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
 }
 
 pub(super) fn set_tab_status(a: &App, msg: &str) {
-    if let Some(ref lbl) = a.tab_status_lbl {
+    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.tabs.status_lbl) {
         lbl.set_text(msg);
         lbl.set_visible(!msg.is_empty());
     }
@@ -228,13 +228,13 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             .unwrap_or_default();
         let loaded = a.tabs_session.has_score();
         let real_tab = a.tabs_session.has_real_score();
-        if let Some(ref sb) = a.tab_setup_box {
+        if let Some(sb) = a.shell.as_ref().map(|_s| &_s.tabs.setup_box) {
             sb.set_visible(!loaded);
         }
-        if let Some(ref lb) = a.tab_loaded_box {
+        if let Some(lb) = a.shell.as_ref().map(|_s| &_s.tabs.loaded_box) {
             lb.set_visible(loaded);
         }
-        if let Some(ref lbl) = a.shell_ui.tab_file_lbl {
+        if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.tabs.file_lbl) {
             let fname = if real_tab {
                 Path::new(&tcfg.file)
                     .file_name()
@@ -246,19 +246,18 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             };
             lbl.set_text(fname);
         }
-        if let Some(ref b) = a.shell_ui.tab_delete_btn {
+        if let Some(b) = a.shell.as_ref().map(|_s| &_s.tabs.delete_btn) {
             b.set_visible(real_tab);
         }
         let settings_open = a.dropdowns.is_open(OverlayId::TabSettings);
         let parts_open = a
-            .shell_ui
-            .tab_parts_menu
+            .shell
             .as_ref()
-            .is_some_and(|m| m.is_visible());
+            .is_some_and(|_s| _s.tabs.parts_menu.is_visible());
         if loaded && settings_open {
             clamp_tab_settings_scroll(&a);
         }
-        if let Some(ref ps) = a.shell_ui.tab_parts_section {
+        if let Some(ps) = a.shell.as_ref().map(|_s| &_s.tabs.parts_section) {
             ps.set_visible(real_tab);
         }
         let transpose = a.player.transpose();
@@ -269,10 +268,10 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 .iter()
                 .find(|p| p.index == a.tabs_session.part_idx())
         {
-            if let Some(ref lbl) = a.shell_ui.tab_part_lbl {
+            if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.tabs.part_lbl) {
                 lbl.set_text(&format!("{}. {}", pt.index + 1, pt.name));
             }
-            if let Some(ref tlbl) = a.shell_ui.tab_part_tuning_lbl {
+            if let Some(tlbl) = a.shell.as_ref().map(|_s| &_s.tabs.part_tuning_lbl) {
                 if pt.is_fretted && !pt.tuning_labels.is_empty() {
                     let labels = crate::gp_parser::transpose_tuning_labels(pt, transpose);
                     let mut txt = crate::gp_parser::format_tuning_short(&labels);
@@ -286,7 +285,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                 }
             }
         }
-        if let Some(ref oe) = a.tab_offset_entry
+        if let Some(oe) = a.shell.as_ref().map(|_s| &_s.tabs.offset_entry)
             && RootExt::focus(&a.win)
                 .as_ref()
                 .map(|w| !is_descendant(Some(w), Some(oe.upcast_ref())))
@@ -303,7 +302,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             a.tabs_session.part_idx(),
             settings_open,
             parts_open,
-            a.tab_parts_list.clone(),
+            a.shell.as_ref().map(|_s| _s.tabs.parts_list.clone()),
             transpose,
             ctx,
         )
@@ -451,7 +450,10 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if let Some(fw) = RootExt::focus(&a.win)
             && is_descendant(
                 Some(&fw),
-                a.tabs_drawer.as_ref().map(|d| d.upcast_ref::<Widget>()),
+                a.shell
+                    .as_ref()
+                    .map(|_s| &_s.tabs.drawer)
+                    .map(|d| d.upcast_ref::<Widget>()),
             )
         {
             RootExt::set_focus(&a.win, None::<&Widget>);
@@ -459,7 +461,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
     }
     {
         let a = app.borrow();
-        if let Some(ref d) = a.tabs_drawer {
+        if let Some(d) = a.shell.as_ref().map(|_s| &_s.tabs.drawer) {
             d.set_visible(open);
         }
     }
@@ -512,7 +514,12 @@ pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
         let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
-        let Some(sl) = a.tab_canvas.as_ref().and_then(|tc| tc.get_active_slot()) else {
+        let Some(sl) = a
+            .shell
+            .as_ref()
+            .map(|_s| &_s.tabs.canvas)
+            .and_then(|tc| tc.get_active_slot())
+        else {
             return;
         };
         let cur = a.catalog.song_tabs_cfg(&slug);
@@ -533,7 +540,7 @@ pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
             }
         }
     };
-    if let Some(ref oe) = app.borrow().tab_offset_entry {
+    if let Some(oe) = app.borrow().shell.as_ref().map(|_s| &_s.tabs.offset_entry) {
         oe.set_text(&fmt_offset(shown_off));
     }
 }
@@ -562,37 +569,55 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
             }
         }
     };
-    if let Some(ref oe) = app.borrow().tab_offset_entry {
+    if let Some(oe) = app.borrow().shell.as_ref().map(|_s| &_s.tabs.offset_entry) {
         oe.set_text(&fmt_offset(shown_off));
     }
 }
 
-pub(super) struct TabToolbarWidgets {
-    pub(super) settings_btn: Button,
-}
-
 pub(super) fn refresh_tab_settings_btn(a: &App) {
     let pinned = a.dropdowns.is_pinned(OverlayId::TabSettings);
-    if let Some(ref sb) = a.tab_settings_btn {
+    if let Some(sb) = a.shell.as_ref().map(|_s| &_s.tabs.settings_btn) {
         kit::set_state(sb, UiState::Active, pinned);
     }
-    if let Some(ref si) = a.tab_settings_icon {
+    if let Some(si) = a.shell.as_ref().map(|_s| &_s.tabs.settings_icon) {
         si.set_active(pinned);
     }
 }
 
 pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
     let show = a.tabs_session.has_score() && !a.rec_open();
-    let show_secondary = show && !a.shell_ui.compact_mode;
-    if let Some(ref b) = a.tab_settings_btn {
+    let show_secondary = show && !a.shell.as_ref().is_some_and(|_s| _s.header.compact_mode);
+    if let Some(b) = a.shell.as_ref().map(|_s| &_s.tabs.settings_btn) {
         b.set_visible(show_secondary);
     }
-    if let Some(ref s) = a.shell_ui.tab_ctrl_sep {
+    if let Some(s) = a.shell.as_ref().map(|_s| &_s.transport.tab_ctrl_sep) {
         s.set_visible(show_secondary);
     }
 }
 
-pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolbarWidgets) {
+pub(super) struct TabsView {
+    pub(super) drawer: gtk4::Box,
+    pub(super) scroll: ScrolledWindow,
+    pub(super) canvas: TabCanvas,
+    pub(super) parts_list: gtk4::Box,
+    pub(super) parts_section: gtk4::Box,
+    pub(super) parts_menu: gtk4::Box,
+    pub(super) parts_scroll: ScrolledWindow,
+    pub(super) part_toggle_btn: Button,
+    pub(super) part_lbl: Label,
+    pub(super) part_tuning_lbl: Label,
+    pub(super) file_lbl: Label,
+    pub(super) delete_btn: Button,
+    pub(super) settings_btn: Button,
+    pub(super) settings_icon: kit::IconView,
+    pub(super) settings_box: gtk4::Box,
+    pub(super) setup_box: gtk4::Box,
+    pub(super) loaded_box: gtk4::Box,
+    pub(super) offset_entry: Entry,
+    pub(super) status_lbl: Label,
+}
+
+pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
     let (kit_ctx, init_palette) = {
         let a = app.borrow();
         (make_kit_ctx(&a), a.theme_registry.palette())
@@ -981,34 +1006,25 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tab_loaded_box.append(&tab_frame);
     tabs_drawer.append(&tab_loaded_box);
 
-    let toolbar_widgets = TabToolbarWidgets {
-        settings_btn: tab_settings_btn.clone(),
-    };
-    {
-        let mut a = app.borrow_mut();
-        a.tabs_drawer = Some(tabs_drawer.clone());
-        a.tabs_scroll = Some(tabs_scroll);
-        a.tab_canvas = Some(tab_canvas);
-        a.shell_ui.tab_parts_section = Some(tab_parts_section);
-        a.shell_ui.tab_parts_menu = Some(tab_parts_menu);
-        a.shell_ui.tab_parts_scroll = Some(tp_scroll);
-        a.shell_ui.tab_part_toggle_btn = Some(tab_part_toggle_btn);
-        a.shell_ui.tab_part_chev = Some(tp_chev);
-        a.shell_ui.tab_part_lbl = Some(tab_part_lbl);
-        a.shell_ui.tab_part_tuning_lbl = Some(tab_part_tuning_lbl);
-        a.tab_parts_list = Some(tab_parts_list);
-        a.tab_settings_btn = Some(tab_settings_btn);
-        a.tab_settings_icon = Some(tab_settings_icon);
-        a.tab_settings_box = Some(tab_settings_box);
-        a.tab_setup_box = Some(tab_setup_box);
-        a.tab_loaded_box = Some(tab_loaded_box);
-        a.tab_offset_entry = Some(tab_offset_entry);
-        a.tab_status_lbl = Some(tab_status_lbl);
-        a.tab_loop_btn = Some(tab_loop_btn);
-        a.shell_ui.tab_file_lbl = Some(tab_file_lbl);
-        a.shell_ui.tab_delete_btn = Some(rm_btn);
-        refresh_tab_loop_widgets(&a);
-        refresh_tab_toolbar_btn_visibility(&a);
+    TabsView {
+        drawer: tabs_drawer,
+        scroll: tabs_scroll,
+        canvas: tab_canvas,
+        parts_list: tab_parts_list,
+        parts_section: tab_parts_section,
+        parts_menu: tab_parts_menu,
+        parts_scroll: tp_scroll,
+        part_toggle_btn: tab_part_toggle_btn,
+        part_lbl: tab_part_lbl,
+        part_tuning_lbl: tab_part_tuning_lbl,
+        file_lbl: tab_file_lbl,
+        delete_btn: rm_btn,
+        settings_btn: tab_settings_btn,
+        settings_icon: tab_settings_icon,
+        settings_box: tab_settings_box,
+        setup_box: tab_setup_box,
+        loaded_box: tab_loaded_box,
+        offset_entry: tab_offset_entry,
+        status_lbl: tab_status_lbl,
     }
-    (tabs_drawer, toolbar_widgets)
 }

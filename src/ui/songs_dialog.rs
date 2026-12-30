@@ -1,5 +1,16 @@
 use super::*;
 
+pub(super) struct SongsDrawerView {
+    pub(super) sheet: kit::SheetFrame,
+    pub(super) drawer: gtk4::Box,
+    pub(super) scroll: ScrolledWindow,
+    pub(super) rows_box: gtk4::Box,
+    pub(super) link_box: gtk4::Box,
+    pub(super) add_btn: Button,
+    pub(super) add_lbl: Label,
+    pub(super) add_icon: kit::IconView,
+}
+
 const MIDI_SYNC_HELP: kit::HelpSpec = kit::HelpSpec {
     title: "MIDI Sync required",
     shortcut: None,
@@ -44,13 +55,13 @@ pub(super) fn refresh_songs_dialog_tabs(a: &App) {
 }
 
 fn sync_songs_sheet_bounds(a: &App) {
-    let Some(ref sheet) = a.songs_sheet else {
+    let Some(sheet) = a.shell.as_ref().map(|_s| &_s.drawers.songs.sheet) else {
         return;
     };
     let ov_h = a
-        .card_overlay
+        .shell
         .as_ref()
-        .map(|o| o.height())
+        .map(|s| s.header.card_overlay.height())
         .filter(|&h| h > 0)
         .unwrap_or_else(|| a.size.1.max(260));
     let top_y = sheet.root.margin_top().max(40);
@@ -62,7 +73,7 @@ fn sync_songs_sheet_bounds(a: &App) {
 pub(super) fn pop_songs_sheet_view(app: &Rc<RefCell<App>>) -> bool {
     let (popped, depth) = {
         let a = app.borrow();
-        let Some(ref sheet) = a.songs_sheet else {
+        let Some(sheet) = a.shell.as_ref().map(|_s| &_s.drawers.songs.sheet) else {
             return false;
         };
         let p = sheet.pop_view();
@@ -83,7 +94,7 @@ pub(super) fn pop_songs_sheet_view(app: &Rc<RefCell<App>>) -> bool {
 }
 
 fn clear_songs_sheet_views(a: &App) {
-    if let Some(ref sheet) = a.songs_sheet {
+    if let Some(sheet) = a.shell.as_ref().map(|_s| &_s.drawers.songs.sheet) {
         while sheet.pop_view() {}
         sheet.set_footer_visible(true);
     }
@@ -119,7 +130,7 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         }
     };
     let a = app.borrow();
-    if let Some(ref host) = a.shell_ui.sheet_host {
+    if let Some(host) = a.shell.as_ref().map(|_s| &_s.header.sheet_host) {
         host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
     }
     if open {
@@ -127,10 +138,10 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         reposition_songs_drawer(&a);
         sync_songs_sheet_bounds(&a);
     }
-    if let Some(drawer) = a.songs_drawer.clone() {
+    if let Some(drawer) = a.shell.as_ref().map(|_s| _s.drawers.songs.drawer.clone()) {
         drawer.set_visible(open);
     }
-    if let Some(ref btn) = a.songs_btn {
+    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
         kit::set_state(btn, kit::UiState::Open, open);
     }
 }
@@ -138,7 +149,10 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
 pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
     let (rows_box, link_box, proj, cur_slug, expanded_slug, ctx) = {
         let a = app.borrow();
-        let (Some(rb), Some(lb)) = (a.songs_rows_box.clone(), a.songs_link_box.clone()) else {
+        let (Some(rb), Some(lb)) = (
+            a.shell.as_ref().map(|_s| _s.drawers.songs.rows_box.clone()),
+            a.shell.as_ref().map(|_s| _s.drawers.songs.link_box.clone()),
+        ) else {
             return;
         };
         let all_p = BiasLibrary::global().list_presets();
@@ -580,7 +594,11 @@ fn collapse_bias_presets_dropdown(app: &Rc<RefCell<App>>) {
 pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
     let (container, proj, cur_uuid, cur_set_id, ctx) = {
         let a = app.borrow();
-        let Some(box_w) = a.bias_presets_box.clone() else {
+        let Some(box_w) = a
+            .shell
+            .as_ref()
+            .map(|_s| _s.transport.bias.presets_box.clone())
+        else {
             return;
         };
         let all_p = BiasLibrary::global().list_presets();
@@ -1017,13 +1035,13 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
 pub(super) fn refresh_songs_add_btn(a: &App) {
     let running = a.stem_running_slug.is_some();
     let label = format_songs_add_label(a.stem_running_slug.as_deref(), a.stem_progress);
-    if let Some(ref lbl) = a.songs_add_lbl {
+    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.drawers.songs.add_lbl) {
         lbl.set_label(&label);
     }
-    if let Some(ref btn) = a.songs_add_btn {
+    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.songs.add_btn) {
         kit::set_state(btn, kit::UiState::Active, running);
     }
-    if let Some(ref icon) = a.songs_add_icon {
+    if let Some(icon) = a.shell.as_ref().map(|_s| &_s.drawers.songs.add_icon) {
         icon.set_active(running);
     }
 }
@@ -1090,10 +1108,10 @@ pub(super) fn open_preset_set_dialog(
         if !a.dropdowns.is_open(OverlayId::Songs) {
             let ctx = dropdown_context(&a);
             let _ = a.dropdowns.open_overlay(OverlayId::Songs, ctx);
-            if let Some(ref drawer) = a.songs_drawer {
+            if let Some(drawer) = a.shell.as_ref().map(|_s| &_s.drawers.songs.drawer) {
                 drawer.set_visible(true);
             }
-            if let Some(ref btn) = a.songs_btn {
+            if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
                 kit::set_state(btn, kit::UiState::Open, true);
             }
         }
@@ -1116,7 +1134,12 @@ pub(super) fn open_preset_set_dialog(
             &all_presets,
             &pc_map,
         );
-        (a.songs_sheet.clone(), proj, all_presets, a.kit_ctx())
+        (
+            a.shell.as_ref().map(|_s| _s.drawers.songs.sheet.clone()),
+            proj,
+            all_presets,
+            a.kit_ctx(),
+        )
     };
     let Some(sheet) = sheet_opt else {
         return;

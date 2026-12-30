@@ -56,15 +56,15 @@ pub(super) fn update_loop_controls(a: &App) {
     };
 
     // Toggle Song-only vs Lick Mode Looper sections
-    if let Some(ref w) = a.loop_scroll {
+    if let Some(w) = a.shell.as_ref().map(|_s| &_s.drawers.looper.scroll) {
         w.set_visible(!in_lick);
     }
-    if let Some(ref w) = a.loop_add_btn {
+    if let Some(w) = a.shell.as_ref().map(|_s| &_s.drawers.looper.add_btn) {
         w.set_visible(!in_lick);
         let has_score = a.tabs_session.has_score();
         w.set_sensitive(has_score);
     }
-    if let Some(ref w) = a.loop_ab_bar {
+    if let Some(w) = a.shell.as_ref().map(|_s| &_s.drawers.looper.ab_bar) {
         w.set_visible(in_lick);
     }
     if let Some(ref w) = a.licks.looper_hint_lbl {
@@ -76,19 +76,21 @@ pub(super) fn update_loop_controls(a: &App) {
         let has_ab = ab.is_some();
         let mark_a = a.licks.ephemeral_loop_draft.mark_a;
         let (start_v, end_v) = ab.unwrap_or((mark_a.unwrap_or(0.0), dur));
-        if let Some(ref la) = a.loop_start_lbl {
+        if let Some(la) = a.shell.as_ref().map(|_s| &_s.drawers.looper.start_lbl) {
             la.set_text(&fmt_time_cs(start_v));
             kit::set_state(la, kit::UiState::Muted, !(has_ab || mark_a.is_some()));
         }
-        if let Some(ref lb) = a.loop_end_lbl {
+        if let Some(lb) = a.shell.as_ref().map(|_s| &_s.drawers.looper.end_lbl) {
             lb.set_text(&fmt_time_cs(end_v));
             kit::set_state(lb, kit::UiState::Muted, !has_ab);
         }
         for b in [
-            &a.loop_start_minus_btn,
-            &a.loop_start_plus_btn,
-            &a.loop_end_minus_btn,
-            &a.loop_end_plus_btn,
+            &a.shell
+                .as_ref()
+                .map(|_s| &_s.drawers.looper.start_minus_btn),
+            &a.shell.as_ref().map(|_s| &_s.drawers.looper.start_plus_btn),
+            &a.shell.as_ref().map(|_s| &_s.drawers.looper.end_minus_btn),
+            &a.shell.as_ref().map(|_s| &_s.drawers.looper.end_plus_btn),
         ]
         .into_iter()
         .flatten()
@@ -110,16 +112,20 @@ pub(super) fn refresh_loop_speed_widgets(a: &App) {
     let clamped = crate::playback_coordinator::clamp_speed_for_mode(a.pb().loop_speed, in_lick);
     let pct = (clamped * 100.0).round();
     let speed_active = a.pb().loop_enabled || in_lick;
-    if let Some(ref row) = a.loop_speed_row {
+    if let Some(row) = a.shell.as_ref().map(|_s| &_s.drawers.looper.speed_row) {
         kit::set_state(row, kit::UiState::Muted, !speed_active);
     }
-    if let Some(ref sc) = a.loop_speed_scale {
+    if let Some(sc) = a.shell.as_ref().map(|_s| &_s.drawers.looper.speed_scale) {
         a.syncing_loop_speed.set(true);
         sc.set_range(min_s * 100.0, max_s * 100.0);
         sc.set_value(pct);
         a.syncing_loop_speed.set(false);
     }
-    if let Some(ref btn) = a.loop_speed_reset_btn {
+    if let Some(btn) = a
+        .shell
+        .as_ref()
+        .map(|_s| &_s.drawers.looper.speed_reset_btn)
+    {
         kit::set_button_label(btn, &format!("{}%", pct as i32));
         kit::set_state(
             btn,
@@ -141,7 +147,7 @@ pub(super) fn set_loop_speed_with_source(
 }
 
 pub(super) fn refresh_count_in_badge(a: &App) {
-    let Some(ref lbl) = a.count_in_lbl else {
+    let Some(lbl) = a.shell.as_ref().map(|_s| &_s.transport.count_in_lbl) else {
         return;
     };
     match a.play_metro.count_in_status() {
@@ -264,14 +270,14 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
 
 pub(super) fn refresh_loop_btn(a: &App) {
     let active = a.pb().loop_enabled;
-    if let Some(ref lb) = a.loop_btn {
+    if let Some(lb) = a.shell.as_ref().map(|_s| &_s.transport.loop_btn) {
         kit::set_state(
             lb,
             kit::UiState::Active,
             active || a.dropdowns.is_pinned(OverlayId::Looper),
         );
     }
-    if let Some(ref li) = a.loop_icon {
+    if let Some(li) = a.shell.as_ref().map(|_s| &_s.transport.loop_icon) {
         li.queue_draw();
     }
 }
@@ -569,7 +575,7 @@ pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
 }
 
 pub(super) fn sync_tab_loops(a: &App) {
-    if let Some(ref tc) = a.tab_canvas {
+    if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
         let tab_grid = if a
             .saved_loops
             .iter()
@@ -597,13 +603,13 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
     let ui = a
         .tabs_session
         .loop_pick_ui_state(a.pb().loop_range.is_some());
-    if let Some(ref b) = a.tab_loop_btn {
+    if let Some(b) = a.shell.as_ref().map(|_s| &_s.transport.loop_btn) {
         kit::set_button_label(b, &ui.label);
         b.set_visible(ui.pick_mode);
         kit::set_state(b, kit::UiState::Active, ui.active);
     }
     sync_tab_loops(a);
-    if let Some(ref tc) = a.tab_canvas {
+    if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
         tc.set_bar_pick_mode(ui.pick_mode, ui.pending_range);
     }
 }
@@ -643,7 +649,11 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
     }
     let (rows_box, loops, selected_id, loop_enabled, editing_id, tab_grid, ctx) = {
         let mut a = app.borrow_mut();
-        let Some(rb) = a.loop_rows_box.clone() else {
+        let Some(rb) = a
+            .shell
+            .as_ref()
+            .map(|_s| _s.drawers.looper.rows_box.clone())
+        else {
             return;
         };
         ensure_tabs_for_saved_loops(&mut a);
@@ -832,7 +842,24 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
     }
 }
 
-pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
+pub(super) struct LooperView {
+    pub(super) drawer: gtk4::Box,
+    pub(super) scroll: ScrolledWindow,
+    pub(super) rows_box: gtk4::Box,
+    pub(super) speed_row: gtk4::Box,
+    pub(super) speed_scale: Scale,
+    pub(super) speed_reset_btn: Button,
+    pub(super) start_lbl: Label,
+    pub(super) end_lbl: Label,
+    pub(super) start_minus_btn: Button,
+    pub(super) start_plus_btn: Button,
+    pub(super) end_minus_btn: Button,
+    pub(super) end_plus_btn: Button,
+    pub(super) add_btn: Button,
+    pub(super) ab_bar: gtk4::Box,
+}
+
+pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> LooperView {
     // Floating Looper dropdown (anchored below loop_btn via card_overlay)
     let frame = kit::popover_frame(DropdownAlign::Start, OverlayId::Looper.spec().width);
     let loop_drawer = frame.root.clone();
@@ -1122,23 +1149,23 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
 
     frame.zone_2.append(&ab_bar);
 
-    let mut a = app.borrow_mut();
-    a.loop_drawer = Some(loop_drawer);
-    a.loop_scroll = Some(loop_scroll);
-    a.loop_rows_box = Some(loop_rows_box);
-    a.loop_speed_row = Some(loop_speed_row);
-    a.loop_speed_scale = Some(loop_speed_scale);
-    a.loop_speed_reset_btn = Some(loop_speed_reset_btn);
-    refresh_loop_speed_widgets(&a);
-    a.loop_start_lbl = Some(loop_start_lbl);
-    a.loop_end_lbl = Some(loop_end_lbl);
-    a.loop_start_minus_btn = Some(am);
-    a.loop_start_plus_btn = Some(ap);
-    a.loop_end_minus_btn = Some(bm);
-    a.loop_end_plus_btn = Some(bp);
-    a.loop_add_btn = Some(loop_add_btn);
-    a.loop_ab_bar = Some(ab_bar);
-    a.licks.looper_hint_lbl = Some(looper_lick_hint_lbl);
+    app.borrow_mut().licks.looper_hint_lbl = Some(looper_lick_hint_lbl);
+    LooperView {
+        drawer: loop_drawer,
+        scroll: loop_scroll,
+        rows_box: loop_rows_box,
+        speed_row: loop_speed_row,
+        speed_scale: loop_speed_scale,
+        speed_reset_btn: loop_speed_reset_btn,
+        start_lbl: loop_start_lbl,
+        end_lbl: loop_end_lbl,
+        start_minus_btn: am,
+        start_plus_btn: ap,
+        end_minus_btn: bm,
+        end_plus_btn: bp,
+        add_btn: loop_add_btn,
+        ab_bar,
+    }
 }
 
 #[cfg(test)]

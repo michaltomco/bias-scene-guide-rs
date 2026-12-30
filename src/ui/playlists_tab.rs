@@ -557,7 +557,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
 fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
     let (sheet, pl, catalog_songs, initial_query, ctx) = {
         let mut a = app.borrow_mut();
-        let Some(sheet) = a.songs_sheet.clone() else {
+        let Some(sheet) = a.shell.as_ref().map(|_s| _s.drawers.songs.sheet.clone()) else {
             return;
         };
         let Some(pl) = a.routines.playlist_store.get(playlist_id).cloned() else {

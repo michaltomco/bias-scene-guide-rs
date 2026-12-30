@@ -1,5 +1,30 @@
+use super::audio_popovers::{
+    BiasPopoverView, MetronomePopoverView, MixPopoverView, SoundPopoverView,
+};
 use super::*;
 use crate::practice_rec::PracticeRecEngine;
+
+pub(super) struct TransportView {
+    pub(super) play_btn: Button,
+    pub(super) play_icon: DrawingArea,
+    pub(super) timeline: DrawingArea,
+    pub(super) tl_hover_lbl: Label,
+    pub(super) time_cur: Label,
+    pub(super) count_in_lbl: Label,
+    pub(super) time_tot: Label,
+    pub(super) scene_semaphore_box: gtk4::Box,
+    pub(super) edit_btn: Button,
+    pub(super) edit_icon: DrawingArea,
+    pub(super) loop_btn: Button,
+    pub(super) loop_icon: DrawingArea,
+    pub(super) rec_btn: Button,
+    pub(super) rec_icon: DrawingArea,
+    pub(super) tab_ctrl_sep: gtk4::Separator,
+    pub(super) mix: MixPopoverView,
+    pub(super) sound: SoundPopoverView,
+    pub(super) bias: BiasPopoverView,
+    pub(super) metro: MetronomePopoverView,
+}
 
 #[derive(Default)]
 pub(super) struct PlaybackFollowUps {
@@ -145,7 +170,7 @@ pub(super) fn execute_playback_plan_borrowed(
             }
             PlaybackEffect::MpvSetTranspose { semitones } => {
                 a.player.set_transpose(*semitones);
-                if let Some(ref tc) = a.tab_canvas {
+                if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
                     tc.set_transpose(*semitones);
                 }
             }
@@ -281,13 +306,13 @@ pub(super) fn run_playback_followups(app: &Rc<RefCell<App>>, follow: PlaybackFol
         a.rec_anim_active = false;
         let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
         let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
-        if let Some(ref d) = a.rec_drawer {
+        if let Some(d) = a.shell.as_ref().map(|_s| &_s.recording.drawer) {
             d.set_visible(false);
         }
-        if let Some(ref pb) = a.rec_tab_parts_box {
+        if let Some(pb) = a.shell.as_ref().map(|_s| &_s.recording.tab_parts_box) {
             pb.set_visible(false);
         }
-        if let Some(ref spb) = a.rec_ui.scene_picker_box {
+        if let Some(spb) = a.shell.as_ref().map(|_s| &_s.recording.scene_picker_box) {
             spb.set_visible(false);
         }
         refresh_rec_btn(&a);
@@ -342,7 +367,7 @@ pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: b
             a.rec_controller.stop_preview();
         }
         let (_, follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
-        if reset_tab_follow && let Some(ref tc) = a.tab_canvas {
+        if reset_tab_follow && let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
             tc.set_auto_follow(true);
         }
         follow
@@ -368,7 +393,7 @@ pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
         let mut a = app.borrow_mut();
         let (_, follow) =
             dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekBy { delta_s: delta });
-        if let Some(ref tc) = a.tab_canvas {
+        if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
             tc.set_auto_follow(true);
         }
         follow
@@ -381,7 +406,7 @@ pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
         let mut a = app.borrow_mut();
         let (_, follow) =
             dispatch_playback_borrowed(&mut a, PlaybackIntent::JumpSceneMarker { delta });
-        if let Some(ref tc) = a.tab_canvas {
+        if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
             tc.set_auto_follow(true);
         }
         follow
@@ -393,7 +418,9 @@ pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
     let (scale_opt, new_v) = {
         let a = app.borrow();
         (
-            a.vol_scale.clone(),
+            a.shell
+                .as_ref()
+                .map(|_s| _s.transport.sound.vol_scale.clone()),
             (a.player.volume() + delta).round().clamp(0.0, 100.0),
         )
     };
@@ -405,17 +432,21 @@ pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
 }
 
 pub(super) fn refresh_playback_vol_widgets(a: &App) {
-    if let Some(ref vb) = a.vol_box {
+    if let Some(vb) = a.shell.as_ref().map(|_s| &_s.transport.sound.vol_box) {
         kit::set_state(
             vb,
             kit::UiState::Muted,
             a.player.muted() || a.player.volume() <= 0.5,
         );
     }
-    if let Some(ref vi) = a.vol_icon {
+    if let Some(vi) = a.shell.as_ref().map(|_s| &_s.transport.sound.vol_icon) {
         vi.queue_draw();
     }
-    if let Some(ref pi) = a.sound_play_mute_icon {
+    if let Some(pi) = a
+        .shell
+        .as_ref()
+        .map(|_s| &_s.transport.sound.play_mute_icon)
+    {
         pi.queue_draw();
     }
 }
@@ -424,23 +455,27 @@ pub(super) fn refresh_instrument_vol_widgets(a: &mut App) {
     let avail = a.inst_available;
     let pct = a.inst_vol_pct.clamp(0.0, MAX_INSTRUMENT_PCT);
     let muted = a.inst_vol_muted;
-    if let Some(ref box_w) = a.inst_vol_box {
+    if let Some(box_w) = a.shell.as_ref().map(|_s| &_s.transport.bias.inst_vol_box) {
         box_w.set_sensitive(avail);
         kit::set_state(box_w, kit::UiState::Muted, !avail || muted || pct <= 0.5);
     }
-    if let Some(ref sc) = a.inst_vol_scale {
+    if let Some(sc) = a.shell.as_ref().map(|_s| &_s.transport.bias.inst_vol_scale) {
         a.syncing_inst_vol = true;
         sc.set_value(pct);
         a.syncing_inst_vol = false;
     }
-    if let Some(ref lbl) = a.inst_vol_pct_lbl {
+    if let Some(lbl) = a
+        .shell
+        .as_ref()
+        .map(|_s| &_s.transport.bias.inst_vol_pct_lbl)
+    {
         if avail {
             lbl.set_text(&format!("{}%", pct.round() as i32));
         } else {
             lbl.set_text("—");
         }
     }
-    if let Some(ref ic) = a.inst_vol_icon {
+    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.transport.bias.inst_vol_icon) {
         ic.queue_draw();
     }
 }
@@ -565,7 +600,11 @@ pub(super) fn parse_transpose_input(s: &str) -> Option<i32> {
 
 pub(super) fn refresh_transpose_widgets(a: &App) {
     let s = a.player.transpose();
-    if let Some(ref entry) = a.transpose_entry {
+    if let Some(entry) = a
+        .shell
+        .as_ref()
+        .map(|_s| &_s.transport.sound.transpose_entry)
+    {
         let formatted = format_transpose_semitones(s);
         if entry.text() != formatted {
             entry.set_text(&formatted);
@@ -576,10 +615,18 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
             s != crate::mpv::DEFAULT_TRANSPOSE,
         );
     }
-    if let Some(ref btn) = a.transpose_minus_btn {
+    if let Some(btn) = a
+        .shell
+        .as_ref()
+        .map(|_s| &_s.transport.sound.transpose_minus_btn)
+    {
         btn.set_sensitive(s > crate::mpv::MIN_TRANSPOSE);
     }
-    if let Some(ref btn) = a.transpose_plus_btn {
+    if let Some(btn) = a
+        .shell
+        .as_ref()
+        .map(|_s| &_s.transport.sound.transpose_plus_btn)
+    {
         btn.set_sensitive(s < crate::mpv::MAX_TRANSPOSE);
     }
     refresh_compact_overflow_widgets(a);
@@ -611,7 +658,7 @@ pub(super) fn commit_transpose_entry(app: &Rc<RefCell<App>>, raw: &str) {
 }
 
 pub(super) fn refresh_sound_btn_style(a: &App) {
-    if let Some(ref b) = a.vol_btn {
+    if let Some(b) = a.shell.as_ref().map(|_s| &_s.transport.sound.vol_btn) {
         kit::set_state(
             b,
             kit::UiState::Open,
@@ -619,7 +666,7 @@ pub(super) fn refresh_sound_btn_style(a: &App) {
         );
         kit::set_state(b, kit::UiState::Muted, a.player.muted());
     }
-    if let Some(ref ic) = a.vol_icon {
+    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.transport.sound.vol_icon) {
         ic.queue_draw();
     }
 }
@@ -746,7 +793,7 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
 
 pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
     let on = a.pb().metronome_enabled;
-    if let Some(ref mb) = a.metro_btn {
+    if let Some(mb) = a.shell.as_ref().map(|_s| &_s.transport.metro.btn) {
         kit::set_state(mb, kit::UiState::Active, on);
         kit::set_state(
             mb,
@@ -754,30 +801,35 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
             a.dropdowns.is_pinned(OverlayId::Metronome),
         );
     }
-    if let Some(ref mi) = a.metro_icon {
+    if let Some(mi) = a.shell.as_ref().map(|_s| &_s.transport.metro.icon) {
         mi.queue_draw();
     }
-    if let Some(ref vr) = a.metro_vol_row {
+    if let Some(vr) = a.shell.as_ref().map(|_s| &_s.transport.metro.vol_row) {
         kit::set_state(
             vr,
             kit::UiState::Muted,
             !on || a.audio_settings.is_click_muted() || a.metronome_volume <= 0,
         );
     }
-    if let Some(ref btn) = a.shell_ui.metro_power_btn {
+    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.transport.metro.power_btn) {
         kit::set_state(btn, kit::UiState::Active, on);
     }
-    if let Some(ref ic) = a.shell_ui.metro_power_icon {
+    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.transport.metro.power_icon) {
         ic.set_active(on);
     }
-    if let Some(ref mi) = a.metro_mute_icon {
+    if let Some(mi) = a.shell.as_ref().map(|_s| &_s.transport.metro.mute_icon) {
         mi.queue_draw();
     }
-    for (sound, btn, icon) in &a.metro_preset_btns {
+    for (sound, btn, icon) in a
+        .shell
+        .as_ref()
+        .into_iter()
+        .flat_map(|_s| _s.transport.metro.preset_btns.iter())
+    {
         kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
         icon.queue_draw();
     }
-    if let Some(ref oe) = a.shell_ui.metro_offset_entry
+    if let Some(oe) = a.shell.as_ref().map(|_s| &_s.transport.metro.offset_entry)
         && RootExt::focus(&a.win)
             .as_ref()
             .map(|w| !is_descendant(Some(w), Some(oe.upcast_ref())))
@@ -796,7 +848,7 @@ pub(super) fn set_metronome_offset_ms(app: &Rc<RefCell<App>>, ms: i32) {
         let mut a = app.borrow_mut();
         a.metronome_offset_ms = clamped;
         a.audio_settings.set_metronome_offset_ms(clamped);
-        if let Some(ref oe) = a.shell_ui.metro_offset_entry {
+        if let Some(oe) = a.shell.as_ref().map(|_s| &_s.transport.metro.offset_entry) {
             oe.set_text(&fmt_offset(clamped as f64 / 1000.0));
         }
     }
@@ -813,7 +865,7 @@ pub(super) fn commit_metronome_offset(app: &Rc<RefCell<App>>, raw: &str) {
         set_metronome_offset_ms(app, (sec * 1000.0).round() as i32);
     } else {
         let a = app.borrow();
-        if let Some(ref oe) = a.shell_ui.metro_offset_entry {
+        if let Some(oe) = a.shell.as_ref().map(|_s| &_s.transport.metro.offset_entry) {
             oe.set_text(&fmt_offset(a.metronome_offset_ms as f64 / 1000.0));
         }
     }
@@ -859,7 +911,7 @@ pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
             load_song_tabs_state(&mut a, false);
         }
         refresh_play_metronome_beats(&a);
-        if let Some(ref wf) = a.rec_waveform {
+        if let Some(wf) = a.shell.as_ref().map(|_s| &_s.recording.waveform) {
             let snap = a.rec_controller.snapshot();
             wf.set_flags(on, snap.count_in_enabled, snap.is_capturing);
         }
