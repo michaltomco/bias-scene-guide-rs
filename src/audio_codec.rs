@@ -55,8 +55,7 @@ impl AudioDecodeSpec {
         self
     }
 
-    // Exercised in tests; non-stereo production callers migrate in #190.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn with_channels(mut self, channels: u16) -> Self {
         self.channels = channels.max(1);
         self
@@ -139,15 +138,13 @@ pub trait AudioCodec: Send + Sync {
     ) -> Result<WaveformPeaks, String>;
 
     /// Encode 16-bit signed PCM samples into a RIFF/WAVE byte buffer.
-    // Exercised in tests; production encoding callers migrate onto AudioCodec in #190.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn encode_wav_pcm16(&self, samples_i16: &[i16], channels: u16, sample_rate: u32) -> Vec<u8> {
         encode_wav_pcm16(samples_i16, channels, sample_rate)
     }
 
     /// Encode 16-bit signed PCM samples (mono or interleaved stereo) into FLAC bytes.
-    // Exercised in tests; production encoding callers migrate onto AudioCodec in #190.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn encode_flac_pcm16(
         &self,
         samples_i16: &[i16],
@@ -1084,8 +1081,7 @@ pub fn encode_wav_mono_f32(mono: &[f32], sample_rate: u32) -> Vec<u8> {
 }
 
 /// Encode 16-bit signed PCM samples (mono or interleaved stereo) into FLAC bytes.
-// Exercised in tests; production encoding callers migrate onto AudioCodec in #190.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn encode_flac_pcm16(
     samples_i16: &[i16],
     channels: u16,

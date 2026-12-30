@@ -495,6 +495,16 @@ impl LiveClickPlayer {
     }
 }
 
+struct TakePreviewRequest {
+    item_id: String,
+    take_mono: Arc<Vec<f32>>,
+    backing_offset_frame: usize,
+    mix_backing: bool,
+    live: LiveMixParams,
+    total_s: f64,
+    tx: mpsc::Sender<RecCommand>,
+}
+
 struct PreviewState {
     stop_evt: Option<Arc<AtomicBool>>,
     playing_id: Option<String>,
@@ -532,13 +542,17 @@ impl PreviewPlayer {
         }
     }
 
-    fn play_backing_live(
+    fn spawn_preview_loop<F>(
         &self,
         item_id: String,
-        layout: Arc<PreparedSlotLayout>,
-        live: LiveMixParams,
+        total_frames: usize,
+        total_s: f64,
+        progress_offset_frames: usize,
         tx: mpsc::Sender<RecCommand>,
-    ) {
+        mut fill_chunk: F,
+    ) where
+        F: FnMut(usize, usize, &mut Vec<f32>) + Send + 'static,
+    {
         self.stop();
         let stop_flag = Arc::new(AtomicBool::new(false));
         {
@@ -560,22 +574,58 @@ impl PreviewPlayer {
                     }
                 };
 
-            let total_frames = layout.total_frames;
             let mut pos = 0usize;
             let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
             let mut last_ui = Instant::now() - Duration::from_secs(1);
-            let mut live_clicks = LiveClickPlayer::new(&layout);
 
             while pos < total_frames && !stop_flag.load(Ordering::Acquire) {
+                let end = (pos + REC_CHUNK_FRAMES).min(total_frames);
+                pcm_buf.clear();
+                fill_chunk(pos, end, &mut pcm_buf);
+
+                if stream.write_frames(&pcm_buf).is_err() {
+                    break;
+                }
+
+                if last_ui.elapsed() >= Duration::from_millis(45) {
+                    last_ui = Instant::now();
+                    let _ = tx.send(RecCommand::InternalPreviewProgress {
+                        pos_s: (progress_offset_frames + pos) as f64 / SR as f64,
+                        total_s,
+                    });
+                }
+                pos = end;
+            }
+            stream.stop();
+            clear_playing_id(&state_ref, &item_id);
+            let _ = tx.send(RecCommand::InternalPreviewDone);
+        });
+    }
+
+    fn play_backing_live(
+        &self,
+        item_id: String,
+        layout: Arc<PreparedSlotLayout>,
+        live: LiveMixParams,
+        tx: mpsc::Sender<RecCommand>,
+    ) {
+        let total_frames = layout.total_frames;
+        let total_s = layout.total_s;
+        let mut live_clicks = LiveClickPlayer::new(&layout);
+        self.spawn_preview_loop(
+            item_id,
+            total_frames,
+            total_s,
+            0,
+            tx,
+            move |pos, end, pcm_buf| {
                 let backing = live.get_backing();
                 let vol = live.settings.effective_volume();
                 let click_gain = live.settings.effective_click_gain();
                 let use_ci = live.count_in_enabled.load(Ordering::Relaxed);
                 let use_rf = live.riff_click_enabled.load(Ordering::Relaxed);
                 let click_sound = live.settings.metronome_sound();
-                let end = (pos + REC_CHUNK_FRAMES).min(total_frames);
 
-                pcm_buf.clear();
                 for f in pos..end {
                     let o = f * 2;
                     let (mut l, mut r) = if o + 1 < backing.len() {
@@ -589,73 +639,35 @@ impl PreviewPlayer {
                     pcm_buf.push(l.clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT));
                     pcm_buf.push(r.clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT));
                 }
-
-                if stream.write_frames(&pcm_buf).is_err() {
-                    break;
-                }
-
-                if last_ui.elapsed() >= Duration::from_millis(45) {
-                    last_ui = Instant::now();
-                    let _ = tx.send(RecCommand::InternalPreviewProgress {
-                        pos_s: pos as f64 / SR as f64,
-                        total_s: layout.total_s,
-                    });
-                }
-                pos = end;
-            }
-            stream.stop();
-            clear_playing_id(&state_ref, &item_id);
-            let _ = tx.send(RecCommand::InternalPreviewDone);
-        });
+            },
+        );
     }
 
-    #[allow(clippy::too_many_arguments)] // live take playback entry point with explicit parameters
-    fn play_take_live(
-        &self,
-        item_id: String,
-        take_mono: Arc<Vec<f32>>,
-        backing_offset_frame: usize,
-        mix_backing: bool,
-        live: LiveMixParams,
-        total_s: f64,
-        tx: mpsc::Sender<RecCommand>,
-    ) {
-        self.stop();
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        {
-            let mut st = self.state.lock().unwrap();
-            st.stop_evt = Some(stop_flag.clone());
-            st.playing_id = Some(item_id.clone());
-        }
-        let state_ref = self.state.clone();
-        let playback = self.playback.clone();
-        thread::spawn(move || {
-            let mut stream =
-                match playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        eprintln!("[rec-ctrl] failed to open preview playback stream: {err}");
-                        clear_playing_id(&state_ref, &item_id);
-                        let _ = tx.send(RecCommand::InternalPreviewDone);
-                        return;
-                    }
-                };
-
-            let n = take_mono.len();
-            let mut pos = 0usize;
-            let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
-            let mut last_ui = Instant::now() - Duration::from_secs(1);
-
-            while pos < n && !stop_flag.load(Ordering::Acquire) {
+    fn play_take_live(&self, req: TakePreviewRequest) {
+        let TakePreviewRequest {
+            item_id,
+            take_mono,
+            backing_offset_frame,
+            mix_backing,
+            live,
+            total_s,
+            tx,
+        } = req;
+        let total_frames = take_mono.len();
+        self.spawn_preview_loop(
+            item_id,
+            total_frames,
+            total_s,
+            backing_offset_frame,
+            tx,
+            move |pos, end, pcm_buf| {
                 let backing = if mix_backing {
                     Some(live.get_backing())
                 } else {
                     None
                 };
                 let vol = live.settings.effective_volume() * 0.55;
-                let end = (pos + REC_CHUNK_FRAMES).min(n);
 
-                pcm_buf.clear();
                 for i in pos..end {
                     let boosted = (take_mono[i] * 2.8).tanh() * 0.90;
                     let (mut l, mut r) = (boosted, boosted);
@@ -669,24 +681,8 @@ impl PreviewPlayer {
                     pcm_buf.push(l.clamp(-0.98, 0.98));
                     pcm_buf.push(r.clamp(-0.98, 0.98));
                 }
-
-                if stream.write_frames(&pcm_buf).is_err() {
-                    break;
-                }
-
-                if last_ui.elapsed() >= Duration::from_millis(45) {
-                    last_ui = Instant::now();
-                    let _ = tx.send(RecCommand::InternalPreviewProgress {
-                        pos_s: (backing_offset_frame + pos) as f64 / SR as f64,
-                        total_s,
-                    });
-                }
-                pos = end;
-            }
-            stream.stop();
-            clear_playing_id(&state_ref, &item_id);
-            let _ = tx.send(RecCommand::InternalPreviewDone);
-        });
+            },
+        );
     }
 }
 
@@ -2004,15 +2000,15 @@ impl ControllerWorker {
                 }
                 match result {
                     Ok((mono, backing_offset_frame, total_s)) => {
-                        self.preview.play_take_live(
-                            take_id,
-                            mono,
+                        self.preview.play_take_live(TakePreviewRequest {
+                            item_id: take_id,
+                            take_mono: mono,
                             backing_offset_frame,
-                            self.mix_backing_preview,
-                            self.live.clone(),
+                            mix_backing: self.mix_backing_preview,
+                            live: self.live.clone(),
                             total_s,
-                            self.cmd_tx.clone(),
-                        );
+                            tx: self.cmd_tx.clone(),
+                        });
                         self.status_text = "Playing Take…".to_string();
                         self.publish_snapshot();
                     }
