@@ -716,7 +716,7 @@ pub fn export_recall_slice(
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("Failed to write {}: {e}", tmp_path.display()));
     }
-    if let Err(e) = fs::rename(&tmp_path, target_path) {
+    if let Err(e) = crate::util::atomic_replace_file(&tmp_path, target_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
             "Failed to move {} to {}: {e}",

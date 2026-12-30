@@ -9,7 +9,7 @@ pub fn run(
     let win = Window::new();
     win.set_title(Some("Maple"));
     win.set_resizable(true);
-    win.set_decorated(false);
+    win.set_decorated(cfg!(windows));
 
     let prefs = prefs::load_prefs(&state_file_path());
     let capture_mode = capture.is_active();
@@ -44,7 +44,7 @@ pub fn run(
     audio_settings.set_metronome_offset_ms(prefs.metronome_offset_ms);
     let init_metro = PlayMetronome::new(player.clone(), audio_settings.clone());
 
-    let practice_audio_io = Arc::new(crate::audio_io::PipeWireAudioIo::new());
+    let practice_audio_io = Arc::new(crate::audio_io::PlatformAudioIo::new());
     let practice_wet_hub = crate::audio_io::WetAudioHub::with_poll_interval(
         practice_audio_io.clone(),
         crate::audio_io::CHUNK_FRAMES,
@@ -80,6 +80,7 @@ pub fn run(
 
     let rec_input_port_shared = Arc::new(Mutex::new(prefs.rec_input_port.clone()));
     let bias_output_sink_shared = Arc::new(Mutex::new(prefs.bias_output_sink.clone()));
+    crate::midi::set_midi_output_port(prefs.midi_output_port.clone());
     let tuner_suppress_unmute = Arc::new(AtomicBool::new(false));
     let (route_tx, route_rx) = std::sync::mpsc::channel::<BiasRouteSnapshot>();
     let route_pending = Arc::new(AtomicBool::new(false));
@@ -195,6 +196,7 @@ pub fn run(
         bias_win_icon: None,
         bias_output_sink: prefs.bias_output_sink.clone(),
         bias_output_sink_shared: bias_output_sink_shared.clone(),
+        midi_output_port: prefs.midi_output_port.clone(),
         tuner_suppress_unmute: tuner_suppress_unmute.clone(),
         bias_route_worker: init_bias_route_worker,
         bias_route_status: BiasRouteStatus::default(),
@@ -1231,62 +1233,66 @@ pub fn run(
 
     // Live Omarchy parent-directory watcher (`$XDG_STATE_HOME/omarchy/current/`),
     // keyed on `theme.generation` with 80 ms debounce.
-    let cur_dir = crate::theme::omarchy_current_dir();
-    if cur_dir.is_dir() {
-        let gfile = gtk4::gio::File::for_path(&cur_dir);
-        match gfile.monitor_directory(
-            gtk4::gio::FileMonitorFlags::NONE,
-            gtk4::gio::Cancellable::NONE,
-        ) {
-            Ok(monitor) => {
-                let app_m = app.clone();
-                monitor.connect_changed(move |_mon, file, _other, _ev| {
-                    let fname = file
-                        .basename()
-                        .and_then(|n| n.to_str().map(|s| s.to_string()))
-                        .unwrap_or_default();
-                    if fname != "theme.generation" && fname != "theme.name" && fname != "theme" {
-                        return;
-                    }
-                    if let Some(old) = app_m.borrow_mut().omarchy_debounce.take() {
-                        old.remove();
-                    }
-                    let app_d = app_m.clone();
-                    let src = glib::timeout_add_local_once(
-                        std::time::Duration::from_millis(80),
-                        move || {
-                            app_d.borrow_mut().omarchy_debounce = None;
-                            let is_sys =
-                                app_d.borrow().theme_mode == crate::theme::ThemeMode::System;
-                            let (slug, omarchy_gen, maybe_pal) =
-                                crate::theme::read_omarchy_live_theme();
-                            let next_pal = {
-                                let mut a = app_d.borrow_mut();
-                                let changed =
-                                    !omarchy_gen.is_empty() && omarchy_gen != a.last_omarchy_gen;
-                                if !slug.is_empty() {
-                                    a.live_theme_slug = slug;
+    #[cfg(not(windows))]
+    {
+        let cur_dir = crate::theme::omarchy_current_dir();
+        if cur_dir.is_dir() {
+            let gfile = gtk4::gio::File::for_path(&cur_dir);
+            match gfile.monitor_directory(
+                gtk4::gio::FileMonitorFlags::NONE,
+                gtk4::gio::Cancellable::NONE,
+            ) {
+                Ok(monitor) => {
+                    let app_m = app.clone();
+                    monitor.connect_changed(move |_mon, file, _other, _ev| {
+                        let fname = file
+                            .basename()
+                            .and_then(|n| n.to_str().map(|s| s.to_string()))
+                            .unwrap_or_default();
+                        if fname != "theme.generation" && fname != "theme.name" && fname != "theme"
+                        {
+                            return;
+                        }
+                        if let Some(old) = app_m.borrow_mut().omarchy_debounce.take() {
+                            old.remove();
+                        }
+                        let app_d = app_m.clone();
+                        let src = glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(80),
+                            move || {
+                                app_d.borrow_mut().omarchy_debounce = None;
+                                let is_sys =
+                                    app_d.borrow().theme_mode == crate::theme::ThemeMode::System;
+                                let (slug, omarchy_gen, maybe_pal) =
+                                    crate::theme::read_omarchy_live_theme();
+                                let next_pal = {
+                                    let mut a = app_d.borrow_mut();
+                                    let changed = !omarchy_gen.is_empty()
+                                        && omarchy_gen != a.last_omarchy_gen;
+                                    if !slug.is_empty() {
+                                        a.live_theme_slug = slug;
+                                    }
+                                    if changed {
+                                        a.last_omarchy_gen = omarchy_gen;
+                                    }
+                                    if is_sys && changed { maybe_pal } else { None }
+                                };
+                                if let Some(pal) = next_pal {
+                                    apply_live_theme_palette(&app_d, pal);
                                 }
-                                if changed {
-                                    a.last_omarchy_gen = omarchy_gen;
-                                }
-                                if is_sys && changed { maybe_pal } else { None }
-                            };
-                            if let Some(pal) = next_pal {
-                                apply_live_theme_palette(&app_d, pal);
-                            }
-                        },
-                    );
-                    app_m.borrow_mut().omarchy_debounce = Some(src);
-                });
-                app.borrow_mut().omarchy_monitor = Some(monitor);
-            }
-            Err(err) => {
-                if !err.matches(gtk4::gio::IOErrorEnum::NotFound) {
-                    eprintln!(
-                        "maple: failed to monitor Omarchy theme directory {}: {err}",
-                        cur_dir.display()
-                    );
+                            },
+                        );
+                        app_m.borrow_mut().omarchy_debounce = Some(src);
+                    });
+                    app.borrow_mut().omarchy_monitor = Some(monitor);
+                }
+                Err(err) => {
+                    if !err.matches(gtk4::gio::IOErrorEnum::NotFound) {
+                        eprintln!(
+                            "maple: failed to monitor Omarchy theme directory {}: {err}",
+                            cur_dir.display()
+                        );
+                    }
                 }
             }
         }

@@ -151,14 +151,62 @@ pub fn parse_midi_program_changes(raw_midi: &Value) -> HashMap<String, u8> {
 }
 
 pub fn is_bias_process_running() -> bool {
-    Command::new("pgrep")
-        .args(["-fi", r"BIAS FX 2_x64\.exe"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|st| st.success())
-        .unwrap_or(false)
+    #[cfg(unix)]
+    {
+        Command::new("pgrep")
+            .args(["-fi", r"BIAS FX 2_x64\.exe"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        find_bias_process_id().is_some()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+pub fn find_bias_process_id() -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = None;
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if name.eq_ignore_ascii_case("BIAS FX 2_x64.exe") {
+                found = Some(entry.th32ProcessID);
+                break;
+            }
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    found
 }
 
 fn default_scene_cc_map() -> HashMap<i32, u8> {
@@ -280,11 +328,27 @@ impl BiasLibrary {
     }
 
     pub fn default_paths() -> Self {
-        let bias_root = home_dir().join("Games/bias-fx2/drive_c/users/steamuser");
-        let global_presets_dir = bias_root.join("Documents/PositiveGrid/BIAS_FX2/GlobalPresets");
-        let midi_path = bias_root.join("Documents/PositiveGrid/BIAS_FX2/midi.json");
-        let settings_path = bias_root.join("AppData/Roaming/PositiveGrid/BIAS_FX2.settings");
-        Self::new(global_presets_dir, midi_path, settings_path)
+        #[cfg(windows)]
+        {
+            let home = home_dir();
+            let appdata = std::env::var_os("APPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("AppData/Roaming"));
+            let global_presets_dir = home.join("Documents/PositiveGrid/BIAS_FX2/GlobalPresets");
+            let midi_path = home.join("Documents/PositiveGrid/BIAS_FX2/midi.json");
+            let settings_path = appdata.join("PositiveGrid/BIAS_FX2.settings");
+            Self::new(global_presets_dir, midi_path, settings_path)
+        }
+        #[cfg(not(windows))]
+        {
+            let bias_root = home_dir().join("Games/bias-fx2/drive_c/users/steamuser");
+            let global_presets_dir =
+                bias_root.join("Documents/PositiveGrid/BIAS_FX2/GlobalPresets");
+            let midi_path = bias_root.join("Documents/PositiveGrid/BIAS_FX2/midi.json");
+            let settings_path = bias_root.join("AppData/Roaming/PositiveGrid/BIAS_FX2.settings");
+            Self::new(global_presets_dir, midi_path, settings_path)
+        }
     }
 
     pub fn global() -> &'static BiasLibrary {
@@ -303,6 +367,18 @@ impl BiasLibrary {
     #[allow(dead_code)]
     pub fn settings_path(&self) -> &Path {
         &self.settings_path
+    }
+
+    pub fn invalidate_cache(&self) {
+        if let Ok(mut g) = self.cache.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.cc_cache.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.pc_cache.lock() {
+            *g = None;
+        }
     }
 
     fn cache_matches(&self, bank_fp: &Option<FileFingerprint>) -> Option<Vec<BankInfo>> {
@@ -865,16 +941,12 @@ mod tests {
     }
 
     fn set_file_mtime_secs(path: &Path, secs: i64) {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let c_path = CString::new(path.as_os_str().as_bytes()).expect("c path");
-        let ts = libc::timespec {
-            tv_sec: secs,
-            tv_nsec: 0,
-        };
-        let times = [ts, ts];
-        let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
-        assert_eq!(rc, 0, "utimensat failed for {}", path.display());
+        let file = fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for set_modified");
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64);
+        file.set_modified(t).expect("set_modified failed");
     }
 
     #[test]
@@ -1522,7 +1594,7 @@ mod tests {
                 .to_string(),
             );
             set_file_mtime_secs(&tmp, 1_700_000_200);
-            fs::rename(&tmp, &p_path).expect("atomic replace preset.json");
+            crate::util::atomic_replace_file(&tmp, &p_path).expect("atomic replace preset.json");
             set_file_mtime_secs(&p_path, 1_700_000_200);
             assert_eq!(lib.list_presets()[0].name, "LongerNameV3");
         }

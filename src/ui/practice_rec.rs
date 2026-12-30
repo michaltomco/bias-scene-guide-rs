@@ -3,7 +3,7 @@
 //! and `Shift+R` hotkey routing).
 
 use super::*;
-use crate::audio_io::{BiasPortStatus, PipeWireAudioIo, WetAudioHub};
+use crate::audio_io::{BiasPortStatus, PlatformAudioIo, WetAudioHub};
 use crate::practice_groove::{
     GrooveAnalysis, GrooveStatus, GrooveViewport, POCKET_BEAT_MS, VIEWPORT_MAX_BEATS,
     compute_beat_viewport,
@@ -232,7 +232,7 @@ pub(super) fn compute_practice_count_in_frames(
 
 pub(super) fn create_practice_engine_with_hub(
     hub: WetAudioHub,
-    io: Arc<PipeWireAudioIo>,
+    io: Arc<PlatformAudioIo>,
     tracks: BTreeMap<String, PathBuf>,
     audio_settings: Arc<AudioMixSettings>,
 ) -> PracticeRecEngine {

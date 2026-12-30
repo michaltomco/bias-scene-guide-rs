@@ -27,3 +27,40 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run checks
         run: xvfb-run -a ./scripts/check
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-gtk4
+            mingw-w64-x86_64-mpv
+            mingw-w64-x86_64-ffmpeg
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy & tests
+        env:
+          PKG_CONFIG_PATH: /mingw64/lib/pkgconfig
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+      - name: Package Windows runtime
+        shell: pwsh
+        run: ./scripts/windows/build.ps1 -OutDir dist/maple-win64 -MsysRoot "${{ steps.msys2.outputs.msys-location }}" -Subsys mingw64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maple-win64
+          path: dist/maple-win64

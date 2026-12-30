@@ -59,13 +59,7 @@ fn parse_wav_num_and_name(stem: &str, fallback_idx: i32) -> (i32, String) {
 }
 
 fn now_hms() -> String {
-    let mut t: libc::time_t = 0;
-    unsafe {
-        libc::time(&mut t);
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
-    }
+    crate::util::local_timestamp_hms()
 }
 
 pub fn estimate_bpm_from_tab_slots(tab_slots: &[PlaybackSlot], t: f64) -> Option<f64> {
@@ -1332,14 +1326,14 @@ impl RecordingSession {
             return Err(e);
         }
         let mut rename_err: Option<String> = None;
-        if let Err(e) = fs::rename(tmp_f32, main_f32) {
+        if let Err(e) = crate::util::atomic_replace_file(tmp_f32, main_f32) {
             Self::remove_file_logged(tmp_f32);
             if let Some(tw) = tmp_wav {
                 Self::remove_file_logged(tw);
             }
             rename_err = Some(format!("rename {}: {}", main_f32.display(), e));
         } else if let Some(tw) = tmp_wav
-            && let Err(e) = fs::rename(tw, main_wav)
+            && let Err(e) = crate::util::atomic_replace_file(tw, main_wav)
         {
             Self::remove_file_logged(tw);
             rename_err = Some(format!("rename {}: {}", main_wav.display(), e));

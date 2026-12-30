@@ -147,12 +147,14 @@ pub fn save_mono_f32_and_wav(
         }
         fs::write(&tmp_f32, &buf).map_err(|e| format!("write {}: {}", tmp_f32.display(), e))?;
     }
-    fs::rename(&tmp_f32, f32_path).map_err(|e| format!("rename {}: {}", f32_path.display(), e))?;
+    crate::util::atomic_replace_file(&tmp_f32, f32_path)
+        .map_err(|e| format!("rename {}: {}", f32_path.display(), e))?;
 
     let tmp_wav = wav_path.with_extension("wav.tmp");
     let wav_bytes = audio_codec::encode_wav_mono_f32(mono, SR);
     fs::write(&tmp_wav, &wav_bytes).map_err(|e| format!("write {}: {}", tmp_wav.display(), e))?;
-    fs::rename(&tmp_wav, wav_path).map_err(|e| format!("rename {}: {}", wav_path.display(), e))?;
+    crate::util::atomic_replace_file(&tmp_wav, wav_path)
+        .map_err(|e| format!("rename {}: {}", wav_path.display(), e))?;
 
     Ok(compute_take_stats(mono))
 }

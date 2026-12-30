@@ -10,7 +10,9 @@ use crate::audio_codec::{
 };
 use crate::lick_library::{LickAudioDecoder, PcmChunkReader};
 use crate::practice_rec::{BackingSource, BackingSourceFactory, LockedPlaybackSettings};
-use crate::util::configure_parent_death_sigterm;
+use crate::util::{
+    configure_background_command, configure_parent_death_sigterm, resolve_bundled_tool,
+};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -45,7 +47,7 @@ pub struct FfmpegPcmStream {
 
 impl FfmpegPcmStream {
     pub fn open(spec: &FfmpegDecodeSpec) -> Result<Self, String> {
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = Command::new(resolve_bundled_tool("ffmpeg"));
         cmd.args(["-hide_banner", "-loglevel", "error"]);
         if let Some(start_s) = spec.start_s
             && start_s > 0.0
@@ -68,6 +70,7 @@ impl FfmpegPcmStream {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         configure_parent_death_sigterm(&mut cmd);
+        configure_background_command(&mut cmd);
 
         let mut child = cmd
             .spawn()
@@ -215,7 +218,7 @@ impl Drop for FfmpegPcmStream {
 
 /// Probe duration in seconds using `ffprobe` with parent-death cleanup.
 pub fn probe_ffprobe_duration_s(path: &Path) -> Result<f64, String> {
-    let mut cmd = Command::new("ffprobe");
+    let mut cmd = Command::new(resolve_bundled_tool("ffprobe"));
     cmd.args([
         "-v",
         "error",
@@ -228,7 +231,7 @@ pub fn probe_ffprobe_duration_s(path: &Path) -> Result<f64, String> {
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-    configure_parent_death_sigterm(&mut cmd);
+    configure_background_command(&mut cmd);
 
     let out = cmd
         .output()
@@ -262,7 +265,7 @@ fn decode_waveform_via_ffmpeg(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_parent_death_sigterm(&mut cmd);
+    configure_background_command(&mut cmd);
 
     let mut child = cmd
         .spawn()
@@ -583,10 +586,13 @@ impl BackingSourceFactory for FileBackingSourceFactory {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(unix)]
     static PATH_LOCK: Mutex<()> = Mutex::new(());
 
     fn tmp_dir(name: &str) -> PathBuf {
@@ -602,6 +608,7 @@ mod tests {
         d
     }
 
+    #[cfg(unix)]
     fn with_fake_ffmpeg<T>(script_body: &str, f: impl FnOnce() -> T) -> T {
         let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bin_dir = tmp_dir("bin");
@@ -638,6 +645,7 @@ mod tests {
         result
     }
 
+    #[cfg(unix)]
     #[test]
     fn ffmpeg_stream_decodes_f32le_framing_and_verifies_pdeathsig_sigterm() {
         let script = r#"#!/usr/bin/env python3
@@ -671,6 +679,7 @@ sys.stdout.buffer.flush()
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn codec_lick_decoder_and_file_backing_factory_route_wav_flac_and_ffmpeg() {
         let dir = tmp_dir("seams");
@@ -726,6 +735,7 @@ sys.stdout.buffer.flush()
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn ffmpeg_stream_propagates_non_zero_exit_error() {
         let script = r#"#!/usr/bin/env bash

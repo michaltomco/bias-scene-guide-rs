@@ -108,6 +108,17 @@ pub fn auto_apply_practice_latency(current: i32, detected: i32) -> Option<i32> {
     }
 }
 
+pub fn default_theme_mode() -> ThemeMode {
+    #[cfg(windows)]
+    {
+        ThemeMode::Dark
+    }
+    #[cfg(not(windows))]
+    {
+        ThemeMode::System
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserPrefs {
     pub auto_switch: bool,
@@ -118,6 +129,7 @@ pub struct UserPrefs {
     pub last_preset_set_id: String,
     pub rec_input_port: String,
     pub bias_output_sink: String,
+    pub midi_output_port: String,
     pub metronome_volume: i32,
     pub launch_bias_on_start: bool,
     pub metronome_sound: MetronomeSound,
@@ -171,6 +183,7 @@ impl Default for UserPrefs {
             last_preset_set_id: String::new(),
             rec_input_port: String::new(),
             bias_output_sink: String::new(),
+            midi_output_port: String::new(),
             metronome_volume: DEFAULT_METRO_VOL,
             launch_bias_on_start: true,
             metronome_sound: MetronomeSound::Woodblock,
@@ -185,7 +198,7 @@ impl Default for UserPrefs {
             recall_duration_mins: DEFAULT_RECALL_DURATION_MINS,
             recall_export_format: RecallExportFormat::Flac,
             recall_export_dir: String::new(),
-            theme_mode: ThemeMode::default(),
+            theme_mode: default_theme_mode(),
             hover_help_delay: HoverHelpDelay::default(),
             practice_hub_tab: PracticeHubTab::default(),
         }
@@ -235,6 +248,11 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .to_string();
     let bias_output_sink = raw
         .get("bias_output_sink")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let midi_output_port = raw
+        .get("midi_output_port")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
@@ -307,7 +325,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .get("theme_mode")
         .and_then(|v| v.as_str())
         .map(ThemeMode::from_str_lossy)
-        .unwrap_or_default();
+        .unwrap_or_else(default_theme_mode);
     let hover_help_delay = raw
         .get("hover_help_delay")
         .map(HoverHelpDelay::from_json_value)
@@ -326,6 +344,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         last_preset_set_id,
         rec_input_port,
         bias_output_sink,
+        midi_output_port,
         metronome_volume,
         launch_bias_on_start,
         metronome_sound,
@@ -362,6 +381,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "last_preset_set_id": prefs.last_preset_set_id,
             "rec_input_port": prefs.rec_input_port,
             "bias_output_sink": prefs.bias_output_sink,
+            "midi_output_port": prefs.midi_output_port,
             "metronome_volume": mv,
             "launch_bias_on_start": prefs.launch_bias_on_start,
             "metronome_sound": prefs.metronome_sound.id(),

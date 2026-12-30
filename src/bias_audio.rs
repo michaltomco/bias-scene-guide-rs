@@ -1,19 +1,26 @@
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
+#[cfg(unix)]
+use crate::audio_io::PipeWireAudioIo;
 use crate::audio_io::{
-    PipeWireAudioIo, PipeWireGraph, is_bias_in, is_bias_out1, is_bias_out2, is_reamp_port,
-    resolve_di_input_port,
+    PipeWireGraph, is_bias_in, is_bias_out1, is_bias_out2, is_reamp_port, resolve_di_input_port,
 };
 use crate::instrument_audio::{self, InstrumentAudioState};
+#[cfg(unix)]
 use crate::util;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -202,6 +209,7 @@ pub fn parse_pactl_sinks_json(json_str: &str, default_sink: &str) -> Vec<AudioSi
     sinks
 }
 
+#[cfg(unix)]
 pub fn query_default_sink() -> Option<String> {
     let out = Command::new("pactl")
         .arg("get-default-sink")
@@ -214,6 +222,15 @@ pub fn query_default_sink() -> Option<String> {
     if name.is_empty() { None } else { Some(name) }
 }
 
+#[cfg(windows)]
+pub fn query_default_sink() -> Option<String> {
+    crate::audio_io::list_windows_output_devices()
+        .into_iter()
+        .find(|s| s.is_default)
+        .map(|s| s.name)
+}
+
+#[cfg(unix)]
 pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
     let out = Command::new("pactl")
         .env("LC_ALL", "C")
@@ -229,6 +246,12 @@ pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
     Ok(parse_pactl_sinks_json(&json_str, &default_sink))
 }
 
+#[cfg(windows)]
+pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
+    Ok(crate::audio_io::list_windows_output_devices())
+}
+
+#[cfg(unix)]
 pub fn set_default_sink(sink_name: &str) -> Result<(), String> {
     let target = sink_name.trim();
     if target.is_empty() {
@@ -247,6 +270,11 @@ pub fn set_default_sink(sink_name: &str) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
+}
+
+#[cfg(windows)]
+pub fn set_default_sink(_sink_name: &str) -> Result<(), String> {
+    Err("Switching default Windows audio output from Maple is not supported yet; use Windows Sound settings.".to_string())
 }
 
 fn find_sink_pair<'a>(in_ports: &[&'a str], sink_name: &str) -> Option<(&'a str, &'a str)> {
@@ -758,6 +786,7 @@ impl BiasRouteHealer {
     }
 }
 
+#[cfg(unix)]
 pub fn start_bias_audio_route_watcher(
     override_di_port: Arc<Mutex<String>>,
     preferred_output_sink: Arc<Mutex<String>>,
@@ -771,6 +800,32 @@ pub fn start_bias_audio_route_watcher(
         suppress_unmute,
         on_status,
     );
+}
+
+#[cfg(windows)]
+pub fn start_bias_audio_route_watcher(
+    _override_di_port: Arc<Mutex<String>>,
+    _preferred_output_sink: Arc<Mutex<String>>,
+    _suppress_unmute: Arc<AtomicBool>,
+    on_status: impl Fn(BiasRouteStatus) + Send + 'static,
+) {
+    thread::spawn(move || {
+        let mut last: Option<BiasRouteStatus> = None;
+        loop {
+            let sinks = list_available_sinks().unwrap_or_default();
+            let status = BiasRouteStatus {
+                bias_running: crate::bias_library::is_bias_process_running(),
+                focusrite_available: sinks.iter().any(|s| s.is_focusrite),
+                routed_to_focusrite: sinks.iter().any(|s| s.is_focusrite && s.is_default),
+                ..BiasRouteStatus::default()
+            };
+            if last.as_ref() != Some(&status) {
+                last = Some(status.clone());
+                on_status(status);
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    });
 }
 
 pub fn start_bias_audio_route_watcher_with_graph(
@@ -820,6 +875,7 @@ pub struct BiasRouteWorker {
     inner: Arc<(Mutex<Vec<RouteWorkerOp>>, Condvar)>,
 }
 
+#[cfg(unix)]
 impl BiasRouteWorker {
     pub fn new<F>(override_di_port: Arc<Mutex<String>>, on_snapshot: F) -> Self
     where
@@ -916,6 +972,75 @@ impl BiasRouteWorker {
     }
 }
 
+#[cfg(windows)]
+impl BiasRouteWorker {
+    pub fn new<F>(_override_di_port: Arc<Mutex<String>>, on_snapshot: F) -> Self
+    where
+        F: Fn(BiasRouteSnapshot) + Send + 'static,
+    {
+        let inner = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let worker_inner = inner.clone();
+        thread::spawn(move || {
+            let (lock, cvar) = &*worker_inner;
+            loop {
+                let ops = {
+                    let mut queue = lock.lock().unwrap();
+                    while queue.is_empty() {
+                        queue = cvar.wait(queue).unwrap();
+                    }
+                    std::mem::take(&mut *queue)
+                };
+                let mut last_error = None;
+                for op in ops {
+                    if let RouteWorkerOp::Switch { .. } = op {
+                        last_error = Some(
+                            "Switch audio output devices in Windows Sound settings or BIAS FX 2 Audio Settings."
+                                .to_string(),
+                        );
+                    }
+                }
+                let sinks = list_available_sinks().unwrap_or_default();
+                let status = BiasRouteStatus {
+                    bias_running: crate::bias_library::is_bias_process_running(),
+                    focusrite_available: sinks.iter().any(|s| s.is_focusrite),
+                    routed_to_focusrite: sinks.iter().any(|s| s.is_focusrite && s.is_default),
+                    ..BiasRouteStatus::default()
+                };
+                on_snapshot(BiasRouteSnapshot {
+                    status,
+                    sinks,
+                    last_error,
+                });
+            }
+        });
+        Self { inner }
+    }
+
+    pub fn request_refresh(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut queue = lock.lock().unwrap();
+        if !queue.iter().any(|op| matches!(op, RouteWorkerOp::Refresh)) {
+            queue.push(RouteWorkerOp::Refresh);
+        }
+        cvar.notify_one();
+    }
+
+    pub fn request_switch_output(&self, target_sink: String, set_as_default: bool, unmute: bool) {
+        let (lock, cvar) = &*self.inner;
+        lock.lock().unwrap().push(RouteWorkerOp::Switch {
+            target_sink,
+            set_as_default,
+            unmute,
+        });
+        cvar.notify_one();
+    }
+
+    pub fn request_restore_focusrite(&self) {
+        self.request_refresh();
+    }
+}
+
+#[cfg(unix)]
 pub fn forward_bias_output_change(sink: &str) -> bool {
     let sock_path = util::ctl_sock_path();
     let Ok(mut stream) = UnixStream::connect(&sock_path) else {
@@ -927,6 +1052,11 @@ pub fn forward_bias_output_change(sink: &str) -> bool {
     });
     let line = format!("{payload}\n");
     stream.write_all(line.as_bytes()).is_ok()
+}
+
+#[cfg(windows)]
+pub fn forward_bias_output_change(_sink: &str) -> bool {
+    false
 }
 
 fn format_sink_display(name: &str, sinks: &[AudioSinkInfo]) -> String {
@@ -950,6 +1080,7 @@ fn print_audio_usage() {
     println!("  unmute                  Unmute the BIAS FX 2 PipeWire stream");
 }
 
+#[cfg(unix)]
 pub fn cmd_audio(args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("status");
     let rest = if args.is_empty() { &[] } else { &args[1..] };
@@ -1194,6 +1325,32 @@ pub fn cmd_audio(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+#[cfg(windows)]
+pub fn cmd_audio(_args: &[String]) -> i32 {
+    let running = crate::bias_library::is_bias_process_running();
+    let inst = instrument_audio::query_bias_audio();
+    let sinks = list_available_sinks().unwrap_or_default();
+    println!("BIAS FX 2: {}", if running { "running" } else { "stopped" });
+    match inst {
+        InstrumentAudioState::Available { volume, .. } => {
+            println!(
+                "WASAPI:    available ({:.0}%{})",
+                volume.percent,
+                if volume.muted { " muted" } else { "" }
+            );
+        }
+        InstrumentAudioState::Unavailable => {
+            println!("WASAPI:    unavailable (ASIO mode or stopped)");
+        }
+    }
+    println!("Outputs:");
+    for s in sinks {
+        let star = if s.is_default { "*" } else { " " };
+        println!("  {star} {}", s.name);
+    }
+    0
 }
 
 #[cfg(test)]

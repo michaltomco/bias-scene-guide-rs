@@ -136,7 +136,7 @@ A short, standalone captured audio phrase stored in its own lightweight library 
 _Avoid_: Riff, clip, idea, snippet
 
 **Lick Library**:
-The persisted collection of **Licks** and their standalone audio files in `~/Documents/BIAS-FX2/licks/` (`licks.json`), supporting quick preview, local import, metadata editing, and orphan-file reconciliation.
+The persisted collection of **Licks** and their standalone audio files, supporting quick preview, local import, metadata editing, and orphan-file reconciliation.
 _Avoid_: Lick store, lick catalog, riff library
 
 **Practice Routine**:

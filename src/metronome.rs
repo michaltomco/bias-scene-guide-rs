@@ -1731,6 +1731,7 @@ mod tests {
         assert!(!beats[9].accent && (beats[9].time_s - 4.25).abs() < 1e-6);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_pipe_sz_shrink() {
         let pipe_sz = crate::audio_io::LOW_LATENCY_PIPE_SZ_BYTES;

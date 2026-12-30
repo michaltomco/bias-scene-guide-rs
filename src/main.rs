@@ -38,9 +38,13 @@ mod util;
 mod waveform;
 
 use serde_json::json;
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
@@ -135,6 +139,9 @@ enum CliAction {
     Audio {
         args: Vec<String>,
     },
+    InstallBundlePresets {
+        dir: PathBuf,
+    },
 }
 
 fn parse_record_target(raw: &str) -> RecordLaunchRequest {
@@ -198,6 +205,13 @@ fn parse_args() -> CliAction {
                     args: args[1..].to_vec(),
                 };
             }
+            "--install-bundle-presets" => {
+                if let Some(dir) = args.get(1) {
+                    return CliAction::InstallBundlePresets {
+                        dir: PathBuf::from(dir),
+                    };
+                }
+            }
             _ => {}
         }
     }
@@ -208,17 +222,30 @@ fn parse_args() -> CliAction {
 }
 
 fn forward_record_request(req: &RecordLaunchRequest) -> bool {
-    let sock_path = util::ctl_sock_path();
-    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
-        return false;
-    };
     let payload = json!({
         "cmd": "record",
         "slug": req.slug,
         "dir": req.explicit_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
     });
     let line = format!("{}\n", payload);
-    stream.write_all(line.as_bytes()).is_ok()
+    #[cfg(unix)]
+    {
+        let sock_path = util::ctl_sock_path();
+        let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+            return false;
+        };
+        stream.write_all(line.as_bytes()).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        let Ok(mut pipe) = std::fs::OpenOptions::new()
+            .write(true)
+            .open(r"\\.\pipe\maple-ctl")
+        else {
+            return false;
+        };
+        pipe.write_all(line.as_bytes()).is_ok()
+    }
 }
 
 fn resolve_repo_or_exit() -> std::path::PathBuf {
@@ -255,35 +282,67 @@ fn main() {
         CliAction::Audio { args } => {
             std::process::exit(bias_audio::cmd_audio(&args));
         }
+        CliAction::InstallBundlePresets { dir } => {
+            std::process::exit(sync_data::cmd_install_bundle_presets(&dir));
+        }
         CliAction::RunGui { record, capture } => {
-            let lock_path = util::runtime_dir().join("maple.lock");
-            let lock_file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&lock_path)
-                .expect("open lockfile");
-            let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
-                if let Some(req) = record
-                    && forward_record_request(&req)
-                {
+            #[cfg(unix)]
+            let lock_guard = {
+                let lock_path = util::runtime_dir().join("maple.lock");
+                let lock_file = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .open(&lock_path)
+                    .expect("open lockfile");
+                let rc =
+                    unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc != 0 {
+                    if let Some(req) = record
+                        && forward_record_request(&req)
+                    {
+                        return;
+                    }
+                    eprintln!(
+                        "maple is already running (lock held: {})",
+                        lock_path.display()
+                    );
                     return;
                 }
-                eprintln!(
-                    "maple is already running (lock held: {})",
-                    lock_path.display()
-                );
-                return;
-            }
+                lock_file
+            };
+            #[cfg(windows)]
+            let lock_guard = {
+                use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+                use windows::Win32::System::Threading::CreateMutexW;
+                use windows::core::w;
+                let handle = unsafe { CreateMutexW(None, false, w!("Local\\MapleSingleInstance")) }
+                    .expect("create single-instance mutex");
+                if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                    if let Some(req) = record
+                        && forward_record_request(&req)
+                    {
+                        return;
+                    }
+                    eprintln!("maple is already running");
+                    return;
+                }
+                handle
+            };
 
             let _ = practice_rec::sweep_stale_temp_files(&practice_rec::practice_temp_dir());
             let player = mpv::MpvPlayer::new();
             let main_loop = ui::run(player.clone(), record, capture);
             main_loop.run();
             player.stop_and_close();
+            #[cfg(unix)]
             let _ = fs::remove_file(util::ctl_sock_path());
-            drop(lock_file);
+            #[cfg(windows)]
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(lock_guard);
+            }
+            #[cfg(unix)]
+            drop(lock_guard);
         }
     }
 }
