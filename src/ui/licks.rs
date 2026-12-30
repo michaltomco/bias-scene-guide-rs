@@ -6,11 +6,10 @@ use crate::audio_io::AudioPlayback;
 use crate::ffmpeg_decoder::CodecLickAudioDecoder;
 use crate::lick_library::{
     Lick, LickAbCommand, LickAudioDecoder, LickCatalog, LickEphemeralLoopDraft, LickFilter,
-    LickInstrument, LickMetadataPatch, LickPresetTracker, LickPreviewController, LickPreviewEvent,
-    LickReturnContext, LickSort, ReconcileReport, SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags,
-    delete_lick, enter_lick_mode_context, filter_and_sort_licks, import_local_lick,
-    import_unindexed_files, load_lick_catalog, parse_tags_csv, reconcile_licks_dir,
-    toggle_lick_favorite, update_lick_metadata,
+    LickInstrument, LickMetadataPatch, LickPreviewController, LickPreviewEvent, LickSort,
+    ReconcileReport, SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags, delete_lick,
+    filter_and_sort_licks, import_local_lick, import_unindexed_files, load_lick_catalog,
+    parse_tags_csv, reconcile_licks_dir, toggle_lick_favorite, update_lick_metadata,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -72,8 +71,6 @@ pub(super) struct LickModeState {
     pub(super) preview: LickPreviewController,
     pub(super) preview_emit: Option<LickPreviewEmit>,
     pub(super) active_lick: Option<Lick>,
-    pub(super) preset_tracker: LickPresetTracker,
-    pub(super) return_context: Option<LickReturnContext>,
     pub(super) saved_song_mode_before_lick: Option<String>,
     pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
     // Header & popover widgets
@@ -133,8 +130,6 @@ impl LickModeState {
             decoder,
             preview_emit: None,
             active_lick: None,
-            preset_tracker: LickPresetTracker::default(),
-            return_context: None,
             saved_song_mode_before_lick: None,
             ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
             hub_btn: None,
@@ -1401,27 +1396,16 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
 
         let was_in_lick = a.licks.in_lick_mode();
 
-        // Capture return context ONLY when transitioning Song -> Lick.
-        let current_song_ctx = a.setup_session.song().map(|s| {
-            let (preset_uuid, preset_set_id) = match a.setup_session.active_setup() {
-                ActiveSetup::StandalonePreset { uuid, .. } => (Some(uuid.clone()), None),
-                ActiveSetup::PresetSet { set: ps, .. } => (None, Some(ps.id.clone())),
-                ActiveSetup::NoPreset => (None, None),
-            };
-            LickReturnContext {
-                song_slug: s.slug.clone(),
-                song_title: s.title.clone(),
-                playhead_s: a.pb().position_s,
-                preset_uuid,
-                preset_set_id,
-            }
-        });
-        let existing = a.licks.return_context.take();
-        a.licks.return_context = enter_lick_mode_context(existing, current_song_ctx);
-
         if !was_in_lick {
             a.licks.saved_song_mode_before_lick = Some(a.pb().mix_mode.clone());
         }
+
+        // Capture return context & track BIAS FX 2 Preset divergence inside SetupSession.
+        let all = BiasLibrary::global().list_presets();
+        let playhead_s = a.pb().position_s;
+        let target = a
+            .setup_session
+            .enter_lick_mode(&all, playhead_s, lick.preset_uuid.as_deref());
 
         // Route teardown through PlaybackCoordinator so any active Count-In,
         // Practice Recording capture/review, or Recording Session engine is stopped
@@ -1449,30 +1433,6 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
         a.player.load_song(&lick_slug, tracks, dur);
         a.player.clear_ab_loop(true);
 
-        // Track active BIAS FX 2 Preset across unlinked Licks and skip redundant MIDI sends.
-        let all = BiasLibrary::global().list_presets();
-        let preset_exists = |uuid: &str| all.iter().any(|p| p.uuid == uuid);
-        let send_uuid = if !was_in_lick {
-            let song_preset_uuid = match a.setup_session.active_setup() {
-                ActiveSetup::StandalonePreset { uuid, .. } if !uuid.is_empty() => {
-                    Some(uuid.clone())
-                }
-                _ => None,
-            };
-            a.licks.preset_tracker.enter_from_song(
-                song_preset_uuid.as_deref(),
-                lick.preset_uuid.as_deref(),
-                preset_exists,
-            )
-        } else {
-            a.licks
-                .preset_tracker
-                .switch_lick(lick.preset_uuid.as_deref(), preset_exists)
-        };
-        let target = send_uuid.map(|uuid| SwitchTarget {
-            preset_uuid: uuid,
-            local_scene: Some(1),
-        });
         (
             target,
             teardown_follow,
@@ -1499,43 +1459,36 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
 }
 
 pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
-    let (ctx, diverged, saved_mode, stop_follow) = {
+    let (saved_mode, stop_follow) = {
         let mut a = app.borrow_mut();
         let (_, stop_follow) = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
-        let diverged = a.licks.preset_tracker.diverged_from_song();
         let saved_mode = a.licks.saved_song_mode_before_lick.take();
-        let ctx = a.licks.return_context.take();
         a.licks.active_lick = None;
         a.licks.ephemeral_loop_draft.clear();
-        a.licks.preset_tracker.reset();
-        (ctx, diverged, saved_mode, stop_follow)
+        (saved_mode, stop_follow)
     };
     run_playback_followups(app, stop_follow);
+
+    let (ctx, plan) = {
+        let mut a = app.borrow_mut();
+        let all_presets = BiasLibrary::global().list_presets();
+        let mut ret_ctx = None;
+        let plan = a.run_setup_transition(|session, catalog| {
+            let (c, p) = session.exit_lick_mode(catalog, &all_presets, |uuid| {
+                BiasLibrary::global().resolve_bias_scene(uuid)
+            });
+            ret_ctx = c;
+            p
+        });
+        (ret_ctx, plan)
+    };
+
     let Some(ctx) = ctx else {
         let mut a = app.borrow_mut();
         apply_lick_mode_chrome(&mut a);
         update_loop_controls(&a);
         refresh_player_widgets(&a);
         return;
-    };
-
-    let plan = {
-        let mut a = app.borrow_mut();
-        let all_presets = BiasLibrary::global().list_presets();
-        a.run_setup_transition(|session, catalog| {
-            session.return_from_lick_mode(
-                catalog,
-                &all_presets,
-                crate::setup_session::LickExitRequest {
-                    song_slug: &ctx.song_slug,
-                    preset_uuid: ctx.preset_uuid.as_deref(),
-                    preset_set_id: ctx.preset_set_id.as_deref(),
-                    playhead_s: ctx.playhead_s,
-                    bias_preset_diverged: diverged,
-                },
-                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
-            )
-        })
     };
 
     let song_opt = plan
@@ -1646,10 +1599,9 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
 /// Clear Lick Mode when user selects a Song from `[Song Title ▾]`.
 pub(super) fn clear_lick_mode_state(a: &mut App) {
     let _ = dispatch_playback_borrowed(a, PlaybackIntent::StopLickPreview);
+    a.setup_session.clear_lick_mode();
     a.licks.active_lick = None;
-    a.licks.preset_tracker.reset();
     a.licks.ephemeral_loop_draft.clear();
-    a.licks.return_context = None;
     a.licks.saved_song_mode_before_lick = None;
     apply_lick_mode_chrome(a);
     update_loop_controls(a);
@@ -1672,7 +1624,7 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
             lbl.set_text(&lick.title);
         }
         if let Some(ref rbtn) = a.licks.header_return_btn {
-            if let Some(ref ctx_ret) = a.licks.return_context {
+            if let Some(ctx_ret) = a.setup_session.lick_return_context() {
                 kit::set_button_label(rbtn, &ctx_ret.song_title);
                 rbtn.set_visible(true);
             } else {
@@ -1862,6 +1814,7 @@ pub(super) fn build_lick_ab_buttons(app: &Rc<RefCell<App>>) -> (Button, Button, 
 mod tests {
     use super::*;
     use crate::lick_library::LICK_EPHEMERAL_NUDGE_S;
+    use crate::lick_library::{LickReturnContext, enter_lick_mode_context};
 
     #[test]
     fn lick_title_click_loads_when_present_and_disables_when_missing() {
