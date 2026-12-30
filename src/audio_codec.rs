@@ -746,14 +746,7 @@ pub fn decode_wav_window_stereo_f32(
         ));
     }
     let end_frame = (start_frame + target_frames).min(total_frames);
-    let out = pcm[start_frame * 2..end_frame * 2].to_vec();
-    if out.is_empty() {
-        return Err(format!(
-            "No audio frames decoded from {} at {start_s:.2}s",
-            path.display()
-        ));
-    }
-    Ok(out)
+    Ok(pcm[start_frame * 2..end_frame * 2].to_vec())
 }
 
 /// Streaming 48 kHz mono/stereo RIFF/WAVE decoder yielding interleaved stereo `f32`.

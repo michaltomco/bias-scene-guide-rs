@@ -6981,7 +6981,7 @@ mod song_picker_projection_tests {
     }
 
     #[test]
-    fn test_discover_song_tracks_rejects_missing_full_even_with_lossy_stems() {
+    fn test_discover_song_tracks_rejects_missing_full_even_with_lossy_audio_mixes() {
         let dir = mk_temp_dir("missing_full");
         let songs_dir = dir.join("songs");
         let song_dir = songs_dir.join("incomplete");

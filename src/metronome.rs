@@ -785,7 +785,7 @@ fn compute_onset_envelope_via_ffmpeg(path: &Path) -> Result<(Vec<f32>, f64), Str
     onset_envelope_from_rms_energy(&energy, hop_s)
 }
 
-/// Decode an audio stem (preferring drums) into a normalized 10 ms log-flux onset envelope.
+/// Decode an Audio Mix (preferring `drums`) into a normalized 10 ms log-flux onset envelope.
 /// Uses the native `claxon::FlacReader` fast-path for `.flac` files and falls back to
 /// streaming 48 kHz PCM via `ffmpeg` for non-FLAC formats (`.opus`, `.m4a`, `.mp3`, etc.).
 pub fn compute_onset_envelope(path: &Path) -> Result<(Vec<f32>, f64), String> {
@@ -2681,19 +2681,21 @@ sys.stdout.buffer.flush()
             let max_peak = env.iter().copied().fold(0.0f32, f32::max);
             assert!(max_peak > 0.99, "expected normalized peak, got {max_peak}");
             let beats = track_beats_from_onset_envelope(&env, hop_s);
-            assert!(!beats.is_empty(), "expected tracked beats from impulses");
+            assert!(
+                beats.len() >= 2,
+                "expected at least 2 tracked beats, got {}",
+                beats.len()
+            );
             let mut dts: Vec<f64> = beats
                 .windows(2)
                 .map(|w| w[1].time_s - w[0].time_s)
                 .collect();
-            if !dts.is_empty() {
-                dts.sort_by(|a, b| a.total_cmp(b));
-                let med = dts[dts.len() / 2];
-                assert!(
-                    (med - 0.50).abs() < 0.03,
-                    "expected ~0.50s period, got {med}"
-                );
-            }
+            dts.sort_by(|a, b| a.total_cmp(b));
+            let med = dts[dts.len() / 2];
+            assert!(
+                (med - 0.50).abs() < 0.03,
+                "expected ~0.50s period, got {med}"
+            );
         });
 
         let fail_script = "#!/usr/bin/env bash\necho \"decode failure\" >&2\nexit 12\n";
