@@ -116,6 +116,54 @@ def _validate_stft_inputs(arrays: list[np.ndarray] | tuple[np.ndarray, ...], min
     return first.shape[0], first.shape[1]
 
 
+def _channel_stfts(
+    arrays: list[np.ndarray] | tuple[np.ndarray, ...],
+    ch: int,
+    win: np.ndarray,
+    n_fft: int,
+    hop: int,
+    sr: int,
+) -> list[np.ndarray]:
+    zs = []
+    for a in arrays:
+        arr = np.asarray(a, dtype=np.float32)
+        _, _, z = signal.stft(
+            arr[:, ch],
+            fs=sr,
+            window=win,
+            nperseg=n_fft,
+            noverlap=n_fft - hop,
+            boundary="zeros",
+            padded=True,
+        )
+        zs.append(z)
+    return zs
+
+
+def _istft_to_len(
+    z: np.ndarray,
+    win: np.ndarray,
+    n_fft: int,
+    hop: int,
+    sr: int,
+    target_len: int,
+) -> np.ndarray:
+    _, rec = signal.istft(
+        z,
+        fs=sr,
+        window=win,
+        nperseg=n_fft,
+        noverlap=n_fft - hop,
+        input_onesided=True,
+        boundary=True,
+    )
+    if len(rec) >= target_len:
+        return rec[:target_len].astype(np.float32)
+    out = np.zeros(target_len, dtype=np.float32)
+    out[: len(rec)] = rec.astype(np.float32)
+    return out
+
+
 def smooth_softmax_stft_n(
     arrays: list[np.ndarray] | tuple[np.ndarray, ...],
     power: float = 3.0,
@@ -131,22 +179,11 @@ def smooth_softmax_stft_n(
     out = np.empty((target_len, n_ch), dtype=np.float32)
 
     for ch in range(n_ch):
-        zs = []
-        log_ws = []
-        for a in arrays:
-            arr = np.asarray(a, dtype=np.float32)
-            _, _, z = signal.stft(
-                arr[:, ch],
-                fs=sr,
-                window=win,
-                nperseg=n_fft,
-                noverlap=n_fft - hop,
-                boundary="zeros",
-                padded=True,
-            )
-            zs.append(z)
-            m = ndimage.gaussian_filter(np.abs(z).astype(np.float64), sigma=sigma)
-            log_ws.append(power * np.log(np.maximum(m, 0.0) + eps))
+        zs = _channel_stfts(arrays, ch, win, n_fft, hop, sr)
+        log_ws = [
+            power * np.log(np.maximum(ndimage.gaussian_filter(np.abs(z).astype(np.float64), sigma=sigma), 0.0) + eps)
+            for z in zs
+        ]
         log_w_stack = np.stack(log_ws, axis=0)
         log_w_stack -= np.max(log_w_stack, axis=0, keepdims=True)
         ws = np.exp(log_w_stack)
@@ -154,20 +191,7 @@ def smooth_softmax_stft_n(
         z_out = np.zeros_like(zs[0], dtype=np.complex64)
         for k, z in enumerate(zs):
             z_out += ws[k].astype(np.float32) * z
-        _, rec = signal.istft(
-            z_out,
-            fs=sr,
-            window=win,
-            nperseg=n_fft,
-            noverlap=n_fft - hop,
-            input_onesided=True,
-            boundary=True,
-        )
-        if len(rec) >= target_len:
-            out[:, ch] = rec[:target_len].astype(np.float32)
-        else:
-            out[: len(rec), ch] = rec.astype(np.float32)
-            out[len(rec) :, ch] = 0.0
+        out[:, ch] = _istft_to_len(z_out, win, n_fft, hop, sr, target_len)
     if not np.all(np.isfinite(out)):
         raise ValueError("Non-finite value in smooth_softmax_stft_n")
     return out
@@ -203,36 +227,11 @@ def median_fft_magnitude(
     out = np.empty((target_len, n_ch), dtype=np.float32)
 
     for ch in range(n_ch):
-        zs = []
-        for a in arrays:
-            arr = np.asarray(a, dtype=np.float32)
-            _, _, z = signal.stft(
-                arr[:, ch],
-                fs=sr,
-                window=win,
-                nperseg=n_fft,
-                noverlap=n_fft - hop,
-                boundary="zeros",
-                padded=True,
-            )
-            zs.append(z)
+        zs = _channel_stfts(arrays, ch, win, n_fft, hop, sr)
         stack = np.stack(zs, axis=0)
         order = np.argsort(np.abs(stack), axis=0)
         z_med = np.take_along_axis(stack, order[mid : mid + 1], axis=0)[0]
-        _, rec = signal.istft(
-            z_med,
-            fs=sr,
-            window=win,
-            nperseg=n_fft,
-            noverlap=n_fft - hop,
-            input_onesided=True,
-            boundary=True,
-        )
-        if len(rec) >= target_len:
-            out[:, ch] = rec[:target_len].astype(np.float32)
-        else:
-            out[: len(rec), ch] = rec.astype(np.float32)
-            out[len(rec) :, ch] = 0.0
+        out[:, ch] = _istft_to_len(z_med, win, n_fft, hop, sr, target_len)
     return out
 
 
@@ -598,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
         "--expected-duration",
         type=float,
         default=None,
-        help="Expected song duration in seconds (applied when verifying a single song)",
+        help="Expected song duration in seconds (checked against each song)",
     )
     args = ap.parse_args(argv)
 

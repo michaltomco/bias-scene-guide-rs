@@ -556,7 +556,7 @@ class TestLagVerifyAndCli(unittest.TestCase):
             r2 = dsp.verify_song_mixes(s2)
             self.assertFalse(r2["passed"])
             self.assertFalse(r2["gates"]["gate5_loudness_and_duration_ok"])
-            self.assertGreater(r2["pairs"]["drums"]["best_fit_gain_db"] if r2["pairs"]["drums"]["best_fit_gain_db"] >= 0 else -r2["pairs"]["drums"]["best_fit_gain_db"], 0.2)
+            self.assertGreater(abs(r2["pairs"]["drums"]["best_fit_gain_db"]), 0.2)
 
             # (c) mismatched sample count
             s3 = _write_finalized_song(root, name="bad_len")
