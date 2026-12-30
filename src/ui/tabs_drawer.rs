@@ -1,8 +1,42 @@
 use super::*;
 use crate::icons::UiIcon;
+use crate::tabs_converter::SystemTabConverter;
+use crate::tabs_sourcing::{
+    self, ExternalTabConverter, ScanStatus, StagedConvertedTab, TabCandidate, TabDiscoveryRequest,
+    TabFormatKind, TabImportError, TabScanBounds, TabSearchTier,
+};
 use crate::ui::kit::{self, ButtonVariant, HelpSpec, Tone, UiClass, UiState};
 use gtk4::pango::EllipsizeMode;
 use std::path::Path;
+use std::time::SystemTime;
+
+pub(super) struct TabConvertDone {
+    generation: u64,
+    song_slug: String,
+    result: Result<StagedConvertedTab, TabImportError>,
+}
+
+#[derive(Clone)]
+pub(super) struct TabSourcingPane {
+    links_primary: gtk4::Box,
+    links_secondary: gtk4::Box,
+    downloads_section: gtk4::Box,
+    downloads_list: gtk4::Box,
+    downloads_notice: Label,
+    archive_section: gtk4::Box,
+    archive_entry: Entry,
+    archive_notice: Label,
+    archive_list: gtk4::Box,
+    max_downloads: usize,
+    max_archive: usize,
+    compact: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct TabSourcingWidgets {
+    empty_pane: Option<TabSourcingPane>,
+    settings_pane: Option<TabSourcingPane>,
+}
 
 fn make_kit_ctx(a: &App) -> kit::UiKitContext {
     let ctx = kit::UiKitContext::new(a.theme_registry.clone());
@@ -99,10 +133,567 @@ pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
 }
 
 pub(super) fn set_tab_status(a: &App, msg: &str) {
+    set_tab_status_with_tone(a, msg, Tone::Danger);
+}
+
+fn set_tab_status_with_tone(a: &App, msg: &str, tone: Tone) {
     if let Some(ref lbl) = a.tab_status_lbl {
+        kit::set_tone(lbl, tone);
         lbl.set_text(msg);
         lbl.set_visible(!msg.is_empty());
     }
+}
+
+pub(super) fn open_external_url(app: &Rc<RefCell<App>>, raw_url: &str) {
+    let Some(valid) = tabs_sourcing::validate_http_url(raw_url) else {
+        set_tab_status(&app.borrow(), "Invalid link URL.");
+        return;
+    };
+    let win = app.borrow().win.clone();
+    let app_c = app.clone();
+    let launcher = gtk4::UriLauncher::new(&valid);
+    launcher.launch(Some(&win), gio::Cancellable::NONE, move |res| {
+        if let Err(e) = res {
+            eprintln!("failed to open external URL '{valid}': {e}");
+            set_tab_status(&app_c.borrow(), &format!("Could not open browser: {e}"));
+        }
+    });
+}
+
+fn apply_native_tab_import(a: &mut App, slug: &str, path: &Path) -> Result<(), String> {
+    match a.catalog.import_song_tab_file(slug, path) {
+        Ok(updated) => {
+            if let Some(sm) = a.setup_session.song_mut()
+                && sm.slug == slug
+            {
+                sm.tabs = updated;
+            }
+            set_tab_status(a, "");
+            load_song_tabs_state(a, true);
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("failed to import Guitar Pro file for '{slug}': {e}");
+            Err(format!("Could not import Tabs: {e}"))
+        }
+    }
+}
+
+pub(super) fn drain_tab_convert_queue(app: &Rc<RefCell<App>>) {
+    let items = {
+        let a = app.borrow();
+        let Ok(mut q) = a.tab_convert_queue.lock() else {
+            eprintln!("tab convert queue mutex poisoned while draining");
+            return;
+        };
+        std::mem::take(&mut *q)
+    };
+    if items.is_empty() {
+        return;
+    }
+    let mut need_refresh = false;
+    for done in items {
+        let outcome = {
+            let mut a = app.borrow_mut();
+            if done.generation != a.tab_convert_gen {
+                continue;
+            }
+            let cur_slug = a.setup_session.song().map(|s| s.slug.clone());
+            if cur_slug.as_deref() != Some(done.song_slug.as_str()) {
+                continue;
+            }
+            match done.result {
+                Ok(staged) => {
+                    let res = apply_native_tab_import(&mut a, &done.song_slug, staged.path());
+                    drop(staged);
+                    match res {
+                        Ok(()) => {
+                            need_refresh = true;
+                            None
+                        }
+                        Err(msg) => Some((msg, Tone::Danger)),
+                    }
+                }
+                Err(err) => {
+                    let tone = if matches!(err, TabImportError::ConverterNotInstalled { .. }) {
+                        Tone::Warn
+                    } else {
+                        Tone::Danger
+                    };
+                    Some((err.to_string(), tone))
+                }
+            }
+        };
+        if let Some((msg, tone)) = outcome {
+            set_tab_status_with_tone(&app.borrow(), &msg, tone);
+        }
+    }
+    if need_refresh {
+        refresh_tabs_widgets(app);
+        refresh_tabs_sourcing_ui(app);
+        update_window_geometry(app);
+    }
+}
+
+pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: PathBuf) {
+    let kind = tabs_sourcing::classify_tab_extension(&path);
+    match kind {
+        Some(TabFormatKind::NativeGp) => {
+            let err_opt = {
+                let mut a = app.borrow_mut();
+                a.tab_convert_gen = a.tab_convert_gen.wrapping_add(1);
+                if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
+                    apply_native_tab_import(&mut a, &slug, &path).err()
+                } else {
+                    None
+                }
+            };
+            if let Some(msg) = err_opt {
+                set_tab_status(&app.borrow(), &msg);
+            } else {
+                refresh_tabs_widgets(app);
+                refresh_tabs_sourcing_ui(app);
+                update_window_geometry(app);
+            }
+        }
+        Some(TabFormatKind::Convertible) => {
+            let converter = SystemTabConverter::new();
+            let ext = tabs_sourcing::normalized_extension(&path);
+            if !converter.is_available() {
+                let err = TabImportError::ConverterNotInstalled {
+                    extension: ext,
+                    converter_hint: converter.converter_name().to_string(),
+                };
+                set_tab_status_with_tone(&app.borrow(), &err.to_string(), Tone::Warn);
+                return;
+            }
+            let (generation, song_slug, queue) = {
+                let mut a = app.borrow_mut();
+                let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+                    return;
+                };
+                a.tab_convert_gen = a.tab_convert_gen.wrapping_add(1);
+                let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                set_tab_status_with_tone(&a, &format!("Converting {fname}…"), Tone::Neutral);
+                (a.tab_convert_gen, slug, a.tab_convert_queue.clone())
+            };
+            std::thread::spawn(move || {
+                let result = tabs_sourcing::prepare_converted_tab_file(&path, &converter);
+                match queue.lock() {
+                    Ok(mut q) => {
+                        q.push(TabConvertDone {
+                            generation,
+                            song_slug,
+                            result,
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("tab convert queue mutex poisoned on push: {e}");
+                    }
+                }
+                glib::idle_add_once(|| {
+                    let cb = TAB_CONVERT_DRAIN.with(|s| s.borrow().clone());
+                    if let Some(f) = cb {
+                        f();
+                    }
+                });
+            });
+        }
+        None => {
+            let err =
+                TabImportError::UnsupportedExtension(tabs_sourcing::normalized_extension(&path));
+            set_tab_status(&app.borrow(), &err.to_string());
+        }
+    }
+}
+
+fn build_tab_sourcing_pane(
+    app: &Rc<RefCell<App>>,
+    ctx: &kit::UiKitContext,
+    compact: bool,
+) -> (gtk4::Box, TabSourcingPane) {
+    let root = gtk4::Box::new(Orientation::Vertical, 6);
+
+    let find_hdr = gtk4::Box::new(Orientation::Horizontal, 4);
+    let find_lbl = kit::section_header(if compact {
+        "FIND / REPLACE TABS"
+    } else {
+        "FIND TABS"
+    });
+    find_lbl.set_hexpand(true);
+    find_hdr.append(&find_lbl);
+    let refresh_btn = kit::icon_btn(
+        UiIcon::Reset,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Refresh Tab Sources",
+            shortcut: None,
+            body: Some("Rescan Downloads and local archive for Guitar Pro files."),
+        },
+        ctx,
+    )
+    .button;
+    refresh_btn.set_focusable(false);
+    refresh_btn.set_focus_on_click(false);
+    let app_rf = app.clone();
+    refresh_btn.connect_clicked(move |_| refresh_tabs_sourcing_ui(&app_rf));
+    find_hdr.append(&refresh_btn);
+    root.append(&find_hdr);
+
+    let links_primary = gtk4::Box::new(Orientation::Horizontal, 4);
+    let links_secondary = gtk4::Box::new(Orientation::Horizontal, 4);
+    root.append(&links_primary);
+    root.append(&links_secondary);
+
+    let downloads_section = gtk4::Box::new(Orientation::Vertical, 4);
+    downloads_section.append(&kit::section_header("RECENT DOWNLOADS"));
+    let downloads_notice = Label::builder().label("").xalign(0.0).wrap(true).build();
+    kit::add_class(&downloads_notice, UiClass::TextMuted);
+    downloads_notice.set_visible(false);
+    downloads_section.append(&downloads_notice);
+    let dl_scroll = ScrolledWindow::new();
+    dl_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    dl_scroll.set_overlay_scrolling(true);
+    dl_scroll.set_kinetic_scrolling(false);
+    dl_scroll.set_propagate_natural_height(true);
+    dl_scroll.set_max_content_height(if compact { 104 } else { 112 });
+    dl_scroll.set_focusable(false);
+    let downloads_list = gtk4::Box::new(Orientation::Vertical, 4);
+    dl_scroll.set_child(Some(&downloads_list));
+    downloads_section.append(&dl_scroll);
+    downloads_section.set_visible(false);
+    root.append(&downloads_section);
+
+    let archive_section = gtk4::Box::new(Orientation::Vertical, 4);
+    archive_section.append(&kit::section_header("LOCAL ARCHIVE"));
+    let archive_entry = Entry::new();
+    kit::add_class(&archive_entry, UiClass::Input);
+    archive_entry.set_placeholder_text(Some("Filter local archive…"));
+    {
+        let app_ae = app.clone();
+        archive_entry.connect_changed(move |e| {
+            let txt = e.text().to_string();
+            let skip = {
+                let mut a = app_ae.borrow_mut();
+                if a.tab_archive_syncing || a.tab_archive_filter == txt {
+                    true
+                } else {
+                    a.tab_archive_filter = txt;
+                    false
+                }
+            };
+            if !skip {
+                refresh_tabs_sourcing_ui(&app_ae);
+            }
+        });
+    }
+    archive_section.append(&archive_entry);
+    let archive_notice = Label::builder().label("").xalign(0.0).wrap(true).build();
+    kit::add_class(&archive_notice, UiClass::TextMuted);
+    archive_notice.set_visible(false);
+    archive_section.append(&archive_notice);
+    let ar_scroll = ScrolledWindow::new();
+    ar_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    ar_scroll.set_overlay_scrolling(true);
+    ar_scroll.set_kinetic_scrolling(false);
+    ar_scroll.set_propagate_natural_height(true);
+    ar_scroll.set_max_content_height(if compact { 108 } else { 116 });
+    ar_scroll.set_focusable(false);
+    let archive_list = gtk4::Box::new(Orientation::Vertical, 4);
+    ar_scroll.set_child(Some(&archive_list));
+    archive_section.append(&ar_scroll);
+    archive_section.set_visible(false);
+    root.append(&archive_section);
+
+    let pane = TabSourcingPane {
+        links_primary,
+        links_secondary,
+        downloads_section,
+        downloads_list,
+        downloads_notice,
+        archive_section,
+        archive_entry,
+        archive_notice,
+        archive_list,
+        max_downloads: if compact { 4 } else { 6 },
+        max_archive: if compact { 5 } else { 8 },
+        compact,
+    };
+    (root, pane)
+}
+
+fn build_candidate_row(
+    app: &Rc<RefCell<App>>,
+    cand: &TabCandidate,
+    now: SystemTime,
+    ctx: &kit::UiKitContext,
+    show_relative_dir: bool,
+) -> Button {
+    let btn = Button::new();
+    kit::add_class(&btn, UiClass::BtnCardRow);
+    btn.set_hexpand(true);
+    btn.set_focusable(false);
+    btn.set_focus_on_click(false);
+
+    let row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let text_col = gtk4::Box::new(Orientation::Vertical, 1);
+    text_col.set_hexpand(true);
+
+    let name_lbl = Label::builder()
+        .label(&cand.file_name)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(EllipsizeMode::End)
+        .build();
+    kit::add_class(&name_lbl, UiClass::TextBody);
+    text_col.append(&name_lbl);
+
+    if show_relative_dir && !cand.relative_dir.is_empty() {
+        let dir_lbl = Label::builder()
+            .label(&cand.relative_dir)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(EllipsizeMode::Start)
+            .build();
+        kit::add_class(&dir_lbl, UiClass::TextMuted);
+        text_col.append(&dir_lbl);
+    }
+    row.append(&text_col);
+
+    let ext_tone = if cand.format_kind == TabFormatKind::NativeGp {
+        Tone::Neutral
+    } else {
+        Tone::Warn
+    };
+    let ext_pill = kit::pill_label(&format!(".{}", cand.extension), ext_tone, None, ctx);
+    row.append(&ext_pill);
+
+    if !show_relative_dir {
+        let age = tabs_sourcing::format_relative_age(cand.modified, now);
+        if !age.is_empty() {
+            let age_lbl = Label::builder().label(&age).build();
+            kit::add_class(&age_lbl, UiClass::TextMono);
+            kit::add_class(&age_lbl, UiClass::TextMuted);
+            row.append(&age_lbl);
+        }
+    }
+
+    btn.set_child(Some(&row));
+    let app_c = app.clone();
+    let cand_path = cand.path.clone();
+    btn.connect_clicked(move |_| import_tab_path_for_active_song(&app_c, cand_path.clone()));
+    btn
+}
+
+struct TabSourcingSnapshot<'a> {
+    links: &'a [tabs_sourcing::TabSearchLink],
+    discovery: &'a tabs_sourcing::TabDiscoveryResult,
+    archive_configured: bool,
+    filter_query: &'a str,
+    now: SystemTime,
+}
+
+fn populate_sourcing_pane(
+    app: &Rc<RefCell<App>>,
+    pane: &TabSourcingPane,
+    snap: &TabSourcingSnapshot<'_>,
+    ctx: &kit::UiKitContext,
+) {
+    let links = snap.links;
+    let discovery = snap.discovery;
+    let archive_configured = snap.archive_configured;
+    let filter_query = snap.filter_query;
+    let now = snap.now;
+    clear_box(&pane.links_primary);
+    clear_box(&pane.links_secondary);
+
+    let primary_container = if pane.compact {
+        let col = gtk4::Box::new(Orientation::Vertical, 4);
+        col.set_hexpand(true);
+        pane.links_primary.append(&col);
+        Some(col)
+    } else {
+        None
+    };
+
+    for link in links {
+        let variant = match link.tier {
+            TabSearchTier::Primary => ButtonVariant::Action,
+            TabSearchTier::Secondary => ButtonVariant::Ghost,
+        };
+        let help_body = if link.is_direct_reference {
+            Some("Open the saved Songsterr link in your browser.")
+        } else {
+            Some("Search this site in your browser for the active Song.")
+        };
+        let btn = kit::action_btn(
+            link.label,
+            Some(UiIcon::ExtLink),
+            variant,
+            Some(HelpSpec {
+                title: link.label,
+                shortcut: None,
+                body: help_body,
+            }),
+            ctx,
+        );
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        let app_c = app.clone();
+        let href = link.url.clone();
+        btn.connect_clicked(move |_| open_external_url(&app_c, &href));
+        if link.tier == TabSearchTier::Primary {
+            if let Some(ref col) = primary_container {
+                btn.set_hexpand(true);
+                col.append(&btn);
+            } else {
+                pane.links_primary.append(&btn);
+            }
+        } else {
+            pane.links_secondary.append(&btn);
+        }
+    }
+
+    clear_box(&pane.downloads_list);
+    let dl_items: Vec<_> = discovery
+        .downloads
+        .candidates
+        .iter()
+        .take(pane.max_downloads)
+        .collect();
+    for cand in &dl_items {
+        pane.downloads_list
+            .append(&build_candidate_row(app, cand, now, ctx, false));
+    }
+    match &discovery.downloads.status {
+        ScanStatus::Unreadable(reason) => {
+            pane.downloads_notice
+                .set_text(&format!("Downloads unavailable: {reason}"));
+            pane.downloads_notice.set_visible(true);
+            pane.downloads_section.set_visible(true);
+        }
+        _ => {
+            pane.downloads_notice.set_visible(false);
+            pane.downloads_section.set_visible(!dl_items.is_empty());
+        }
+    }
+
+    if pane.archive_entry.text().as_str() != filter_query {
+        pane.archive_entry.set_text(filter_query);
+    }
+
+    clear_box(&pane.archive_list);
+    if archive_configured {
+        pane.archive_section.set_visible(true);
+        if let Some(ref arch) = discovery.archive {
+            match &arch.status {
+                ScanStatus::Missing => {
+                    pane.archive_notice
+                        .set_text("Local archive folder not found.");
+                    pane.archive_notice.set_visible(true);
+                }
+                ScanStatus::Unreadable(reason) => {
+                    pane.archive_notice
+                        .set_text(&format!("Local archive unreadable: {reason}"));
+                    pane.archive_notice.set_visible(true);
+                }
+                ScanStatus::Truncated => {
+                    pane.archive_notice
+                        .set_text("Showing top matches (folder scan cap reached).");
+                    pane.archive_notice.set_visible(true);
+                }
+                ScanStatus::Ok => {
+                    if arch.candidates.is_empty() {
+                        pane.archive_notice.set_text("No matching archive files.");
+                        pane.archive_notice.set_visible(true);
+                    } else {
+                        pane.archive_notice.set_visible(false);
+                    }
+                }
+            }
+            for cand in arch.candidates.iter().take(pane.max_archive) {
+                pane.archive_list
+                    .append(&build_candidate_row(app, cand, now, ctx, true));
+            }
+        }
+    } else {
+        pane.archive_section.set_visible(false);
+        pane.archive_notice.set_visible(false);
+    }
+}
+
+pub(super) fn refresh_tabs_sourcing_ui(app: &Rc<RefCell<App>>) {
+    let (
+        empty_pane,
+        settings_pane,
+        song_title,
+        song_slug,
+        songsterr_url,
+        archive_dir,
+        filter_query,
+        kit_ctx,
+    ) = {
+        let mut a = app.borrow_mut();
+        let ctx = make_kit_ctx(&a);
+        let (title, slug, url) = if let Some(song) = a.setup_session.song() {
+            let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+            (song.title.clone(), song.slug.clone(), tcfg.songsterr_url)
+        } else {
+            (String::new(), String::new(), String::new())
+        };
+        a.tab_archive_syncing = true;
+        (
+            a.tab_sourcing_ui.empty_pane.clone(),
+            a.tab_sourcing_ui.settings_pane.clone(),
+            title,
+            slug,
+            url,
+            a.tab_archive_dir.clone(),
+            a.tab_archive_filter.clone(),
+            ctx,
+        )
+    };
+
+    let links = tabs_sourcing::plan_tab_search_links(
+        &song_title,
+        if songsterr_url.is_empty() {
+            None
+        } else {
+            Some(songsterr_url.as_str())
+        },
+    );
+    let downloads_dir = crate::util::downloads_dir_path();
+    let archive_trimmed = archive_dir.trim();
+    let archive_opt = if archive_trimmed.is_empty() {
+        None
+    } else {
+        Some(Path::new(archive_trimmed))
+    };
+    let discovery = tabs_sourcing::discover_tab_candidates(&TabDiscoveryRequest {
+        downloads_dir: Some(&downloads_dir),
+        archive_dir: archive_opt,
+        song_title: &song_title,
+        song_slug: &song_slug,
+        filter_query: &filter_query,
+        bounds: TabScanBounds::default(),
+    });
+    let now = SystemTime::now();
+
+    let snap = TabSourcingSnapshot {
+        links: &links,
+        discovery: &discovery,
+        archive_configured: archive_opt.is_some(),
+        filter_query: &filter_query,
+        now,
+    };
+    if let Some(ref pane) = empty_pane {
+        populate_sourcing_pane(app, pane, &snap, &kit_ctx);
+    }
+    if let Some(ref pane) = settings_pane {
+        populate_sourcing_pane(app, pane, &snap, &kit_ctx);
+    }
+
+    app.borrow_mut().tab_archive_syncing = false;
 }
 
 pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
@@ -226,10 +817,11 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             .as_ref()
             .map(|s| a.catalog.song_tabs_cfg(&s.slug))
             .unwrap_or_default();
+        let has_song = a.setup_session.song().is_some();
         let loaded = a.tabs_session.has_score();
         let real_tab = a.tabs_session.has_real_score();
         if let Some(ref sb) = a.tab_setup_box {
-            sb.set_visible(!loaded);
+            sb.set_visible(has_song && !real_tab);
         }
         if let Some(ref lb) = a.tab_loaded_box {
             lb.set_visible(loaded);
@@ -372,46 +964,30 @@ pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
     let dialog = FileDialog::builder()
         .title("Choose Guitar Pro Tabs")
         .build();
-    let filter = FileFilter::new();
-    filter.set_name(Some("Guitar Pro (*.gp, *.gpx, *.gp5, *.gp4, *.gp3)"));
+    let all_filter = FileFilter::new();
+    all_filter.set_name(Some(
+        "Guitar Pro & Convertible (*.gp*, *.ptb, *.tg, *.xml, *.mxl, *.mid, *.midi)",
+    ));
+    for ext in tabs_sourcing::all_importable_tab_exts() {
+        all_filter.add_pattern(&format!("*.{ext}"));
+        all_filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
+    }
+    let gp_filter = FileFilter::new();
+    gp_filter.set_name(Some("Guitar Pro (*.gp, *.gpx, *.gp5, *.gp4, *.gp3)"));
     for ext in SUPPORTED_TAB_EXTS {
-        filter.add_pattern(&format!("*.{}", ext));
-        filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
+        gp_filter.add_pattern(&format!("*.{ext}"));
+        gp_filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
     }
     let filters = gio::ListStore::new::<FileFilter>();
-    filters.append(&filter);
+    filters.append(&all_filter);
+    filters.append(&gp_filter);
     dialog.set_filters(Some(&filters));
     let app_c = app.clone();
     dialog.open(Some(&win), gio::Cancellable::NONE, move |res| {
         if let Ok(file) = res
             && let Some(path) = file.path()
         {
-            let err_opt = {
-                let mut a = app_c.borrow_mut();
-                if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
-                    match a.catalog.import_song_tab_file(&slug, &path) {
-                        Ok(updated) => {
-                            if let Some(sm) = a.setup_session.song_mut() {
-                                sm.tabs = updated;
-                            }
-                            set_tab_status(&a, "");
-                            load_song_tabs_state(&mut a, true);
-                            None
-                        }
-                        Err(e) => {
-                            eprintln!("failed to import tab file for '{}': {e}", slug);
-                            Some(format!("Could not import Tabs: {e}"))
-                        }
-                    }
-                } else {
-                    None
-                }
-            };
-            if let Some(msg) = err_opt {
-                set_tab_status(&app_c.borrow(), &msg);
-            }
-            refresh_tabs_widgets(&app_c);
-            update_window_geometry(&app_c);
+            import_tab_path_for_active_song(&app_c, path);
         }
     });
 }
@@ -433,6 +1009,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
             load_song_tabs_state(&mut a, false);
         }
         refresh_tabs_widgets(app);
+        refresh_tabs_sourcing_ui(app);
         {
             let mut a = app.borrow_mut();
             let snap = a.player.snapshot();
@@ -613,14 +1190,19 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     tabs_drawer.append(&tab_status_lbl);
 
     let tab_setup_box = gtk4::Box::new(Orientation::Vertical, 6);
+    kit::add_class(&tab_setup_box, UiClass::Card);
+    let setup_top = gtk4::Box::new(Orientation::Horizontal, 6);
+    let setup_hdr = kit::section_header("ATTACH TABS");
+    setup_hdr.set_hexpand(true);
+    setup_top.append(&setup_hdr);
     let import_btn = kit::action_btn(
-        "Import .gp",
+        "Import .gp…",
         Some(UiIcon::Folder),
-        ButtonVariant::Action,
+        ButtonVariant::Primary,
         Some(HelpSpec {
-            title: "Import Guitar Pro tab",
+            title: "Import Guitar Pro Tabs",
             shortcut: None,
-            body: Some("Attach a .gp, .gpx, .gp5, .gp4, or .gp3 file to this song."),
+            body: Some("Attach a .gp, .gpx, .gp5, .gp4, .gp3, or convertible notation file."),
         }),
         &kit_ctx,
     );
@@ -628,7 +1210,11 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     import_btn.set_focus_on_click(false);
     let app_imp = app.clone();
     import_btn.connect_clicked(move |_| open_tab_file_dialog(&app_imp));
-    tab_setup_box.append(&import_btn);
+    setup_top.append(&import_btn);
+    tab_setup_box.append(&setup_top);
+
+    let (empty_sourcing_root, empty_sourcing_pane) = build_tab_sourcing_pane(app, &kit_ctx, false);
+    tab_setup_box.append(&empty_sourcing_root);
     tabs_drawer.append(&tab_setup_box);
 
     let tab_loaded_box = gtk4::Box::new(Orientation::Vertical, 6);
@@ -935,6 +1521,13 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
     sr_b.append(&off_anchor);
     ts_inner.append(&sr_b);
 
+    let sourcing_sep = gtk4::Separator::new(Orientation::Horizontal);
+    kit::add_class(&sourcing_sep, UiClass::Divider);
+    ts_inner.append(&sourcing_sep);
+    let (settings_sourcing_root, settings_sourcing_pane) =
+        build_tab_sourcing_pane(app, &kit_ctx, true);
+    ts_inner.append(&settings_sourcing_root);
+
     let tab_frame = gtk4::Box::new(Orientation::Vertical, 0);
     kit::add_class(&tab_frame, UiClass::Card);
     tab_frame.set_vexpand(true);
@@ -1007,6 +1600,10 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         a.tab_loop_btn = Some(tab_loop_btn);
         a.shell_ui.tab_file_lbl = Some(tab_file_lbl);
         a.shell_ui.tab_delete_btn = Some(rm_btn);
+        a.tab_sourcing_ui = TabSourcingWidgets {
+            empty_pane: Some(empty_sourcing_pane),
+            settings_pane: Some(settings_sourcing_pane),
+        };
         refresh_tab_loop_widgets(&a);
         refresh_tab_toolbar_btn_visibility(&a);
     }

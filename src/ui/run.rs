@@ -303,6 +303,12 @@ pub fn run(
         tab_offset_entry: None,
         tab_status_lbl: None,
         tab_loop_btn: None,
+        tab_archive_dir: prefs.tab_archive_dir.clone(),
+        tab_archive_filter: String::new(),
+        tab_archive_syncing: false,
+        tab_convert_gen: 0,
+        tab_convert_queue: Arc::new(Mutex::new(Vec::new())),
+        tab_sourcing_ui: TabSourcingWidgets::default(),
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared,
         metronome_volume: prefs.metronome_volume,
@@ -937,6 +943,13 @@ pub fn run(
     });
     app.borrow_mut().stem_emit = Some(stem_emit);
 
+    // Tab format converter completion drain -> instant GTK main-thread wakeup
+    let app_tc = app.clone();
+    let tc_drain: Rc<dyn Fn()> = Rc::new(move || {
+        drain_tab_convert_queue(&app_tc);
+    });
+    TAB_CONVERT_DRAIN.with(|s| *s.borrow_mut() = Some(tc_drain));
+
     // Chromatic tuner event drain -> keep latest reading and redraw gauge
     let (ttx, trx) = std::sync::mpsc::channel::<TunerUpdate>();
     let t_pending = Arc::new(AtomicBool::new(false));
@@ -1329,7 +1342,36 @@ pub fn run(
             "sound" | "transpose" => set_toolbar_dropdown_open(&app, ToolbarDropdown::Sound, true),
             "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, ToolbarDropdown::AudioMix, true),
             "tabs" | "tab-settings" => {
-                set_toolbar_dropdown_open(&app, ToolbarDropdown::TabSettings, true)
+                set_tabs_open(&app, true);
+                set_toolbar_dropdown_open(&app, ToolbarDropdown::TabSettings, true);
+            }
+            "tabs-empty" => {
+                set_tabs_open(&app, true);
+                {
+                    let mut a = app.borrow_mut();
+                    if let Some(song) = a.setup_session.song().cloned() {
+                        let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                        let dur = if a.pb().duration_s > 0.0 {
+                            a.pb().duration_s
+                        } else {
+                            song.duration
+                        };
+                        let bpm = resolve_fallback_bpm(&a);
+                        let plan = a.tabs_session.load_empty_for_song(
+                            &song.slug,
+                            &song.title,
+                            dur,
+                            bpm,
+                            &song.default_inst,
+                            &tcfg,
+                            false,
+                            true,
+                        );
+                        execute_tabs_plan(&mut a, plan);
+                    }
+                }
+                refresh_tabs_widgets(&app);
+                refresh_tabs_sourcing_ui(&app);
             }
             "bias" | "bias-sound" => {
                 set_toolbar_dropdown_open(&app, ToolbarDropdown::BiasSound, true)

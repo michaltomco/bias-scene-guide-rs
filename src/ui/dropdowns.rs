@@ -287,6 +287,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: ToolbarDropdow
         }
         ToolbarDropdown::TabSettings => {
             refresh_tabs_widgets(app);
+            refresh_tabs_sourcing_ui(app);
         }
         ToolbarDropdown::Sound
         | ToolbarDropdown::AudioMix
