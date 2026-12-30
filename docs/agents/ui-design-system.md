@@ -36,10 +36,6 @@ Inside popovers (e.g. BIAS Presets, BIAS Output, Tab Parts):
 - Use `SwitchRow::set_label(text)` to update a switch row's visible label and accessible name.
 - Never downcast internal GTK child trees in `src/ui/` modules just to mutate label text.
 
-## Stop-and-Ask Amendment Rule
-
-Never silently modify `clippy.toml`, `scripts/check-guardrails`, `src/ui/css.rs` selectors, or add variants to `UiClass`, `UiState`, `UiIcon`, `ButtonVariant`, or `ThemeColor` just to make a feature compile or pass checks. Stop, explain which constraint was hit and why, and wait for explicit user approval of a Design System amendment.
-
 ## Visual verification
 
 Run `./scripts/capture-ui` and visually inspect the generated PNGs in `target/ui-snapshots/`:
