@@ -128,6 +128,7 @@ fn backup_copy(src: &Path, bak: &Path) -> Result<(), String> {
     })
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn backup_rename(src: &Path, bak: &Path) -> Result<(), String> {
     fs::rename(src, bak).map_err(|e| {
         format!(

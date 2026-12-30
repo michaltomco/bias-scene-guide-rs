@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(test)), allow(dead_code))]
 #[cfg(unix)]
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};

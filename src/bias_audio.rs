@@ -1,3 +1,4 @@
+#![cfg_attr(windows, allow(dead_code))]
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::io::Write;
