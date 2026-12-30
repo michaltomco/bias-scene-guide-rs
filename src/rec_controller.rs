@@ -1,29 +1,962 @@
 //! Pure-domain headless dry DI Recording Session controller.
 //!
-//! Matches `PracticeRecEngine`'s command-channel + dedicated worker + immutable
-//! `Arc<RwLock<RecordingSnapshot>>` + callback architecture. Keeps all FLAC/WAV
-//! decoding, silent-prefix padding, padded waveform peak binning (3600 bins),
-//! `.f32` Take loading, live Count-In sound overlay rebuilds, and atomic
+//! Sole external seam for **Recording Session** playback, capture, timing, and
+//! persistence. Owns the background worker, immutable `Arc<RwLock<RecordingSnapshot>>`,
+//! live PCM preview/capture threads, click synthesizer, silent-prefix padding,
+//! padded waveform peak binning (3600 bins), `.f32` Take loading, and atomic
 //! persistence + rollback off the GTK main thread.
 
 use crate::audio_codec::{self, AudioCodec, AudioDecodeSpec, WaveformPeaks};
-use crate::audio_io::{AudioCapture, AudioPlayback, PlatformAudioIo};
-use crate::audio_settings::AudioMixSettings;
-use crate::click_audio::MetronomeSound;
-use crate::gp_parser::PlaybackSlot;
-use crate::rec_audio::{self, PreparedSlotLayout, SR};
-use crate::rec_engine::{
-    LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent, format_failed_saves_suffix,
-    format_recording_stopped_status,
+use crate::audio_io::{
+    AudioCapture, AudioPlayback, CaptureEvent, CaptureSource, PlatformAudioIo, PlaybackProfile,
 };
-use crate::rec_store::{LoopTakesSummary, RecordingLoop, RecordingSeedInput, RecordingSession};
+use crate::audio_settings::AudioMixSettings;
+use crate::click_audio::{
+    ACCENT_BEAT_GAIN, ClickMixer, MetronomeSound, REGULAR_BEAT_GAIN, SOFT_CLAMP_LIMIT,
+};
+use crate::gp_parser::PlaybackSlot;
+use crate::rec_store::{
+    LoopTakesSummary, RecordingLoop, RecordingSeedInput, RecordingSession, TakeRecord,
+};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 pub const RECORDING_WAVEFORM_BINS: usize = 3600;
+const SR: u32 = audio_codec::SAMPLE_RATE;
+const REC_CHUNK_FRAMES: usize = audio_codec::STREAM_CHUNK_FRAMES; // 16 ms at 48 kHz
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TakeStats {
+    pub duration: f64,
+    pub peak_dbfs: f64,
+    pub act_rms_dbfs: f64,
+    pub clips: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct PreparedSlotLayout {
+    pub prefix_frames: usize,
+    pub total_frames: usize,
+    pub entry_frame: usize,
+    pub entry_s: f64,
+    pub orig_entry_s: f64,
+    pub prefix_s: f64,
+    pub total_s: f64,
+    pub countin_times: Vec<f64>,
+    pub riff_beat_times: Vec<f64>,
+}
+
+fn load_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
+    let bytes = fs::read(path).map_err(|e| format!("read f32 {}: {}", path.display(), e))?;
+    let n = bytes.len() / 4;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let b = i * 4;
+        out.push(f32::from_le_bytes([
+            bytes[b],
+            bytes[b + 1],
+            bytes[b + 2],
+            bytes[b + 3],
+        ]));
+    }
+    Ok(out)
+}
+
+fn compute_take_stats(mono: &[f32]) -> TakeStats {
+    if mono.is_empty() {
+        return TakeStats {
+            duration: 0.0,
+            peak_dbfs: -99.0,
+            act_rms_dbfs: -99.0,
+            clips: 0,
+        };
+    }
+    let mut max_abs = 0.0f64;
+    let mut clips = 0usize;
+    for &s in mono {
+        let a = (s as f64).abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+        if a >= 0.999 {
+            clips += 1;
+        }
+    }
+    let peak_dbfs = 20.0 * (max_abs + 1e-12).log10();
+
+    let win = (0.1 * SR as f64) as usize;
+    let hop = win / 2;
+    let mut rms_sum = 0.0f64;
+    let mut rms_cnt = 0usize;
+    let mut i = 0usize;
+    while i < mono.len().saturating_sub(win).max(1) {
+        let end = (i + win).min(mono.len());
+        if end > i {
+            let mut sq = 0.0f64;
+            for &s in &mono[i..end] {
+                let d = s as f64;
+                sq += d * d;
+            }
+            let r = (sq / (end - i) as f64 + 1e-12).sqrt();
+            if 20.0 * r.log10() > -55.0 {
+                rms_sum += r;
+                rms_cnt += 1;
+            }
+        }
+        i += hop.max(1);
+    }
+    let act_rms_dbfs = if rms_cnt > 0 {
+        20.0 * ((rms_sum / rms_cnt as f64) + 1e-12).log10()
+    } else {
+        -99.0
+    };
+    let round1 = |v: f64| (v * 10.0).round() / 10.0;
+    let round3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    TakeStats {
+        duration: round3(mono.len() as f64 / SR as f64),
+        peak_dbfs: round1(peak_dbfs),
+        act_rms_dbfs: round1(act_rms_dbfs),
+        clips,
+    }
+}
+
+pub(crate) fn save_mono_f32_and_wav(
+    f32_path: &Path,
+    wav_path: &Path,
+    mono: &[f32],
+) -> Result<TakeStats, String> {
+    if let Some(parent) = f32_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {}", parent.display(), e))?;
+    }
+    if let Some(parent) = wav_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {}", parent.display(), e))?;
+    }
+
+    let tmp_f32 = f32_path.with_extension("f32.tmp");
+    {
+        let mut buf = Vec::with_capacity(mono.len() * 4);
+        for &s in mono {
+            buf.extend_from_slice(&s.to_le_bytes());
+        }
+        fs::write(&tmp_f32, &buf).map_err(|e| format!("write {}: {}", tmp_f32.display(), e))?;
+    }
+    crate::util::atomic_replace_file(&tmp_f32, f32_path)
+        .map_err(|e| format!("rename {}: {}", f32_path.display(), e))?;
+
+    let tmp_wav = wav_path.with_extension("wav.tmp");
+    let wav_bytes = audio_codec::encode_wav_mono_f32(mono, SR);
+    fs::write(&tmp_wav, &wav_bytes).map_err(|e| format!("write {}: {}", tmp_wav.display(), e))?;
+    crate::util::atomic_replace_file(&tmp_wav, wav_path)
+        .map_err(|e| format!("rename {}: {}", wav_path.display(), e))?;
+
+    Ok(compute_take_stats(mono))
+}
+
+pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
+    let n_frames = stereo_interleaved.len() / 2;
+    let hop = 240usize; // 5 ms
+    let n_hops = n_frames / hop;
+    if n_hops < 200 {
+        return (0.0, 110.0);
+    }
+    let mut mono = Vec::with_capacity(n_hops * hop);
+    for i in 0..(n_hops * hop) {
+        mono.push(0.5 * (stereo_interleaved[i * 2] + stereo_interleaved[i * 2 + 1]));
+    }
+    let mut env = vec![0.0f32; n_hops];
+    let mut max_env = 0.0f32;
+    for (h, env_slot) in env.iter_mut().enumerate().take(n_hops) {
+        let base = h * hop;
+        let mut sq = 0.0f32;
+        for &s in &mono[base..base + hop] {
+            sq += s * s;
+        }
+        let r = (sq / hop as f32).sqrt();
+        *env_slot = r;
+        if r > max_env {
+            max_env = r;
+        }
+    }
+    let thr = 0.15 * if max_env > 0.0 { max_env } else { 1.0 };
+    let entry_s = env
+        .iter()
+        .position(|&v| v > thr)
+        .map(|idx| (idx * hop) as f64 / SR as f64)
+        .unwrap_or(0.0);
+
+    let mut att = vec![0.0f32; n_hops];
+    let mut prev = mono[0];
+    for (h, att_slot) in att.iter_mut().enumerate().take(n_hops) {
+        let base = h * hop;
+        let mut sq = 0.0f32;
+        for &s in &mono[base..base + hop] {
+            let d = s - prev;
+            prev = s;
+            sq += d * d;
+        }
+        *att_slot = (sq / hop as f32).sqrt();
+    }
+    let mut da = Vec::with_capacity(n_hops.saturating_sub(1));
+    for h in 1..n_hops {
+        da.push((att[h] - att[h - 1]).max(0.0));
+    }
+    let start_h = (((entry_s + 0.2) * SR as f64) / hop as f64) as usize;
+    let start_h = start_h.min(da.len().saturating_sub(1));
+    let seg = &da[start_h..];
+    if seg.len() < ((2.0 * SR as f64) / hop as f64) as usize {
+        return (((entry_s * 1000.0).round() / 1000.0), 110.0);
+    }
+    let lo = ((0.35 * SR as f64) / hop as f64) as usize;
+    let hi = (((0.85 * SR as f64) / hop as f64) as usize).min(seg.len().saturating_sub(1));
+    if hi <= lo {
+        return (((entry_s * 1000.0).round() / 1000.0), 110.0);
+    }
+    let mut best_lag = lo;
+    let mut best_ac = f32::NEG_INFINITY;
+    for lag in lo..hi {
+        let mut sum = 0.0f32;
+        let limit = seg.len() - lag;
+        for i in 0..limit {
+            sum += seg[i] * seg[i + lag];
+        }
+        if sum > best_ac {
+            best_ac = sum;
+            best_lag = lag;
+        }
+    }
+    let bpm = (60.0 / ((best_lag * hop) as f64 / SR as f64) * 10.0).round() / 10.0;
+    (
+        ((entry_s * 1000.0).round() / 1000.0),
+        bpm.clamp(50.0, 220.0),
+    )
+}
+
+fn prepare_slot_timing(
+    raw_frames: usize,
+    orig_entry_s: f64,
+    bpm: f64,
+    count_in_beats: usize,
+    sound: MetronomeSound,
+) -> PreparedSlotLayout {
+    let bpm = bpm.clamp(30.0, 260.0);
+    let beat_s = 60.0 / bpm;
+    let orig_entry_s = orig_entry_s.max(0.0);
+    let need_lead_s = count_in_beats as f64 * beat_s + 0.04;
+    let prefix_s = (need_lead_s - orig_entry_s).max(0.0);
+    let prefix_frames = (prefix_s * SR as f64).round() as usize;
+    let total_frames = raw_frames.saturating_add(prefix_frames).max(1);
+    let entry_frame = ((orig_entry_s + prefix_s) * SR as f64)
+        .round()
+        .clamp(0.0, (total_frames - 1) as f64) as usize;
+    let entry_s = entry_frame as f64 / SR as f64;
+    let total_s = total_frames as f64 / SR as f64;
+
+    let max_click_len = crate::click_audio::make_click(sound, true, 1.0)
+        .len()
+        .max(crate::click_audio::make_click(sound, false, 1.0).len());
+
+    let mut countin_times = Vec::new();
+    for k in (-(count_in_beats as isize))..0 {
+        let ts = entry_s + k as f64 * beat_s;
+        let idx = (ts * SR as f64).round() as isize;
+        let clk_len = if k == -(count_in_beats as isize) {
+            crate::click_audio::make_click(sound, true, 1.0).len()
+        } else {
+            crate::click_audio::make_click(sound, false, 1.0).len()
+        };
+        if idx >= 0 && (idx as usize) + clk_len < total_frames {
+            countin_times.push(ts);
+        }
+    }
+
+    let mut riff_beat_times = Vec::new();
+    let mut k = 0usize;
+    loop {
+        let ts = entry_s + k as f64 * beat_s;
+        let idx = (ts * SR as f64).round() as usize;
+        if idx + max_click_len >= total_frames {
+            break;
+        }
+        riff_beat_times.push(ts);
+        k += 1;
+    }
+
+    PreparedSlotLayout {
+        prefix_frames,
+        total_frames,
+        entry_frame,
+        entry_s,
+        orig_entry_s,
+        prefix_s,
+        total_s,
+        countin_times,
+        riff_beat_times,
+    }
+}
+
+fn pad_backing_with_prefix(
+    raw_stereo: &[f32],
+    prefix_frames: usize,
+    total_frames: usize,
+) -> Vec<f32> {
+    let mut out = vec![0.0f32; total_frames * 2];
+    let dst_start = prefix_frames.min(total_frames) * 2;
+    let max_copy = out.len().saturating_sub(dst_start);
+    let copy_len = raw_stereo.len().min(max_copy);
+    out[dst_start..dst_start + copy_len].copy_from_slice(&raw_stereo[..copy_len]);
+    out
+}
+
+#[derive(Clone)]
+struct LiveMixParams {
+    backing: Arc<Mutex<Arc<Vec<f32>>>>,
+    settings: Arc<AudioMixSettings>,
+    count_in_enabled: Arc<AtomicBool>,
+    riff_click_enabled: Arc<AtomicBool>,
+}
+
+impl LiveMixParams {
+    fn new(initial_backing: Arc<Vec<f32>>, settings: Arc<AudioMixSettings>) -> Self {
+        Self {
+            backing: Arc::new(Mutex::new(initial_backing)),
+            settings,
+            count_in_enabled: Arc::new(AtomicBool::new(true)),
+            riff_click_enabled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn set_backing(&self, backing: Arc<Vec<f32>>) {
+        if let Ok(mut g) = self.backing.lock() {
+            *g = backing;
+        }
+    }
+
+    fn get_backing(&self) -> Arc<Vec<f32>> {
+        self.backing.lock().unwrap().clone()
+    }
+}
+
+fn format_recording_stopped_status(saved: usize, failed: usize, error: Option<&str>) -> String {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    if let Some(err) = error {
+        return match (saved, failed) {
+            (0, 0) => format!("Error: {}", err),
+            (s, 0) => format!("Error: {} ({} take{} saved)", err, s, plural(s)),
+            (0, f) => format!("Error: {} ({} take{} failed to save)", err, f, plural(f)),
+            (s, f) => format!("Error: {} ({} saved, {} failed to save)", err, s, f),
+        };
+    }
+    match (saved, failed) {
+        (0, f) if f > 0 => format!("Stopped (0 saved; {} take{} failed to save).", f, plural(f)),
+        (s, 0) => format!("Stopped ({} completed take{} saved).", s, plural(s)),
+        (s, f) => format!(
+            "Stopped ({} completed take{} saved; {} failed to save).",
+            s,
+            plural(s),
+            f
+        ),
+    }
+}
+
+fn format_failed_saves_suffix(failed: usize, last_error: Option<&str>) -> String {
+    if failed == 0 {
+        return String::new();
+    }
+    let noun = if failed == 1 { "save" } else { "saves" };
+    match last_error {
+        Some(err) if !err.is_empty() => format!(" · {} {} failed: {}", failed, noun, err),
+        _ => format!(" · {} {} failed", failed, noun),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SaveOutcomes {
+    saved: usize,
+    failed: usize,
+}
+
+fn enqueue_take(
+    save_tx: &mpsc::Sender<(String, Vec<f32>, f64)>,
+    payload: (String, Vec<f32>, f64),
+    dropped_sends: &mut usize,
+) {
+    if let Err(e) = save_tx.send(payload) {
+        eprintln!("Failed to enqueue take for saving: {}", e);
+        *dropped_sends += 1;
+    }
+}
+
+fn merge_dropped_saves(mut outcomes: SaveOutcomes, dropped_sends: usize) -> SaveOutcomes {
+    outcomes.failed += dropped_sends;
+    outcomes
+}
+
+fn run_take_saver(
+    save_rx: mpsc::Receiver<(String, Vec<f32>, f64)>,
+    mut save_fn: impl FnMut(&str, &[f32], f64) -> Result<TakeRecord, String>,
+    mut on_saved: impl FnMut(i32, usize),
+    mut on_failed: impl FnMut(String, usize),
+) -> SaveOutcomes {
+    let mut outcomes = SaveOutcomes::default();
+    while let Ok((sk, mono, offset_s)) = save_rx.recv() {
+        match save_fn(&sk, &mono, offset_s) {
+            Ok(take) => {
+                outcomes.saved += 1;
+                on_saved(take.num, outcomes.saved);
+            }
+            Err(error) => {
+                eprintln!("Failed to save take: {}", error);
+                outcomes.failed += 1;
+                on_failed(error, outcomes.failed);
+            }
+        }
+    }
+    outcomes
+}
+
+struct LiveClickPlayer {
+    countin_frames: Vec<(usize, bool)>,
+    riff_frames: Vec<(usize, bool)>,
+    ci_mixer: ClickMixer,
+    rf_mixer: ClickMixer,
+}
+
+impl LiveClickPlayer {
+    fn new(layout: &PreparedSlotLayout) -> Self {
+        let countin_frames = layout
+            .countin_times
+            .iter()
+            .enumerate()
+            .filter_map(|(k, &ts)| {
+                let idx = (ts * SR as f64).round() as isize;
+                (idx >= 0 && (idx as usize) < layout.total_frames).then_some((idx as usize, k == 0))
+            })
+            .collect();
+        let riff_frames = layout
+            .riff_beat_times
+            .iter()
+            .enumerate()
+            .filter_map(|(k, &ts)| {
+                let idx = (ts * SR as f64).round() as usize;
+                (idx < layout.total_frames).then_some((idx, k % 4 == 0))
+            })
+            .collect();
+        Self {
+            countin_frames,
+            riff_frames,
+            ci_mixer: ClickMixer::new(),
+            rf_mixer: ClickMixer::new(),
+        }
+    }
+
+    fn next_sample(
+        &mut self,
+        frame: usize,
+        sound: MetronomeSound,
+        use_ci: bool,
+        use_rf: bool,
+        click_gain: f32,
+    ) -> f32 {
+        if let Ok(idx) = self
+            .countin_frames
+            .binary_search_by_key(&frame, |&(f, _)| f)
+        {
+            let accent = self.countin_frames[idx].1;
+            if use_ci {
+                self.ci_mixer.trigger(sound, accent, 1.0);
+            }
+        }
+        if let Ok(idx) = self.riff_frames.binary_search_by_key(&frame, |&(f, _)| f) {
+            let accent = self.riff_frames[idx].1;
+            if use_rf {
+                let gain = if accent {
+                    ACCENT_BEAT_GAIN
+                } else {
+                    REGULAR_BEAT_GAIN
+                };
+                self.rf_mixer.trigger(sound, accent, gain);
+            }
+        }
+        let mut sum = 0.0f32;
+        let ci_s = self.ci_mixer.next_sample(click_gain);
+        if use_ci {
+            sum += ci_s;
+        }
+        let rf_s = self.rf_mixer.next_sample(click_gain);
+        if use_rf {
+            sum += rf_s;
+        }
+        sum
+    }
+}
+
+struct PreviewState {
+    stop_evt: Option<Arc<AtomicBool>>,
+    playing_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct PreviewPlayer {
+    state: Arc<Mutex<PreviewState>>,
+    playback: Arc<dyn AudioPlayback>,
+}
+
+impl PreviewPlayer {
+    fn with_audio_io(playback: Arc<dyn AudioPlayback>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(PreviewState {
+                stop_evt: None,
+                playing_id: None,
+            })),
+            playback,
+        }
+    }
+
+    fn playing_id(&self) -> Option<String> {
+        self.state.lock().unwrap().playing_id.clone()
+    }
+
+    fn stop(&self) {
+        let stop_opt = {
+            let mut st = self.state.lock().unwrap();
+            st.playing_id = None;
+            st.stop_evt.take()
+        };
+        if let Some(flag) = stop_opt {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    fn play_backing_live(
+        &self,
+        item_id: String,
+        layout: Arc<PreparedSlotLayout>,
+        live: LiveMixParams,
+        tx: mpsc::Sender<RecCommand>,
+    ) {
+        self.stop();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut st = self.state.lock().unwrap();
+            st.stop_evt = Some(stop_flag.clone());
+            st.playing_id = Some(item_id.clone());
+        }
+        let state_ref = self.state.clone();
+        let playback = self.playback.clone();
+        thread::spawn(move || {
+            let mut stream =
+                match playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        eprintln!("[rec-ctrl] failed to open preview playback stream: {err}");
+                        clear_playing_id(&state_ref, &item_id);
+                        let _ = tx.send(RecCommand::InternalPreviewDone);
+                        return;
+                    }
+                };
+
+            let total_frames = layout.total_frames;
+            let mut pos = 0usize;
+            let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
+            let mut last_ui = Instant::now() - Duration::from_secs(1);
+            let mut live_clicks = LiveClickPlayer::new(&layout);
+
+            while pos < total_frames && !stop_flag.load(Ordering::Acquire) {
+                let backing = live.get_backing();
+                let vol = live.settings.effective_volume();
+                let click_gain = live.settings.effective_click_gain();
+                let use_ci = live.count_in_enabled.load(Ordering::Relaxed);
+                let use_rf = live.riff_click_enabled.load(Ordering::Relaxed);
+                let click_sound = live.settings.metronome_sound();
+                let end = (pos + REC_CHUNK_FRAMES).min(total_frames);
+
+                pcm_buf.clear();
+                for f in pos..end {
+                    let o = f * 2;
+                    let (mut l, mut r) = if o + 1 < backing.len() {
+                        (backing[o] * vol, backing[o + 1] * vol)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let c = live_clicks.next_sample(f, click_sound, use_ci, use_rf, click_gain);
+                    l += c;
+                    r += c;
+                    pcm_buf.push(l.clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT));
+                    pcm_buf.push(r.clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT));
+                }
+
+                if stream.write_frames(&pcm_buf).is_err() {
+                    break;
+                }
+
+                if last_ui.elapsed() >= Duration::from_millis(45) {
+                    last_ui = Instant::now();
+                    let _ = tx.send(RecCommand::InternalPreviewProgress {
+                        pos_s: pos as f64 / SR as f64,
+                        total_s: layout.total_s,
+                    });
+                }
+                pos = end;
+            }
+            stream.stop();
+            clear_playing_id(&state_ref, &item_id);
+            let _ = tx.send(RecCommand::InternalPreviewDone);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)] // live take playback entry point with explicit parameters
+    fn play_take_live(
+        &self,
+        item_id: String,
+        take_mono: Arc<Vec<f32>>,
+        backing_offset_frame: usize,
+        mix_backing: bool,
+        live: LiveMixParams,
+        total_s: f64,
+        tx: mpsc::Sender<RecCommand>,
+    ) {
+        self.stop();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut st = self.state.lock().unwrap();
+            st.stop_evt = Some(stop_flag.clone());
+            st.playing_id = Some(item_id.clone());
+        }
+        let state_ref = self.state.clone();
+        let playback = self.playback.clone();
+        thread::spawn(move || {
+            let mut stream =
+                match playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        eprintln!("[rec-ctrl] failed to open preview playback stream: {err}");
+                        clear_playing_id(&state_ref, &item_id);
+                        let _ = tx.send(RecCommand::InternalPreviewDone);
+                        return;
+                    }
+                };
+
+            let n = take_mono.len();
+            let mut pos = 0usize;
+            let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
+            let mut last_ui = Instant::now() - Duration::from_secs(1);
+
+            while pos < n && !stop_flag.load(Ordering::Acquire) {
+                let backing = if mix_backing {
+                    Some(live.get_backing())
+                } else {
+                    None
+                };
+                let vol = live.settings.effective_volume() * 0.55;
+                let end = (pos + REC_CHUNK_FRAMES).min(n);
+
+                pcm_buf.clear();
+                for i in pos..end {
+                    let boosted = (take_mono[i] * 2.8).tanh() * 0.90;
+                    let (mut l, mut r) = (boosted, boosted);
+                    if let Some(ref bk) = backing {
+                        let b_idx = (backing_offset_frame + i) * 2;
+                        if b_idx + 1 < bk.len() {
+                            l += bk[b_idx] * vol;
+                            r += bk[b_idx + 1] * vol;
+                        }
+                    }
+                    pcm_buf.push(l.clamp(-0.98, 0.98));
+                    pcm_buf.push(r.clamp(-0.98, 0.98));
+                }
+
+                if stream.write_frames(&pcm_buf).is_err() {
+                    break;
+                }
+
+                if last_ui.elapsed() >= Duration::from_millis(45) {
+                    last_ui = Instant::now();
+                    let _ = tx.send(RecCommand::InternalPreviewProgress {
+                        pos_s: (backing_offset_frame + pos) as f64 / SR as f64,
+                        total_s,
+                    });
+                }
+                pos = end;
+            }
+            stream.stop();
+            clear_playing_id(&state_ref, &item_id);
+            let _ = tx.send(RecCommand::InternalPreviewDone);
+        });
+    }
+}
+
+fn clear_playing_id(state: &Arc<Mutex<PreviewState>>, item_id: &str) {
+    let mut st = state.lock().unwrap();
+    if st.playing_id.as_deref() == Some(item_id) {
+        st.playing_id = None;
+        st.stop_evt = None;
+    }
+}
+
+type StopHandle = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone)]
+struct LoopRecorderEngine {
+    running: Arc<AtomicBool>,
+    stop_flag: Arc<AtomicBool>,
+    active_capture_stop: Arc<Mutex<Option<StopHandle>>>,
+    capture: Arc<dyn AudioCapture>,
+    playback: Arc<dyn AudioPlayback>,
+}
+
+impl LoopRecorderEngine {
+    fn with_audio_io(capture: Arc<dyn AudioCapture>, playback: Arc<dyn AudioPlayback>) -> Self {
+        Self {
+            running: Arc::new(AtomicBool::new(false)),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            active_capture_stop: Arc::new(Mutex::new(None)),
+            capture,
+            playback,
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+
+    fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(cancel) = self.active_capture_stop.lock().unwrap().take() {
+            cancel();
+        }
+    }
+
+    fn start(
+        &self,
+        recording_loop: RecordingLoop,
+        layout: Arc<PreparedSlotLayout>,
+        live: LiveMixParams,
+        session: RecordingSession,
+        override_port: String,
+        tx: mpsc::Sender<RecCommand>,
+    ) {
+        if self.running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.stop_flag.store(false, Ordering::Release);
+        let running = self.running.clone();
+        let stop_flag = self.stop_flag.clone();
+        let active_capture_stop = self.active_capture_stop.clone();
+        let capture = self.capture.clone();
+        let playback = self.playback.clone();
+
+        thread::spawn(move || {
+            let slot_key = recording_loop.key.clone();
+            let mut error_msg: Option<String> = None;
+            let mut cap_stream = None;
+
+            // Dedicated disk-saver thread so disk I/O never pauses capture reads
+            let (save_tx, save_rx) = mpsc::channel::<(String, Vec<f32>, f64)>();
+            let mut dropped_sends = 0usize;
+            let session_save = session.clone();
+            let tx_save = tx.clone();
+            let saver_handle = thread::spawn(move || {
+                run_take_saver(
+                    save_rx,
+                    move |sk, mono, offset_s| session_save.add_take(sk, mono, offset_s),
+                    |take_num, count_in_session| {
+                        let _ = tx_save.send(RecCommand::InternalTakeSaved {
+                            take_num,
+                            count_in_session,
+                        });
+                    },
+                    |error, failed_in_session| {
+                        let _ = tx_save.send(RecCommand::InternalTakeSaveFailed {
+                            error,
+                            failed_in_session,
+                        });
+                    },
+                )
+            });
+
+            let res: Result<(), String> = (|| {
+                let mut cs = capture
+                    .open_capture(CaptureSource::DryDiMono { override_port }, REC_CHUNK_FRAMES)?;
+                let cancel = cs.stop_handle();
+                if stop_flag.load(Ordering::Acquire) {
+                    cs.stop();
+                    return Ok(());
+                }
+                *active_capture_stop.lock().unwrap() = Some(cancel);
+
+                // Wait for the first delivered capture chunk before starting playback so
+                // backing playback stays aligned with capture start, and keep that chunk.
+                let first_frames = match cs.next_event() {
+                    CaptureEvent::Frames(frames) => frames,
+                    CaptureEvent::PortLost(reason) => {
+                        cs.stop();
+                        return Err(reason);
+                    }
+                    CaptureEvent::Eof => {
+                        cs.stop();
+                        return Ok(());
+                    }
+                };
+                cap_stream = Some(cs);
+                if stop_flag.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+
+                let mut play_stream =
+                    playback.open_playback(REC_CHUNK_FRAMES, PlaybackProfile::Standard)?;
+
+                let _ = tx.send(RecCommand::InternalCaptureStarted {
+                    total_s: layout.total_s,
+                });
+
+                let stop_play = stop_flag.clone();
+                let layout_play = layout.clone();
+                let live_play = live.clone();
+                let play_handle = thread::spawn(move || {
+                    let total_frames = layout_play.total_frames.max(1);
+                    let mut pos = 0usize;
+                    let mut pcm_buf = Vec::with_capacity(REC_CHUNK_FRAMES * 2);
+                    let mut live_clicks = LiveClickPlayer::new(&layout_play);
+                    while !stop_play.load(Ordering::Acquire) {
+                        let backing = live_play.get_backing();
+                        let vol = live_play.settings.effective_volume();
+                        let click_gain = live_play.settings.effective_click_gain();
+                        let use_ci = live_play.count_in_enabled.load(Ordering::Relaxed);
+                        let use_rf = live_play.riff_click_enabled.load(Ordering::Relaxed);
+                        let click_sound = live_play.settings.metronome_sound();
+
+                        pcm_buf.clear();
+                        let mut written = 0usize;
+                        while written < REC_CHUNK_FRAMES {
+                            let avail = total_frames - pos;
+                            let take = avail.min(REC_CHUNK_FRAMES - written);
+                            for f in pos..(pos + take) {
+                                let o = f * 2;
+                                let (mut l, mut r) = if o + 1 < backing.len() {
+                                    (backing[o] * vol, backing[o + 1] * vol)
+                                } else {
+                                    (0.0, 0.0)
+                                };
+                                let c = live_clicks.next_sample(
+                                    f,
+                                    click_sound,
+                                    use_ci,
+                                    use_rf,
+                                    click_gain,
+                                );
+                                l += c;
+                                r += c;
+                                pcm_buf.push(l.clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT));
+                                pcm_buf.push(r.clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT));
+                            }
+                            pos = (pos + take) % total_frames;
+                            written += take;
+                        }
+                        if play_stream.write_frames(&pcm_buf).is_err() {
+                            break;
+                        }
+                    }
+                    play_stream.stop();
+                });
+
+                let total_frames = layout.total_frames;
+                let entry_frame = layout.entry_frame.min(total_frames.saturating_sub(1));
+                let mut loop_buf = Vec::<f32>::with_capacity(total_frames + REC_CHUNK_FRAMES);
+                let mut loop_num = 1usize;
+                let mut last_ui = Instant::now() - Duration::from_secs(1);
+                let mut pending_first: Option<Arc<[f32]>> = Some(first_frames);
+
+                let stream_ref = cap_stream.as_mut().unwrap();
+                while !stop_flag.load(Ordering::Acquire) {
+                    let samples = if let Some(first) = pending_first.take() {
+                        first
+                    } else {
+                        match stream_ref.next_event() {
+                            CaptureEvent::Frames(frames) => frames,
+                            CaptureEvent::PortLost(reason) => {
+                                error_msg = Some(reason);
+                                break;
+                            }
+                            CaptureEvent::Eof => break,
+                        }
+                    };
+                    if samples.is_empty() {
+                        continue;
+                    }
+
+                    if last_ui.elapsed() >= Duration::from_millis(45) {
+                        last_ui = Instant::now();
+                        let mut pk = 0.0f64;
+                        for &s in samples.iter() {
+                            let a = (s as f64).abs();
+                            if a > pk {
+                                pk = a;
+                            }
+                        }
+                        let _ = tx.send(RecCommand::InternalCaptureProgress {
+                            loop_num,
+                            pos_s: loop_buf.len() as f64 / SR as f64,
+                            total_s: layout.total_s,
+                            entry_s: layout.entry_s,
+                            peak_dbfs: 20.0 * (pk + 1e-12).log10(),
+                        });
+                    }
+
+                    loop_buf.extend_from_slice(&samples);
+                    while loop_buf.len() >= total_frames {
+                        let riff_slice: Vec<f32> = loop_buf[entry_frame..total_frames].to_vec();
+                        loop_buf.drain(..total_frames);
+                        loop_num += 1;
+                        enqueue_take(
+                            &save_tx,
+                            (slot_key.clone(), riff_slice, layout.orig_entry_s),
+                            &mut dropped_sends,
+                        );
+                    }
+                }
+
+                stop_flag.store(true, Ordering::Release);
+                let _ = play_handle.join();
+                Ok(())
+            })();
+
+            if let Err(e) = res {
+                error_msg = Some(e);
+            }
+
+            // Always tear down capture stream and clear stop handle.
+            *active_capture_stop.lock().unwrap() = None;
+            if let Some(mut cs) = cap_stream.take() {
+                cs.stop();
+            }
+
+            // Ensure all completed takes are persisted before emitting CaptureStopped
+            drop(save_tx);
+            let outcomes = merge_dropped_saves(
+                saver_handle.join().unwrap_or_else(|_| {
+                    eprintln!("Take saver thread panicked");
+                    if error_msg.is_none() {
+                        error_msg = Some("Take saver thread panicked.".to_string());
+                    }
+                    SaveOutcomes::default()
+                }),
+                dropped_sends,
+            );
+
+            running.store(false, Ordering::Release);
+            let _ = tx.send(RecCommand::InternalCaptureStopped {
+                saved: outcomes.saved,
+                failed: outcomes.failed,
+                error: error_msg,
+            });
+        });
+    }
+}
 
 /// Immutable UI-facing snapshot published by the controller worker.
 #[derive(Clone, Debug)]
@@ -114,7 +1047,6 @@ struct PreparedCacheKey {
     recording_start_bits: u64,
     bpm_bits: u64,
     count_in_beats: usize,
-    sound_id: u8,
 }
 
 type PreparedBundle = (Arc<PreparedSlotLayout>, Arc<Vec<f32>>, Arc<WaveformPeaks>);
@@ -221,22 +1153,40 @@ enum RecCommand {
         decode_gen: u64,
         error: String,
     },
-    InternalOverlayRebuilt {
-        session_gen: u64,
-        decode_gen: u64,
-        overlay_gen: u64,
-        cache_key: Option<PreparedCacheKey>,
-        layout: Arc<PreparedSlotLayout>,
-    },
     InternalTakeLoaded {
         session_gen: u64,
         take_preview_gen: u64,
         take_id: String,
         result: Result<(Arc<Vec<f32>>, usize, f64), String>,
     },
-    InternalEngineEvent {
-        event: RecEngineEvent,
+    InternalCaptureStarted {
+        total_s: f64,
     },
+    InternalCaptureProgress {
+        loop_num: usize,
+        pos_s: f64,
+        total_s: f64,
+        entry_s: f64,
+        peak_dbfs: f64,
+    },
+    InternalTakeSaved {
+        take_num: i32,
+        count_in_session: usize,
+    },
+    InternalTakeSaveFailed {
+        error: String,
+        failed_in_session: usize,
+    },
+    InternalCaptureStopped {
+        saved: usize,
+        failed: usize,
+        error: Option<String>,
+    },
+    InternalPreviewProgress {
+        pos_s: f64,
+        total_s: f64,
+    },
+    InternalPreviewDone,
     Shutdown,
 }
 
@@ -262,7 +1212,6 @@ struct ControllerWorker {
     prepared_cache: BTreeMap<PreparedCacheKey, PreparedBundle>,
     session_gen: u64,
     decode_gen: u64,
-    overlay_gen: u64,
     take_preview_gen: u64,
     pending_take_id: Option<String>,
     is_decoding: bool,
@@ -270,7 +1219,6 @@ struct ControllerWorker {
     status_text: String,
     failed_saves: usize,
     last_save_error: Option<String>,
-    last_di_peak_dbfs: f64,
     fallback_bpm: f64,
 }
 
@@ -348,7 +1296,6 @@ impl ControllerWorker {
             recording_start_bits: lp.recording_start_s.to_bits(),
             bpm_bits: lp.bpm.to_bits(),
             count_in_beats: lp.count_in_beats,
-            sound_id: self.audio_settings.metronome_sound().as_u8(),
         }
     }
 
@@ -449,14 +1396,14 @@ impl ControllerWorker {
                 match raw_res {
                     Ok(raw) => {
                         let raw_frames = raw.len() / 2;
-                        let layout = Arc::new(rec_audio::prepare_slot_timing(
+                        let layout = Arc::new(prepare_slot_timing(
                             raw_frames,
                             rec_start_s,
                             bpm,
                             count_in_beats,
                             sound,
                         ));
-                        let padded = Arc::new(rec_audio::pad_backing_with_prefix(
+                        let padded = Arc::new(pad_backing_with_prefix(
                             &raw,
                             layout.prefix_frames,
                             layout.total_frames,
@@ -496,111 +1443,12 @@ impl ControllerWorker {
         self.emit(RecordingControllerEvent::Error);
     }
 
-    fn handle_engine_event(&mut self, ev: RecEngineEvent) {
-        match ev {
-            RecEngineEvent::RecordingStarted {
-                slot_key: _,
-                total_s,
-                entry_s: _,
-            } => {
-                self.failed_saves = 0;
-                self.last_save_error = None;
-                self.status_text = "Recording…".to_string();
-                self.publish_snapshot();
-                self.emit(RecordingControllerEvent::CaptureStarted { total_s });
-            }
-            RecEngineEvent::RecordingProgress {
-                loop_num,
-                pos_s,
-                total_s,
-                entry_s,
-                peak_dbfs,
-                rms_dbfs: _,
-            } => {
-                self.last_di_peak_dbfs = peak_dbfs;
-                self.emit(RecordingControllerEvent::PlayheadProgress {
-                    pos_s,
-                    total_s,
-                    entry_s,
-                    is_capture: true,
-                    loop_num: Some(loop_num),
-                    peak_dbfs: Some(peak_dbfs),
-                });
-            }
-            RecEngineEvent::TakeSaved {
-                slot_key: _,
-                take,
-                count_in_session,
-            } => {
-                let mut msg = format!("Saved Take #{} ({count_in_session})", take.num);
-                msg.push_str(&format_failed_saves_suffix(
-                    self.failed_saves,
-                    self.last_save_error.as_deref(),
-                ));
-                self.status_text = msg;
-                self.publish_snapshot();
-                self.emit(RecordingControllerEvent::TakeSaved);
-            }
-            RecEngineEvent::TakeSaveFailed {
-                slot_key: _,
-                error,
-                failed_in_session,
-            } => {
-                self.failed_saves = failed_in_session;
-                self.last_save_error = Some(error.clone());
-                self.status_text = format!("Take save failed ({failed_in_session}): {error}");
-                self.publish_snapshot();
-                self.emit(RecordingControllerEvent::TakeSaveFailed);
-            }
-            RecEngineEvent::RecordingStopped {
-                slot_key: _,
-                saved,
-                failed,
-                error,
-            } => {
-                let mut stop_msg = format_recording_stopped_status(saved, failed, error.as_deref());
-                if failed > 0
-                    && let Some(ref save_err) = self.last_save_error
-                    && !save_err.is_empty()
-                {
-                    stop_msg = stop_msg.trim_end_matches('.').to_string();
-                    stop_msg.push_str(&format!(": {save_err}"));
-                }
-                self.status_text = stop_msg;
-                self.publish_snapshot();
-                self.emit(RecordingControllerEvent::CaptureStopped);
-            }
-            RecEngineEvent::PreviewProgress {
-                item_id: _,
-                pos_s,
-                total_s,
-            } => {
-                self.emit(RecordingControllerEvent::PlayheadProgress {
-                    pos_s,
-                    total_s,
-                    entry_s: 0.0,
-                    is_capture: false,
-                    loop_num: None,
-                    peak_dbfs: None,
-                });
-            }
-            RecEngineEvent::PreviewDone { item_id: _ } => {
-                if self.preview.playing_id().is_none() && !self.recorder.is_running() {
-                    self.status_text = "Ready".to_string();
-                }
-                self.publish_snapshot();
-                self.emit(RecordingControllerEvent::PreviewStopped);
-            }
-        }
-    }
-
     fn handle_command(&mut self, cmd: RecCommand) -> bool {
         match cmd {
             RecCommand::OpenSong { req, reply } => {
                 self.preview.stop();
                 self.session_gen = self.session_gen.wrapping_add(1);
                 self.decode_gen = self.decode_gen.wrapping_add(1);
-                self.overlay_gen = self.overlay_gen.wrapping_add(1);
                 self.take_preview_gen = self.take_preview_gen.wrapping_add(1);
                 self.pending_take_id = None;
                 self.selected_loop_idx = 0;
@@ -643,7 +1491,6 @@ impl ControllerWorker {
                 }
                 self.session_gen = self.session_gen.wrapping_add(1);
                 self.decode_gen = self.decode_gen.wrapping_add(1);
-                self.overlay_gen = self.overlay_gen.wrapping_add(1);
                 self.take_preview_gen = self.take_preview_gen.wrapping_add(1);
                 self.pending_take_id = None;
                 self.session = None;
@@ -705,31 +1552,9 @@ impl ControllerWorker {
                 self.publish_snapshot();
             }
             RecCommand::SetMetronomeSound { sound } => {
+                // LiveClickPlayer reads audio_settings.metronome_sound() on every audio chunk,
+                // so no overlay rebuild or backing cache invalidation is required.
                 self.audio_settings.set_metronome_sound(sound);
-                self.overlay_gen = self.overlay_gen.wrapping_add(1);
-                if let Some(layout) = self.layout.clone() {
-                    let session_gen = self.session_gen;
-                    let decode_gen = self.decode_gen;
-                    let overlay_gen = self.overlay_gen;
-                    let cache_key = self
-                        .active_loop()
-                        .map(|lp| self.cache_key_for(&lp, &self.active_mix_mode));
-                    let tx = self.cmd_tx.clone();
-                    thread::Builder::new()
-                        .name("maple-rec-overlay".to_string())
-                        .spawn(move || {
-                            let rebuilt =
-                                Arc::new(rec_audio::rebuild_slot_overlays(&layout, sound));
-                            let _ = tx.send(RecCommand::InternalOverlayRebuilt {
-                                session_gen,
-                                decode_gen,
-                                overlay_gen,
-                                cache_key,
-                                layout: rebuilt,
-                            });
-                        })
-                        .ok();
-                }
                 self.publish_snapshot();
             }
             RecCommand::StartBackingPreview { reply } => {
@@ -743,14 +1568,11 @@ impl ControllerWorker {
                 };
                 self.take_preview_gen = self.take_preview_gen.wrapping_add(1);
                 self.pending_take_id = None;
-                let tx = self.cmd_tx.clone();
                 self.preview.play_backing_live(
                     "__backing__".to_string(),
                     layout,
                     self.live.clone(),
-                    move |event| {
-                        let _ = tx.send(RecCommand::InternalEngineEvent { event });
-                    },
+                    self.cmd_tx.clone(),
                 );
                 self.status_text = "Playing backing…".to_string();
                 self.publish_snapshot();
@@ -795,7 +1617,7 @@ impl ControllerWorker {
                 thread::Builder::new()
                     .name("maple-take-load".to_string())
                     .spawn(move || {
-                        let res = rec_audio::load_mono_f32(&f32_path)
+                        let res = load_mono_f32(&f32_path)
                             .map(|mono| (Arc::new(mono), backing_offset_frame, total_s));
                         let _ = tx.send(RecCommand::InternalTakeLoaded {
                             session_gen,
@@ -841,16 +1663,13 @@ impl ControllerWorker {
                 self.preview.stop();
                 self.take_preview_gen = self.take_preview_gen.wrapping_add(1);
                 self.pending_take_id = None;
-                let tx = self.cmd_tx.clone();
                 self.recorder.start(
                     lp,
                     layout,
                     self.live.clone(),
                     session,
                     override_port,
-                    move |event| {
-                        let _ = tx.send(RecCommand::InternalEngineEvent { event });
-                    },
+                    self.cmd_tx.clone(),
                 );
                 self.publish_snapshot();
                 let _ = reply.send(Ok(()));
@@ -1168,26 +1987,6 @@ impl ControllerWorker {
                 self.padded_peaks = None;
                 self.record_error("Failed to load Audio Mix", &error);
             }
-            RecCommand::InternalOverlayRebuilt {
-                session_gen,
-                decode_gen,
-                overlay_gen,
-                cache_key,
-                layout,
-            } => {
-                if session_gen == self.session_gen
-                    && decode_gen == self.decode_gen
-                    && overlay_gen == self.overlay_gen
-                {
-                    if let (Some(ck), Some(peaks)) = (cache_key, self.padded_peaks.clone()) {
-                        let padded = self.live.get_backing();
-                        self.prepared_cache
-                            .insert(ck, (layout.clone(), padded, peaks));
-                    }
-                    self.layout = Some(layout);
-                    self.publish_snapshot();
-                }
-            }
             RecCommand::InternalTakeLoaded {
                 session_gen,
                 take_preview_gen,
@@ -1205,7 +2004,6 @@ impl ControllerWorker {
                 }
                 match result {
                     Ok((mono, backing_offset_frame, total_s)) => {
-                        let tx = self.cmd_tx.clone();
                         self.preview.play_take_live(
                             take_id,
                             mono,
@@ -1213,9 +2011,7 @@ impl ControllerWorker {
                             self.mix_backing_preview,
                             self.live.clone(),
                             total_s,
-                            move |event| {
-                                let _ = tx.send(RecCommand::InternalEngineEvent { event });
-                            },
+                            self.cmd_tx.clone(),
                         );
                         self.status_text = "Playing Take…".to_string();
                         self.publish_snapshot();
@@ -1226,8 +2022,85 @@ impl ControllerWorker {
                     }
                 }
             }
-            RecCommand::InternalEngineEvent { event } => {
-                self.handle_engine_event(event);
+            RecCommand::InternalCaptureStarted { total_s } => {
+                self.failed_saves = 0;
+                self.last_save_error = None;
+                self.status_text = "Recording…".to_string();
+                self.publish_snapshot();
+                self.emit(RecordingControllerEvent::CaptureStarted { total_s });
+            }
+            RecCommand::InternalCaptureProgress {
+                loop_num,
+                pos_s,
+                total_s,
+                entry_s,
+                peak_dbfs,
+            } => {
+                self.emit(RecordingControllerEvent::PlayheadProgress {
+                    pos_s,
+                    total_s,
+                    entry_s,
+                    is_capture: true,
+                    loop_num: Some(loop_num),
+                    peak_dbfs: Some(peak_dbfs),
+                });
+            }
+            RecCommand::InternalTakeSaved {
+                take_num,
+                count_in_session,
+            } => {
+                let mut msg = format!("Saved Take #{take_num} ({count_in_session})");
+                msg.push_str(&format_failed_saves_suffix(
+                    self.failed_saves,
+                    self.last_save_error.as_deref(),
+                ));
+                self.status_text = msg;
+                self.publish_snapshot();
+                self.emit(RecordingControllerEvent::TakeSaved);
+            }
+            RecCommand::InternalTakeSaveFailed {
+                error,
+                failed_in_session,
+            } => {
+                self.failed_saves = failed_in_session;
+                self.last_save_error = Some(error.clone());
+                self.status_text = format!("Take save failed ({failed_in_session}): {error}");
+                self.publish_snapshot();
+                self.emit(RecordingControllerEvent::TakeSaveFailed);
+            }
+            RecCommand::InternalCaptureStopped {
+                saved,
+                failed,
+                error,
+            } => {
+                let mut stop_msg = format_recording_stopped_status(saved, failed, error.as_deref());
+                if failed > 0
+                    && let Some(ref save_err) = self.last_save_error
+                    && !save_err.is_empty()
+                {
+                    stop_msg = stop_msg.trim_end_matches('.').to_string();
+                    stop_msg.push_str(&format!(": {save_err}"));
+                }
+                self.status_text = stop_msg;
+                self.publish_snapshot();
+                self.emit(RecordingControllerEvent::CaptureStopped);
+            }
+            RecCommand::InternalPreviewProgress { pos_s, total_s } => {
+                self.emit(RecordingControllerEvent::PlayheadProgress {
+                    pos_s,
+                    total_s,
+                    entry_s: 0.0,
+                    is_capture: false,
+                    loop_num: None,
+                    peak_dbfs: None,
+                });
+            }
+            RecCommand::InternalPreviewDone => {
+                if self.preview.playing_id().is_none() && !self.recorder.is_running() {
+                    self.status_text = "Ready".to_string();
+                }
+                self.publish_snapshot();
+                self.emit(RecordingControllerEvent::PreviewStopped);
             }
             RecCommand::Shutdown => {
                 self.preview.stop();
@@ -1317,7 +2190,6 @@ impl RecordingController {
             prepared_cache: BTreeMap::new(),
             session_gen: 0,
             decode_gen: 0,
-            overlay_gen: 0,
             take_preview_gen: 0,
             pending_take_id: None,
             is_decoding: false,
@@ -1325,7 +2197,6 @@ impl RecordingController {
             status_text: "Ready".to_string(),
             failed_saves: 0,
             last_save_error: None,
-            last_di_peak_dbfs: -99.0,
             fallback_bpm: 120.0,
         };
 
@@ -1606,20 +2477,38 @@ mod tests {
     use crate::audio_codec::FakeAudioCodec;
     use crate::audio_io::FakeAudioIo;
     use crate::song_catalog::Marker;
-    use std::fs;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::f32::consts::PI;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn tmp_dir(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "maple-rec-ctrl-{}-{nanos}-{name}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).expect("mkdir");
-        dir
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "maple-rec-ctrl-{}-{nanos}-{label}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("mkdir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     fn make_sine_stereo(secs: f64, freq_hz: f32) -> Vec<f32> {
@@ -1627,11 +2516,22 @@ mod tests {
         let mut samples = Vec::with_capacity(frames * 2);
         for i in 0..frames {
             let t = i as f32 / SR as f32;
-            let v = (2.0 * std::f32::consts::PI * freq_hz * t).sin() * 0.6;
+            let v = (2.0 * PI * freq_hz * t).sin() * 0.6;
             samples.push(v);
             samples.push(v);
         }
         samples
+    }
+
+    fn read_f32_le_file(path: &Path) -> Vec<f32> {
+        let bytes = fs::read(path).expect("read take f32 file");
+        assert_eq!(bytes.len() % 4, 0, "f32 file length must be multiple of 4");
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_le_bytes(c))
+            .collect()
     }
 
     fn wait_for<F: Fn() -> bool>(timeout_ms: u64, pred: F) {
@@ -1645,7 +2545,7 @@ mod tests {
         panic!("timed out waiting for condition after {timeout_ms}ms");
     }
 
-    fn sample_seed(dir: &std::path::Path) -> RecordingSeedInput {
+    fn sample_seed(dir: &Path) -> RecordingSeedInput {
         RecordingSeedInput {
             slug: "test-song".to_string(),
             duration_s: 12.0,
@@ -1668,18 +2568,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn open_song_decodes_off_thread_delivers_padded_peaks_and_swaps_sound() {
-        let dir = tmp_dir("open-decode");
-        let full_flac = dir.join("full.flac");
-        let nobass_flac = dir.join("no_bass.flac");
-        fs::write(&full_flac, b"fake").expect("touch full");
-        fs::write(&nobass_flac, b"fake").expect("touch no_bass");
-
+    fn setup_controller(
+        dir: &Path,
+        slug: &str,
+        duration_s: f64,
+        markers: Vec<Marker>,
+        mix_modes: &[(&str, f32)],
+    ) -> (RecordingController, Arc<FakeAudioIo>, Arc<AudioMixSettings>) {
         let codec = FakeAudioCodec::new();
-        codec.insert_stereo_track(&full_flac, make_sine_stereo(12.0, 110.0), SR);
-        codec.insert_stereo_track(&nobass_flac, make_sine_stereo(12.0, 220.0), SR);
-
+        let mut mix_paths = BTreeMap::new();
+        for &(mode, freq) in mix_modes {
+            let p = dir.join(format!("{mode}.flac"));
+            fs::write(&p, b"fake").expect("write fake flac");
+            codec.insert_stereo_track(&p, make_sine_stereo(duration_s, freq), SR);
+            mix_paths.insert(mode.to_string(), p);
+        }
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let settings = Arc::new(AudioMixSettings::default());
         let ctrl = RecordingController::with_audio_io_and_codec(
@@ -1689,58 +2592,239 @@ mod tests {
             None,
             Arc::new(codec),
         );
+        ctrl.open_song(OpenSongRecordingRequest {
+            seed: RecordingSeedInput {
+                slug: slug.to_string(),
+                duration_s,
+                markers,
+                tab_slots: Vec::new(),
+                loop_range: None,
+                max_scenes: Some(4),
+                explicit_dir: Some(dir.to_path_buf()),
+            },
+            mix_paths,
+            mix_mode: mix_modes[0].0.to_string(),
+        })
+        .expect("open song");
+        (ctrl, fake_io, settings)
+    }
 
-        let mut mix_paths = BTreeMap::new();
-        mix_paths.insert("full".to_string(), full_flac);
-        mix_paths.insert("no_bass".to_string(), nobass_flac);
+    struct GatedCodec {
+        inner: FakeAudioCodec,
+        gate_path: PathBuf,
+        entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+        release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
 
-        let snap = ctrl
-            .open_song(OpenSongRecordingRequest {
-                seed: sample_seed(&dir),
-                mix_paths,
-                mix_mode: "full".to_string(),
-            })
-            .expect("open song");
-        assert_eq!(snap.loops.len(), 2);
+    impl AudioCodec for GatedCodec {
+        fn probe_duration_s(&self, path: &Path) -> Result<f64, String> {
+            self.inner.probe_duration_s(path)
+        }
+
+        fn decode_window_stereo_f32(
+            &self,
+            path: &Path,
+            start_s: f64,
+            duration_s: f64,
+        ) -> Result<Vec<f32>, String> {
+            if path == self.gate_path {
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            self.inner
+                .decode_window_stereo_f32(path, start_s, duration_s)
+        }
+
+        fn open_stream(
+            &self,
+            spec: &AudioDecodeSpec,
+        ) -> Result<Box<dyn audio_codec::PcmStream>, String> {
+            self.inner.open_stream(spec)
+        }
+
+        fn compute_waveform_peaks(
+            &self,
+            path: &Path,
+            duration_hint_s: f64,
+            bins: usize,
+        ) -> Result<WaveformPeaks, String> {
+            self.inner
+                .compute_waveform_peaks(path, duration_hint_s, bins)
+        }
+    }
+
+    #[test]
+    fn test_prefix_padding_timing() {
+        // At 120 BPM (0.5s/beat), 4 beats need 2.04s Count-In; Recording Start at 0.5s requires ~1.54s prefix
+        let raw_frames = SR as usize * 10;
+        let layout = prepare_slot_timing(raw_frames, 0.5, 120.0, 4, MetronomeSound::Woodblock);
+        assert!(layout.prefix_s > 1.5 && layout.prefix_s < 1.6);
+        assert_eq!(layout.countin_times.len(), 4);
+        assert_eq!(layout.total_frames, raw_frames + layout.prefix_frames);
+        let raw = vec![0.25f32; raw_frames * 2];
+        let padded = pad_backing_with_prefix(&raw, layout.prefix_frames, layout.total_frames);
+        assert_eq!(padded.len(), layout.total_frames * 2);
+        assert_eq!(padded[0], 0.0);
+        assert!((padded[layout.prefix_frames * 2] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_save_and_load_wav_roundtrip_and_stats() {
+        let dir = TempDirGuard::new("wav_roundtrip");
+        let f32_p = dir.path().join("take.f32");
+        let wav_p = dir.path().join("take.wav");
+        let mut mono = Vec::with_capacity(SR as usize);
+        for i in 0..SR as usize {
+            let t = i as f32 / SR as f32;
+            mono.push(0.5 * (2.0 * PI * 110.0 * t).sin());
+        }
+        mono[100] = 1.0; // 1 clip
+        let stats = save_mono_f32_and_wav(&f32_p, &wav_p, &mono).expect("save");
+        assert!((stats.duration - 1.0).abs() < 0.002);
+        assert!(stats.peak_dbfs > -0.2);
+        assert!(stats.act_rms_dbfs > -10.0 && stats.act_rms_dbfs < -7.0);
+        assert_eq!(stats.clips, 1);
+
+        let loaded_f32 = load_mono_f32(&f32_p).expect("load f32");
+        assert_eq!(loaded_f32.len(), mono.len());
+        let loaded_wav = audio_codec::decode_wav_stereo_f32(&wav_p).expect("load wav");
+        assert_eq!(loaded_wav.len(), mono.len() * 2);
+        assert!((loaded_wav[1000 * 2] - mono[1000]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_detect_entry_and_bpm() {
+        let total = SR as usize * 8;
+        let mut stereo = vec![0.0f32; total * 2];
+        for beat in 0..12 {
+            let start = SR as usize + beat * (SR as usize / 2);
+            for j in 0..1200 {
+                if start + j < total {
+                    let v = 0.8
+                        * (-(j as f32) / 200.0).exp()
+                        * (2.0 * PI * 220.0 * j as f32 / SR as f32).sin();
+                    stereo[(start + j) * 2] = v;
+                    stereo[(start + j) * 2 + 1] = v;
+                }
+            }
+        }
+        let (entry_s, bpm) = detect_entry_and_bpm(&stereo);
+        assert!((entry_s - 1.0).abs() < 0.08, "entry_s={}", entry_s);
+        assert!((bpm - 120.0).abs() < 4.0, "bpm={}", bpm);
+    }
+
+    #[test]
+    fn test_live_click_player_switches_sound_in_place() {
+        let layout = prepare_slot_timing(SR as usize * 4, 0.5, 120.0, 4, MetronomeSound::Woodblock);
+        let render = |sound: MetronomeSound| {
+            let mut player = LiveClickPlayer::new(&layout);
+            (0..layout.total_frames)
+                .map(|f| player.next_sample(f, sound, true, true, 1.0))
+                .collect::<Vec<f32>>()
+        };
+
+        let wb = render(MetronomeSound::Woodblock);
+        let dg = render(MetronomeSound::Digital);
+        let cb = render(MetronomeSound::Cowbell);
+        assert_eq!(wb.len(), layout.total_frames);
+        assert!(wb.iter().any(|&s| s.abs() > 0.05));
+        assert_ne!(wb, dg);
+        assert_ne!(dg, cb);
+    }
+
+    #[test]
+    fn test_format_recording_stopped_status_and_saver_outcomes() {
+        assert_eq!(
+            format_recording_stopped_status(0, 0, None),
+            "Stopped (0 completed takes saved)."
+        );
+        assert_eq!(
+            format_recording_stopped_status(1, 0, None),
+            "Stopped (1 completed take saved)."
+        );
+        assert_eq!(
+            format_recording_stopped_status(0, 1, None),
+            "Stopped (0 saved; 1 take failed to save)."
+        );
+        assert_eq!(
+            format_recording_stopped_status(2, 1, None),
+            "Stopped (2 completed takes saved; 1 failed to save)."
+        );
+        assert_eq!(
+            format_recording_stopped_status(1, 2, Some("port gone")),
+            "Error: port gone (1 saved, 2 failed to save)"
+        );
+
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let mut dropped = 0usize;
+        enqueue_take(
+            &tx,
+            ("scene_01".to_string(), vec![0.1; 4], 0.5),
+            &mut dropped,
+        );
+        assert_eq!(dropped, 1);
+        assert_eq!(
+            merge_dropped_saves(
+                SaveOutcomes {
+                    saved: 1,
+                    failed: 0
+                },
+                dropped
+            ),
+            SaveOutcomes {
+                saved: 1,
+                failed: 1
+            }
+        );
+        assert_eq!(
+            format_failed_saves_suffix(2, Some("disk full")),
+            " · 2 saves failed: disk full"
+        );
+        assert_eq!(format_failed_saves_suffix(0, Some("disk full")), "");
+    }
+
+    #[test]
+    fn open_song_decodes_off_thread_delivers_padded_peaks_and_swaps_sound() {
+        let dir = TempDirGuard::new("open-decode");
+        let (ctrl, fake_io, settings) = setup_controller(
+            dir.path(),
+            "test-song",
+            12.0,
+            vec![
+                Marker {
+                    time: 0.0,
+                    scene: 1,
+                    label: "Intro".to_string(),
+                },
+                Marker {
+                    time: 4.0,
+                    scene: 2,
+                    label: "Verse".to_string(),
+                },
+            ],
+            &[("full", 110.0), ("no_bass", 220.0)],
+        );
+        assert_eq!(ctrl.snapshot().loops.len(), 2);
 
         wait_for(3_000, || ctrl.snapshot().padded_peaks.is_some());
-        let ready = ctrl.snapshot();
-        let peaks = ready.padded_peaks.expect("padded peaks");
+        let peaks = ctrl.snapshot().padded_peaks.expect("padded peaks");
         assert_eq!(peaks.peaks.len(), RECORDING_WAVEFORM_BINS);
-        // Silent count-in prefix occupies the beginning of the padded buffer.
         assert!(
             peaks.peaks[0] < 1e-4,
             "expected silent prefix peak at bin 0"
         );
-        assert!(
-            peaks.peaks.iter().any(|&p| p > 0.5),
-            "expected active audio peaks after prefix"
-        );
+        assert!(peaks.peaks.iter().any(|&p| p > 0.5));
 
-        // Live Count-In sound swap updates AudioMixSettings immediately and rebuilds overlays.
+        // Live Count-In sound swap updates AudioMixSettings directly with no overlay rebuild.
         ctrl.set_metronome_sound(MetronomeSound::Cowbell);
         wait_for(2_000, || {
-            ctrl.snapshot()
-                .layout
-                .is_some_and(|l| l.sound == MetronomeSound::Cowbell)
+            settings.metronome_sound() == MetronomeSound::Cowbell
         });
-        assert_eq!(settings.metronome_sound(), MetronomeSound::Cowbell);
-
-        // Switching mix + loop rapidly discards stale decode results cleanly.
-        ctrl.set_mix_mode("no_bass".to_string());
-        ctrl.select_loop(1, false).expect("select loop 1");
-        wait_for(3_000, || {
-            let s = ctrl.snapshot();
-            s.selected_loop_idx == 1 && !s.is_decoding && s.layout.is_some()
-        });
-        assert_eq!(ctrl.snapshot().active_mix_mode, "no_bass");
-        let events = ctrl.drain_events();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, RecordingControllerEvent::LayoutReady))
-        );
-        assert!(!ctrl.snapshot().is_decoding);
 
         // Backing preview streams frames into FakeAudioIo.
         ctrl.start_backing_preview().expect("start backing preview");
@@ -1748,194 +2832,362 @@ mod tests {
         ctrl.stop_preview();
 
         ctrl.shutdown();
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn capture_take_preview_and_atomic_persistence_rollback_lifecycle() {
-        let dir = tmp_dir("errors");
-        let full_flac = dir.join("full.flac");
-        fs::write(&full_flac, b"fake").expect("touch full");
-        let codec = FakeAudioCodec::new();
-        codec.insert_stereo_track(&full_flac, make_sine_stereo(12.0, 110.0), SR);
-        let fake_io = Arc::new(FakeAudioIo::ready_bias());
-        let settings = Arc::new(AudioMixSettings::default());
-        let ctrl = RecordingController::with_audio_io_and_codec(
-            fake_io.clone(),
-            fake_io.clone(),
-            settings,
-            None,
-            Arc::new(codec),
+    fn e2e_recording_loop_edits_and_scene_grouping_persist_metronome_json() {
+        let dir = TempDirGuard::new("loop-edits-grouping");
+        let (ctrl, _io, _settings) = setup_controller(
+            dir.path(),
+            "edit-song",
+            20.0,
+            vec![
+                Marker {
+                    time: 0.0,
+                    scene: 1,
+                    label: "Intro".to_string(),
+                },
+                Marker {
+                    time: 5.0,
+                    scene: 2,
+                    label: "Verse".to_string(),
+                },
+            ],
+            &[("full", 110.0)],
         );
-
-        let mut mix_paths = BTreeMap::new();
-        mix_paths.insert("full".to_string(), full_flac);
-        ctrl.open_song(OpenSongRecordingRequest {
-            seed: sample_seed(&dir),
-            mix_paths,
-            mix_mode: "full".to_string(),
-        })
-        .expect("open song");
         wait_for(3_000, || ctrl.snapshot().layout.is_some());
 
-        // Missing take returns explicit error.
-        let err = ctrl
-            .start_take_preview("missing".to_string())
-            .expect_err("missing take should error");
-        assert!(err.contains("Take"));
-        assert!(
-            !ctrl
-                .snapshot()
-                .status_text
-                .to_ascii_lowercase()
-                .contains("slot")
+        // Recording Loop edits: window, Recording Start, BPM, reset defaults, add loop.
+        assert!(ctrl.update_window(0.5, 6.5, 20.0).expect("update window"));
+        wait_for(3_000, || ctrl.snapshot().layout.is_some());
+        let lp = ctrl.snapshot().selected_loop.unwrap();
+        assert_eq!(lp.song_start_s, Some(0.5));
+        assert!((lp.duration_s - 6.0).abs() < 1e-6);
+
+        let updated_start = ctrl.set_recording_start(1.25).expect("set recording start");
+        assert!((updated_start.recording_start_s - 1.25).abs() < 1e-6);
+        let updated_bpm = ctrl.set_bpm(140.0).expect("set bpm");
+        assert!((updated_bpm.bpm - 140.0).abs() < 1e-6);
+        assert!((ctrl.snapshot().fallback_bpm - 140.0).abs() < 1e-6);
+
+        let met_path = dir.path().join("metronome.json");
+        assert!(met_path.is_file(), "metronome.json must be written on disk");
+        let met_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&met_path).unwrap()).unwrap();
+        let sc1 = met_json
+            .get("scene_01")
+            .expect("metronome.json must contain scene_01");
+        assert!((sc1["entry_s"].as_f64().unwrap() - 1.25).abs() < 1e-6);
+        assert!((sc1["bpm"].as_f64().unwrap() - 140.0).abs() < 1e-6);
+        assert!((sc1["song_start_s"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+        assert!((sc1["duration_s"].as_f64().unwrap() - 6.0).abs() < 1e-6);
+
+        let reset = ctrl.reset_defaults().expect("reset defaults");
+        assert!(reset.recording_start_s >= 0.0);
+
+        let added = ctrl.add_loop(10.0, 20.0, Vec::new()).expect("add loop");
+        assert_eq!(ctrl.snapshot().loops.len(), 3);
+        assert_eq!(ctrl.snapshot().selected_loop.unwrap().key, added.key);
+
+        // Scene grouping & ungrouping.
+        assert!(ctrl.group_loops(1, 0).expect("group loops 1 -> 0"));
+        assert_eq!(
+            ctrl.snapshot().loops[1].target_scene,
+            ctrl.snapshot().loops[0].target_scene
+        );
+        let grouped_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&met_path).unwrap()).unwrap();
+        assert_eq!(
+            grouped_json["scene_02"]["target_scene"].as_i64(),
+            Some(ctrl.snapshot().loops[0].target_scene as i64)
+        );
+        assert!(ctrl.ungroup_loop(1, 4).expect("ungroup loop 1"));
+        assert_ne!(
+            ctrl.snapshot().loops[1].target_scene,
+            ctrl.snapshot().loops[0].target_scene
         );
 
-        // Verify full capture lifecycle persists ADR 0003 files cleanly.
-        let rec_dir = tmp_dir("capture");
-        let rec_flac = rec_dir.join("full.flac");
-        fs::write(&rec_flac, b"fake").expect("touch rec full");
-        let cap_codec = FakeAudioCodec::new();
-        cap_codec.insert_stereo_track(&rec_flac, make_sine_stereo(2.0, 110.0), SR);
-        let cap_io = Arc::new(FakeAudioIo::ready_bias());
-        let cap_ctrl = RecordingController::with_audio_io_and_codec(
-            cap_io.clone(),
-            cap_io.clone(),
-            Arc::new(AudioMixSettings::default()),
-            None,
-            Arc::new(cap_codec),
+        ctrl.shutdown();
+    }
+
+    #[test]
+    fn e2e_take_capture_count_in_strip_main_take_delete_and_preview() {
+        let dir = TempDirGuard::new("take-capture-e2e");
+        let (ctrl, fake_io, _settings) = setup_controller(
+            dir.path(),
+            "cap-song",
+            2.0,
+            vec![Marker {
+                time: 0.0,
+                scene: 1,
+                label: "Main".to_string(),
+            }],
+            &[("full", 110.0)],
         );
-        let mut cap_paths = BTreeMap::new();
-        cap_paths.insert("full".to_string(), rec_flac);
-        cap_ctrl
-            .open_song(OpenSongRecordingRequest {
-                seed: RecordingSeedInput {
-                    slug: "cap-song".to_string(),
-                    duration_s: 2.0,
-                    markers: vec![Marker {
-                        time: 0.0,
-                        scene: 1,
-                        label: "Main".to_string(),
-                    }],
-                    tab_slots: Vec::new(),
-                    loop_range: None,
-                    max_scenes: Some(4),
-                    explicit_dir: Some(rec_dir.clone()),
-                },
-                mix_paths: cap_paths,
-                mix_mode: "full".to_string(),
-            })
-            .expect("open capture song");
-        wait_for(3_000, || cap_ctrl.snapshot().layout.is_some());
-        let total_frames = cap_ctrl.snapshot().layout.unwrap().total_frames;
-        // Push one full loop + extra chunk so LoopRecorderEngine saves take_001.
-        cap_io.push_frames(vec![0.25f32; total_frames + 2048]);
-        cap_io.push_eof();
-        cap_ctrl
-            .start_capture(String::new())
+        wait_for(3_000, || ctrl.snapshot().layout.is_some());
+
+        ctrl.set_count_in_enabled(false);
+        ctrl.set_riff_click_enabled(false);
+        let layout = ctrl.snapshot().layout.unwrap();
+        let entry_frame = layout.entry_frame;
+        let total_frames = layout.total_frames;
+        let take_len = total_frames - entry_frame;
+
+        // Push 2 full loops + 1 partial chunk with distinct Count-In and Take sentinels.
+        let mut loop1 = vec![-0.5f32; entry_frame];
+        loop1.extend(std::iter::repeat_n(0.25f32, take_len));
+        let mut loop2 = vec![-0.75f32; entry_frame];
+        loop2.extend(std::iter::repeat_n(0.50f32, take_len));
+        for chunk in loop1
+            .chunks(REC_CHUNK_FRAMES)
+            .chain(loop2.chunks(REC_CHUNK_FRAMES))
+        {
+            fake_io.push_frames(chunk.to_vec());
+        }
+        fake_io.push_frames(vec![0.9f32; REC_CHUNK_FRAMES]);
+        fake_io.push_eof();
+
+        ctrl.start_capture("override:capture_MONO".to_string())
             .expect("start capture");
         wait_for(5_000, || {
-            cap_ctrl
-                .snapshot()
-                .takes_summary
-                .is_some_and(|s| !s.takes.is_empty())
+            !ctrl.snapshot().is_capturing
+                && ctrl
+                    .snapshot()
+                    .takes_summary
+                    .as_ref()
+                    .is_some_and(|s| s.takes.len() == 2)
         });
-        cap_ctrl.stop_capture();
-        wait_for(3_000, || !cap_ctrl.snapshot().is_capturing);
 
-        let loop_dir = rec_dir.join("takes").join("scene_01");
-        assert!(loop_dir.join("take_001.f32").is_file());
-        assert!(loop_dir.join("take_001.wav").is_file());
-        assert!(loop_dir.join("main.f32").is_file());
-        assert!(loop_dir.join("main.wav").is_file());
-        assert!(rec_dir.join("takes").join("manifest.json").is_file());
-
-        // Off-thread Take .f32 preview streams into FakeAudioIo.
-        let before_frames = cap_io.playback_frames().len();
-        cap_ctrl
-            .start_take_preview("take_001".to_string())
-            .expect("start take preview");
-        wait_for(3_000, || cap_io.playback_frames().len() > before_frames);
-        cap_ctrl.stop_preview();
-
-        // Persistence rollback: replace metronome.json with a directory so atomic write fails.
-        let met_dir = rec_dir.join("metronome.json");
-        let _ = fs::remove_file(&met_dir);
-        fs::create_dir_all(&met_dir).expect("create blocking dir");
-        let prev_start = cap_ctrl.snapshot().selected_loop.unwrap().recording_start_s;
-        let save_err = cap_ctrl
-            .set_recording_start(0.75)
-            .expect_err("expected persistence error");
-        assert!(!save_err.is_empty());
-        assert!(
-            (cap_ctrl.snapshot().selected_loop.unwrap().recording_start_s - prev_start).abs()
-                < f64::EPSILON
+        assert_eq!(
+            fake_io.opened_sources(),
+            vec![CaptureSource::DryDiMono {
+                override_port: "override:capture_MONO".to_string(),
+            }]
+        );
+        assert_eq!(
+            fake_io.opened_playback_profiles(),
+            vec![PlaybackProfile::Standard]
         );
         assert!(
-            cap_ctrl
-                .snapshot()
+            ctrl.snapshot()
+                .status_text
+                .contains("2 completed takes saved")
+        );
+
+        let loop_dir = dir.path().join("takes").join("scene_01");
+        assert!(loop_dir.join("take_001.f32").is_file());
+        assert!(loop_dir.join("take_001.wav").is_file());
+        assert!(loop_dir.join("take_002.f32").is_file());
+        assert!(loop_dir.join("take_002.wav").is_file());
+        assert!(loop_dir.join("main.f32").is_file());
+        assert!(loop_dir.join("main.wav").is_file());
+        assert!(dir.path().join("takes").join("manifest.json").is_file());
+
+        let s1 = read_f32_le_file(&loop_dir.join("take_001.f32"));
+        let s2 = read_f32_le_file(&loop_dir.join("take_002.f32"));
+        assert_eq!(s1.len(), take_len);
+        assert_eq!(s2.len(), take_len);
+        assert!(s1.iter().all(|&v| (v - 0.25).abs() < 1e-6));
+        assert!(s2.iter().all(|&v| (v - 0.50).abs() < 1e-6));
+
+        // Select Main Take -> take_002, verify main.f32 updates, preview & delete.
+        ctrl.set_main_take("take_002".to_string())
+            .expect("set main take");
+        let main_samples = read_f32_le_file(&loop_dir.join("main.f32"));
+        assert!(main_samples.iter().all(|&v| (v - 0.50).abs() < 1e-6));
+
+        let before_frames = fake_io.playback_frames().len();
+        ctrl.start_take_preview("take_002".to_string())
+            .expect("start take preview");
+        wait_for(3_000, || fake_io.playback_frames().len() > before_frames);
+        ctrl.stop_preview();
+
+        ctrl.delete_take("take_001".to_string())
+            .expect("delete take_001");
+        assert_eq!(ctrl.snapshot().takes_summary.unwrap().takes.len(), 1);
+        assert!(!loop_dir.join("take_001.f32").exists());
+
+        ctrl.shutdown();
+    }
+
+    #[test]
+    fn e2e_save_error_propagation_for_metadata_and_take_writes() {
+        let dir = TempDirGuard::new("save-errors-e2e");
+        let (ctrl, fake_io, _settings) = setup_controller(
+            dir.path(),
+            "err-song",
+            6.0,
+            vec![
+                Marker {
+                    time: 0.0,
+                    scene: 1,
+                    label: "A".to_string(),
+                },
+                Marker {
+                    time: 3.0,
+                    scene: 2,
+                    label: "B".to_string(),
+                },
+            ],
+            &[("full", 110.0)],
+        );
+        wait_for(3_000, || ctrl.snapshot().layout.is_some());
+
+        // Block takes/scene_01 with a regular file so take saving fails during capture.
+        let takes_dir = dir.path().join("takes");
+        fs::create_dir_all(&takes_dir).expect("mkdir takes");
+        fs::write(takes_dir.join("scene_01"), b"blocker").expect("create blocker file");
+
+        let total_frames = ctrl.snapshot().layout.unwrap().total_frames;
+        fake_io.push_frames(vec![0.25f32; total_frames]);
+        fake_io.push_eof();
+        ctrl.start_capture(String::new()).expect("start capture");
+        wait_for(5_000, || {
+            !ctrl.snapshot().is_capturing && ctrl.snapshot().status_text.contains("failed to save")
+        });
+        assert!(
+            ctrl.snapshot().status_text.contains("Stopped (0 saved;"),
+            "status={}",
+            ctrl.snapshot().status_text
+        );
+        assert!(
+            ctrl.drain_events()
+                .iter()
+                .any(|e| matches!(e, RecordingControllerEvent::TakeSaveFailed))
+        );
+
+        // Block metronome.json with a directory so all metadata mutations fail and roll back.
+        let met_path = dir.path().join("metronome.json");
+        let _ = fs::remove_file(&met_path);
+        fs::create_dir_all(&met_path).expect("create blocking metronome.json dir");
+
+        let prev = ctrl.snapshot().selected_loop.unwrap();
+        assert!(ctrl.set_recording_start(0.75).is_err());
+        assert!(
+            ctrl.snapshot()
                 .status_text
                 .contains("Failed to save Recording Start")
         );
         assert!(
-            !cap_ctrl
-                .snapshot()
-                .status_text
-                .to_ascii_lowercase()
-                .contains("slot")
+            (ctrl.snapshot().selected_loop.unwrap().recording_start_s - prev.recording_start_s)
+                .abs()
+                < f64::EPSILON
         );
 
-        let prev_loop = cap_ctrl.snapshot().selected_loop.unwrap();
-        let prev_start_s = prev_loop.song_start_s.unwrap_or(0.0);
-        let prev_end = prev_start_s + prev_loop.duration_s;
-        let win_err = cap_ctrl
-            .update_window(prev_start_s, (prev_end - 0.5).max(0.5), 2.0)
-            .expect_err("expected window persistence error");
-        assert!(!win_err.is_empty());
-        let after_loop = cap_ctrl.snapshot().selected_loop.unwrap();
-        assert_eq!(after_loop.song_start_s, prev_loop.song_start_s);
-        assert!((after_loop.duration_s - prev_loop.duration_s).abs() < f64::EPSILON);
+        assert!(ctrl.set_bpm(155.0).is_err());
         assert!(
-            cap_ctrl
-                .snapshot()
+            ctrl.snapshot()
+                .status_text
+                .contains("Failed to save Recording Loop BPM")
+        );
+        assert!((ctrl.snapshot().selected_loop.unwrap().bpm - prev.bpm).abs() < f64::EPSILON);
+
+        assert!(ctrl.update_window(0.0, 2.5, 6.0).is_err());
+        assert!(
+            ctrl.snapshot()
                 .status_text
                 .contains("Failed to save Recording Loop window")
         );
 
-        // Two-loop session rollback for group_loops.
-        let grp_dir = dir.join("metronome.json");
-        let _ = fs::remove_file(&grp_dir);
-        fs::create_dir_all(&grp_dir).expect("create blocking dir for group");
+        assert!(ctrl.reset_defaults().is_err());
+        assert!(
+            ctrl.snapshot()
+                .status_text
+                .contains("Failed to reset Recording Loop defaults")
+        );
+
         let prev_scene_1 = ctrl.snapshot().loops[1].target_scene;
-        let grp_err = ctrl
-            .group_loops(1, 0)
-            .expect_err("expected group persistence error");
-        assert!(!grp_err.is_empty());
+        assert!(ctrl.group_loops(1, 0).is_err());
         assert_eq!(ctrl.snapshot().loops[1].target_scene, prev_scene_1);
         assert!(
             ctrl.snapshot()
                 .status_text
                 .contains("Failed to group Recording Loops")
         );
-        assert!(
-            !ctrl
-                .snapshot()
-                .status_text
-                .to_ascii_lowercase()
-                .contains("slot")
-        );
-
-        cap_ctrl.shutdown();
-        let _ = fs::remove_dir_all(&rec_dir);
 
         ctrl.shutdown();
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn e2e_generation_and_race_cancellation_discards_stale_decodes_and_close() {
+        let dir = TempDirGuard::new("gen-cancel-e2e");
+        let full_flac = dir.path().join("full.flac");
+        let nobass_flac = dir.path().join("no_bass.flac");
+        fs::write(&full_flac, b"fake").unwrap();
+        fs::write(&nobass_flac, b"fake").unwrap();
+
+        let inner = FakeAudioCodec::new();
+        inner.insert_stereo_track(&full_flac, make_sine_stereo(12.0, 110.0), SR);
+        inner.insert_stereo_track(&nobass_flac, make_sine_stereo(12.0, 220.0), SR);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let gated = Arc::new(GatedCodec {
+            inner,
+            gate_path: full_flac.clone(),
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+        });
+
+        let fake_io = Arc::new(FakeAudioIo::ready_bias());
+        let ctrl = RecordingController::with_audio_io_and_codec(
+            fake_io.clone(),
+            fake_io,
+            Arc::new(AudioMixSettings::default()),
+            None,
+            gated,
+        );
+
+        let mut mix_paths = BTreeMap::new();
+        mix_paths.insert("full".to_string(), full_flac);
+        mix_paths.insert("no_bass".to_string(), nobass_flac);
+
+        ctrl.open_song(OpenSongRecordingRequest {
+            seed: sample_seed(dir.path()),
+            mix_paths,
+            mix_mode: "full".to_string(),
+        })
+        .expect("open song");
+
+        // Wait until decode of "full" is blocked inside GatedCodec.
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("full decode should start");
+
+        // Switch to "no_bass" + loop 1 while "full" is still in flight.
+        ctrl.set_mix_mode("no_bass".to_string());
+        ctrl.select_loop(1, false).expect("select loop 1");
+        wait_for(3_000, || {
+            let s = ctrl.snapshot();
+            s.selected_loop_idx == 1 && !s.is_decoding && s.layout.is_some()
+        });
+
+        // Release stale "full" decode and verify active state stays on "no_bass" loop 1.
+        let _ = release_tx.send(());
+        thread::sleep(Duration::from_millis(80));
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.active_mix_mode, "no_bass");
+        assert_eq!(snap.selected_loop_idx, 1);
+        assert!(snap.layout.is_some());
+
+        // Missing take returns explicit error.
+        assert!(ctrl.start_take_preview("missing".to_string()).is_err());
+
+        // close_session resets state cleanly.
+        ctrl.close_session();
+        let closed = ctrl.snapshot();
+        assert!(closed.slug.is_none());
+        assert!(closed.layout.is_none());
+        assert!(!closed.is_decoding);
+        assert!(!closed.is_capturing);
+
+        ctrl.shutdown();
     }
 
     #[test]
     fn injected_non_flac_window_decoder_is_invoked_and_errors_surface() {
-        let dir = tmp_dir("injected-decoder");
-        let full_m4a = dir.join("full.m4a");
+        let dir = TempDirGuard::new("injected-decoder");
+        let full_m4a = dir.path().join("full.m4a");
         fs::write(&full_m4a, b"fake-m4a").expect("write fake m4a");
 
         let codec = FakeAudioCodec::new();
@@ -1953,7 +3205,7 @@ mod tests {
         let mut mix_paths = BTreeMap::new();
         mix_paths.insert("full".to_string(), full_m4a.clone());
         ctrl.open_song(OpenSongRecordingRequest {
-            seed: sample_seed(&dir),
+            seed: sample_seed(dir.path()),
             mix_paths: mix_paths.clone(),
             mix_mode: "full".to_string(),
         })
@@ -1980,7 +3232,7 @@ mod tests {
         );
         err_ctrl
             .open_song(OpenSongRecordingRequest {
-                seed: sample_seed(&dir),
+                seed: sample_seed(dir.path()),
                 mix_paths,
                 mix_mode: "full".to_string(),
             })
@@ -1998,6 +3250,5 @@ mod tests {
                 .any(|e| matches!(e, RecordingControllerEvent::Error))
         );
         err_ctrl.shutdown();
-        let _ = fs::remove_dir_all(&dir);
     }
 }
