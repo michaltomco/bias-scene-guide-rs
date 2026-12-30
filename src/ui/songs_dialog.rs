@@ -965,6 +965,9 @@ pub(super) fn refresh_songs_add_btn(a: &App) {
     if let Some(ref btn) = a.songs_add_btn {
         kit::set_state(btn, kit::UiState::Active, running);
     }
+    if let Some(ref icon) = a.songs_add_icon {
+        icon.set_active(running);
+    }
 }
 
 pub(super) fn sync_app_after_preset_set_change(

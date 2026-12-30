@@ -38,6 +38,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,10 @@ def run(cmd: list[str], cwd: Path | None = None) -> None:
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
+def _handle_sigterm(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
 def emit_progress(enabled: bool, pct: float, label: str) -> None:
     if enabled:
         print(f"@@PROGRESS {pct:.3f} {label}", flush=True)
@@ -167,19 +172,36 @@ def write_flac_16(path: Path, data: np.ndarray, sr: int = SAMPLE_RATE) -> dict:
 
 
 def load_full_audio(src_file: Path, tmp_root: Path) -> np.ndarray:
-    info = sf.info(str(src_file))
-    if info.samplerate == SAMPLE_RATE and info.channels == 2:
-        full_data, _ = sf.read(str(src_file), dtype="float32", always_2d=True)
-    else:
+    soundfile_err = getattr(sf, "SoundFileError", RuntimeError)
+    info = None
+    try:
+        info = sf.info(str(src_file))
+    except soundfile_err as exc:
+        print(f"soundfile could not inspect {src_file.name} ({exc}); decoding via ffmpeg", flush=True)
+
+    full_data = None
+    if info is not None and info.samplerate == SAMPLE_RATE and info.channels == 2:
+        try:
+            full_data, _ = sf.read(str(src_file), dtype="float32", always_2d=True)
+        except soundfile_err as exc:
+            print(f"soundfile could not read {src_file.name} ({exc}); decoding via ffmpeg", flush=True)
+
+    if full_data is None:
         conv = tmp_root / "_decoded_48k.wav"
-        run([
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
-            "-i", str(src_file),
-            "-ar", str(SAMPLE_RATE), "-ac", "2", "-c:a", "pcm_f32le",
-            str(conv),
-        ])
-        full_data, _ = sf.read(str(conv), dtype="float32", always_2d=True)
-        conv.unlink(missing_ok=True)
+        try:
+            run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+                "-i", str(src_file), "-vn",
+                "-ar", str(SAMPLE_RATE), "-ac", "2", "-c:a", "pcm_f32le",
+                str(conv),
+            ])
+            full_data, _ = sf.read(str(conv), dtype="float32", always_2d=True)
+        finally:
+            conv.unlink(missing_ok=True)
+
+    if len(full_data) == 0:
+        raise RuntimeError(f"Decoded audio is empty: {src_file}")
+
     pk = peak_val(full_data)
     if pk > 0.999:
         print(f"Scaling full input down from peak {dbfs(pk):.2f} dBFS to -0.30 dBFS for unity-gain separation", flush=True)
@@ -315,6 +337,7 @@ def main() -> int:
     ap.add_argument("--keep-tmp", action="store_true", help="Keep temporary working directory")
     args = ap.parse_args()
     _load_audio_deps()
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
     t0 = time.time()
     song_dir = args.out_dir / args.slug
@@ -334,7 +357,10 @@ def main() -> int:
             url = args.url if args.url.startswith("http") else f"https://www.youtube.com/watch?v={args.url}"
             dl_tmpl = str(tmp_root / "src.%(ext)s")
             run(["yt-dlp", "-f", "bestaudio", "--no-playlist", "-o", dl_tmpl, url])
-            srcs = [p for p in tmp_root.glob("src.*") if p.is_file()]
+            srcs = [
+                p for p in tmp_root.glob("src.*")
+                if p.is_file() and p.suffix not in (".part", ".ytdl")
+            ]
             if not srcs:
                 raise SystemExit("yt-dlp did not produce an audio file")
             src_file = srcs[0]

@@ -58,6 +58,9 @@ pub fn icon_btn(
         18
     };
     let icon_view = IconView::new(icon, size, &ctx.registry);
+    if variant == ButtonVariant::Primary {
+        icon_view.set_active(true);
+    }
     button.set_child(Some(&icon_view.area));
     ctx.register_help(&button, help);
     IconButton {
@@ -66,17 +69,24 @@ pub fn icon_btn(
     }
 }
 
-fn button_content(label: Option<&str>, icon: Option<UiIcon>, ctx: &UiKitContext) -> GtkBox {
+fn button_content(
+    label: Option<&str>,
+    icon: Option<UiIcon>,
+    active_icon: bool,
+    ctx: &UiKitContext,
+) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.set_halign(Align::Center);
     row.set_valign(Align::Center);
     if let Some(ic) = icon {
         let iv = IconView::new(ic, 16, &ctx.registry);
+        if active_icon {
+            iv.set_active(true);
+        }
         row.append(&iv.area);
     }
     if let Some(text) = label {
         let lbl = Label::new(Some(text));
-        add_class(&lbl, UiClass::TextBody);
         row.append(&lbl);
     }
     row
@@ -116,11 +126,16 @@ pub fn action_btn(
 ) -> Button {
     let button = Button::new();
     add_class(&button, variant.ui_class());
+    let active_icon = variant == ButtonVariant::Primary;
     if let Some(ic) = icon {
-        button.set_child(Some(&button_content(Some(label), Some(ic), ctx)));
+        button.set_child(Some(&button_content(
+            Some(label),
+            Some(ic),
+            active_icon,
+            ctx,
+        )));
     } else {
         let lbl = Label::new(Some(label));
-        add_class(&lbl, UiClass::TextBody);
         button.set_child(Some(&lbl));
     }
     if let Some(spec) = help {
@@ -140,8 +155,9 @@ pub fn toggle_btn(
 ) -> ToggleButton {
     let button = ToggleButton::new();
     add_class(&button, variant.ui_class());
+    let active_icon = variant == ButtonVariant::Primary;
     if let Some(ic) = icon {
-        button.set_child(Some(&button_content(label, Some(ic), ctx)));
+        button.set_child(Some(&button_content(label, Some(ic), active_icon, ctx)));
     } else if let Some(text) = label {
         let lbl = Label::new(Some(text));
         button.set_child(Some(&lbl));
@@ -155,11 +171,15 @@ pub fn toggle_btn(
 fn reset_confirm_ui(
     button: &Button,
     label: &Label,
+    icon: Option<&IconView>,
     confirming: &Cell<bool>,
     idle_label: &str,
 ) -> bool {
     let was_confirming = confirming.replace(false);
     label.set_text(idle_label);
+    if let Some(iv) = icon {
+        iv.set_active(false);
+    }
     set_state(button, UiState::Confirming, false);
     set_state(button, UiState::Danger, false);
     was_confirming
@@ -173,6 +193,7 @@ pub struct ConfirmButton {
     confirming: Rc<Cell<bool>>,
     timer: Rc<RefCell<Option<SourceId>>>,
     label: Label,
+    icon: Option<IconView>,
     idle_label: Rc<str>,
 }
 
@@ -186,6 +207,7 @@ impl ConfirmButton {
             reset_confirm_ui(
                 &self.button,
                 &self.label,
+                self.icon.as_ref(),
                 &self.confirming,
                 &self.idle_label,
             );
@@ -208,10 +230,11 @@ pub fn confirm_btn(
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.set_halign(Align::Center);
     row.set_valign(Align::Center);
-    if let Some(ic) = icon {
+    let icon_view = icon.map(|ic| {
         let iv = IconView::new(ic, 16, &ctx.registry);
         row.append(&iv.area);
-    }
+        iv
+    });
     row.append(&label);
     button.set_child(Some(&row));
 
@@ -227,6 +250,7 @@ pub fn confirm_btn(
 
     let c_btn = button.clone();
     let c_lbl = label.clone();
+    let c_icon = icon_view.clone();
     let c_state = confirming.clone();
     let c_timer = timer.clone();
     let c_idle = idle.clone();
@@ -238,22 +262,26 @@ pub fn confirm_btn(
             if let Some(id) = c_timer.borrow_mut().take() {
                 id.remove();
             }
-            reset_confirm_ui(&c_btn, &c_lbl, &c_state, &c_idle);
+            reset_confirm_ui(&c_btn, &c_lbl, c_icon.as_ref(), &c_state, &c_idle);
             c_cb();
         } else {
             c_state.set(true);
             c_lbl.set_text(&c_confirm);
+            if let Some(ref iv) = c_icon {
+                iv.set_active(true);
+            }
             set_state(&c_btn, UiState::Confirming, true);
             set_state(&c_btn, UiState::Danger, true);
             let t_btn = c_btn.clone();
             let t_lbl = c_lbl.clone();
+            let t_icon = c_icon.clone();
             let t_state = c_state.clone();
             let t_slot = c_timer.clone();
             let t_idle = c_idle.clone();
             let id =
                 glib::timeout_add_local_once(Duration::from_millis(CONFIRM_REVERT_MS), move || {
                     t_slot.borrow_mut().take();
-                    reset_confirm_ui(&t_btn, &t_lbl, &t_state, &t_idle);
+                    reset_confirm_ui(&t_btn, &t_lbl, t_icon.as_ref(), &t_state, &t_idle);
                 });
             if let Some(prev) = c_timer.borrow_mut().replace(id) {
                 prev.remove();
@@ -266,6 +294,7 @@ pub fn confirm_btn(
         confirming,
         timer,
         label,
+        icon: icon_view,
         idle_label: idle,
     }
 }
@@ -503,6 +532,84 @@ mod tests {
                 &ctx,
             );
             assert!(!set_button_label(&icon_only.button, "Ignored"));
+        });
+    }
+
+    fn find_btn_label(button: &impl IsA<Button>) -> Option<Label> {
+        let child = button.child()?;
+        if let Ok(lbl) = child.clone().downcast::<Label>() {
+            return Some(lbl);
+        }
+        if let Ok(bx) = child.downcast::<GtkBox>() {
+            let mut cur = bx.first_child();
+            while let Some(w) = cur {
+                if let Ok(lbl) = w.clone().downcast::<Label>() {
+                    return Some(lbl);
+                }
+                cur = w.next_sibling();
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn action_btn_labels_do_not_force_text_body_class() {
+        with_gtk_thread(|| {
+            let ctx = UiKitContext::new(ThemeRegistry::new(ThemePalette::dark()));
+            for variant in [
+                ButtonVariant::Primary,
+                ButtonVariant::Pill,
+                ButtonVariant::Ghost,
+                ButtonVariant::Danger,
+                ButtonVariant::Action,
+            ] {
+                let plain = action_btn("Label", None, variant, None, &ctx);
+                let lbl = find_btn_label(&plain).expect("plain button label");
+                assert!(
+                    !lbl.has_css_class("text-body"),
+                    "{variant:?} plain button label must inherit button CSS color/font"
+                );
+
+                let with_icon = action_btn("Label", Some(UiIcon::Plus), variant, None, &ctx);
+                let lbl = find_btn_label(&with_icon).expect("icon button label");
+                assert!(
+                    !lbl.has_css_class("text-body"),
+                    "{variant:?} icon button label must inherit button CSS color/font"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn icon_btn_marks_primary_icon_active_only() {
+        with_gtk_thread(|| {
+            let ctx = UiKitContext::new(ThemeRegistry::new(ThemePalette::dark()));
+            let help = HelpSpec {
+                title: "Action",
+                shortcut: None,
+                body: None,
+            };
+            let primary = icon_btn(UiIcon::Plus, ButtonVariant::Primary, help, &ctx);
+            assert!(primary.icon.is_active());
+
+            let flat = icon_btn(UiIcon::Plus, ButtonVariant::FlatIcon, help, &ctx);
+            assert!(!flat.icon.is_active());
+        });
+    }
+
+    #[test]
+    fn confirm_btn_toggles_icon_active_state() {
+        with_gtk_thread(|| {
+            let ctx = UiKitContext::new(ThemeRegistry::new(ThemePalette::dark()));
+            let cb = confirm_btn("Delete", "Confirm?", Some(UiIcon::Trash), None, &ctx, || {});
+            let iv = cb.icon.as_ref().expect("confirm icon");
+            assert!(!iv.is_active());
+
+            cb.button.emit_clicked();
+            assert!(iv.is_active());
+
+            cb.cancel();
+            assert!(!iv.is_active());
         });
     }
 }

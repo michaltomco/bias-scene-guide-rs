@@ -446,6 +446,7 @@ pub struct App {
     songs_link_box: Option<gtk4::Box>,
     songs_add_btn: Option<Button>,
     songs_add_lbl: Option<Label>,
+    songs_add_icon: Option<kit::IconView>,
     playlists_tab: PlaylistsTabState,
     routines: RoutinesUiState,
     stem_runner: StemRunner,
@@ -657,6 +658,7 @@ struct StemDialogWidgets {
     root: gtk4::Box,
     mode: Rc<Cell<StemSourceMode>>,
     quality: Rc<Cell<StemQuality>>,
+    resep_slug: Rc<RefCell<Option<String>>>,
     slug_manual: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     details_open: Rc<Cell<bool>>,
@@ -2343,7 +2345,6 @@ fn render_song_info(
     songs_add_row.set_valign(Align::Center);
     let songs_add_icon = kit::IconView::new(icons::UiIcon::Plus, 14, &ctx.registry);
     let songs_add_lbl = Label::new(Some("Add Song"));
-    kit::add_class(&songs_add_lbl, kit::UiClass::TextBody);
     songs_add_row.append(&songs_add_icon.area);
     songs_add_row.append(&songs_add_lbl);
     songs_add_btn.set_child(Some(&songs_add_row));
@@ -2460,6 +2461,7 @@ fn render_song_info(
         a.songs_link_box = Some(songs_link_box);
         a.songs_add_btn = Some(songs_add_btn);
         a.songs_add_lbl = Some(songs_add_lbl);
+        a.songs_add_icon = Some(songs_add_icon);
         a.repertoire_ui = RepertoireUiWidgets {
             tab_catalog_btn: Some(rep_tab_catalog_btn),
             tab_parts_btn: Some(rep_tab_parts_btn),

@@ -1,14 +1,31 @@
 import json
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 STEMS_DIR = Path(__file__).resolve().parent
 if str(STEMS_DIR) not in sys.path:
     sys.path.insert(0, str(STEMS_DIR))
 
-from separate_song import register_song
+import separate_song
+from separate_song import _handle_sigterm, load_full_audio, register_song
+
+
+def _has_real_audio_deps() -> bool:
+    if shutil.which("ffmpeg") is None:
+        return False
+    try:
+        import numpy  # noqa: F401
+        import soundfile  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 class TestRegisterSongSchema(unittest.TestCase):
@@ -130,6 +147,140 @@ class TestRegisterSongSchema(unittest.TestCase):
             self.assertEqual(song["tracks"], self._expected_tracks("fresh-song"))
             self.assertEqual(song["timelines"], {"bass": [], "guitar": []})
             self.assertNotIn("timeline", song)
+
+
+class TestLoadFullAudioAndSignals(unittest.TestCase):
+    def _make_fake_sf(self, info_side_effect=None, info_value=None, read_side_effect=None):
+        class FakeSoundFileError(RuntimeError):
+            pass
+
+        class FakeLibsndfileError(FakeSoundFileError):
+            pass
+
+        fake_data = [0.0] * 16
+        sf = types.SimpleNamespace(
+            SoundFileError=FakeSoundFileError,
+            LibsndfileError=FakeLibsndfileError,
+            info=mock.Mock(side_effect=info_side_effect, return_value=info_value),
+            read=mock.Mock(side_effect=read_side_effect, return_value=(fake_data, 48000)),
+        )
+        return sf, FakeLibsndfileError, fake_data
+
+    def test_direct_48k_stereo_skips_ffmpeg(self) -> None:
+        info = types.SimpleNamespace(samplerate=48000, channels=2)
+        sf, _, fake_data = self._make_fake_sf(info_value=info)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(separate_song, "sf", sf),
+            mock.patch.object(separate_song, "run") as run_mock,
+            mock.patch.object(separate_song, "peak_val", return_value=0.5),
+        ):
+            out = load_full_audio(Path(tmp) / "ok.flac", Path(tmp))
+            self.assertIs(out, fake_data)
+            run_mock.assert_not_called()
+            sf.read.assert_called_once()
+
+    def test_info_libsndfile_error_falls_back_to_ffmpeg_and_cleans_up(self) -> None:
+        sf, libsnd_err, fake_data = self._make_fake_sf()
+        sf.info.side_effect = libsnd_err("Format not recognised")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            conv = tmp_root / "_decoded_48k.wav"
+
+            def fake_run(cmd):
+                conv.write_bytes(b"wav")
+
+            with (
+                mock.patch.object(separate_song, "sf", sf),
+                mock.patch.object(separate_song, "run", side_effect=fake_run) as run_mock,
+                mock.patch.object(separate_song, "peak_val", return_value=0.5),
+            ):
+                out = load_full_audio(tmp_root / "src.webm", tmp_root)
+                self.assertIs(out, fake_data)
+                cmd = run_mock.call_args.args[0]
+                self.assertEqual(cmd[0], "ffmpeg")
+                self.assertIn("-vn", cmd)
+                self.assertIn("-ar", cmd)
+                self.assertIn("48000", cmd)
+                self.assertIn("-ac", cmd)
+                self.assertIn("2", cmd)
+                self.assertIn("pcm_f32le", cmd)
+                self.assertFalse(conv.exists())
+
+    def test_non_48k_or_mono_falls_back_to_ffmpeg_and_cleans_up(self) -> None:
+        info = types.SimpleNamespace(samplerate=44100, channels=1)
+        sf, _, fake_data = self._make_fake_sf(info_value=info)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            conv = tmp_root / "_decoded_48k.wav"
+
+            def fake_run(cmd):
+                conv.write_bytes(b"wav")
+
+            with (
+                mock.patch.object(separate_song, "sf", sf),
+                mock.patch.object(separate_song, "run", side_effect=fake_run) as run_mock,
+                mock.patch.object(separate_song, "peak_val", return_value=0.5),
+            ):
+                out = load_full_audio(tmp_root / "mono.wav", tmp_root)
+                self.assertIs(out, fake_data)
+                run_mock.assert_called_once()
+                self.assertFalse(conv.exists())
+
+    def test_read_libsndfile_error_falls_back_to_ffmpeg(self) -> None:
+        info = types.SimpleNamespace(samplerate=48000, channels=2)
+        sf, libsnd_err, fake_data = self._make_fake_sf(info_value=info)
+        sf.read.side_effect = [libsnd_err("Corrupt header"), (fake_data, 48000)]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            conv = tmp_root / "_decoded_48k.wav"
+
+            def fake_run(cmd):
+                conv.write_bytes(b"wav")
+
+            with (
+                mock.patch.object(separate_song, "sf", sf),
+                mock.patch.object(separate_song, "run", side_effect=fake_run) as run_mock,
+                mock.patch.object(separate_song, "peak_val", return_value=0.5),
+            ):
+                out = load_full_audio(tmp_root / "bad.flac", tmp_root)
+                self.assertIs(out, fake_data)
+                run_mock.assert_called_once()
+                self.assertFalse(conv.exists())
+
+    def test_handle_sigterm_raises_system_exit(self) -> None:
+        with self.assertRaises(SystemExit) as ctx:
+            _handle_sigterm(signal.SIGTERM, None)
+        self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+
+    @unittest.skipUnless(_has_real_audio_deps(), "requires soundfile, numpy, and ffmpeg")
+    def test_real_webm_opus_decode_via_ffmpeg(self) -> None:
+        import numpy as real_np
+        import soundfile as real_sf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            webm = tmp_root / "src.webm"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=0.2",
+                    "-ac", "2", "-c:a", "libopus",
+                    str(webm),
+                ],
+                check=True,
+            )
+            with (
+                mock.patch.object(separate_song, "sf", real_sf),
+                mock.patch.object(separate_song, "np", real_np),
+            ):
+                data = load_full_audio(webm, tmp_root)
+            self.assertEqual(data.ndim, 2)
+            self.assertEqual(data.shape[1], 2)
+            self.assertGreater(data.shape[0], 0)
+            self.assertEqual(data.dtype, real_np.float32)
+            self.assertTrue(real_np.all(real_np.isfinite(data)))
+            self.assertFalse((tmp_root / "_decoded_48k.wav").exists())
 
 
 if __name__ == "__main__":

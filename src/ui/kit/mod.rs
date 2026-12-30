@@ -179,6 +179,11 @@ impl IconView {
             self.area.queue_draw();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.get()
+    }
 }
 
 #[cfg(test)]

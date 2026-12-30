@@ -215,6 +215,7 @@ pub fn run(
         songs_link_box: None,
         songs_add_btn: None,
         songs_add_lbl: None,
+        songs_add_icon: None,
         playlists_tab: PlaylistsTabState::new(),
         routines: RoutinesUiState::new(prefs.last_routine_id.clone(), prefs.routine_cue_chime),
         stem_runner: StemRunner::new(),

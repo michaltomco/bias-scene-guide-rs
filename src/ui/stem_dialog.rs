@@ -1,5 +1,32 @@
 use super::*;
 
+fn auto_slug_on_title_change(
+    mode: StemSourceMode,
+    slug_manual: bool,
+    title: &str,
+) -> Option<String> {
+    if slug_manual || mode == StemSourceMode::Reseparate {
+        None
+    } else {
+        Some(stems::slugify(title))
+    }
+}
+
+fn auto_slug_on_mode_change(
+    target: StemSourceMode,
+    slug_manual: bool,
+    title: &str,
+    resep_slug: Option<&str>,
+) -> Option<String> {
+    if slug_manual {
+        return None;
+    }
+    match target {
+        StemSourceMode::Reseparate => resep_slug.map(str::to_string),
+        StemSourceMode::Url | StemSourceMode::LocalFile => Some(stems::slugify(title)),
+    }
+}
+
 pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option<&str>) {
     let mode = d.mode.get();
     d.mode_seg.set_active(mode);
@@ -74,6 +101,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
 
     let mode = Rc::new(Cell::new(StemSourceMode::Url));
     let quality = Rc::new(Cell::new(StemQuality::Sota));
+    let resep_slug: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let slug_manual = Rc::new(Cell::new(false));
     let syncing = Rc::new(Cell::new(false));
     let details_open = Rc::new(Cell::new(false));
@@ -138,7 +166,19 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         move |target| {
             mode_for_cb.set(target);
             if let Some(ref dw) = *dw_mode_cb.borrow() {
-                sync_stem_dialog_mode(dw, None);
+                let saved_resep = dw.resep_slug.borrow().clone();
+                let next_slug = auto_slug_on_mode_change(
+                    target,
+                    dw.slug_manual.get(),
+                    &dw.title_entry.text(),
+                    saved_resep.as_deref(),
+                );
+                if let Some(ref slug) = next_slug {
+                    dw.syncing.set(true);
+                    dw.slug_entry.set_text(slug);
+                    dw.syncing.set(false);
+                }
+                sync_stem_dialog_mode(dw, next_slug.as_deref());
             }
         },
     );
@@ -226,7 +266,6 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     let details_toggle_row = gtk4::Box::new(Orientation::Horizontal, 4);
     let details_chev = kit::IconView::new(icons::UiIcon::ChevronRight, 14, &ctx.registry);
     let details_lbl = Label::new(Some("Details"));
-    kit::add_class(&details_lbl, kit::UiClass::TextBody);
     details_toggle_row.append(&details_chev.area);
     details_toggle_row.append(&details_lbl);
     details_toggle_btn.set_child(Some(&details_toggle_row));
@@ -296,6 +335,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         root,
         mode,
         quality,
+        resep_slug,
         slug_manual,
         syncing,
         details_open,
@@ -357,15 +397,18 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     {
         let dw_c = dw.clone();
         dw.title_entry.connect_changed(move |e| {
-            if dw_c.syncing.get() || dw_c.slug_manual.get() {
+            if dw_c.syncing.get() {
                 return;
             }
-            let slug = stems::slugify(&e.text());
-            dw_c.syncing.set(true);
-            dw_c.slug_entry.set_text(&slug);
-            dw_c.syncing.set(false);
-            if dw_c.mode.get() == StemSourceMode::Reseparate {
-                sync_stem_dialog_mode(&dw_c, Some(&slug));
+            if let Some(slug) =
+                auto_slug_on_title_change(dw_c.mode.get(), dw_c.slug_manual.get(), &e.text())
+            {
+                dw_c.syncing.set(true);
+                dw_c.slug_entry.set_text(&slug);
+                dw_c.syncing.set(false);
+                if dw_c.mode.get() == StemSourceMode::Reseparate {
+                    sync_stem_dialog_mode(&dw_c, Some(&slug));
+                }
             }
         });
     }
@@ -391,9 +434,9 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             let dialog = FileDialog::builder().title("Choose Audio File").build();
             let filter = FileFilter::new();
             filter.set_name(Some(
-                "Audio (*.flac, *.wav, *.mp3, *.m4a, *.ogg, *.opus, *.aac)",
+                "Audio (*.flac, *.wav, *.mp3, *.m4a, *.ogg, *.opus, *.aac, *.webm)",
             ));
-            for ext in ["flac", "wav", "mp3", "m4a", "ogg", "opus", "aac"] {
+            for ext in ["flac", "wav", "mp3", "m4a", "ogg", "opus", "aac", "webm"] {
                 filter.add_pattern(&format!("*.{ext}"));
                 filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
             }
@@ -542,12 +585,14 @@ pub(super) fn open_stem_dialog(
     if !running {
         dw.syncing.set(true);
         if let Some((slug, title)) = reseparate_target {
+            *dw.resep_slug.borrow_mut() = Some(slug.clone());
             dw.mode.set(StemSourceMode::Reseparate);
             dw.title_entry.set_text(&title);
             dw.slug_entry.set_text(&slug);
-            dw.slug_manual.set(true);
+            dw.slug_manual.set(false);
             sync_stem_dialog_mode(&dw, Some(&slug));
         } else {
+            *dw.resep_slug.borrow_mut() = None;
             dw.mode.set(StemSourceMode::Url);
             dw.src_entry.set_text("");
             dw.title_entry.set_text("");
@@ -658,5 +703,78 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 load_song_by_slug_into_app(app, &slug);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reseparate_title_change_keeps_target_slug() {
+        assert_eq!(
+            auto_slug_on_title_change(StemSourceMode::Reseparate, false, "Tool - Pneuma Remix"),
+            None
+        );
+    }
+
+    #[test]
+    fn switching_from_reseparate_to_url_or_local_rederives_slug() {
+        assert_eq!(
+            auto_slug_on_mode_change(StemSourceMode::Url, false, "Tool - Pneuma", Some("pneuma")),
+            Some("tool-pneuma".to_string())
+        );
+        assert_eq!(
+            auto_slug_on_mode_change(
+                StemSourceMode::LocalFile,
+                false,
+                "Tool - Pneuma",
+                Some("pneuma")
+            ),
+            Some("tool-pneuma".to_string())
+        );
+        assert_eq!(
+            auto_slug_on_title_change(StemSourceMode::Url, false, "Avril Lavigne - I'm With You"),
+            Some("avril-lavigne-i-m-with-you".to_string())
+        );
+    }
+
+    #[test]
+    fn switching_back_to_reseparate_restores_resep_slug() {
+        assert_eq!(
+            auto_slug_on_mode_change(
+                StemSourceMode::Reseparate,
+                false,
+                "Avril Lavigne - I'm With You",
+                Some("pneuma")
+            ),
+            Some("pneuma".to_string())
+        );
+    }
+
+    #[test]
+    fn manual_slug_preserved_across_title_and_mode_changes() {
+        assert_eq!(
+            auto_slug_on_title_change(StemSourceMode::Url, true, "New Song"),
+            None
+        );
+        for mode in [
+            StemSourceMode::Url,
+            StemSourceMode::LocalFile,
+            StemSourceMode::Reseparate,
+        ] {
+            assert_eq!(
+                auto_slug_on_mode_change(mode, true, "New Song", Some("pneuma")),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_dialog_switching_to_reseparate_keeps_auto_slug() {
+        assert_eq!(
+            auto_slug_on_mode_change(StemSourceMode::Reseparate, false, "My Song", None),
+            None
+        );
     }
 }
