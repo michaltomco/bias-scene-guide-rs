@@ -198,7 +198,6 @@ mod snapshots {
 
     fn snapshots_dir() -> PathBuf {
         let base = std::env::var_os("MAPLE_CAPTURE_OUT_DIR")
-            .or_else(|| std::env::var_os("FRETLINE_CAPTURE_OUT_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
