@@ -16,13 +16,13 @@ fn mix_icon_spec(mk: &str) -> (MixIconKind, bool, &'static str) {
     }
 }
 
-fn metronome_sound_label(sound: rec_audio::MetronomeSound) -> &'static str {
+fn metronome_sound_label(sound: click_audio::MetronomeSound) -> &'static str {
     match sound {
-        rec_audio::MetronomeSound::Woodblock => "Woodblock Click",
-        rec_audio::MetronomeSound::Rimshot => "Rimshot Click",
-        rec_audio::MetronomeSound::Digital => "Digital Beep",
-        rec_audio::MetronomeSound::Cowbell => "Cowbell Click",
-        rec_audio::MetronomeSound::HiHat => "Hi-Hat Click",
+        click_audio::MetronomeSound::Woodblock => "Woodblock Click",
+        click_audio::MetronomeSound::Rimshot => "Rimshot Click",
+        click_audio::MetronomeSound::Digital => "Digital Beep",
+        click_audio::MetronomeSound::Cowbell => "Cowbell Click",
+        click_audio::MetronomeSound::HiHat => "Hi-Hat Click",
     }
 }
 
@@ -68,7 +68,7 @@ type CompactOverflowWidgets = (
     (Button, DrawingArea),
     Scale,
     Label,
-    Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
+    Vec<(click_audio::MetronomeSound, Button, DrawingArea)>,
 );
 
 fn build_compact_overflow_popover(
@@ -292,7 +292,7 @@ fn build_compact_overflow_popover(
     met_sounds.set_halign(Align::Center);
     let init_ov_sound = app.borrow().metronome_sound;
     let mut met_sound_btns = Vec::new();
-    for &sound in rec_audio::MetronomeSound::ALL {
+    for &sound in click_audio::MetronomeSound::ALL {
         let sb = Button::new();
         kit::add_class(&sb, kit::UiClass::MixBtn);
         sb.set_focusable(false);
@@ -1313,7 +1313,7 @@ pub(super) fn build_player(
     metro_presets_box.set_halign(Align::Center);
     let init_metro_sound = app.borrow().metronome_sound;
     let mut metro_preset_btns = Vec::new();
-    for &sound in rec_audio::MetronomeSound::ALL {
+    for &sound in click_audio::MetronomeSound::ALL {
         let btn = Button::new();
         kit::add_class(&btn, kit::UiClass::MixBtn);
         btn.set_focusable(false);

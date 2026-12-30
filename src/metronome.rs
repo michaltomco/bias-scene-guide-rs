@@ -1,10 +1,13 @@
 use crate::audio_codec::{AudioCodec, AudioDecodeSpec, STREAM_CHUNK_FRAMES};
 use crate::audio_io::{AudioPlayback, PlatformAudioIo, PlaybackProfile};
 use crate::audio_settings::{AudioMixSettings, pct_to_click_gain};
+use crate::click_audio::{
+    ACCENT_BEAT_GAIN, ClickMixer, MetronomeSound, REGULAR_BEAT_GAIN, SAMPLE_RATE as SR,
+    SOFT_CLAMP_LIMIT, make_click,
+};
 use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::gp_parser::{PlaybackSlot, TabScore};
 use crate::mpv::MpvPlayer;
-use crate::rec_audio::{MetronomeSound, SR, make_click};
 use crate::song_catalog::{LoopCoord, SavedLoop};
 use crate::util::fmt_time;
 use std::collections::BTreeMap;
@@ -998,13 +1001,6 @@ pub struct PlayMetronome {
     state: Arc<Mutex<MetroState>>,
 }
 
-#[derive(Clone, Copy)]
-struct ClickVoice {
-    sound_idx: usize,
-    accent: bool,
-    pos: isize,
-}
-
 impl PlayMetronome {
     pub fn new(player: MpvPlayer, audio_settings: Arc<AudioMixSettings>) -> Self {
         Self::with_audio_io(player, audio_settings, Arc::new(PlatformAudioIo::new()))
@@ -1235,11 +1231,7 @@ impl PlayMetronome {
                     }
                 };
 
-            let click_bank: Vec<(Vec<f32>, Vec<f32>)> = MetronomeSound::ALL
-                .iter()
-                .map(|&s| (make_click(s, true, 0.68), make_click(s, false, 0.58)))
-                .collect();
-            let mut voices: Vec<ClickVoice> = Vec::new();
+            let mut click_mixer = ClickMixer::new();
             let mut stream_pos: Option<f64> = None;
             let mut clock_rate = 1.0f64;
             let mut seen_ci_gen: Option<u64> = None;
@@ -1258,14 +1250,13 @@ impl PlayMetronome {
 
                 if let Some((ci_gen, plan, silent_elapsed)) = ci_opt {
                     if seen_ci_gen != Some(ci_gen) {
-                        voices.clear();
+                        click_mixer.clear();
                         stream_pos = None;
                         clock_rate = 1.0;
                         seen_ci_gen = Some(ci_gen);
                     }
 
-                    let cur_sound_idx = (audio_settings.metronome_sound().as_u8() as usize)
-                        .min(click_bank.len().saturating_sub(1));
+                    let cur_sound = audio_settings.metronome_sound();
 
                     if plan.mode == LoopCountInMode::Silent {
                         let speed = crate::mpv::clamp_speed(player.speed());
@@ -1278,13 +1269,12 @@ impl PlayMetronome {
                             active_beats,
                             win_start,
                             win_end,
-                            cur_sound_idx,
-                            &mut voices,
+                            cur_sound,
+                            &mut click_mixer,
                         );
 
                         render_metro_chunk(
-                            &click_bank,
-                            &mut voices,
+                            &mut click_mixer,
                             audio_settings.effective_click_gain(),
                             &mut sample_buf,
                         );
@@ -1315,7 +1305,7 @@ impl PlayMetronome {
                         }
                         if finished {
                             player.resume();
-                            voices.clear();
+                            click_mixer.clear();
                             stream_pos = None;
                             clock_rate = 1.0;
                             seen_ci_gen = None;
@@ -1349,7 +1339,7 @@ impl PlayMetronome {
                         };
                         seen_ci_gen = None;
                         if !keep_running {
-                            voices.clear();
+                            click_mixer.clear();
                             break;
                         }
                         continue;
@@ -1366,20 +1356,19 @@ impl PlayMetronome {
                         speed,
                         &mut stream_pos,
                         &mut clock_rate,
-                        &mut voices,
+                        &mut click_mixer,
                         active_beats,
-                        cur_sound_idx,
+                        cur_sound,
                     );
                     schedule_beats_in_window(
                         active_beats,
                         win_start,
                         win_end,
-                        cur_sound_idx,
-                        &mut voices,
+                        cur_sound,
+                        &mut click_mixer,
                     );
                     render_metro_chunk(
-                        &click_bank,
-                        &mut voices,
+                        &mut click_mixer,
                         audio_settings.effective_click_gain(),
                         &mut sample_buf,
                     );
@@ -1403,8 +1392,7 @@ impl PlayMetronome {
                 let speed = crate::mpv::clamp_speed(snap.speed);
                 let offset_s = audio_settings.metronome_offset_s();
                 let target_pos = audio_now + LOOKAHEAD_S * speed;
-                let cur_sound_idx = (audio_settings.metronome_sound().as_u8() as usize)
-                    .min(click_bank.len().saturating_sub(1));
+                let cur_sound = audio_settings.metronome_sound();
 
                 let (win_start, win_end) = advance_pll_window(
                     target_pos,
@@ -1413,20 +1401,19 @@ impl PlayMetronome {
                     speed,
                     &mut stream_pos,
                     &mut clock_rate,
-                    &mut voices,
+                    &mut click_mixer,
                     active_beats,
-                    cur_sound_idx,
+                    cur_sound,
                 );
                 schedule_beats_in_window(
                     active_beats,
                     win_start - offset_s,
                     win_end - offset_s,
-                    cur_sound_idx,
-                    &mut voices,
+                    cur_sound,
+                    &mut click_mixer,
                 );
                 render_metro_chunk(
-                    &click_bank,
-                    &mut voices,
+                    &mut click_mixer,
                     audio_settings.effective_click_gain(),
                     &mut sample_buf,
                 );
@@ -1450,24 +1437,25 @@ fn advance_pll_window(
     speed: f64,
     stream_pos: &mut Option<f64>,
     clock_rate: &mut f64,
-    voices: &mut Vec<ClickVoice>,
+    click_mixer: &mut ClickMixer,
     beats: &[BeatEvent],
-    cur_sound_idx: usize,
+    cur_sound: MetronomeSound,
 ) -> (f64, f64) {
     let base_speed = crate::mpv::clamp_speed(speed);
     let win = if stream_pos.is_none_or(|sp| (target_pos - sp).abs() > 0.08 * base_speed.max(0.5)) {
-        voices.clear();
+        click_mixer.clear();
         *clock_rate = base_speed;
         let beat_target = target_pos - offset_s;
         let lo_idx = beats.partition_point(|b| b.time_s < beat_target - 0.010);
         if let Some(b) = beats.get(lo_idx)
             && b.time_s <= beat_target + 0.008
         {
-            voices.push(ClickVoice {
-                sound_idx: cur_sound_idx,
-                accent: b.accent,
-                pos: 0,
-            });
+            let gain = if b.accent {
+                ACCENT_BEAT_GAIN
+            } else {
+                REGULAR_BEAT_GAIN
+            };
+            click_mixer.trigger(cur_sound, b.accent, gain);
         }
         (target_pos, target_pos + chunk_s * base_speed)
     } else {
@@ -1520,8 +1508,8 @@ fn schedule_beats_in_window(
     beats: &[BeatEvent],
     win_start: f64,
     win_end: f64,
-    cur_sound_idx: usize,
-    voices: &mut Vec<ClickVoice>,
+    cur_sound: MetronomeSound,
+    click_mixer: &mut ClickMixer,
 ) {
     let span = (win_end - win_start).max(1e-6);
     let mut idx = beats.partition_point(|b| b.time_s < win_start);
@@ -1530,48 +1518,26 @@ fn schedule_beats_in_window(
         let frac = ((b.time_s - win_start) / span).clamp(0.0, 1.0);
         let start_off = (frac * METRO_CHUNK_FRAMES as f64)
             .round()
-            .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64) as isize;
-        voices.push(ClickVoice {
-            sound_idx: cur_sound_idx,
-            accent: b.accent,
-            pos: -start_off,
-        });
+            .clamp(0.0, (METRO_CHUNK_FRAMES - 1) as f64) as usize;
+        let gain = if b.accent {
+            ACCENT_BEAT_GAIN
+        } else {
+            REGULAR_BEAT_GAIN
+        };
+        click_mixer.trigger_delayed(cur_sound, b.accent, gain, start_off);
         idx += 1;
     }
 }
 
-fn render_metro_chunk(
-    click_bank: &[(Vec<f32>, Vec<f32>)],
-    voices: &mut Vec<ClickVoice>,
-    click_gain: f32,
-    sample_buf: &mut Vec<f32>,
-) {
+fn render_metro_chunk(click_mixer: &mut ClickMixer, click_gain: f32, sample_buf: &mut Vec<f32>) {
     sample_buf.clear();
     for _frame in 0..METRO_CHUNK_FRAMES {
-        let mut sum = 0.0f32;
-        for v in voices.iter_mut() {
-            if v.pos >= 0 {
-                let (hi_click, lo_click) = &click_bank[v.sound_idx];
-                let clk = if v.accent { hi_click } else { lo_click };
-                if (v.pos as usize) < clk.len() {
-                    sum += clk[v.pos as usize] * click_gain;
-                }
-            }
-            v.pos += 1;
-        }
-        let sample = sum.clamp(-0.98, 0.98);
+        let sample = click_mixer
+            .next_sample(click_gain)
+            .clamp(-SOFT_CLAMP_LIMIT, SOFT_CLAMP_LIMIT);
         sample_buf.push(sample);
         sample_buf.push(sample);
     }
-    voices.retain(|v| {
-        let (hi_click, lo_click) = &click_bank[v.sound_idx];
-        let len = if v.accent {
-            hi_click.len()
-        } else {
-            lo_click.len()
-        } as isize;
-        v.pos < len
-    });
 }
 
 fn clear_metro_running(state: &Arc<Mutex<MetroState>>, sf: &Arc<AtomicBool>) {
@@ -2278,7 +2244,7 @@ mod tests {
     #[test]
     fn test_advance_pll_window_scales_with_speed() {
         let chunk_s = 0.005;
-        let mut voices = Vec::new();
+        let mut click_mixer = ClickMixer::new();
         for speed in [0.5, 1.5] {
             let mut sp = None;
             let mut rate = 1.0;
@@ -2289,9 +2255,9 @@ mod tests {
                 speed,
                 &mut sp,
                 &mut rate,
-                &mut voices,
+                &mut click_mixer,
                 &[],
-                0,
+                MetronomeSound::Woodblock,
             );
             assert!((s0 - 10.0).abs() < 1e-9);
             assert!(((e0 - s0) - chunk_s * speed).abs() < 1e-9);
@@ -2305,9 +2271,9 @@ mod tests {
                 speed,
                 &mut sp,
                 &mut rate,
-                &mut voices,
+                &mut click_mixer,
                 &[],
-                0,
+                MetronomeSound::Woodblock,
             );
             assert!((s1 - e0).abs() < 1e-9);
             assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);

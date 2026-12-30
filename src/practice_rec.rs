@@ -12,9 +12,9 @@ use crate::audio_io::{
     WetSubscription,
 };
 use crate::audio_settings::AudioMixSettings;
+use crate::click_audio::{ClickMixer, f32_to_i16, i16_to_f32};
 use crate::practice_groove::{GrooveAnalysis, analyze_groove_stereo};
 use crate::prefs::clamp_practice_latency_ms;
-use crate::rec_audio::{MetronomeSound, make_click};
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::fs::{self, File};
@@ -217,20 +217,6 @@ pub fn mix_frame_pair(
         soft_clamp(mix_l * mg + rec_l * rg),
         soft_clamp(mix_r * mg + rec_r * rg),
     )
-}
-
-#[inline]
-fn f32_to_i16(s: f32) -> i16 {
-    if !s.is_finite() {
-        0
-    } else {
-        (s.clamp(-1.0, 1.0) * 32767.0).round() as i16
-    }
-}
-
-#[inline]
-fn i16_to_f32(s: i16) -> f32 {
-    s as f32 / 32768.0
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,7 +1229,7 @@ impl PracticeSession {
                     });
                     cap.count_in_next_beat_idx += 1;
                 }
-                let c = cap.click_mixer.next_sample();
+                let c = cap.click_mixer.next_sample(1.0);
                 let l = soft_clamp((cap.scratch[local_f * 2] + c) * master_gain);
                 let r = soft_clamp((cap.scratch[local_f * 2 + 1] + c) * master_gain);
                 cap.scratch[local_f * 2] = l;
@@ -1338,7 +1324,7 @@ impl PracticeSession {
                                 break;
                             }
                         }
-                        let c = cap.click_mixer.next_sample();
+                        let c = cap.click_mixer.next_sample(1.0);
                         let l = soft_clamp((cap.scratch[local_f * 2] + c) * master_gain);
                         let r = soft_clamp((cap.scratch[local_f * 2 + 1] + c) * master_gain);
                         cap.scratch[local_f * 2] = l;
@@ -1756,48 +1742,6 @@ impl PracticeSession {
 // ---------------------------------------------------------------------------
 // High-level PracticeRecEngine wiring WetAudioHub + AudioPlayback + Backing
 // ---------------------------------------------------------------------------
-
-struct ActiveClick {
-    samples: Vec<f32>,
-    pos: usize,
-}
-
-struct ClickMixer {
-    active: Vec<ActiveClick>,
-}
-
-impl ClickMixer {
-    fn new() -> Self {
-        Self { active: Vec::new() }
-    }
-
-    fn trigger(&mut self, sound: MetronomeSound, accent: bool, gain: f32) {
-        if !gain.is_finite() || gain <= 0.0 {
-            return;
-        }
-        let samples = make_click(sound, accent, gain);
-        if !samples.is_empty() {
-            self.active.push(ActiveClick { samples, pos: 0 });
-        }
-    }
-
-    fn next_sample(&mut self) -> f32 {
-        if self.active.is_empty() {
-            return 0.0;
-        }
-        let mut sum = 0.0f32;
-        self.active.retain_mut(|click| {
-            if click.pos < click.samples.len() {
-                sum += click.samples[click.pos];
-                click.pos += 1;
-                click.pos < click.samples.len()
-            } else {
-                false
-            }
-        });
-        sum
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Immutable snapshots & event callback for PracticeRecEngine callers
@@ -2675,6 +2619,7 @@ impl PracticeRecEngine {
 mod tests {
     use super::*;
     use crate::audio_io::{CHUNK_FRAMES, FakeAudioIo};
+    use crate::click_audio::MetronomeSound;
 
     fn mk_temp_dir(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(
