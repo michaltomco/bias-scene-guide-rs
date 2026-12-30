@@ -598,6 +598,24 @@ def skip_rust_literal(src: str, i: int) -> int:
     return -1
 
 
+def _find_matching_delimiter(src: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+    """Given `src[open_idx] == open_ch`, return offset just past its matching `close_ch`."""
+    n = len(src)
+    j = open_idx + 1
+    depth = 1
+    while j < n and depth > 0:
+        sk = skip_rust_literal(src, j)
+        if sk > j:
+            j = sk
+            continue
+        if src[j] == open_ch:
+            depth += 1
+        elif src[j] == close_ch:
+            depth -= 1
+        j += 1
+    return j
+
+
 def strip_cfg_test_items(source: str) -> str:
     """Replace each `#[cfg(test)]`-annotated item with spaces, preserving newlines."""
     chars = list(source)
@@ -614,18 +632,7 @@ def strip_cfg_test_items(source: str) -> str:
             while i < n and source[i].isspace():
                 i += 1
             if source.startswith("#[", i):
-                depth = 1
-                i += 2
-                while i < n and depth > 0:
-                    sk = skip_rust_literal(source, i)
-                    if sk > i:
-                        i = sk
-                        continue
-                    if source[i] == "[":
-                        depth += 1
-                    elif source[i] == "]":
-                        depth -= 1
-                    i += 1
+                i = _find_matching_delimiter(source, i + 1, "[", "]")
             else:
                 break
         # Scan until top-level `{ ... }` closes or `;` terminates the item.
@@ -725,21 +732,9 @@ def check_help_spec_click_filler(repo_root: pathlib.Path, out_errors: list[str])
         no_comments = strip_rust_comments(raw, mask_literals=False)
         prod_src = strip_cfg_test_items(no_comments)
         for match in HELP_SPEC_RE.finditer(prod_src):
-            i = match.end()
-            depth = 1
-            n = len(prod_src)
-            while i < n and depth > 0:
-                sk = skip_rust_literal(prod_src, i)
-                if sk > i:
-                    i = sk
-                    continue
-                if prod_src[i] == "{":
-                    depth += 1
-                elif prod_src[i] == "}":
-                    depth -= 1
-                i += 1
             block_start = match.start()
-            block = prod_src[block_start:i]
+            block_end = _find_matching_delimiter(prod_src, match.end() - 1, "{", "}")
+            block = prod_src[block_start:block_end]
             for lit_start, _lit_end, content in extract_rust_string_literals(block):
                 if HELP_CLICK_FILLER_RE.search(content):
                     line_no = prod_src.count("\n", 0, block_start + lit_start) + 1
@@ -804,20 +799,9 @@ def _compute_attribute_and_macro_spans(src: str) -> list[tuple[int, int]]:
             continue
         # Attribute #[...] or #![...]
         if src.startswith("#[", i) or src.startswith("#![", i):
-            start = i
-            j = i + (3 if src[i + 1] == "!" else 2)
-            depth = 1
-            while j < n and depth > 0:
-                sk2 = skip_rust_literal(src, j)
-                if sk2 > j:
-                    j = sk2
-                    continue
-                if src[j] == "[":
-                    depth += 1
-                elif src[j] == "]":
-                    depth -= 1
-                j += 1
-            spans.append((start, j))
+            open_idx = i + (2 if src[i + 1] == "!" else 1)
+            j = _find_matching_delimiter(src, open_idx, "[", "]")
+            spans.append((i, j))
             i = j
             continue
         # Non-UI macro invocation: eprintln!(...), assert_eq!(...), etc.
@@ -830,20 +814,8 @@ def _compute_attribute_and_macro_spans(src: str) -> list[tuple[int, int]]:
                 if NON_UI_MACRO_CALL_RE.search(prefix):
                     open_ch = src[k]
                     close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
-                    start = k
-                    j = k + 1
-                    depth = 1
-                    while j < n and depth > 0:
-                        sk2 = skip_rust_literal(src, j)
-                        if sk2 > j:
-                            j = sk2
-                            continue
-                        if src[j] == open_ch:
-                            depth += 1
-                        elif src[j] == close_ch:
-                            depth -= 1
-                        j += 1
-                    spans.append((start, j))
+                    j = _find_matching_delimiter(src, k, open_ch, close_ch)
+                    spans.append((k, j))
                     i = j
                     continue
         i += 1

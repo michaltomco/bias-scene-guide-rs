@@ -580,6 +580,9 @@ dry_components="$(env -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR "$wt_linked/
 assert_contains "$dry_components" "mode=components" "capture-ui components dry-run mode"
 assert_contains "$dry_components" "target out=$dry_out_dir/components" "capture-ui components dry-run out"
 
+out="$(run_expect_fail "capture-ui components --no-build rejected" "$wt_linked/scripts/capture-ui" --components --no-build --out "$dry_out_dir" --dry-run)"
+assert_contains "$out" "--no-build" "capture-ui components --no-build error"
+
 if [[ -e "$dry_out_dir" ]]; then
   fail "capture-ui inspection flags must not create output directory '$dry_out_dir'"
 fi

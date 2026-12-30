@@ -153,6 +153,11 @@ if [[ "$PRINT_TARGET_DIR" -eq 1 ]]; then
   exit 0
 fi
 
+if [[ "$MODE" == "components" && "$NO_BUILD" -eq 1 ]]; then
+  echo "error: --no-build is only supported in full-window capture mode (not --components)" >&2
+  exit 1
+fi
+
 if [[ "${#THEMES[@]}" -eq 0 ]]; then
   THEMES=("dark")
 fi

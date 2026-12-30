@@ -789,7 +789,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, TabToolba
         HelpSpec {
             title: "Remove Guitar Pro file",
             shortcut: None,
-            body: Some("Detach the .gp Tabs from this Song (confirm twice)."),
+            body: Some("Detach the Guitar Pro Tabs from this Song (confirm twice)."),
         },
         &kit_ctx,
     );
