@@ -7,9 +7,9 @@ use super::{
     set_transpose, toggle_global_metronome, wire_toolbar_dropdown_motion,
 };
 use crate::bias_library::BiasLibrary;
+use crate::click_audio;
 use crate::icons::{self, UiIcon, draw_ui_icon};
 use crate::prefs;
-use crate::click_audio;
 use crate::toolbar_dropdowns::{DropdownAlign, OverlayId};
 use gtk4::prelude::*;
 use gtk4::{

@@ -66,7 +66,6 @@ use crate::playback_coordinator::{
     SongSnapshot, SpeedChangeSource,
 };
 use crate::prefs;
-use crate::rec_audio;
 use crate::rec_controller::{
     OpenSongRecordingRequest, RecordingController, RecordingControllerEvent,
 };
