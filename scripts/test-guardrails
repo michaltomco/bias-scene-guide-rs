@@ -389,6 +389,11 @@ fi
 exit 0
 EOF
 chmod +x "$cargo_stub_bin/cargo"
+cat >"$cargo_stub_bin/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$cargo_stub_bin/shellcheck"
 
 cargo_log="$TMPDIR_ROOT/default-cargo.log"
 : >"$cargo_log"
