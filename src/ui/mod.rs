@@ -52,6 +52,7 @@ use crate::bias_audio::{
     short_sink_label,
 };
 use crate::bias_library::{self, BiasLibrary};
+use crate::click_audio;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
@@ -63,7 +64,6 @@ use crate::playback_coordinator::{
     SongSnapshot, SpeedChangeSource,
 };
 use crate::prefs;
-use crate::rec_audio;
 use crate::rec_controller::{
     OpenSongRecordingRequest, RecordingController, RecordingControllerEvent,
 };
@@ -168,7 +168,7 @@ struct ShellUiWidgets {
     compact_overflow_met_toggle: Option<(Button, DrawingArea)>,
     compact_overflow_met_scale: Option<Scale>,
     compact_overflow_met_pct: Option<Label>,
-    compact_overflow_met_sound_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
+    compact_overflow_met_sound_btns: Vec<(click_audio::MetronomeSound, Button, DrawingArea)>,
     compact_mode: bool,
     sheet_host: Option<kit::SheetHost>,
     top_dock: Option<gtk4::Box>,
@@ -548,7 +548,7 @@ pub struct App {
     rec_input_port: String,
     rec_input_port_shared: Arc<Mutex<String>>,
     metronome_volume: i32,
-    metronome_sound: rec_audio::MetronomeSound,
+    metronome_sound: click_audio::MetronomeSound,
     metronome_offset_ms: i32,
     play_metro: PlayMetronome,
     audio_settings: Arc<AudioMixSettings>,
@@ -597,7 +597,7 @@ pub struct App {
     metro_mute_icon: Option<DrawingArea>,
     metro_scale: Option<Scale>,
     metro_pct: Option<Label>,
-    metro_preset_btns: Vec<(rec_audio::MetronomeSound, Button, DrawingArea)>,
+    metro_preset_btns: Vec<(click_audio::MetronomeSound, Button, DrawingArea)>,
 
     // Tuner state & widgets
     tuner_muted_bias: bool,

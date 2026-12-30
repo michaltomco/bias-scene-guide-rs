@@ -77,25 +77,7 @@ pub fn capacity_frames_for_mins(mins: u16) -> usize {
     normalize_recall_duration_mins(mins) as usize * 60 * SAMPLE_RATE as usize
 }
 
-pub fn f32_to_i16(sample: f32) -> i16 {
-    if !sample.is_finite() {
-        return 0;
-    }
-    let clamped = sample.clamp(-1.0, 1.0);
-    if clamped < 0.0 {
-        (clamped * 32768.0).round().max(i16::MIN as f32) as i16
-    } else {
-        (clamped * 32767.0).round().min(i16::MAX as f32) as i16
-    }
-}
-
-pub fn i16_to_f32(sample: i16) -> f32 {
-    if sample < 0 {
-        sample as f32 / 32768.0
-    } else {
-        sample as f32 / 32767.0
-    }
-}
+pub use crate::click_audio::{f32_to_i16, i16_to_f32};
 
 pub fn expand_export_dir(raw: &str, home: &Path, default_dir: &Path) -> PathBuf {
     let trimmed = raw.trim();

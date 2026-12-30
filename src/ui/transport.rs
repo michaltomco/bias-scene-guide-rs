@@ -830,7 +830,7 @@ pub(super) fn anchor_metronome_offset_at_playhead(app: &Rc<RefCell<App>>) {
     }
 }
 
-pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: rec_audio::MetronomeSound) {
+pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: click_audio::MetronomeSound) {
     let vol = {
         let mut a = app.borrow_mut();
         a.metronome_sound = sound;

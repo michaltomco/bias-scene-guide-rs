@@ -1,6 +1,5 @@
 use crate::audio_codec;
-use crate::gp_parser::PlaybackSlot;
-use std::f32::consts::PI;
+use crate::click_audio::{ACCENT_BEAT_GAIN, MetronomeSound, REGULAR_BEAT_GAIN, make_click};
 use std::fs;
 use std::path::Path;
 
@@ -34,23 +33,6 @@ pub struct PreparedSlotLayout {
     pub countin_times: Vec<f64>,
     pub riff_beat_times: Vec<f64>,
     pub sound: MetronomeSound,
-}
-
-pub fn slice_slots_for_window(
-    slots: &[PlaybackSlot],
-    start_s: f64,
-    end_s: f64,
-) -> Vec<PlaybackSlot> {
-    slots
-        .iter()
-        .filter(|s| s.end_time > start_s + 0.05 && s.start_time < end_s - 0.05)
-        .enumerate()
-        .map(|(i, s)| {
-            let mut c = s.clone();
-            c.slot_idx = i;
-            c
-        })
-        .collect()
 }
 
 pub fn load_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
@@ -238,239 +220,6 @@ pub fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[repr(u8)]
-pub enum MetronomeSound {
-    #[default]
-    Woodblock = 0,
-    Rimshot = 1,
-    Digital = 2,
-    Cowbell = 3,
-    HiHat = 4,
-}
-
-impl MetronomeSound {
-    pub const ALL: &'static [MetronomeSound] = &[
-        Self::Woodblock,
-        Self::Rimshot,
-        Self::Digital,
-        Self::Cowbell,
-        Self::HiHat,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Woodblock => "woodblock",
-            Self::Rimshot => "rimshot",
-            Self::Digital => "digital",
-            Self::Cowbell => "cowbell",
-            Self::HiHat => "hihat",
-        }
-    }
-
-    #[cfg(test)]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Woodblock => "Woodblock",
-            Self::Rimshot => "Rimshot",
-            Self::Digital => "Digital",
-            Self::Cowbell => "Cowbell",
-            Self::HiHat => "Hi-Hat",
-        }
-    }
-
-    pub fn from_id(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "rimshot" => Self::Rimshot,
-            "digital" => Self::Digital,
-            "cowbell" => Self::Cowbell,
-            "hihat" | "hi-hat" | "hi_hat" => Self::HiHat,
-            _ => Self::Woodblock,
-        }
-    }
-
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::Rimshot,
-            2 => Self::Digital,
-            3 => Self::Cowbell,
-            4 => Self::HiHat,
-            _ => Self::Woodblock,
-        }
-    }
-
-    pub fn as_u8(self) -> u8 {
-        self as u8
-    }
-}
-
-fn next_noise_sample(state: &mut u32) -> f32 {
-    // Deterministic xorshift32 mapped to [-1.0, 1.0].
-    let mut x = *state;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    *state = x;
-    (x as f32 / u32::MAX as f32) * 2.0 - 1.0
-}
-
-fn raised_cosine_attack(i: usize, att_n: usize) -> f32 {
-    if att_n > 0 && i < att_n {
-        0.5 * (1.0 - (PI * i as f32 / att_n as f32).cos())
-    } else {
-        1.0
-    }
-}
-
-fn scale_to_peak(samples: &mut [f32], target_peak: f32) {
-    let pk = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-    if pk > 1e-6 {
-        let s = target_peak / pk;
-        for v in samples.iter_mut() {
-            *v *= s;
-        }
-    }
-}
-
-#[cfg(test)]
-pub fn make_woodblock_click(accent: bool, gain: f32) -> Vec<f32> {
-    make_click(MetronomeSound::Woodblock, accent, gain)
-}
-
-/// Synthesize a mono 48 kHz metronome click buffer for the given preset.
-/// Peak amplitude at `gain = 1.0` stays safely below `0.15` so even 6× gain
-/// (100% volume) stays bounded well inside `[-0.98, 0.98]` without clipping.
-pub fn make_click(sound: MetronomeSound, accent: bool, gain: f32) -> Vec<f32> {
-    let sr = SR as f32;
-    if sound == MetronomeSound::Woodblock {
-        let n = (0.042 * sr) as usize;
-        let att_n = (0.0025 * sr) as usize;
-        let f1 = if accent { 700.0f32 } else { 520.0f32 };
-        let f2 = f1 * 1.48;
-        let lvl = (if accent { 0.18f32 } else { 0.12f32 }) * gain;
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let t = i as f32 / sr;
-            let attack = raised_cosine_attack(i, att_n);
-            let env1 = (-t * 95.0).exp();
-            let env2 = (-t * 190.0).exp();
-            let sig = (0.78 * (2.0 * PI * f1 * t).sin() * env1
-                + 0.22 * (2.0 * PI * f2 * t).sin() * env2)
-                * attack;
-            out.push(sig * lvl);
-        }
-        return out;
-    }
-
-    let target_peak = (if accent { 0.145f32 } else { 0.095f32 }) * gain;
-    let mut out = match sound {
-        MetronomeSound::Woodblock => unreachable!(),
-        MetronomeSound::Rimshot => {
-            let n = (0.038 * sr) as usize;
-            let att_n = (0.0006 * sr) as usize;
-            let f_ring = if accent { 1880.0f32 } else { 1260.0f32 };
-            let f_body = if accent { 340.0f32 } else { 250.0f32 };
-            let mut rng = if accent {
-                0xA511_E9B3u32
-            } else {
-                0x6C8E_9CF5u32
-            };
-            let mut prev_n = 0.0f32;
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let t = i as f32 / sr;
-                let attack = raised_cosine_attack(i, att_n);
-                let white = next_noise_sample(&mut rng);
-                let hp_noise = (white - prev_n) * 0.5;
-                prev_n = white;
-                let crack = hp_noise * (-t * 185.0).exp() * 0.90;
-                let ring = (2.0 * PI * f_ring * t).sin() * (-t * 135.0).exp() * 0.42;
-                let body = (2.0 * PI * f_body * t).sin() * (-t * 110.0).exp() * 0.35;
-                out.push((crack + ring + body) * attack);
-            }
-            out
-        }
-        MetronomeSound::Digital => {
-            let n = (0.032 * sr) as usize;
-            let att_n = (0.0008 * sr) as usize;
-            let f1 = if accent { 1567.98f32 } else { 987.77f32 }; // G6 / B5
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let t = i as f32 / sr;
-                let attack = raised_cosine_attack(i, att_n);
-                let env = if t < 0.012 {
-                    1.0
-                } else {
-                    (-(t - 0.012) * 180.0).exp()
-                };
-                let harm = if accent {
-                    0.14 * (4.0 * PI * f1 * t).sin()
-                } else {
-                    0.0
-                };
-                let sig = ((2.0 * PI * f1 * t).sin() + harm) * env * attack;
-                out.push(sig);
-            }
-            out
-        }
-        MetronomeSound::Cowbell => {
-            let n = (0.058 * sr) as usize;
-            let att_n = (0.0008 * sr) as usize;
-            let (f1, f2) = if accent {
-                (610.0f32, 905.0f32)
-            } else {
-                (540.0f32, 800.0f32)
-            };
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let t = i as f32 / sr;
-                let attack = raised_cosine_attack(i, att_n);
-                let env_body = (-t * 48.0).exp();
-                let env_ping = (-t * 210.0).exp();
-                let s1 = (2.0 * PI * f1 * t).sin();
-                let s2 = (2.0 * PI * f2 * t).sin();
-                let raw = (s1 + s2) * (0.65 * env_body + 0.35 * env_ping);
-                let metallic = (raw * 1.65).tanh();
-                out.push(metallic * attack);
-            }
-            out
-        }
-        MetronomeSound::HiHat => {
-            let dur = if accent { 0.045f32 } else { 0.028f32 };
-            let n = (dur * sr) as usize;
-            let att_n = (0.0005 * sr) as usize;
-            let decay = if accent { 110.0f32 } else { 205.0f32 };
-            let ratios: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
-            let pitch_mul = if accent { 5.2f32 } else { 4.4f32 };
-            let mut rng = if accent {
-                0x9E37_79B9u32
-            } else {
-                0x7F4A_7C15u32
-            };
-            let mut prev_n = 0.0f32;
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let t = i as f32 / sr;
-                let attack = raised_cosine_attack(i, att_n);
-                let white = next_noise_sample(&mut rng);
-                let hp = (white - prev_n) * 0.5;
-                prev_n = white;
-                let mut metal = 0.0f32;
-                for &r in &ratios {
-                    let v = (2.0 * PI * r * pitch_mul * t).sin();
-                    metal += if v >= 0.0 { 1.0 } else { -1.0 };
-                }
-                metal /= ratios.len() as f32;
-                let env = (-t * decay).exp();
-                out.push((0.55 * metal + 0.65 * hp) * env * attack);
-            }
-            out
-        }
-    };
-    scale_to_peak(&mut out, target_peak);
-    out
-}
-
 pub fn render_click_overlays(
     total_frames: usize,
     countin_times: &[f64],
@@ -479,8 +228,8 @@ pub fn render_click_overlays(
 ) -> (Vec<f32>, Vec<f32>) {
     let hi_ci = make_click(sound, true, 1.0);
     let lo_ci = make_click(sound, false, 1.0);
-    let hi_rf = make_click(sound, true, 0.68);
-    let lo_rf = make_click(sound, false, 0.58);
+    let hi_rf = make_click(sound, true, ACCENT_BEAT_GAIN);
+    let lo_rf = make_click(sound, false, REGULAR_BEAT_GAIN);
 
     let mut countin_overlay = vec![0.0f32; total_frames * 2];
     for (k, &ts) in countin_times.iter().enumerate() {
@@ -645,17 +394,10 @@ pub fn build_take_preview_stereo(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::PI;
 
     #[test]
-    fn test_make_woodblock_click_and_prefix_padding() {
-        let hi = make_woodblock_click(true, 1.0);
-        let lo = make_woodblock_click(false, 1.0);
-        assert_eq!(hi.len(), (0.042 * SR as f32) as usize);
-        assert_eq!(lo.len(), hi.len());
-        let hi_pk = hi.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        let lo_pk = lo.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        assert!(hi_pk > lo_pk);
-
+    fn test_prefix_padding_and_slot_overlays() {
         // At 120 BPM (0.5s/beat), 4 beats need 2.04s Count-In; Recording Start at 0.5s requires ~1.54s prefix
         let raw_frames = SR as usize * 10;
         let layout = prepare_slot_timing(raw_frames, 0.5, 120.0, 4, MetronomeSound::Woodblock);
@@ -667,126 +409,9 @@ mod tests {
         assert_eq!(padded.len(), layout.total_frames * 2);
         assert_eq!(padded[0], 0.0);
         assert!((padded[layout.prefix_frames * 2] - 0.25).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_metronome_sound_presets_synthesis_and_bounds() {
-        assert_eq!(MetronomeSound::ALL.len(), 5);
-        assert_eq!(
-            MetronomeSound::from_id("unknown"),
-            MetronomeSound::Woodblock
-        );
-        assert_eq!(MetronomeSound::from_id(""), MetronomeSound::Woodblock);
-        assert_eq!(MetronomeSound::from_id("hi-hat"), MetronomeSound::HiHat);
-
-        let mut normalized_accents: Vec<Vec<f32>> = Vec::new();
-        let mut spectral_signatures: Vec<(f32, f32, f32)> = Vec::new();
-        let max_gain = 6.0f32;
-
-        for &sound in MetronomeSound::ALL {
-            assert_eq!(MetronomeSound::from_id(sound.id()), sound);
-            assert_eq!(MetronomeSound::from_u8(sound.as_u8()), sound);
-            assert!(!sound.label().is_empty());
-
-            let hi = make_click(sound, true, 1.0);
-            let lo = make_click(sound, false, 1.0);
-            assert!(
-                hi.len() >= (0.020 * SR as f32) as usize,
-                "{} too short",
-                sound.label()
-            );
-            assert!(
-                lo.len() >= (0.020 * SR as f32) as usize,
-                "{} regular too short",
-                sound.label()
-            );
-
-            assert!(
-                hi.iter().all(|s| s.is_finite()),
-                "{} hi has non-finite",
-                sound.label()
-            );
-            assert!(
-                lo.iter().all(|s| s.is_finite()),
-                "{} lo has non-finite",
-                sound.label()
-            );
-
-            let hi_pk = hi.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-            let lo_pk = lo.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-            assert!(
-                hi_pk > 0.05 && lo_pk > 0.03,
-                "{} too quiet: hi={}, lo={}",
-                sound.label(),
-                hi_pk,
-                lo_pk
-            );
-            assert!(
-                hi_pk > lo_pk * 1.15,
-                "{} accent not clearly louder than regular: {} vs {}",
-                sound.label(),
-                hi_pk,
-                lo_pk
-            );
-            assert!(
-                hi_pk * max_gain <= 0.98 && lo_pk * max_gain <= 0.98,
-                "{} clips at 6x gain: hi={}, lo={}",
-                sound.label(),
-                hi_pk * max_gain,
-                lo_pk * max_gain
-            );
-
-            // Distinctness between accent and regular waveform shape/energy.
-            let min_n = hi.len().min(lo.len());
-            let mut diff_energy = 0.0f32;
-            for i in 0..min_n {
-                let d = hi[i] / hi_pk - lo[i] / lo_pk;
-                diff_energy += d * d;
-            }
-            assert!(
-                diff_energy / min_n as f32 > 0.01,
-                "{} accent/regular too similar",
-                sound.label()
-            );
-
-            // Timbre signature: (zero-crossing rate, RMS/peak crest inverse, length in ms).
-            let norm: Vec<f32> = hi.iter().map(|s| s / hi_pk).collect();
-            let zc = norm
-                .windows(2)
-                .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
-                .count() as f32
-                / norm.len() as f32;
-            let rms = (norm.iter().map(|s| s * s).sum::<f32>() / norm.len() as f32).sqrt();
-            let dur_ms = hi.len() as f32 * 1000.0 / SR as f32;
-            normalized_accents.push(norm);
-            spectral_signatures.push((zc, rms, dur_ms));
-        }
-
-        // Every pair of presets must be timbrally distinct (low max cosine / clear L2 delta).
-        for i in 0..normalized_accents.len() {
-            for j in (i + 1)..normalized_accents.len() {
-                let a = &normalized_accents[i];
-                let b = &normalized_accents[j];
-                let n = a.len().min(b.len());
-                let dot: f32 = (0..n).map(|k| a[k] * b[k]).sum();
-                let na = (0..n).map(|k| a[k] * a[k]).sum::<f32>().sqrt();
-                let nb = (0..n).map(|k| b[k] * b[k]).sum::<f32>().sqrt();
-                let cos = (dot / (na * nb).max(1e-6)).abs();
-                let (za, _, _) = spectral_signatures[i];
-                let (zb, _, _) = spectral_signatures[j];
-                assert!(
-                    cos < 0.65 || (za - zb).abs() > 0.02,
-                    "presets {} and {} too similar (cos={:.3}, zcr={:.4} vs {:.4})",
-                    MetronomeSound::ALL[i].label(),
-                    MetronomeSound::ALL[j].label(),
-                    cos,
-                    za,
-                    zb
-                );
-            }
-        }
 
         // Slot overlays reflect selected preset and stay bounded at max gain.
+        let max_gain = 6.0f32;
         let raw_frames = SR as usize * 6;
         let wb = prepare_slot_timing(raw_frames, 0.5, 120.0, 4, MetronomeSound::Woodblock);
         let hh = prepare_slot_timing(raw_frames, 0.5, 120.0, 4, MetronomeSound::HiHat);
@@ -866,31 +491,5 @@ mod tests {
         let out = build_take_preview_stereo(&take, Some((&backing, 100, 1.0)));
         assert!((out[20 * 2] - 0.5 * 0.55).abs() < 1e-4);
         assert_eq!(out[0], 0.0);
-    }
-
-    #[test]
-    fn test_slice_slots_for_window() {
-        let mk = |idx, s, e| PlaybackSlot {
-            slot_idx: idx,
-            measure_idx: idx,
-            bar_number: (idx + 1) as i32,
-            pass_num: 1,
-            beat_quarters: 4.0,
-            nominal_duration: 2.0,
-            start_time: s,
-            end_time: e,
-        };
-        let slots = vec![
-            mk(0, 0.0, 2.0),
-            mk(1, 2.0, 4.0),
-            mk(2, 4.0, 6.0),
-            mk(3, 6.0, 8.0),
-        ];
-        let sliced = slice_slots_for_window(&slots, 2.0, 6.0);
-        assert_eq!(sliced.len(), 2);
-        assert_eq!(sliced[0].slot_idx, 0);
-        assert_eq!(sliced[0].bar_number, 2);
-        assert_eq!(sliced[1].slot_idx, 1);
-        assert_eq!(sliced[1].bar_number, 3);
     }
 }

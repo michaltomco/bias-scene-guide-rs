@@ -9,8 +9,9 @@
 use crate::audio_codec::{self, AudioCodec, AudioDecodeSpec, WaveformPeaks};
 use crate::audio_io::{AudioCapture, AudioPlayback, PlatformAudioIo};
 use crate::audio_settings::AudioMixSettings;
+use crate::click_audio::MetronomeSound;
 use crate::gp_parser::PlaybackSlot;
-use crate::rec_audio::{self, MetronomeSound, PreparedSlotLayout, SR};
+use crate::rec_audio::{self, PreparedSlotLayout, SR};
 use crate::rec_engine::{
     LiveMixParams, LoopRecorderEngine, PreviewPlayer, RecEngineEvent, format_failed_saves_suffix,
     format_recording_stopped_status,
