@@ -5,7 +5,7 @@ pub(super) fn refresh_edit_btn(a: &App) {
         kit::set_state(
             b,
             kit::UiState::Active,
-            a.dropdowns.is_pinned(ToolbarDropdown::Edit),
+            a.dropdowns.is_pinned(OverlayId::Edit),
         );
     }
     if let Some(ref ic) = a.edit_icon {
@@ -311,7 +311,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 apply_markers(&app_m, ms, false);
             }),
             app.clone(),
-            |a| a.dropdowns.is_open(ToolbarDropdown::Edit),
+            |a| a.dropdowns.is_open(OverlayId::Edit),
         );
         let entry_p = entry.clone();
         let app_p = app.clone();
@@ -330,7 +330,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 apply_markers(&app_p, ms, false);
             }),
             app.clone(),
-            |a| a.dropdowns.is_open(ToolbarDropdown::Edit),
+            |a| a.dropdowns.is_open(OverlayId::Edit),
         );
 
         let app_e = app.clone();
@@ -344,39 +344,34 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             }
             let win = app_e.borrow().win.clone();
             RootExt::set_focus(&win, None::<&Widget>);
-            notify_dropdown_focus_leave(&app_e, ToolbarDropdown::Edit);
+            notify_dropdown_focus_leave(&app_e, OverlayId::Edit);
         });
         let orig_time = m.time;
         let orig_scene = m.scene;
         let row_song_slug = song_slug.clone();
-        connect_dropdown_entry_focus_leave(
-            &entry,
-            app,
-            ToolbarDropdown::Edit,
-            move |app_c, txt| {
-                let should_commit = {
-                    let a = app_c.borrow();
-                    should_commit_edit_marker_focus_leave(
-                        a.dropdowns.is_open(ToolbarDropdown::Edit),
-                        a.setup_session.song().map(|s| s.slug.as_str()),
-                        &row_song_slug,
-                        a.setup_session.markers().get(idx),
-                        orig_time,
-                        orig_scene,
-                    )
-                };
-                if !should_commit {
-                    return;
+        connect_dropdown_entry_focus_leave(&entry, app, OverlayId::Edit, move |app_c, txt| {
+            let should_commit = {
+                let a = app_c.borrow();
+                should_commit_edit_marker_focus_leave(
+                    a.dropdowns.is_open(OverlayId::Edit),
+                    a.setup_session.song().map(|s| s.slug.as_str()),
+                    &row_song_slug,
+                    a.setup_session.markers().get(idx),
+                    orig_time,
+                    orig_scene,
+                )
+            };
+            if !should_commit {
+                return;
+            }
+            if let Some(nt) = parse_time(txt, dur) {
+                let mut ms = app_c.borrow().setup_session.markers().to_vec();
+                if idx < ms.len() && (ms[idx].time - nt).abs() >= 0.005 {
+                    ms[idx].time = nt;
+                    apply_markers(app_c, ms, false);
                 }
-                if let Some(nt) = parse_time(txt, dur) {
-                    let mut ms = app_c.borrow().setup_session.markers().to_vec();
-                    if idx < ms.len() && (ms[idx].time - nt).abs() >= 0.005 {
-                        ms[idx].time = nt;
-                        apply_markers(app_c, ms, false);
-                    }
-                }
-            },
-        );
+            }
+        });
 
         tbox.append(&minus);
         tbox.append(&entry);
@@ -470,10 +465,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
-    let frame = kit::popover_frame(DropdownAlign::End, ToolbarDropdown::Edit.spec().width);
+    let frame = kit::popover_frame(DropdownAlign::End, OverlayId::Edit.spec().width);
     let edit_drawer = frame.root.clone();
     edit_drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Edit, edit_btn, &edit_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::Edit, edit_btn, &edit_drawer);
     let ctx = app.borrow().kit_ctx();
 
     // Zone 1: right-aligned Auto-Switch power toggle (matching toolbar anchor side)
@@ -548,7 +543,7 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) {
     edit_scroll.set_overlay_scrolling(true);
     edit_scroll.set_kinetic_scrolling(false);
     edit_scroll.set_propagate_natural_height(true);
-    if let Some((_, max_h)) = ToolbarDropdown::Edit.spec().scroll_bounds {
+    if let Some((_, max_h)) = OverlayId::Edit.spec().scroll_bounds {
         edit_scroll.set_max_content_height(max_h);
     }
     edit_scroll.set_focusable(false);

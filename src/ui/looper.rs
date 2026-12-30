@@ -208,7 +208,7 @@ pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
             follow
         };
         let mut adjusted = follow;
-        if adjusted.ensure_tab_anim && !app_c.borrow().tabs_open {
+        if adjusted.ensure_tab_anim && !app_c.borrow().dropdowns.is_tabs_open() {
             adjusted.ensure_tab_anim = false;
         }
         run_playback_followups(&app_c, adjusted);
@@ -268,7 +268,7 @@ pub(super) fn refresh_loop_btn(a: &App) {
         kit::set_state(
             lb,
             kit::UiState::Active,
-            active || a.dropdowns.is_pinned(ToolbarDropdown::Looper),
+            active || a.dropdowns.is_pinned(OverlayId::Looper),
         );
     }
     if let Some(ref li) = a.loop_icon {
@@ -691,18 +691,18 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                     if rename_saved_loop(&app_a, &id_a, &e.text()) {
                         let win = app_a.borrow().win.clone();
                         RootExt::set_focus(&win, None::<&Widget>);
-                        notify_dropdown_focus_leave(&app_a, ToolbarDropdown::Looper);
+                        notify_dropdown_focus_leave(&app_a, OverlayId::Looper);
                     }
                 });
                 let id_f = item.id.clone();
                 connect_dropdown_entry_focus_leave(
                     &ent,
                     app,
-                    ToolbarDropdown::Looper,
+                    OverlayId::Looper,
                     move |app_c, txt| {
                         let should_commit = {
                             let a = app_c.borrow();
-                            a.dropdowns.is_open(ToolbarDropdown::Looper)
+                            a.dropdowns.is_open(OverlayId::Looper)
                                 && a.editing_loop_id.as_deref() == Some(id_f.as_str())
                         };
                         if should_commit {
@@ -834,10 +834,10 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
 
 pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     // Floating Looper dropdown (anchored below loop_btn via card_overlay)
-    let frame = kit::popover_frame(DropdownAlign::Start, ToolbarDropdown::Looper.spec().width);
+    let frame = kit::popover_frame(DropdownAlign::Start, OverlayId::Looper.spec().width);
     let loop_drawer = frame.root.clone();
     loop_drawer.set_visible(false);
-    wire_toolbar_dropdown_motion(app, ToolbarDropdown::Looper, loop_btn, &loop_drawer);
+    wire_toolbar_dropdown_motion(app, OverlayId::Looper, loop_btn, &loop_drawer);
     let ctx = app.borrow().kit_ctx();
 
     // Zone 1: Speed slider, compact -/+ steppers, and clickable 100% reset
@@ -1050,7 +1050,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
             }),
             app.clone(),
             |a| {
-                a.dropdowns.is_open(ToolbarDropdown::Looper)
+                a.dropdowns.is_open(OverlayId::Looper)
                     && (a.pb().selected_loop_id.is_some()
                         || (a.licks.in_lick_mode() && a.pb().loop_range.is_some()))
             },
@@ -1072,7 +1072,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
     loop_scroll.set_overlay_scrolling(true);
     loop_scroll.set_kinetic_scrolling(false);
     loop_scroll.set_propagate_natural_height(true);
-    if let Some((_, max_h)) = ToolbarDropdown::Looper.spec().scroll_bounds {
+    if let Some((_, max_h)) = OverlayId::Looper.spec().scroll_bounds {
         loop_scroll.set_max_content_height(max_h);
     }
     loop_scroll.set_focusable(false);
@@ -1112,10 +1112,10 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) {
             }
         };
         if started {
-            if !app_la.borrow().tabs_open {
+            if !app_la.borrow().dropdowns.is_tabs_open() {
                 set_tabs_open(&app_la, true);
             }
-            set_toolbar_dropdown_open(&app_la, ToolbarDropdown::Looper, false);
+            set_toolbar_dropdown_open(&app_la, OverlayId::Looper, false);
         }
     });
     frame.zone_2.append(&loop_add_btn);

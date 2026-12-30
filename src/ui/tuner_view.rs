@@ -58,7 +58,7 @@ pub(super) fn refresh_tuner_btn(a: &App) {
         kit::set_state(
             btn,
             kit::UiState::Active,
-            a.dropdowns.is_pinned(ToolbarDropdown::Tuner),
+            a.dropdowns.is_pinned(OverlayId::Tuner),
         );
     }
     if let Some(ref ic) = a.tuner_icon {
