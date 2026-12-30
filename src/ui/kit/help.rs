@@ -192,8 +192,14 @@ impl HelpController {
     /// Mounts the reusable non-targeting `HelpCard` onto the window overlay and wires
     /// global `F1` / `Ctrl+?` / `Esc` key handling.
     pub fn attach_window(&self, win_overlay: &Overlay, root_widget: &impl IsA<Widget>) {
-        if self.card.parent().is_none() {
-            win_overlay.add_overlay(&self.card);
+        let target_parent = win_overlay.upcast_ref::<Widget>();
+        match self.card.parent() {
+            None => win_overlay.add_overlay(&self.card),
+            Some(ref parent) if parent != target_parent => {
+                self.card.unparent();
+                win_overlay.add_overlay(&self.card);
+            }
+            Some(_) => {}
         }
         *self.overlay.borrow_mut() = Some(win_overlay.clone());
 

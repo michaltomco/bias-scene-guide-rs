@@ -32,10 +32,6 @@ fn lick_title_action(missing_file: bool) -> LickTitleAction {
     }
 }
 
-thread_local! {
-    pub(super) static LICK_PREVIEW_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-}
-
 pub(super) type LickPreviewEmit = Arc<dyn Fn(LickPreviewEvent) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1504,16 +1500,6 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         refresh_player_widgets(&a);
         return;
     };
-
-    // Defensive layout rebuild only if the underlying GTK shell does not match the return Song.
-    let layout_matches = app
-        .borrow()
-        .layout
-        .as_ref()
-        .is_some_and(|l| l.slug == song.slug);
-    if !layout_matches {
-        render_song_info(app, song.clone(), true, true, true);
-    }
 
     let (follow, looper_open) = {
         let mut a = app.borrow_mut();

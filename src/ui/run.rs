@@ -51,23 +51,8 @@ pub fn run(
         std::time::Duration::from_secs(2),
     );
 
-    let (recall_tx, recall_rx) = std::sync::mpsc::channel::<RecallUiEvent>();
-    let recall_pending = Arc::new(AtomicBool::new(false));
-    let recall_pending_tx = recall_pending.clone();
-    let recall_tx_m = Arc::new(Mutex::new(recall_tx));
-    let recall_emit: RecallUiEmit = Arc::new(move |ev| {
-        if let Ok(g) = recall_tx_m.lock() {
-            let _ = g.send(ev);
-        }
-        if !recall_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = RECALL_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
-    });
+    let (recall_ch, recall_tx) = MainThreadChannel::<RecallUiEvent>::new();
+    let recall_emit: RecallUiEmit = Arc::new(move |ev| recall_tx.send(ev));
     let init_recall = RecallUiState::new(
         practice_wet_hub.clone(),
         practice_audio_io.clone(),
@@ -82,55 +67,25 @@ pub fn run(
     let bias_output_sink_shared = Arc::new(Mutex::new(prefs.bias_output_sink.clone()));
     crate::midi::set_midi_output_port(prefs.midi_output_port.clone());
     let tuner_suppress_unmute = Arc::new(AtomicBool::new(false));
-    let (route_tx, route_rx) = std::sync::mpsc::channel::<BiasRouteSnapshot>();
-    let route_pending = Arc::new(AtomicBool::new(false));
-    let route_pending_tx = route_pending.clone();
-    let route_tx_worker = route_tx.clone();
+    let (route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
     let init_bias_route_worker = BiasRouteWorker::new(rec_input_port_shared.clone(), move |snap| {
-        let _ = route_tx_worker.send(snap);
-        if !route_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = BIAS_ROUTE_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
+        route_tx.send(snap);
     });
 
-    let (inst_tx, inst_rx) = std::sync::mpsc::channel::<InstrumentAudioState>();
-    let inst_pending = Arc::new(AtomicBool::new(false));
-    let inst_pending_tx = inst_pending.clone();
+    let (inst_ch, inst_tx) = MainThreadChannel::<InstrumentAudioState>::new();
     let init_inst_audio = InstrumentAudioWorker::new(move |st| {
-        let _ = inst_tx.send(st);
-        if !inst_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = INST_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
+        inst_tx.send(st);
     });
 
-    let (tl_wf_tx, tl_wf_rx) = std::sync::mpsc::channel::<TimelineWaveformResult>();
-    let tl_wf_pending = Arc::new(AtomicBool::new(false));
-    let tl_wf_pending_tx = tl_wf_pending.clone();
+    let (tl_wf_ch, tl_wf_tx) = MainThreadChannel::<TimelineWaveformResult>::new();
     let init_tl_wf_worker = TimelineWaveformWorker::new(move |res| {
-        let _ = tl_wf_tx.send(res);
-        if !tl_wf_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = TIMELINE_WF_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
+        tl_wf_tx.send(res);
     });
 
     let app = Rc::new(RefCell::new(App {
         win: win.clone(),
         main_loop: main_loop.clone(),
+        channel_drains: Vec::new(),
         player,
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
         setup_session: {
@@ -140,7 +95,7 @@ pub fn run(
             });
             ss
         },
-        layout: None,
+        loaded_song: None,
         size: (init_card_w, init_card_h),
         bias_state: init_bias_state,
         bias_launching: false,
@@ -806,191 +761,88 @@ pub fn run(
         glib::Propagation::Proceed
     });
 
-    // Recording engine event drain -> instant GTK main-thread wakeup via idle_add_once
-    let (rtx, rrx) = std::sync::mpsc::channel::<RecordingControllerEvent>();
-    let r_pending = Arc::new(AtomicBool::new(false));
+    // Recording engine event drain -> instant GTK main-thread wakeup via MainThreadChannel
+    let (rec_ch, rec_tx) = MainThreadChannel::<RecordingControllerEvent>::new();
     let app_r = app.clone();
-    let r_pending_d = r_pending.clone();
-    let r_drain: Rc<dyn Fn()> = Rc::new(move || {
-        r_pending_d.store(false, Ordering::Release);
-        while let Ok(ev) = rrx.try_recv() {
-            handle_rec_event(&app_r, ev);
-        }
+    let rec_drain = rec_ch.attach(move |ev| {
+        handle_rec_event(&app_r, ev);
     });
-    REC_DRAIN.with(|s| *s.borrow_mut() = Some(r_drain));
-    let r_pending_tx = r_pending;
-    let rtx_m = Arc::new(std::sync::Mutex::new(rtx));
-    let rec_emit: Arc<dyn Fn(RecordingControllerEvent) + Send + Sync> = Arc::new(move |ev| {
-        if let Ok(g) = rtx_m.lock() {
-            let _ = g.send(ev);
-        }
-        if !r_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = REC_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
-    });
+    let rec_emit: Arc<dyn Fn(RecordingControllerEvent) + Send + Sync> =
+        Arc::new(move |ev| rec_tx.send(ev));
     app.borrow()
         .rec_controller
         .set_event_callback(Some(rec_emit));
 
-    // Lick quick-preview event drain -> instant GTK main-thread wakeup via idle_add_once
-    let (ltx, lrx) = std::sync::mpsc::channel::<crate::lick_library::LickPreviewEvent>();
-    let l_pending = Arc::new(AtomicBool::new(false));
+    // Lick quick-preview event drain -> instant GTK main-thread wakeup via MainThreadChannel
+    let (lick_ch, lick_tx) = MainThreadChannel::<crate::lick_library::LickPreviewEvent>::new();
     let app_l = app.clone();
-    let l_pending_d = l_pending.clone();
-    let l_drain: Rc<dyn Fn()> = Rc::new(move || {
-        l_pending_d.store(false, Ordering::Release);
-        while let Ok(ev) = lrx.try_recv() {
-            handle_lick_preview_event(&app_l, ev);
-        }
+    let lick_drain = lick_ch.attach(move |ev| {
+        handle_lick_preview_event(&app_l, ev);
     });
-    LICK_PREVIEW_DRAIN.with(|s| *s.borrow_mut() = Some(l_drain));
-    let l_pending_tx = l_pending;
-    let ltx_m = Arc::new(std::sync::Mutex::new(ltx));
     let lick_emit: Arc<dyn Fn(crate::lick_library::LickPreviewEvent) + Send + Sync> =
-        Arc::new(move |ev| {
-            if let Ok(g) = ltx_m.lock() {
-                let _ = g.send(ev);
-            }
-            if !l_pending_tx.swap(true, Ordering::AcqRel) {
-                glib::idle_add_once(|| {
-                    let cb = LICK_PREVIEW_DRAIN.with(|s| s.borrow().clone());
-                    if let Some(f) = cb {
-                        f();
-                    }
-                });
-            }
-        });
+        Arc::new(move |ev| lick_tx.send(ev));
     app.borrow_mut().licks.preview_emit = Some(lick_emit);
 
-    // Stem separator event drain -> instant GTK main-thread wakeup via idle_add_once
-    let (stx, srx) = std::sync::mpsc::channel::<StemEvent>();
-    let s_pending = Arc::new(AtomicBool::new(false));
+    // Stem separator event drain -> instant GTK main-thread wakeup via MainThreadChannel
+    let (stem_ch, stem_tx) = MainThreadChannel::<StemEvent>::new();
     let app_s = app.clone();
-    let s_pending_d = s_pending.clone();
-    let s_drain: Rc<dyn Fn()> = Rc::new(move || {
-        s_pending_d.store(false, Ordering::Release);
-        while let Ok(ev) = srx.try_recv() {
-            handle_stem_event(&app_s, ev);
-        }
+    let stem_drain = stem_ch.attach(move |ev| {
+        handle_stem_event(&app_s, ev);
     });
-    STEM_DRAIN.with(|s| *s.borrow_mut() = Some(s_drain));
-    let s_pending_tx = s_pending;
-    let stx_m = Arc::new(std::sync::Mutex::new(stx));
-    let stem_emit: Arc<dyn Fn(StemEvent) + Send + Sync> = Arc::new(move |ev| {
-        if let Ok(g) = stx_m.lock() {
-            let _ = g.send(ev);
-        }
-        if !s_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = STEM_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
-    });
+    let stem_emit: Arc<dyn Fn(StemEvent) + Send + Sync> = Arc::new(move |ev| stem_tx.send(ev));
     app.borrow_mut().stem_emit = Some(stem_emit);
 
     // Chromatic tuner event drain -> keep latest reading and redraw gauge
-    let (ttx, trx) = std::sync::mpsc::channel::<TunerUpdate>();
-    let t_pending = Arc::new(AtomicBool::new(false));
+    let (tuner_ch, tuner_tx) = MainThreadChannel::<TunerUpdate>::new();
     let app_t = app.clone();
-    let t_pending_d = t_pending.clone();
-    let t_drain: Rc<dyn Fn()> = Rc::new(move || {
-        t_pending_d.store(false, Ordering::Release);
-        let mut latest = None;
-        while let Ok(u) = trx.try_recv() {
-            latest = Some(u);
+    let tuner_drain = tuner_ch.attach_batch(move |batch| {
+        let Some(u) = batch.into_iter().last() else {
+            return;
+        };
+        let mut a = app_t.borrow_mut();
+        if !a.dropdowns.is_open(OverlayId::Tuner) {
+            return;
         }
-        if let Some(u) = latest {
-            let mut a = app_t.borrow_mut();
-            if !a.dropdowns.is_open(OverlayId::Tuner) {
-                return;
+        match u {
+            TunerUpdate::Reading {
+                pitch,
+                active,
+                level,
+            } => {
+                a.tuner_pitch = pitch;
+                a.tuner_active = active;
+                a.tuner_level = level;
+                a.tuner_error = None;
             }
-            match u {
-                TunerUpdate::Reading {
-                    pitch,
-                    active,
-                    level,
-                } => {
-                    a.tuner_pitch = pitch;
-                    a.tuner_active = active;
-                    a.tuner_level = level;
-                    a.tuner_error = None;
-                }
-                TunerUpdate::Error(msg) => {
-                    a.tuner_error = Some(msg);
-                    a.tuner_pitch = None;
-                    a.tuner_active = false;
-                    a.tuner_level = 0.0;
-                }
+            TunerUpdate::Error(msg) => {
+                a.tuner_error = Some(msg);
+                a.tuner_pitch = None;
+                a.tuner_active = false;
+                a.tuner_level = 0.0;
             }
-            if let Some(ref cv) = a.tuner_canvas {
-                cv.queue_draw();
-            }
+        }
+        if let Some(ref cv) = a.tuner_canvas {
+            cv.queue_draw();
         }
     });
-    TUNER_DRAIN.with(|s| *s.borrow_mut() = Some(t_drain));
-    let t_pending_tx = t_pending;
-    let ttx_m = Arc::new(std::sync::Mutex::new(ttx));
-    let tuner_emit: Arc<dyn Fn(TunerUpdate) + Send + Sync> = Arc::new(move |u| {
-        if let Ok(g) = ttx_m.lock() {
-            let _ = g.send(u);
-        }
-        if !t_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = TUNER_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
-    });
+    let tuner_emit: Arc<dyn Fn(TunerUpdate) + Send + Sync> = Arc::new(move |u| tuner_tx.send(u));
     app.borrow_mut().tuner_emit = Some(tuner_emit);
 
-    // Practice Recording engine event drain -> coalesced GTK main-thread wakeup via idle_add_once
-    let (ptx, prx) = std::sync::mpsc::channel::<crate::practice_rec::PracticeEvent>();
-    let p_pending = Arc::new(AtomicBool::new(false));
+    // Practice Recording engine event drain -> coalesced GTK main-thread wakeup via MainThreadChannel
+    let (practice_ch, practice_tx) = MainThreadChannel::<crate::practice_rec::PracticeEvent>::new();
     let app_p = app.clone();
-    let p_pending_d = p_pending.clone();
-    let p_drain: Rc<dyn Fn()> = Rc::new(move || {
-        p_pending_d.store(false, Ordering::Release);
-        let mut batch = Vec::new();
-        while let Ok(ev) = prx.try_recv() {
-            batch.push(ev);
-        }
+    let practice_drain = practice_ch.attach_batch(move |batch| {
         handle_practice_events(&app_p, &batch);
     });
-    PRACTICE_DRAIN.with(|s| *s.borrow_mut() = Some(p_drain));
-    let p_pending_tx = p_pending;
-    let ptx_m = Arc::new(std::sync::Mutex::new(ptx));
-    let practice_emit: crate::practice_rec::PracticeEventCallback = Arc::new(move |ev| {
-        if let Ok(g) = ptx_m.lock() {
-            let _ = g.send(ev);
-        }
-        if !p_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = PRACTICE_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
-    });
+    let practice_emit: crate::practice_rec::PracticeEventCallback =
+        Arc::new(move |ev| practice_tx.send(ev));
     app.borrow_mut().practice_emit = Some(practice_emit);
 
-    // Recall Buffer event drain -> coalesced GTK main-thread wakeup via idle_add_once
+    // Recall Buffer event drain -> coalesced GTK main-thread wakeup via MainThreadChannel
     let app_rc_d = app.clone();
-    let recall_pending_d = recall_pending;
-    let recall_drain: Rc<dyn Fn()> = Rc::new(move || {
-        recall_pending_d.store(false, Ordering::Release);
+    let recall_drain = recall_ch.attach_batch(move |batch| {
         let mut engine_dirty = false;
-        while let Ok(ev) = recall_rx.try_recv() {
+        for ev in batch {
             match ev {
                 RecallUiEvent::EngineUpdated => {
                     engine_dirty = true;
@@ -1004,56 +856,33 @@ pub fn run(
             handle_recall_ui_event(&app_rc_d, RecallUiEvent::EngineUpdated);
         }
     });
-    RECALL_DRAIN.with(|s| *s.borrow_mut() = Some(recall_drain));
 
     // Single-instance control Unix socket IPC (--record & bias_output forwarding)
-    let (itx, irx) = std::sync::mpsc::channel::<CtlIpcCommand>();
-    let i_pending = Arc::new(AtomicBool::new(false));
+    let (ipc_ch, ipc_tx) = MainThreadChannel::<CtlIpcCommand>::new();
     let app_i = app.clone();
-    let i_pending_d = i_pending.clone();
-    let i_drain: Rc<dyn Fn()> = Rc::new(move || {
-        i_pending_d.store(false, Ordering::Release);
-        while let Ok(cmd) = irx.try_recv() {
-            match cmd {
-                CtlIpcCommand::Record(req) => apply_record_launch_request(&app_i, req),
-                CtlIpcCommand::BiasOutput { sink } => {
-                    {
-                        let mut a = app_i.borrow_mut();
-                        a.bias_output_sink = sink.clone();
-                        if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
-                            *shared = sink;
-                        }
-                        a.bias_route_worker.request_refresh();
-                        a.inst_audio.request_refresh();
-                    }
-                    schedule_prefs_save(&app_i, true);
+    let ipc_drain = ipc_ch.attach(move |cmd| match cmd {
+        CtlIpcCommand::Record(req) => apply_record_launch_request(&app_i, req),
+        CtlIpcCommand::BiasOutput { sink } => {
+            {
+                let mut a = app_i.borrow_mut();
+                a.bias_output_sink = sink.clone();
+                if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
+                    *shared = sink;
                 }
+                a.bias_route_worker.request_refresh();
+                a.inst_audio.request_refresh();
             }
+            schedule_prefs_save(&app_i, true);
         }
     });
-    IPC_DRAIN.with(|s| *s.borrow_mut() = Some(i_drain));
-    let i_pending_tx = i_pending;
     start_ctl_ipc_listener(move |cmd| {
-        let _ = itx.send(cmd);
-        if !i_pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = IPC_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
+        ipc_tx.send(cmd);
     });
 
     let app_br = app.clone();
-    let route_pending_d = route_pending.clone();
-    let route_drain: Rc<dyn Fn()> = Rc::new(move || {
-        route_pending_d.store(false, Ordering::Release);
-        while let Ok(snap) = route_rx.try_recv() {
-            apply_bias_route_snapshot(&app_br, snap);
-        }
+    let route_drain = route_ch.attach(move |snap| {
+        apply_bias_route_snapshot(&app_br, snap);
     });
-    BIAS_ROUTE_DRAIN.with(|s| *s.borrow_mut() = Some(route_drain));
 
     let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
     let bias_output_sink_shared = app.borrow().bias_output_sink_shared.clone();
@@ -1069,127 +898,98 @@ pub fn run(
     );
 
     let app_inst = app.clone();
-    let inst_pending_d = inst_pending;
-    let inst_drain: Rc<dyn Fn()> = Rc::new(move || {
-        inst_pending_d.store(false, Ordering::Release);
-        while let Ok(st) = inst_rx.try_recv() {
-            let mut a = app_inst.borrow_mut();
-            apply_instrument_audio_state(&mut a, st);
-        }
+    let inst_drain = inst_ch.attach(move |st| {
+        let mut a = app_inst.borrow_mut();
+        apply_instrument_audio_state(&mut a, st);
     });
-    INST_DRAIN.with(|s| *s.borrow_mut() = Some(inst_drain));
 
     let app_tlwf = app.clone();
-    let tl_wf_pending_d = tl_wf_pending;
-    let tl_wf_drain: Rc<dyn Fn()> = Rc::new(move || {
-        tl_wf_pending_d.store(false, Ordering::Release);
-        while let Ok(res) = tl_wf_rx.try_recv() {
-            let mut a = app_tlwf.borrow_mut();
-            apply_timeline_waveform_result(&mut a, res);
-        }
+    let tl_wf_drain = tl_wf_ch.attach(move |res| {
+        let mut a = app_tlwf.borrow_mut();
+        apply_timeline_waveform_result(&mut a, res);
     });
-    TIMELINE_WF_DRAIN.with(|s| *s.borrow_mut() = Some(tl_wf_drain));
 
-    // Background BIAS FX 2 status watcher -> instant GTK main-thread wakeup via idle_add_once.
+    // Background BIAS FX 2 status watcher -> instant GTK main-thread wakeup via MainThreadChannel.
     enum BiasWatchMsg {
         State(BiasWinState),
         Launching,
         Scene(i32),
     }
-    let (tx, rx) = std::sync::mpsc::channel::<BiasWatchMsg>();
-    let pending = Arc::new(AtomicBool::new(false));
+    let (watch_ch, watch_tx) = MainThreadChannel::<BiasWatchMsg>::new();
     let app_w = app.clone();
-    let pending_d = pending.clone();
-    let drain: Rc<dyn Fn()> = Rc::new(move || {
-        pending_d.store(false, Ordering::Release);
-        while let Ok(msg) = rx.try_recv() {
-            let mut a = app_w.borrow_mut();
-            match msg {
-                BiasWatchMsg::State(st) => {
-                    a.bias_state = st;
-                    let running = st != BiasWinState::Stopped;
-                    let _ = a.setup_session.on_bias_state_changed(running, |uuid| {
-                        BiasLibrary::global().resolve_bias_scene(uuid)
-                    });
-                    if running {
-                        a.bias_launching = false;
-                        if matches!(
-                            a.practice_wet_hub.refresh_bias_status(),
-                            crate::audio_io::BiasPortStatus::Ready { .. }
-                        ) {
-                            a.practice_banner_override = None;
-                        }
-                    } else {
-                        a.inst_available = false;
-                        let _ = a.practice_wet_hub.refresh_bias_status();
-                        refresh_instrument_vol_widgets(&mut a);
+    let watch_drain = watch_ch.attach(move |msg| {
+        let mut a = app_w.borrow_mut();
+        match msg {
+            BiasWatchMsg::State(st) => {
+                a.bias_state = st;
+                let running = st != BiasWinState::Stopped;
+                let _ = a.setup_session.on_bias_state_changed(running, |uuid| {
+                    BiasLibrary::global().resolve_bias_scene(uuid)
+                });
+                if running {
+                    a.bias_launching = false;
+                    if matches!(
+                        a.practice_wet_hub.refresh_bias_status(),
+                        crate::audio_io::BiasPortStatus::Ready { .. }
+                    ) {
+                        a.practice_banner_override = None;
                     }
-                    a.inst_audio.request_refresh();
+                } else {
+                    a.inst_available = false;
+                    let _ = a.practice_wet_hub.refresh_bias_status();
+                    refresh_instrument_vol_widgets(&mut a);
+                }
+                a.inst_audio.request_refresh();
+                refresh_bias_btn(&a);
+                refresh_scene_btns(&a);
+                refresh_practice_ui(&a);
+            }
+            BiasWatchMsg::Launching => {
+                if a.bias_state == BiasWinState::Stopped {
+                    a.bias_launching = true;
                     refresh_bias_btn(&a);
+                }
+            }
+            BiasWatchMsg::Scene(sc) => {
+                let plan = a.setup_session.on_footswitch_scene(sc);
+                if plan.refresh_scene_buttons {
                     refresh_scene_btns(&a);
-                    refresh_practice_ui(&a);
-                }
-                BiasWatchMsg::Launching => {
-                    if a.bias_state == BiasWinState::Stopped {
-                        a.bias_launching = true;
-                        refresh_bias_btn(&a);
-                    }
-                }
-                BiasWatchMsg::Scene(sc) => {
-                    let plan = a.setup_session.on_footswitch_scene(sc);
-                    if plan.refresh_scene_buttons {
-                        refresh_scene_btns(&a);
-                    }
                 }
             }
         }
     });
-    WATCH_DRAIN.with(|s| *s.borrow_mut() = Some(drain));
 
-    let tx_watch = tx.clone();
-    let pending_tx = pending.clone();
+    app.borrow_mut().channel_drains.extend([
+        rec_drain,
+        lick_drain,
+        stem_drain,
+        tuner_drain,
+        practice_drain,
+        recall_drain,
+        ipc_drain,
+        route_drain,
+        inst_drain,
+        tl_wf_drain,
+        watch_drain,
+    ]);
+
+    let tx_watch = watch_tx.clone();
     hypr::start_bias_status_watcher(move |st| {
-        let _ = tx_watch.send(BiasWatchMsg::State(st));
-        if !pending_tx.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
+        tx_watch.send(BiasWatchMsg::State(st));
     });
 
-    let tx_fs = tx.clone();
-    let pending_fs = pending.clone();
+    let tx_fs = watch_tx.clone();
     crate::midi::start_footswitch_scene_watcher(move |sc| {
-        let _ = tx_fs.send(BiasWatchMsg::Scene(sc));
-        if !pending_fs.swap(true, Ordering::AcqRel) {
-            glib::idle_add_once(|| {
-                let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
-                if let Some(f) = cb {
-                    f();
-                }
-            });
-        }
+        tx_fs.send(BiasWatchMsg::Scene(sc));
     });
 
     if app.borrow().launch_bias_on_start {
-        let tx_launch = tx;
-        let pending_launch = pending;
+        let tx_launch = watch_tx;
         std::thread::spawn(move || {
             if hypr::query_bias_state() == BiasWinState::Stopped
                 && !bias_library::is_bias_process_running()
             {
-                let _ = tx_launch.send(BiasWatchMsg::Launching);
-                if !pending_launch.swap(true, Ordering::AcqRel) {
-                    glib::idle_add_once(|| {
-                        let cb = WATCH_DRAIN.with(|s| s.borrow().clone());
-                        if let Some(f) = cb {
-                            f();
-                        }
-                    });
-                }
+                tx_launch.send(BiasWatchMsg::Launching);
                 hypr::launch_bias_fx2();
             }
         });
@@ -1261,6 +1061,9 @@ pub fn run(
             }
         }
     }
+
+    // Construct the persistent GTK window shell and player widgets once at startup.
+    build_shell(&app);
 
     // Immediately load last played song (or first playable song) and show window.
     let startup_plan = {

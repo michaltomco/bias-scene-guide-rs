@@ -30,10 +30,6 @@ const RECALL_POPOVER_MIN_W: i32 = 280;
 const TOAST_SUCCESS_TIMEOUT_MS: u64 = 6_000;
 const TOAST_UNDO_TIMEOUT_MS: u64 = 8_000;
 
-thread_local! {
-    pub(super) static RECALL_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum RecallPopoverMode {
     #[default]
