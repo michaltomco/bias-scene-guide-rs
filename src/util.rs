@@ -252,6 +252,49 @@ pub fn mtime_secs(p: &Path) -> Option<u64> {
         .map(|d| d.as_nanos() as u64)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileFingerprint {
+    pub modified: Option<std::time::SystemTime>,
+    pub len: u64,
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+}
+
+impl FileFingerprint {
+    /// Returns `Ok(None)` when `path` does not exist, or `Err` on other metadata errors.
+    pub fn try_of_path(path: &Path) -> std::io::Result<Option<Self>> {
+        match fs::metadata(path) {
+            Ok(meta) => {
+                let modified = meta.modified().ok();
+                let len = meta.len();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    Ok(Some(Self {
+                        modified,
+                        len,
+                        dev: meta.dev(),
+                        ino: meta.ino(),
+                    }))
+                }
+                #[cfg(not(unix))]
+                {
+                    Ok(Some(Self { modified, len }))
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Best-effort fingerprint returning `None` if `path` is missing or unreadable.
+    pub fn of_path(path: &Path) -> Option<Self> {
+        Self::try_of_path(path).ok().flatten()
+    }
+}
+
 pub fn norm(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '(' || *c == ')')
@@ -399,5 +442,36 @@ mod tests {
             ctl_sock_path().file_name().and_then(|n| n.to_str()),
             Some("maple-ctl.sock")
         );
+    }
+
+    #[test]
+    fn file_fingerprint_detects_missing_and_content_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "maple-fp-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.json");
+
+        assert_eq!(FileFingerprint::try_of_path(&file).unwrap(), None);
+        assert_eq!(FileFingerprint::of_path(&file), None);
+
+        fs::write(&file, b"{\"a\":1}").unwrap();
+        let fp1 = FileFingerprint::of_path(&file).expect("existing file fingerprint");
+        assert_eq!(fp1.len, 7);
+        assert_eq!(
+            FileFingerprint::try_of_path(&file).unwrap(),
+            Some(fp1.clone())
+        );
+
+        fs::write(&file, b"{\"a\":12}").unwrap();
+        let fp2 = FileFingerprint::of_path(&file).expect("updated file fingerprint");
+        assert_ne!(fp1, fp2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
