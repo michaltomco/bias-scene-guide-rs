@@ -82,6 +82,29 @@ fn button_content(label: Option<&str>, icon: Option<UiIcon>, ctx: &UiKitContext)
     row
 }
 
+/// Updates the visible text label of a kit button (handling both direct [`Label`] children
+/// and icon-plus-label [`GtkBox`] containers). Returns `true` if a label child was found.
+pub fn set_button_label(button: &impl IsA<Button>, text: &str) -> bool {
+    let Some(child) = button.child() else {
+        return false;
+    };
+    if let Ok(lbl) = child.clone().downcast::<Label>() {
+        lbl.set_text(text);
+        return true;
+    }
+    if let Ok(bx) = child.downcast::<GtkBox>() {
+        let mut cur = bx.first_child();
+        while let Some(w) = cur {
+            if let Ok(lbl) = w.clone().downcast::<Label>() {
+                lbl.set_text(text);
+                return true;
+            }
+            cur = w.next_sibling();
+        }
+    }
+    false
+}
+
 /// Builds a labeled action button (optionally with a leading [`UiIcon`]).
 #[allow(dead_code)]
 pub fn action_btn(
@@ -406,5 +429,80 @@ pub fn popover_frame(align: DropdownAlign, width: i32) -> PopoverFrame {
         zone_3,
         zone_3_divider,
         align,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tab_view::tests::with_gtk_thread;
+    use crate::theme::ThemePalette;
+    use crate::ui::kit::ThemeRegistry;
+
+    fn read_btn_label(button: &impl IsA<Button>) -> Option<String> {
+        let child = button.child()?;
+        if let Ok(lbl) = child.clone().downcast::<Label>() {
+            return Some(lbl.text().to_string());
+        }
+        if let Ok(bx) = child.downcast::<GtkBox>() {
+            let mut cur = bx.first_child();
+            while let Some(w) = cur {
+                if let Ok(lbl) = w.clone().downcast::<Label>() {
+                    return Some(lbl.text().to_string());
+                }
+                cur = w.next_sibling();
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn set_button_label_updates_plain_and_icon_buttons() {
+        with_gtk_thread(|| {
+            let ctx = UiKitContext::new(ThemeRegistry::new(ThemePalette::dark()));
+
+            let plain = action_btn("Before", None, ButtonVariant::Action, None, &ctx);
+            assert!(set_button_label(&plain, "After"));
+            assert_eq!(read_btn_label(&plain).as_deref(), Some("After"));
+
+            let with_icon = action_btn(
+                "Old",
+                Some(UiIcon::Folder),
+                ButtonVariant::Action,
+                None,
+                &ctx,
+            );
+            assert!(set_button_label(&with_icon, "New"));
+            assert_eq!(read_btn_label(&with_icon).as_deref(), Some("New"));
+            let row = with_icon.child().and_downcast::<GtkBox>().unwrap();
+            assert!(
+                row.first_child()
+                    .and_downcast::<gtk4::DrawingArea>()
+                    .is_some(),
+                "icon child must be preserved"
+            );
+
+            let toggle = toggle_btn(
+                Some("Before"),
+                Some(UiIcon::Loop),
+                ButtonVariant::Action,
+                None,
+                &ctx,
+            );
+            assert!(set_button_label(&toggle, "After toggle"));
+            assert_eq!(read_btn_label(&toggle).as_deref(), Some("After toggle"));
+
+            let icon_only = icon_btn(
+                UiIcon::Gear,
+                ButtonVariant::FlatIcon,
+                HelpSpec {
+                    title: "Settings",
+                    shortcut: None,
+                    body: None,
+                },
+                &ctx,
+            );
+            assert!(!set_button_label(&icon_only.button, "Ignored"));
+        });
     }
 }

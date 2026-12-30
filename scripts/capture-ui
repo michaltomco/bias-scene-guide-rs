@@ -1,31 +1,88 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT"
+
+# shellcheck source=scripts/cargo-env.sh
+source "$SCRIPT_DIR/cargo-env.sh"
+fretline_setup_cargo_env
+
 OUT_DIR="$REPO_ROOT/target/ui-snapshots"
 MODE="window"
-THEME="dark"
-SIZE_OVERRIDE=""
-SURFACE=""
+THEMES=()
+SIZES=()
+SURFACES=()
 TABS_COLLAPSED=0
+NO_BUILD=0
+DRY_RUN=0
+PRINT_RUSTC_WRAPPER=0
+PRINT_TARGET_DIR=0
 
 usage() {
   cat <<'EOF'
 Usage: ./scripts/capture-ui [OPTIONS]
 
 Tier 1 (component/theme snapshots):
-  --components              Render Dark, Light, and tokyo-night kit controls into
-                            target/ui-snapshots/components/ via #[ignore] tests.
+  --components                      Render Dark, Light, and tokyo-night kit controls into
+                                    target/ui-snapshots/components/ via #[ignore] tests.
 
 Tier 2 (full-window captures, default):
-  --theme <dark|light|system>   Theme override (default: dark)
-  --size <WxH>                  Single window size (default: wide 1260x780 + compact 560x720)
-  --surface <name>              Open surface (songs, settings, sound, transpose, bias,
-                                metronome, tuner, edit, looper, practice, practice-hub, recall)
-  --tabs-collapsed              Collapse the Tabs drawer
-  --out <dir>                   Output directory (default: target/ui-snapshots)
-  -h, --help                    Show this help
+  --theme, --themes <list>          Theme override(s), repeated or comma-separated
+                                    (default: dark; values: dark, light, system)
+  --size, --sizes <list>            Window size(s) WxH, repeated or comma-separated
+                                    (default: 1260x780,560x720)
+  --surface, --surfaces <list>      Surface(s), repeated or comma-separated (use none/main
+                                    for the default main window; songs, settings, sound,
+                                    transpose, bias, metronome, tuner, edit, looper,
+                                    practice, practice-hub, recall)
+  --tabs-collapsed                  Collapse the Tabs drawer
+  --no-build                        Reuse an already-built binary without running cargo build
+  --out <dir>                       Output directory (default: target/ui-snapshots)
+
+Read-only inspection:
+  --print-rustc-wrapper             Print resolved RUSTC_WRAPPER (or <unset>) and exit
+  --print-target-dir                Print resolved CARGO_TARGET_DIR (or <unset>) and exit
+  --dry-run                         Print build flag, resolved binary path, and capture targets
+  -h, --help                        Show this help
 EOF
+}
+
+require_value() {
+  local opt="$1"
+  local remaining="$2"
+  if [[ "$remaining" -lt 2 ]]; then
+    echo "error: option $opt requires a value" >&2
+    exit 1
+  fi
+}
+
+append_csv() {
+  local -n _target_arr="$1"
+  local raw="$2"
+  local item
+  IFS=',' read -r -a _parts <<<"$raw"
+  for item in "${_parts[@]}"; do
+    _target_arr+=("$item")
+  done
+}
+
+append_surface_csv() {
+  local raw="$1"
+  local item
+  if [[ -z "$raw" ]]; then
+    SURFACES+=("")
+    return
+  fi
+  IFS=',' read -r -a _parts <<<"$raw"
+  for item in "${_parts[@]}"; do
+    if [[ -z "$item" || "$item" == "none" || "$item" == "main" ]]; then
+      SURFACES+=("")
+    else
+      SURFACES+=("$item")
+    fi
+  done
 }
 
 while [[ $# -gt 0 ]]; do
@@ -34,25 +91,45 @@ while [[ $# -gt 0 ]]; do
       MODE="components"
       shift
       ;;
-    --theme)
-      THEME="$2"
+    --theme|--themes)
+      require_value "$1" "$#"
+      append_csv THEMES "$2"
       shift 2
       ;;
-    --size)
-      SIZE_OVERRIDE="$2"
+    --size|--sizes)
+      require_value "$1" "$#"
+      append_csv SIZES "$2"
       shift 2
       ;;
-    --surface)
-      SURFACE="$2"
+    --surface|--surfaces)
+      require_value "$1" "$#"
+      append_surface_csv "$2"
       shift 2
       ;;
     --tabs-collapsed)
       TABS_COLLAPSED=1
       shift
       ;;
+    --no-build)
+      NO_BUILD=1
+      shift
+      ;;
     --out)
+      require_value "$1" "$#"
       OUT_DIR="$2"
       shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --print-rustc-wrapper)
+      PRINT_RUSTC_WRAPPER=1
+      shift
+      ;;
+    --print-target-dir)
+      PRINT_TARGET_DIR=1
+      shift
       ;;
     -h|--help)
       usage
@@ -66,11 +143,70 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$PRINT_RUSTC_WRAPPER" -eq 1 ]]; then
+  fretline_print_rustc_wrapper
+  exit 0
+fi
+
+if [[ "$PRINT_TARGET_DIR" -eq 1 ]]; then
+  fretline_print_target_dir
+  exit 0
+fi
+
+if [[ "${#THEMES[@]}" -eq 0 ]]; then
+  THEMES=("dark")
+fi
+if [[ "${#SIZES[@]}" -eq 0 ]]; then
+  SIZES=("1260x780" "560x720")
+fi
+if [[ "${#SURFACES[@]}" -eq 0 ]]; then
+  SURFACES=("")
+fi
+
+TARGET_DIR="$(fretline_resolve_target_dir "$REPO_ROOT")"
+BIN="$TARGET_DIR/debug/fretline"
+
+surface_suffix() {
+  local surface="$1"
+  local sfx=""
+  if [[ -n "$surface" ]]; then
+    sfx="${sfx}-${surface}"
+  fi
+  if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
+    sfx="${sfx}-tabs-collapsed"
+  fi
+  printf '%s' "$sfx"
+}
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  printf 'mode=%s\n' "$MODE"
+  if [[ "$NO_BUILD" -eq 1 ]]; then
+    printf 'build=no\n'
+  else
+    printf 'build=yes\n'
+  fi
+  printf 'bin=%s\n' "$BIN"
+  if [[ "$MODE" == "components" ]]; then
+    printf 'target out=%s/components\n' "$OUT_DIR"
+  else
+    for theme in "${THEMES[@]}"; do
+      for surface in "${SURFACES[@]}"; do
+        s_label="${surface:-none}"
+        sfx="$(surface_suffix "$surface")"
+        for size in "${SIZES[@]}"; do
+          out_png="$OUT_DIR/fretline-${theme}-${size}${sfx}.png"
+          printf 'target theme=%s surface=%s size=%s out=%s\n' "$theme" "$s_label" "$size" "$out_png"
+        done
+      done
+    done
+  fi
+  exit 0
+fi
+
 mkdir -p "$OUT_DIR"
 
 if [[ "$MODE" == "components" ]]; then
   mkdir -p "$OUT_DIR/components"
-  cd "$REPO_ROOT"
   if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
     FRETLINE_CAPTURE_OUT_DIR="$OUT_DIR" cargo test --bin fretline snapshot_kit_controls -- --ignored --nocapture
   elif command -v xvfb-run >/dev/null 2>&1; then
@@ -82,30 +218,20 @@ if [[ "$MODE" == "components" ]]; then
   exit 0
 fi
 
-cd "$REPO_ROOT"
-cargo build --bin fretline
-BIN="$REPO_ROOT/target/debug/fretline"
-if [[ -n "${CARGO_TARGET_DIR:-}" && -x "$CARGO_TARGET_DIR/debug/fretline" ]]; then
-  BIN="$CARGO_TARGET_DIR/debug/fretline"
+if [[ "$NO_BUILD" -eq 0 ]]; then
+  cargo build --bin fretline
 fi
 
-if [[ -n "$SIZE_OVERRIDE" ]]; then
-  SIZES=("$SIZE_OVERRIDE")
-else
-  SIZES=("1260x780" "560x720")
-fi
-
-suffix=""
-if [[ -n "$SURFACE" ]]; then
-  suffix="${suffix}-${SURFACE}"
-fi
-if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
-  suffix="${suffix}-tabs-collapsed"
+if [[ ! -x "$BIN" ]]; then
+  echo "error: capture binary not found or not executable: $BIN (run without --no-build to build it)" >&2
+  exit 1
 fi
 
 capture_with_sway() {
-  local size="$1"
-  local out_png="$2"
+  local theme="$1"
+  local surface="$2"
+  local size="$3"
+  local out_png="$4"
   local w="${size%x*}"
   local h="${size#*x}"
   local out_w=$(( w > 1280 ? w : 1280 ))
@@ -119,9 +245,9 @@ capture_with_sway() {
   mkdir -p "$capture_xdg"
   chmod 700 "$capture_xdg"
 
-  local app_args=("--capture-theme" "$THEME" "--capture-size" "$size")
-  if [[ -n "$SURFACE" ]]; then
-    app_args+=("--capture-open" "$SURFACE")
+  local app_args=("--capture-theme" "$theme" "--capture-size" "$size")
+  if [[ -n "$surface" ]]; then
+    app_args+=("--capture-open" "$surface")
   fi
   if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
     app_args+=("--capture-tabs-collapsed")
@@ -166,17 +292,19 @@ EOF
 }
 
 capture_with_cage() {
-  local size="$1"
-  local out_png="$2"
+  local theme="$1"
+  local surface="$2"
+  local size="$3"
+  local out_png="$4"
   local tmp_dir
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/fretline-cage-XXXXXX")"
   local capture_xdg="$tmp_dir/xdg"
   mkdir -p "$capture_xdg"
   chmod 700 "$capture_xdg"
 
-  local app_args=("--capture-theme" "$THEME" "--capture-size" "$size")
-  if [[ -n "$SURFACE" ]]; then
-    app_args+=("--capture-open" "$SURFACE")
+  local app_args=("--capture-theme" "$theme" "--capture-size" "$size")
+  if [[ -n "$surface" ]]; then
+    app_args+=("--capture-open" "$surface")
   fi
   if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
     app_args+=("--capture-tabs-collapsed")
@@ -196,11 +324,13 @@ capture_with_cage() {
 }
 
 capture_with_hyprland() {
-  local size="$1"
-  local out_png="$2"
-  local app_args=("--capture-theme" "$THEME" "--capture-size" "$size")
-  if [[ -n "$SURFACE" ]]; then
-    app_args+=("--capture-open" "$SURFACE")
+  local theme="$1"
+  local surface="$2"
+  local size="$3"
+  local out_png="$4"
+  local app_args=("--capture-theme" "$theme" "--capture-size" "$size")
+  if [[ -n "$surface" ]]; then
+    app_args+=("--capture-open" "$surface")
   fi
   if [[ "$TABS_COLLAPSED" -eq 1 ]]; then
     app_args+=("--capture-tabs-collapsed")
@@ -229,16 +359,21 @@ for c in json.load(sys.stdin):
   [[ -s "$out_png" ]] && echo "wrote $out_png"
 }
 
-for size in "${SIZES[@]}"; do
-  out_png="$OUT_DIR/fretline-${THEME}-${size}${suffix}.png"
-  if command -v sway >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
-    capture_with_sway "$size" "$out_png"
-  elif command -v cage >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
-    capture_with_cage "$size" "$out_png"
-  elif command -v hyprctl >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
-    capture_with_hyprland "$size" "$out_png"
-  else
-    echo "error: no supported compositor found (need sway, cage, or hyprctl+grim)" >&2
-    exit 1
-  fi
+for theme in "${THEMES[@]}"; do
+  for surface in "${SURFACES[@]}"; do
+    sfx="$(surface_suffix "$surface")"
+    for size in "${SIZES[@]}"; do
+      out_png="$OUT_DIR/fretline-${theme}-${size}${sfx}.png"
+      if command -v sway >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
+        capture_with_sway "$theme" "$surface" "$size" "$out_png"
+      elif command -v cage >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
+        capture_with_cage "$theme" "$surface" "$size" "$out_png"
+      elif command -v hyprctl >/dev/null 2>&1 && command -v grim >/dev/null 2>&1; then
+        capture_with_hyprland "$theme" "$surface" "$size" "$out_png"
+      else
+        echo "error: no supported compositor found (need sway, cage, or hyprctl+grim)" >&2
+        exit 1
+      fi
+    done
+  done
 done

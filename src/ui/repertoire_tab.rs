@@ -103,26 +103,6 @@ pub(super) fn quick_queue_label(count: usize) -> String {
     format!("Queue ({count})")
 }
 
-pub(super) fn set_btn_label_text(btn: &impl IsA<Button>, text: &str) {
-    let Some(child) = btn.child() else {
-        return;
-    };
-    if let Ok(lbl) = child.clone().downcast::<Label>() {
-        lbl.set_text(text);
-        return;
-    }
-    if let Ok(bx) = child.downcast::<gtk4::Box>() {
-        let mut cur = bx.first_child();
-        while let Some(w) = cur {
-            if let Ok(lbl) = w.clone().downcast::<Label>() {
-                lbl.set_text(text);
-                return;
-            }
-            cur = w.next_sibling();
-        }
-    }
-}
-
 pub(super) fn format_speed_pct(pct: Option<u16>) -> Option<String> {
     pct.map(|v| format!("{v}%"))
 }
@@ -333,7 +313,7 @@ pub(super) fn build_parts_pane(
             next
         };
         if let Some(ref btn) = app_s.borrow().repertoire_ui.sort_btn {
-            set_btn_label_text(btn, repertoire_sort_label(next));
+            kit::set_button_label(btn, repertoire_sort_label(next));
         }
         schedule_prefs_save(&app_s, true);
         rebuild_parts_rows(&app_s);
@@ -429,7 +409,7 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
         kit::set_state(btn, kit::UiState::Active, is_parts);
     }
     if let Some(ref btn) = a.repertoire_ui.tab_playlists_btn {
-        set_btn_label_text(btn, &format!("Playlists ({pl_count})"));
+        kit::set_button_label(btn, &format!("Playlists ({pl_count})"));
         kit::set_state(btn, kit::UiState::Active, is_pl);
     }
     if let Some(ref pane) = a.repertoire_ui.catalog_pane {
@@ -529,11 +509,11 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
         kit::set_state(&btn, kit::UiState::Active, f == filter);
     }
     if let Some(btn) = sort_btn {
-        set_btn_label_text(&btn, repertoire_sort_label(sort));
+        kit::set_button_label(&btn, repertoire_sort_label(sort));
     }
     let qq_count = quick_queue_count(&rows);
     if let Some(btn) = quick_queue_btn {
-        set_btn_label_text(&btn, &quick_queue_label(qq_count));
+        kit::set_button_label(&btn, &quick_queue_label(qq_count));
         btn.set_sensitive(qq_count > 0);
     }
 

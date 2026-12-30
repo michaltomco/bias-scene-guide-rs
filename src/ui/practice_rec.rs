@@ -942,7 +942,7 @@ pub(super) fn build_practice_rec_btn(app: &Rc<RefCell<App>>) -> (Button, kit::Ic
         kit::HelpSpec {
             title: "Practice recording",
             shortcut: Some("Shift+R"),
-            body: Some("Wet take over active Loop or Full Song"),
+            body: Some("Practice Recording over active Loop or Full Song"),
         },
         &ctx,
     );

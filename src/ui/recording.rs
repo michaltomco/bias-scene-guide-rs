@@ -94,16 +94,6 @@ fn reparent_to(widget: &impl IsA<Widget>, target: &gtk4::Box) {
     target.append(w);
 }
 
-fn update_switch_label(sw: &kit::SwitchRow, text: &str) {
-    if let Some(lbl) = sw
-        .row
-        .first_child()
-        .and_then(|w| w.downcast::<Label>().ok())
-    {
-        lbl.set_text(text);
-    }
-}
-
 pub(super) fn refresh_rec_layout(a: &App) {
     let is_compact = matches!(
         rec_layout_mode(a.shell_ui.compact_mode),
@@ -297,7 +287,7 @@ pub(super) fn build_rec_pill_meta(
     let label = badge.to_string();
     let mut tooltip = if is_grouped {
         format!(
-            "Scene {} ({}, loop {}) — {} ({:.1}s riff · {:.0} BPM)",
+            "Scene {} ({}, loop {}) — {} ({:.1}s loop · {:.0} BPM)",
             lp.target_scene,
             badge,
             lp.num,
@@ -307,7 +297,7 @@ pub(super) fn build_rec_pill_meta(
         )
     } else {
         format!(
-            "Scene {} — {} ({:.1}s riff · {:.0} BPM)",
+            "Scene {} — {} ({:.1}s loop · {:.0} BPM)",
             lp.target_scene,
             lp.name,
             lp.riff_duration_s(),
@@ -815,7 +805,7 @@ pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
         }
         set_reset_btn_label(&app.borrow(), lp.recording_start_s);
         if let Some(ci) = ci_opt {
-            update_switch_label(&ci, &format!("Count-In ({})", lp.count_in_beats));
+            ci.set_label(&format!("Count-In ({})", lp.count_in_beats));
         }
     } else {
         if let Some(se) = se_opt {
@@ -826,7 +816,7 @@ pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
         }
         set_reset_btn_label(&app.borrow(), 0.0);
         if let Some(ci) = ci_opt {
-            update_switch_label(&ci, "Count-In (4)");
+            ci.set_label("Count-In (4)");
         }
     }
     app.borrow_mut().syncing_rec_controls = false;
@@ -2408,7 +2398,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> gtk4::Box {
         Some(kit::HelpSpec {
             title: "Mix Backing in Preview",
             shortcut: None,
-            body: Some("Plays the backing track alongside the dry DI take during preview."),
+            body: Some("Plays the backing Audio Mix alongside the dry DI Take during preview."),
         }),
         &ctx,
         move |active| {
