@@ -41,6 +41,10 @@ _Avoid_: Track, stem, copy, mode
 **Stem**:
 An intermediate isolated **Instrument** signal produced by a separation model in `stems/` before rendering a **Song**'s final **Audio Mixes**.
 
+**Song Bundle**:
+A portable exported archive of a **Song**'s compressed **Audio Mixes** and optional **Tabs** and portable metadata (**Sync Anchors**, **Loops**, and default **Scene Change Timestamps**), suitable for both external playback and import into a **Song Catalog** without machine-specific **Preset** links.
+_Avoid_: Portable export, stem zip, song pack, share pack
+
 **Scene Change Timestamp**:
 A timestamped point in a **Song** (or a **Preset Set**'s customized timeline) for a specific **Instrument** (`Bass` or `Guitar`) where BIAS FX 2 switches to a numbered **Scene**.
 _Avoid_: Marker, scene cue, timeline item
