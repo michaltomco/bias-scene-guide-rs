@@ -1,4 +1,8 @@
+import contextlib
+import io
 import json
+import math
+import os
 import shutil
 import signal
 import subprocess
@@ -22,6 +26,16 @@ def _has_real_audio_deps() -> bool:
         return False
     try:
         import numpy  # noqa: F401
+        import soundfile  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _has_real_dsp_deps() -> bool:
+    try:
+        import numpy  # noqa: F401
+        import scipy.signal  # noqa: F401
         import soundfile  # noqa: F401
     except ImportError:
         return False
@@ -173,7 +187,6 @@ class TestLoadFullAudioAndSignals(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(separate_song, "sf", sf),
             mock.patch.object(separate_song, "run") as run_mock,
-            mock.patch.object(separate_song, "peak_val", return_value=0.5),
         ):
             out = load_full_audio(Path(tmp) / "ok.flac", Path(tmp))
             self.assertIs(out, fake_data)
@@ -193,7 +206,6 @@ class TestLoadFullAudioAndSignals(unittest.TestCase):
             with (
                 mock.patch.object(separate_song, "sf", sf),
                 mock.patch.object(separate_song, "run", side_effect=fake_run) as run_mock,
-                mock.patch.object(separate_song, "peak_val", return_value=0.5),
             ):
                 out = load_full_audio(tmp_root / "src.webm", tmp_root)
                 self.assertIs(out, fake_data)
@@ -220,7 +232,6 @@ class TestLoadFullAudioAndSignals(unittest.TestCase):
             with (
                 mock.patch.object(separate_song, "sf", sf),
                 mock.patch.object(separate_song, "run", side_effect=fake_run) as run_mock,
-                mock.patch.object(separate_song, "peak_val", return_value=0.5),
             ):
                 out = load_full_audio(tmp_root / "mono.wav", tmp_root)
                 self.assertIs(out, fake_data)
@@ -241,12 +252,28 @@ class TestLoadFullAudioAndSignals(unittest.TestCase):
             with (
                 mock.patch.object(separate_song, "sf", sf),
                 mock.patch.object(separate_song, "run", side_effect=fake_run) as run_mock,
-                mock.patch.object(separate_song, "peak_val", return_value=0.5),
             ):
                 out = load_full_audio(tmp_root / "bad.flac", tmp_root)
                 self.assertIs(out, fake_data)
                 run_mock.assert_called_once()
                 self.assertFalse(conv.exists())
+
+    @unittest.skipUnless(_has_real_dsp_deps(), "requires numpy, scipy, and soundfile")
+    def test_hot_audio_is_returned_unclamped(self) -> None:
+        import numpy as real_np
+        import soundfile as real_sf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            hot_wav = tmp_root / "hot.wav"
+            hot = real_np.full((256, 2), 1.2, dtype=real_np.float32)
+            real_sf.write(str(hot_wav), hot, 48000, subtype="FLOAT")
+            with (
+                mock.patch.object(separate_song, "sf", real_sf),
+                mock.patch.object(separate_song, "np", real_np),
+            ):
+                out = load_full_audio(hot_wav, tmp_root)
+            real_np.testing.assert_allclose(out, hot)
 
     def test_handle_sigterm_raises_system_exit(self) -> None:
         with self.assertRaises(SystemExit) as ctx:
@@ -281,6 +308,484 @@ class TestLoadFullAudioAndSignals(unittest.TestCase):
             self.assertEqual(data.dtype, real_np.float32)
             self.assertTrue(real_np.all(real_np.isfinite(data)))
             self.assertFalse((tmp_root / "_decoded_48k.wav").exists())
+
+
+class TestParseArgs(unittest.TestCase):
+    def test_quality_defaults_set_overlap(self) -> None:
+        sota_args = separate_song.parse_args(["--reseparate", "--slug", "demo"])
+        self.assertEqual(sota_args.quality, "sota")
+        self.assertEqual(sota_args.overlap, 4)
+
+        fast_args = separate_song.parse_args(
+            ["--reseparate", "--slug", "demo", "--quality", "fast"]
+        )
+        self.assertEqual(fast_args.quality, "fast")
+        self.assertEqual(fast_args.overlap, 2)
+
+    def test_explicit_overlap_overrides_defaults(self) -> None:
+        sota_args = separate_song.parse_args(
+            ["--reseparate", "--slug", "demo", "--quality", "sota", "--overlap", "6"]
+        )
+        self.assertEqual(sota_args.overlap, 6)
+
+        fast_args = separate_song.parse_args(
+            ["--reseparate", "--slug", "demo", "--quality", "fast", "--overlap", "3"]
+        )
+        self.assertEqual(fast_args.overlap, 3)
+
+    def test_invalid_overlap_and_disallowed_flags_fail(self) -> None:
+        for bad in (["--overlap", "0"], ["--overlap", "-1"], ["--bigshifts", "2"], ["--tta"]):
+            with (
+                mock.patch("sys.stderr"),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                separate_song.parse_args(["--reseparate", "--slug", "demo", *bad])
+            self.assertNotEqual(ctx.exception.code, 0)
+
+
+def _parse_progress_and_summary(stdout: str) -> tuple[list[tuple[float, str]], dict]:
+    progress: list[tuple[float, str]] = []
+    for line in stdout.splitlines():
+        if line.startswith("@@PROGRESS "):
+            rest = line[len("@@PROGRESS ") :]
+            pct_str, label = rest.split(" ", 1)
+            progress.append((float(pct_str), label))
+
+    decoder = json.JSONDecoder()
+    summary = None
+    idx = 0
+    while True:
+        pos = stdout.find("{", idx)
+        if pos == -1:
+            break
+        try:
+            obj, _end = decoder.raw_decode(stdout[pos:])
+            if isinstance(obj, dict) and "mixes" in obj and "pipeline" in obj:
+                summary = obj
+                break
+        except json.JSONDecodeError:
+            pass
+        idx = pos + 1
+    if summary is None:
+        raise AssertionError(f"Could not find JSON summary in stdout:\n{stdout}")
+    return progress, summary
+
+
+@unittest.skipUnless(_has_real_dsp_deps(), "requires numpy, scipy, and soundfile")
+class TestPipelineOrchestration(unittest.TestCase):
+    def _make_hot_signal(self, n: int = 16384):
+        import numpy as np
+
+        rng = np.random.default_rng(2026)
+        t = np.arange(n, dtype=np.float64) / 48000.0
+        env = 0.5 + 0.5 * np.sin(2.0 * math.pi * 4.0 * t + 0.2)
+        voc = (
+            np.stack(
+                [0.14 * np.sin(2.0 * math.pi * 660.0 * t), 0.14 * np.sin(2.0 * math.pi * 664.0 * t)],
+                axis=1,
+            )
+            * env[:, None]
+            + 0.08 * rng.standard_normal((n, 2))
+        )
+        # Positive bass stays correlated with full at lag 0; full peaking at 1.0
+        # exercises both prescale_audio (pre_scale < 1.0) and shared_gain (< 1.0).
+        bass = (
+            np.stack(
+                [0.22 * np.sin(2.0 * math.pi * 80.0 * t), 0.22 * np.sin(2.0 * math.pi * 82.0 * t)],
+                axis=1,
+            )
+            * env[:, None]
+            + 0.08 * rng.standard_normal((n, 2))
+        )
+        drums = (
+            np.stack(
+                [0.18 * np.sin(2.0 * math.pi * 120.0 * t), 0.18 * np.sin(2.0 * math.pi * 125.0 * t)],
+                axis=1,
+            )
+            * env[:, None]
+            + 0.08 * rng.standard_normal((n, 2))
+        )
+        guitar = (
+            np.stack(
+                [0.18 * np.sin(2.0 * math.pi * 330.0 * t), 0.18 * np.sin(2.0 * math.pi * 335.0 * t)],
+                axis=1,
+            )
+            * env[:, None]
+            + 0.08 * rng.standard_normal((n, 2))
+        )
+        full = (voc + bass + drums + guitar).astype(np.float32)
+        # Boost peak to >= 1.0 so prescale_audio engages (pre_scale < 1.0).
+        full = (full + np.stack([0.35 * np.sin(2.0 * math.pi * 1000.0 * t)] * 2, axis=1)).astype(np.float32)
+        pk = float(np.max(np.abs(full)))
+        full = (full * (1.0 / pk)).astype(np.float32)
+        return full, {
+            "vocals": voc.astype(np.float32),
+            "bass": bass.astype(np.float32),
+            "drums": drums.astype(np.float32),
+            "guitar": guitar.astype(np.float32),
+        }
+
+    def _run_mocked_pipeline(
+        self,
+        argv: list[str],
+        src_stems: dict,
+        on_model_enter=None,
+        scale_overrides: dict[str, dict[str, float]] | None = None,
+    ) -> tuple[int, str, list[dict], list[dict], int]:
+        import numpy as np
+        import soundfile as sf
+
+        sep_calls: list[dict] = []
+        msst_calls: list[dict] = []
+
+        class FakeSeparator:
+            def __init__(self, **kwargs) -> None:
+                self.kwargs = kwargs
+                self.model_filename = None
+
+            def load_model(self, model_filename: str) -> None:
+                self.model_filename = model_filename
+
+            def separate(self, input_wav: str) -> list[str]:
+                sep_calls.append(
+                    {
+                        "model_filename": self.model_filename,
+                        "normalization_threshold": self.kwargs["normalization_threshold"],
+                        "amplification_threshold": self.kwargs["amplification_threshold"],
+                        "overlap": self.kwargs["mdxc_params"]["overlap"],
+                        "input_wav": input_wav,
+                    }
+                )
+                in_audio, sr = sf.read(input_wav, dtype="float32", always_2d=True)
+                out_dir = Path(self.kwargs["output_dir"])
+                out_path = out_dir / "track_(Vocals).wav"
+                # Return a slight scale factor per model so blending is genuinely exercised.
+                scale = 0.9 if self.model_filename == separate_song.VOC_GABOX_CKPT else 1.1
+                voc = (src_stems["vocals"][: len(in_audio)] * scale).astype(np.float32)
+                sf.write(str(out_path), voc, sr, subtype="FLOAT")
+                return [out_path.name]
+
+        class FakeMSSTModel:
+            def __init__(self, model_key: str, model_dir=None, num_overlap=None, **_kwargs) -> None:
+                self.model_key = model_key
+                self.model_dir = model_dir
+                self.num_overlap = num_overlap
+
+            def __enter__(self):
+                if on_model_enter is not None:
+                    on_model_enter(self.model_key)
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+            def separate_array(self, audio_48k, keep_stems=None):
+                want = set(keep_stems) if keep_stems is not None else set(src_stems.keys())
+                msst_calls.append(
+                    {
+                        "model_key": self.model_key,
+                        "num_overlap": self.num_overlap,
+                        "keep_stems": want,
+                        "input_audio": audio_48k.copy(),
+                    }
+                )
+                n = len(audio_48k)
+                default_scales = {
+                    "sub_roformer_4stem": 0.95,
+                    "bs_roformer_4stem": 1.00,
+                    "bs_roformer_sw": 1.05,
+                    "becruily_guitar": 0.98,
+                    "mvsep_mega_53": 1.02,
+                }
+                overrides = (scale_overrides or {}).get(self.model_key, {})
+                return {
+                    k: (src_stems[k][:n] * overrides.get(k, default_scales.get(self.model_key, 1.0))).astype(np.float32)
+                    for k in want
+                }
+
+        buf = io.StringIO()
+        real_free_gpu = separate_song.free_gpu
+        with (
+            mock.patch.object(separate_song, "_load_audio_deps", side_effect=separate_song._load_dsp_deps),
+            mock.patch.object(separate_song, "Separator", FakeSeparator),
+            mock.patch.object(separate_song, "MSSTModel", FakeMSSTModel),
+            mock.patch.object(separate_song, "free_gpu", wraps=real_free_gpu) as free_gpu_mock,
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = separate_song.main(argv)
+        return rc, buf.getvalue(), sep_calls, msst_calls, free_gpu_mock.call_count
+
+    def test_sota_end_to_end_orchestration_and_hard_gates(self) -> None:
+        import dsp
+        import numpy as np
+        import soundfile as sf
+
+        full, stems = self._make_hot_signal()
+        guitar_scales = {
+            "bs_roformer_sw": {"guitar": 1.15},
+            "becruily_guitar": {"guitar": 0.80},
+            "mvsep_mega_53": {"guitar": 1.02},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "songs"
+            model_dir = root / "models"
+            src_wav = root / "input.wav"
+            sf.write(str(src_wav), full, 48000, subtype="FLOAT")
+
+            rc, stdout, sep_calls, msst_calls, free_gpu_calls = self._run_mocked_pipeline(
+                [
+                    "--input", str(src_wav),
+                    "--slug", "demo-sota",
+                    "--title", "Band - Demo SOTA",
+                    "--out-dir", str(out_dir),
+                    "--model-dir", str(model_dir),
+                    "--quality", "sota",
+                    "--register",
+                    "--progress",
+                ],
+                stems,
+                scale_overrides=guitar_scales,
+            )
+            self.assertEqual(rc, 0)
+
+            # Stage 1 vocal checkpoints & normalization flags
+            self.assertEqual(
+                [c["model_filename"] for c in sep_calls],
+                [separate_song.VOC_GABOX_CKPT, separate_song.VOC_BIG_BETA6X_CKPT],
+            )
+            for c in sep_calls:
+                self.assertEqual(c["normalization_threshold"], 1.0)
+                self.assertEqual(c["amplification_threshold"], 0.0)
+                self.assertEqual(c["overlap"], 4)
+
+            # Stage 2 & 3 exact MSST sequence and keep_stems
+            self.assertEqual(
+                [(c["model_key"], c["num_overlap"], c["keep_stems"]) for c in msst_calls],
+                [
+                    ("sub_roformer_4stem", 4, {"bass", "drums"}),
+                    ("bs_roformer_4stem", 4, {"bass", "drums"}),
+                    ("bs_roformer_sw", 4, {"bass", "drums"}),
+                    ("bs_roformer_sw", 4, {"guitar"}),
+                    ("becruily_guitar", 4, {"guitar"}),
+                    ("mvsep_mega_53", 4, {"guitar"}),
+                ],
+            )
+
+            # Verify Stage 2 input is work_full - vocals (with 50/50 avg of 0.9 and 1.1 == 1.0).
+            work_full, pre_scale = dsp.prescale_audio(full)
+            expected_no_vocals = (work_full - stems["vocals"]).astype(np.float32)
+            for c in msst_calls[:3]:
+                np.testing.assert_allclose(c["input_audio"], expected_no_vocals, atol=1e-5)
+
+            # Verify Stage 3 input is no_vocals - bass - drums.
+            expected_drums = dsp.avg_wave(
+                stems["drums"] * 0.95, stems["drums"] * 1.00, stems["drums"] * 1.05
+            )
+            expected_bass = dsp.smooth_softmax_stft_n(
+                [stems["bass"] * 0.95, stems["bass"] * 1.00, stems["bass"] * 1.05],
+                power=3.0, n_fft=4096, hop=1024, sigma=(1.0, 1.5),
+            )
+            expected_harm = (expected_no_vocals - expected_bass - expected_drums).astype(np.float32)
+            for c in msst_calls[3:]:
+                np.testing.assert_allclose(c["input_audio"], expected_harm, atol=1e-5)
+
+            # free_gpu() called after every pass (at least 8 times).
+            self.assertGreaterEqual(free_gpu_calls, 8)
+
+            # Monotonic @@PROGRESS covering all 8 passes + finalization and ending at 1.0
+            progress, summary = _parse_progress_and_summary(stdout)
+            fractions = [p[0] for p in progress]
+            self.assertGreaterEqual(len(fractions), 12)
+            self.assertEqual(fractions[-1], 1.0)
+            self.assertTrue(all(0.0 <= f <= 1.0 for f in fractions))
+            self.assertTrue(all(a < b for a, b in zip(fractions, fractions[1:])))
+
+            # Enriched JSON summary
+            self.assertEqual(summary["pipeline"], "sota-3stage-cascade")
+            self.assertEqual(summary["overlap"], 4)
+            self.assertLess(summary["pre_scale_db"], 0.0)
+            self.assertLess(summary["shared_gain_db"], 0.0)
+            self.assertLessEqual(summary["max_true_peak_dbtp"], -1.0)
+            self.assertLessEqual(summary["max_complement_residual_db"], -90.0)
+            self.assertEqual(set(summary["mixes"].keys()), set(dsp.MIX_ORDER))
+
+            # Verify Stage 3 guitar output on disk matches median_fft_magnitude (not avg_wave).
+            expected_guitar = dsp.median_fft_magnitude(
+                stems["guitar"] * 1.15,
+                stems["guitar"] * 0.80,
+                stems["guitar"] * 1.02,
+                n_fft=4096,
+                hop=1024,
+            )
+            shared_gain = 10.0 ** (summary["shared_gain_db"] / 20.0)
+            guitar_disk, _ = sf.read(
+                str(out_dir / "demo-sota" / "guitar.flac"), dtype="float32", always_2d=True
+            )
+            np.testing.assert_allclose(
+                guitar_disk,
+                (expected_guitar / pre_scale) * shared_gain,
+                atol=5e-4,
+            )
+
+            # All 5 Hard Gates pass on disk
+            song_dir = out_dir / "demo-sota"
+            report = dsp.verify_song_mixes(song_dir)
+            self.assertTrue(report["passed"], msg=report["failures"])
+
+            # Temp dir cleaned up & songs.json registered
+            leftovers = [p for p in song_dir.iterdir() if p.name.startswith("bias_sep_")]
+            self.assertEqual(leftovers, [])
+            reg = json.loads((out_dir / "songs.json").read_text())
+            self.assertEqual(reg["songs"][0]["slug"], "demo-sota")
+
+    def test_fast_end_to_end_orchestration_and_overlap_override(self) -> None:
+        import dsp
+        import numpy as np
+        import soundfile as sf
+
+        full, stems = self._make_hot_signal()
+        for extra_args, expected_overlap in (([], 2), (["--overlap", "3"], 3)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out_dir = root / "songs"
+                model_dir = root / "models"
+                src_wav = root / "input.wav"
+                sf.write(str(src_wav), full, 48000, subtype="FLOAT")
+
+                rc, stdout, sep_calls, msst_calls, _ = self._run_mocked_pipeline(
+                    [
+                        "--input", str(src_wav),
+                        "--slug", "demo-fast",
+                        "--out-dir", str(out_dir),
+                        "--model-dir", str(model_dir),
+                        "--quality", "fast",
+                        "--progress",
+                        *extra_args,
+                    ],
+                    stems,
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(sep_calls, [])
+                self.assertEqual(len(msst_calls), 1)
+                c = msst_calls[0]
+                self.assertEqual(c["model_key"], "bs_roformer_sw")
+                self.assertEqual(c["num_overlap"], expected_overlap)
+                self.assertEqual(c["keep_stems"], {"vocals", "bass", "drums", "guitar"})
+
+                work_full, _ = dsp.prescale_audio(full)
+                np.testing.assert_allclose(c["input_audio"], work_full, atol=1e-6)
+
+                progress, summary = _parse_progress_and_summary(stdout)
+                fractions = [p[0] for p in progress]
+                self.assertEqual(fractions[-1], 1.0)
+                self.assertTrue(all(a < b for a, b in zip(fractions, fractions[1:])))
+                self.assertEqual(summary["pipeline"], "fast-single-pass-sw")
+                self.assertEqual(summary["overlap"], expected_overlap)
+
+                report = dsp.verify_song_mixes(out_dir / "demo-fast")
+                self.assertTrue(report["passed"], msg=report["failures"])
+
+    def test_mid_run_failure_leaves_existing_flacs_untouched_and_cleans_tmp(self) -> None:
+        import soundfile as sf
+
+        full, stems = self._make_hot_signal(n=4096)
+
+        def raise_runtime(model_key: str) -> None:
+            if model_key == "bs_roformer_4stem":
+                raise RuntimeError("boom in bs_roformer_4stem")
+
+        def send_sigterm(model_key: str) -> None:
+            if model_key == "bs_roformer_4stem":
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        for exc_cls, on_enter, check_sigterm in (
+            (RuntimeError, raise_runtime, False),
+            (SystemExit, send_sigterm, True),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out_dir = root / "songs"
+                song_dir = out_dir / "demo-fail"
+                song_dir.mkdir(parents=True)
+                full_path = song_dir / "full.flac"
+                vocals_path = song_dir / "vocals.flac"
+                sf.write(str(full_path), full * 0.5, 48000, format="FLAC", subtype="PCM_16")
+                vocals_path.write_bytes(b"SENTINEL_VOCALS")
+                orig_full_bytes = full_path.read_bytes()
+                prev_handler = signal.getsignal(signal.SIGTERM)
+
+                with self.assertRaises(exc_cls) as ctx:
+                    self._run_mocked_pipeline(
+                        [
+                            "--reseparate",
+                            "--slug", "demo-fail",
+                            "--out-dir", str(out_dir),
+                            "--model-dir", str(root / "models"),
+                            "--quality", "sota",
+                        ],
+                        stems,
+                        on_model_enter=on_enter,
+                    )
+
+                if check_sigterm:
+                    self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+                self.assertEqual(signal.getsignal(signal.SIGTERM), prev_handler)
+                self.assertEqual(full_path.read_bytes(), orig_full_bytes)
+                self.assertEqual(vocals_path.read_bytes(), b"SENTINEL_VOCALS")
+                self.assertEqual(
+                    sorted(p.name for p in song_dir.iterdir()),
+                    ["full.flac", "vocals.flac"],
+                )
+
+    def test_mid_finalization_failure_leaves_existing_flacs_untouched(self) -> None:
+        import dsp
+        import soundfile as sf
+
+        full, stems = self._make_hot_signal(n=4096)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "songs"
+            song_dir = out_dir / "demo-fin-fail"
+            song_dir.mkdir(parents=True)
+            full_path = song_dir / "full.flac"
+            vocals_path = song_dir / "vocals.flac"
+            sf.write(str(full_path), full * 0.5, 48000, format="FLAC", subtype="PCM_16")
+            vocals_path.write_bytes(b"SENTINEL_VOCALS")
+            orig_full_bytes = full_path.read_bytes()
+
+            real_write = dsp.sf.write
+            write_calls = 0
+
+            def flaky_write(*args, **kwargs):
+                nonlocal write_calls
+                write_calls += 1
+                if write_calls == 3:
+                    raise OSError("simulated disk full")
+                return real_write(*args, **kwargs)
+
+            with (
+                mock.patch.object(dsp.sf, "write", side_effect=flaky_write),
+                self.assertRaises(OSError),
+            ):
+                self._run_mocked_pipeline(
+                    [
+                        "--reseparate",
+                        "--slug", "demo-fin-fail",
+                        "--out-dir", str(out_dir),
+                        "--model-dir", str(root / "models"),
+                        "--quality", "fast",
+                    ],
+                    stems,
+                )
+
+            self.assertEqual(write_calls, 3)
+            self.assertEqual(full_path.read_bytes(), orig_full_bytes)
+            self.assertEqual(vocals_path.read_bytes(), b"SENTINEL_VOCALS")
+            self.assertEqual(
+                sorted(p.name for p in song_dir.iterdir()),
+                ["full.flac", "vocals.flac"],
+            )
 
 
 if __name__ == "__main__":
