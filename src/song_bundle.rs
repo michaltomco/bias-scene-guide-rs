@@ -1402,6 +1402,7 @@ fn build_portable_import(parsed: &ParsedBundle) -> PortableSongImport {
                     })
                     .collect(),
                 songsterr_url: meta.songsterr_url.unwrap_or_default(),
+                retunings: Default::default(),
             })
         }
         (None, Some((tab_name, _))) => Some(TabsCfg {

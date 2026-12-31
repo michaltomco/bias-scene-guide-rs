@@ -4,6 +4,7 @@ use crate::recall_buffer::{
     normalize_recall_duration_mins,
 };
 use crate::repertoire::RepertoireSort;
+use crate::retune::{CustomTuning, is_valid_tuning};
 use crate::theme::ThemeMode;
 use crate::util::atomic_write_json;
 use serde_json::{Value, json};
@@ -148,6 +149,29 @@ pub struct UserPrefs {
     pub theme_mode: ThemeMode,
     pub hover_help_delay: HoverHelpDelay,
     pub practice_hub_tab: PracticeHubTab,
+    pub custom_tunings: Vec<CustomTuning>,
+}
+
+/// Normalizes custom tunings: trims names, drops empty names or out-of-bounds
+/// tunings (`4..=7` strings, MIDI `21..=72`), and deduplicates case-insensitively.
+pub fn normalize_custom_tunings(items: Vec<CustomTuning>) -> Vec<CustomTuning> {
+    let mut out: Vec<CustomTuning> = Vec::new();
+    for item in items {
+        let name = item.name.trim().to_string();
+        if name.is_empty() || !is_valid_tuning(&item.tuning_midi) {
+            continue;
+        }
+        let low = name.to_ascii_lowercase();
+        if let Some(existing) = out.iter_mut().find(|c| c.name.to_ascii_lowercase() == low) {
+            existing.tuning_midi = item.tuning_midi;
+        } else {
+            out.push(CustomTuning {
+                name,
+                tuning_midi: item.tuning_midi,
+            });
+        }
+    }
+    out
 }
 
 impl UserPrefs {
@@ -170,6 +194,38 @@ impl UserPrefs {
         } else {
             false
         }
+    }
+    /// Adds or updates a named custom tuning after validation. Returns `false` if invalid.
+    #[allow(dead_code)] // Wired by TabRetune submenu save action (#219).
+    pub fn upsert_custom_tuning(&mut self, tuning: CustomTuning) -> bool {
+        let name = tuning.name.trim().to_string();
+        if name.is_empty() || !is_valid_tuning(&tuning.tuning_midi) {
+            return false;
+        }
+        let low = name.to_ascii_lowercase();
+        if let Some(existing) = self
+            .custom_tunings
+            .iter_mut()
+            .find(|c| c.name.to_ascii_lowercase() == low)
+        {
+            existing.tuning_midi = tuning.tuning_midi;
+        } else {
+            self.custom_tunings.push(CustomTuning {
+                name,
+                tuning_midi: tuning.tuning_midi,
+            });
+        }
+        true
+    }
+
+    /// Removes a named custom tuning case-insensitively. Returns `true` if removed.
+    #[allow(dead_code)] // Wired by TabRetune submenu delete action (#219).
+    pub fn remove_custom_tuning(&mut self, name: &str) -> bool {
+        let low = name.trim().to_ascii_lowercase();
+        let before = self.custom_tunings.len();
+        self.custom_tunings
+            .retain(|c| c.name.to_ascii_lowercase() != low);
+        self.custom_tunings.len() != before
     }
 }
 
@@ -203,6 +259,7 @@ impl Default for UserPrefs {
             theme_mode: default_theme_mode(),
             hover_help_delay: HoverHelpDelay::default(),
             practice_hub_tab: PracticeHubTab::default(),
+            custom_tunings: Vec::new(),
         }
     }
 }
@@ -343,6 +400,29 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .and_then(|v| v.as_str())
         .map(PracticeHubTab::from_str_lossy)
         .unwrap_or_default();
+    let mut raw_custom_tunings = Vec::new();
+    if let Some(arr) = raw.get("custom_tunings").and_then(|v| v.as_array()) {
+        for item in arr {
+            let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(tuning_arr) = item.get("tuning_midi").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let Some(tuning_midi): Option<Vec<i32>> = tuning_arr
+                .iter()
+                .map(|v| v.as_i64().and_then(|n| i32::try_from(n).ok()))
+                .collect()
+            else {
+                continue;
+            };
+            raw_custom_tunings.push(CustomTuning {
+                name: name.to_string(),
+                tuning_midi,
+            });
+        }
+    }
+    let custom_tunings = normalize_custom_tunings(raw_custom_tunings);
     UserPrefs {
         auto_switch,
         card_width,
@@ -371,6 +451,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         theme_mode,
         hover_help_delay,
         practice_hub_tab,
+        custom_tunings,
     }
 }
 
@@ -409,6 +490,10 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "theme_mode": prefs.theme_mode.as_str(),
             "hover_help_delay": prefs.hover_help_delay.as_str(),
             "practice_hub_tab": prefs.practice_hub_tab.as_str(),
+            "custom_tunings": normalize_custom_tunings(prefs.custom_tunings.clone())
+                .into_iter()
+                .map(|c| json!({ "name": c.name, "tuning_midi": c.tuning_midi }))
+                .collect::<Vec<_>>(),
         }),
     )
 }
@@ -973,6 +1058,53 @@ mod tests {
         };
         save_prefs(&state_file, &cleared).unwrap();
         assert_eq!(load_prefs(&state_file).tab_archive_dir, "");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_custom_tunings_roundtrip_dedup_and_malformed_entries() {
+        let dir = mk_temp_dir("custom_tunings");
+        let state_file = dir.join("state.json");
+
+        fs::write(
+            &state_file,
+            r#"{
+                "custom_tunings": [
+                    { "name": "  Tool Drop D  ", "tuning_midi": [43, 38, 33, 26] },
+                    { "name": "tool drop d", "tuning_midi": [43, 38, 33, 25] },
+                    { "name": "   ", "tuning_midi": [43, 38, 33, 28] },
+                    { "name": "Too Few", "tuning_midi": [43, 38] },
+                    { "name": "Too High", "tuning_midi": [73, 59, 55, 50] },
+                    { "name": 123, "tuning_midi": [43, 38, 33, 28] },
+                    { "name": "Baritone B", "tuning_midi": [59, 54, 50, 45, 40, 35] }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let mut loaded = load_prefs(&state_file);
+        assert_eq!(loaded.custom_tunings.len(), 2);
+        assert_eq!(loaded.custom_tunings[0].name, "Tool Drop D");
+        assert_eq!(loaded.custom_tunings[0].tuning_midi, vec![43, 38, 33, 25]);
+        assert_eq!(loaded.custom_tunings[1].name, "Baritone B");
+
+        assert!(loaded.upsert_custom_tuning(CustomTuning {
+            name: " Open C ".to_string(),
+            tuning_midi: vec![64, 60, 55, 48, 43, 36],
+        }));
+        assert!(!loaded.upsert_custom_tuning(CustomTuning {
+            name: "Bad".to_string(),
+            tuning_midi: vec![10, 20, 30, 40],
+        }));
+        save_prefs(&state_file, &loaded).unwrap();
+        let reloaded = load_prefs(&state_file);
+        assert_eq!(reloaded.custom_tunings.len(), 3);
+
+        let mut removed = reloaded;
+        assert!(removed.remove_custom_tuning("open c"));
+        assert!(!removed.remove_custom_tuning("missing"));
+        assert_eq!(removed.custom_tunings.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

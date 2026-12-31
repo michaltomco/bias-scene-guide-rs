@@ -1375,6 +1375,7 @@ fn save_current_prefs(a: &App) {
             theme_mode: a.theme_mode,
             hover_help_delay: a.help_ctrl.delay(),
             practice_hub_tab: a.licks.tab,
+            custom_tunings: Vec::new(),
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);

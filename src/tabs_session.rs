@@ -6,8 +6,11 @@
 
 use crate::gp_parser::{self, PlaybackSlot, TabPart, TabScore};
 use crate::metronome::{self, BeatGrid};
+use crate::retune::{PartRetuneCfg, RetuneReport, RetuneRequest, is_valid_tuning, retune_part};
 use crate::song_catalog::TabsCfg;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Metadata for a clicked beat on the Tab Timeline during two-click Loop picking.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,8 +227,18 @@ pub fn map_record_playhead(song_start_s: f64, recorder_pos_s: f64, prefix_s: f64
     song_start_s + (recorder_pos_s - prefix_s).max(0.0)
 }
 
+#[derive(Clone, Debug)]
+struct CachedRetunedPart {
+    part_idx: usize,
+    cfg: Option<PartRetuneCfg>,
+    transpose: i32,
+    part: Rc<TabPart>,
+    report: RetuneReport,
+}
+
 /// Pure-Rust owner of Tabs score caching, Part resolution, Sync Anchor timings,
-/// cached BeatGrid derivation, Loop picking, Record slicing, and Playhead smoothing.
+/// cached BeatGrid derivation, Loop picking, Record slicing, Playhead smoothing,
+/// and per-Part **Re-Tuning** solving/caching.
 #[derive(Clone, Debug, Default)]
 pub struct TabsSession {
     score: Option<TabScore>,
@@ -234,6 +247,9 @@ pub struct TabsSession {
     base_slots: Vec<PlaybackSlot>,
     timed_slots: Vec<PlaybackSlot>,
     part_idx: usize,
+    transpose: i32,
+    retunings: BTreeMap<usize, PartRetuneCfg>,
+    cached_play_part: Option<CachedRetunedPart>,
     view_sig: Option<String>,
     cached_beat_grid: Option<(String, u64, BeatGrid)>,
     loop_pick: TabLoopPick,
@@ -258,8 +274,161 @@ impl TabsSession {
         self.score.is_some() && !self.is_synthetic
     }
 
-    pub fn active_part(&self) -> Option<&TabPart> {
+    pub fn original_active_part(&self) -> Option<&TabPart> {
         self.score.as_ref()?.parts.get(self.part_idx)
+    }
+
+    pub fn active_part(&self) -> Option<&TabPart> {
+        if let Some(ref c) = self.cached_play_part
+            && c.part_idx == self.part_idx
+            && c.cfg.as_ref() == self.active_retune_cfg()
+            && c.transpose == self.transpose
+        {
+            return Some(c.part.as_ref());
+        }
+        self.original_active_part()
+    }
+
+    #[allow(dead_code)] // Consumed by TabCanvas::set_data_rc wiring (#219).
+    pub fn active_part_rc(&self) -> Option<Rc<TabPart>> {
+        if let Some(ref c) = self.cached_play_part
+            && c.part_idx == self.part_idx
+            && c.cfg.as_ref() == self.active_retune_cfg()
+            && c.transpose == self.transpose
+        {
+            return Some(c.part.clone());
+        }
+        self.original_active_part().map(|p| Rc::new(p.clone()))
+    }
+
+    pub fn active_retune_cfg(&self) -> Option<&PartRetuneCfg> {
+        let orig = self.original_active_part()?;
+        if !orig.is_fretted || orig.is_percussion {
+            return None;
+        }
+        self.retunings.get(&self.part_idx)
+    }
+
+    #[allow(dead_code)] // Consumed by TabRetune UI and TabCanvas visual state (#219).
+    pub fn is_retune_active(&self) -> bool {
+        self.active_retune_cfg().is_some()
+    }
+
+    #[allow(dead_code)] // Consumed by TabRetune diagnostic footer (#219).
+    pub fn active_retune_report(&self) -> RetuneReport {
+        if let Some(ref c) = self.cached_play_part
+            && c.part_idx == self.part_idx
+            && c.cfg.as_ref() == self.active_retune_cfg()
+            && c.transpose == self.transpose
+        {
+            c.report
+        } else {
+            RetuneReport::default()
+        }
+    }
+
+    #[allow(dead_code)] // Consumed by TabSettings/TabRetune readouts (#219).
+    pub fn effective_tuning_midi(&self) -> Option<&[i32]> {
+        if let Some(cfg) = self.active_retune_cfg() {
+            Some(cfg.tuning_midi.as_slice())
+        } else {
+            let orig = self.original_active_part()?;
+            (orig.is_fretted && !orig.is_percussion).then_some(orig.tuning_midi.as_slice())
+        }
+    }
+
+    #[allow(dead_code)] // Consumed by TabRetune UI and tests (#219).
+    pub fn transpose(&self) -> i32 {
+        self.transpose
+    }
+
+    fn refresh_play_retune_cache(&mut self) {
+        let Some(orig) = self.score.as_ref().and_then(|s| s.parts.get(self.part_idx)) else {
+            self.cached_play_part = None;
+            return;
+        };
+        let cfg = if orig.is_fretted && !orig.is_percussion {
+            self.retunings.get(&self.part_idx).cloned()
+        } else {
+            None
+        };
+        if let Some(ref c) = self.cached_play_part
+            && c.part_idx == self.part_idx
+            && c.cfg == cfg
+            && c.transpose == self.transpose
+        {
+            return;
+        }
+        let (part, report) = if let Some(ref rc_cfg) = cfg {
+            let (solved, rep) = retune_part(
+                orig,
+                &RetuneRequest {
+                    target_tuning_midi: rc_cfg.tuning_midi.clone(),
+                    transpose_semitones: self.transpose,
+                    fold_octaves: rc_cfg.fold_octaves,
+                },
+            );
+            (Rc::new(solved), rep)
+        } else {
+            (Rc::new(orig.clone()), RetuneReport::default())
+        };
+        self.cached_play_part = Some(CachedRetunedPart {
+            part_idx: self.part_idx,
+            cfg,
+            transpose: self.transpose,
+            part,
+            report,
+        });
+    }
+
+    #[allow(dead_code)] // Wired by transport transpose updates (#219).
+    pub fn set_transpose(&mut self, semitones: i32) -> TabsUpdatePlan {
+        let clamped = semitones.clamp(-12, 12);
+        if self.transpose == clamped {
+            return TabsUpdatePlan::default();
+        }
+        self.transpose = clamped;
+        let retune_active = self.is_retune_active();
+        self.refresh_play_retune_cache();
+        if retune_active {
+            TabsUpdatePlan {
+                refresh_play_canvas_data: true,
+                refresh_play_canvas_pos: true,
+                ..TabsUpdatePlan::default()
+            }
+        } else {
+            TabsUpdatePlan::default()
+        }
+    }
+
+    #[allow(dead_code)] // Wired by TabRetune submenu actions (#219).
+    pub fn set_part_retuning(
+        &mut self,
+        part_idx: usize,
+        cfg: Option<PartRetuneCfg>,
+    ) -> TabsUpdatePlan {
+        let changed = match cfg {
+            Some(c) if is_valid_tuning(&c.tuning_midi) => {
+                let prev = self.retunings.insert(part_idx, c.clone());
+                prev.as_ref() != Some(&c)
+            }
+            Some(_) => false,
+            None => self.retunings.remove(&part_idx).is_some(),
+        };
+        if !changed {
+            return TabsUpdatePlan::default();
+        }
+        if part_idx == self.part_idx {
+            self.refresh_play_retune_cache();
+            TabsUpdatePlan {
+                refresh_play_canvas_data: true,
+                refresh_play_canvas_pos: true,
+                refresh_record_canvas: true,
+                ..TabsUpdatePlan::default()
+            }
+        } else {
+            TabsUpdatePlan::default()
+        }
     }
 
     pub fn part_idx(&self) -> usize {
@@ -349,6 +518,8 @@ impl TabsSession {
         self.base_slots.clear();
         self.timed_slots.clear();
         self.part_idx = 0;
+        self.retunings.clear();
+        self.cached_play_part = None;
         self.view_sig = None;
         self.cached_beat_grid = None;
         self.loop_pick = TabLoopPick::Idle;
@@ -406,6 +577,9 @@ impl TabsSession {
                         self.score_key = Some(next_key);
                         self.base_slots = base_slots;
                         self.part_idx = part_idx;
+                        self.retunings = req.tabs_cfg.retunings.clone();
+                        self.cached_play_part = None;
+                        self.refresh_play_retune_cache();
                         self.view_sig = None;
                         self.cached_beat_grid = None;
                         self.status_message = Some(String::new());
@@ -463,6 +637,9 @@ impl TabsSession {
                 self.score_key = Some(next_key);
                 self.base_slots = base_slots;
                 self.part_idx = 0;
+                self.retunings = tabs_cfg.retunings.clone();
+                self.cached_play_part = None;
+                self.refresh_play_retune_cache();
                 self.view_sig = None;
                 self.cached_beat_grid = None;
                 self.status_message = Some(String::new());
@@ -487,6 +664,11 @@ impl TabsSession {
         };
         let p_idx = self.part_idx.min(score.parts.len().saturating_sub(1));
         self.part_idx = p_idx;
+        let retunings_changed = self.retunings != tabs_cfg.retunings;
+        if retunings_changed {
+            self.retunings = tabs_cfg.retunings.clone();
+        }
+        self.refresh_play_retune_cache();
         let sig = format!(
             "{:?}|{}|{:.2}|{}|{:?}",
             self.score_key, p_idx, tabs_cfg.offset, tabs_cfg.unroll_repeats, tabs_cfg.sync_anchors
@@ -494,7 +676,9 @@ impl TabsSession {
         if self.view_sig.as_deref() == Some(sig.as_str()) && !self.timed_slots.is_empty() {
             let _ = self.beat_grid(duration_s);
             return TabsUpdatePlan {
+                refresh_play_canvas_data: retunings_changed,
                 refresh_play_canvas_pos: true,
+                refresh_record_canvas: retunings_changed,
                 refresh_tab_loop_widgets: true,
                 ..TabsUpdatePlan::default()
             };
@@ -641,11 +825,33 @@ impl TabsSession {
     }
 
     pub fn record_window_slice(&self, start_s: f64, end_s: f64) -> Option<RecordTabSlice> {
-        let part = self.active_part()?.clone();
+        let orig = self.original_active_part()?;
         let slots = slice_slots_for_window(&self.timed_slots, start_s, end_s);
         if slots.is_empty() {
             return None;
         }
+        let part = if let Some(cfg) = self.active_retune_cfg() {
+            if self.transpose == 0
+                && let Some(ref c) = self.cached_play_part
+                && c.part_idx == self.part_idx
+                && c.cfg.as_ref() == Some(cfg)
+                && c.transpose == 0
+            {
+                c.part.as_ref().clone()
+            } else {
+                retune_part(
+                    orig,
+                    &RetuneRequest {
+                        target_tuning_midi: cfg.tuning_midi.clone(),
+                        transpose_semitones: 0,
+                        fold_octaves: cfg.fold_octaves,
+                    },
+                )
+                .0
+            }
+        } else {
+            orig.clone()
+        };
         Some(RecordTabSlice { part, slots })
     }
 }
@@ -820,6 +1026,7 @@ mod tests {
             unroll_repeats: false,
             sync_anchors: Vec::new(),
             songsterr_url: String::new(),
+            retunings: BTreeMap::new(),
         };
         let p1 = sess.load_for_song(
             TabsLoadRequest {
@@ -1067,5 +1274,129 @@ mod tests {
         assert_eq!(sliced[0].bar_number, 2);
         assert_eq!(sliced[1].slot_idx, 1);
         assert_eq!(sliced[1].bar_number, 3);
+    }
+
+    #[test]
+    fn tabs_session_retune_play_cache_transpose_and_record_slice_uses_zero_transpose() {
+        use crate::gp_parser::{RetuneNoteStatus, TabBeat, TabMeasure, TabNote};
+        let mut sess = TabsSession::new();
+        let part = TabPart {
+            index: 0,
+            name: "Bass".to_string(),
+            is_percussion: false,
+            is_fretted: true,
+            string_count: 4,
+            tuning_midi: vec![43, 38, 33, 28],
+            tuning_labels: vec!["G", "D", "A", "E"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            measures: vec![TabMeasure {
+                index: 0,
+                bar_number: 1,
+                time_num: 4,
+                time_den: 4,
+                tempo_bpm: 120.0,
+                tempo_changes: Vec::new(),
+                repeat_start: false,
+                repeat_end: 0,
+                alt_endings: Vec::new(),
+                section: String::new(),
+                beats: vec![TabBeat {
+                    start_frac: 0.0,
+                    dur_quarters: 1.0,
+                    rest: false,
+                    notes: vec![TabNote {
+                        string: 3,
+                        fret: Some(0),
+                        midi: Some(28),
+                        label: String::new(),
+                        tied: false,
+                        dead: false,
+                        ghost: false,
+                        hopo: String::new(),
+                        slide: false,
+                        vibrato: false,
+                        bend: false,
+                        palm_mute: false,
+                        retune_status: RetuneNoteStatus::Normal,
+                    }],
+                    palm_mute: false,
+                    text: String::new(),
+                }],
+            }],
+        };
+        let score = TabScore {
+            title: "Retune Test".to_string(),
+            artist: "Test".to_string(),
+            parts: vec![part],
+            bar_count: 1,
+            source_path: String::new(),
+        };
+        sess.score = Some(score);
+        sess.base_slots = gp_parser::build_playback_slots(sess.score.as_ref().unwrap());
+        sess.timed_slots = gp_parser::compute_slot_timings(&sess.base_slots, &[], 0.0);
+        sess.part_idx = 0;
+        sess.refresh_play_retune_cache();
+
+        // Original tuning before re-tuning.
+        assert!(!sess.is_retune_active());
+        assert_eq!(
+            sess.active_part().unwrap().measures[0].beats[0].notes[0].fret,
+            Some(0)
+        );
+
+        // Activate Drop D on part 0.
+        let plan = sess.set_part_retuning(
+            0,
+            Some(PartRetuneCfg {
+                tuning_midi: vec![43, 38, 33, 26],
+                fold_octaves: false,
+            }),
+        );
+        assert!(plan.refresh_play_canvas_data);
+        assert!(plan.refresh_record_canvas);
+        assert!(sess.is_retune_active());
+        assert_eq!(sess.effective_tuning_midi(), Some(&[43, 38, 33, 26][..]));
+        // E1 (28) on Drop D (26) -> fret 2.
+        assert_eq!(
+            sess.active_part().unwrap().measures[0].beats[0].notes[0].fret,
+            Some(2)
+        );
+        let ptr_before = Rc::as_ptr(&sess.active_part_rc().unwrap());
+
+        // Setting identical retune cfg is a no-op and preserves cache.
+        assert_eq!(
+            sess.set_part_retuning(
+                0,
+                Some(PartRetuneCfg {
+                    tuning_midi: vec![43, 38, 33, 26],
+                    fold_octaves: false,
+                }),
+            ),
+            TabsUpdatePlan::default()
+        );
+        assert_eq!(Rc::as_ptr(&sess.active_part_rc().unwrap()), ptr_before);
+
+        // Transpose -2 re-solves Play mode (E1 - 2 = D1 -> fret 0), while Record slice stays at transpose 0 (fret 2).
+        let tplan = sess.set_transpose(-2);
+        assert!(tplan.refresh_play_canvas_data);
+        assert_eq!(
+            sess.active_part().unwrap().measures[0].beats[0].notes[0].fret,
+            Some(0)
+        );
+        let rec_slice = sess.record_window_slice(0.0, 4.0).expect("record slice");
+        assert_eq!(rec_slice.part.measures[0].beats[0].notes[0].fret, Some(2));
+
+        // Reset restores original .gp part (E Standard, fret 0).
+        let rplan = sess.set_part_retuning(0, None);
+        assert!(rplan.refresh_play_canvas_data);
+        assert!(rplan.refresh_record_canvas);
+        assert!(!sess.is_retune_active());
+        assert_eq!(sess.effective_tuning_midi(), Some(&[43, 38, 33, 28][..]));
+        assert_eq!(
+            sess.active_part().unwrap().measures[0].beats[0].notes[0].fret,
+            Some(0)
+        );
     }
 }

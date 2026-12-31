@@ -1,5 +1,6 @@
 use crate::bias_library::{PresetInfo, ai_bank_instrument};
 use crate::gp_parser::{self, SyncAnchor};
+use crate::retune::{PartRetuneCfg, is_valid_tuning};
 use crate::util::{FileFingerprint, atomic_write_json, norm};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -36,6 +37,7 @@ pub struct TabsCfg {
     pub unroll_repeats: bool,
     pub sync_anchors: Vec<SyncAnchor>,
     pub songsterr_url: String,
+    pub retunings: BTreeMap<usize, PartRetuneCfg>,
 }
 
 pub fn track_title(mode: &str) -> &'static str {
@@ -426,6 +428,8 @@ struct TabsEntry {
     sync_anchors: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     songsterr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retunings: Option<BTreeMap<String, Value>>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -438,6 +442,7 @@ impl TabsEntry {
             && self.unroll_repeats.is_none()
             && self.sync_anchors.is_none()
             && self.songsterr_url.is_none()
+            && self.retunings.is_none()
             && self.extra.is_empty()
     }
 }
@@ -1611,6 +1616,33 @@ impl SongCatalog {
         })
     }
 
+    pub fn update_tabs_retuning(
+        &mut self,
+        slug: &str,
+        part_idx: usize,
+        cfg: Option<PartRetuneCfg>,
+    ) -> io::Result<TabsCfg> {
+        if let Some(ref c) = cfg
+            && !is_valid_tuning(&c.tuning_midi)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Re-Tuning must have 4..=7 strings within MIDI 21..=72",
+            ));
+        }
+        self.mutate_tabs(slug, |tc| match &cfg {
+            Some(next) => {
+                if tc.retunings.get(&part_idx) == Some(next) {
+                    false
+                } else {
+                    tc.retunings.insert(part_idx, next.clone());
+                    true
+                }
+            }
+            None => tc.retunings.remove(&part_idx).is_some(),
+        })
+    }
+
     pub fn tab_file_path(&self, rel_file: &str) -> PathBuf {
         self.songs_dir.join(rel_file)
     }
@@ -1763,6 +1795,38 @@ fn parse_tabs_from_entry(entry: &SongEntry) -> TabsCfg {
             });
         }
     }
+    let mut retunings = BTreeMap::new();
+    if let Some(map) = raw.retunings.as_ref() {
+        for (k, v) in map {
+            let Ok(part_idx) = k.parse::<usize>() else {
+                continue;
+            };
+            let Some(arr) = v.get("tuning_midi").and_then(|t| t.as_array()) else {
+                continue;
+            };
+            let Some(tuning_midi): Option<Vec<i32>> = arr
+                .iter()
+                .map(|item| item.as_i64().and_then(|n| i32::try_from(n).ok()))
+                .collect()
+            else {
+                continue;
+            };
+            if !is_valid_tuning(&tuning_midi) {
+                continue;
+            }
+            let fold_octaves = v
+                .get("fold_octaves")
+                .and_then(|f| f.as_bool())
+                .unwrap_or(false);
+            retunings.insert(
+                part_idx,
+                PartRetuneCfg {
+                    tuning_midi,
+                    fold_octaves,
+                },
+            );
+        }
+    }
     TabsCfg {
         file: raw.file.clone().unwrap_or_default(),
         default_part: raw.default_part,
@@ -1775,6 +1839,7 @@ fn parse_tabs_from_entry(entry: &SongEntry) -> TabsCfg {
             .map(str::trim)
             .unwrap_or("")
             .to_string(),
+        retunings,
     }
 }
 
@@ -1812,6 +1877,20 @@ fn write_tabs_into_song_entry(entry: &mut SongEntry, tcfg: &TabsCfg) {
             let trimmed = tcfg.songsterr_url.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         },
+        retunings: (!tcfg.retunings.is_empty()).then(|| {
+            tcfg.retunings
+                .iter()
+                .filter(|(_, cfg)| is_valid_tuning(&cfg.tuning_midi))
+                .map(|(part_idx, cfg)| {
+                    let mut obj = Map::new();
+                    obj.insert("tuning_midi".to_string(), json!(cfg.tuning_midi));
+                    if cfg.fold_octaves {
+                        obj.insert("fold_octaves".to_string(), json!(true));
+                    }
+                    (part_idx.to_string(), Value::Object(obj))
+                })
+                .collect()
+        }),
         extra,
     };
     entry.tabs = (!next.is_empty()).then_some(next);
@@ -6027,6 +6106,7 @@ mod tests {
                     time: 1.5,
                 }],
                 songsterr_url: "https://www.songsterr.com/test".to_string(),
+                retunings: BTreeMap::new(),
             }),
             loops: Some(vec![
                 SavedLoop {
@@ -6109,6 +6189,98 @@ mod tests {
         assert_eq!(saved2["songs"].as_array().unwrap().len(), 2);
         assert_eq!(saved2["songs"][1]["slug"], "schism");
         assert_eq!(saved2["songs"][1]["match"], json!(["schism"]));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_tabs_retunings_roundtrip_unknown_keys_and_invalid_entries() {
+        let dir = mk_temp_dir("tabs_retunings");
+        let songs_file = dir.join("songs.json");
+        fs::write(
+            &songs_file,
+            serde_json::to_string_pretty(&json!({
+                "songs": [{
+                    "slug": "pneuma",
+                    "title": "Pneuma",
+                    "tabs": {
+                        "file": "pneuma/tab.gp",
+                        "unknown_tab_key": "keep-me",
+                        "retunings": {
+                            "0": { "tuning_midi": [43, 38, 33, 26], "fold_octaves": true },
+                            "1": { "tuning_midi": [43, 38, 33, 28] },
+                            "bad-key": { "tuning_midi": [43, 38, 33, 26] },
+                            "2": { "tuning_midi": [43, 38] },
+                            "3": { "tuning_midi": [80, 38, 33, 28] }
+                        }
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), dir.clone());
+        let cfg = catalog.song_tabs_cfg("pneuma");
+        assert_eq!(cfg.retunings.len(), 2);
+        assert_eq!(
+            cfg.retunings.get(&0),
+            Some(&PartRetuneCfg {
+                tuning_midi: vec![43, 38, 33, 26],
+                fold_octaves: true,
+            })
+        );
+        assert_eq!(
+            cfg.retunings.get(&1),
+            Some(&PartRetuneCfg {
+                tuning_midi: vec![43, 38, 33, 28],
+                fold_octaves: false,
+            })
+        );
+
+        // Saving omits fold_octaves when false and preserves unknown keys.
+        catalog
+            .update_tabs_retuning(
+                "pneuma",
+                1,
+                Some(PartRetuneCfg {
+                    tuning_midi: vec![41, 36, 31, 24],
+                    fold_octaves: false,
+                }),
+            )
+            .expect("update retuning");
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(saved["songs"][0]["tabs"]["unknown_tab_key"], "keep-me");
+        assert!(
+            saved["songs"][0]["tabs"]["retunings"]["1"]
+                .get("fold_octaves")
+                .is_none()
+        );
+
+        // Reject invalid tuning bounds on write.
+        assert!(
+            catalog
+                .update_tabs_retuning(
+                    "pneuma",
+                    0,
+                    Some(PartRetuneCfg {
+                        tuning_midi: vec![43, 38],
+                        fold_octaves: false,
+                    }),
+                )
+                .is_err()
+        );
+
+        // Clearing all retunings omits the "retunings" key cleanly.
+        catalog.update_tabs_retuning("pneuma", 0, None).unwrap();
+        catalog.update_tabs_retuning("pneuma", 1, None).unwrap();
+        let saved_empty: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert!(saved_empty["songs"][0]["tabs"].get("retunings").is_none());
+        assert_eq!(
+            saved_empty["songs"][0]["tabs"]["unknown_tab_key"],
+            "keep-me"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
