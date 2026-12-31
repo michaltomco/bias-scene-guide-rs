@@ -55,6 +55,7 @@ VENV_PY = VENV_DIR / "bin/python"
 DEFAULT_OUT = Path.home() / "Documents/BIAS-FX2/songs"
 DEFAULT_MODEL_DIR = Path.home() / ".local/share/bias-stems/models"
 SAMPLE_RATE = 48000
+LOSSY_FULL_EXTS = ("opus", "m4a", "mp3")
 
 VOC_GABOX_CKPT = "bs_roformer_vocals_gabox.ckpt"
 VOC_BIG_BETA6X_CKPT = "melband_roformer_big_beta6x.ckpt"
@@ -308,12 +309,35 @@ def load_tmp_npy(path: Path) -> np.ndarray:
     return np.load(str(path)).astype(np.float32, copy=False)
 
 
+def resolve_reseparate_source(song_dir: Path, force_lossy: bool = False) -> tuple[Path, bool]:
+    """Select the source file for --reseparate, guarding against accidental lossy re-separation."""
+    flac_path = song_dir / "full.flac"
+    if flac_path.is_file():
+        return flac_path, False
+    for ext in LOSSY_FULL_EXTS:
+        cand = song_dir / f"full.{ext}"
+        if cand.is_file():
+            if not force_lossy:
+                raise SystemExit(
+                    f"--reseparate detected lossy source {cand} (no full.flac found). "
+                    "Re-separating from lossy audio degrades separation quality. "
+                    "Supply a lossless file/URL (--input / --url) or re-run with --force-lossy."
+                )
+            return cand, True
+    raise SystemExit(f"--reseparate requested, but {flac_path} does not exist")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Locked 3-stage SOTA GPU Audio Mix separator for Maple")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--url", help="YouTube URL or video ID to download via yt-dlp")
     src.add_argument("--input", type=Path, help="Local audio file path")
     src.add_argument("--reseparate", action="store_true", help="Reuse existing <out-dir>/<slug>/full.flac")
+    ap.add_argument(
+        "--force-lossy",
+        action="store_true",
+        help="Allow --reseparate from a lossy full.{opus,m4a,mp3} source when full.flac is absent",
+    )
     ap.add_argument("--slug", required=True, help="Output folder slug (e.g. pneuma)")
     ap.add_argument("--title", default="", help="Display title for songs.json (e.g. 'Tool - Pneuma')")
     ap.add_argument("--match", nargs="*", help="Lowercase title match prefixes for songs.json")
@@ -560,9 +584,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         emit_progress(args.progress, 0.02, "Preparing / downloading audio")
         if args.reseparate:
-            src_file = song_dir / "full.flac"
-            if not src_file.is_file():
-                raise SystemExit(f"--reseparate requested, but {src_file} does not exist")
+            src_file, is_lossy = resolve_reseparate_source(song_dir, force_lossy=args.force_lossy)
+            if is_lossy:
+                print(
+                    f"WARNING: --force-lossy enabled; re-separating from lossy source {src_file} "
+                    "(quality may degrade compared to lossless full.flac)",
+                    flush=True,
+                )
             print(f"Reseparating from existing {src_file} (quality={args.quality}, overlap={overlap})", flush=True)
         elif args.url:
             url = args.url if args.url.startswith("http") else f"https://www.youtube.com/watch?v={args.url}"

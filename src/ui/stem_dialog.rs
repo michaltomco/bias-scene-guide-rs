@@ -766,6 +766,9 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 title,
                 quality: dw_c.quality.get(),
                 register: true,
+                export_portable: false,
+                portable_format: crate::song_bundle::BundleFormat::default(),
+                force_lossy: false,
             };
             let (runner, emit_opt) = {
                 let a = app_c.borrow();
@@ -916,6 +919,8 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
             ok,
             cancelled,
             message,
+            export_path: _,
+            export_warning,
         } => {
             let (songs_op, should_reload) = {
                 let mut a = app.borrow_mut();
@@ -931,7 +936,12 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                     d.load_btn.set_visible(ok);
                     if ok {
                         d.progress_bar.set_fraction(1.0);
-                        set_stem_status(d, &message, kit::Tone::Ok);
+                        let tone = if export_warning.is_some() {
+                            kit::Tone::Warn
+                        } else {
+                            kit::Tone::Ok
+                        };
+                        set_stem_status(d, &message, tone);
                     } else if cancelled {
                         set_stem_status(d, &message, kit::Tone::Neutral);
                     } else {
