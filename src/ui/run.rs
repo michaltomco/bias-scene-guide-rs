@@ -81,7 +81,7 @@ pub fn run(
     let init_detector = crate::instrument_detector::InstrumentDetector::new(
         dry_di_hub.clone(),
         prefs.instrument_detection_enabled && !capture_mode,
-        init_inst_profiles,
+        init_inst_profiles.clone(),
         move |ev| det_tx.send(ev),
     );
     let (fr_ch, fr_tx) = MainThreadChannel::<crate::focusrite_control::FocusriteSnapshot>::new();
@@ -212,6 +212,7 @@ pub fn run(
                 prefs.focusrite_auto_inst_air,
                 focusrite_auto_flag.clone(),
                 dry_di_hub.clone(),
+                init_inst_profiles,
                 init_detector,
                 init_focusrite_worker,
             );

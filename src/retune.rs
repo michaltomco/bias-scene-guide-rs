@@ -264,7 +264,7 @@ pub fn default_bass_tuning_midi() -> Vec<i32> {
 }
 
 pub fn default_guitar_tuning_midi() -> Vec<i32> {
-    vec![64, 59, 55, 50, 45, 38]
+    vec![64, 59, 55, 50, 45, 40]
 }
 
 /// Classify a tuning as `"bass"` (`<= 5` strings) or `"guitar"` (`>= 6` strings).

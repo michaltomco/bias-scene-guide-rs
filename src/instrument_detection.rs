@@ -93,6 +93,20 @@ impl ProfileClass {
             Self::Bass => PhysicalState::Bass,
         }
     }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Unplugged | Self::Guitar => Self::Unplugged,
+            Self::Bass => Self::Guitar,
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Unplugged => Self::Guitar,
+            Self::Guitar | Self::Bass => Self::Bass,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

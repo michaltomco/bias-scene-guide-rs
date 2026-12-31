@@ -1416,10 +1416,6 @@ pub struct DryDiSubscription {
 }
 
 impl DryDiSubscription {
-    pub fn recv(&self) -> Result<DryDiEvent, mpsc::RecvError> {
-        self.rx.recv()
-    }
-
     pub fn recv_timeout(&self, timeout: Duration) -> Result<DryDiEvent, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }

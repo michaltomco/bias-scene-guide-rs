@@ -9,7 +9,7 @@ use crate::instrument_detection::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -52,7 +52,7 @@ struct MonitorShared {
 #[derive(Clone)]
 pub struct InstrumentDetector {
     dry_hub: DryDiHub,
-    shared: Arc<(Mutex<MonitorShared>, Condvar)>,
+    shared: Arc<Mutex<MonitorShared>>,
 }
 
 impl InstrumentDetector {
@@ -65,29 +65,26 @@ impl InstrumentDetector {
         let calibrated = profiles.is_calibrated();
         let detector = Self {
             dry_hub,
-            shared: Arc::new((
-                Mutex::new(MonitorShared {
-                    enabled,
-                    profiles,
-                    machine: DetectorStateMachine::new(enabled, calibrated),
-                    monitor_running: false,
-                    monitor_stop: None,
-                    emit: Some(Arc::new(emit)),
-                }),
-                Condvar::new(),
-            )),
+            shared: Arc::new(Mutex::new(MonitorShared {
+                enabled,
+                profiles,
+                machine: DetectorStateMachine::new(enabled, calibrated),
+                monitor_running: false,
+                monitor_stop: None,
+                emit: Some(Arc::new(emit)),
+            })),
         };
         detector.sync_monitor_lifecycle();
         detector
     }
 
     pub fn current_state(&self) -> DetectionState {
-        self.shared.0.lock().unwrap().machine.state()
+        self.shared.lock().unwrap().machine.state()
     }
 
     pub fn set_enabled(&self, enabled: bool) {
         let (changed, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let changed = g.machine.set_enabled(enabled);
             g.enabled = enabled;
             (changed, g.machine.state(), g.emit.clone())
@@ -101,7 +98,7 @@ impl InstrumentDetector {
     pub fn set_profiles(&self, profiles: InstrumentProfiles) {
         let calibrated = profiles.is_calibrated();
         let (changed, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             g.profiles = profiles;
             let changed = g.machine.set_calibrated(calibrated);
             (changed, g.machine.state(), g.emit.clone())
@@ -114,7 +111,7 @@ impl InstrumentDetector {
 
     pub fn set_session_busy(&self, busy: bool) {
         let (tr, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let tr = g.machine.set_session_busy(busy);
             (tr, g.machine.state(), g.emit.clone())
         };
@@ -123,7 +120,7 @@ impl InstrumentDetector {
 
     pub fn notify_manual_override(&self) {
         let (changed, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let changed = g.machine.on_manual_override();
             (changed, g.machine.state(), g.emit.clone())
         };
@@ -134,7 +131,7 @@ impl InstrumentDetector {
 
     pub fn resume_auto(&self) {
         let (tr, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let tr = g.machine.resume_auto();
             (tr, g.machine.state(), g.emit.clone())
         };
@@ -143,7 +140,7 @@ impl InstrumentDetector {
 
     pub fn confirm_pending_switch(&self) {
         let (tr, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let tr = g.machine.confirm_pending_switch();
             (tr, g.machine.state(), g.emit.clone())
         };
@@ -152,7 +149,7 @@ impl InstrumentDetector {
 
     pub fn set_alsa_mismatch(&self, mismatch: Option<String>) {
         let (changed, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let changed = g.machine.set_alsa_mismatch(mismatch);
             (changed, g.machine.state(), g.emit.clone())
         };
@@ -163,7 +160,7 @@ impl InstrumentDetector {
 
     pub fn seed_effective_instrument(&self, inst: Option<DetectedInstrument>) {
         let (changed, state, emit) = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let changed = g.machine.seed_effective_instrument(inst);
             (changed, g.machine.state(), g.emit.clone())
         };
@@ -175,7 +172,7 @@ impl InstrumentDetector {
     #[cfg(test)]
     pub fn stop(&self) {
         let stop_flag = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             g.monitor_running = false;
             g.monitor_stop.take()
         };
@@ -303,7 +300,7 @@ impl InstrumentDetector {
 
     fn sync_monitor_lifecycle(&self) {
         let stop_old = {
-            let mut g = self.shared.0.lock().unwrap();
+            let mut g = self.shared.lock().unwrap();
             let should_run = g.enabled && g.profiles.is_calibrated();
             if should_run && !g.monitor_running {
                 let stop_flag = Arc::new(AtomicBool::new(false));
@@ -342,14 +339,14 @@ impl InstrumentDetector {
                             let window: Vec<f32> = buf.drain(..EVAL_WINDOW_SAMPLES).collect();
                             let gate = evaluate_quiet_gate(&window);
                             let (tr, state, emit) = if !gate.is_quiet {
-                                let mut g = shared.0.lock().unwrap();
+                                let mut g = shared.lock().unwrap();
                                 let _ = g.machine.set_unavailable(None);
                                 let tr = g.machine.on_playing_window();
                                 (tr, g.machine.state(), g.emit.clone())
                             } else {
                                 let features =
                                     extract_noise_features(&window, DETECTION_SAMPLE_RATE);
-                                let mut g = shared.0.lock().unwrap();
+                                let mut g = shared.lock().unwrap();
                                 let _ = g.machine.set_unavailable(None);
                                 let cls = features
                                     .as_ref()
@@ -363,7 +360,7 @@ impl InstrumentDetector {
                     Ok(DryDiEvent::Unavailable(reason)) | Ok(DryDiEvent::PortLost(reason)) => {
                         buf.clear();
                         let (changed, state, emit) = {
-                            let mut g = shared.0.lock().unwrap();
+                            let mut g = shared.lock().unwrap();
                             let changed = g.machine.set_unavailable(Some(reason));
                             (changed, g.machine.state(), g.emit.clone())
                         };
@@ -374,7 +371,7 @@ impl InstrumentDetector {
                     Ok(DryDiEvent::Eof) => {
                         buf.clear();
                         let (changed, state, emit) = {
-                            let mut g = shared.0.lock().unwrap();
+                            let mut g = shared.lock().unwrap();
                             let changed = g
                                 .machine
                                 .set_unavailable(Some("DI stream ended".to_string()));
@@ -387,7 +384,7 @@ impl InstrumentDetector {
                     Ok(DryDiEvent::Reconnected) => {
                         buf.clear();
                         let (changed, state, emit) = {
-                            let mut g = shared.0.lock().unwrap();
+                            let mut g = shared.lock().unwrap();
                             let changed = g.machine.set_unavailable(None);
                             (changed, g.machine.state(), g.emit.clone())
                         };
@@ -401,7 +398,7 @@ impl InstrumentDetector {
             }
 
             drop(sub);
-            let mut g = shared.0.lock().unwrap();
+            let mut g = shared.lock().unwrap();
             if let Some(ref f) = g.monitor_stop
                 && Arc::ptr_eq(f, &stop_flag)
             {

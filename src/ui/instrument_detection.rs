@@ -10,7 +10,7 @@ use crate::focusrite_control::{FocusriteSnapshot, check_alsa_mismatch, resolve_f
 use crate::icons::UiIcon;
 use crate::instrument_detection::{
     DetectedInstrument, DetectionState, FocusriteAlsaState, InstrumentProfiles, PhysicalState,
-    ProfileClass, ProfileTake, load_profiles, plan_instrument_switch, save_profiles,
+    ProfileClass, ProfileTake, plan_instrument_switch, save_profiles,
 };
 use crate::instrument_detector::{
     CalibrationEvent, CalibrationHandle, DetectorEvent, InstrumentDetector,
@@ -84,10 +84,10 @@ impl InstrumentDetectionUi {
         focusrite_auto_inst_air: bool,
         focusrite_auto_flag: Arc<AtomicBool>,
         dry_di_hub: DryDiHub,
+        profiles: InstrumentProfiles,
         detector: InstrumentDetector,
         focusrite_worker: crate::focusrite_control::FocusriteWorker,
     ) -> Self {
-        let profiles = load_profiles(&instrument_profiles_file_path());
         let state = detector.current_state();
         Self {
             enabled,
@@ -315,20 +315,10 @@ pub(super) fn build_instrument_detection_popover(
     kit::add_class(&status_detail_lbl, kit::UiClass::TextMuted);
 
     let init_enabled = app.borrow().inst_detect.enabled;
-    let popover_sw = kit::switch_row(
-        "Instrument Detection",
-        init_enabled,
-        Some(kit::HelpSpec {
-            title: "Toggle detection",
-            shortcut: None,
-            body: Some("Turns silent background DI monitoring on or off."),
-        }),
-        ctx,
-        {
-            let app_c = app.clone();
-            move |on| set_instrument_detection_enabled(&app_c, on)
-        },
-    );
+    let popover_sw = kit::switch_row("Instrument Detection", init_enabled, None, ctx, {
+        let app_c = app.clone();
+        move |on| set_instrument_detection_enabled(&app_c, on)
+    });
 
     let switch_now_btn =
         kit::action_btn("Switch Now", None, kit::ButtonVariant::Primary, None, ctx);
@@ -375,7 +365,7 @@ pub(super) fn build_instrument_detection_popover(
     frame.zone_2.append(&mismatch_banner);
 
     let calibrate_btn = kit::action_btn(
-        "Calibrate Profiles",
+        "Calibrate",
         Some(UiIcon::Tuner),
         kit::ButtonVariant::Action,
         Some(kit::HelpSpec {
@@ -483,7 +473,7 @@ pub(super) fn append_settings_section(
     settings_body.append(&focusrite_auto_sw.row);
 
     let cal_btn = kit::action_btn(
-        "Calibrate Profiles",
+        "Calibrate",
         Some(UiIcon::Tuner),
         kit::ButtonVariant::Action,
         Some(kit::HelpSpec {
@@ -607,14 +597,13 @@ pub(super) fn build_calibration_modal(
     {
         let app_c = app.clone();
         cal_clear_btn.connect_clicked(move |_| {
-            let need_confirm = {
+            {
                 let mut a = app_c.borrow_mut();
                 if a.inst_detect.cal_running {
                     return;
                 }
                 if !a.inst_detect.cal_clear_confirm {
                     a.inst_detect.cal_clear_confirm = true;
-                    true
                 } else {
                     let step = a.inst_detect.cal_step;
                     a.inst_detect.profiles.clear_class(step);
@@ -631,10 +620,8 @@ pub(super) fn build_calibration_modal(
                         .set_profiles(a.inst_detect.profiles.clone());
                     a.inst_detect.state = a.inst_detect.detector.current_state();
                     a.inst_detect.cal_message = Some(format!("Cleared {} takes.", step.label()));
-                    false
                 }
-            };
-            let _ = need_confirm;
+            }
             refresh_instrument_detection_ui(&app_c);
         });
     }
@@ -658,15 +645,12 @@ pub(super) fn build_calibration_modal(
     {
         let app_c = app.clone();
         cal_back_btn.connect_clicked(move |_| {
-            let mut a = app_c.borrow_mut();
-            a.inst_detect.cal_step = match a.inst_detect.cal_step {
-                ProfileClass::Unplugged => ProfileClass::Unplugged,
-                ProfileClass::Guitar => ProfileClass::Unplugged,
-                ProfileClass::Bass => ProfileClass::Guitar,
-            };
-            a.inst_detect.cal_clear_confirm = false;
-            a.inst_detect.cal_message = None;
-            drop(a);
+            {
+                let mut a = app_c.borrow_mut();
+                a.inst_detect.cal_step = a.inst_detect.cal_step.prev();
+                a.inst_detect.cal_clear_confirm = false;
+                a.inst_detect.cal_message = None;
+            }
             refresh_instrument_detection_ui(&app_c);
         });
     }
@@ -677,15 +661,12 @@ pub(super) fn build_calibration_modal(
     {
         let app_c = app.clone();
         cal_next_btn.connect_clicked(move |_| {
-            let mut a = app_c.borrow_mut();
-            a.inst_detect.cal_step = match a.inst_detect.cal_step {
-                ProfileClass::Unplugged => ProfileClass::Guitar,
-                ProfileClass::Guitar => ProfileClass::Bass,
-                ProfileClass::Bass => ProfileClass::Bass,
-            };
-            a.inst_detect.cal_clear_confirm = false;
-            a.inst_detect.cal_message = None;
-            drop(a);
+            {
+                let mut a = app_c.borrow_mut();
+                a.inst_detect.cal_step = a.inst_detect.cal_step.next();
+                a.inst_detect.cal_clear_confirm = false;
+                a.inst_detect.cal_message = None;
+            }
             refresh_instrument_detection_ui(&app_c);
         });
     }
@@ -787,7 +768,7 @@ pub(super) fn set_calibration_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn start_calibration_take_ui(app: &Rc<RefCell<App>>) {
-    let handle_opt = {
+    {
         let mut a = app.borrow_mut();
         if a.inst_detect.cal_running {
             return;
@@ -807,10 +788,8 @@ fn start_calibration_take_ui(app: &Rc<RefCell<App>>) {
         let h = a.inst_detect.detector.start_calibration_take(move |ev| {
             emit(ev);
         });
-        a.inst_detect.cal_handle = Some(h.clone());
-        Some(h)
-    };
-    let _ = handle_opt;
+        a.inst_detect.cal_handle = Some(h);
+    }
     refresh_instrument_detection_ui(app);
 }
 
@@ -868,11 +847,7 @@ pub(super) fn handle_calibration_event(app: &Rc<RefCell<App>>, ev: CalibrationEv
                             Some(format!("Saved {} take #{}!", step.label(), count));
                         // Auto-advance step when recording first take.
                         if count == 1 {
-                            a.inst_detect.cal_step = match step {
-                                ProfileClass::Unplugged => ProfileClass::Guitar,
-                                ProfileClass::Guitar => ProfileClass::Bass,
-                                ProfileClass::Bass => ProfileClass::Bass,
-                            };
+                            a.inst_detect.cal_step = step.next();
                         }
                     }
                     Err(err) => {
@@ -1184,7 +1159,7 @@ pub(super) fn refresh_instrument_detection_ui(app: &Rc<RefCell<App>>) {
             if is_calibrated {
                 "Recalibrate"
             } else {
-                "Calibrate Profiles"
+                "Calibrate"
             },
         );
     }

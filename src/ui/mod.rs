@@ -1017,11 +1017,18 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     ) = {
         let mut a = app.borrow_mut();
         // Record last-used Preset UUID per Instrument for Instrument Detection fallback.
+        let mut last_preset_changed = false;
         if let Some(uuid) = a.setup_session.active_setup().primary_preset_uuid() {
             let uuid_s = uuid.to_string();
             match a.setup_session.active_setup().instrument() {
-                Some("bass") => a.last_preset_bass_uuid = uuid_s,
-                Some("guitar") => a.last_preset_guitar_uuid = uuid_s,
+                Some("bass") if a.last_preset_bass_uuid != uuid_s => {
+                    a.last_preset_bass_uuid = uuid_s;
+                    last_preset_changed = true;
+                }
+                Some("guitar") if a.last_preset_guitar_uuid != uuid_s => {
+                    a.last_preset_guitar_uuid = uuid_s;
+                    last_preset_changed = true;
+                }
                 _ => {}
             }
         }
@@ -1037,7 +1044,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         {
             a.inst_detect.detector.notify_manual_override();
         }
-        if plan.prefs_patch.is_some() {
+        if plan.prefs_patch.is_some() || last_preset_changed {
             save_current_prefs(&a);
         }
         let reload_song_opt = if plan.reload_song_audio_ui {
@@ -2176,7 +2183,8 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     card_overlay.set_measure_overlay(&session_summary_overlay, false);
     card_overlay.add_overlay(&inst_cal_sheet.root);
     card_overlay.set_measure_overlay(&inst_cal_sheet.root, false);
-    let _ = inst_detect_popover;
+    // `inst_detect_popover` is mounted automatically via the `OverlayId::TOOLBAR_POPOVERS` loop below.
+    drop(inst_detect_popover);
 
     // Mount reusable HelpCard + F1 / Ctrl+? / Esc key handling
     app.borrow()

@@ -187,6 +187,7 @@ impl FocusriteControl for SystemFocusriteControl {
             let air_ctrl = format!("Line In {channel} Air");
 
             // Never touch Phantom Power (48V).
+            let mut errors = Vec::new();
             let level_out = Command::new("amixer")
                 .args(["-c", &card_s, "sset", &level_ctrl, "Inst"])
                 .output()
@@ -195,7 +196,9 @@ impl FocusriteControl for SystemFocusriteControl {
                 let err = String::from_utf8_lossy(&level_out.stderr)
                     .trim()
                     .to_string();
-                eprintln!("[focusrite] failed to enable {level_ctrl}: {err}");
+                let msg = format!("failed to enable {level_ctrl}: {err}");
+                eprintln!("[focusrite] {msg}");
+                errors.push(msg);
             }
 
             let air_out = Command::new("amixer")
@@ -204,7 +207,13 @@ impl FocusriteControl for SystemFocusriteControl {
                 .map_err(|e| format!("failed to set {air_ctrl}: {e}"))?;
             if !air_out.status.success() {
                 let err = String::from_utf8_lossy(&air_out.stderr).trim().to_string();
-                eprintln!("[focusrite] failed to enable {air_ctrl}: {err}");
+                let msg = format!("failed to enable {air_ctrl}: {err}");
+                eprintln!("[focusrite] {msg}");
+                errors.push(msg);
+            }
+
+            if !errors.is_empty() {
+                return Err(errors.join("; "));
             }
 
             Self::read_card_state(card, channel)
