@@ -23,6 +23,7 @@ mod rec_controller;
 mod rec_store;
 mod recall_buffer;
 mod repertoire;
+mod retune;
 mod setup_session;
 mod song_bundle;
 mod song_catalog;

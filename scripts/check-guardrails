@@ -18,6 +18,7 @@ PURE_DOMAIN_MODULES=(
   "src/rec_controller.rs"
   "src/recall_buffer.rs"
   "src/repertoire.rs"
+  "src/retune.rs"
   "src/setup_session.rs"
   "src/song_bundle.rs"
   "src/tab_sync.rs"

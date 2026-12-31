@@ -20,6 +20,15 @@ const PITCH_CLASS_FLAT: &[&str] = &[
     "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RetuneNoteStatus {
+    #[default]
+    Normal,
+    OutOfRange,
+    OctaveFolded(i32),
+    DegradedBend,
+}
+
 #[derive(Clone, Debug)]
 pub struct TabNote {
     pub string: usize,
@@ -34,6 +43,7 @@ pub struct TabNote {
     pub vibrato: bool,
     pub bend: bool,
     pub palm_mute: bool,
+    pub retune_status: RetuneNoteStatus,
 }
 
 #[allow(dead_code)]
@@ -598,6 +608,7 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
             vibrato,
             bend,
             palm_mute,
+            retune_status: RetuneNoteStatus::Normal,
         };
         (Some(note), hopo_origin, hopo_dest)
     };
@@ -1493,6 +1504,7 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                             vibrato,
                             bend,
                             palm_mute: pm,
+                            retune_status: RetuneNoteStatus::Normal,
                         });
                     }
                     if ver >= (5, 0) {
