@@ -30,16 +30,12 @@ from .ui_checks import (
 __all__ = ["PURE_DOMAIN_MODULES", "run_all_checks"]
 
 
-def run_all_checks(
-    repo_root: pathlib.Path,
-    modules: list[str] | tuple[str, ...] | None = None,
-) -> list[str]:
+def run_all_checks(repo_root: pathlib.Path) -> list[str]:
     """Run all static guardrails against `repo_root` and return diagnostic strings."""
     root = repo_root.resolve()
     errors: list[str] = []
-    target_modules = PURE_DOMAIN_MODULES if modules is None else modules
 
-    check_pure_domain_modules(root, target_modules, errors)
+    check_pure_domain_modules(root, PURE_DOMAIN_MODULES, errors)
     check_inner_clippy_allows(root, errors)
     check_outer_clippy_allows(root, errors)
     check_spawn_parent_death(root, errors)

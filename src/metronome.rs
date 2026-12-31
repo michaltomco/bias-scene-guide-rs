@@ -2509,7 +2509,7 @@ mod tests {
             wait_until(std::time::Duration::from_secs(1), || {
                 fake.playback_stop_count() == 1
             }),
-            "expected pre-roll count-in playback stream to stop cleanly"
+            "expected count-in playback stream to stop cleanly"
         );
         player.stop_and_close();
     }
