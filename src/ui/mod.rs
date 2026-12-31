@@ -1165,7 +1165,6 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
                 w as f64,
                 h as f64,
                 pal.scenes[idx],
-                pal.on_scenes[idx],
                 selected,
                 running,
             );

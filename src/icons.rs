@@ -794,25 +794,21 @@ pub fn draw_scene_semaphore_dot(
     w: f64,
     h: f64,
     scene_col: ThemeColor,
-    on_scene_col: ThemeColor,
     selected: bool,
     enabled: bool,
 ) {
     let (cx, cy) = (w / 2.0, h / 2.0);
-    if selected && enabled {
-        rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 4.0);
-        set_color(cr, scene_col, 1.0);
-        let _ = cr.fill();
-        set_color(cr, on_scene_col, 0.92);
-        cr.arc(cx, cy, 2.6, 0.0, 2.0 * PI);
-        let _ = cr.fill();
+    let alpha = if !enabled {
+        0.38
+    } else if selected {
+        1.0
     } else {
-        let alpha = if enabled { 0.55 } else { 0.38 };
-        let radius = (w.min(h) * 0.23).clamp(3.8, 5.2);
-        set_color(cr, scene_col, alpha);
-        cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-    }
+        0.55
+    };
+    let radius = (w.min(h) * 0.23).clamp(3.8, 5.2);
+    set_color(cr, scene_col, alpha);
+    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+    let _ = cr.fill();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1313,4 +1309,92 @@ fn draw_metronome_sound_icon_with_color(
         }
     }
     let _ = cr.restore();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk4::cairo::{Format, ImageSurface};
+
+    fn render_dot(scene_col: ThemeColor, selected: bool, enabled: bool) -> (i32, Vec<u8>) {
+        let (w, h) = (24, 22);
+        let mut surface = ImageSurface::create(Format::ARgb32, w, h).expect("create surface");
+        {
+            let cr = Context::new(&surface).expect("create context");
+            draw_scene_semaphore_dot(&cr, w as f64, h as f64, scene_col, selected, enabled);
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface.data().expect("surface data").to_vec();
+        (stride as i32, data)
+    }
+
+    fn px_bgra(data: &[u8], stride: i32, x: i32, y: i32) -> [u8; 4] {
+        let idx = (y * stride + x * 4) as usize;
+        [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]]
+    }
+
+    fn alpha_mask(data: &[u8], stride: i32, w: i32, h: i32) -> Vec<bool> {
+        let mut mask = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                mask.push(px_bgra(data, stride, x, y)[3] > 0);
+            }
+        }
+        mask
+    }
+
+    #[test]
+    fn draw_scene_semaphore_dot_keeps_circle_size_and_uses_full_opacity_when_selected() {
+        let scene_col = ThemePalette::dark().scenes[0];
+        let (stride_sel, data_sel) = render_dot(scene_col, true, true);
+        let (stride_unsel, data_unsel) = render_dot(scene_col, false, true);
+        let (stride_dis, data_dis) = render_dot(scene_col, true, false);
+
+        let sel_center = px_bgra(&data_sel, stride_sel, 12, 11);
+        let sel_corner = px_bgra(&data_sel, stride_sel, 2, 2);
+        let expected_b = (scene_col.b() * 255.0).round() as i32;
+        let expected_g = (scene_col.g() * 255.0).round() as i32;
+        let expected_r = (scene_col.r() * 255.0).round() as i32;
+        assert_eq!(sel_center[3], 255, "selected center should be opaque");
+        assert!(
+            (sel_center[0] as i32 - expected_b).abs() <= 1
+                && (sel_center[1] as i32 - expected_g).abs() <= 1
+                && (sel_center[2] as i32 - expected_r).abs() <= 1,
+            "selected center BGRA {sel_center:?} should match scene_col RGB ({expected_r}, {expected_g}, {expected_b})"
+        );
+        assert_eq!(sel_corner[3], 0, "selected corner should be transparent");
+
+        let unsel_center = px_bgra(&data_unsel, stride_unsel, 12, 11);
+        let unsel_corner = px_bgra(&data_unsel, stride_unsel, 2, 2);
+        let expected_unsel_a = (0.55_f64 * 255.0).round() as i32;
+        assert!(
+            (unsel_center[3] as i32 - expected_unsel_a).abs() <= 1,
+            "unselected center alpha {} should be near {}",
+            unsel_center[3],
+            expected_unsel_a
+        );
+        assert!(unsel_center[3] < sel_center[3]);
+        assert_eq!(
+            unsel_corner[3], 0,
+            "unselected corner should be transparent"
+        );
+
+        assert_eq!(
+            alpha_mask(&data_sel, stride_sel, 24, 22),
+            alpha_mask(&data_unsel, stride_unsel, 24, 22),
+            "selected and unselected dots must have identical circle silhouettes"
+        );
+
+        let dis_center = px_bgra(&data_dis, stride_dis, 12, 11);
+        let dis_corner = px_bgra(&data_dis, stride_dis, 2, 2);
+        let expected_dis_a = (0.38_f64 * 255.0).round() as i32;
+        assert!(
+            (dis_center[3] as i32 - expected_dis_a).abs() <= 1,
+            "disabled center alpha {} should be near {}",
+            dis_center[3],
+            expected_dis_a
+        );
+        assert_eq!(dis_corner[3], 0, "disabled corner should be transparent");
+    }
 }

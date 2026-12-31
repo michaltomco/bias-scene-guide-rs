@@ -174,7 +174,6 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                             w as f64,
                             h as f64,
                             pal.scenes[sidx],
-                            pal.on_scenes[sidx],
                             selected,
                             true,
                         );
