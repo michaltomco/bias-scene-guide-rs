@@ -76,6 +76,7 @@ pub fn query_default_sink() -> Option<String> {
     PlatformAudioIo::new().query_default_sink()
 }
 
+#[cfg(unix)]
 pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
     PlatformAudioIo::new().list_sinks()
 }
@@ -858,6 +859,7 @@ pub fn forward_bias_output_change(_sink: &str) -> bool {
     false
 }
 
+#[cfg(unix)]
 fn format_sink_display(name: &str, sinks: &[AudioSinkInfo]) -> String {
     if let Some(s) = sinks.iter().find(|s| s.name == name) {
         short_sink_label(s)
@@ -866,6 +868,7 @@ fn format_sink_display(name: &str, sinks: &[AudioSinkInfo]) -> String {
     }
 }
 
+#[cfg(unix)]
 fn print_audio_usage() {
     println!("Usage: maple audio <subcommand>");
     println!("  status                  Show BIAS FX 2 PipeWire routing, mute, and output sinks");

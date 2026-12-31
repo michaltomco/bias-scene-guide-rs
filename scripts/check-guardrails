@@ -638,7 +638,15 @@ def strip_cfg_test_items(source: str) -> str:
                 i = _find_matching_delimiter(source, i + 1, "[", "]")
             else:
                 break
-        # Scan until top-level `{ ... }` closes or `;` terminates the item.
+        # Check if this #[cfg(test)] annotates a struct field / struct-literal field (`ident: ...`).
+        is_field = bool(
+            re.match(
+                r"(?:pub(?:\s*\([^)]*\))?\s+)?[A-Za-z_][A-Za-z0-9_]*\s*:",
+                source[i:],
+            )
+        )
+        # Scan until top-level `{ ... }` closes, `;` terminates the item,
+        # or (for a field) `,` terminates the field / `}` closes the parent struct.
         brace_depth = 0
         paren_depth = 0
         while i < n:
@@ -654,10 +662,15 @@ def strip_cfg_test_items(source: str) -> str:
             elif ch == "{":
                 brace_depth += 1
             elif ch == "}":
+                if is_field and brace_depth == 0 and paren_depth == 0:
+                    break
                 brace_depth -= 1
                 if brace_depth <= 0 and paren_depth == 0:
                     i += 1
                     break
+            elif ch == "," and is_field and brace_depth == 0 and paren_depth == 0:
+                i += 1
+                break
             elif ch == ";" and brace_depth == 0 and paren_depth == 0:
                 i += 1
                 break
@@ -1071,9 +1084,161 @@ def check_capture_surface_parity(repo_root: pathlib.Path, out_errors: list[str])
             )
 
 
+CFG_UNIX_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*unix\s*\)\s*\]")
+MODULE_ALLOW_DEAD_CODE_RE = re.compile(
+    r"#\s*!\s*\[\s*allow\s*\([^)]*\bdead_code\b[^)]*\)\s*\]"
+)
+FN_DEF_RE = re.compile(
+    r"(?:^[ \t]*)(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<\(]",
+    re.MULTILINE,
+)
+ALLOW_DEAD_CODE_ATTR_RE = re.compile(
+    r"#\s*\[\s*(?:allow|cfg_attr)\s*\([^]]*\bdead_code\b[^]]*\)\s*\]"
+)
+
+
+def _find_cfg_unix_spans(source: str) -> list[tuple[int, int]]:
+    """Return `(start, end)` byte spans for `#[cfg(unix)]`-annotated items or blocks."""
+    spans: list[tuple[int, int]] = []
+    n = len(source)
+    pos = 0
+    while True:
+        match = CFG_UNIX_RE.search(source, pos)
+        if not match:
+            break
+        start = match.start()
+        i = match.end()
+        while i < n:
+            while i < n and source[i].isspace():
+                i += 1
+            if source.startswith("#[", i):
+                i = _find_matching_delimiter(source, i + 1, "[", "]")
+            else:
+                break
+        brace_depth = 0
+        paren_depth = 0
+        while i < n:
+            sk = skip_rust_literal(source, i)
+            if sk > i:
+                i = sk
+                continue
+            ch = source[i]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+                if brace_depth <= 0 and paren_depth == 0:
+                    i += 1
+                    break
+            elif ch == ";" and brace_depth == 0 and paren_depth == 0:
+                i += 1
+                break
+            i += 1
+        spans.append((start, min(i, n)))
+        pos = i
+    return spans
+
+
+def _blank_spans(source: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return source
+    chars = list(source)
+    for start, end in spans:
+        for k in range(start, end):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def _preceding_outer_attrs(source: str, pos: int) -> str:
+    """Return the contiguous outer `#[...]` attributes immediately preceding `pos`."""
+    idx = pos
+    attrs: list[str] = []
+    while idx > 0:
+        while idx > 0 and source[idx - 1].isspace():
+            idx -= 1
+        if idx == 0 or source[idx - 1] != "]":
+            break
+        depth = 0
+        j = idx - 1
+        while j >= 0:
+            if source[j] == "]":
+                depth += 1
+            elif source[j] == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            j -= 1
+        if j <= 0 or source[j - 1] != "#":
+            break
+        attrs.append(source[j - 1 : idx])
+        idx = j - 1
+    return "\n".join(reversed(attrs))
+
+
+def _has_cfg_gate_attr(attrs: str) -> bool:
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(", attrs):
+        end = _find_matching_delimiter(attrs, m.end() - 1, "(", ")")
+        inner = attrs[m.end() : end - 1]
+        if re.search(r"\b(?:unix|windows|test)\b", inner):
+            return True
+    return bool(ALLOW_DEAD_CODE_ATTR_RE.search(attrs))
+
+
+def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag un-gated helpers only referenced from `#[cfg(unix)]` production blocks (and tests)."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    file_info: list[tuple[str, str, str, list[tuple[int, int]], bool]] = []
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        prod = strip_cfg_test_items(masked)
+        unix_spans = _find_cfg_unix_spans(prod)
+        non_unix = _blank_spans(prod, unix_spans)
+        allows_dead = bool(MODULE_ALLOW_DEAD_CODE_RE.search(prod))
+        file_info.append((rel, prod, non_unix, unix_spans, allows_dead))
+
+    for rel, prod, non_unix, unix_spans, allows_dead in file_info:
+        if allows_dead or not unix_spans:
+            continue
+        unix_text = "\n".join(prod[s:e] for s, e in unix_spans)
+        for match in FN_DEF_RE.finditer(non_unix):
+            name = match.group(1)
+            if name == "main":
+                continue
+            attrs = _preceding_outer_attrs(non_unix, match.start())
+            if _has_cfg_gate_attr(attrs):
+                continue
+            name_re = re.compile(r"\b" + re.escape(name) + r"\b")
+            if not name_re.search(unix_text):
+                continue
+            other_in_file = non_unix[: match.start()] + non_unix[match.end() :]
+            if name_re.search(other_in_file):
+                continue
+            if any(
+                name_re.search(other_non_unix)
+                for other_rel, _p, other_non_unix, _u, _a in file_info
+                if other_rel != rel
+            ):
+                continue
+            line_no = non_unix.count("\n", 0, match.start(1)) + 1
+            out_errors.append(
+                f"{rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
+                f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
+            )
+
+
 check_inner_clippy_allows(root, errors)
 check_outer_clippy_allows(root, errors)
 check_spawn_parent_death(root, errors)
+check_cfg_unix_dead_code(root, errors)
 check_doc_pointers(root, errors)
 check_css_color_purity(root, errors)
 check_banned_unicode_ui_glyphs(root, errors)
