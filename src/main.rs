@@ -9,7 +9,6 @@ mod focusrite_control;
 mod gp_parser;
 mod hypr;
 mod icons;
-mod instrument_audio;
 mod instrument_detection;
 mod instrument_detector;
 mod lick_library;

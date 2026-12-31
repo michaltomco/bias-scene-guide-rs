@@ -91,14 +91,19 @@ pub fn run(
     let focusrite_auto_flag = Arc::new(AtomicBool::new(prefs.focusrite_auto_inst_air));
     let tuner_suppress_unmute = Arc::new(AtomicBool::new(false));
     let (route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
-    let init_bias_route_worker = BiasRouteWorker::new(rec_input_port_shared.clone(), move |snap| {
-        route_tx.send(snap);
-    });
+    let init_bias_route_worker = BiasRouteWorker::with_adapter(
+        practice_audio_io.clone(),
+        rec_input_port_shared.clone(),
+        move |snap| {
+            route_tx.send(snap);
+        },
+    );
 
     let (inst_ch, inst_tx) = MainThreadChannel::<InstrumentAudioState>::new();
-    let init_inst_audio = InstrumentAudioWorker::new(move |st| {
-        inst_tx.send(st);
-    });
+    let init_inst_audio =
+        InstrumentAudioWorker::with_adapter(practice_audio_io.clone(), move |st| {
+            inst_tx.send(st);
+        });
 
     let (tl_wf_ch, tl_wf_tx) = MainThreadChannel::<TimelineWaveformResult>::new();
     let init_tl_wf_worker = TimelineWaveformWorker::new(move |res| {
@@ -658,9 +663,13 @@ pub fn run(
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
                 && let InstrumentAudioState::Available { id, .. } =
-                    crate::instrument_audio::query_bias_audio()
+                    crate::audio_io::InstrumentAudio::query_bias_audio(a.practice_audio_io.as_ref())
             {
-                let _ = crate::instrument_audio::set_stream_mute(id, false);
+                let _ = crate::audio_io::InstrumentAudio::set_stream_mute(
+                    a.practice_audio_io.as_ref(),
+                    id,
+                    false,
+                );
             }
             a.stem_runner.cancel();
             let _ = a.dropdowns.close_overlay(OverlayId::SeparateAudioMixes);
@@ -831,7 +840,9 @@ pub fn run(
     let port_for_hotplug = app.borrow().rec_input_port_shared.clone();
     let fr_auto_flag_for_hotplug = app.borrow().inst_detect.focusrite_auto_flag.clone();
     let is_capture_mode = capture_mode;
-    crate::bias_audio::start_bias_audio_route_watcher(
+    let audio_io_for_watch = app.borrow().practice_audio_io.clone();
+    crate::bias_audio::start_bias_audio_route_watcher_with_adapter(
+        audio_io_for_watch,
         rec_input_port_shared,
         bias_output_sink_shared,
         tuner_suppress_unmute,
