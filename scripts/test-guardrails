@@ -1093,7 +1093,35 @@ assert_contains "$out" "src/ui/sample.rs:6:" "glossary dynamic widget gizmo line
 assert_contains "$out" "widget gizmo" "glossary dynamic widget gizmo term"
 echo "PASS: dynamic glossary _Avoid_ guardrail negative fixture"
 
-# Test 10: scripts/check --shellcheck invokes shellcheck -x on all 5 harness scripts
+# Test 9b: Live GLOSSARY.md disambiguates 'Instrument auto-switch' vs Scene 'Auto-switch'
+inst_switch_ok_repo="$TMPDIR_ROOT/instrument-autoswitch-ok"
+make_valid_repo "$inst_switch_ok_repo"
+cp "$REPO_ROOT/GLOSSARY.md" "$inst_switch_ok_repo/GLOSSARY.md"
+mkdir -p "$inst_switch_ok_repo/src/ui"
+cat >"$inst_switch_ok_repo/src/ui/sample.rs" <<'EOF'
+pub fn ok() -> [&'static str; 2] {
+    ["Auto-switch", "Scene auto-switch"]
+}
+EOF
+inst_switch_ok_out="$("$CHECK_GUARDRAILS" "$inst_switch_ok_repo" 2>&1)" \
+  || fail "Scene auto-switch should not collide with live GLOSSARY.md: $inst_switch_ok_out"
+echo "PASS: live GLOSSARY.md allows legitimate Scene Auto-switch copy"
+
+inst_switch_bad_repo="$TMPDIR_ROOT/instrument-autoswitch-bad"
+make_valid_repo "$inst_switch_bad_repo"
+cp "$REPO_ROOT/GLOSSARY.md" "$inst_switch_bad_repo/GLOSSARY.md"
+mkdir -p "$inst_switch_bad_repo/src/ui"
+cat >"$inst_switch_bad_repo/src/ui/sample.rs" <<'EOF'
+pub fn bad() -> &'static str {
+    "Toggle Instrument auto-switch"
+}
+EOF
+out="$(run_expect_fail "live GLOSSARY.md Instrument auto-switch collision" "$CHECK_GUARDRAILS" "$inst_switch_bad_repo")"
+assert_contains "$out" "src/ui/sample.rs:2:" "Instrument auto-switch line 2"
+assert_contains "$out" "Instrument auto-switch" "Instrument auto-switch term"
+echo "PASS: live GLOSSARY.md rejects Instrument auto-switch copy"
+
+# Test 10: scripts/check --shellcheck invokes shellcheck -x on all 6 harness scripts
 sc_pass_bin="$TMPDIR_ROOT/sc-pass-bin"
 mkdir -p "$sc_pass_bin"
 sc_args_file="$TMPDIR_ROOT/sc-args.txt"
@@ -1113,6 +1141,7 @@ scripts/capture-ui
 scripts/cargo-env.sh
 scripts/check-guardrails
 scripts/test-guardrails
+.githooks/pre-commit
 EOF
 )"
 actual_sc_args="$(<"$sc_args_file")"
@@ -1122,7 +1151,7 @@ $expected_sc_args
 got:
 $actual_sc_args"
 fi
-echo "PASS: scripts/check --shellcheck invokes shellcheck -x on all 5 harness scripts"
+echo "PASS: scripts/check --shellcheck invokes shellcheck -x on all 6 harness scripts"
 
 # Test 10b: shellcheck failure is propagated
 sc_fail_bin="$TMPDIR_ROOT/sc-fail-bin"
@@ -1388,3 +1417,70 @@ ci_no_py_out="$(run_expect_fail "CI missing python3" env -u WAYLAND_DISPLAY -u R
 assert_contains "$ci_no_py_out" "python3" "CI missing python3"
 assert_contains "$ci_no_py_out" "CI" "CI missing python3"
 echo "PASS: default scripts/check fails fast in CI=true when python3 is absent"
+
+# Test 16: .githooks/pre-commit triggers check-guardrails only for GLOSSARY.md and src/ui/
+precommit_src="$REPO_ROOT/.githooks/pre-commit"
+[[ -x "$precommit_src" ]] || fail ".githooks/pre-commit missing or not executable"
+
+precommit_repo="$TMPDIR_ROOT/precommit-repo"
+mkdir -p "$precommit_repo/.githooks" "$precommit_repo/scripts" "$precommit_repo/src/ui"
+cp "$precommit_src" "$precommit_repo/.githooks/pre-commit"
+precommit_log="$TMPDIR_ROOT/precommit-guardrails.log"
+cat >"$precommit_repo/scripts/check-guardrails" <<'EOF'
+#!/usr/bin/env bash
+echo "ran" >>"$PRECOMMIT_LOG"
+if [[ "${FAIL_GUARDRAILS:-0}" == "1" ]]; then
+  echo "guardrail violation" >&2
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$precommit_repo/scripts/check-guardrails"
+
+git -C "$precommit_repo" init -q
+git -C "$precommit_repo" config user.email "test@example.com"
+git -C "$precommit_repo" config user.name "Test"
+
+# 16a: unrelated file staged -> skip cleanly
+: >"$precommit_log"
+echo "hello" >"$precommit_repo/README.md"
+git -C "$precommit_repo" add README.md
+(cd "$precommit_repo" && PRECOMMIT_LOG="$precommit_log" FAIL_GUARDRAILS=1 ./.githooks/pre-commit) \
+  || fail "pre-commit should skip when only README.md is staged"
+if [[ -s "$precommit_log" ]]; then
+  fail "pre-commit should not invoke check-guardrails for README.md"
+fi
+echo "PASS: .githooks/pre-commit skips unrelated staged files"
+
+# 16b: GLOSSARY.md staged -> triggers check-guardrails and passes
+git -C "$precommit_repo" reset -q
+: >"$precommit_log"
+echo "# Glossary" >"$precommit_repo/GLOSSARY.md"
+git -C "$precommit_repo" add GLOSSARY.md
+(cd "$precommit_repo" && PRECOMMIT_LOG="$precommit_log" ./.githooks/pre-commit) \
+  || fail "pre-commit should succeed when GLOSSARY.md is staged and guardrails pass"
+if [[ "$(<"$precommit_log")" != "ran" ]]; then
+  fail "pre-commit should invoke check-guardrails when GLOSSARY.md is staged"
+fi
+echo "PASS: .githooks/pre-commit triggers check-guardrails for staged GLOSSARY.md"
+
+# 16c: GLOSSARY.md staged -> aborts on guardrail failure
+: >"$precommit_log"
+precommit_fail_out="$(run_expect_fail "pre-commit GLOSSARY.md failure" bash -c 'cd "$1" && PRECOMMIT_LOG="$2" FAIL_GUARDRAILS=1 ./.githooks/pre-commit' _ "$precommit_repo" "$precommit_log")"
+assert_contains "$precommit_fail_out" "guardrail violation" "pre-commit GLOSSARY.md failure"
+if [[ "$(<"$precommit_log")" != "ran" ]]; then
+  fail "pre-commit should invoke check-guardrails on GLOSSARY.md failure case"
+fi
+echo "PASS: .githooks/pre-commit aborts on guardrail failure for staged GLOSSARY.md"
+
+# 16d: src/ui/ file staged -> triggers check-guardrails and aborts on failure
+git -C "$precommit_repo" reset -q
+: >"$precommit_log"
+echo "pub fn ui() {}" >"$precommit_repo/src/ui/view.rs"
+git -C "$precommit_repo" add src/ui/view.rs
+precommit_ui_out="$(run_expect_fail "pre-commit src/ui/ failure" bash -c 'cd "$1" && PRECOMMIT_LOG="$2" FAIL_GUARDRAILS=1 ./.githooks/pre-commit' _ "$precommit_repo" "$precommit_log")"
+assert_contains "$precommit_ui_out" "guardrail violation" "pre-commit src/ui/ failure"
+if [[ "$(<"$precommit_log")" != "ran" ]]; then
+  fail "pre-commit should invoke check-guardrails for staged src/ui/ file"
+fi
+echo "PASS: .githooks/pre-commit triggers and aborts on failure for staged src/ui/ files"
