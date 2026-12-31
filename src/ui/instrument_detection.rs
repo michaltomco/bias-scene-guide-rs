@@ -304,7 +304,7 @@ pub(super) fn build_instrument_detection_popover(
     app: &Rc<RefCell<App>>,
     anchor_btn: &Button,
     ctx: &kit::UiKitContext,
-) -> gtk4::Box {
+) {
     let frame = kit::popover_frame(crate::toolbar_dropdowns::DropdownAlign::End, 260);
     frame.root.set_valign(Align::Start);
     frame.root.set_visible(false);
@@ -399,7 +399,6 @@ pub(super) fn build_instrument_detection_popover(
     }
 
     wire_toolbar_dropdown_motion(app, OverlayId::InstrumentDetection, anchor_btn, &frame.root);
-    frame.root
 }
 
 pub(super) fn append_settings_section(
