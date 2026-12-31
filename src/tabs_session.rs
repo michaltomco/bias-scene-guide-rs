@@ -333,11 +333,6 @@ impl TabsSession {
         }
     }
 
-    #[allow(dead_code)] // Consumed by TabRetune UI and tests (#219).
-    pub fn transpose(&self) -> i32 {
-        self.transpose
-    }
-
     fn refresh_play_retune_cache(&mut self) {
         let Some(orig) = self.score.as_ref().and_then(|s| s.parts.get(self.part_idx)) else {
             self.cached_play_part = None;
@@ -355,13 +350,13 @@ impl TabsSession {
         {
             return;
         }
-        let (part, report) = if let Some(ref rc_cfg) = cfg {
+        let (part, report) = if let Some(ref retune_cfg) = cfg {
             let (solved, rep) = retune_part(
                 orig,
                 &RetuneRequest {
-                    target_tuning_midi: rc_cfg.tuning_midi.clone(),
+                    target_tuning_midi: retune_cfg.tuning_midi.clone(),
                     transpose_semitones: self.transpose,
-                    fold_octaves: rc_cfg.fold_octaves,
+                    fold_octaves: retune_cfg.fold_octaves,
                 },
             );
             (Rc::new(solved), rep)

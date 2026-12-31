@@ -690,7 +690,6 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
 
     let mut rest_accum = 0.0f64;
     let mut phrase: Vec<BeatWork> = Vec::new();
-    let mut prev_tied: HashMap<usize, TiedState> = HashMap::new();
     let mut prev_beat_orig_notes: Option<Vec<TabNote>> = None;
 
     let flush_phrase = |out: &mut TabPart, phrase: &mut Vec<BeatWork>| {
@@ -698,6 +697,7 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
             return;
         }
         let solved = solve_phrase(phrase);
+        let mut prev_final_by_orig_string: HashMap<usize, TiedState> = HashMap::new();
         // Apply solved placements and the exact winning state's overflow notes.
         for (bw, winning) in phrase.iter().zip(solved.iter()) {
             let notes = &mut out.measures[bw.measure_idx].beats[bw.beat_idx].notes;
@@ -719,6 +719,36 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
                 dst.midi = target_midi;
                 dst.retune_status = RetuneNoteStatus::OutOfRange;
             }
+            // Lock tied continuations to the exact finalized (string, fret, midi, status)
+            // of the preceding beat's note on the same original string (including overflow).
+            let mut next_final_by_orig_string: HashMap<usize, TiedState> = HashMap::new();
+            for (n_idx, orig_n) in bw.orig_notes.iter().enumerate() {
+                if orig_n.dead {
+                    continue;
+                }
+                if orig_n.tied
+                    && let Some(&ts) = prev_final_by_orig_string.get(&orig_n.string)
+                {
+                    let dst = &mut notes[n_idx];
+                    dst.string = ts.string;
+                    dst.fret = ts.fret;
+                    dst.midi = ts.midi;
+                    dst.retune_status = ts.status;
+                    next_final_by_orig_string.insert(orig_n.string, ts);
+                } else {
+                    let dst = &notes[n_idx];
+                    next_final_by_orig_string.insert(
+                        orig_n.string,
+                        TiedState {
+                            string: dst.string,
+                            fret: dst.fret,
+                            midi: dst.midi,
+                            status: dst.retune_status,
+                        },
+                    );
+                }
+            }
+            prev_final_by_orig_string = next_final_by_orig_string;
         }
         // Recompute hopo "h"/"p" directions from solved fret order across consecutive beats.
         for t in 1..phrase.len() {
@@ -796,8 +826,6 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
 
             let mut locked_strings = 0u32;
             let mut per_note_cands: Vec<Vec<NotePlacement>> = Vec::new();
-            let mut next_tied: HashMap<usize, TiedState> = HashMap::new();
-            let mut tied_indices: Vec<(usize, usize)> = Vec::new(); // (note_idx, orig_string)
 
             for (n_idx, note) in beat.notes.iter().enumerate() {
                 let aligned_s = note.string.min(n_strings - 1);
@@ -808,18 +836,11 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
                     continue;
                 }
                 if note.tied
-                    && let Some(&ts) = prev_tied.get(&note.string)
+                    && prev_beat_orig_notes
+                        .as_ref()
+                        .is_some_and(|pns| pns.iter().any(|p| !p.dead && p.string == note.string))
                 {
-                    let dst = &mut out.measures[m_idx].beats[b_idx].notes[n_idx];
-                    dst.string = ts.string;
-                    dst.fret = ts.fret;
-                    dst.midi = ts.midi;
-                    dst.retune_status = ts.status;
-                    if ts.string < 32 {
-                        locked_strings |= 1u32 << ts.string;
-                    }
-                    next_tied.insert(note.string, ts);
-                    tied_indices.push((n_idx, note.string));
+                    // Tied continuation is locked to beat t-1's final solved state inside flush_phrase.
                     continue;
                 }
 
@@ -846,15 +867,6 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
                     dst.fret = note.fret.or(Some(0));
                     dst.midi = Some(target_midi);
                     dst.retune_status = RetuneNoteStatus::OutOfRange;
-                    next_tied.insert(
-                        note.string,
-                        TiedState {
-                            string: aligned_s,
-                            fret: dst.fret,
-                            midi: dst.midi,
-                            status: RetuneNoteStatus::OutOfRange,
-                        },
-                    );
                     continue;
                 };
 
@@ -901,32 +913,6 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
                 tech_same_string_from_prev: tech_links,
             });
             prev_beat_orig_notes = Some(beat.notes.clone());
-
-            // Refresh tied state map after beat; tied notes from a solved note in the
-            // immediately preceding beat need the solved coordinates, so flush eagerly
-            // only if the next note might tie — for simplicity keep a lightweight flush
-            // when tied notes appear by resolving the current phrase prefix.
-            if beat.notes.iter().any(|n| n.tied) {
-                let _ = tied_indices;
-            }
-            if !beat.notes.iter().all(|n| n.dead || n.tied) {
-                // Solve current phrase snapshot to populate exact tied states for the next beat.
-                let snapshot = solve_phrase(&phrase);
-                if let Some(last_state) = snapshot.last() {
-                    for p in &last_state.placements {
-                        next_tied.insert(
-                            p.orig_string,
-                            TiedState {
-                                string: p.string,
-                                fret: Some(p.fret),
-                                midi: Some(p.midi),
-                                status: p.status,
-                            },
-                        );
-                    }
-                }
-            }
-            prev_tied = next_tied;
         }
     }
     flush_phrase(&mut out, &mut phrase);

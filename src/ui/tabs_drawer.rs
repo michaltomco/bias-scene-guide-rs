@@ -1,9 +1,8 @@
 use super::*;
 use crate::icons::UiIcon;
 use crate::retune::{
-    self, CustomTuning, InstrumentTab, MAX_OPEN_MIDI, MIN_OPEN_MIDI, PartRetuneCfg,
-    clamp_open_midi, format_note_with_octave, format_tuning_low_to_high, match_tuning_name,
-    presets_for_instrument,
+    CustomTuning, InstrumentTab, MAX_OPEN_MIDI, MIN_OPEN_MIDI, PartRetuneCfg, clamp_open_midi,
+    format_note_with_octave, format_tuning_low_to_high, match_tuning_name, presets_for_instrument,
 };
 use crate::tab_view::TabRetuneVisualState;
 use crate::tabs_converter::SystemTabConverter;
@@ -696,6 +695,9 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
     let Some(song) = a.setup_session.song().cloned() else {
         return false;
     };
+    a.retune_tab = None;
+    a.retune_save_open = false;
+    a.retune_draft_name.clear();
     let slug = song.slug.clone();
     let tk_opt = a.active_tab_part_key();
     match a
@@ -782,23 +784,15 @@ fn save_custom_tuning_from_draft(app: &Rc<RefCell<App>>, name: &str) {
         let Some(tuning_midi) = a.tabs_session.effective_tuning_midi().map(|t| t.to_vec()) else {
             return;
         };
-        let trimmed = name.trim().to_string();
-        if trimmed.is_empty() || !retune::is_valid_tuning(&tuning_midi) {
+        if !crate::prefs::upsert_custom_tuning_in(
+            &mut a.custom_tunings,
+            CustomTuning {
+                name: name.to_string(),
+                tuning_midi,
+            },
+        ) {
             set_tab_status(&a, "Enter a name for the custom tuning.");
             return;
-        }
-        let low = trimmed.to_ascii_lowercase();
-        if let Some(existing) = a
-            .custom_tunings
-            .iter_mut()
-            .find(|c| c.name.to_ascii_lowercase() == low)
-        {
-            existing.tuning_midi = tuning_midi;
-        } else {
-            a.custom_tunings.push(CustomTuning {
-                name: trimmed,
-                tuning_midi,
-            });
         }
         a.retune_save_open = false;
         a.retune_draft_name.clear();
@@ -815,10 +809,9 @@ fn save_custom_tuning_from_draft(app: &Rc<RefCell<App>>, name: &str) {
 fn delete_custom_tuning_by_name(app: &Rc<RefCell<App>>, name: &str) {
     {
         let mut a = app.borrow_mut();
-        let low = name.trim().to_ascii_lowercase();
-        a.custom_tunings
-            .retain(|c| c.name.to_ascii_lowercase() != low);
-        save_current_prefs(&a);
+        if crate::prefs::remove_custom_tuning_in(&mut a.custom_tunings, name) {
+            save_current_prefs(&a);
+        }
     }
     refresh_tabs_widgets(app);
     reposition_open_toolbar_dropdowns(&app.borrow());
@@ -985,17 +978,7 @@ fn rebuild_retune_submenu(app: &Rc<RefCell<App>>) {
 
     for preset in presets_for_instrument(active_tab) {
         let selected = eff_tuning.as_slice() == preset.tuning_midi;
-        let btn = kit::action_btn(
-            preset.name,
-            None,
-            ButtonVariant::Pill,
-            Some(HelpSpec {
-                title: preset.name,
-                shortcut: None,
-                body: None,
-            }),
-            &kit_ctx,
-        );
+        let btn = kit::action_btn(preset.name, None, ButtonVariant::Pill, None, &kit_ctx);
         btn.set_focusable(false);
         btn.set_focus_on_click(false);
         kit::set_state(&btn, UiState::Selected, selected);
@@ -1353,6 +1336,9 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
         song.duration
     };
     let _ = a.tabs_session.set_transpose(a.pb().transpose);
+    a.retune_tab = None;
+    a.retune_save_open = false;
+    a.retune_draft_name.clear();
     let plan = if let Some(tp) = tab_path {
         a.tabs_session.load_for_song(
             TabsLoadRequest {
@@ -1391,6 +1377,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         parts_open,
         retune_open,
         retune_visible,
+        retune_section_opt,
+        retune_badge_vis,
         parts_list_opt,
         transpose,
         kit_ctx,
@@ -1441,9 +1429,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         let active_retune = a.tabs_session.active_retune_cfg();
         let retune_visible =
             real_tab && active_orig.is_some_and(|pt| pt.is_fretted && !pt.is_percussion);
-        if let Some(rs) = a.shell.as_ref().map(|s| &s.tabs.retune_section) {
-            rs.set_visible(retune_visible);
-        }
+        let retune_section_opt = a.shell.as_ref().map(|s| s.tabs.retune_section.clone());
+        let mut retune_badge_vis: Option<(Label, bool)> = None;
         if real_tab && let Some(pt) = active_orig {
             if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.tabs.part_lbl) {
                 lbl.set_text(&format!("{}. {}", pt.index + 1, pt.name));
@@ -1497,9 +1484,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                             bl.set_text("Active");
                             kit::set_tone(bl, Tone::Ok);
                         }
-                        bl.set_visible(true);
+                        retune_badge_vis = Some((bl.clone(), true));
                     } else {
-                        bl.set_visible(false);
+                        retune_badge_vis = Some((bl.clone(), false));
                     }
                 }
             }
@@ -1523,11 +1510,21 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             parts_open,
             retune_open,
             retune_visible,
+            retune_section_opt,
+            retune_badge_vis,
             a.shell.as_ref().map(|_s| _s.tabs.parts_list.clone()),
             transpose,
             ctx,
         )
     };
+
+    // Toggle newly added widget visibility outside the App RefCell borrow.
+    if let Some(rs) = retune_section_opt {
+        rs.set_visible(retune_visible);
+    }
+    if let Some((bl, show)) = retune_badge_vis {
+        bl.set_visible(show);
+    }
 
     if retune_open && !retune_visible {
         set_floating_submenu_open(app, OverlayId::TabRetune, false);

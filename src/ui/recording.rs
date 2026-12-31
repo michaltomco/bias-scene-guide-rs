@@ -840,18 +840,8 @@ pub(super) fn sync_rec_slot_entries(app: &Rc<RefCell<App>>) {
     app.borrow_mut().syncing_rec_controls = false;
 }
 
-pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
-    let lp_opt = a.active_rec_loop();
-    let has_tab = a.tabs_session.has_score();
-    let win_opt = lp_opt.and_then(|s| s.song_start_s.map(|ss| (ss, ss + s.duration_s)));
-    let show_strip = a.rec_open() && a.rec_tabs_visible && has_tab && win_opt.is_some();
-    let slice_opt = win_opt.and_then(|(ss, se)| a.tabs_session.record_window_slice(ss, se));
-    let part_opt = slice_opt
-        .as_ref()
-        .map(|sl| sl.part.clone())
-        .or_else(|| a.tabs_session.active_part().cloned());
-    let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
-    let retune_state = match a.tabs_session.active_retune_cfg() {
+fn rec_retune_visual_state(a: &App) -> crate::tab_view::TabRetuneVisualState {
+    match a.tabs_session.active_retune_cfg() {
         Some(cfg) => crate::tab_view::TabRetuneVisualState {
             active: true,
             target_tuning_midi: cfg.tuning_midi.clone(),
@@ -864,7 +854,21 @@ pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
             fold_octaves: false,
             effective_transpose_override: Some(0),
         },
-    };
+    }
+}
+
+pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
+    let lp_opt = a.active_rec_loop();
+    let has_tab = a.tabs_session.has_score();
+    let win_opt = lp_opt.and_then(|s| s.song_start_s.map(|ss| (ss, ss + s.duration_s)));
+    let show_strip = a.rec_open() && a.rec_tabs_visible && has_tab && win_opt.is_some();
+    let slice_opt = win_opt.and_then(|(ss, se)| a.tabs_session.record_window_slice(ss, se));
+    let part_opt = slice_opt
+        .as_ref()
+        .map(|sl| sl.part.clone())
+        .or_else(|| a.tabs_session.active_part().cloned());
+    let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
+    let retune_state = rec_retune_visual_state(a);
     if let Some(rtc) = a.shell.as_ref().map(|_s| &_s.recording.tab_canvas) {
         rtc.set_transpose(0);
         rtc.set_retune_state(retune_state);
@@ -918,20 +922,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             .score()
             .map(|sc| sc.parts.iter().map(|p| (p.index, p.name.clone())).collect())
             .unwrap_or_default();
-        let retune_state = match a.tabs_session.active_retune_cfg() {
-            Some(cfg) => crate::tab_view::TabRetuneVisualState {
-                active: true,
-                target_tuning_midi: cfg.tuning_midi.clone(),
-                fold_octaves: cfg.fold_octaves,
-                effective_transpose_override: Some(0),
-            },
-            None => crate::tab_view::TabRetuneVisualState {
-                active: false,
-                target_tuning_midi: Vec::new(),
-                fold_octaves: false,
-                effective_transpose_override: Some(0),
-            },
-        };
+        let retune_state = rec_retune_visual_state(&a);
         (
             has_tab,
             has_window,

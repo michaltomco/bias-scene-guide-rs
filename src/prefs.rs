@@ -152,24 +152,36 @@ pub struct UserPrefs {
     pub custom_tunings: Vec<CustomTuning>,
 }
 
+pub fn upsert_custom_tuning_in(list: &mut Vec<CustomTuning>, tuning: CustomTuning) -> bool {
+    let name = tuning.name.trim().to_string();
+    if name.is_empty() || !is_valid_tuning(&tuning.tuning_midi) {
+        return false;
+    }
+    let low = name.to_ascii_lowercase();
+    if let Some(existing) = list.iter_mut().find(|c| c.name.to_ascii_lowercase() == low) {
+        existing.tuning_midi = tuning.tuning_midi;
+    } else {
+        list.push(CustomTuning {
+            name,
+            tuning_midi: tuning.tuning_midi,
+        });
+    }
+    true
+}
+
+pub fn remove_custom_tuning_in(list: &mut Vec<CustomTuning>, name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    let before = list.len();
+    list.retain(|c| c.name.to_ascii_lowercase() != low);
+    list.len() != before
+}
+
 /// Normalizes custom tunings: trims names, drops empty names or out-of-bounds
 /// tunings (`4..=7` strings, MIDI `21..=72`), and deduplicates case-insensitively.
 pub fn normalize_custom_tunings(items: Vec<CustomTuning>) -> Vec<CustomTuning> {
     let mut out: Vec<CustomTuning> = Vec::new();
     for item in items {
-        let name = item.name.trim().to_string();
-        if name.is_empty() || !is_valid_tuning(&item.tuning_midi) {
-            continue;
-        }
-        let low = name.to_ascii_lowercase();
-        if let Some(existing) = out.iter_mut().find(|c| c.name.to_ascii_lowercase() == low) {
-            existing.tuning_midi = item.tuning_midi;
-        } else {
-            out.push(CustomTuning {
-                name,
-                tuning_midi: item.tuning_midi,
-            });
-        }
+        let _ = upsert_custom_tuning_in(&mut out, item);
     }
     out
 }
@@ -196,36 +208,15 @@ impl UserPrefs {
         }
     }
     /// Adds or updates a named custom tuning after validation. Returns `false` if invalid.
-    #[allow(dead_code)] // Wired by TabRetune submenu save action (#219).
+    #[cfg(test)]
     pub fn upsert_custom_tuning(&mut self, tuning: CustomTuning) -> bool {
-        let name = tuning.name.trim().to_string();
-        if name.is_empty() || !is_valid_tuning(&tuning.tuning_midi) {
-            return false;
-        }
-        let low = name.to_ascii_lowercase();
-        if let Some(existing) = self
-            .custom_tunings
-            .iter_mut()
-            .find(|c| c.name.to_ascii_lowercase() == low)
-        {
-            existing.tuning_midi = tuning.tuning_midi;
-        } else {
-            self.custom_tunings.push(CustomTuning {
-                name,
-                tuning_midi: tuning.tuning_midi,
-            });
-        }
-        true
+        upsert_custom_tuning_in(&mut self.custom_tunings, tuning)
     }
 
     /// Removes a named custom tuning case-insensitively. Returns `true` if removed.
-    #[allow(dead_code)] // Wired by TabRetune submenu delete action (#219).
+    #[cfg(test)]
     pub fn remove_custom_tuning(&mut self, name: &str) -> bool {
-        let low = name.trim().to_ascii_lowercase();
-        let before = self.custom_tunings.len();
-        self.custom_tunings
-            .retain(|c| c.name.to_ascii_lowercase() != low);
-        self.custom_tunings.len() != before
+        remove_custom_tuning_in(&mut self.custom_tunings, name)
     }
 }
 
