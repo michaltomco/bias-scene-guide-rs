@@ -4,11 +4,12 @@ use super::{
     bias_has_alert, click_toggle_toolbar_dropdown, commit_metronome_offset, commit_transpose_entry,
     connect_dropdown_entry_focus_leave, dispatch_playback, dispatch_playback_borrowed,
     format_transpose_semitones, hover_enter_toolbar_dropdown, kit, nudge_metronome_offset,
-    rebuild_bias_presets, refresh_instrument_vol_widgets, refresh_metro_dropdown_widgets,
-    run_deferred_ui_actions, schedule_prefs_save, select_metronome_sound,
-    should_commit_transpose_focus_leave, toggle_bias_power, toggle_bias_window,
-    toggle_floating_submenu, toggle_global_metronome, toggle_instrument_mute,
-    toggle_metronome_mute, toggle_mute, wire_floating_submenu_motion, wire_toolbar_dropdown_motion,
+    rebuild_bias_presets, refresh_bias_btn, refresh_bias_route_widgets,
+    refresh_instrument_vol_widgets, refresh_metro_dropdown_widgets, run_deferred_ui_actions,
+    schedule_prefs_save, select_metronome_sound, should_commit_transpose_focus_leave,
+    toggle_bias_power, toggle_bias_window, toggle_floating_submenu, toggle_global_metronome,
+    toggle_instrument_mute, toggle_metronome_mute, toggle_mute, wire_floating_submenu_motion,
+    wire_toolbar_dropdown_motion,
 };
 use crate::click_audio;
 use crate::hypr::BiasWinState;
@@ -710,12 +711,17 @@ pub(super) fn build_bias_popover(
             return;
         }
         a.inst_vol_pct = v;
-        if a.inst_vol_muted && v > 0.5 {
+        let unmuted = a.inst_vol_muted && v > 0.5;
+        if unmuted {
             a.inst_vol_muted = false;
             a.inst_audio.request_set_mute(false);
         }
         a.inst_audio.request_set_volume(v);
         refresh_instrument_vol_widgets(&mut a);
+        if unmuted {
+            refresh_bias_btn(&a);
+            refresh_bias_route_widgets(&a);
+        }
     });
     inst_vol_box.append(&inst_vol_btn);
     inst_vol_box.append(&inst_vol_scale);

@@ -385,12 +385,17 @@ pub(super) fn adjust_instrument_volume(app: &Rc<RefCell<App>>, delta: f64) {
         .round()
         .clamp(0.0, MAX_INSTRUMENT_PCT);
     a.inst_vol_pct = new_v;
-    if a.inst_vol_muted && new_v > 0.5 {
+    let unmuted = a.inst_vol_muted && new_v > 0.5;
+    if unmuted {
         a.inst_vol_muted = false;
         a.inst_audio.request_set_mute(false);
     }
     a.inst_audio.request_set_volume(new_v);
     refresh_instrument_vol_widgets(&mut a);
+    if unmuted {
+        refresh_bias_btn(&a);
+        refresh_bias_route_widgets(&a);
+    }
 }
 
 pub(super) fn cancel_hover_timer(slot: &mut Option<SourceId>) {

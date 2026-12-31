@@ -635,15 +635,30 @@ fn stop_nudge_repeat(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn bias_has_alert(a: &App) -> bool {
-    if a.bias_state == BiasWinState::Stopped || a.bias_route_status.reamp_active {
+fn bias_alert_active(
+    bias_state: BiasWinState,
+    route_status: &BiasRouteStatus,
+    inst_available: bool,
+    inst_vol_muted: bool,
+    tuner_muted_bias: bool,
+) -> bool {
+    if bias_state == BiasWinState::Stopped || route_status.reamp_active {
         return false;
     }
-    if a.inst_available && a.inst_vol_muted {
+    if inst_available && inst_vol_muted && !tuner_muted_bias {
         return true;
     }
-    a.bias_route_status.bias_running
-        && (!a.bias_route_status.input_linked || !a.bias_route_status.output_linked)
+    route_status.bias_running && (!route_status.input_linked || !route_status.output_linked)
+}
+
+fn bias_has_alert(a: &App) -> bool {
+    bias_alert_active(
+        a.bias_state,
+        &a.bias_route_status,
+        a.inst_available,
+        a.inst_vol_muted,
+        a.tuner_muted_bias,
+    )
 }
 
 fn active_preset_display_label(a: &App) -> Option<String> {
@@ -2599,5 +2614,78 @@ mod tests {
             || saved += 1,
         ));
         assert_eq!(saved, 1);
+    }
+
+    #[test]
+    fn test_bias_alert_active_ignores_tuner_auto_mute_but_keeps_manual_mute_and_route_faults() {
+        let linked = BiasRouteStatus {
+            bias_running: true,
+            reamp_active: false,
+            input_linked: true,
+            output_linked: true,
+            ..BiasRouteStatus::default()
+        };
+        let reamping = BiasRouteStatus {
+            reamp_active: true,
+            ..linked.clone()
+        };
+        let unlinked_in = BiasRouteStatus {
+            input_linked: false,
+            ..linked.clone()
+        };
+        let unlinked_out = BiasRouteStatus {
+            output_linked: false,
+            ..linked.clone()
+        };
+
+        assert!(!bias_alert_active(
+            BiasWinState::Stopped,
+            &unlinked_in,
+            true,
+            true,
+            false
+        ));
+        assert!(!bias_alert_active(
+            BiasWinState::Visible,
+            &reamping,
+            true,
+            true,
+            false
+        ));
+        assert!(!bias_alert_active(
+            BiasWinState::Visible,
+            &linked,
+            true,
+            false,
+            false
+        ));
+        assert!(!bias_alert_active(
+            BiasWinState::Visible,
+            &linked,
+            true,
+            true,
+            true
+        ));
+        assert!(bias_alert_active(
+            BiasWinState::Visible,
+            &linked,
+            true,
+            true,
+            false
+        ));
+        assert!(bias_alert_active(
+            BiasWinState::Visible,
+            &unlinked_in,
+            true,
+            true,
+            true
+        ));
+        assert!(bias_alert_active(
+            BiasWinState::Visible,
+            &unlinked_out,
+            true,
+            true,
+            true
+        ));
     }
 }

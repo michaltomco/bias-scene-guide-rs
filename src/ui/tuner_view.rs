@@ -730,6 +730,8 @@ pub(super) fn restore_bias_mute_after_tuner(a: &mut App) {
         a.inst_vol_muted = false;
         a.inst_audio.request_set_mute(false);
         refresh_instrument_vol_widgets(a);
+        refresh_bias_btn(a);
+        refresh_bias_route_widgets(a);
     }
 }
 
