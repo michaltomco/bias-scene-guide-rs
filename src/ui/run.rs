@@ -974,7 +974,7 @@ pub fn run(
                     });
                 }
             }
-            "separate" => open_stem_dialog(&app, None),
+            "separate" | "stem-dialog" => open_stem_dialog(&app, None),
             "settings" | "app-settings" => set_app_settings_open(&app, true),
             "sound" | "transpose" => set_toolbar_dropdown_open(&app, OverlayId::Sound, true),
             "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, OverlayId::AudioMix, true),

@@ -1290,6 +1290,181 @@ mod tests {
         assert!(!args_url.iter().any(|a| a == "--export-portable"));
     }
 
+    fn cmd_args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect()
+    }
+
+    fn cmd_env_value(cmd: &Command, key: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(key))
+            .and_then(|(_, v)| v.map(|val| val.to_string_lossy().to_string()))
+    }
+
+    fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].as_str())
+    }
+
+    #[test]
+    fn test_build_command_url_trims_and_sets_env_and_optional_title() {
+        let spec_with_title = StemJobSpec {
+            source: StemSource::Url("  https://youtu.be/dGR65RWwzg8  ".to_string()),
+            slug: "lateralus".to_string(),
+            title: "  Tool - Lateralus  ".to_string(),
+            quality: StemQuality::Sota,
+            register: true,
+            export_portable: false,
+            portable_format: BundleFormat::default(),
+            force_lossy: false,
+        };
+        let cmd = build_command(&spec_with_title, true).expect("build url command with title");
+        let args = cmd_args(&cmd);
+        assert_eq!(
+            flag_value(&args, "--url"),
+            Some("https://youtu.be/dGR65RWwzg8")
+        );
+        assert_eq!(flag_value(&args, "--slug"), Some("lateralus"));
+        assert_eq!(flag_value(&args, "--title"), Some("Tool - Lateralus"));
+        assert_eq!(flag_value(&args, "--quality"), Some("sota"));
+        assert!(args.iter().any(|a| a == "--register"));
+        assert!(args.iter().any(|a| a == "--progress"));
+        assert_eq!(
+            cmd_env_value(&cmd, "PYTHONUNBUFFERED").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            cmd_env_value(&cmd, "PYTORCH_CUDA_ALLOC_CONF").as_deref(),
+            Some("expandable_segments:True")
+        );
+
+        let spec_blank_title = StemJobSpec {
+            title: "   \t  ".to_string(),
+            register: false,
+            ..spec_with_title
+        };
+        let cmd_blank = build_command(&spec_blank_title, false).expect("build url without title");
+        let args_blank = cmd_args(&cmd_blank);
+        assert!(!args_blank.iter().any(|a| a == "--title"));
+        assert!(!args_blank.iter().any(|a| a == "--register"));
+        assert!(!args_blank.iter().any(|a| a == "--progress"));
+    }
+
+    #[test]
+    fn test_build_command_local_file_and_reseparate_and_quality_flags() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "maple-build-cmd-local-{}-{}.flac",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&tmp_path, b"fake-audio").expect("write temp audio file");
+
+        let local_spec = StemJobSpec {
+            source: StemSource::LocalFile(tmp_path.clone()),
+            slug: "demo-local".to_string(),
+            title: "".to_string(),
+            quality: StemQuality::Fast,
+            register: true,
+            export_portable: false,
+            portable_format: BundleFormat::default(),
+            force_lossy: false,
+        };
+        let local_res = build_command(&local_spec, false);
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let local_cmd = local_res.expect("build local file command");
+        let local_args = cmd_args(&local_cmd);
+        assert_eq!(
+            flag_value(&local_args, "--input"),
+            Some(tmp_path.to_str().unwrap())
+        );
+        assert_eq!(flag_value(&local_args, "--slug"), Some("demo-local"));
+        assert_eq!(flag_value(&local_args, "--quality"), Some("fast"));
+        assert!(local_args.iter().any(|a| a == "--register"));
+        assert!(!local_args.iter().any(|a| a == "--progress"));
+        assert!(!local_args.iter().any(|a| a == "--title"));
+
+        let resep_spec = StemJobSpec {
+            source: StemSource::Reseparate,
+            slug: "demo-resep".to_string(),
+            title: "Demo Resep".to_string(),
+            quality: StemQuality::Sota,
+            register: false,
+            export_portable: false,
+            portable_format: BundleFormat::default(),
+            force_lossy: false,
+        };
+        let resep_cmd = build_command(&resep_spec, true).expect("build reseparate command");
+        let resep_args = cmd_args(&resep_cmd);
+        assert!(resep_args.iter().any(|a| a == "--reseparate"));
+        assert_eq!(flag_value(&resep_args, "--slug"), Some("demo-resep"));
+        assert_eq!(flag_value(&resep_args, "--title"), Some("Demo Resep"));
+        assert_eq!(flag_value(&resep_args, "--quality"), Some("sota"));
+        assert!(!resep_args.iter().any(|a| a == "--register"));
+        assert!(resep_args.iter().any(|a| a == "--progress"));
+    }
+
+    #[test]
+    fn test_build_command_validation_errors() {
+        let base = StemJobSpec {
+            source: StemSource::Url("https://youtu.be/dGR65RWwzg8".to_string()),
+            slug: "valid-slug".to_string(),
+            title: "Valid".to_string(),
+            quality: StemQuality::Sota,
+            register: true,
+            export_portable: false,
+            portable_format: BundleFormat::default(),
+            force_lossy: false,
+        };
+
+        for empty_url in ["", "   \n\t  "] {
+            let spec = StemJobSpec {
+                source: StemSource::Url(empty_url.to_string()),
+                ..base.clone()
+            };
+            let err = build_command(&spec, false).expect_err("expected error for blank URL");
+            assert!(
+                err.contains("YouTube URL"),
+                "unexpected error for {empty_url:?}: {err}"
+            );
+        }
+
+        let missing = std::env::temp_dir().join(format!(
+            "maple-does-not-exist-{}-{}.flac",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let missing_spec = StemJobSpec {
+            source: StemSource::LocalFile(missing.clone()),
+            ..base.clone()
+        };
+        let err =
+            build_command(&missing_spec, false).expect_err("expected error for missing local file");
+        assert!(
+            err.contains("Input file not found"),
+            "unexpected missing-file error: {err}"
+        );
+
+        for bad_slug in ["", "-leading", "trailing-", "Bad_Slug", "has space"] {
+            let spec = StemJobSpec {
+                slug: bad_slug.to_string(),
+                ..base.clone()
+            };
+            assert!(
+                build_command(&spec, false).is_err(),
+                "expected slug validation error for {bad_slug:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_scale_separation_progress_and_post_separate_export_success_and_non_fatal_failure() {
         assert!((scale_separation_progress(0.0, true) - 0.0).abs() < 1e-9);
