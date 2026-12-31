@@ -107,6 +107,140 @@ class TestMsstRunnerHardening(unittest.TestCase):
                     map_location="cpu",
                 )
 
+    def test_select_stems_wrapper_slices_4d_and_passes_3d(self) -> None:
+        import numpy as np
+
+        tensor_4d = np.arange(2 * 53 * 2 * 4, dtype=np.float32).reshape(2, 53, 2, 4)
+        wrapper = msst_runner._SelectStemsWrapper(lambda x: x, [20])
+        sliced = wrapper(tensor_4d)
+        self.assertEqual(sliced.shape, (2, 1, 2, 4))
+        np.testing.assert_array_equal(sliced, tensor_4d[:, [20]])
+
+        tensor_3d = np.ones((2, 2, 4), dtype=np.float32)
+        self.assertIs(wrapper(tensor_3d), tensor_3d)
+
+    def test_separate_array_wraps_multi_stem_and_restores_instruments(self) -> None:
+        import numpy as np
+
+        orig_instruments = ["bass", "drums", "guitar", "vocals"]
+        captured: dict[str, object] = {}
+
+        def fake_demix(config, model, mix_ct, device, model_type=None, pbar=False):
+            captured["model"] = model
+            captured["instruments"] = list(config.training.instruments)
+            return {"guitar": np.full((2, mix_ct.shape[1]), 0.25, dtype=np.float32)}
+
+        fake_utils_model_utils = types.ModuleType("utils.model_utils")
+        fake_utils_model_utils.demix = fake_demix
+        fake_utils = types.ModuleType("utils")
+        fake_utils.model_utils = fake_utils_model_utils
+
+        fake_torch = types.SimpleNamespace(
+            cuda=types.SimpleNamespace(
+                is_available=lambda: False,
+                OutOfMemoryError=RuntimeError,
+                empty_cache=lambda: None,
+            ),
+            device=lambda s: types.SimpleNamespace(type="cpu"),
+        )
+
+        runner = msst_runner.MSSTModel("mvsep_mega_53", device="cpu", use_amp=False)
+        runner.model = object()
+        runner.model_sr = 48000
+        runner.model_type = "bs_roformer"
+        runner.config = types.SimpleNamespace(
+            training=types.SimpleNamespace(
+                use_amp=False,
+                amp_dtype="float16",
+                target_instrument=None,
+                instruments=list(orig_instruments),
+            )
+        )
+        audio = np.zeros((480, 2), dtype=np.float32)
+
+        with (
+            mock.patch.object(msst_runner, "torch", fake_torch),
+            mock.patch.dict(
+                sys.modules,
+                {"utils": fake_utils, "utils.model_utils": fake_utils_model_utils},
+            ),
+        ):
+            out = runner.separate_array(audio, keep_stems={"guitar"})
+
+        self.assertIsInstance(captured["model"], msst_runner._SelectStemsWrapper)
+        self.assertEqual(captured["instruments"], ["guitar"])
+        self.assertEqual(runner.config.training.instruments, orig_instruments)
+        self.assertEqual(list(out.keys()), ["guitar"])
+        self.assertEqual(out["guitar"].shape, audio.shape)
+
+    def test_separate_array_restores_instruments_on_exception_and_skips_single_target(self) -> None:
+        import numpy as np
+
+        orig_instruments = ["bass", "drums", "guitar"]
+
+        def failing_demix(config, model, mix_ct, device, model_type=None, pbar=False):
+            raise RuntimeError("boom")
+
+        fake_utils_model_utils = types.ModuleType("utils.model_utils")
+        fake_utils_model_utils.demix = failing_demix
+        fake_utils = types.ModuleType("utils")
+        fake_utils.model_utils = fake_utils_model_utils
+
+        fake_torch = types.SimpleNamespace(
+            cuda=types.SimpleNamespace(
+                is_available=lambda: False,
+                OutOfMemoryError=MemoryError,
+                empty_cache=lambda: None,
+            ),
+            device=lambda s: types.SimpleNamespace(type="cpu"),
+        )
+
+        runner = msst_runner.MSSTModel("mvsep_mega_53", device="cpu", use_amp=False)
+        raw_model = object()
+        runner.model = raw_model
+        runner.model_sr = 48000
+        runner.model_type = "bs_roformer"
+        runner.config = types.SimpleNamespace(
+            training=types.SimpleNamespace(
+                use_amp=False,
+                amp_dtype="float16",
+                target_instrument=None,
+                instruments=list(orig_instruments),
+            )
+        )
+        audio = np.zeros((480, 2), dtype=np.float32)
+
+        with (
+            mock.patch.object(msst_runner, "torch", fake_torch),
+            mock.patch.dict(
+                sys.modules,
+                {"utils": fake_utils, "utils.model_utils": fake_utils_model_utils},
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                runner.separate_array(audio, keep_stems={"guitar"})
+        self.assertEqual(runner.config.training.instruments, orig_instruments)
+
+        captured: dict[str, object] = {}
+
+        def single_demix(config, model, mix_ct, device, model_type=None, pbar=False):
+            captured["model"] = model
+            return {"Guitar": np.zeros((2, mix_ct.shape[1]), dtype=np.float32)}
+
+        fake_utils_model_utils.demix = single_demix
+        runner.config.training.target_instrument = "Guitar"
+        runner.config.training.instruments = ["Guitar", "Other"]
+
+        with (
+            mock.patch.object(msst_runner, "torch", fake_torch),
+            mock.patch.dict(
+                sys.modules,
+                {"utils": fake_utils, "utils.model_utils": fake_utils_model_utils},
+            ),
+        ):
+            runner.separate_array(audio, keep_stems={"guitar"})
+        self.assertIs(captured["model"], raw_model)
+
 
 if __name__ == "__main__":
     unittest.main()
