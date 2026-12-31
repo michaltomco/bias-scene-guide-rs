@@ -452,12 +452,18 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
 pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let clamped = crate::mpv::clamp_transpose(semitones);
     let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
-    let refresh_parts = {
+    let (refresh_parts, refresh_tuner) = {
         let a = app.borrow();
-        a.dropdowns.is_open(OverlayId::TabSettings) && a.tabs_session.has_score()
+        (
+            a.dropdowns.is_open(OverlayId::TabSettings) && a.tabs_session.has_score(),
+            a.dropdowns.is_open(OverlayId::Tuner),
+        )
     };
     if refresh_parts {
         refresh_tabs_widgets(app);
+    }
+    if refresh_tuner {
+        rebuild_tuner_tuning_ui(app);
     }
 }
 

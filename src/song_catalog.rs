@@ -1616,6 +1616,7 @@ impl SongCatalog {
         })
     }
 
+    #[cfg(test)]
     pub fn update_tabs_retuning(
         &mut self,
         slug: &str,

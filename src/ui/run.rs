@@ -132,7 +132,14 @@ pub fn run(
         editing_loop_id: None,
         editing_loop_entry: None,
         count_in_timer: None,
-        tabs_session: TabsSession::new(),
+        tabs_session: {
+            let mut ts = TabsSession::new();
+            let _ = ts.set_instrument_tuning(Some(crate::retune::PartRetuneCfg {
+                tuning_midi: prefs.tuner_tuning_midi.clone(),
+                fold_octaves: prefs.tuner_fold_octaves,
+            }));
+            ts
+        },
         anim_active: false,
         tick_id: None,
         bias_output_sink: prefs.bias_output_sink.clone(),
@@ -167,9 +174,12 @@ pub fn run(
         tab_convert_emit: None,
         tab_sourcing_ui: TabSourcingWidgets::default(),
         custom_tunings: prefs.custom_tunings.clone(),
-        retune_tab: None,
-        retune_save_open: false,
-        retune_draft_name: String::new(),
+        tuner_tuning_midi: prefs.tuner_tuning_midi.clone(),
+        tuner_fold_octaves: prefs.tuner_fold_octaves,
+        tuner_tuning_tab: None,
+        tuner_save_open: false,
+        tuner_draft_name: String::new(),
+        hover_dropdowns: prefs.hover_dropdowns,
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared,
         metronome_volume: prefs.metronome_volume,
@@ -1035,10 +1045,9 @@ pub fn run(
             }
             "tabs-retune" => {
                 set_tabs_open(&app, true);
-                {
-                    let mut a = app.borrow_mut();
-                    let target = a
-                        .tabs_session
+                let target = {
+                    let a = app.borrow();
+                    a.tabs_session
                         .original_active_part()
                         .filter(|p| p.is_fretted && !p.is_percussion)
                         .map(|p| {
@@ -1047,26 +1056,12 @@ pub fn run(
                                 *last = crate::retune::clamp_open_midi(*last - 2);
                             }
                             t
-                        });
-                    if let Some(tuning_midi) = target {
-                        let pi = a.tabs_session.part_idx();
-                        let plan = a.tabs_session.set_part_retuning(
-                            pi,
-                            Some(crate::retune::PartRetuneCfg {
-                                tuning_midi,
-                                fold_octaves: false,
-                            }),
-                        );
-                        execute_tabs_plan(&mut a, plan);
-                    }
+                        })
+                };
+                if let Some(tuning_midi) = target {
+                    apply_tuner_tuning(&app, tuning_midi, false);
                 }
-                set_toolbar_dropdown_open(&app, OverlayId::TabSettings, true);
-                let app_sub = app.clone();
-                glib::idle_add_local_once(move || {
-                    set_floating_submenu_open(&app_sub, OverlayId::TabRetune, true);
-                    refresh_tabs_widgets(&app_sub);
-                    reposition_open_toolbar_dropdowns(&app_sub.borrow());
-                });
+                set_toolbar_dropdown_open(&app, OverlayId::Tuner, true);
             }
             "metronome" => set_toolbar_dropdown_open(&app, OverlayId::Metronome, true),
             "tuner" => set_toolbar_dropdown_open(&app, OverlayId::Tuner, true),

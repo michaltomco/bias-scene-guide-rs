@@ -94,7 +94,7 @@ A self-assessed practice status attached to a **Loop** (`Not Started`, `In Progr
 _Avoid_: Skill level, progress status, rank
 
 **Re-Tuning**:
-A physical string tuning override (4–7 strings) on a fretted **Part** that recalculates string and fret positions to match each note's current sounding pitch (including any active session **Transpose**) while leaving playback audio unshifted, distinct from **Transpose**.
+A global physical string tuning (4–7 strings) set in the **Tuner** that persists across **Songs** and automatically recalculates string and fret positions on any loaded fretted **Part** whose original tuning differs (composing any active session **Transpose**) while leaving playback audio unshifted, distinct from **Transpose**.
 _Avoid_: Tab transpose, part re-tuning, re-fingering, fret shift
 
 ### Recording

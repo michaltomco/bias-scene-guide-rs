@@ -1,9 +1,6 @@
 use super::*;
 use crate::icons::UiIcon;
-use crate::retune::{
-    CustomTuning, InstrumentTab, MAX_OPEN_MIDI, MIN_OPEN_MIDI, PartRetuneCfg, clamp_open_midi,
-    format_note_with_octave, format_tuning_low_to_high, match_tuning_name, presets_for_instrument,
-};
+use crate::retune::format_tuning_low_to_high;
 use crate::tab_view::TabRetuneVisualState;
 use crate::tabs_converter::SystemTabConverter;
 use crate::tabs_sourcing::{
@@ -695,9 +692,6 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
     let Some(song) = a.setup_session.song().cloned() else {
         return false;
     };
-    a.retune_tab = None;
-    a.retune_save_open = false;
-    a.retune_draft_name.clear();
     let slug = song.slug.clone();
     let tk_opt = a.active_tab_part_key();
     match a
@@ -745,574 +739,6 @@ pub(super) fn clear_song_tabs_state(a: &mut App, key: Option<TabsScoreKey>) {
     let _ = a.tabs_session.clear(key, None);
 }
 
-fn apply_part_retuning(app: &Rc<RefCell<App>>, cfg: Option<PartRetuneCfg>) {
-    {
-        let mut a = app.borrow_mut();
-        let part_idx = a.tabs_session.part_idx();
-        let Some(orig) = a.tabs_session.original_active_part() else {
-            return;
-        };
-        if !orig.is_fretted || orig.is_percussion {
-            return;
-        }
-        let cfg = cfg.filter(|c| c.fold_octaves || c.tuning_midi != orig.tuning_midi);
-        let slug = a.setup_session.song().map(|s| s.slug.clone());
-        let plan = a.tabs_session.set_part_retuning(part_idx, cfg.clone());
-        execute_tabs_plan(&mut a, plan);
-        if let Some(slug) = slug {
-            match a.catalog.update_tabs_retuning(&slug, part_idx, cfg) {
-                Ok(updated) => {
-                    if let Some(sm) = a.setup_session.song_mut() {
-                        sm.tabs = updated;
-                    }
-                    set_tab_status(&a, "");
-                }
-                Err(e) => {
-                    eprintln!("failed to save Re-Tuning for '{}': {e}", slug);
-                    set_tab_status(&a, &format!("Failed to save tuning: {e}"));
-                }
-            }
-        }
-    }
-    refresh_tabs_widgets(app);
-    reposition_open_toolbar_dropdowns(&app.borrow());
-}
-
-fn save_custom_tuning_from_draft(app: &Rc<RefCell<App>>, name: &str) {
-    let saved_ok = {
-        let mut a = app.borrow_mut();
-        let Some(tuning_midi) = a.tabs_session.effective_tuning_midi().map(|t| t.to_vec()) else {
-            return;
-        };
-        if !crate::prefs::upsert_custom_tuning_in(
-            &mut a.custom_tunings,
-            CustomTuning {
-                name: name.to_string(),
-                tuning_midi,
-            },
-        ) {
-            set_tab_status(&a, "Enter a name for the custom tuning.");
-            return;
-        }
-        a.retune_save_open = false;
-        a.retune_draft_name.clear();
-        save_current_prefs(&a);
-        set_tab_status(&a, "");
-        true
-    };
-    if saved_ok {
-        refresh_tabs_widgets(app);
-        reposition_open_toolbar_dropdowns(&app.borrow());
-    }
-}
-
-fn delete_custom_tuning_by_name(app: &Rc<RefCell<App>>, name: &str) {
-    {
-        let mut a = app.borrow_mut();
-        if crate::prefs::remove_custom_tuning_in(&mut a.custom_tunings, name) {
-            save_current_prefs(&a);
-        }
-    }
-    refresh_tabs_widgets(app);
-    reposition_open_toolbar_dropdowns(&app.borrow());
-}
-
-fn default_tuning_for_tab(tab: InstrumentTab) -> Vec<i32> {
-    presets_for_instrument(tab)
-        .first()
-        .map(|p| p.tuning_midi.to_vec())
-        .unwrap_or_else(|| vec![43, 38, 33, 28])
-}
-
-fn rebuild_retune_submenu(app: &Rc<RefCell<App>>) {
-    let (
-        body_opt,
-        orig_tuning,
-        active_cfg,
-        eff_tuning,
-        transpose,
-        report,
-        active_tab,
-        custom_tunings,
-        save_open,
-        draft_name,
-        kit_ctx,
-    ) = {
-        let a = app.borrow();
-        let Some(orig) = a.tabs_session.original_active_part() else {
-            return;
-        };
-        if !orig.is_fretted || orig.is_percussion {
-            return;
-        }
-        let active_cfg = a.tabs_session.active_retune_cfg().cloned();
-        let eff_tuning = active_cfg
-            .as_ref()
-            .map(|c| c.tuning_midi.clone())
-            .unwrap_or_else(|| orig.tuning_midi.clone());
-        let tab = a
-            .retune_tab
-            .unwrap_or_else(|| InstrumentTab::from_string_count(eff_tuning.len()));
-        (
-            a.shell.as_ref().map(|s| s.tabs.retune_body.clone()),
-            orig.tuning_midi.clone(),
-            active_cfg,
-            eff_tuning,
-            a.player().transpose(),
-            a.tabs_session.active_retune_report(),
-            tab,
-            a.custom_tunings.clone(),
-            a.retune_save_open,
-            a.retune_draft_name.clone(),
-            make_kit_ctx(&a),
-        )
-    };
-    let Some(body) = body_opt else {
-        return;
-    };
-    clear_box(&body);
-
-    let is_retuned = active_cfg.is_some();
-    let fold_octaves = active_cfg.as_ref().is_some_and(|c| c.fold_octaves);
-    let matched_name = match_tuning_name(&eff_tuning, &custom_tunings);
-    let readout = format_tuning_low_to_high(&eff_tuning);
-
-    // Header: low-to-high readout, matched preset/Custom, Reset (.gp)
-    let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let hdr_left = gtk4::Box::new(Orientation::Vertical, 1);
-    hdr_left.set_hexpand(true);
-    let readout_lbl = Label::builder().label(&readout).xalign(0.0).build();
-    kit::add_class(&readout_lbl, UiClass::TextMono);
-    let name_lbl = Label::builder()
-        .label(matched_name.unwrap_or("Custom"))
-        .xalign(0.0)
-        .build();
-    kit::add_class(&name_lbl, UiClass::TextMuted);
-    hdr_left.append(&readout_lbl);
-    hdr_left.append(&name_lbl);
-    hdr.append(&hdr_left);
-
-    let reset_btn = kit::action_btn(
-        "Reset (.gp)",
-        None,
-        ButtonVariant::Ghost,
-        Some(HelpSpec {
-            title: "Reset to original tuning",
-            shortcut: None,
-            body: Some("Restore the part's original Guitar Pro string tuning and frets."),
-        }),
-        &kit_ctx,
-    );
-    reset_btn.set_focusable(false);
-    reset_btn.set_focus_on_click(false);
-    reset_btn.set_sensitive(is_retuned);
-    let app_rst = app.clone();
-    reset_btn.connect_clicked(move |_| {
-        {
-            let mut a = app_rst.borrow_mut();
-            a.retune_tab = None;
-            a.retune_save_open = false;
-            a.retune_draft_name.clear();
-        }
-        apply_part_retuning(&app_rst, None);
-    });
-    hdr.append(&reset_btn);
-    body.append(&hdr);
-
-    // Physical-Instrument Target warning banner when both Re-Tuning and Transpose != 0 are active.
-    if is_retuned && transpose != 0 {
-        let banner = Label::builder()
-            .label(format!(
-                "Transpose {transpose:+} st active: frets recalculate for this physical tuning."
-            ))
-            .xalign(0.0)
-            .wrap(true)
-            .build();
-        kit::add_class(&banner, UiClass::Banner);
-        kit::set_tone(&banner, Tone::Warn);
-        body.append(&banner);
-    }
-
-    // Instrument tabs (4-Bass / 5-Bass / 6-Guitar / 7-Guitar)
-    let tab_items: Vec<(InstrumentTab, &str, Option<HelpSpec>)> = InstrumentTab::ALL
-        .iter()
-        .copied()
-        .map(|t| (t, t.label(), None))
-        .collect();
-    let app_tab = app.clone();
-    let fold_cur = fold_octaves;
-    let seg = kit::segmented_group(&tab_items, active_tab, &kit_ctx, move |tab_kind| {
-        let next_tuning = {
-            let mut a = app_tab.borrow_mut();
-            a.retune_tab = Some(tab_kind);
-            a.retune_save_open = false;
-            a.retune_draft_name.clear();
-            let cur_eff = a
-                .tabs_session
-                .effective_tuning_midi()
-                .map(|t| t.to_vec())
-                .unwrap_or_default();
-            if cur_eff.len() == tab_kind.string_count() {
-                cur_eff
-            } else {
-                default_tuning_for_tab(tab_kind)
-            }
-        };
-        apply_part_retuning(
-            &app_tab,
-            Some(PartRetuneCfg {
-                tuning_midi: next_tuning,
-                fold_octaves: fold_cur,
-            }),
-        );
-    });
-    body.append(&seg.widget);
-
-    // Preset chip grid (built-in + saved custom + unmatched Custom/Save)
-    let flow = gtk4::FlowBox::new();
-    flow.set_selection_mode(gtk4::SelectionMode::None);
-    flow.set_row_spacing(4);
-    flow.set_column_spacing(4);
-    flow.set_homogeneous(false);
-    flow.set_max_children_per_line(6);
-
-    for preset in presets_for_instrument(active_tab) {
-        let selected = eff_tuning.as_slice() == preset.tuning_midi;
-        let btn = kit::action_btn(preset.name, None, ButtonVariant::Pill, None, &kit_ctx);
-        btn.set_focusable(false);
-        btn.set_focus_on_click(false);
-        kit::set_state(&btn, UiState::Selected, selected);
-        let app_p = app.clone();
-        let target_midi = preset.tuning_midi.to_vec();
-        let is_same_as_orig = target_midi == orig_tuning && !fold_octaves;
-        btn.connect_clicked(move |_| {
-            {
-                let mut a = app_p.borrow_mut();
-                a.retune_save_open = false;
-                a.retune_draft_name.clear();
-            }
-            if is_same_as_orig {
-                apply_part_retuning(&app_p, None);
-            } else {
-                apply_part_retuning(
-                    &app_p,
-                    Some(PartRetuneCfg {
-                        tuning_midi: target_midi.clone(),
-                        fold_octaves,
-                    }),
-                );
-            }
-        });
-        flow.insert(&btn, -1);
-    }
-
-    for ct in custom_tunings
-        .iter()
-        .filter(|c| c.tuning_midi.len() == active_tab.string_count())
-    {
-        let chip = gtk4::Box::new(Orientation::Horizontal, 2);
-        let selected = eff_tuning.as_slice() == ct.tuning_midi.as_slice();
-        let sel_btn = kit::action_btn(&ct.name, None, ButtonVariant::Pill, None, &kit_ctx);
-        sel_btn.set_focusable(false);
-        sel_btn.set_focus_on_click(false);
-        kit::set_state(&sel_btn, UiState::Selected, selected);
-        let app_cp = app.clone();
-        let target_midi = ct.tuning_midi.clone();
-        sel_btn.connect_clicked(move |_| {
-            {
-                let mut a = app_cp.borrow_mut();
-                a.retune_save_open = false;
-                a.retune_draft_name.clear();
-            }
-            apply_part_retuning(
-                &app_cp,
-                Some(PartRetuneCfg {
-                    tuning_midi: target_midi.clone(),
-                    fold_octaves,
-                }),
-            );
-        });
-        let del_ib = kit::icon_btn(
-            UiIcon::Close,
-            ButtonVariant::FlatIcon,
-            HelpSpec {
-                title: "Delete custom tuning",
-                shortcut: None,
-                body: None,
-            },
-            &kit_ctx,
-        );
-        kit::set_state(&del_ib.button, UiState::Compact, true);
-        del_ib.button.set_focusable(false);
-        del_ib.button.set_focus_on_click(false);
-        let app_del = app.clone();
-        let del_name = ct.name.clone();
-        del_ib.button.connect_clicked(move |_| {
-            delete_custom_tuning_by_name(&app_del, &del_name);
-        });
-        chip.append(&sel_btn);
-        chip.append(&del_ib.button);
-        flow.insert(&chip, -1);
-    }
-
-    if matched_name.is_none() {
-        let custom_pill = kit::action_btn("Custom", None, ButtonVariant::Pill, None, &kit_ctx);
-        custom_pill.set_focusable(false);
-        custom_pill.set_focus_on_click(false);
-        kit::set_state(&custom_pill, UiState::Selected, true);
-        flow.insert(&custom_pill, -1);
-
-        if !save_open {
-            let save_toggle = kit::action_btn(
-                "Save",
-                Some(UiIcon::Plus),
-                ButtonVariant::Ghost,
-                Some(HelpSpec {
-                    title: "Save custom tuning",
-                    shortcut: None,
-                    body: Some("Save this tuning for reuse across songs and parts."),
-                }),
-                &kit_ctx,
-            );
-            save_toggle.set_focusable(false);
-            save_toggle.set_focus_on_click(false);
-            let app_sv = app.clone();
-            save_toggle.connect_clicked(move |_| {
-                app_sv.borrow_mut().retune_save_open = true;
-                rebuild_retune_submenu(&app_sv);
-                reposition_open_toolbar_dropdowns(&app_sv.borrow());
-            });
-            flow.insert(&save_toggle, -1);
-        }
-    }
-    body.append(&flow);
-
-    // Inline custom tuning save form
-    if save_open && matched_name.is_none() {
-        let save_row = gtk4::Box::new(Orientation::Horizontal, 4);
-        let entry = Entry::new();
-        entry.set_placeholder_text(Some("Tuning name"));
-        entry.set_text(&draft_name);
-        entry.set_hexpand(true);
-        kit::add_class(&entry, UiClass::Input);
-        let app_ch = app.clone();
-        entry.connect_changed(move |e| {
-            app_ch.borrow_mut().retune_draft_name = e.text().to_string();
-        });
-        let app_ent = app.clone();
-        entry.connect_activate(move |e| {
-            let txt = e.text().to_string();
-            save_custom_tuning_from_draft(&app_ent, &txt);
-        });
-        let confirm_btn = kit::action_btn("Save", None, ButtonVariant::Primary, None, &kit_ctx);
-        confirm_btn.set_focusable(false);
-        confirm_btn.set_focus_on_click(false);
-        let app_ok = app.clone();
-        let entry_ok = entry.clone();
-        confirm_btn.connect_clicked(move |_| {
-            let txt = entry_ok.text().to_string();
-            save_custom_tuning_from_draft(&app_ok, &txt);
-        });
-        let cancel_ib = kit::icon_btn(
-            UiIcon::Close,
-            ButtonVariant::FlatIcon,
-            HelpSpec {
-                title: "Cancel saving tuning",
-                shortcut: None,
-                body: None,
-            },
-            &kit_ctx,
-        );
-        cancel_ib.button.set_focusable(false);
-        cancel_ib.button.set_focus_on_click(false);
-        let app_cn = app.clone();
-        cancel_ib.button.connect_clicked(move |_| {
-            {
-                let mut a = app_cn.borrow_mut();
-                a.retune_save_open = false;
-                a.retune_draft_name.clear();
-            }
-            rebuild_retune_submenu(&app_cn);
-        });
-        save_row.append(&entry);
-        save_row.append(&confirm_btn);
-        save_row.append(&cancel_ib.button);
-        body.append(&save_row);
-    }
-
-    // Per-string tuner cards (low-to-high display order)
-    let cards_row = gtk4::Box::new(Orientation::Horizontal, 4);
-    cards_row.set_homogeneous(true);
-    let n_str = eff_tuning.len();
-    for disp_idx in 0..n_str {
-        let high_to_low_idx = n_str - 1 - disp_idx;
-        let midi = eff_tuning[high_to_low_idx];
-        let card = gtk4::Box::new(Orientation::Vertical, 3);
-        kit::add_class(&card, UiClass::Card);
-        card.set_halign(Align::Fill);
-        card.set_hexpand(true);
-
-        let up_ib = kit::icon_btn(
-            UiIcon::Plus,
-            ButtonVariant::FlatIcon,
-            HelpSpec {
-                title: "Raise string pitch",
-                shortcut: None,
-                body: None,
-            },
-            &kit_ctx,
-        );
-        up_ib.button.set_focusable(false);
-        up_ib.button.set_focus_on_click(false);
-        up_ib.button.set_sensitive(midi < MAX_OPEN_MIDI);
-        let app_up = app.clone();
-        let next_up = eff_tuning.clone();
-        let orig_up = orig_tuning.clone();
-        up_ib.button.connect_clicked(move |_| {
-            let mut t = next_up.clone();
-            t[high_to_low_idx] = clamp_open_midi(t[high_to_low_idx] + 1);
-            let is_orig = t == orig_up && !fold_octaves;
-            if is_orig {
-                apply_part_retuning(&app_up, None);
-            } else {
-                apply_part_retuning(
-                    &app_up,
-                    Some(PartRetuneCfg {
-                        tuning_midi: t,
-                        fold_octaves,
-                    }),
-                );
-            }
-        });
-
-        let note_lbl = Label::builder()
-            .label(format_note_with_octave(midi))
-            .halign(Align::Center)
-            .build();
-        kit::add_class(&note_lbl, UiClass::TextMono);
-
-        let dn_ib = kit::icon_btn(
-            UiIcon::Minus,
-            ButtonVariant::FlatIcon,
-            HelpSpec {
-                title: "Lower string pitch",
-                shortcut: None,
-                body: None,
-            },
-            &kit_ctx,
-        );
-        dn_ib.button.set_focusable(false);
-        dn_ib.button.set_focus_on_click(false);
-        dn_ib.button.set_sensitive(midi > MIN_OPEN_MIDI);
-        let app_dn = app.clone();
-        let next_dn = eff_tuning.clone();
-        let orig_dn = orig_tuning.clone();
-        dn_ib.button.connect_clicked(move |_| {
-            let mut t = next_dn.clone();
-            t[high_to_low_idx] = clamp_open_midi(t[high_to_low_idx] - 1);
-            let is_orig = t == orig_dn && !fold_octaves;
-            if is_orig {
-                apply_part_retuning(&app_dn, None);
-            } else {
-                apply_part_retuning(
-                    &app_dn,
-                    Some(PartRetuneCfg {
-                        tuning_midi: t,
-                        fold_octaves,
-                    }),
-                );
-            }
-        });
-
-        card.append(&up_ib.button);
-        card.append(&note_lbl);
-        card.append(&dn_ib.button);
-        cards_row.append(&card);
-    }
-    body.append(&cards_row);
-
-    // Footer behind hairline divider: octave-fold switch + live diagnostic pills
-    let footer_sep = gtk4::Separator::new(Orientation::Horizontal);
-    kit::add_class(&footer_sep, UiClass::Divider);
-    body.append(&footer_sep);
-
-    let fold_row = kit::switch_row(
-        "Fold out-of-range by octave",
-        fold_octaves,
-        Some(HelpSpec {
-            title: "Octave fold",
-            shortcut: None,
-            body: Some("Shift out-of-range notes by 12 semitones into playable range."),
-        }),
-        &kit_ctx,
-        {
-            let app_f = app.clone();
-            let cur_tuning = eff_tuning.clone();
-            move |enabled| {
-                let is_orig = cur_tuning == orig_tuning && !enabled;
-                if is_orig {
-                    apply_part_retuning(&app_f, None);
-                } else {
-                    apply_part_retuning(
-                        &app_f,
-                        Some(PartRetuneCfg {
-                            tuning_midi: cur_tuning.clone(),
-                            fold_octaves: enabled,
-                        }),
-                    );
-                }
-            }
-        },
-    );
-    body.append(&fold_row.row);
-
-    let diag_row = gtk4::FlowBox::new();
-    diag_row.set_selection_mode(gtk4::SelectionMode::None);
-    diag_row.set_row_spacing(4);
-    diag_row.set_column_spacing(4);
-    if !is_retuned || report.is_clean() {
-        diag_row.insert(
-            &kit::pill_label("All in range", Tone::Ok, None, &kit_ctx),
-            -1,
-        );
-    } else {
-        if report.out_of_range_count > 0 {
-            diag_row.insert(
-                &kit::pill_label(
-                    &format!("{} out of range", report.out_of_range_count),
-                    Tone::Danger,
-                    None,
-                    &kit_ctx,
-                ),
-                -1,
-            );
-        }
-        if report.octave_folded_count > 0 {
-            diag_row.insert(
-                &kit::pill_label(
-                    &format!("{} folded", report.octave_folded_count),
-                    Tone::Accent,
-                    None,
-                    &kit_ctx,
-                ),
-                -1,
-            );
-        }
-        if report.degraded_bend_count > 0 {
-            diag_row.insert(
-                &kit::pill_label(
-                    &format!("{} degraded bend", report.degraded_bend_count),
-                    Tone::Warn,
-                    None,
-                    &kit_ctx,
-                ),
-                -1,
-            );
-        }
-    }
-    body.append(&diag_row);
-}
-
 pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
     let Some(song) = a.setup_session.song().cloned() else {
         let plan = a.tabs_session.clear(None, None);
@@ -1336,9 +762,6 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
         song.duration
     };
     let _ = a.tabs_session.set_transpose(a.pb().transpose);
-    a.retune_tab = None;
-    a.retune_save_open = false;
-    a.retune_draft_name.clear();
     let plan = if let Some(tp) = tab_path {
         a.tabs_session.load_for_song(
             TabsLoadRequest {
@@ -1375,10 +798,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         part_idx,
         settings_open,
         parts_open,
-        retune_open,
-        retune_visible,
-        retune_section_opt,
-        retune_badge_vis,
+        tuner_open,
         parts_list_opt,
         transpose,
         kit_ctx,
@@ -1417,7 +837,7 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         }
         let settings_open = a.dropdowns.is_open(OverlayId::TabSettings);
         let parts_open = a.dropdowns.is_open(OverlayId::TabParts);
-        let retune_open = a.dropdowns.is_open(OverlayId::TabRetune);
+        let tuner_open = a.dropdowns.is_open(OverlayId::Tuner);
         if loaded && settings_open {
             clamp_tab_settings_scroll(&a);
         }
@@ -1427,10 +847,6 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         let transpose = a.player().transpose();
         let active_orig = a.tabs_session.original_active_part();
         let active_retune = a.tabs_session.active_retune_cfg();
-        let retune_visible =
-            real_tab && active_orig.is_some_and(|pt| pt.is_fretted && !pt.is_percussion);
-        let retune_section_opt = a.shell.as_ref().map(|s| s.tabs.retune_section.clone());
-        let mut retune_badge_vis: Option<(Label, bool)> = None;
         if real_tab && let Some(pt) = active_orig {
             if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.tabs.part_lbl) {
                 lbl.set_text(&format!("{}. {}", pt.index + 1, pt.name));
@@ -1453,43 +869,6 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
                     tlbl.set_visible(false);
                 }
             }
-            if retune_visible {
-                let eff = active_retune
-                    .map(|c| c.tuning_midi.as_slice())
-                    .unwrap_or(pt.tuning_midi.as_slice());
-                let tname = if active_retune.is_some() {
-                    match_tuning_name(eff, &a.custom_tunings).unwrap_or("Custom")
-                } else {
-                    "Original (.gp)"
-                };
-                if let Some(nl) = a.shell.as_ref().map(|s| &s.tabs.retune_trigger_name_lbl) {
-                    nl.set_text(tname);
-                }
-                if let Some(ml) = a.shell.as_ref().map(|s| &s.tabs.retune_trigger_notes_lbl) {
-                    ml.set_text(&format_tuning_low_to_high(eff));
-                }
-                if let Some(bl) = a.shell.as_ref().map(|s| &s.tabs.retune_trigger_badge) {
-                    if active_retune.is_some() {
-                        let rep = a.tabs_session.active_retune_report();
-                        if rep.out_of_range_count > 0 {
-                            bl.set_text(&format!("{} OOR", rep.out_of_range_count));
-                            kit::set_tone(bl, Tone::Danger);
-                        } else if rep.degraded_bend_count > 0 {
-                            bl.set_text(&format!("{} bend", rep.degraded_bend_count));
-                            kit::set_tone(bl, Tone::Warn);
-                        } else if rep.octave_folded_count > 0 {
-                            bl.set_text(&format!("{} fold", rep.octave_folded_count));
-                            kit::set_tone(bl, Tone::Accent);
-                        } else {
-                            bl.set_text("Active");
-                            kit::set_tone(bl, Tone::Ok);
-                        }
-                        retune_badge_vis = Some((bl.clone(), true));
-                    } else {
-                        retune_badge_vis = Some((bl.clone(), false));
-                    }
-                }
-            }
         }
         if let Some(oe) = a.shell.as_ref().map(|_s| &_s.tabs.offset_entry)
             && RootExt::focus(&a.win)
@@ -1508,28 +887,15 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             a.tabs_session.part_idx(),
             settings_open,
             parts_open,
-            retune_open,
-            retune_visible,
-            retune_section_opt,
-            retune_badge_vis,
+            tuner_open,
             a.shell.as_ref().map(|_s| _s.tabs.parts_list.clone()),
             transpose,
             ctx,
         )
     };
 
-    // Toggle newly added widget visibility outside the App RefCell borrow.
-    if let Some(rs) = retune_section_opt {
-        rs.set_visible(retune_visible);
-    }
-    if let Some((bl, show)) = retune_badge_vis {
-        bl.set_visible(show);
-    }
-
-    if retune_open && !retune_visible {
-        set_floating_submenu_open(app, OverlayId::TabRetune, false);
-    } else if loaded && real_tab && settings_open && retune_open && retune_visible {
-        rebuild_retune_submenu(app);
+    if tuner_open {
+        rebuild_tuner_tuning_ui(app);
     }
 
     if loaded
@@ -1815,14 +1181,6 @@ pub(super) struct TabsView {
     pub(super) part_toggle_btn: Button,
     pub(super) part_lbl: Label,
     pub(super) part_tuning_lbl: Label,
-    pub(super) retune_section: gtk4::Box,
-    pub(super) retune_toggle_btn: Button,
-    pub(super) retune_trigger_name_lbl: Label,
-    pub(super) retune_trigger_notes_lbl: Label,
-    pub(super) retune_trigger_badge: Label,
-    pub(super) retune_menu: gtk4::Box,
-    pub(super) retune_scroll: ScrolledWindow,
-    pub(super) retune_body: gtk4::Box,
     pub(super) file_lbl: Label,
     pub(super) delete_btn: Button,
     pub(super) settings_btn: Button,
@@ -2008,73 +1366,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
     kit::add_class(&parts_sep, UiClass::Divider);
     tab_parts_section.append(&parts_sep);
     ts_inner.append(&tab_parts_section);
-
-    // TUNING section directly below PART (hidden for non-fretted/percussion parts)
-    let retune_section = gtk4::Box::new(Orientation::Vertical, 4);
-    retune_section.append(&kit::section_header("TUNING"));
-    let retune_toggle_btn = Button::new();
-    kit::add_class(&retune_toggle_btn, UiClass::BtnAction);
-    retune_toggle_btn.set_hexpand(true);
-    retune_toggle_btn.set_focusable(false);
-    retune_toggle_btn.set_focus_on_click(false);
-    let rt_btn_row = gtk4::Box::new(Orientation::Horizontal, 6);
-    let retune_trigger_name_lbl = Label::builder()
-        .label("Original (.gp)")
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(EllipsizeMode::End)
-        .build();
-    kit::add_class(&retune_trigger_name_lbl, UiClass::TextBody);
-    let retune_trigger_notes_lbl = Label::builder().label("").build();
-    kit::add_class(&retune_trigger_notes_lbl, UiClass::TextMono);
-    kit::add_class(&retune_trigger_notes_lbl, UiClass::TextMuted);
-    let retune_trigger_badge = kit::pill_label("", Tone::Ok, None, &kit_ctx);
-    retune_trigger_badge.set_visible(false);
-    let rt_chev = kit::IconView::new(UiIcon::ChevronDown, 12, &kit_ctx.registry);
-    rt_btn_row.append(&retune_trigger_name_lbl);
-    rt_btn_row.append(&retune_trigger_notes_lbl);
-    rt_btn_row.append(&retune_trigger_badge);
-    rt_btn_row.append(&rt_chev.area);
-    retune_toggle_btn.set_child(Some(&rt_btn_row));
-    kit_ctx.register_help(
-        &retune_toggle_btn,
-        HelpSpec {
-            title: "Instrument tuning",
-            shortcut: None,
-            body: Some(
-                "Recalculate frets for another physical string tuning without shifting audio.",
-            ),
-        },
-    );
-    retune_section.append(&retune_toggle_btn);
-    retune_section.set_visible(false);
-
-    let retune_menu = gtk4::Box::new(Orientation::Vertical, 0);
-    retune_menu.set_visible(false);
-    wire_floating_submenu_motion(app, OverlayId::TabSettings, &retune_menu);
-    let retune_scroll = ScrolledWindow::new();
-    retune_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    retune_scroll.set_overlay_scrolling(true);
-    retune_scroll.set_kinetic_scrolling(false);
-    retune_scroll.set_propagate_natural_width(false);
-    retune_scroll.set_propagate_natural_height(true);
-    retune_scroll.set_max_content_height(440);
-    retune_scroll.set_focusable(false);
-    let retune_body = gtk4::Box::new(Orientation::Vertical, 8);
-    retune_scroll.set_child(Some(&retune_body));
-    retune_menu.append(&retune_scroll);
-    {
-        let app_rt = app.clone();
-        retune_toggle_btn.connect_clicked(move |_| {
-            toggle_floating_submenu(&app_rt, OverlayId::TabRetune);
-            refresh_tabs_widgets(&app_rt);
-            reposition_open_toolbar_dropdowns(&app_rt.borrow());
-        });
-    }
-    let retune_sep = gtk4::Separator::new(Orientation::Horizontal);
-    kit::add_class(&retune_sep, UiClass::Divider);
-    retune_section.append(&retune_sep);
-    ts_inner.append(&retune_section);
 
     let sr_a = gtk4::Box::new(Orientation::Horizontal, 6);
     let tab_file_btn = Button::new();
@@ -2325,14 +1616,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
         part_toggle_btn: tab_part_toggle_btn,
         part_lbl: tab_part_lbl,
         part_tuning_lbl: tab_part_tuning_lbl,
-        retune_section,
-        retune_toggle_btn,
-        retune_trigger_name_lbl,
-        retune_trigger_notes_lbl,
-        retune_trigger_badge,
-        retune_menu,
-        retune_scroll,
-        retune_body,
         file_lbl: tab_file_lbl,
         delete_btn: rm_btn,
         settings_btn: tab_settings_btn,

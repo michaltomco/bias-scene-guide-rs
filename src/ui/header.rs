@@ -457,6 +457,25 @@ pub(super) fn build_app_settings_drawer(
     delay_row.append(&delay_seg.widget);
     settings_body.append(&delay_row);
 
+    let hover_dd_sw = kit::switch_row(
+        "Hover Dropdowns",
+        app.borrow().hover_dropdowns,
+        Some(kit::HelpSpec {
+            title: "Hover dropdowns",
+            shortcut: None,
+            body: Some("Open toolbar popovers automatically when hovering over their buttons."),
+        }),
+        ctx,
+        {
+            let app_hd = app.clone();
+            move |on| {
+                app_hd.borrow_mut().hover_dropdowns = on;
+                schedule_prefs_save(&app_hd, true);
+            }
+        },
+    );
+    settings_body.append(&hover_dd_sw.row);
+
     let help_mode_sw = kit::switch_row(
         "Help Mode (F1)",
         app.borrow().help_ctrl.is_help_mode(),

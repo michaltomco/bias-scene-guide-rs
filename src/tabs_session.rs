@@ -8,7 +8,6 @@ use crate::gp_parser::{self, PlaybackSlot, TabPart, TabScore};
 use crate::metronome::{self, BeatGrid};
 use crate::retune::{PartRetuneCfg, RetuneReport, RetuneRequest, is_valid_tuning, retune_part};
 use crate::song_catalog::TabsCfg;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -238,7 +237,7 @@ struct CachedRetunedPart {
 
 /// Pure-Rust owner of Tabs score caching, Part resolution, Sync Anchor timings,
 /// cached BeatGrid derivation, Loop picking, Record slicing, Playhead smoothing,
-/// and per-Part **Re-Tuning** solving/caching.
+/// and global physical instrument **Re-Tuning** solving/caching.
 #[derive(Clone, Debug, Default)]
 pub struct TabsSession {
     score: Option<TabScore>,
@@ -248,7 +247,7 @@ pub struct TabsSession {
     timed_slots: Vec<PlaybackSlot>,
     part_idx: usize,
     transpose: i32,
-    retunings: BTreeMap<usize, PartRetuneCfg>,
+    instrument_tuning: Option<PartRetuneCfg>,
     cached_play_part: Option<CachedRetunedPart>,
     view_sig: Option<String>,
     cached_beat_grid: Option<(String, u64, BeatGrid)>,
@@ -300,12 +299,23 @@ impl TabsSession {
         self.original_active_part().map(|p| Rc::new(p.clone()))
     }
 
-    pub fn active_retune_cfg(&self) -> Option<&PartRetuneCfg> {
-        let orig = self.original_active_part()?;
-        if !orig.is_fretted || orig.is_percussion {
+    #[cfg(test)]
+    pub fn instrument_tuning(&self) -> Option<&PartRetuneCfg> {
+        self.instrument_tuning.as_ref()
+    }
+
+    pub fn original_fretted_tuning_midi(&self) -> Option<&[i32]> {
+        if !self.has_real_score() {
             return None;
         }
-        self.retunings.get(&self.part_idx)
+        let orig = self.original_active_part()?;
+        (orig.is_fretted && !orig.is_percussion).then_some(orig.tuning_midi.as_slice())
+    }
+
+    pub fn active_retune_cfg(&self) -> Option<&PartRetuneCfg> {
+        let orig_tuning = self.original_fretted_tuning_midi()?;
+        let cfg = self.instrument_tuning.as_ref()?;
+        (cfg.tuning_midi.as_slice() != orig_tuning).then_some(cfg)
     }
 
     pub fn is_retune_active(&self) -> bool {
@@ -324,13 +334,11 @@ impl TabsSession {
         }
     }
 
+    #[cfg(test)]
     pub fn effective_tuning_midi(&self) -> Option<&[i32]> {
-        if let Some(cfg) = self.active_retune_cfg() {
-            Some(cfg.tuning_midi.as_slice())
-        } else {
-            let orig = self.original_active_part()?;
-            (orig.is_fretted && !orig.is_percussion).then_some(orig.tuning_midi.as_slice())
-        }
+        self.active_retune_cfg()
+            .map(|c| c.tuning_midi.as_slice())
+            .or_else(|| self.original_fretted_tuning_midi())
     }
 
     fn refresh_play_retune_cache(&mut self) {
@@ -338,11 +346,7 @@ impl TabsSession {
             self.cached_play_part = None;
             return;
         };
-        let cfg = if orig.is_fretted && !orig.is_percussion {
-            self.retunings.get(&self.part_idx).cloned()
-        } else {
-            None
-        };
+        let cfg = self.active_retune_cfg().cloned();
         if let Some(ref c) = self.cached_play_part
             && c.part_idx == self.part_idx
             && c.cfg == cfg
@@ -391,24 +395,18 @@ impl TabsSession {
         }
     }
 
-    pub fn set_part_retuning(
-        &mut self,
-        part_idx: usize,
-        cfg: Option<PartRetuneCfg>,
-    ) -> TabsUpdatePlan {
-        let changed = match cfg {
-            Some(c) if is_valid_tuning(&c.tuning_midi) => {
-                let prev = self.retunings.insert(part_idx, c.clone());
-                prev.as_ref() != Some(&c)
-            }
-            Some(_) => false,
-            None => self.retunings.remove(&part_idx).is_some(),
+    pub fn set_instrument_tuning(&mut self, cfg: Option<PartRetuneCfg>) -> TabsUpdatePlan {
+        let next = match cfg {
+            Some(c) if is_valid_tuning(&c.tuning_midi) => Some(c),
+            Some(_) => return TabsUpdatePlan::default(),
+            None => None,
         };
-        if !changed {
+        if self.instrument_tuning == next {
             return TabsUpdatePlan::default();
         }
-        if part_idx == self.part_idx {
-            self.refresh_play_retune_cache();
+        self.instrument_tuning = next;
+        self.refresh_play_retune_cache();
+        if self.has_real_score() {
             TabsUpdatePlan {
                 refresh_play_canvas_data: true,
                 refresh_play_canvas_pos: true,
@@ -507,7 +505,6 @@ impl TabsSession {
         self.base_slots.clear();
         self.timed_slots.clear();
         self.part_idx = 0;
-        self.retunings.clear();
         self.cached_play_part = None;
         self.view_sig = None;
         self.cached_beat_grid = None;
@@ -566,7 +563,6 @@ impl TabsSession {
                         self.score_key = Some(next_key);
                         self.base_slots = base_slots;
                         self.part_idx = part_idx;
-                        self.retunings = req.tabs_cfg.retunings.clone();
                         self.cached_play_part = None;
                         self.refresh_play_retune_cache();
                         self.view_sig = None;
@@ -626,7 +622,6 @@ impl TabsSession {
                 self.score_key = Some(next_key);
                 self.base_slots = base_slots;
                 self.part_idx = 0;
-                self.retunings = tabs_cfg.retunings.clone();
                 self.cached_play_part = None;
                 self.refresh_play_retune_cache();
                 self.view_sig = None;
@@ -653,10 +648,6 @@ impl TabsSession {
         };
         let p_idx = self.part_idx.min(score.parts.len().saturating_sub(1));
         self.part_idx = p_idx;
-        let retunings_changed = self.retunings != tabs_cfg.retunings;
-        if retunings_changed {
-            self.retunings = tabs_cfg.retunings.clone();
-        }
         self.refresh_play_retune_cache();
         let sig = format!(
             "{:?}|{}|{:.2}|{}|{:?}",
@@ -665,9 +656,7 @@ impl TabsSession {
         if self.view_sig.as_deref() == Some(sig.as_str()) && !self.timed_slots.is_empty() {
             let _ = self.beat_grid(duration_s);
             return TabsUpdatePlan {
-                refresh_play_canvas_data: retunings_changed,
                 refresh_play_canvas_pos: true,
-                refresh_record_canvas: retunings_changed,
                 refresh_tab_loop_widgets: true,
                 ..TabsUpdatePlan::default()
             };
@@ -866,6 +855,7 @@ pub fn slice_slots_for_window(
 mod tests {
     use super::*;
     use crate::gp_parser::SyncAnchor;
+    use std::collections::BTreeMap;
     use std::fs::{self, File};
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1315,37 +1305,37 @@ mod tests {
                 }],
             }],
         };
+        // Setting global instrument tuning before any score loads is valid and returns default plan.
+        let pre_plan = sess.set_instrument_tuning(Some(PartRetuneCfg {
+            tuning_midi: vec![43, 38, 33, 26],
+            fold_octaves: false,
+        }));
+        assert_eq!(pre_plan, TabsUpdatePlan::default());
+        assert_eq!(
+            sess.instrument_tuning().map(|c| c.tuning_midi.as_slice()),
+            Some(&[43, 38, 33, 26][..])
+        );
+
         let score = TabScore {
-            title: "Retune Test".to_string(),
+            title: "Retune".to_string(),
             artist: "Test".to_string(),
             parts: vec![part],
             bar_count: 1,
             source_path: String::new(),
         };
+        // Loading a real score automatically retunes to the active global instrument tuning.
         sess.score = Some(score);
+        sess.is_synthetic = false;
         sess.base_slots = gp_parser::build_playback_slots(sess.score.as_ref().unwrap());
         sess.timed_slots = gp_parser::compute_slot_timings(&sess.base_slots, &[], 0.0);
         sess.part_idx = 0;
         sess.refresh_play_retune_cache();
 
-        // Original tuning before re-tuning.
-        assert!(!sess.is_retune_active());
-        assert_eq!(
-            sess.active_part().unwrap().measures[0].beats[0].notes[0].fret,
-            Some(0)
-        );
-
-        // Activate Drop D on part 0.
-        let plan = sess.set_part_retuning(
-            0,
-            Some(PartRetuneCfg {
-                tuning_midi: vec![43, 38, 33, 26],
-                fold_octaves: false,
-            }),
-        );
-        assert!(plan.refresh_play_canvas_data);
-        assert!(plan.refresh_record_canvas);
         assert!(sess.is_retune_active());
+        assert_eq!(
+            sess.original_fretted_tuning_midi(),
+            Some(&[43, 38, 33, 28][..])
+        );
         assert_eq!(sess.effective_tuning_midi(), Some(&[43, 38, 33, 26][..]));
         // E1 (28) on Drop D (26) -> fret 2.
         assert_eq!(
@@ -1354,15 +1344,12 @@ mod tests {
         );
         let ptr_before = Rc::as_ptr(&sess.active_part_rc().unwrap());
 
-        // Setting identical retune cfg is a no-op and preserves cache.
+        // Setting identical instrument tuning is a no-op and preserves cache.
         assert_eq!(
-            sess.set_part_retuning(
-                0,
-                Some(PartRetuneCfg {
-                    tuning_midi: vec![43, 38, 33, 26],
-                    fold_octaves: false,
-                }),
-            ),
+            sess.set_instrument_tuning(Some(PartRetuneCfg {
+                tuning_midi: vec![43, 38, 33, 26],
+                fold_octaves: false,
+            })),
             TabsUpdatePlan::default()
         );
         assert_eq!(Rc::as_ptr(&sess.active_part_rc().unwrap()), ptr_before);
@@ -1377,8 +1364,11 @@ mod tests {
         let rec_slice = sess.record_window_slice(0.0, 4.0).expect("record slice");
         assert_eq!(rec_slice.part.measures[0].beats[0].notes[0].fret, Some(2));
 
-        // Reset restores original .gp part (E Standard, fret 0).
-        let rplan = sess.set_part_retuning(0, None);
+        // Matching original .gp tuning yields active_retune_cfg() == None even with fold_octaves=true.
+        let rplan = sess.set_instrument_tuning(Some(PartRetuneCfg {
+            tuning_midi: vec![43, 38, 33, 28],
+            fold_octaves: true,
+        }));
         assert!(rplan.refresh_play_canvas_data);
         assert!(rplan.refresh_record_canvas);
         assert!(!sess.is_retune_active());
@@ -1387,5 +1377,36 @@ mod tests {
             sess.active_part().unwrap().measures[0].beats[0].notes[0].fret,
             Some(0)
         );
+
+        // Persists across clear() and does not activate on synthetic scores.
+        let _ = sess.set_instrument_tuning(Some(PartRetuneCfg {
+            tuning_midi: vec![43, 38, 33, 26],
+            fold_octaves: false,
+        }));
+        let _ = sess.clear(None, None);
+        assert_eq!(
+            sess.instrument_tuning().map(|c| c.tuning_midi.as_slice()),
+            Some(&[43, 38, 33, 26][..])
+        );
+        let _ = sess.load_empty_for_song(
+            "empty",
+            "Empty",
+            10.0,
+            120.0,
+            "bass",
+            &TabsCfg {
+                file: String::new(),
+                offset: 0.0,
+                unroll_repeats: false,
+                default_part: None,
+                sync_anchors: Vec::new(),
+                songsterr_url: String::new(),
+                retunings: BTreeMap::new(),
+            },
+            false,
+            true,
+        );
+        assert_eq!(sess.original_fretted_tuning_midi(), None);
+        assert_eq!(sess.active_retune_cfg(), None);
     }
 }

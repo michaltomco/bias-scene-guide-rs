@@ -248,6 +248,17 @@ pub fn presets_for_instrument(inst: InstrumentTab) -> Vec<&'static TuningPreset>
         .collect()
 }
 
+pub fn default_tuning_midi() -> Vec<i32> {
+    vec![43, 38, 33, 28]
+}
+
+pub fn default_tuning_for_tab(tab: InstrumentTab) -> Vec<i32> {
+    presets_for_instrument(tab)
+        .first()
+        .map(|p| p.tuning_midi.to_vec())
+        .unwrap_or_else(default_tuning_midi)
+}
+
 pub fn is_valid_tuning(tuning_midi: &[i32]) -> bool {
     (MIN_STRINGS..=MAX_STRINGS).contains(&tuning_midi.len())
         && tuning_midi

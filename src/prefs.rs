@@ -4,7 +4,7 @@ use crate::recall_buffer::{
     normalize_recall_duration_mins,
 };
 use crate::repertoire::RepertoireSort;
-use crate::retune::{CustomTuning, is_valid_tuning};
+use crate::retune::{CustomTuning, default_tuning_midi, is_valid_tuning};
 use crate::theme::ThemeMode;
 use crate::util::atomic_write_json;
 use serde_json::{Value, json};
@@ -150,6 +150,9 @@ pub struct UserPrefs {
     pub hover_help_delay: HoverHelpDelay,
     pub practice_hub_tab: PracticeHubTab,
     pub custom_tunings: Vec<CustomTuning>,
+    pub tuner_tuning_midi: Vec<i32>,
+    pub tuner_fold_octaves: bool,
+    pub hover_dropdowns: bool,
 }
 
 pub fn upsert_custom_tuning_in(list: &mut Vec<CustomTuning>, tuning: CustomTuning) -> bool {
@@ -251,6 +254,9 @@ impl Default for UserPrefs {
             hover_help_delay: HoverHelpDelay::default(),
             practice_hub_tab: PracticeHubTab::default(),
             custom_tunings: Vec::new(),
+            tuner_tuning_midi: default_tuning_midi(),
+            tuner_fold_octaves: false,
+            hover_dropdowns: true,
         }
     }
 }
@@ -414,6 +420,24 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         }
     }
     let custom_tunings = normalize_custom_tunings(raw_custom_tunings);
+    let tuner_tuning_midi = raw
+        .get("tuner_tuning_midi")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .map(|v| v.as_i64().and_then(|n| i32::try_from(n).ok()))
+                .collect::<Option<Vec<i32>>>()
+        })
+        .filter(|t| is_valid_tuning(t))
+        .unwrap_or_else(default_tuning_midi);
+    let tuner_fold_octaves = raw
+        .get("tuner_fold_octaves")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let hover_dropdowns = raw
+        .get("hover_dropdowns")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     UserPrefs {
         auto_switch,
         card_width,
@@ -443,6 +467,9 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         hover_help_delay,
         practice_hub_tab,
         custom_tunings,
+        tuner_tuning_midi,
+        tuner_fold_octaves,
+        hover_dropdowns,
     }
 }
 
@@ -485,6 +512,13 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
                 .into_iter()
                 .map(|c| json!({ "name": c.name, "tuning_midi": c.tuning_midi }))
                 .collect::<Vec<_>>(),
+            "tuner_tuning_midi": if is_valid_tuning(&prefs.tuner_tuning_midi) {
+                prefs.tuner_tuning_midi.clone()
+            } else {
+                default_tuning_midi()
+            },
+            "tuner_fold_octaves": prefs.tuner_fold_octaves,
+            "hover_dropdowns": prefs.hover_dropdowns,
         }),
     )
 }
@@ -1096,6 +1130,56 @@ mod tests {
         assert!(removed.remove_custom_tuning("open c"));
         assert!(!removed.remove_custom_tuning("missing"));
         assert_eq!(removed.custom_tunings.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_tuner_tuning_and_hover_dropdowns_defaults_validation_roundtrip() {
+        let defaults = UserPrefs::default();
+        assert_eq!(defaults.tuner_tuning_midi, vec![43, 38, 33, 28]);
+        assert!(!defaults.tuner_fold_octaves);
+        assert!(defaults.hover_dropdowns);
+
+        let dir = mk_temp_dir("tuner_tuning_and_hover");
+        let state_file = dir.join("state.json");
+
+        // Missing keys default cleanly.
+        fs::write(&state_file, r#"{}"#).unwrap();
+        let legacy = load_prefs(&state_file);
+        assert_eq!(legacy.tuner_tuning_midi, vec![43, 38, 33, 28]);
+        assert!(!legacy.tuner_fold_octaves);
+        assert!(legacy.hover_dropdowns);
+
+        // Invalid tuner_tuning_midi falls back to default.
+        fs::write(
+            &state_file,
+            r#"{"tuner_tuning_midi":[43,38],"tuner_fold_octaves":true,"hover_dropdowns":false}"#,
+        )
+        .unwrap();
+        let bad_len = load_prefs(&state_file);
+        assert_eq!(bad_len.tuner_tuning_midi, vec![43, 38, 33, 28]);
+        assert!(bad_len.tuner_fold_octaves);
+        assert!(!bad_len.hover_dropdowns);
+
+        fs::write(&state_file, r#"{"tuner_tuning_midi":[73,59,55,50]}"#).unwrap();
+        assert_eq!(
+            load_prefs(&state_file).tuner_tuning_midi,
+            vec![43, 38, 33, 28]
+        );
+
+        // Valid values roundtrip.
+        let prefs = UserPrefs {
+            tuner_tuning_midi: vec![64, 59, 55, 50, 45, 38],
+            tuner_fold_octaves: true,
+            hover_dropdowns: false,
+            ..Default::default()
+        };
+        save_prefs(&state_file, &prefs).unwrap();
+        let reloaded = load_prefs(&state_file);
+        assert_eq!(reloaded.tuner_tuning_midi, vec![64, 59, 55, 50, 45, 38]);
+        assert!(reloaded.tuner_fold_octaves);
+        assert!(!reloaded.hover_dropdowns);
 
         let _ = fs::remove_dir_all(&dir);
     }

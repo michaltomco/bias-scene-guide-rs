@@ -197,10 +197,6 @@ pub(super) fn toolbar_dropdown_widgets(
             a.shell.as_ref().map(|_s| _s.tabs.part_toggle_btn.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.parts_menu.clone()),
         ),
-        OverlayId::TabRetune => (
-            a.shell.as_ref().map(|_s| _s.tabs.retune_toggle_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.retune_menu.clone()),
-        ),
         OverlayId::SeparateAudioMixes | OverlayId::SessionSummary => (None, None),
     }
 }
@@ -246,12 +242,6 @@ pub(super) fn floating_submenu_widgets(
             a.shell.as_ref().map(|_s| _s.tabs.parts_scroll.clone()),
             max_h,
         ),
-        OverlayId::TabRetune => (
-            a.shell.as_ref().map(|_s| _s.tabs.retune_toggle_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.retune_menu.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.retune_scroll.clone()),
-            max_h,
-        ),
         _ => (None, None, None, max_h),
     }
 }
@@ -281,6 +271,7 @@ pub(super) fn dropdown_context(a: &App) -> DropdownContext {
         rec_open: a.rec_open(),
         rec_running: a.rec_running(),
         help_mode_active: a.help_ctrl.is_help_mode(),
+        hover_dropdowns_disabled: !a.hover_dropdowns,
         focused_or_editing_dropdown,
     }
 }
@@ -331,6 +322,8 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
         }
         OverlayId::Tuner => {
             let mut a = app.borrow_mut();
+            a.tuner_save_open = false;
+            a.tuner_draft_name.clear();
             clear_tuner_readout(&mut a);
             a.tuner_engine.stop();
             restore_bias_mute_after_tuner(&mut a);
@@ -343,9 +336,6 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
         }
         OverlayId::TabSettings => {
             stop_nudge_repeat(app);
-            let mut a = app.borrow_mut();
-            a.retune_save_open = false;
-            a.retune_draft_name.clear();
         }
         OverlayId::Metronome => stop_nudge_repeat(app),
         _ => {}
@@ -390,6 +380,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             if let (engine, port, Some(emit)) = start_args {
                 engine.start(port, move |u| emit(u));
             }
+            rebuild_tuner_tuning_ui(app);
         }
         OverlayId::Practice => {
             rebuild_practice_pass_pills(app);
@@ -425,11 +416,6 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
     }
 
     // 2. Hide closed child submenus (outside App borrow).
-    if plan.to_close_submenus.contains(&OverlayId::TabRetune) {
-        let mut a = app.borrow_mut();
-        a.retune_save_open = false;
-        a.retune_draft_name.clear();
-    }
     for sm in &plan.to_close_submenus {
         apply_overlay_visible(app, *sm, false);
     }
@@ -848,7 +834,6 @@ pub(super) fn position_floating_submenu(
         OverlayId::BiasPresets => spec.width.min(max_ov_w),
         OverlayId::BiasSinks => (aw.round() as i32).clamp(180, max_ov_w.min(spec.width)),
         OverlayId::TabParts => (aw.round() as i32).clamp(240, max_ov_w.min(spec.width)),
-        OverlayId::TabRetune => spec.width.min(max_ov_w),
         _ => spec.width.min(max_ov_w),
     };
     menu.set_size_request(target_w, -1);
@@ -941,6 +926,14 @@ pub(super) fn position_toolbar_dropdown(a: &App, which: OverlayId) {
                 })
             }
         }
+        (OverlayId::Tuner, Some((min_h, max_h))) => a.shell.as_ref().map(|s| {
+            (
+                &s.drawers.tuner.tuning_scroll,
+                TUNER_DROPDOWN_EXTRA_H,
+                min_h,
+                max_h,
+            )
+        }),
         _ => None,
     };
     if which == OverlayId::Recall {

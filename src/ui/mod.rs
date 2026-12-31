@@ -138,6 +138,7 @@ const EDIT_DROPDOWN_BASE_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_ROW_H: i32 = 30;
 const EDIT_DROPDOWN_SET_BAR_H: i32 = 34;
 const LOOPER_DROPDOWN_EXTRA_H: i32 = 234;
+const TUNER_DROPDOWN_EXTRA_H: i32 = 190;
 const COMPACT_WIDTH_THRESHOLD: i32 = 680;
 const PLAYER_CARD_MAX_WIDTH: i32 = 780;
 
@@ -409,9 +410,12 @@ pub struct App {
     tab_convert_emit: Option<Arc<dyn Fn(TabConvertDone) + Send + Sync>>,
     tab_sourcing_ui: TabSourcingWidgets,
     custom_tunings: Vec<crate::retune::CustomTuning>,
-    retune_tab: Option<crate::retune::InstrumentTab>,
-    retune_save_open: bool,
-    retune_draft_name: String,
+    tuner_tuning_midi: Vec<i32>,
+    tuner_fold_octaves: bool,
+    tuner_tuning_tab: Option<crate::retune::InstrumentTab>,
+    tuner_save_open: bool,
+    tuner_draft_name: String,
+    hover_dropdowns: bool,
 
     // Recording state
     rec_input_port: String,
@@ -1380,6 +1384,9 @@ fn save_current_prefs(a: &App) {
             hover_help_delay: a.help_ctrl.delay(),
             practice_hub_tab: a.licks.tab,
             custom_tunings: a.custom_tunings.clone(),
+            tuner_tuning_midi: a.tuner_tuning_midi.clone(),
+            tuner_fold_octaves: a.tuner_fold_octaves,
+            hover_dropdowns: a.hover_dropdowns,
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
