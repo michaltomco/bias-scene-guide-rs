@@ -1214,7 +1214,12 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
     } else {
         None
     };
-    let detected_inst = a.inst_detect.effective_instrument().map(|i| i.as_str());
+    let detected_inst = a
+        .inst_detect
+        .detector
+        .snapshot()
+        .effective_instrument()
+        .map(|i| i.as_str());
     let instrument = crate::lick_library::default_recall_lick_instrument_with_detected(
         detected_inst,
         preset_inst,
