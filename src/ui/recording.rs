@@ -3056,19 +3056,23 @@ mod tests {
             MainThreadChannel::<crate::instrument_detector::CalibrationEvent>::new();
         let detector = crate::instrument_detector::InstrumentDetector::new(
             dry_hub.clone(),
+            Arc::new(crate::focusrite_control::SystemFocusriteControl::new()),
+            tmp_dir.join("instrument_profiles.json"),
             false,
-            crate::instrument_detection::InstrumentProfiles::default(),
+            false,
+            String::new(),
             move |ev| det_tx.send(ev),
         );
-        let (_fr_ch, fr_tx) =
-            MainThreadChannel::<crate::focusrite_control::FocusriteSnapshot>::new();
-        let fr_worker = crate::focusrite_control::FocusriteWorker::new(move |s| fr_tx.send(s));
         let (_route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
         let rec_input_port_shared = Arc::new(Mutex::new(String::new()));
-        let route_worker =
-            BiasRouteWorker::new(rec_input_port_shared.clone(), move |s| route_tx.send(s));
+        let route_worker = BiasRouteWorker::with_adapter(
+            fake_io.clone(),
+            rec_input_port_shared.clone(),
+            move |s| route_tx.send(s),
+        );
         let (_inst_ch, inst_tx) = MainThreadChannel::<InstrumentAudioState>::new();
-        let inst_audio = InstrumentAudioWorker::new(move |st| inst_tx.send(st));
+        let inst_audio =
+            InstrumentAudioWorker::with_adapter(fake_io.clone(), move |st| inst_tx.send(st));
         let (_tl_wf_ch, tl_wf_tx) = MainThreadChannel::<TimelineWaveformResult>::new();
         let tl_wf_worker = TimelineWaveformWorker::new(move |r| tl_wf_tx.send(r));
         let practice_audio_io = Arc::new(crate::audio_io::PlatformAudioIo::new());
@@ -3173,15 +3177,7 @@ mod tests {
             hover_dropdowns: false,
             last_preset_bass_uuid: String::new(),
             last_preset_guitar_uuid: String::new(),
-            inst_detect: InstrumentDetectionUi::new(
-                false,
-                false,
-                Arc::new(AtomicBool::new(false)),
-                dry_hub.clone(),
-                crate::instrument_detection::InstrumentProfiles::default(),
-                detector,
-                fr_worker,
-            ),
+            inst_detect: InstrumentDetectionUi::new(detector),
             rec_input_port: String::new(),
             rec_input_port_shared,
             metronome_volume: 50,
@@ -3207,7 +3203,11 @@ mod tests {
             tuner_detector: crate::retune::TuningDetector::default(),
             playback: new_app_playback_runtime(
                 MpvPlayer::new(),
-                PlayMetronome::with_audio_io(MpvPlayer::new(), audio_settings, fake_io.clone()),
+                PlayMetronome::with_audio_io(
+                    MpvPlayer::new(),
+                    audio_settings.clone(),
+                    fake_io.clone(),
+                ),
                 None,
                 rec_controller,
                 crate::lick_library::LickPreviewController::new(
@@ -3215,6 +3215,7 @@ mod tests {
                     fake_io.clone(),
                 ),
                 crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
+                audio_settings,
             ),
             practice_latency_ms: 0,
             practice_audio_io,
