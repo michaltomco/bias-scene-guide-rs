@@ -101,6 +101,7 @@ pub enum OverlayId {
     BiasPresets,
     BiasSinks,
     TabParts,
+    TunerPresets,
 }
 
 /// Single declarative policy descriptor for an [`OverlayId`].
@@ -122,7 +123,7 @@ pub struct OverlaySpec {
 }
 
 impl OverlayId {
-    pub const COUNT: usize = 22;
+    pub const COUNT: usize = 23;
 
     #[cfg(test)]
     pub const ALL: &'static [OverlayId] = &[
@@ -148,6 +149,7 @@ impl OverlayId {
         Self::BiasPresets,
         Self::BiasSinks,
         Self::TabParts,
+        Self::TunerPresets,
     ];
 
     /// Primary popovers and hover-enabled sheets coordinated by the hover/pin state machine.
@@ -167,8 +169,12 @@ impl OverlayId {
     ];
 
     /// Floating child submenus mounted over their parent popover.
-    pub const SUBMENUS: &'static [OverlayId] =
-        &[Self::BiasPresets, Self::BiasSinks, Self::TabParts];
+    pub const SUBMENUS: &'static [OverlayId] = &[
+        Self::BiasPresets,
+        Self::BiasSinks,
+        Self::TabParts,
+        Self::TunerPresets,
+    ];
 
     pub const fn index(self) -> usize {
         match self {
@@ -194,6 +200,7 @@ impl OverlayId {
             Self::BiasPresets => 19,
             Self::BiasSinks => 20,
             Self::TabParts => 21,
+            Self::TunerPresets => 22,
         }
     }
 
@@ -572,6 +579,22 @@ impl OverlayId {
                 align: DropdownAlign::Start,
                 width: 280,
                 scroll_bounds: Some((80, 220)),
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // TunerPresets (floating submenu under Tuner)
+            OverlaySpec {
+                tier: OverlayTier::Submenu,
+                parent: Some(OverlayId::Tuner),
+                align: DropdownAlign::End,
+                width: 340,
+                scroll_bounds: Some((100, 260)),
                 open_on_hover: false,
                 scrim_visible: false,
                 dismiss_on_scrim_click: false,
@@ -1219,7 +1242,7 @@ mod tests {
 
     #[test]
     fn single_overlay_spec_table_is_indexed_and_reconciled() {
-        assert_eq!(OverlayId::COUNT, 22);
+        assert_eq!(OverlayId::COUNT, 23);
         assert_eq!(OverlayId::ALL.len(), OverlayId::COUNT);
         for (i, &id) in OverlayId::ALL.iter().enumerate() {
             assert_eq!(id.index(), i);
@@ -1240,6 +1263,8 @@ mod tests {
         assert_eq!(OverlayId::BiasSinks.spec().align, DropdownAlign::End);
         assert_eq!(OverlayId::TabParts.parent(), Some(OverlayId::TabSettings));
         assert_eq!(OverlayId::TabParts.spec().align, DropdownAlign::Start);
+        assert_eq!(OverlayId::TunerPresets.parent(), Some(OverlayId::Tuner));
+        assert_eq!(OverlayId::TunerPresets.spec().align, DropdownAlign::End);
 
         // Recall End-aligned popover clamps cleanly inside the minimum 520px card width.
         let pos_520 = compute_floating_dropdown_pos(
@@ -1380,6 +1405,67 @@ mod tests {
         assert_eq!(p.to_close_submenus, vec![OverlayId::BiasSinks]);
         assert!(!mgr.is_open(OverlayId::BiasSinks));
         assert!(!mgr.is_open(OverlayId::BiasSound));
+    }
+
+    #[test]
+    fn tuner_presets_submenu_lifecycle() {
+        let mut mgr = ToolbarDropdownManager::default();
+        let ctx = DropdownContext::default();
+
+        // Hover-open Tuner and open TunerPresets submenu: leaving Tuner button must not schedule close timer.
+        let p = mgr.on_hover_enter_btn(OverlayId::Tuner, ctx);
+        assert_eq!(p.to_open, Some(OverlayId::Tuner));
+        assert!(mgr.is_open(OverlayId::Tuner));
+
+        let p = mgr.set_submenu_open(OverlayId::TunerPresets, true, ctx);
+        assert_eq!(p.to_open_submenu, Some(OverlayId::TunerPresets));
+        assert!(mgr.is_open(OverlayId::TunerPresets));
+        assert!(mgr.has_open_submenu_for(OverlayId::Tuner));
+
+        let p = mgr.on_hover_leave_btn(OverlayId::Tuner, ctx);
+        assert!(p.timers_to_start.is_empty());
+
+        // Escape closes TunerPresets before Tuner.
+        match mgr.on_escape(EscapeContext::default()) {
+            EscapeAction::ApplyPlan(plan) => {
+                assert_eq!(plan.to_close_submenus, vec![OverlayId::TunerPresets]);
+                assert!(plan.to_close.is_empty());
+            }
+            other => panic!("expected ApplyPlan closing TunerPresets, got {other:?}"),
+        }
+        assert!(!mgr.is_open(OverlayId::TunerPresets));
+        assert!(mgr.is_open(OverlayId::Tuner));
+
+        // Clicking inside Tuner (outside submenu) closes only TunerPresets.
+        let _ = mgr.set_submenu_open(OverlayId::TunerPresets, true, ctx);
+        let res = mgr.on_outside_click(|id| id == OverlayId::Tuner, ctx);
+        assert_eq!(
+            res.dropdown_plan.to_close_submenus,
+            vec![OverlayId::TunerPresets]
+        );
+        assert!(res.dropdown_plan.to_close.is_empty());
+        assert!(!mgr.is_open(OverlayId::TunerPresets));
+        assert!(mgr.is_open(OverlayId::Tuner));
+
+        // Clicking outside both closes Tuner and TunerPresets together.
+        let _ = mgr.set_submenu_open(OverlayId::TunerPresets, true, ctx);
+        let res = mgr.on_outside_click(|_| false, ctx);
+        assert_eq!(
+            res.dropdown_plan.to_close_submenus,
+            vec![OverlayId::TunerPresets]
+        );
+        assert_eq!(res.dropdown_plan.to_close, vec![OverlayId::Tuner]);
+        assert!(!mgr.is_open(OverlayId::TunerPresets));
+        assert!(!mgr.is_open(OverlayId::Tuner));
+
+        // Closing Tuner directly cascades to TunerPresets.
+        let _ = mgr.open_overlay(OverlayId::Tuner, ctx);
+        let _ = mgr.set_submenu_open(OverlayId::TunerPresets, true, ctx);
+        let p = mgr.close_overlay(OverlayId::Tuner);
+        assert_eq!(p.to_close, vec![OverlayId::Tuner]);
+        assert_eq!(p.to_close_submenus, vec![OverlayId::TunerPresets]);
+        assert!(!mgr.is_open(OverlayId::TunerPresets));
+        assert!(!mgr.is_open(OverlayId::Tuner));
     }
 
     #[test]

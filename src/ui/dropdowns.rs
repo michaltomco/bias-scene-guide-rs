@@ -197,6 +197,14 @@ pub(super) fn toolbar_dropdown_widgets(
             a.shell.as_ref().map(|_s| _s.tabs.part_toggle_btn.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.parts_menu.clone()),
         ),
+        OverlayId::TunerPresets => (
+            a.shell
+                .as_ref()
+                .map(|_s| _s.drawers.tuner.preset_btn.clone()),
+            a.shell
+                .as_ref()
+                .map(|_s| _s.drawers.tuner.presets_menu.clone()),
+        ),
         OverlayId::SeparateAudioMixes | OverlayId::SessionSummary => (None, None),
     }
 }
@@ -240,6 +248,18 @@ pub(super) fn floating_submenu_widgets(
             a.shell.as_ref().map(|_s| _s.tabs.part_toggle_btn.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.parts_menu.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.parts_scroll.clone()),
+            max_h,
+        ),
+        OverlayId::TunerPresets => (
+            a.shell
+                .as_ref()
+                .map(|_s| _s.drawers.tuner.preset_btn.clone()),
+            a.shell
+                .as_ref()
+                .map(|_s| _s.drawers.tuner.presets_menu.clone()),
+            a.shell
+                .as_ref()
+                .map(|_s| _s.drawers.tuner.presets_scroll.clone()),
             max_h,
         ),
         _ => (None, None, None, max_h),
@@ -322,8 +342,10 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
         }
         OverlayId::Tuner => {
             let mut a = app.borrow_mut();
+            a.tuner_tuning_tab = None;
             a.tuner_save_open = false;
             a.tuner_draft_name.clear();
+            a.tuner_detector.reset_pending();
             clear_tuner_readout(&mut a);
             a.tuner_engine.stop();
             restore_bias_mute_after_tuner(&mut a);
@@ -834,6 +856,7 @@ pub(super) fn position_floating_submenu(
         OverlayId::BiasPresets => spec.width.min(max_ov_w),
         OverlayId::BiasSinks => (aw.round() as i32).clamp(180, max_ov_w.min(spec.width)),
         OverlayId::TabParts => (aw.round() as i32).clamp(240, max_ov_w.min(spec.width)),
+        OverlayId::TunerPresets => (aw.round() as i32).clamp(280, max_ov_w.min(spec.width)),
         _ => spec.width.min(max_ov_w),
     };
     menu.set_size_request(target_w, -1);

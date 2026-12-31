@@ -2,8 +2,8 @@ use super::*;
 use crate::icons::UiIcon;
 use crate::retune::{
     CustomTuning, InstrumentTab, MAX_OPEN_MIDI, MIN_OPEN_MIDI, PartRetuneCfg, clamp_open_midi,
-    default_tuning_for_tab, format_note_with_octave, format_tuning_low_to_high, is_valid_tuning,
-    match_tuning_name, presets_for_instrument,
+    format_note_with_octave, format_tuning_low_to_high, is_valid_tuning, match_tuning_name,
+    presets_for_instrument,
 };
 use crate::ui::kit::{self, ButtonVariant, HelpSpec, Tone, UiClass, UiState};
 
@@ -13,6 +13,17 @@ pub(super) struct TunerView {
     pub(super) drawer: gtk4::Box,
     pub(super) canvas: DrawingArea,
     pub(super) ref_lbl: Label,
+    pub(super) detected_row: gtk4::Box,
+    pub(super) detected_lbl: Label,
+    pub(super) hdr_actions: gtk4::Box,
+    pub(super) preset_btn: Button,
+    pub(super) preset_name_lbl: Label,
+    pub(super) preset_notes_lbl: Label,
+    pub(super) apply_detected_btn: Button,
+    pub(super) presets_menu: gtk4::Box,
+    pub(super) presets_tabs: kit::SegmentedGroup<InstrumentTab>,
+    pub(super) presets_scroll: ScrolledWindow,
+    pub(super) presets_list: gtk4::Box,
     pub(super) tuning_scroll: ScrolledWindow,
     pub(super) tuning_body: gtk4::Box,
 }
@@ -124,10 +135,167 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
     tuner_footer.append(&tuner_ref_plus_ib.button);
     tuner_frame.zone_1.append(&tuner_footer);
 
+    let detected_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    detected_row.set_visible(false);
+    let detected_lbl = Label::builder()
+        .label("")
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    kit::add_class(&detected_lbl, UiClass::TextMono);
+    kit::add_class(&detected_lbl, UiClass::TextMuted);
+    let clear_ib = kit::icon_btn(
+        UiIcon::Close,
+        ButtonVariant::FlatIcon,
+        HelpSpec {
+            title: "Clear detected tuning",
+            shortcut: None,
+            body: Some("Reset the captured tuner notes."),
+        },
+        ctx,
+    );
+    kit::set_state(&clear_ib.button, UiState::Compact, true);
+    clear_ib.button.set_focusable(false);
+    clear_ib.button.set_focus_on_click(false);
+    {
+        let app_cl = app.clone();
+        clear_ib.button.connect_clicked(move |_| {
+            app_cl.borrow_mut().tuner_detector.clear();
+            rebuild_tuner_tuning_ui(&app_cl);
+            reposition_open_toolbar_dropdowns(&app_cl.borrow());
+        });
+    }
+    detected_row.append(&detected_lbl);
+    detected_row.append(&clear_ib.button);
+    tuner_frame.zone_1.append(&detected_row);
+
     let tuning_sep = gtk4::Separator::new(Orientation::Horizontal);
     kit::add_class(&tuning_sep, UiClass::Divider);
     tuner_frame.zone_2.append(&tuning_sep);
-    tuner_frame.zone_2.append(&kit::section_header("TUNING"));
+
+    let hdr_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let hdr_lbl = kit::section_header("PRESETS FOR TABS");
+    hdr_lbl.set_hexpand(true);
+    hdr_lbl.set_valign(Align::Center);
+    let hdr_actions = gtk4::Box::new(Orientation::Horizontal, 4);
+    hdr_actions.set_valign(Align::Center);
+    hdr_row.append(&hdr_lbl);
+    hdr_row.append(&hdr_actions);
+    tuner_frame.zone_2.append(&hdr_row);
+
+    let preset_btn = Button::new();
+    kit::add_class(&preset_btn, UiClass::BtnAction);
+    preset_btn.set_hexpand(true);
+    preset_btn.set_focusable(false);
+    preset_btn.set_focus_on_click(false);
+    let pb_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    let preset_name_lbl = Label::builder()
+        .label("E Standard")
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    kit::add_class(&preset_name_lbl, UiClass::TextBody);
+    let preset_notes_lbl = Label::builder().label("").xalign(1.0).build();
+    kit::add_class(&preset_notes_lbl, UiClass::TextMono);
+    kit::add_class(&preset_notes_lbl, UiClass::TextMuted);
+    let preset_chev = kit::IconView::new(UiIcon::ChevronDown, 12, &ctx.registry);
+    pb_row.append(&preset_name_lbl);
+    pb_row.append(&preset_notes_lbl);
+    pb_row.append(&preset_chev.area);
+    preset_btn.set_child(Some(&pb_row));
+    ctx.register_help(
+        &preset_btn,
+        HelpSpec {
+            title: "Presets for tabs",
+            shortcut: None,
+            body: Some("Choose an instrument tuning preset to re-tune Tabs."),
+        },
+    );
+    {
+        let app_tp = app.clone();
+        preset_btn.connect_clicked(move |_| {
+            let opening = !app_tp.borrow().dropdowns.is_open(OverlayId::TunerPresets);
+            if opening {
+                app_tp.borrow_mut().tuner_tuning_tab = None;
+                rebuild_tuner_presets_menu(&app_tp);
+            }
+            toggle_floating_submenu(&app_tp, OverlayId::TunerPresets);
+        });
+    }
+    let preset_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    preset_row.append(&preset_btn);
+
+    let apply_detected_btn = kit::action_btn(
+        "Use tuned",
+        None,
+        ButtonVariant::Primary,
+        Some(HelpSpec {
+            title: "Use detected tuning",
+            shortcut: None,
+            body: Some("Apply the tuning detected by the chromatic tuner to Tabs."),
+        }),
+        ctx,
+    );
+    apply_detected_btn.set_focusable(false);
+    apply_detected_btn.set_focus_on_click(false);
+    apply_detected_btn.set_visible(false);
+    {
+        let app_ad = app.clone();
+        apply_detected_btn.connect_clicked(move |_| {
+            let target = {
+                let a = app_ad.borrow();
+                (
+                    a.tuner_detector
+                        .infer_tuning_high_to_low(&a.tuner_tuning_midi),
+                    a.tuner_fold_octaves,
+                )
+            };
+            if let (Some(midi), fold) = target {
+                {
+                    let mut a = app_ad.borrow_mut();
+                    a.tuner_tuning_tab = None;
+                    a.tuner_save_open = false;
+                    a.tuner_draft_name.clear();
+                }
+                set_floating_submenu_open(&app_ad, OverlayId::TunerPresets, false);
+                apply_tuner_tuning(&app_ad, midi, fold);
+            }
+        });
+    }
+    preset_row.append(&apply_detected_btn);
+    tuner_frame.zone_2.append(&preset_row);
+
+    let presets_menu = gtk4::Box::new(Orientation::Vertical, 6);
+    presets_menu.set_visible(false);
+    wire_floating_submenu_motion(app, OverlayId::Tuner, &presets_menu);
+
+    let init_tab = InstrumentTab::from_string_count(app.borrow().tuner_tuning_midi.len());
+    let tab_items: Vec<(InstrumentTab, &str, Option<HelpSpec>)> = InstrumentTab::ALL
+        .iter()
+        .copied()
+        .map(|t| (t, t.label(), None))
+        .collect();
+    let app_tab = app.clone();
+    let presets_tabs = kit::segmented_group(&tab_items, init_tab, ctx, move |tab_kind| {
+        app_tab.borrow_mut().tuner_tuning_tab = Some(tab_kind);
+        rebuild_tuner_presets_menu(&app_tab);
+        reposition_open_toolbar_dropdowns(&app_tab.borrow());
+    });
+    presets_menu.append(&presets_tabs.widget);
+
+    let presets_scroll = ScrolledWindow::new();
+    presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    presets_scroll.set_overlay_scrolling(true);
+    presets_scroll.set_kinetic_scrolling(false);
+    presets_scroll.set_propagate_natural_width(false);
+    presets_scroll.set_propagate_natural_height(true);
+    presets_scroll.set_max_content_height(260);
+    presets_scroll.set_focusable(false);
+    let presets_list = gtk4::Box::new(Orientation::Vertical, 4);
+    presets_scroll.set_child(Some(&presets_list));
+    presets_menu.append(&presets_scroll);
 
     let tuning_scroll = ScrolledWindow::new();
     tuning_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -147,6 +315,17 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
         drawer,
         canvas,
         ref_lbl,
+        detected_row,
+        detected_lbl,
+        hdr_actions,
+        preset_btn,
+        preset_name_lbl,
+        preset_notes_lbl,
+        apply_detected_btn,
+        presets_menu,
+        presets_tabs,
+        presets_scroll,
+        presets_list,
         tuning_scroll,
         tuning_body,
     }
@@ -219,19 +398,15 @@ fn orig_tab_help() -> HelpSpec {
     }
 }
 
-pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
+pub(super) fn rebuild_tuner_presets_menu(app: &Rc<RefCell<App>>) {
     let (
-        body_opt,
+        presets_tabs_opt,
+        presets_list_opt,
         eff_tuning,
         fold_octaves,
         orig_tab_tuning,
-        is_retuned,
-        transpose,
-        report,
         active_tab,
         custom_tunings,
-        save_open,
-        draft_name,
         kit_ctx,
     ) = {
         let a = app.borrow();
@@ -244,7 +419,232 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         (
             a.shell
                 .as_ref()
-                .map(|s| s.drawers.tuner.tuning_body.clone()),
+                .map(|s| s.drawers.tuner.presets_tabs.clone()),
+            a.shell
+                .as_ref()
+                .map(|s| s.drawers.tuner.presets_list.clone()),
+            eff_tuning,
+            a.tuner_fold_octaves,
+            a.tabs_session
+                .original_fretted_tuning_midi()
+                .map(|t| t.to_vec()),
+            tab,
+            a.custom_tunings.clone(),
+            kit_ctx,
+        )
+    };
+    let (Some(presets_tabs), Some(list)) = (presets_tabs_opt, presets_list_opt) else {
+        return;
+    };
+    presets_tabs.set_active(active_tab);
+    clear_box(&list);
+
+    let mut orig_marked_in_presets = false;
+
+    for preset in presets_for_instrument(active_tab) {
+        let is_orig = orig_tab_tuning.as_deref() == Some(preset.tuning_midi);
+        if is_orig {
+            orig_marked_in_presets = true;
+        }
+        let selected = eff_tuning.as_slice() == preset.tuning_midi;
+        let btn = Button::new();
+        kit::add_class(&btn, UiClass::BtnCardRow);
+        kit::set_state(&btn, UiState::Selected, selected);
+        btn.set_focusable(false);
+        btn.set_focus_on_click(false);
+        let row = gtk4::Box::new(Orientation::Horizontal, 6);
+        let name_txt = if is_orig {
+            format!("{} (.gp)", preset.name)
+        } else {
+            preset.name.to_string()
+        };
+        let nm = Label::builder()
+            .label(&name_txt)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        kit::add_class(&nm, UiClass::TextBody);
+        let meta = Label::builder()
+            .label(format_tuning_low_to_high(preset.tuning_midi))
+            .xalign(1.0)
+            .build();
+        kit::add_class(&meta, UiClass::TextMono);
+        kit::add_class(&meta, UiClass::TextMuted);
+        row.append(&nm);
+        row.append(&meta);
+        btn.set_child(Some(&row));
+        if is_orig {
+            kit_ctx.register_help(&btn, orig_tab_help());
+        }
+        let app_p = app.clone();
+        let target_midi = preset.tuning_midi.to_vec();
+        btn.connect_clicked(move |_| {
+            {
+                let mut a = app_p.borrow_mut();
+                a.tuner_save_open = false;
+                a.tuner_draft_name.clear();
+                a.tuner_tuning_tab = None;
+            }
+            set_floating_submenu_open(&app_p, OverlayId::TunerPresets, false);
+            apply_tuner_tuning(&app_p, target_midi.clone(), fold_octaves);
+        });
+        list.append(&btn);
+    }
+
+    for ct in custom_tunings
+        .iter()
+        .filter(|c| c.tuning_midi.len() == active_tab.string_count())
+    {
+        let is_orig = orig_tab_tuning.as_deref() == Some(ct.tuning_midi.as_slice());
+        if is_orig {
+            orig_marked_in_presets = true;
+        }
+        let selected = eff_tuning.as_slice() == ct.tuning_midi.as_slice();
+        let row_wrap = gtk4::Box::new(Orientation::Horizontal, 4);
+        let sel_btn = Button::new();
+        kit::add_class(&sel_btn, UiClass::BtnCardRow);
+        kit::set_state(&sel_btn, UiState::Selected, selected);
+        sel_btn.set_hexpand(true);
+        sel_btn.set_focusable(false);
+        sel_btn.set_focus_on_click(false);
+        let row = gtk4::Box::new(Orientation::Horizontal, 6);
+        let name_txt = if is_orig {
+            format!("{} (.gp)", ct.name)
+        } else {
+            ct.name.clone()
+        };
+        let nm = Label::builder()
+            .label(&name_txt)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        kit::add_class(&nm, UiClass::TextBody);
+        let meta = Label::builder()
+            .label(format_tuning_low_to_high(&ct.tuning_midi))
+            .xalign(1.0)
+            .build();
+        kit::add_class(&meta, UiClass::TextMono);
+        kit::add_class(&meta, UiClass::TextMuted);
+        row.append(&nm);
+        row.append(&meta);
+        sel_btn.set_child(Some(&row));
+        if is_orig {
+            kit_ctx.register_help(&sel_btn, orig_tab_help());
+        }
+        let app_cp = app.clone();
+        let target_midi = ct.tuning_midi.clone();
+        sel_btn.connect_clicked(move |_| {
+            {
+                let mut a = app_cp.borrow_mut();
+                a.tuner_save_open = false;
+                a.tuner_draft_name.clear();
+                a.tuner_tuning_tab = None;
+            }
+            set_floating_submenu_open(&app_cp, OverlayId::TunerPresets, false);
+            apply_tuner_tuning(&app_cp, target_midi.clone(), fold_octaves);
+        });
+        let del_ib = kit::icon_btn(
+            UiIcon::Close,
+            ButtonVariant::FlatIcon,
+            HelpSpec {
+                title: "Delete custom tuning",
+                shortcut: None,
+                body: None,
+            },
+            &kit_ctx,
+        );
+        kit::set_state(&del_ib.button, UiState::Compact, true);
+        del_ib.button.set_focusable(false);
+        del_ib.button.set_focus_on_click(false);
+        let app_del = app.clone();
+        let del_name = ct.name.clone();
+        del_ib.button.connect_clicked(move |_| {
+            delete_custom_tuning_by_name(&app_del, &del_name);
+        });
+        row_wrap.append(&sel_btn);
+        row_wrap.append(&del_ib.button);
+        list.append(&row_wrap);
+    }
+
+    if let Some(ref orig) = orig_tab_tuning
+        && orig.len() == active_tab.string_count()
+        && !orig_marked_in_presets
+    {
+        let selected = eff_tuning == *orig;
+        let orig_btn = Button::new();
+        kit::add_class(&orig_btn, UiClass::BtnCardRow);
+        kit::set_state(&orig_btn, UiState::Selected, selected);
+        orig_btn.set_focusable(false);
+        orig_btn.set_focus_on_click(false);
+        let row = gtk4::Box::new(Orientation::Horizontal, 6);
+        let nm = Label::builder()
+            .label("Original (.gp)")
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        kit::add_class(&nm, UiClass::TextBody);
+        let meta = Label::builder()
+            .label(format_tuning_low_to_high(orig))
+            .xalign(1.0)
+            .build();
+        kit::add_class(&meta, UiClass::TextMono);
+        kit::add_class(&meta, UiClass::TextMuted);
+        row.append(&nm);
+        row.append(&meta);
+        orig_btn.set_child(Some(&row));
+        kit_ctx.register_help(&orig_btn, orig_tab_help());
+        let app_o = app.clone();
+        let orig_midi = orig.clone();
+        orig_btn.connect_clicked(move |_| {
+            {
+                let mut a = app_o.borrow_mut();
+                a.tuner_save_open = false;
+                a.tuner_draft_name.clear();
+                a.tuner_tuning_tab = None;
+            }
+            set_floating_submenu_open(&app_o, OverlayId::TunerPresets, false);
+            apply_tuner_tuning(&app_o, orig_midi.clone(), fold_octaves);
+        });
+        list.append(&orig_btn);
+    }
+}
+
+pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
+    let (
+        handles_opt,
+        eff_tuning,
+        fold_octaves,
+        orig_tab_tuning,
+        is_retuned,
+        transpose,
+        report,
+        custom_tunings,
+        save_open,
+        draft_name,
+        captured_low_to_high,
+        inferred_tuning,
+        kit_ctx,
+    ) = {
+        let a = app.borrow();
+        let eff_tuning = a.tuner_tuning_midi.clone();
+        let inferred_tuning = a.tuner_detector.infer_tuning_high_to_low(&eff_tuning);
+        let kit_ctx = kit::UiKitContext::new(a.theme_registry.clone());
+        kit_ctx.set_help_hook(a.help_ctrl.as_hook());
+        (
+            a.shell.as_ref().map(|s| {
+                (
+                    s.drawers.tuner.detected_row.clone(),
+                    s.drawers.tuner.detected_lbl.clone(),
+                    s.drawers.tuner.hdr_actions.clone(),
+                    s.drawers.tuner.preset_name_lbl.clone(),
+                    s.drawers.tuner.preset_notes_lbl.clone(),
+                    s.drawers.tuner.apply_detected_btn.clone(),
+                    s.drawers.tuner.tuning_body.clone(),
+                )
+            }),
             eff_tuning,
             a.tuner_fold_octaves,
             a.tabs_session
@@ -253,35 +653,64 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
             a.tabs_session.is_retune_active(),
             a.player().transpose(),
             a.tabs_session.active_retune_report(),
-            tab,
             a.custom_tunings.clone(),
             a.tuner_save_open,
             a.tuner_draft_name.clone(),
+            a.tuner_detector.captured_low_to_high().to_vec(),
+            inferred_tuning,
             kit_ctx,
         )
     };
-    let Some(body) = body_opt else {
+    let Some((
+        detected_row,
+        detected_lbl,
+        hdr_actions,
+        preset_name_lbl,
+        preset_notes_lbl,
+        apply_detected_btn,
+        body,
+    )) = handles_opt
+    else {
         return;
     };
+    clear_box(&hdr_actions);
     clear_box(&body);
+
+    if captured_low_to_high.is_empty() {
+        detected_row.set_visible(false);
+    } else {
+        let notes = captured_low_to_high
+            .iter()
+            .map(|&m| format_note_with_octave(m))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let txt = if let Some(ref inf) = inferred_tuning
+            && let Some(name) = match_tuning_name(inf, &custom_tunings)
+        {
+            format!("Tuned: {notes} · {name}")
+        } else {
+            format!("Tuned: {notes}")
+        };
+        detected_lbl.set_text(&txt);
+        detected_row.set_visible(true);
+    }
+
+    let show_apply = inferred_tuning
+        .as_ref()
+        .is_some_and(|inf| inf != &eff_tuning);
+    apply_detected_btn.set_visible(show_apply);
 
     let matched_name = match_tuning_name(&eff_tuning, &custom_tunings);
     let readout = format_tuning_low_to_high(&eff_tuning);
-
-    // Header: low-to-high readout, matched preset/Custom, and optional Match .gp / Tab (.gp) indicator.
-    let hdr = gtk4::Box::new(Orientation::Horizontal, 6);
-    let hdr_left = gtk4::Box::new(Orientation::Vertical, 1);
-    hdr_left.set_hexpand(true);
-    let readout_lbl = Label::builder().label(&readout).xalign(0.0).build();
-    kit::add_class(&readout_lbl, UiClass::TextMono);
-    let name_lbl = Label::builder()
-        .label(matched_name.unwrap_or("Custom"))
-        .xalign(0.0)
-        .build();
-    kit::add_class(&name_lbl, UiClass::TextMuted);
-    hdr_left.append(&readout_lbl);
-    hdr_left.append(&name_lbl);
-    hdr.append(&hdr_left);
+    let display_name = if let Some(name) = matched_name {
+        name
+    } else if orig_tab_tuning.as_deref() == Some(eff_tuning.as_slice()) {
+        "Original (.gp)"
+    } else {
+        "Custom"
+    };
+    preset_name_lbl.set_text(display_name);
+    preset_notes_lbl.set_text(&readout);
 
     if let Some(ref orig) = orig_tab_tuning {
         if eff_tuning != *orig {
@@ -307,16 +736,40 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
                     a.tuner_save_open = false;
                     a.tuner_draft_name.clear();
                 }
+                set_floating_submenu_open(&app_m, OverlayId::TunerPresets, false);
                 apply_tuner_tuning(&app_m, orig_m.clone(), fold_octaves);
             });
-            hdr.append(&match_btn);
+            hdr_actions.append(&match_btn);
         } else {
             let tab_pill = kit::pill_label("Tab (.gp)", Tone::Ok, None, &kit_ctx);
             tab_pill.set_valign(Align::Center);
-            hdr.append(&tab_pill);
+            hdr_actions.append(&tab_pill);
         }
     }
-    body.append(&hdr);
+
+    if matched_name.is_none() && !save_open {
+        let save_toggle = kit::action_btn(
+            "Save",
+            Some(UiIcon::Plus),
+            ButtonVariant::Ghost,
+            Some(HelpSpec {
+                title: "Save custom tuning",
+                shortcut: None,
+                body: Some("Save this tuning for reuse across songs and parts."),
+            }),
+            &kit_ctx,
+        );
+        save_toggle.set_focusable(false);
+        save_toggle.set_focus_on_click(false);
+        let app_sv = app.clone();
+        save_toggle.connect_clicked(move |_| {
+            set_floating_submenu_open(&app_sv, OverlayId::TunerPresets, false);
+            app_sv.borrow_mut().tuner_save_open = true;
+            rebuild_tuner_tuning_ui(&app_sv);
+            reposition_open_toolbar_dropdowns(&app_sv.borrow());
+        });
+        hdr_actions.append(&save_toggle);
+    }
 
     // Physical-Instrument Target warning banner when both Re-Tuning and Transpose != 0 are active.
     if is_retuned && transpose != 0 {
@@ -331,188 +784,6 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         kit::set_tone(&banner, Tone::Warn);
         body.append(&banner);
     }
-
-    // Instrument tabs (4-Bass / 5-Bass / 6-Guitar / 7-Guitar)
-    let tab_items: Vec<(InstrumentTab, &str, Option<HelpSpec>)> = InstrumentTab::ALL
-        .iter()
-        .copied()
-        .map(|t| (t, t.label(), None))
-        .collect();
-    let app_tab = app.clone();
-    let seg = kit::segmented_group(&tab_items, active_tab, &kit_ctx, move |tab_kind| {
-        let maybe_next = {
-            let mut a = app_tab.borrow_mut();
-            a.tuner_tuning_tab = Some(tab_kind);
-            a.tuner_save_open = false;
-            a.tuner_draft_name.clear();
-            if a.tuner_tuning_midi.len() != tab_kind.string_count() {
-                Some(default_tuning_for_tab(tab_kind))
-            } else {
-                None
-            }
-        };
-        if let Some(next_tuning) = maybe_next {
-            apply_tuner_tuning(&app_tab, next_tuning, fold_octaves);
-        } else {
-            rebuild_tuner_tuning_ui(&app_tab);
-            reposition_open_toolbar_dropdowns(&app_tab.borrow());
-        }
-    });
-    body.append(&seg.widget);
-
-    // Preset chip grid (built-in + saved custom + unmatched Original (.gp) + Custom/Save)
-    let flow = gtk4::FlowBox::new();
-    flow.set_selection_mode(gtk4::SelectionMode::None);
-    flow.set_row_spacing(4);
-    flow.set_column_spacing(4);
-    flow.set_homogeneous(false);
-    flow.set_max_children_per_line(6);
-
-    let mut orig_marked_in_presets = false;
-
-    for preset in presets_for_instrument(active_tab) {
-        let is_orig = orig_tab_tuning.as_deref() == Some(preset.tuning_midi);
-        if is_orig {
-            orig_marked_in_presets = true;
-        }
-        let selected = eff_tuning.as_slice() == preset.tuning_midi;
-        let label = if is_orig {
-            format!("{} (.gp)", preset.name)
-        } else {
-            preset.name.to_string()
-        };
-        let help = is_orig.then(orig_tab_help);
-        let btn = kit::action_btn(&label, None, ButtonVariant::Pill, help, &kit_ctx);
-        btn.set_focusable(false);
-        btn.set_focus_on_click(false);
-        kit::set_state(&btn, UiState::Selected, selected);
-        let app_p = app.clone();
-        let target_midi = preset.tuning_midi.to_vec();
-        btn.connect_clicked(move |_| {
-            {
-                let mut a = app_p.borrow_mut();
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-            }
-            apply_tuner_tuning(&app_p, target_midi.clone(), fold_octaves);
-        });
-        flow.insert(&btn, -1);
-    }
-
-    for ct in custom_tunings
-        .iter()
-        .filter(|c| c.tuning_midi.len() == active_tab.string_count())
-    {
-        let is_orig = orig_tab_tuning.as_deref() == Some(ct.tuning_midi.as_slice());
-        if is_orig {
-            orig_marked_in_presets = true;
-        }
-        let chip = gtk4::Box::new(Orientation::Horizontal, 2);
-        let selected = eff_tuning.as_slice() == ct.tuning_midi.as_slice();
-        let label = if is_orig {
-            format!("{} (.gp)", ct.name)
-        } else {
-            ct.name.clone()
-        };
-        let help = is_orig.then(orig_tab_help);
-        let sel_btn = kit::action_btn(&label, None, ButtonVariant::Pill, help, &kit_ctx);
-        sel_btn.set_focusable(false);
-        sel_btn.set_focus_on_click(false);
-        kit::set_state(&sel_btn, UiState::Selected, selected);
-        let app_cp = app.clone();
-        let target_midi = ct.tuning_midi.clone();
-        sel_btn.connect_clicked(move |_| {
-            {
-                let mut a = app_cp.borrow_mut();
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-            }
-            apply_tuner_tuning(&app_cp, target_midi.clone(), fold_octaves);
-        });
-        let del_ib = kit::icon_btn(
-            UiIcon::Close,
-            ButtonVariant::FlatIcon,
-            HelpSpec {
-                title: "Delete custom tuning",
-                shortcut: None,
-                body: None,
-            },
-            &kit_ctx,
-        );
-        kit::set_state(&del_ib.button, UiState::Compact, true);
-        del_ib.button.set_focusable(false);
-        del_ib.button.set_focus_on_click(false);
-        let app_del = app.clone();
-        let del_name = ct.name.clone();
-        del_ib.button.connect_clicked(move |_| {
-            delete_custom_tuning_by_name(&app_del, &del_name);
-        });
-        chip.append(&sel_btn);
-        chip.append(&del_ib.button);
-        flow.insert(&chip, -1);
-    }
-
-    if let Some(ref orig) = orig_tab_tuning
-        && orig.len() == active_tab.string_count()
-        && !orig_marked_in_presets
-    {
-        let selected = eff_tuning == *orig;
-        let orig_btn = kit::action_btn(
-            "Original (.gp)",
-            None,
-            ButtonVariant::Pill,
-            Some(orig_tab_help()),
-            &kit_ctx,
-        );
-        orig_btn.set_focusable(false);
-        orig_btn.set_focus_on_click(false);
-        kit::set_state(&orig_btn, UiState::Selected, selected);
-        let app_o = app.clone();
-        let orig_midi = orig.clone();
-        orig_btn.connect_clicked(move |_| {
-            {
-                let mut a = app_o.borrow_mut();
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-            }
-            apply_tuner_tuning(&app_o, orig_midi.clone(), fold_octaves);
-        });
-        flow.insert(&orig_btn, -1);
-    }
-
-    if matched_name.is_none() {
-        if orig_tab_tuning.as_deref() != Some(eff_tuning.as_slice()) {
-            let custom_pill = kit::action_btn("Custom", None, ButtonVariant::Pill, None, &kit_ctx);
-            custom_pill.set_focusable(false);
-            custom_pill.set_focus_on_click(false);
-            kit::set_state(&custom_pill, UiState::Selected, true);
-            flow.insert(&custom_pill, -1);
-        }
-
-        if !save_open {
-            let save_toggle = kit::action_btn(
-                "Save",
-                Some(UiIcon::Plus),
-                ButtonVariant::Ghost,
-                Some(HelpSpec {
-                    title: "Save custom tuning",
-                    shortcut: None,
-                    body: Some("Save this tuning for reuse across songs and parts."),
-                }),
-                &kit_ctx,
-            );
-            save_toggle.set_focusable(false);
-            save_toggle.set_focus_on_click(false);
-            let app_sv = app.clone();
-            save_toggle.connect_clicked(move |_| {
-                app_sv.borrow_mut().tuner_save_open = true;
-                rebuild_tuner_tuning_ui(&app_sv);
-                reposition_open_toolbar_dropdowns(&app_sv.borrow());
-            });
-            flow.insert(&save_toggle, -1);
-        }
-    }
-    body.append(&flow);
 
     // Inline custom tuning save form
     if save_open && matched_name.is_none() {
@@ -708,6 +979,8 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         }
         body.append(&diag_row);
     }
+
+    rebuild_tuner_presets_menu(app);
 }
 
 pub(super) fn plan_tuner_open_mute(avail: bool, was_muted: bool) -> (bool, bool) {

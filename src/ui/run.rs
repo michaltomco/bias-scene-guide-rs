@@ -202,6 +202,7 @@ pub fn run(
         tuner_active: false,
         tuner_level: 0.0,
         tuner_error: None,
+        tuner_detector: crate::retune::TuningDetector::default(),
         playback: new_app_playback_runtime(
             player,
             init_metro,
@@ -668,37 +669,53 @@ pub fn run(
         Arc::new(move |ev| tab_convert_tx.send(ev));
     app.borrow_mut().tab_convert_emit = Some(tab_convert_emit);
 
-    // Chromatic tuner event drain -> keep latest reading and redraw gauge
+    // Chromatic tuner event drain -> feed every reading into detector, keep latest display state
     let (tuner_ch, tuner_tx) = MainThreadChannel::<TunerUpdate>::new();
     let app_t = app.clone();
     let tuner_drain = tuner_ch.attach_batch(move |batch| {
-        let Some(u) = batch.into_iter().last() else {
+        if batch.is_empty() {
             return;
+        }
+        let detector_changed = {
+            let mut a = app_t.borrow_mut();
+            if !a.dropdowns.is_open(OverlayId::Tuner) {
+                return;
+            }
+            let mut changed = false;
+            for u in batch {
+                match u {
+                    TunerUpdate::Reading {
+                        pitch,
+                        active,
+                        level,
+                    } => {
+                        if a.tuner_detector
+                            .observe(pitch.map(|p| (p.midi, p.cents)), active)
+                        {
+                            changed = true;
+                        }
+                        a.tuner_pitch = pitch;
+                        a.tuner_active = active;
+                        a.tuner_level = level;
+                        a.tuner_error = None;
+                    }
+                    TunerUpdate::Error(msg) => {
+                        a.tuner_detector.reset_pending();
+                        a.tuner_error = Some(msg);
+                        a.tuner_pitch = None;
+                        a.tuner_active = false;
+                        a.tuner_level = 0.0;
+                    }
+                }
+            }
+            if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
+                cv.queue_draw();
+            }
+            changed
         };
-        let mut a = app_t.borrow_mut();
-        if !a.dropdowns.is_open(OverlayId::Tuner) {
-            return;
-        }
-        match u {
-            TunerUpdate::Reading {
-                pitch,
-                active,
-                level,
-            } => {
-                a.tuner_pitch = pitch;
-                a.tuner_active = active;
-                a.tuner_level = level;
-                a.tuner_error = None;
-            }
-            TunerUpdate::Error(msg) => {
-                a.tuner_error = Some(msg);
-                a.tuner_pitch = None;
-                a.tuner_active = false;
-                a.tuner_level = 0.0;
-            }
-        }
-        if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
-            cv.queue_draw();
+        if detector_changed {
+            rebuild_tuner_tuning_ui(&app_t);
+            reposition_open_toolbar_dropdowns(&app_t.borrow());
         }
     });
     let tuner_emit: Arc<dyn Fn(TunerUpdate) + Send + Sync> = Arc::new(move |u| tuner_tx.send(u));
@@ -1065,6 +1082,21 @@ pub fn run(
             }
             "metronome" => set_toolbar_dropdown_open(&app, OverlayId::Metronome, true),
             "tuner" => set_toolbar_dropdown_open(&app, OverlayId::Tuner, true),
+            "tuner-presets" => {
+                set_toolbar_dropdown_open(&app, OverlayId::Tuner, true);
+                let app_sub = app.clone();
+                glib::idle_add_local_once(move || {
+                    rebuild_tuner_presets_menu(&app_sub);
+                    set_floating_submenu_open(&app_sub, OverlayId::TunerPresets, true);
+                });
+            }
+            "tuner-detected" => {
+                app.borrow_mut()
+                    .tuner_detector
+                    .seed_captured_low_to_high(vec![26, 33, 38, 43]);
+                set_toolbar_dropdown_open(&app, OverlayId::Tuner, true);
+                rebuild_tuner_tuning_ui(&app);
+            }
             "edit" => set_toolbar_dropdown_open(&app, OverlayId::Edit, true),
             "looper" => set_toolbar_dropdown_open(&app, OverlayId::Looper, true),
             "practice" => set_toolbar_dropdown_open(&app, OverlayId::Practice, true),

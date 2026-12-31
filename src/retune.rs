@@ -13,6 +13,13 @@ pub const MIN_OPEN_MIDI: i32 = 21; // A0
 pub const MAX_OPEN_MIDI: i32 = 72; // C5
 pub const MAX_FRET: i32 = 24;
 
+pub const DETECT_LOCK_CENTS: f64 = 7.0;
+pub const DETECT_LOCK_FRAMES: u32 = 16; // ~256 ms at 16 ms/hop
+const DETECT_OCTAVE_GUARD_EXTRA_FRAMES: u32 = 10; // ~416 ms total for +12 st above low bass strings
+const DETECT_OCTAVE_GUARD_MAX_ROOT_MIDI: i32 = 36; // C2 and below
+const DETECT_SLOT_UPDATE_MAX_SEMITONES: i32 = 2;
+const DETECT_PARTIAL_MAX_SEMITONES: i32 = 3;
+
 const HIGH_FRET_THRESHOLD: i32 = 17;
 const REST_RESET_QUARTERS: f64 = 1.0;
 const SAME_STRING_TECH_PENALTY: i64 = 10_000;
@@ -252,13 +259,6 @@ pub fn default_tuning_midi() -> Vec<i32> {
     vec![43, 38, 33, 28]
 }
 
-pub fn default_tuning_for_tab(tab: InstrumentTab) -> Vec<i32> {
-    presets_for_instrument(tab)
-        .first()
-        .map(|p| p.tuning_midi.to_vec())
-        .unwrap_or_else(default_tuning_midi)
-}
-
 pub fn is_valid_tuning(tuning_midi: &[i32]) -> bool {
     (MIN_STRINGS..=MAX_STRINGS).contains(&tuning_midi.len())
         && tuning_midi
@@ -307,6 +307,188 @@ pub fn match_tuning_name<'a>(
         .iter()
         .find(|c| c.tuning_midi.as_slice() == tuning_midi)
         .map(|c| c.name.as_str())
+}
+
+/// Passive, order-independent tuning detector driven by live chromatic tuner readings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TuningDetector {
+    captured_low_to_high: Vec<i32>,
+    pending_midi: Option<i32>,
+    pending_frames: u32,
+    last_locked_midi: Option<i32>,
+    pending_committed: bool,
+}
+
+impl TuningDetector {
+    pub fn captured_low_to_high(&self) -> &[i32] {
+        &self.captured_low_to_high
+    }
+
+    pub fn clear(&mut self) {
+        self.captured_low_to_high.clear();
+        self.reset_pending();
+    }
+
+    pub fn reset_pending(&mut self) {
+        self.pending_midi = None;
+        self.pending_frames = 0;
+        self.last_locked_midi = None;
+        self.pending_committed = false;
+    }
+
+    /// Seeds captured open-string MIDI pitches (used by snapshot surfaces and tests).
+    pub fn seed_captured_low_to_high(&mut self, mut notes: Vec<i32>) {
+        self.reset_pending();
+        notes.retain(|&m| (MIN_OPEN_MIDI..=MAX_OPEN_MIDI).contains(&m));
+        notes.sort_unstable();
+        notes.dedup();
+        notes.truncate(MAX_STRINGS);
+        self.captured_low_to_high = notes;
+    }
+
+    /// Feeds one live tuner reading frame (`16 ms` cadence).
+    /// Returns `true` when `captured_low_to_high` changed.
+    pub fn observe(&mut self, reading: Option<(i32, f64)>, active: bool) -> bool {
+        let Some((midi, cents)) = reading else {
+            self.pending_midi = None;
+            self.pending_frames = 0;
+            self.pending_committed = false;
+            return false;
+        };
+        if !active
+            || !(MIN_OPEN_MIDI..=MAX_OPEN_MIDI).contains(&midi)
+            || cents.abs() > DETECT_LOCK_CENTS
+        {
+            self.pending_midi = None;
+            self.pending_frames = 0;
+            self.pending_committed = false;
+            return false;
+        }
+
+        if self.pending_midi == Some(midi) {
+            if self.pending_committed {
+                return false;
+            }
+            self.pending_frames = self.pending_frames.saturating_add(1);
+        } else {
+            self.pending_midi = Some(midi);
+            self.pending_frames = 1;
+            self.pending_committed = false;
+        }
+
+        let is_bass_octave_harmonic = self
+            .last_locked_midi
+            .is_some_and(|p| p <= DETECT_OCTAVE_GUARD_MAX_ROOT_MIDI && midi == p + 12)
+            || self
+                .captured_low_to_high
+                .iter()
+                .any(|&p| p <= DETECT_OCTAVE_GUARD_MAX_ROOT_MIDI && midi == p + 12);
+        let required_frames = if is_bass_octave_harmonic {
+            DETECT_LOCK_FRAMES + DETECT_OCTAVE_GUARD_EXTRA_FRAMES
+        } else {
+            DETECT_LOCK_FRAMES
+        };
+
+        if self.pending_frames >= required_frames {
+            self.pending_committed = true;
+            self.last_locked_midi = Some(midi);
+            return self.record_locked_midi(midi);
+        }
+        false
+    }
+
+    fn record_locked_midi(&mut self, midi: i32) -> bool {
+        if self.captured_low_to_high.contains(&midi) {
+            return false;
+        }
+
+        // Update closest existing slot within ±2 semitones if strict ascending order is preserved.
+        let closest = self
+            .captured_low_to_high
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &existing)| {
+                let dist = (existing - midi).abs();
+                (dist <= DETECT_SLOT_UPDATE_MAX_SEMITONES).then_some((dist, idx))
+            })
+            .min_by_key(|&(dist, _)| dist)
+            .map(|(_, idx)| idx);
+
+        if let Some(idx) = closest {
+            let prev_ok = idx == 0 || self.captured_low_to_high[idx - 1] < midi;
+            let next_ok = idx + 1 == self.captured_low_to_high.len()
+                || midi < self.captured_low_to_high[idx + 1];
+            if prev_ok && next_ok {
+                self.captured_low_to_high[idx] = midi;
+                return true;
+            }
+        }
+
+        if self.captured_low_to_high.len() >= MAX_STRINGS {
+            return false;
+        }
+        let ins = self
+            .captured_low_to_high
+            .binary_search(&midi)
+            .unwrap_or_else(|i| i);
+        self.captured_low_to_high.insert(ins, midi);
+        true
+    }
+
+    /// Infers a target tuning in **high-to-low** order from the captured notes.
+    ///
+    /// - `4..=7` captured strings form a full tuning directly (custom or preset).
+    /// - `1..=3` captured strings map onto unique closest open strings of `active_tuning_high_to_low`
+    ///   within `±3` semitones while preserving strict ascending pitch order.
+    pub fn infer_tuning_high_to_low(&self, active_tuning_high_to_low: &[i32]) -> Option<Vec<i32>> {
+        if self.captured_low_to_high.is_empty() {
+            return None;
+        }
+        if (MIN_STRINGS..=MAX_STRINGS).contains(&self.captured_low_to_high.len()) {
+            let high_to_low: Vec<i32> = self.captured_low_to_high.iter().rev().copied().collect();
+            return is_valid_tuning(&high_to_low).then_some(high_to_low);
+        }
+
+        if !is_valid_tuning(active_tuning_high_to_low) {
+            return None;
+        }
+        let active_low_to_high: Vec<i32> =
+            active_tuning_high_to_low.iter().rev().copied().collect();
+        let mut candidate = active_low_to_high.clone();
+        let mut used = vec![false; active_low_to_high.len()];
+
+        for &midi in &self.captured_low_to_high {
+            let mut best_dist = DETECT_PARTIAL_MAX_SEMITONES + 1;
+            let mut best_idx: Option<usize> = None;
+            let mut tie = false;
+
+            for (idx, &open) in active_low_to_high.iter().enumerate() {
+                let dist = (open - midi).abs();
+                if dist <= DETECT_PARTIAL_MAX_SEMITONES {
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best_idx = Some(idx);
+                        tie = false;
+                    } else if dist == best_dist {
+                        tie = true;
+                    }
+                }
+            }
+
+            let idx = best_idx?;
+            if tie || used[idx] {
+                return None;
+            }
+            used[idx] = true;
+            candidate[idx] = midi;
+        }
+
+        if !candidate.windows(2).all(|w| w[0] < w[1]) {
+            return None;
+        }
+        let high_to_low: Vec<i32> = candidate.into_iter().rev().collect();
+        is_valid_tuning(&high_to_low).then_some(high_to_low)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1494,5 +1676,139 @@ mod tests {
         assert!(!is_valid_tuning(&[64, 59, 55, 50, 45, 40, 35, 30])); // too many
         assert!(!is_valid_tuning(&[43, 38, 33, 20])); // below A0 (21)
         assert!(!is_valid_tuning(&[73, 59, 55, 50])); // above C5 (72)
+    }
+
+    fn feed_frames(
+        det: &mut TuningDetector,
+        midi: i32,
+        cents: f64,
+        active: bool,
+        count: u32,
+    ) -> bool {
+        let mut changed = false;
+        for _ in 0..count {
+            changed |= det.observe(Some((midi, cents)), active);
+        }
+        changed
+    }
+
+    #[test]
+    fn detector_respects_cents_threshold_and_dwell() {
+        let mut det = TuningDetector::default();
+        // Outside ±7¢ never locks
+        assert!(!feed_frames(&mut det, 28, 7.1, true, 30));
+        assert!(det.captured_low_to_high().is_empty());
+
+        // Inactive frame resets dwell
+        assert!(!feed_frames(
+            &mut det,
+            28,
+            1.5,
+            true,
+            DETECT_LOCK_FRAMES - 1
+        ));
+        assert!(!det.observe(Some((28, 1.5)), false));
+        assert!(!feed_frames(
+            &mut det,
+            28,
+            1.5,
+            true,
+            DETECT_LOCK_FRAMES - 1
+        ));
+        assert!(det.captured_low_to_high().is_empty());
+
+        // 16th consecutive frame within ±7¢ commits
+        assert!(det.observe(Some((28, -7.0)), true));
+        assert_eq!(det.captured_low_to_high(), &[28]);
+    }
+
+    #[test]
+    fn detector_guards_low_bass_octave_harmonic() {
+        let mut det = TuningDetector::default();
+        assert!(feed_frames(&mut det, 28, 0.0, true, DETECT_LOCK_FRAMES)); // E1
+        assert_eq!(det.captured_low_to_high(), &[28]);
+
+        // Brief +12 st spike (E2 = 40) for normal dwell must not lock
+        assert!(!feed_frames(&mut det, 40, 0.0, true, DETECT_LOCK_FRAMES));
+        assert_eq!(det.captured_low_to_high(), &[28]);
+
+        // Sustained for extra guard frames does lock
+        assert!(feed_frames(
+            &mut det,
+            40,
+            0.0,
+            true,
+            DETECT_OCTAVE_GUARD_EXTRA_FRAMES
+        ));
+        assert_eq!(det.captured_low_to_high(), &[28, 40]);
+    }
+
+    #[test]
+    fn detector_is_order_independent_and_distinguishes_guitar_octaves() {
+        let mut det = TuningDetector::default();
+        // 6-string guitar E Standard played out of order (including both E4=64 and E2=40)
+        for midi in [64, 50, 40, 59, 45, 55] {
+            assert!(feed_frames(&mut det, midi, 0.0, true, DETECT_LOCK_FRAMES));
+        }
+        assert_eq!(det.captured_low_to_high(), &[40, 45, 50, 55, 59, 64]);
+        assert_eq!(
+            det.infer_tuning_high_to_low(&[43, 38, 33, 28]),
+            Some(vec![64, 59, 55, 50, 45, 40])
+        );
+    }
+
+    #[test]
+    fn detector_overwrites_slot_within_two_semitones_and_supports_partial_retune() {
+        let mut det = TuningDetector::default();
+        let bass_e_std = [43, 38, 33, 28]; // high-to-low: G2 D2 A1 E1
+
+        // Single-string retune: E1 -> D1 infers Drop D
+        assert!(feed_frames(&mut det, 26, 0.0, true, DETECT_LOCK_FRAMES));
+        assert_eq!(
+            det.infer_tuning_high_to_low(&bass_e_std),
+            Some(vec![43, 38, 33, 26])
+        );
+
+        // Adjusting slot back up within ±2 st overwrites D1 -> E1 in place
+        assert!(feed_frames(&mut det, 28, 0.0, true, DETECT_LOCK_FRAMES));
+        assert_eq!(det.captured_low_to_high(), &[28]);
+
+        // Unrelated note out of ±3 st range returns None
+        det.clear();
+        assert!(feed_frames(&mut det, 55, 0.0, true, DETECT_LOCK_FRAMES)); // G3
+        assert_eq!(det.infer_tuning_high_to_low(&bass_e_std), None);
+
+        // Full custom 4-string tuning works even if unrecognized
+        det.clear();
+        for midi in [25, 32, 38, 43] {
+            assert!(feed_frames(&mut det, midi, 0.0, true, DETECT_LOCK_FRAMES));
+        }
+        assert_eq!(
+            det.infer_tuning_high_to_low(&bass_e_std),
+            Some(vec![43, 38, 32, 25])
+        );
+    }
+
+    #[test]
+    fn detector_reset_pending_preserves_captured_and_clear_wipes() {
+        let mut det = TuningDetector::default();
+        assert!(feed_frames(&mut det, 26, 0.0, true, DETECT_LOCK_FRAMES));
+        assert!(!feed_frames(&mut det, 33, 0.0, true, 5));
+        det.reset_pending();
+        assert_eq!(det.captured_low_to_high(), &[26]);
+        // Dwell restarts from scratch after reset_pending
+        assert!(!feed_frames(
+            &mut det,
+            33,
+            0.0,
+            true,
+            DETECT_LOCK_FRAMES - 1
+        ));
+        assert!(det.observe(Some((33, 0.0)), true));
+        assert_eq!(det.captured_low_to_high(), &[26, 33]);
+
+        det.clear();
+        assert!(det.captured_low_to_high().is_empty());
+        assert_eq!(det.infer_tuning_high_to_low(&[43, 38, 33, 28]), None);
     }
 }

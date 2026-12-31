@@ -138,7 +138,7 @@ const EDIT_DROPDOWN_BASE_EXTRA_H: i32 = 100;
 const EDIT_DROPDOWN_ROW_H: i32 = 30;
 const EDIT_DROPDOWN_SET_BAR_H: i32 = 34;
 const LOOPER_DROPDOWN_EXTRA_H: i32 = 234;
-const TUNER_DROPDOWN_EXTRA_H: i32 = 190;
+const TUNER_DROPDOWN_EXTRA_H: i32 = 252;
 const COMPACT_WIDTH_THRESHOLD: i32 = 680;
 const PLAYER_CARD_MAX_WIDTH: i32 = 780;
 
@@ -442,6 +442,7 @@ pub struct App {
     tuner_active: bool,
     tuner_level: f32,
     tuner_error: Option<String>,
+    tuner_detector: crate::retune::TuningDetector,
 
     // Unified playback runtime owning state, Speed Ramp, and all 6 audio engines.
     playback: AppPlaybackRuntime,
