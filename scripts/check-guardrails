@@ -44,6 +44,7 @@ import ast
 import pathlib
 import re
 import sys
+from typing import NamedTuple
 
 root = pathlib.Path(sys.argv[1]).resolve()
 modules = sys.argv[2:]
@@ -619,13 +620,26 @@ def _find_matching_delimiter(src: str, open_idx: int, open_ch: str, close_ch: st
     return j
 
 
-def strip_cfg_test_items(source: str) -> str:
-    """Replace each `#[cfg(test)]`-annotated item with spaces, preserving newlines."""
+def _blank_spans(source: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return source
     chars = list(source)
+    for start, end in spans:
+        for k in range(start, end):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def _find_cfg_item_spans(
+    source: str, pattern: re.Pattern[str], *, allow_field: bool = False
+) -> list[tuple[int, int]]:
+    """Return `(start, end)` byte spans for items (or optionally struct fields) matching `pattern`."""
+    spans: list[tuple[int, int]] = []
     n = len(source)
     pos = 0
     while True:
-        match = CFG_TEST_RE.search(source, pos)
+        match = pattern.search(source, pos)
         if not match:
             break
         start = match.start()
@@ -638,8 +652,8 @@ def strip_cfg_test_items(source: str) -> str:
                 i = _find_matching_delimiter(source, i + 1, "[", "]")
             else:
                 break
-        # Check if this #[cfg(test)] annotates a struct field / struct-literal field (`ident: ...`).
-        is_field = bool(
+        # Check if this attribute annotates a struct field / struct-literal field (`ident: ...`).
+        is_field = allow_field and bool(
             re.match(
                 r"(?:pub(?:\s*\([^)]*\))?\s+)?[A-Za-z_][A-Za-z0-9_]*\s*:",
                 source[i:],
@@ -675,11 +689,14 @@ def strip_cfg_test_items(source: str) -> str:
                 i += 1
                 break
             i += 1
-        for k in range(start, min(i, n)):
-            if chars[k] != "\n":
-                chars[k] = " "
+        spans.append((start, min(i, n)))
         pos = i
-    return "".join(chars)
+    return spans
+
+
+def strip_cfg_test_items(source: str) -> str:
+    """Replace each `#[cfg(test)]`-annotated item with spaces, preserving newlines."""
+    return _blank_spans(source, _find_cfg_item_spans(source, CFG_TEST_RE, allow_field=True))
 
 
 def extract_rust_string_literals(source: str):
@@ -778,6 +795,14 @@ def _parse_call_args(src: str, open_paren_idx: int) -> list[tuple[int, str]]:
     end_idx = _find_matching_delimiter(src, open_paren_idx, "(", ")")
     inner_end = end_idx - 1
     args: list[tuple[int, str]] = []
+
+    def _append_arg(start: int, end: int) -> None:
+        raw_seg = src[start:end]
+        lead = len(raw_seg) - len(raw_seg.lstrip())
+        stripped = raw_seg.strip()
+        if stripped:
+            args.append((start + lead, stripped))
+
     paren_depth = 0
     bracket_depth = 0
     brace_depth = 0
@@ -802,18 +827,10 @@ def _parse_call_args(src: str, open_paren_idx: int) -> list[tuple[int, str]]:
         elif ch == "}":
             brace_depth = max(0, brace_depth - 1)
         elif ch == "," and paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
-            raw_seg = src[seg_start:i]
-            lead = len(raw_seg) - len(raw_seg.lstrip())
-            stripped = raw_seg.strip()
-            if stripped:
-                args.append((seg_start + lead, stripped))
+            _append_arg(seg_start, i)
             seg_start = i + 1
         i += 1
-    raw_seg = src[seg_start:inner_end]
-    lead = len(raw_seg) - len(raw_seg.lstrip())
-    stripped = raw_seg.strip()
-    if stripped:
-        args.append((seg_start + lead, stripped))
+    _append_arg(seg_start, inner_end)
     return args
 
 
@@ -846,6 +863,14 @@ def _is_free_call(src: str, match_start: int) -> bool:
     return True
 
 
+def _iter_free_call_args(prod_src: str, pattern: re.Pattern[str]):
+    """Yield parsed `(start_offset, stripped_text)` arg lists for free calls matching `pattern`."""
+    for match in pattern.finditer(prod_src):
+        if not _is_free_call(prod_src, match.start()):
+            continue
+        yield _parse_call_args(prod_src, match.end() - 1)
+
+
 def check_ui_copy_limits(repo_root: pathlib.Path, out_errors: list[str]) -> None:
     ui_dir = repo_root / "src/ui"
     if not ui_dir.is_dir():
@@ -856,10 +881,7 @@ def check_ui_copy_limits(repo_root: pathlib.Path, out_errors: list[str]) -> None
         no_comments = strip_rust_comments(raw, mask_literals=False)
         prod_src = strip_cfg_test_items(no_comments)
 
-        for match in SWITCH_ROW_CALL_RE.finditer(prod_src):
-            if not _is_free_call(prod_src, match.start()):
-                continue
-            args = _parse_call_args(prod_src, match.end() - 1)
+        for args in _iter_free_call_args(prod_src, SWITCH_ROW_CALL_RE):
             if not args:
                 continue
             arg_start, arg_text = args[0]
@@ -874,10 +896,7 @@ def check_ui_copy_limits(repo_root: pathlib.Path, out_errors: list[str]) -> None
                     f"(max {MAX_SWITCH_ROW_WORDS})"
                 )
 
-        for match in ACTION_BTN_CALL_RE.finditer(prod_src):
-            if not _is_free_call(prod_src, match.start()):
-                continue
-            args = _parse_call_args(prod_src, match.end() - 1)
+        for args in _iter_free_call_args(prod_src, ACTION_BTN_CALL_RE):
             if len(args) < 3:
                 continue
             vm = ACTION_BTN_VARIANT_RE.search(args[2][1])
@@ -1116,6 +1135,25 @@ def _parse_run_rs_capture_arms(run_rs_path: pathlib.Path) -> tuple[list[list[str
     body = src[open_brace + 1 : end_brace]
     arms: list[list[str]] = []
     n = len(body)
+
+    def _scan_to_terminator(start: int, terminator: str) -> int:
+        depth = 0
+        j = start
+        while j < n:
+            sk = skip_rust_literal(body, j)
+            if sk > j:
+                j = sk
+                continue
+            ch = body[j]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0 and body.startswith(terminator, j):
+                return j
+            j += 1
+        return -1
+
     i = 0
     while i < n:
         # Skip whitespace and commas between arms
@@ -1125,22 +1163,7 @@ def _parse_run_rs_capture_arms(run_rs_path: pathlib.Path) -> tuple[list[list[str
             break
         # Read pattern up to top-level '=>'
         pat_start = i
-        depth = 0
-        arrow_pos = -1
-        while i < n:
-            sk = skip_rust_literal(body, i)
-            if sk > i:
-                i = sk
-                continue
-            ch = body[i]
-            if ch in "([{":
-                depth += 1
-            elif ch in ")]}":
-                depth = max(0, depth - 1)
-            elif depth == 0 and body.startswith("=>", i):
-                arrow_pos = i
-                break
-            i += 1
+        arrow_pos = _scan_to_terminator(i, "=>")
         if arrow_pos < 0:
             break
         pattern = body[pat_start:arrow_pos].strip()
@@ -1155,21 +1178,8 @@ def _parse_run_rs_capture_arms(run_rs_path: pathlib.Path) -> tuple[list[list[str
         if i < n and body[i] == "{":
             i = _find_matching_delimiter(body, i, "{", "}")
         else:
-            depth = 0
-            while i < n:
-                sk = skip_rust_literal(body, i)
-                if sk > i:
-                    i = sk
-                    continue
-                ch = body[i]
-                if ch in "([{":
-                    depth += 1
-                elif ch in ")]}":
-                    depth = max(0, depth - 1)
-                elif depth == 0 and ch == ",":
-                    i += 1
-                    break
-                i += 1
+            comma_pos = _scan_to_terminator(i, ",")
+            i = comma_pos + 1 if comma_pos >= 0 else n
     if not arms:
         return [], "src/ui/run.rs: no --capture-open match arms found"
     return arms, None
@@ -1234,61 +1244,12 @@ ALLOW_DEAD_CODE_ATTR_RE = re.compile(
 )
 
 
-def _find_cfg_unix_spans(source: str) -> list[tuple[int, int]]:
-    """Return `(start, end)` byte spans for `#[cfg(unix)]`-annotated items or blocks."""
-    spans: list[tuple[int, int]] = []
-    n = len(source)
-    pos = 0
-    while True:
-        match = CFG_UNIX_RE.search(source, pos)
-        if not match:
-            break
-        start = match.start()
-        i = match.end()
-        while i < n:
-            while i < n and source[i].isspace():
-                i += 1
-            if source.startswith("#[", i):
-                i = _find_matching_delimiter(source, i + 1, "[", "]")
-            else:
-                break
-        brace_depth = 0
-        paren_depth = 0
-        while i < n:
-            sk = skip_rust_literal(source, i)
-            if sk > i:
-                i = sk
-                continue
-            ch = source[i]
-            if ch == "(":
-                paren_depth += 1
-            elif ch == ")":
-                paren_depth = max(0, paren_depth - 1)
-            elif ch == "{":
-                brace_depth += 1
-            elif ch == "}":
-                brace_depth -= 1
-                if brace_depth <= 0 and paren_depth == 0:
-                    i += 1
-                    break
-            elif ch == ";" and brace_depth == 0 and paren_depth == 0:
-                i += 1
-                break
-            i += 1
-        spans.append((start, min(i, n)))
-        pos = i
-    return spans
-
-
-def _blank_spans(source: str, spans: list[tuple[int, int]]) -> str:
-    if not spans:
-        return source
-    chars = list(source)
-    for start, end in spans:
-        for k in range(start, end):
-            if chars[k] != "\n":
-                chars[k] = " "
-    return "".join(chars)
+class _FileScanInfo(NamedTuple):
+    rel: str
+    prod: str
+    non_unix: str
+    unix_spans: list[tuple[int, int]]
+    allows_dead: bool
 
 
 def _preceding_outer_attrs(source: str, pos: int) -> str:
@@ -1331,43 +1292,43 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
     src_dir = repo_root / "src"
     if not src_dir.is_dir():
         return
-    file_info: list[tuple[str, str, str, list[tuple[int, int]], bool]] = []
+    file_info: list[_FileScanInfo] = []
     for path in sorted(src_dir.rglob("*.rs")):
         rel = path.relative_to(repo_root).as_posix()
         raw = path.read_text(encoding="utf-8")
         masked = strip_rust_comments(raw, mask_literals=True)
         prod = strip_cfg_test_items(masked)
-        unix_spans = _find_cfg_unix_spans(prod)
+        unix_spans = _find_cfg_item_spans(prod, CFG_UNIX_RE)
         non_unix = _blank_spans(prod, unix_spans)
         allows_dead = bool(MODULE_ALLOW_DEAD_CODE_RE.search(prod))
-        file_info.append((rel, prod, non_unix, unix_spans, allows_dead))
+        file_info.append(_FileScanInfo(rel, prod, non_unix, unix_spans, allows_dead))
 
-    for rel, prod, non_unix, unix_spans, allows_dead in file_info:
-        if allows_dead or not unix_spans:
+    for info in file_info:
+        if info.allows_dead or not info.unix_spans:
             continue
-        unix_text = "\n".join(prod[s:e] for s, e in unix_spans)
-        for match in FN_DEF_RE.finditer(non_unix):
+        unix_text = "\n".join(info.prod[s:e] for s, e in info.unix_spans)
+        for match in FN_DEF_RE.finditer(info.non_unix):
             name = match.group(1)
             if name == "main":
                 continue
-            attrs = _preceding_outer_attrs(non_unix, match.start())
+            attrs = _preceding_outer_attrs(info.non_unix, match.start())
             if _has_cfg_gate_attr(attrs):
                 continue
             name_re = re.compile(r"\b" + re.escape(name) + r"\b")
             if not name_re.search(unix_text):
                 continue
-            other_in_file = non_unix[: match.start()] + non_unix[match.end() :]
+            other_in_file = info.non_unix[: match.start()] + info.non_unix[match.end() :]
             if name_re.search(other_in_file):
                 continue
             if any(
-                name_re.search(other_non_unix)
-                for other_rel, _p, other_non_unix, _u, _a in file_info
-                if other_rel != rel
+                name_re.search(other.non_unix)
+                for other in file_info
+                if other.rel != info.rel
             ):
                 continue
-            line_no = non_unix.count("\n", 0, match.start(1)) + 1
+            line_no = info.non_unix.count("\n", 0, match.start(1)) + 1
             out_errors.append(
-                f"{rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
+                f"{info.rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
                 f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
             )
 

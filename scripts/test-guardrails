@@ -1776,6 +1776,51 @@ cfg_unix_cross_out="$("$CHECK_GUARDRAILS" "$cfg_unix_cross_file_repo" 2>&1)" \
   || fail "cfg(unix) cross-file positive fixture failed: $cfg_unix_cross_out"
 echo "PASS: cfg(unix) dead-code guardrail cross-file positive fixture"
 
+# Test 19b: #[cfg(test)]-annotated struct/literal field is stripped without swallowing following items
+cfg_test_field_repo="$TMPDIR_ROOT/cfg-test-field"
+make_valid_repo "$cfg_test_field_repo"
+cat >"$cfg_test_field_repo/src/platform_field.rs" <<'EOF'
+pub struct Device {
+    #[cfg(test)]
+    test_only_field: u32,
+    pub active: u32,
+}
+
+pub fn used_after_cfg_test_field() -> u32 {
+    1
+}
+
+pub fn test_only_helper() -> u32 {
+    2
+}
+
+pub fn build_device() -> Device {
+    Device {
+        #[cfg(test)]
+        test_only_field: test_only_helper(),
+        active: used_after_cfg_test_field(),
+    }
+}
+
+pub fn read_hardware() -> u32 {
+    #[cfg(unix)]
+    {
+        used_after_cfg_test_field() + test_only_helper()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+EOF
+out="$(run_expect_fail "cfg(test) struct field stripping" "$CHECK_GUARDRAILS" "$cfg_test_field_repo")"
+assert_contains "$out" "src/platform_field.rs:11:" "cfg(test) struct field stripping"
+assert_contains "$out" "test_only_helper" "cfg(test) struct field stripping"
+if [[ "$out" == *"used_after_cfg_test_field"* ]]; then
+  fail "cfg(test) struct field stripping: production field after #[cfg(test)] field was swallowed, got: $out"
+fi
+echo "PASS: cfg(test) struct/literal field stripped without swallowing following production code"
+
 # Test 20: UI copy-length guardrails (switch_row <= 5 words, action_btn Action/Ghost/Danger <= 16 chars)
 copy_ok_repo="$TMPDIR_ROOT/ui-copy-ok"
 make_valid_repo "$copy_ok_repo"
