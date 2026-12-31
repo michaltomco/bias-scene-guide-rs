@@ -636,23 +636,18 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             }
         }
         OverlayId::InstrumentCalibration => {
-            let (sheet_opt, enforce_ch) = {
+            let (sheet_opt, should_enforce) = {
                 let a = app.borrow();
-                let enforce_ch = if a.inst_detect.focusrite_auto_inst_air && !a.capture_mode {
-                    Some(a.inst_detect.active_channel(&a.rec_input_port))
-                } else {
-                    None
-                };
-                (a.inst_detect.cal_sheet.clone(), enforce_ch)
+                (a.inst_detect.cal_sheet.clone(), !a.capture_mode)
             };
             if let Some(sheet) = sheet_opt {
                 sheet.root.set_visible(true);
             }
-            if let Some(ch) = enforce_ch {
+            if should_enforce {
                 app.borrow()
                     .inst_detect
-                    .focusrite_worker
-                    .request_enforce(ch);
+                    .detector
+                    .request_focusrite_enforce_if_auto();
             }
             refresh_instrument_detection_ui(app);
         }
