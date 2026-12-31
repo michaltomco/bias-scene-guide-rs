@@ -61,7 +61,6 @@ pub enum StemEvent {
         ok: bool,
         cancelled: bool,
         message: String,
-        #[allow(dead_code)] // Consumed by Song Bundle post-separation UI (#187).
         export_path: Option<PathBuf>,
         export_warning: Option<String>,
     },

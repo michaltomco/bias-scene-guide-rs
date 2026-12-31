@@ -949,6 +949,32 @@ pub fn run(
     if let Some(surface) = capture.open_surface.as_deref() {
         match surface {
             "songs" => set_songs_open(&app, true),
+            "songs-export" => {
+                let target = {
+                    let a = app.borrow();
+                    if let Some(song) = a.setup_session.song() {
+                        Some((song.slug.clone(), song.title.clone()))
+                    } else {
+                        let all_p = BiasLibrary::global().list_presets();
+                        a.catalog
+                            .list_playable_songs(&all_p)
+                            .into_iter()
+                            .next()
+                            .map(|s| (s.slug, s.title))
+                    }
+                };
+                if let Some((ref slug, _)) = target {
+                    app.borrow_mut().songs_expand = Some(slug.clone());
+                }
+                set_songs_open(&app, true);
+                if let Some((slug, title)) = target {
+                    let app_sub = app.clone();
+                    glib::idle_add_local_once(move || {
+                        songs_dialog::open_export_bundle_view(&app_sub, &slug, &title);
+                    });
+                }
+            }
+            "separate" => open_stem_dialog(&app, None),
             "settings" | "app-settings" => set_app_settings_open(&app, true),
             "sound" | "transpose" => set_toolbar_dropdown_open(&app, OverlayId::Sound, true),
             "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, OverlayId::AudioMix, true),

@@ -1365,7 +1365,6 @@ pub fn inspect_bundle(source_path: &Path, songs_dir: &Path) -> Result<ImportPrev
 }
 
 /// Inspects and validates a Song Bundle using an existing [`SongCatalog`] handle.
-#[allow(dead_code)] // Consumed by Song Bundle import UI conflict checks (#187).
 pub fn inspect_bundle_with_catalog(
     source_path: &Path,
     songs_dir: &Path,
