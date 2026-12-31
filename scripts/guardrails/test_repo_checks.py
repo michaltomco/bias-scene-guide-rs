@@ -1,0 +1,172 @@
+"""Tests for CLI entrypoint, doc pointers, stems/ Python, and capture-surface parity."""
+
+from __future__ import annotations
+
+import pathlib
+import unittest
+
+from guardrails.test_support import (
+    CHECK_GUARDRAILS,
+    TempRepoTestCase,
+    run_cmd,
+    write_file,
+)
+
+
+class TestRepoChecks(TempRepoTestCase):
+    def _write_capture_surface_fixture(
+        self, repo: pathlib.Path, help_surfaces: str, match_arms: str
+    ) -> None:
+        write_file(
+            repo / "scripts/capture-ui",
+            f"""#!/usr/bin/env bash
+usage() {{
+  cat <<'USAGE'
+Usage: ./scripts/capture-ui [OPTIONS]
+  --surface, --surfaces <list>      Surface(s), repeated or comma-separated (use none/main
+                                    for the default main window; {help_surfaces})
+  --tabs-collapsed                  Collapse the Tabs drawer
+USAGE
+}}
+""",
+        )
+        write_file(
+            repo / "src/ui/run.rs",
+            f"""fn run(capture: CaptureOptions) {{
+    if let Some(surface) = capture.open_surface.as_deref() {{
+        match surface {{
+{match_arms}
+            _ => {{}}
+        }}
+    }}
+}}
+""",
+        )
+
+    def test_live_repo_cli_passes(self) -> None:
+        proc = run_cmd([CHECK_GUARDRAILS])
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(proc.stdout + proc.stderr, "")
+
+    def test_list_pure_domain_modules_is_deterministic(self) -> None:
+        first = run_cmd([CHECK_GUARDRAILS, "--list-pure-domain-modules"])
+        second = run_cmd([CHECK_GUARDRAILS, "--list-pure-domain-modules"])
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertTrue(first.stdout.strip())
+        self.assertEqual(first.stdout, second.stdout)
+
+    def test_invalid_target_root_exits_nonzero(self) -> None:
+        missing = self.tmpdir / "does-not-exist"
+        proc = run_cmd([CHECK_GUARDRAILS, missing])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("target root does not exist", proc.stderr)
+
+    def test_doc_pointers_valid_and_dead(self) -> None:
+        ok_repo = self.make_repo("doc-ok")
+        self.assert_checks_pass(ok_repo)
+
+        bad_repo = self.make_repo("doc-bad")
+        agents = bad_repo / "AGENTS.md"
+        write_file(agents, agents.read_text(encoding="utf-8") + "\nSee `docs/ui-map.md` for layout.\n")
+        self.assert_checks_fail(bad_repo, "docs/ui-map.md")
+
+    def test_stems_python_syntax_and_zero_torch(self) -> None:
+        ok_repo = self.make_repo("stems-ok")
+        write_file(ok_repo / "stems/__pycache__/ignored.py", "def broken(\n")
+        write_file(
+            ok_repo / "stems/dsp.py",
+            '''"""Pure DSP module mentioning torch, audio_separator, and msst_runner in docstrings."""
+# import torch
+# from audio_separator.separator import Separator
+# import msst_runner
+MSG = "Zero torch / audio_separator / msst_runner imports"
+''',
+        )
+        self.assert_checks_pass(ok_repo)
+
+        syntax_repo = self.make_repo("stems-syntax-bad")
+        write_file(syntax_repo / "stems/broken.py", "def ok():\n    return (1 + 2\n")
+        self.assert_checks_fail(syntax_repo, "stems/broken.py:2:", "Python syntax error")
+
+        import_repo = self.make_repo("stems-import-bad")
+        write_file(
+            import_repo / "stems/dsp.py",
+            """import torch
+
+def lazy():
+    from audio_separator.separator import Separator
+    from . import msst_runner
+    return Separator, msst_runner
+""",
+        )
+        self.assert_checks_fail(
+            import_repo,
+            "stems/dsp.py:1:",
+            "forbidden import 'torch'",
+            "stems/dsp.py:4:",
+            "forbidden import 'audio_separator'",
+            "stems/dsp.py:5:",
+            "forbidden import 'msst_runner'",
+        )
+
+    def test_capture_surface_parity(self) -> None:
+        ok_repo = self.make_repo("cap-surface-ok")
+        self._write_capture_surface_fixture(
+            ok_repo,
+            "songs, separate, settings",
+            """            "songs" => open_songs(),
+            "separate" | "stem-dialog" => open_stem(),
+            "settings" | "app-settings" => {
+                match flag {
+                    true => open_a(),
+                    false => open_b(),
+                }
+            }""",
+        )
+        self.assert_checks_pass(ok_repo)
+
+        alias_repo = self.make_repo("cap-surface-alias")
+        self._write_capture_surface_fixture(
+            alias_repo,
+            "songs, separate, stem-dialog",
+            """            "songs" => open_songs(),
+            "separate" | "stem-dialog" => open_stem(),""",
+        )
+        self.assert_checks_pass(alias_repo)
+
+        missing_repo = self.make_repo("cap-surface-missing")
+        self._write_capture_surface_fixture(
+            missing_repo,
+            "songs",
+            """            "songs" => open_songs(),
+            "instrument-detection" => open_detect(),""",
+        )
+        self.assert_checks_fail(missing_repo, "instrument-detection", "missing")
+
+        stale_repo = self.make_repo("cap-surface-stale")
+        self._write_capture_surface_fixture(
+            stale_repo,
+            "songs, ghost-surface",
+            '            "songs" => open_songs(),',
+        )
+        self.assert_checks_fail(stale_repo, "ghost-surface", "stale")
+
+        one_file_repo = self.make_repo("cap-surface-one-file")
+        write_file(
+            one_file_repo / "src/ui/run.rs",
+            """fn run(capture: CaptureOptions) {
+    if let Some(surface) = capture.open_surface.as_deref() {
+        match surface {
+            "songs" => open_songs(),
+            _ => {}
+        }
+    }
+}
+""",
+        )
+        self.assert_checks_fail(one_file_repo, "scripts/capture-ui")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -18,3 +18,5 @@ thumbnail.png
 *.gpx
 stems/__pycache__/
 stems/*.pyc
+scripts/**/__pycache__/
+scripts/**/*.pyc
