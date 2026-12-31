@@ -10,6 +10,15 @@ Read this guide before modifying `src/ui/`, `src/icons.rs`, `src/theme.rs`, or `
 - `src/toolbar_dropdowns.rs` — overlay state machine, alignment & policy
 - `docs/adr/0007-ui-design-system-and-agent-enforcement.md` — architecture & enforcement decision record
 
+## Adding a floating toolbar popover
+
+Floating toolbar popovers are auto-mounted by shell construction rather than at their builder call site:
+
+1. Register the `OverlayId` variant in `OverlayId::TOOLBAR_POPOVERS` in `src/toolbar_dropdowns.rs` (with its `OverlaySpec` entry).
+2. Return `(anchor, drawer)` from `toolbar_dropdown_widgets` in `src/ui/dropdowns.rs`.
+3. Store the constructed popover handle on `App` (e.g. `a.inst_detect.popover = Some(frame.root.clone())`) and call `wire_toolbar_dropdown_motion`; have the builder return `()` instead of an unused handle.
+4. Rely on the central `for &dd in OverlayId::TOOLBAR_POPOVERS` loop in `src/ui/mod.rs` to call `configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align)` (and mount `OverlayTier::Tier2Sheet` overlays directly). Floating child menus in `OverlayId::SUBMENUS` mount in the loop immediately after so they stack above parent popovers.
+
 ## Floating toolbar dropdown alignment
 
 - **Left-side toolbar dropdowns** MUST align their **left edge** to the anchor button's left edge (`DropdownAlign::Start`, GTK `Align::Start` + `margin_start`) and expand rightward.
@@ -44,3 +53,4 @@ Run `./scripts/capture-ui` and visually inspect the generated PNGs in `target/ui
 - Use full-window wide (`1260×780`) + compact (`560×720`) captures for layout, toolbar, or overlay changes.
 - Batch multiple themes or surfaces in a single invocation (e.g. `--theme dark,light --surface main,looper`) so the binary builds once, and pass `--no-build` when reusing an already-built binary.
 - Use `--dry-run` to inspect resolved paths and capture targets without launching a compositor or compiling.
+- Guard startup background worker seeds and main-thread channel drains on `!capture_mode` so live worker events never overwrite seeded capture state.

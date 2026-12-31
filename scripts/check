@@ -52,6 +52,7 @@ SHELLCHECK_SCRIPTS=(
   scripts/cargo-env.sh
   scripts/check-guardrails
   scripts/test-guardrails
+  .githooks/pre-commit
 )
 
 run_shellcheck() {
@@ -72,6 +73,13 @@ fi
 
 if [[ "${1:-}" == "--check" ]]; then
   exec cargo check --locked --all-targets
+fi
+
+if [[ "${1:-}" == "--fast" ]]; then
+  cargo fmt --check
+  ./scripts/check-guardrails
+  cargo clippy --locked --all-targets -- -D warnings
+  exit 0
 fi
 
 resolve_stems_python() {

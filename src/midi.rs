@@ -348,6 +348,7 @@ pub fn send_scene_midi(scene_num: i32) {
     MidiSwitcher::global().send_scene(scene_num);
 }
 
+#[cfg(any(unix, test))]
 pub fn parse_aseqdump_cc_line(line: &str) -> Option<(u8, u8)> {
     if !line.contains("Control change") {
         return None;

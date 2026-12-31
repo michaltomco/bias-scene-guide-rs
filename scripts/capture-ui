@@ -34,9 +34,12 @@ Tier 2 (full-window captures, default):
   --size, --sizes <list>            Window size(s) WxH, repeated or comma-separated
                                     (default: 1260x780,560x720)
   --surface, --surfaces <list>      Surface(s), repeated or comma-separated (use none/main
-                                    for the default main window; songs, settings, sound,
-                                    transpose, bias, metronome, tuner, edit, looper,
-                                    practice, practice-hub, recall)
+                                    for the default main window; songs, songs-export,
+                                    separate, settings, sound, mix, tabs, tabs-empty, bias,
+                                    bias-presets, tabs-parts, tabs-retune, metronome, tuner,
+                                    tuner-presets, tuner-detected, edit, looper, practice,
+                                    practice-hub, recall, instrument-detection,
+                                    instrument-calibration, rec)
   --tabs-collapsed                  Collapse the Tabs drawer
   --no-build                        Reuse an already-built binary without running cargo build
   --out <dir>                       Output directory (default: target/ui-snapshots)

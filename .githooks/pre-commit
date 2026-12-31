@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged="$(git diff --cached --name-only)"
+while IFS= read -r path; do
+  case "$path" in
+    GLOSSARY.md | src/ui/*)
+      exec "$(git rev-parse --show-toplevel)/scripts/check-guardrails"
+      ;;
+  esac
+done <<<"$staged"
