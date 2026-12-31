@@ -1351,9 +1351,11 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
         {
             snap.playhead_s = snap.trim_start_s;
         }
-        stage_audition_from_snapshot(&mut a);
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition);
-        if let Some(seq) = a.playback.engines_mut().recall_audition.take_last_seq() {
+        let Some(req) = build_audition_request(&a) else {
+            return;
+        };
+        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition(req));
+        if let Some(seq) = outcome.recall_seq {
             a.recall.audition_active_seq = Some(seq);
         }
         let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
@@ -1367,10 +1369,8 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
     refresh_recall_ui(&app.borrow());
 }
 
-fn stage_audition_from_snapshot(a: &mut App) {
-    let Some(snap) = a.recall.snapshot.as_ref() else {
-        return;
-    };
+fn build_audition_request(a: &App) -> Option<crate::playback_coordinator::RecallAuditionRequest> {
+    let snap = a.recall.snapshot.as_ref()?;
     let samples = snap.samples.clone();
     let cursor_frame = (snap.playhead_s * SAMPLE_RATE as f64).round().max(0.0) as usize;
     let bounds_range = snap.trim_frame_range();
@@ -1378,20 +1378,17 @@ fn stage_audition_from_snapshot(a: &mut App) {
     let bounds = a.recall.audition_bounds.clone();
     *bounds.lock().unwrap() = bounds_range;
     let emit = a.recall.ui_emit.clone();
-    a.playback
-        .engines_mut()
-        .recall_audition
-        .stage_audition(PendingRecallAudition {
-            samples,
-            cursor_frame,
-            loop_flag,
-            bounds,
-            emit: Arc::new(move |ev| {
-                if let Some(ref e) = emit {
-                    e(RecallUiEvent::Audition(ev));
-                }
-            }),
-        });
+    Some(crate::playback_coordinator::RecallAuditionRequest {
+        samples,
+        cursor_frame,
+        loop_flag,
+        bounds,
+        emit: Arc::new(move |ev| {
+            if let Some(ref e) = emit {
+                e(RecallUiEvent::Audition(ev));
+            }
+        }),
+    })
 }
 
 fn start_recall_export(app: &Rc<RefCell<App>>) {
@@ -1805,10 +1802,12 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
         if restart_seek {
             let (deferred, err) = {
                 let mut a = app_e.borrow_mut();
-                stage_audition_from_snapshot(&mut a);
+                let Some(req) = build_audition_request(&a) else {
+                    return;
+                };
                 let outcome =
-                    dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition);
-                if let Some(seq) = a.playback.engines_mut().recall_audition.take_last_seq() {
+                    dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition(req));
+                if let Some(seq) = outcome.recall_seq {
                     a.recall.audition_active_seq = Some(seq);
                 }
                 let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);

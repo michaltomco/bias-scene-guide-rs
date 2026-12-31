@@ -251,6 +251,7 @@ pub fn run(
                 practice_audio_io.clone(),
             ),
             crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
+            audio_settings.clone(),
         ),
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io: practice_audio_io.clone(),
@@ -647,7 +648,6 @@ pub fn run(
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
-            a.play_metro_mut().stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
                 && let InstrumentAudioState::Available { id, .. } =
