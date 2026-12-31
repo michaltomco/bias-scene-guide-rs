@@ -2539,6 +2539,7 @@ mod tests {
         assert_eq!(stereo[stereo.len() - 2], 0.0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn compute_onset_envelope_falls_back_to_ffmpeg_for_non_flac() {
         let nanos = std::time::SystemTime::now()
@@ -2599,6 +2600,7 @@ sys.stdout.buffer.flush()
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn compute_onset_envelope_uses_claxon_fast_path_for_flac() {
         use flacenc::component::BitRepr;

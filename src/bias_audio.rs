@@ -72,6 +72,7 @@ pub fn sink_name_from_port(port: &str) -> &str {
     port.split_once(':').map(|(node, _)| node).unwrap_or(port)
 }
 
+#[cfg(unix)]
 pub fn query_default_sink() -> Option<String> {
     PlatformAudioIo::new().query_default_sink()
 }
@@ -81,6 +82,7 @@ pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
     PlatformAudioIo::new().list_sinks()
 }
 
+#[cfg(unix)]
 pub fn set_default_sink(sink_name: &str) -> Result<(), String> {
     PlatformAudioIo::new().set_default_sink(sink_name)
 }
@@ -852,11 +854,6 @@ pub fn forward_bias_output_change(sink: &str) -> bool {
     });
     let line = format!("{payload}\n");
     stream.write_all(line.as_bytes()).is_ok()
-}
-
-#[cfg(windows)]
-pub fn forward_bias_output_change(_sink: &str) -> bool {
-    false
 }
 
 #[cfg(unix)]
