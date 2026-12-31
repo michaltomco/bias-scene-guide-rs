@@ -536,8 +536,12 @@ pub fn parse_separate_cli_args(raw_args: &[String]) -> Result<SeparateCliArgs, S
         i += 1;
     }
 
-    if export_portable && !wants_help && slug.as_deref().is_none_or(|s| s.trim().is_empty()) {
-        return Err("--export-portable requires --slug <slug>.".to_string());
+    if export_portable && !wants_help {
+        let raw_slug = slug
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "--export-portable requires --slug <slug>.".to_string())?;
+        validate_slug(raw_slug)?;
     }
 
     Ok(SeparateCliArgs {
@@ -549,10 +553,12 @@ pub fn parse_separate_cli_args(raw_args: &[String]) -> Result<SeparateCliArgs, S
     })
 }
 
+const EXPORT_PROGRESS_START: f64 = 0.95;
+
 fn scale_separation_progress(fraction: f64, export_portable: bool) -> f64 {
     let clamped = fraction.clamp(0.0, 1.0);
     if export_portable {
-        clamped * 0.95
+        clamped * EXPORT_PROGRESS_START
     } else {
         clamped
     }
@@ -827,13 +833,15 @@ impl StemRunner {
                         );
                         if export_portable {
                             emit(StemEvent::Progress {
-                                fraction: 0.95,
+                                fraction: EXPORT_PROGRESS_START,
                                 stage: "Exporting Song Bundle...".to_string(),
                             });
                             let export_progress = |step: usize, total: usize, msg: &str| {
-                                let frac = 0.95 + 0.05 * (step as f64 / total.max(1) as f64);
+                                let frac = EXPORT_PROGRESS_START
+                                    + (1.0 - EXPORT_PROGRESS_START)
+                                        * (step as f64 / total.max(1) as f64);
                                 emit(StemEvent::Progress {
-                                    fraction: frac.clamp(0.95, 1.0),
+                                    fraction: frac.clamp(EXPORT_PROGRESS_START, 1.0),
                                     stage: msg.to_string(),
                                 });
                             };
@@ -1233,6 +1241,10 @@ mod tests {
             parse_separate_cli_args(&str_vec(&["--slug", "pneuma", "--portable-format"])).is_err()
         );
         assert!(parse_separate_cli_args(&str_vec(&["--export-portable"])).is_err());
+        assert!(
+            parse_separate_cli_args(&str_vec(&["--export-portable", "--slug", "Bad_Slug"]))
+                .is_err()
+        );
     }
 
     #[test]
