@@ -94,8 +94,16 @@ A self-assessed practice status attached to a **Loop** (`Not Started`, `In Progr
 _Avoid_: Skill level, progress status, rank
 
 **Re-Tuning**:
-A global physical string tuning (4–7 strings) set in the **Tuner** that persists across **Songs** and automatically recalculates string and fret positions on any loaded fretted **Part** whose original tuning differs (composing any active session **Transpose**) while leaving playback audio unshifted, distinct from **Transpose**.
+A global physical string tuning (4–7 strings) set in the **Tuner** that persists across **Songs** (remembered separately for `Bass` and `Guitar` when **Instrument Detection** is active) and automatically recalculates string and fret positions on any loaded fretted **Part** whose original tuning differs (composing any active session **Transpose**) while leaving playback audio unshifted, distinct from **Transpose**.
 _Avoid_: Tab transpose, part re-tuning, re-fingering, fret shift
+
+**Instrument Detection**:
+Continuous silent monitoring of the live dry instrument input against saved **Instrument Profiles** to identify whether `Bass`, `Guitar`, or `Unplugged` is connected and automatically align the active **Preset** or **Preset Set**, **Audio Mix**, **Tabs** **Part**, **Re-Tuning**, and **Lick** **Instrument**.
+_Avoid_: Auto-switch, cable detect, guitar detector, hum detector
+
+**Instrument Profile**:
+A machine-local set of calibrated silent input signatures for `Unplugged`, `Guitar`, or `Bass` used by **Instrument Detection** to identify the plugged-in **Instrument** without playing a note.
+_Avoid_: Noise profile, hum fingerprint, floor sample, input preset
 
 ### Recording
 
