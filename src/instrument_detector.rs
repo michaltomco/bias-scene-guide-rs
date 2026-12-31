@@ -482,6 +482,13 @@ mod tests {
         p
     }
 
+    fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !pred() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn detector_opens_no_stream_when_disabled_or_uncalibrated() {
         let fake = Arc::new(FakeAudioIo::new(BiasPortStatus::Unavailable));
@@ -513,6 +520,9 @@ mod tests {
         });
         let tuner_sub = hub.subscribe().expect("tuner shares dry hub");
         // Single underlying DI stream shared between detector and tuner.
+        wait_until(Duration::from_secs(2), || {
+            hub.subscriber_count() == 2 && fake.open_capture_count() == 1
+        });
         assert_eq!(fake.open_capture_count(), 1);
         assert_eq!(hub.subscriber_count(), 2);
 
@@ -539,7 +549,7 @@ mod tests {
 
         drop(tuner_sub);
         det.stop();
-        thread::sleep(Duration::from_millis(80));
+        wait_until(Duration::from_secs(2), || hub.subscriber_count() == 0);
         assert_eq!(hub.subscriber_count(), 0);
     }
 
@@ -548,14 +558,19 @@ mod tests {
         let fake = Arc::new(FakeAudioIo::new(BiasPortStatus::Unavailable));
         let port = Arc::new(Mutex::new("Scarlett:capture_MONO".to_string()));
         let hub = DryDiHub::with_poll_interval(fake.clone(), 768, port, Duration::from_millis(20));
-        let det = InstrumentDetector::new(hub, false, InstrumentProfiles::default(), |_| {});
+        let det =
+            InstrumentDetector::new(hub.clone(), false, InstrumentProfiles::default(), |_| {});
 
         // Noisy take should fail quiet gate.
         let (tx_bad, rx_bad) = mpsc::channel();
         let _h_bad = det.start_calibration_take(move |ev| {
             let _ = tx_bad.send(ev);
         });
-        thread::sleep(Duration::from_millis(30));
+        wait_until(Duration::from_secs(2), || {
+            hub.subscriber_count() == 1 && fake.open_capture_count() == 1
+        });
+        assert_eq!(hub.subscriber_count(), 1);
+        assert_eq!(fake.open_capture_count(), 1);
         let mut loud = synth_guitar(CALIBRATION_SAMPLES, 9);
         add_sine(&mut loud, 440.0, 0.25);
         for chunk in loud.chunks(8_192) {
@@ -578,7 +593,11 @@ mod tests {
         let _h_ok = det.start_calibration_take(move |ev| {
             let _ = tx_ok.send(ev);
         });
-        thread::sleep(Duration::from_millis(30));
+        wait_until(Duration::from_secs(2), || {
+            hub.subscriber_count() == 1 && fake.open_capture_count() == 2
+        });
+        assert_eq!(hub.subscriber_count(), 1);
+        assert_eq!(fake.open_capture_count(), 2);
         let quiet = synth_bass(CALIBRATION_SAMPLES, 11);
         for chunk in quiet.chunks(8_192) {
             fake.push_frames(chunk.to_vec());
