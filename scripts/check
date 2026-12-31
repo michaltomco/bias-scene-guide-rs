@@ -93,7 +93,7 @@ missing = []
 for mod in ("numpy", "scipy", "soundfile"):
     try:
         __import__(mod)
-    except Exception:
+    except ImportError:
         missing.append(mod)
 if missing:
     print(", ".join(missing))
