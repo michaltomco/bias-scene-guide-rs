@@ -18,7 +18,7 @@ For code review and standards audits, read `CODING_STANDARDS.md` (review-only ju
 
 ## Development
 
-- **Checks**: Use `./scripts/check --check` for fast typechecks, `./scripts/check --test <filter>` for targeted Rust TDD runs, `./scripts/check --stems-test [filter]` for `stems/` Python tests (prefers `~/.local/share/bias-stems/.venv/bin/python`), and `./scripts/check` (or `--fix-fmt`) before pushing (fresh clones: `git config core.hooksPath .githooks`).
+- **Checks**: Use `./scripts/check --check` for fast typechecks, `./scripts/check --fast` for rapid Rust inner-loop verification (`fmt --check`, `check-guardrails`, and locked `clippy -D warnings`), `./scripts/check --test <filter>` for targeted Rust TDD runs, `./scripts/check --stems-test [filter]` for `stems/` Python tests (prefers `~/.local/share/bias-stems/.venv/bin/python`), and `./scripts/check` (or `--fix-fmt`) for the full check suite. `.githooks/pre-push` automatically runs the full check suite on push (fresh clones: `git config core.hooksPath .githooks`).
 
 ## UI Design System & Guardrails
 
