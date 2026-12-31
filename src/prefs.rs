@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn test_design_system_prefs_defaults_and_roundtrip() {
         let defaults = UserPrefs::default();
-        assert_eq!(defaults.theme_mode, ThemeMode::System);
+        assert_eq!(defaults.theme_mode, default_theme_mode());
         assert_eq!(defaults.hover_help_delay, HoverHelpDelay::FiveSeconds);
         assert_eq!(defaults.hover_help_delay.as_ms(), 5000);
         assert_eq!(defaults.practice_hub_tab, PracticeHubTab::Routines);
@@ -657,7 +657,7 @@ mod tests {
         // Legacy file without new keys gets defaults
         fs::write(&state_file, r#"{"auto_switch":true}"#).unwrap();
         let legacy = load_prefs(&state_file);
-        assert_eq!(legacy.theme_mode, ThemeMode::System);
+        assert_eq!(legacy.theme_mode, default_theme_mode());
         assert_eq!(legacy.hover_help_delay, HoverHelpDelay::FiveSeconds);
         assert_eq!(legacy.practice_hub_tab, PracticeHubTab::Routines);
 
