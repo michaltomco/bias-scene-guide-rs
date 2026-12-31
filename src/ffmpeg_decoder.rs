@@ -16,6 +16,15 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 
+fn format_ffmpeg_exit_err(status: std::process::ExitStatus, stderr_text: &str) -> String {
+    let detail = stderr_text.trim();
+    if detail.is_empty() {
+        format!("ffmpeg exited with {status}")
+    } else {
+        format!("ffmpeg exited with {status}: {detail}")
+    }
+}
+
 fn path_ext_lower(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
@@ -101,12 +110,7 @@ impl FfmpegPcmStream {
                 .wait()
                 .map_err(|e| format!("ffmpeg wait failed: {e}"))?;
             if !status.success() {
-                let detail = stderr_text.trim();
-                return if detail.is_empty() {
-                    Err(format!("ffmpeg exited with {status}"))
-                } else {
-                    Err(format!("ffmpeg exited with {status}: {detail}"))
-                };
+                return Err(format_ffmpeg_exit_err(status, &stderr_text));
             }
         }
         Ok(())
@@ -448,10 +452,6 @@ impl BundleAudioTranscoder for FfmpegBundleTranscoder {
                     "aac",
                     "-b:a",
                     &format!("{kbps}k"),
-                    "-ar",
-                    "48000",
-                    "-ac",
-                    "2",
                     "-movflags",
                     "+faststart",
                 ]);
@@ -460,18 +460,7 @@ impl BundleAudioTranscoder for FfmpegBundleTranscoder {
                 let BundleBitrate::Kbps(kbps) = bitrate else {
                     return Err("Opus format requires a numeric kbps bitrate.".to_string());
                 };
-                cmd.args([
-                    "-c:a",
-                    "libopus",
-                    "-b:a",
-                    &format!("{kbps}k"),
-                    "-vbr",
-                    "on",
-                    "-ar",
-                    "48000",
-                    "-ac",
-                    "2",
-                ]);
+                cmd.args(["-c:a", "libopus", "-b:a", &format!("{kbps}k"), "-vbr", "on"]);
             }
             BundleFormat::Mp3 => {
                 cmd.args(["-c:a", "libmp3lame"]);
@@ -483,9 +472,9 @@ impl BundleAudioTranscoder for FfmpegBundleTranscoder {
                         cmd.args(["-b:a", &format!("{kbps}k")]);
                     }
                 }
-                cmd.args(["-ar", "48000", "-ac", "2"]);
             }
         }
+        cmd.args(["-ar", "48000", "-ac", "2"]);
 
         cmd.args([
             "-metadata",
@@ -508,12 +497,7 @@ impl BundleAudioTranscoder for FfmpegBundleTranscoder {
             .map_err(|e| format!("ffmpeg failed to launch: {e}"))?;
         if !out.status.success() {
             let detail = String::from_utf8_lossy(&out.stderr);
-            let trimmed = detail.trim();
-            return Err(if trimmed.is_empty() {
-                format!("ffmpeg exited with {}", out.status)
-            } else {
-                format!("ffmpeg exited with {}: {trimmed}", out.status)
-            });
+            return Err(format_ffmpeg_exit_err(out.status, &detail));
         }
         Ok(())
     }

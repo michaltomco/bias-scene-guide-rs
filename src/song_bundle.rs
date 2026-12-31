@@ -706,7 +706,13 @@ fn replace_dir_atomically(staged_dir: &Path, dest_dir: &Path) -> Result<(), Stri
         )
     })?;
     if let Err(e) = fs::rename(staged_dir, dest_dir) {
-        let _ = fs::rename(&backup, dest_dir);
+        if let Err(rb_err) = fs::rename(&backup, dest_dir) {
+            eprintln!(
+                "failed to restore backup '{}' to '{}' after rename error: {rb_err}",
+                backup.display(),
+                dest_dir.display()
+            );
+        }
         return Err(format!(
             "Failed to place Song Bundle folder at {}: {e}",
             dest_dir.display()
@@ -1007,6 +1013,28 @@ fn ordered_audio_mixes(
     out
 }
 
+fn record_bundle_mix_or_tab(
+    file_name: &str,
+    raw_ref: String,
+    mix_by_mode: &mut BTreeMap<String, (String, String)>,
+    tab_entry: &mut Option<(String, String)>,
+) -> Result<(), String> {
+    if let Some((mode, ext)) = classify_audio_mix_file(file_name) {
+        if let Some((prev_ext, _)) = mix_by_mode.insert(mode.clone(), (ext.clone(), raw_ref)) {
+            return Err(format!(
+                "Song Bundle contains duplicate Audio Mix entries for '{mode}' (.{prev_ext} and .{ext})."
+            ));
+        }
+    } else if let Some(tab_name) = classify_tab_file(file_name)
+        && let Some((prev_tab, _)) = tab_entry.replace((tab_name.clone(), raw_ref))
+    {
+        return Err(format!(
+            "Song Bundle contains duplicate Tabs files ('{prev_tab}' and '{tab_name}')."
+        ));
+    }
+    Ok(())
+}
+
 fn dir_has_any_lossless_mix(song_dir: &Path) -> bool {
     ALL_TRACK_MODES
         .iter()
@@ -1097,10 +1125,8 @@ fn inspect_zip_bundle(source_path: &Path) -> Result<ParsedBundle, String> {
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Failed to read song.json from zip: {e}"))?;
             song_json = Some(parse_and_validate_song_json(&buf)?);
-        } else if let Some((mode, ext)) = classify_audio_mix_file(file_name) {
-            mix_by_mode.insert(mode, (ext, raw_name));
-        } else if let Some(tab_name) = classify_tab_file(file_name) {
-            tab_entry = Some((tab_name, raw_name));
+        } else {
+            record_bundle_mix_or_tab(file_name, raw_name, &mut mix_by_mode, &mut tab_entry)?;
         }
     }
 
@@ -1218,10 +1244,13 @@ fn inspect_dir_bundle(source_path: &Path) -> Result<ParsedBundle, String> {
         if file_name == "song.json" {
             let buf = fs::read(&p).map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
             song_json = Some(parse_and_validate_song_json(&buf)?);
-        } else if let Some((mode, ext)) = classify_audio_mix_file(&file_name) {
-            mix_by_mode.insert(mode, (ext, file_name));
-        } else if let Some(tab_name) = classify_tab_file(&file_name) {
-            tab_entry = Some((tab_name, file_name));
+        } else {
+            record_bundle_mix_or_tab(
+                &file_name,
+                file_name.clone(),
+                &mut mix_by_mode,
+                &mut tab_entry,
+            )?;
         }
     }
 
@@ -1541,7 +1570,12 @@ pub fn import_bundle(
         })?;
         stage.disarm();
         if let Err(e) = catalog.upsert_imported_song(&portable_import) {
-            let _ = fs::remove_dir_all(&dest_dir);
+            if let Err(rm_err) = fs::remove_dir_all(&dest_dir) {
+                eprintln!(
+                    "failed to roll back installed Song Bundle directory '{}': {rm_err}",
+                    dest_dir.display()
+                );
+            }
             return Err(format!("Failed to update Song Catalog: {e}"));
         }
     } else {
@@ -1552,10 +1586,21 @@ pub fn import_bundle(
 
         let rollback = |backed_up: &[(PathBuf, PathBuf)], moved_in: &[PathBuf]| {
             for p in moved_in {
-                let _ = fs::remove_file(p);
+                if let Err(rm_err) = fs::remove_file(p) {
+                    eprintln!(
+                        "failed to remove staged file '{}' during import rollback: {rm_err}",
+                        p.display()
+                    );
+                }
             }
             for (orig, bak) in backed_up {
-                let _ = fs::rename(bak, orig);
+                if let Err(mv_err) = fs::rename(bak, orig) {
+                    eprintln!(
+                        "failed to restore backup '{}' to '{}' during import rollback: {mv_err}",
+                        bak.display(),
+                        orig.display()
+                    );
+                }
             }
         };
 
@@ -2147,6 +2192,30 @@ mod tests {
             inspect_bundle(&bad_schema, &songs_dir)
                 .unwrap_err()
                 .contains("schema_version")
+        );
+
+        let dup_mix = write_zip(
+            "dup-mix.zip",
+            &[("pneuma/full.m4a", b"ok"), ("pneuma/full.opus", b"dup")],
+        );
+        assert!(
+            inspect_bundle(&dup_mix, &songs_dir)
+                .unwrap_err()
+                .contains("duplicate Audio Mix")
+        );
+
+        let dup_tab = write_zip(
+            "dup-tab.zip",
+            &[
+                ("pneuma/full.m4a", b"ok"),
+                ("pneuma/tab.gp", b"a"),
+                ("pneuma/tab.gp5", b"b"),
+            ],
+        );
+        assert!(
+            inspect_bundle(&dup_tab, &songs_dir)
+                .unwrap_err()
+                .contains("duplicate Tabs")
         );
 
         let _ = fs::remove_dir_all(&dir);
