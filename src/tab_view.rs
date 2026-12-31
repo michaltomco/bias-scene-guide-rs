@@ -1,7 +1,9 @@
 use crate::gp_parser::{
-    PlaybackSlot, TabPart, locate_time, pick_slot_for_measure, transpose_tuning_labels,
+    PlaybackSlot, RetuneNoteStatus, TabPart, locate_time, pick_slot_for_measure,
+    transpose_tuning_labels,
 };
 use crate::metronome::metric_beats_per_bar;
+use crate::retune::format_note_with_octave;
 use crate::theme::{ThemeColor, ThemePalette};
 use crate::ui::kit::cairo_set_color;
 use gtk4::cairo::{
@@ -57,6 +59,34 @@ struct CellBox {
     row_idx: usize,
 }
 
+/// Visual **Re-Tuning** state supplied to [`TabCanvas`] for gutter coloring,
+/// cache invalidation, and Record Mode `effective_transpose_override = Some(0)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabRetuneVisualState {
+    pub active: bool,
+    pub target_tuning_midi: Vec<i32>,
+    pub fold_octaves: bool,
+    pub effective_transpose_override: Option<i32>,
+}
+
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn retune_state_hash(state: &TabRetuneVisualState, effective_transpose: i32) -> u64 {
+    let mut h = FNV_OFFSET;
+    h = fnv1a_update(h, &[state.active as u8, state.fold_octaves as u8]);
+    h = fnv1a_update(h, &effective_transpose.to_le_bytes());
+    for &m in &state.target_tuning_midi {
+        h = fnv1a_update(h, &m.to_le_bytes());
+    }
+    h
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RowSig {
     width: i32,
@@ -71,6 +101,8 @@ struct RowSig {
     active_loops_hash: u64,
     inactive_loops_hash: u64,
     transpose: i32,
+    retune_active: bool,
+    retune_hash: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,11 +140,13 @@ struct TabCanvasInner {
     active_loop_idx: Option<usize>,
     looper_enabled: bool,
     transpose: i32,
+    retune_state: TabRetuneVisualState,
     active_slot_idx: Option<usize>,
     active_frac: f64,
     active_visual_idx: Option<usize>,
     hover_visual_idx: Option<usize>,
     hover_beat: Option<usize>,
+    hover_note_diag: Option<(f64, f64, ThemeColor, String)>,
     auto_follow: bool,
     last_scrolled_row: Option<usize>,
     programmatic_scroll: bool,
@@ -480,6 +514,16 @@ fn draw_loop_repeat_signs(
     }
 }
 
+fn draw_rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI * 0.5, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, PI * 0.5);
+    cr.arc(x + r, y + h - r, r, PI * 0.5, PI);
+    cr.arc(x + r, y + r, r, PI, PI * 1.5);
+    cr.close_path();
+}
+
 #[allow(clippy::too_many_arguments)] // mechanical cairo fret-note drawing helper
 fn draw_fret_note(
     bg_cr: &Context,
@@ -554,15 +598,38 @@ fn draw_row_static(
     active_loop_mask: u32,
     loops: RowLoopView<'_>,
     transpose: i32,
+    retune_active: bool,
 ) {
     let first = &row[0];
     if is_fretted {
-        let labels = transpose_tuning_labels(part, transpose);
-        let col = if transpose != 0 {
-            pal.accent
+        let labels = if retune_active {
+            part.tuning_labels.clone()
+        } else {
+            transpose_tuning_labels(part, transpose)
+        };
+        let col = if retune_active {
+            pal.wave_cyan
+        } else if transpose != 0 {
+            pal.sem_amber
         } else {
             pal.tab_gutter
         };
+        if retune_active && transpose != 0 {
+            let tag = format!("Tr {transpose:+}");
+            draw_text(
+                cr,
+                layout,
+                &tag,
+                &fonts.tech,
+                PAD_X + TUNING_GUTTER - 3.0,
+                first.staff_y - 14.0,
+                pal.sem_amber,
+                1.0,
+                2,
+                None,
+                0.0,
+            );
+        }
         for s_idx in 0..line_count {
             let sy = first.staff_y + s_idx as f64 * spacing;
             if let Some(t_lbl) = labels.get(s_idx)
@@ -938,7 +1005,7 @@ fn draw_row_static(
                 } else {
                     pal.tab_fret_fg
                 };
-                let (tw_n, _) = draw_fret_note(
+                let (tw_n, th_n) = draw_fret_note(
                     cr,
                     fg_cr,
                     fg_layout,
@@ -953,6 +1020,89 @@ fn draw_row_static(
                 );
                 let half_n = tw_n as f64 / 2.0;
                 if is_fretted {
+                    match n.retune_status {
+                        RetuneNoteStatus::Normal => {}
+                        RetuneNoteStatus::OutOfRange => {
+                            let pw = (tw_n as f64 + 6.0).max(14.0);
+                            let ph = (th_n as f64 + 1.0).max(13.0);
+                            let px0 = nx - pw * 0.5;
+                            let py0 = ny - ph * 0.5;
+                            draw_rounded_rect(fg_cr, px0, py0, pw, ph, 4.0);
+                            cairo_set_color(fg_cr, pal.sem_red, 0.18);
+                            let _ = fg_cr.fill_preserve();
+                            cairo_set_color(fg_cr, pal.sem_red, 0.95);
+                            fg_cr.set_line_width(1.1);
+                            let _ = fg_cr.stroke();
+                            draw_text(
+                                fg_cr,
+                                fg_layout,
+                                "!",
+                                &fonts.tech,
+                                nx + pw * 0.5 + 1.0,
+                                ny - 4.0,
+                                pal.sem_red,
+                                1.0,
+                                0,
+                                None,
+                                0.0,
+                            );
+                        }
+                        RetuneNoteStatus::OctaveFolded(oct) => {
+                            let lav = pal.scenes[6];
+                            let pw = (tw_n as f64 + 6.0).max(14.0);
+                            let ph = (th_n as f64 + 1.0).max(13.0);
+                            let px0 = nx - pw * 0.5;
+                            let py0 = ny - ph * 0.5;
+                            draw_rounded_rect(fg_cr, px0, py0, pw, ph, 4.0);
+                            cairo_set_color(fg_cr, lav, 0.16);
+                            let _ = fg_cr.fill_preserve();
+                            cairo_set_color(fg_cr, lav, 0.95);
+                            fg_cr.set_line_width(1.1);
+                            let _ = fg_cr.stroke();
+                            let tag = if oct >= 0 {
+                                format!("+{}", oct * 8)
+                            } else {
+                                format!("{}", oct * 8)
+                            };
+                            draw_text(
+                                fg_cr,
+                                fg_layout,
+                                &tag,
+                                &fonts.tech,
+                                nx + pw * 0.5 + 1.0,
+                                ny - 4.5,
+                                lav,
+                                1.0,
+                                0,
+                                None,
+                                0.0,
+                            );
+                        }
+                        RetuneNoteStatus::DegradedBend => {
+                            let coral = pal.scenes[1];
+                            let uy = ny + th_n as f64 * 0.42;
+                            cairo_set_color(fg_cr, coral, 0.95);
+                            fg_cr.set_line_width(1.4);
+                            fg_cr.set_dash(&[2.5, 2.0], 0.0);
+                            fg_cr.move_to(nx - half_n - 2.0, uy);
+                            fg_cr.line_to(nx + half_n + 2.0, uy);
+                            let _ = fg_cr.stroke();
+                            fg_cr.set_dash(&[], 0.0);
+                            draw_text(
+                                fg_cr,
+                                fg_layout,
+                                "b!",
+                                &fonts.tech,
+                                nx + half_n + 2.0,
+                                ny - 4.5,
+                                coral,
+                                1.0,
+                                0,
+                                None,
+                                0.0,
+                            );
+                        }
+                    }
                     if !n.hopo.is_empty()
                         && let Some(&px) = prev_note_pos.get(&s_idx)
                     {
@@ -985,7 +1135,10 @@ fn draw_row_static(
                             0.0,
                         );
                     }
-                    if n.bend && nx + half_n + 4.5 < inner_r {
+                    if n.bend
+                        && n.retune_status != RetuneNoteStatus::DegradedBend
+                        && nx + half_n + 4.5 < inner_r
+                    {
                         draw_text(
                             fg_cr,
                             fg_layout,
@@ -1462,7 +1615,12 @@ impl TabCanvasInner {
         let pick_mode = self.bar_pick_mode;
         let hover_beat_opt = if pick_mode { self.hover_beat } else { None };
         let looper_enabled = self.looper_enabled;
-        let transpose = self.transpose;
+        let retune_active = self.retune_state.active;
+        let transpose = self
+            .retune_state
+            .effective_transpose_override
+            .unwrap_or(self.transpose);
+        let retune_hash = retune_state_hash(&self.retune_state, transpose);
         let saved_loops = &self.saved_loops;
         let active_loop_idx = if looper_enabled {
             self.active_loop_idx.filter(|&i| i < saved_loops.len())
@@ -1594,6 +1752,8 @@ impl TabCanvasInner {
                 active_loops_hash,
                 inactive_loops_hash,
                 transpose,
+                retune_active,
+                retune_hash,
             };
 
             let cache_hit = row_cache
@@ -1643,6 +1803,7 @@ impl TabCanvasInner {
                             active_loop_range,
                         },
                         transpose,
+                        retune_active,
                     );
                 }
                 rsurf.flush();
@@ -1683,6 +1844,134 @@ impl TabCanvasInner {
             let keep: HashSet<usize> = keys.into_iter().take(12).collect();
             row_cache.retain(|k, _| keep.contains(k));
         }
+
+        if let Some((hx, hy, border_col, ref msg)) = self.hover_note_diag {
+            let layout = create_layout(cr);
+            let (tw, th) = measure_text(&layout, msg, &self.fonts.meta);
+            let pw = tw as f64 + 14.0;
+            let ph = th as f64 + 8.0;
+            let px = (hx + 10.0).clamp(4.0, (width as f64 - pw - 4.0).max(4.0));
+            let py = if hy - ph - 8.0 >= 4.0 {
+                hy - ph - 8.0
+            } else {
+                (hy + 12.0).clamp(4.0, (height as f64 - ph - 4.0).max(4.0))
+            };
+            draw_rounded_rect(cr, px, py, pw, ph, 4.0);
+            cairo_set_color(cr, pal.surface_raised, 0.96);
+            let _ = cr.fill_preserve();
+            cairo_set_color(cr, border_col, 0.9);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_text(
+                cr,
+                &layout,
+                msg,
+                &self.fonts.meta,
+                px + 7.0,
+                py + ph * 0.5,
+                pal.fg,
+                1.0,
+                0,
+                None,
+                0.0,
+            );
+        }
+    }
+
+    fn hit_test_flagged_note_diag(&self, x: f64, y: f64) -> Option<(f64, f64, ThemeColor, String)> {
+        let part = self.part.as_deref()?;
+        if !part.is_fretted || part.is_percussion {
+            return None;
+        }
+        let cell = self.hit_test(x, y)?;
+        let m = part.measures.get(cell.measure_idx)?;
+        let (line_count, spacing, _, _) = self.staff_metrics();
+        let row = self.rows.get(cell.row_idx)?;
+        let idx_in_row = row.iter().position(|c| c.visual_idx == cell.visual_idx)?;
+        let nxt = row.get(idx_in_row + 1);
+        let inner_l = cell.x
+            + if !self.unroll && m.repeat_start {
+                14.0
+            } else {
+                3.0
+            };
+        let inner_r = cell.x + cell.w
+            - if !self.unroll && m.repeat_end >= 2 {
+                14.0
+            } else {
+                3.0
+            };
+        let min_open = part.tuning_midi.iter().copied().min();
+        let max_open = part.tuning_midi.iter().copied().max();
+        for bt in &m.beats {
+            if bt.rest || bt.notes.is_empty() {
+                continue;
+            }
+            let bx =
+                beat_x(self.unroll, &cell, bt.start_frac, nxt).clamp(inner_l + 6.0, inner_r - 6.0);
+            if (x - bx).abs() > 14.0 {
+                continue;
+            }
+            for n in &bt.notes {
+                if n.retune_status == RetuneNoteStatus::Normal {
+                    continue;
+                }
+                let si = n.string.min(line_count.saturating_sub(1));
+                let ny = cell.staff_y + si as f64 * spacing;
+                if (y - ny).abs() > spacing * 0.55 {
+                    continue;
+                }
+                let (col, msg) = match n.retune_status {
+                    RetuneNoteStatus::Normal => continue,
+                    RetuneNoteStatus::OutOfRange => {
+                        let p_lbl = n
+                            .midi
+                            .map(format_note_with_octave)
+                            .unwrap_or_else(|| "?".to_string());
+                        let reason = match (n.midi, min_open, max_open) {
+                            (Some(m), Some(lo), Some(hi)) if m >= lo && m <= hi + 24 => {
+                                format!("Out of range: {p_lbl} (chord exceeds string count)")
+                            }
+                            (_, Some(lo), Some(hi)) => {
+                                format!(
+                                    "Out of range: {p_lbl} (range {}..{})",
+                                    format_note_with_octave(lo),
+                                    format_note_with_octave(hi + 24)
+                                )
+                            }
+                            _ => format!("Out of range: {p_lbl}"),
+                        };
+                        (self.palette.sem_red, reason)
+                    }
+                    RetuneNoteStatus::OctaveFolded(oct) => {
+                        let st = oct * 12;
+                        let folded = n.midi;
+                        let orig = folded.map(|m| m - st);
+                        let desc = match (orig, folded) {
+                            (Some(o), Some(f)) => format!(
+                                "Octave-folded ({st:+} st): {} -> {}",
+                                format_note_with_octave(o),
+                                format_note_with_octave(f)
+                            ),
+                            _ => format!("Octave-folded ({st:+} st)"),
+                        };
+                        (self.palette.scenes[6], desc)
+                    }
+                    RetuneNoteStatus::DegradedBend => {
+                        let p_lbl = n
+                            .midi
+                            .map(format_note_with_octave)
+                            .unwrap_or_else(|| "?".to_string());
+                        (
+                            self.palette.scenes[1],
+                            format!("Degraded bend: {p_lbl} on open string (fret 0)"),
+                        )
+                    }
+                };
+                return Some((bx, ny, col, msg));
+            }
+        }
+        None
     }
 }
 
@@ -1709,11 +1998,13 @@ impl TabCanvas {
             active_loop_idx: None,
             looper_enabled: false,
             transpose: crate::mpv::DEFAULT_TRANSPOSE,
+            retune_state: TabRetuneVisualState::default(),
             active_slot_idx: None,
             active_frac: 0.0,
             active_visual_idx: None,
             hover_visual_idx: None,
             hover_beat: None,
+            hover_note_diag: None,
             auto_follow: true,
             last_scrolled_row: None,
             programmatic_scroll: false,
@@ -1898,9 +2189,12 @@ impl TabCanvas {
             } else {
                 None
             };
-            if nh != st.hover_visual_idx || nh_beat != st.hover_beat {
+            let new_diag = st.hit_test_flagged_note_diag(x, y);
+            let diag_changed = new_diag != st.hover_note_diag;
+            if nh != st.hover_visual_idx || nh_beat != st.hover_beat || diag_changed {
                 st.hover_visual_idx = nh;
                 st.hover_beat = nh_beat;
+                st.hover_note_diag = new_diag;
                 st.area.queue_draw();
             }
             st.update_cursor(Some(x), Some(y));
@@ -1908,9 +2202,13 @@ impl TabCanvas {
         let l_inner = inner.clone();
         motion.connect_leave(move |_c| {
             let mut st = l_inner.borrow_mut();
-            if st.hover_visual_idx.is_some() || st.hover_beat.is_some() {
+            if st.hover_visual_idx.is_some()
+                || st.hover_beat.is_some()
+                || st.hover_note_diag.is_some()
+            {
                 st.hover_visual_idx = None;
                 st.hover_beat = None;
+                st.hover_note_diag = None;
                 st.area.queue_draw();
             }
             st.update_cursor(None, None);
@@ -1984,8 +2282,12 @@ impl TabCanvas {
     }
 
     pub fn set_data(&self, part: Option<TabPart>, slots: Vec<PlaybackSlot>, unroll: bool) {
+        self.set_data_rc(part.map(Rc::new), slots, unroll);
+    }
+
+    pub fn set_data_rc(&self, part: Option<Rc<TabPart>>, slots: Vec<PlaybackSlot>, unroll: bool) {
         let mut st = self.inner.borrow_mut();
-        st.part = part.map(Rc::new);
+        st.part = part;
         let mut by_m: HashMap<usize, Vec<PlaybackSlot>> = HashMap::new();
         for s in &slots {
             by_m.entry(s.measure_idx).or_default().push(s.clone());
@@ -1997,6 +2299,7 @@ impl TabCanvas {
         st.row_cache.clear();
         st.hover_visual_idx = None;
         st.hover_beat = None;
+        st.hover_note_diag = None;
         st.dragging_playhead = false;
         st.drag_target = None;
         st.last_scrolled_row = None;
@@ -2010,6 +2313,17 @@ impl TabCanvas {
             }
         }
         st.area.queue_resize();
+        st.area.queue_draw();
+    }
+
+    #[allow(dead_code)] // Wired by Play/Record TabsSession integration (#219).
+    pub fn set_retune_state(&self, state: TabRetuneVisualState) {
+        let mut st = self.inner.borrow_mut();
+        if st.retune_state == state {
+            return;
+        }
+        st.retune_state = state;
+        st.hover_note_diag = None;
         st.area.queue_draw();
     }
 
@@ -3153,6 +3467,75 @@ pub(crate) mod tests {
                 (tc.inner.borrow().pos - 3.5).abs() < 1e-6,
                 "set_state must resume updating once drag ends"
             );
+        });
+    }
+
+    #[test]
+    fn test_retune_rowsig_invalidation_and_record_override() {
+        with_gtk_thread(|| {
+            let w = 1200;
+            let h = 180;
+            let (part, slots) = make_fretted_part_with_notes();
+            let tc = TabCanvas::new(|_| {}, |_| {});
+            tc.set_data(Some(part), slots, false);
+
+            let _ = render_tc(&tc, w, h);
+            let sig_orig = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+
+            // Toggling re-tuning on invalidates RowSig.
+            tc.set_retune_state(TabRetuneVisualState {
+                active: true,
+                target_tuning_midi: vec![43, 38, 33, 26],
+                fold_octaves: false,
+                effective_transpose_override: None,
+            });
+            let _ = render_tc(&tc, w, h);
+            let sig_drop_d = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+            assert_ne!(sig_drop_d, sig_orig);
+            assert!(sig_drop_d.retune_active);
+
+            // Changing target tuning invalidates RowSig.
+            tc.set_retune_state(TabRetuneVisualState {
+                active: true,
+                target_tuning_midi: vec![41, 36, 31, 24],
+                fold_octaves: false,
+                effective_transpose_override: None,
+            });
+            let _ = render_tc(&tc, w, h);
+            let sig_drop_c = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+            assert_ne!(sig_drop_c, sig_drop_d);
+
+            // Changing fold_octaves invalidates RowSig.
+            tc.set_retune_state(TabRetuneVisualState {
+                active: true,
+                target_tuning_midi: vec![41, 36, 31, 24],
+                fold_octaves: true,
+                effective_transpose_override: None,
+            });
+            let _ = render_tc(&tc, w, h);
+            let sig_fold = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+            assert_ne!(sig_fold, sig_drop_c);
+
+            // Changing transpose while re-tuning is active invalidates RowSig.
+            tc.set_transpose(-2);
+            let _ = render_tc(&tc, w, h);
+            let sig_tr = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+            assert_ne!(sig_tr, sig_fold);
+
+            // Record Mode override (effective_transpose_override = Some(0)) ignores transpose changes.
+            tc.set_retune_state(TabRetuneVisualState {
+                active: true,
+                target_tuning_midi: vec![41, 36, 31, 24],
+                fold_octaves: true,
+                effective_transpose_override: Some(0),
+            });
+            let _ = render_tc(&tc, w, h);
+            let sig_rec0 = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+            assert_eq!(sig_rec0.transpose, 0);
+            tc.set_transpose(3);
+            let _ = render_tc(&tc, w, h);
+            let sig_rec1 = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+            assert_eq!(sig_rec1, sig_rec0);
         });
     }
 }
