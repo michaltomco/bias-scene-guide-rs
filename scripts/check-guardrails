@@ -760,6 +760,143 @@ def check_help_spec_click_filler(repo_root: pathlib.Path, out_errors: list[str])
                     )
 
 
+SWITCH_ROW_CALL_RE = re.compile(r"\bswitch_row\s*\(")
+ACTION_BTN_CALL_RE = re.compile(r"\baction_btn\s*\(")
+FN_DEF_PREFIX_RE = re.compile(r"\bfn\s+$")
+ACTION_BTN_VARIANT_RE = re.compile(r"\bButtonVariant::(Action|Ghost|Danger)\b")
+MAX_SWITCH_ROW_WORDS = 5
+MAX_ACTION_BTN_CHARS = 16
+
+
+def _count_label_words(label: str) -> int:
+    """Count whitespace-separated tokens containing at least one alphanumeric character."""
+    return sum(1 for tok in label.split() if any(ch.isalnum() for ch in tok))
+
+
+def _parse_call_args(src: str, open_paren_idx: int) -> list[tuple[int, str]]:
+    """Split a Rust call's `(...)` argument list into `(start_offset, stripped_text)` tuples."""
+    end_idx = _find_matching_delimiter(src, open_paren_idx, "(", ")")
+    inner_end = end_idx - 1
+    args: list[tuple[int, str]] = []
+    paren_depth = 0
+    bracket_depth = 0
+    brace_depth = 0
+    seg_start = open_paren_idx + 1
+    i = seg_start
+    while i < inner_end:
+        sk = skip_rust_literal(src, i)
+        if sk > i:
+            i = sk
+            continue
+        ch = src[i]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+        elif ch == "," and paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
+            raw_seg = src[seg_start:i]
+            lead = len(raw_seg) - len(raw_seg.lstrip())
+            stripped = raw_seg.strip()
+            if stripped:
+                args.append((seg_start + lead, stripped))
+            seg_start = i + 1
+        i += 1
+    raw_seg = src[seg_start:inner_end]
+    lead = len(raw_seg) - len(raw_seg.lstrip())
+    stripped = raw_seg.strip()
+    if stripped:
+        args.append((seg_start + lead, stripped))
+    return args
+
+
+def _extract_single_string_literal(arg: str) -> str | None:
+    """If `arg` is a single normal or raw Rust string literal, return its inner content."""
+    s = arg.strip()
+    if not s:
+        return None
+    if s[0] == "r":
+        j = 1
+        while j < len(s) and s[j] == "#":
+            j += 1
+        if j < len(s) and s[j] == '"':
+            end_delim = '"' + ("#" * (j - 1))
+            if s.endswith(end_delim) and skip_rust_literal(s, 0) == len(s):
+                return s[j + 1 : len(s) - len(end_delim)]
+        return None
+    if s[0] == '"' and skip_rust_literal(s, 0) == len(s):
+        return s[1:-1]
+    return None
+
+
+def _is_free_call(src: str, match_start: int) -> bool:
+    """Return True if the identifier at `match_start` is not a `fn` definition or `.method()` call."""
+    before = src[:match_start].rstrip()
+    if before.endswith("."):
+        return False
+    if FN_DEF_PREFIX_RE.search(before):
+        return False
+    return True
+
+
+def check_ui_copy_limits(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    ui_dir = repo_root / "src/ui"
+    if not ui_dir.is_dir():
+        return
+    for path in sorted(ui_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        no_comments = strip_rust_comments(raw, mask_literals=False)
+        prod_src = strip_cfg_test_items(no_comments)
+
+        for match in SWITCH_ROW_CALL_RE.finditer(prod_src):
+            if not _is_free_call(prod_src, match.start()):
+                continue
+            args = _parse_call_args(prod_src, match.end() - 1)
+            if not args:
+                continue
+            arg_start, arg_text = args[0]
+            label = _extract_single_string_literal(arg_text)
+            if label is None:
+                continue
+            word_count = _count_label_words(label)
+            if word_count > MAX_SWITCH_ROW_WORDS:
+                line_no = prod_src.count("\n", 0, arg_start) + 1
+                out_errors.append(
+                    f"{rel}:{line_no}: switch_row label '{label}' has {word_count} words "
+                    f"(max {MAX_SWITCH_ROW_WORDS})"
+                )
+
+        for match in ACTION_BTN_CALL_RE.finditer(prod_src):
+            if not _is_free_call(prod_src, match.start()):
+                continue
+            args = _parse_call_args(prod_src, match.end() - 1)
+            if len(args) < 3:
+                continue
+            vm = ACTION_BTN_VARIANT_RE.search(args[2][1])
+            if not vm:
+                continue
+            variant = vm.group(1)
+            arg_start, arg_text = args[0]
+            label = _extract_single_string_literal(arg_text)
+            if label is None:
+                continue
+            char_len = len(label)
+            if char_len > MAX_ACTION_BTN_CHARS:
+                line_no = prod_src.count("\n", 0, arg_start) + 1
+                out_errors.append(
+                    f"{rel}:{line_no}: action_btn ({variant}) label '{label}' has {char_len} chars "
+                    f"(max {MAX_ACTION_BTN_CHARS})"
+                )
+
+
 GLOSSARY_AVOID_LINE_RE = re.compile(r"^\s*_Avoid_:\s*(.+?)\s*$")
 GLOSSARY_AMBIGUOUS_SINGLE_WORDS = {
     "copy",
@@ -1244,6 +1381,7 @@ check_css_color_purity(root, errors)
 check_banned_unicode_ui_glyphs(root, errors)
 check_disallowed_methods_lock(root, errors)
 check_help_spec_click_filler(root, errors)
+check_ui_copy_limits(root, errors)
 check_glossary_avoid_terms(root, errors)
 check_stems_python_syntax(root, errors)
 check_stems_dsp_zero_torch(root, errors)

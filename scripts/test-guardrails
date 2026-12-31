@@ -1775,3 +1775,109 @@ EOF
 cfg_unix_cross_out="$("$CHECK_GUARDRAILS" "$cfg_unix_cross_file_repo" 2>&1)" \
   || fail "cfg(unix) cross-file positive fixture failed: $cfg_unix_cross_out"
 echo "PASS: cfg(unix) dead-code guardrail cross-file positive fixture"
+
+# Test 20: UI copy-length guardrails (switch_row <= 5 words, action_btn Action/Ghost/Danger <= 16 chars)
+copy_ok_repo="$TMPDIR_ROOT/ui-copy-ok"
+make_valid_repo "$copy_ok_repo"
+mkdir -p "$copy_ok_repo/src/ui"
+cat >"$copy_ok_repo/src/ui/sample.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_copy() {
+    let _ = switch_row("One two three four five six words", false, None, ctx, |_| {});
+    let _ = action_btn("This action label is far too long", None, ButtonVariant::Action, None, ctx);
+}
+
+pub fn prod(label: &str) {
+    let _ = kit::switch_row("One two three four five", true, None, ctx, |_| {});
+    let _ = switch_row("Auto Focusrite INST & AIR", true, None, ctx, |_| {});
+    let _ = switch_row("A / B / C / D / E", true, None, ctx, |_| {});
+    let _ = switch_row(label, true, None, ctx, |_| {});
+    let _ = switch_row(&format!("Dynamic {} {} {} {} {} {}", 1, 2, 3, 4, 5, 6), true, None, ctx, |_| {});
+    // switch_row("Ignored comment with six words here", true, None, ctx, |_| {});
+
+    let _ = action_btn("1234567890123456", None, kit::ButtonVariant::Action, None, ctx);
+    let _ = action_btn("Cancel", None, ButtonVariant::Ghost, None, ctx);
+    let _ = action_btn("Delete Forever!!", None, ButtonVariant::Danger, None, ctx);
+    let _ = action_btn("Route to Focusrite Now", None, ButtonVariant::Primary, None, ctx);
+    let _ = action_btn("Long Pill Button Label Here", None, ButtonVariant::Pill, None, ctx);
+    let _ = action_btn(label, None, ButtonVariant::Action, None, ctx);
+    let _ = action_btn(&format!("Very long dynamic label {}", 1), None, ButtonVariant::Ghost, None, ctx);
+    // action_btn("Ignored comment action button label", None, ButtonVariant::Action, None, ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ignores_test_copy() {
+        let _ = switch_row("Seven words inside test module are allowed", false, None, ctx, |_| {});
+        let _ = action_btn("Long danger button in test module", None, ButtonVariant::Danger, None, ctx);
+    }
+}
+EOF
+copy_ok_out="$("$CHECK_GUARDRAILS" "$copy_ok_repo" 2>&1)" \
+  || fail "ui-copy-ok fixture failed: $copy_ok_out"
+echo "PASS: UI copy-length guardrails positive fixture (punctuation, variants, non-literals, comments, cfg(test))"
+
+copy_bad_switch_repo="$TMPDIR_ROOT/ui-copy-bad-switch"
+make_valid_repo "$copy_bad_switch_repo"
+mkdir -p "$copy_bad_switch_repo/src/ui"
+cat >"$copy_bad_switch_repo/src/ui/sample.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_switch() {
+    let _ = switch_row("Ignored test switch label with six words", false, None, ctx, |_| {});
+}
+
+pub fn prod() {
+    let _ = kit::switch_row(
+        "Launch BIAS FX 2 on start",
+        false,
+        None,
+        ctx,
+        |_| {},
+    );
+}
+EOF
+out="$(run_expect_fail "switch_row > 5 words fixture" "$CHECK_GUARDRAILS" "$copy_bad_switch_repo")"
+assert_contains "$out" "src/ui/sample.rs:8:" "switch_row > 5 words line"
+assert_contains "$out" "switch_row" "switch_row > 5 words message"
+assert_contains "$out" "6 words" "switch_row > 5 words count"
+if [[ "$out" == *"src/ui/sample.rs:3:"* ]]; then
+  fail "switch_row > 5 words: mid-file cfg(test) should be ignored, got: $out"
+fi
+echo "PASS: switch_row > 5 words negative fixture"
+
+copy_bad_btn_repo="$TMPDIR_ROOT/ui-copy-bad-btn"
+make_valid_repo "$copy_bad_btn_repo"
+mkdir -p "$copy_bad_btn_repo/src/ui"
+cat >"$copy_bad_btn_repo/src/ui/sample.rs" <<'EOF'
+#[cfg(test)]
+fn early_test_btn() {
+    let _ = action_btn("Ignored long test button", None, ButtonVariant::Action, None, ctx);
+}
+
+pub fn prod() {
+    let _ = kit::action_btn(
+        "Open Scene Editor",
+        Some(UiIcon::Edit),
+        kit::ButtonVariant::Action,
+        None,
+        ctx,
+    );
+    let _ = action_btn("Discard All Drafts", None, ButtonVariant::Ghost, None, ctx);
+    let _ = action_btn("Delete Entire Song", None, ButtonVariant::Danger, None, ctx);
+}
+EOF
+out="$(run_expect_fail "action_btn > 16 chars fixture" "$CHECK_GUARDRAILS" "$copy_bad_btn_repo")"
+assert_contains "$out" "src/ui/sample.rs:8:" "action_btn Action line 8"
+assert_contains "$out" "Action" "action_btn Action variant"
+assert_contains "$out" "17 chars" "action_btn Action count"
+assert_contains "$out" "src/ui/sample.rs:14:" "action_btn Ghost line 14"
+assert_contains "$out" "Ghost" "action_btn Ghost variant"
+assert_contains "$out" "18 chars" "action_btn Ghost count"
+assert_contains "$out" "src/ui/sample.rs:15:" "action_btn Danger line 15"
+assert_contains "$out" "Danger" "action_btn Danger variant"
+assert_contains "$out" "18 chars" "action_btn Danger count"
+if [[ "$out" == *"src/ui/sample.rs:3:"* ]]; then
+  fail "action_btn > 16 chars: mid-file cfg(test) should be ignored, got: $out"
+fi
+echo "PASS: action_btn Action/Ghost/Danger > 16 chars negative fixture"

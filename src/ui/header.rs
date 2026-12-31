@@ -351,7 +351,7 @@ pub(super) fn build_compact_overflow_popover(
     // Edit / Scenes sub-page (swap-in-place)
     let edit_body = gtk4::Box::new(Orientation::Vertical, 6);
     let open_edit_btn = kit::action_btn(
-        "Open Scene Editor",
+        "Edit Scenes",
         Some(UiIcon::Edit),
         kit::ButtonVariant::Action,
         Some(kit::HelpSpec {
@@ -649,7 +649,7 @@ pub(super) fn build_app_settings_drawer(
     }
 
     let launch_bias_sw = kit::switch_row(
-        "Launch BIAS FX 2 on start",
+        "Auto-launch BIAS FX 2",
         app.borrow().launch_bias_on_start,
         None,
         ctx,
