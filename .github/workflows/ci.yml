@@ -17,6 +17,9 @@ jobs:
             libpango1.0-dev \
             libcairo2-dev \
             pkg-config \
+            python3-numpy \
+            python3-scipy \
+            python3-soundfile \
             shellcheck \
             xvfb
       - name: Lint shell scripts
