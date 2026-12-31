@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import math
+import os
 import shutil
 import signal
 import subprocess
@@ -25,6 +26,16 @@ def _has_real_audio_deps() -> bool:
         return False
     try:
         import numpy  # noqa: F401
+        import soundfile  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _has_real_dsp_deps() -> bool:
+    try:
+        import numpy  # noqa: F401
+        import scipy.signal  # noqa: F401
         import soundfile  # noqa: F401
     except ImportError:
         return False
@@ -247,6 +258,7 @@ class TestLoadFullAudioAndSignals(unittest.TestCase):
                 run_mock.assert_called_once()
                 self.assertFalse(conv.exists())
 
+    @unittest.skipUnless(_has_real_dsp_deps(), "requires numpy, scipy, and soundfile")
     def test_hot_audio_is_returned_unclamped(self) -> None:
         import numpy as real_np
         import soundfile as real_sf
@@ -329,16 +341,6 @@ class TestParseArgs(unittest.TestCase):
             ):
                 separate_song.parse_args(["--reseparate", "--slug", "demo", *bad])
             self.assertNotEqual(ctx.exception.code, 0)
-
-
-def _has_real_dsp_deps() -> bool:
-    try:
-        import numpy  # noqa: F401
-        import scipy.signal  # noqa: F401
-        import soundfile  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 def _parse_progress_and_summary(stdout: str) -> tuple[list[tuple[float, str]], dict]:
@@ -427,8 +429,8 @@ class TestPipelineOrchestration(unittest.TestCase):
         self,
         argv: list[str],
         src_stems: dict,
-        fail_on_model: str | None = None,
-        fail_exc: BaseException | None = None,
+        on_model_enter=None,
+        scale_overrides: dict[str, dict[str, float]] | None = None,
     ) -> tuple[int, str, list[dict], list[dict], int]:
         import numpy as np
         import soundfile as sf
@@ -470,10 +472,8 @@ class TestPipelineOrchestration(unittest.TestCase):
                 self.num_overlap = num_overlap
 
             def __enter__(self):
-                if fail_on_model is not None and self.model_key == fail_on_model:
-                    if fail_exc is not None:
-                        raise fail_exc
-                    raise RuntimeError(f"boom in {self.model_key}")
+                if on_model_enter is not None:
+                    on_model_enter(self.model_key)
                 return self
 
             def __exit__(self, exc_type, exc, tb) -> None:
@@ -490,15 +490,18 @@ class TestPipelineOrchestration(unittest.TestCase):
                     }
                 )
                 n = len(audio_48k)
-                scale_map = {
+                default_scales = {
                     "sub_roformer_4stem": 0.95,
                     "bs_roformer_4stem": 1.00,
                     "bs_roformer_sw": 1.05,
                     "becruily_guitar": 0.98,
                     "mvsep_mega_53": 1.02,
                 }
-                sc = scale_map.get(self.model_key, 1.0)
-                return {k: (src_stems[k][:n] * sc).astype(np.float32) for k in want}
+                overrides = (scale_overrides or {}).get(self.model_key, {})
+                return {
+                    k: (src_stems[k][:n] * overrides.get(k, default_scales.get(self.model_key, 1.0))).astype(np.float32)
+                    for k in want
+                }
 
         buf = io.StringIO()
         real_free_gpu = separate_song.free_gpu
@@ -518,6 +521,11 @@ class TestPipelineOrchestration(unittest.TestCase):
         import soundfile as sf
 
         full, stems = self._make_hot_signal()
+        guitar_scales = {
+            "bs_roformer_sw": {"guitar": 1.15},
+            "becruily_guitar": {"guitar": 0.80},
+            "mvsep_mega_53": {"guitar": 1.02},
+        }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out_dir = root / "songs"
@@ -537,6 +545,7 @@ class TestPipelineOrchestration(unittest.TestCase):
                     "--progress",
                 ],
                 stems,
+                scale_overrides=guitar_scales,
             )
             self.assertEqual(rc, 0)
 
@@ -564,7 +573,7 @@ class TestPipelineOrchestration(unittest.TestCase):
             )
 
             # Verify Stage 2 input is work_full - vocals (with 50/50 avg of 0.9 and 1.1 == 1.0).
-            work_full, _pre_scale = dsp.prescale_audio(full)
+            work_full, pre_scale = dsp.prescale_audio(full)
             expected_no_vocals = (work_full - stems["vocals"]).astype(np.float32)
             for c in msst_calls[:3]:
                 np.testing.assert_allclose(c["input_audio"], expected_no_vocals, atol=1e-5)
@@ -601,10 +610,10 @@ class TestPipelineOrchestration(unittest.TestCase):
             self.assertLessEqual(summary["max_complement_residual_db"], -90.0)
             self.assertEqual(set(summary["mixes"].keys()), set(dsp.MIX_ORDER))
 
-            # Verify Stage 3 guitar output on disk matches median_fft_magnitude (not e.g. avg_wave).
+            # Verify Stage 3 guitar output on disk matches median_fft_magnitude (not avg_wave).
             expected_guitar = dsp.median_fft_magnitude(
-                stems["guitar"] * 1.05,
-                stems["guitar"] * 0.98,
+                stems["guitar"] * 1.15,
+                stems["guitar"] * 0.80,
                 stems["guitar"] * 1.02,
                 n_fft=4096,
                 hop=1024,
@@ -615,7 +624,7 @@ class TestPipelineOrchestration(unittest.TestCase):
             )
             np.testing.assert_allclose(
                 guitar_disk,
-                (expected_guitar / _pre_scale) * shared_gain,
+                (expected_guitar / pre_scale) * shared_gain,
                 atol=5e-4,
             )
 
@@ -681,9 +690,18 @@ class TestPipelineOrchestration(unittest.TestCase):
         import soundfile as sf
 
         full, stems = self._make_hot_signal(n=4096)
-        for exc_cls, exc_val in (
-            (RuntimeError, RuntimeError("boom in bs_roformer_4stem")),
-            (SystemExit, SystemExit(128 + signal.SIGTERM)),
+
+        def raise_runtime(model_key: str) -> None:
+            if model_key == "bs_roformer_4stem":
+                raise RuntimeError("boom in bs_roformer_4stem")
+
+        def send_sigterm(model_key: str) -> None:
+            if model_key == "bs_roformer_4stem":
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        for exc_cls, on_enter, check_sigterm in (
+            (RuntimeError, raise_runtime, False),
+            (SystemExit, send_sigterm, True),
         ):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -695,15 +713,9 @@ class TestPipelineOrchestration(unittest.TestCase):
                 sf.write(str(full_path), full * 0.5, 48000, format="FLAC", subtype="PCM_16")
                 vocals_path.write_bytes(b"SENTINEL_VOCALS")
                 orig_full_bytes = full_path.read_bytes()
+                prev_handler = signal.getsignal(signal.SIGTERM)
 
-                with (
-                    mock.patch.object(
-                        separate_song,
-                        "_handle_sigterm",
-                        side_effect=exc_val,
-                    ),
-                    self.assertRaises(exc_cls),
-                ):
+                with self.assertRaises(exc_cls) as ctx:
                     self._run_mocked_pipeline(
                         [
                             "--reseparate",
@@ -713,16 +725,67 @@ class TestPipelineOrchestration(unittest.TestCase):
                             "--quality", "sota",
                         ],
                         stems,
-                        fail_on_model="bs_roformer_4stem",
-                        fail_exc=exc_val,
+                        on_model_enter=on_enter,
                     )
 
+                if check_sigterm:
+                    self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+                self.assertEqual(signal.getsignal(signal.SIGTERM), prev_handler)
                 self.assertEqual(full_path.read_bytes(), orig_full_bytes)
                 self.assertEqual(vocals_path.read_bytes(), b"SENTINEL_VOCALS")
                 self.assertEqual(
                     sorted(p.name for p in song_dir.iterdir()),
                     ["full.flac", "vocals.flac"],
                 )
+
+    def test_mid_finalization_failure_leaves_existing_flacs_untouched(self) -> None:
+        import dsp
+        import soundfile as sf
+
+        full, stems = self._make_hot_signal(n=4096)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "songs"
+            song_dir = out_dir / "demo-fin-fail"
+            song_dir.mkdir(parents=True)
+            full_path = song_dir / "full.flac"
+            vocals_path = song_dir / "vocals.flac"
+            sf.write(str(full_path), full * 0.5, 48000, format="FLAC", subtype="PCM_16")
+            vocals_path.write_bytes(b"SENTINEL_VOCALS")
+            orig_full_bytes = full_path.read_bytes()
+
+            real_write = dsp.sf.write
+            write_calls = 0
+
+            def flaky_write(*args, **kwargs):
+                nonlocal write_calls
+                write_calls += 1
+                if write_calls == 3:
+                    raise OSError("simulated disk full")
+                return real_write(*args, **kwargs)
+
+            with (
+                mock.patch.object(dsp.sf, "write", side_effect=flaky_write),
+                self.assertRaises(OSError),
+            ):
+                self._run_mocked_pipeline(
+                    [
+                        "--reseparate",
+                        "--slug", "demo-fin-fail",
+                        "--out-dir", str(out_dir),
+                        "--model-dir", str(root / "models"),
+                        "--quality", "fast",
+                    ],
+                    stems,
+                )
+
+            self.assertEqual(write_calls, 3)
+            self.assertEqual(full_path.read_bytes(), orig_full_bytes)
+            self.assertEqual(vocals_path.read_bytes(), b"SENTINEL_VOCALS")
+            self.assertEqual(
+                sorted(p.name for p in song_dir.iterdir()),
+                ["full.flac", "vocals.flac"],
+            )
 
 
 if __name__ == "__main__":
