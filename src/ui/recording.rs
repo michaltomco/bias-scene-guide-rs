@@ -1360,12 +1360,14 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
     };
     run_deferred_ui_actions(app, deferred);
     if already {
-        let mut a = app.borrow_mut();
-        a.rec_play_pos_s = None;
-        a.rec_play_mode = WaveformPlayMode::Idle;
-        a.rec_anim_active = false;
-        if let Some(wf) = a.shell.as_ref().map(|_s| &_s.recording.waveform) {
-            wf.set_playhead(None, WaveformPlayMode::Idle);
+        {
+            let mut a = app.borrow_mut();
+            a.rec_play_pos_s = None;
+            a.rec_play_mode = WaveformPlayMode::Idle;
+            a.rec_anim_active = false;
+            if let Some(wf) = a.shell.as_ref().map(|_s| &_s.recording.waveform) {
+                wf.set_playhead(None, WaveformPlayMode::Idle);
+            }
         }
         rebuild_rec_takes(app);
         return;
