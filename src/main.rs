@@ -24,6 +24,7 @@ mod rec_store;
 mod recall_buffer;
 mod repertoire;
 mod setup_session;
+mod song_bundle;
 mod song_catalog;
 mod song_picker;
 mod stems;
@@ -142,6 +143,12 @@ enum CliAction {
     Audio {
         args: Vec<String>,
     },
+    Export {
+        args: Vec<String>,
+    },
+    Import {
+        args: Vec<String>,
+    },
     InstallBundlePresets {
         dir: PathBuf,
     },
@@ -205,6 +212,16 @@ fn parse_args() -> CliAction {
             }
             "audio" | "--audio" => {
                 return CliAction::Audio {
+                    args: args[1..].to_vec(),
+                };
+            }
+            "export" | "--export" => {
+                return CliAction::Export {
+                    args: args[1..].to_vec(),
+                };
+            }
+            "import" | "--import" => {
+                return CliAction::Import {
                     args: args[1..].to_vec(),
                 };
             }
@@ -284,6 +301,24 @@ fn main() {
         }
         CliAction::Audio { args } => {
             std::process::exit(bias_audio::cmd_audio(&args));
+        }
+        CliAction::Export { args } => {
+            let songs_dir = util::songs_dir_path();
+            let catalog =
+                song_catalog::SongCatalog::new(util::songs_file_path(), songs_dir.clone());
+            std::process::exit(song_bundle::run_export_cli(
+                &args,
+                &songs_dir,
+                &catalog,
+                &util::exports_dir_path(),
+                &ffmpeg_decoder::FfmpegBundleTranscoder,
+            ));
+        }
+        CliAction::Import { args } => {
+            let songs_dir = util::songs_dir_path();
+            let mut catalog =
+                song_catalog::SongCatalog::new(util::songs_file_path(), songs_dir.clone());
+            std::process::exit(song_bundle::run_import_cli(&args, &songs_dir, &mut catalog));
         }
         CliAction::InstallBundlePresets { dir } => {
             std::process::exit(sync_data::cmd_install_bundle_presets(&dir));

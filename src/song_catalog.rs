@@ -333,6 +333,32 @@ pub struct PlayableSong {
     pub preset_sets: Vec<PresetSet>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortableSongSnapshot {
+    pub slug: String,
+    pub title: String,
+    pub duration: f64,
+    pub tracks: BTreeMap<String, PathBuf>,
+    pub tabs: TabsCfg,
+    pub loops: Vec<SavedLoop>,
+    pub timelines: Timelines,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PortableSongImport {
+    pub slug: String,
+    pub title: String,
+    pub duration: Option<f64>,
+    /// Map of mode -> relative path under `songs_dir` (e.g. `"<slug>/full.m4a"`).
+    pub imported_tracks: BTreeMap<String, String>,
+    /// When `Some`, updates `entry.tabs` (`file` already formatted as `"<slug>/tab.<ext>"` or `""`).
+    pub tabs: Option<TabsCfg>,
+    /// When `Some`, replaces `entry.loops` while carrying over local mastery/speed/practice_time/last_practiced_at by `id`.
+    pub loops: Option<Vec<SavedLoop>>,
+    /// When `Some`, updates `entry.timelines`.
+    pub timelines: Option<Timelines>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum PresetLinkEntry {
@@ -1382,7 +1408,6 @@ impl SongCatalog {
     }
 
     /// Returns `true` when the Song's active `full` Audio Mix is a lossless `.flac` file.
-    #[allow(dead_code)] // Reused by Song Bundle import conflict checks and lossy re-separate guards.
     pub fn song_has_lossless_full(&self, slug: &str) -> bool {
         if slug.trim().is_empty() {
             return false;
@@ -1392,6 +1417,133 @@ impl SongCatalog {
             .and_then(|p| p.extension())
             .and_then(|e| e.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+    }
+
+    pub fn song_exists_in_catalog_or_disk(&self, slug: &str) -> bool {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let in_catalog = self.with_catalog(|catalog| find_song_entry(catalog, trimmed).is_ok());
+        in_catalog || self.songs_dir.join(trimmed).is_dir()
+    }
+
+    pub fn portable_song_snapshot(&self, slug: &str) -> Option<PortableSongSnapshot> {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.with_catalog(|catalog| {
+            let synth = SongEntry::synthetic(trimmed);
+            let entry = find_song_entry(catalog, trimmed).unwrap_or(&synth);
+            let tracks: BTreeMap<String, PathBuf> = discover_song_tracks(&self.songs_dir, entry)
+                .into_iter()
+                .map(|(k, v)| (k, PathBuf::from(v)))
+                .collect();
+            if tracks.is_empty() {
+                return None;
+            }
+            let title = entry
+                .title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| title_case_slug(trimmed));
+            Some(PortableSongSnapshot {
+                slug: trimmed.to_string(),
+                title,
+                duration: entry.duration_or_zero(),
+                tracks,
+                tabs: parse_tabs_from_entry(entry),
+                loops: parse_song_loops(entry),
+                timelines: parse_song_timelines(entry),
+            })
+        })
+    }
+
+    /// Atomically upserts an imported Song Bundle's metadata into `songs.json`,
+    /// preserving local `preset_links`, `preset_tab_parts`, `preset_sets`,
+    /// `match` prefixes, unreplaced `tracks`, and per-loop practice stats by `id`.
+    pub fn upsert_imported_song(&mut self, import: &PortableSongImport) -> io::Result<()> {
+        let slug = import.slug.trim();
+        if slug.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Imported song slug cannot be empty.",
+            ));
+        }
+        self.mutate(true, |catalog| {
+            let entry = if let Some(pos) = catalog.songs.iter().position(|s| s.slug == slug) {
+                &mut catalog.songs[pos]
+            } else {
+                let title = if import.title.trim().is_empty() {
+                    title_case_slug(slug)
+                } else {
+                    import.title.trim().to_string()
+                };
+                catalog.songs.push(SongEntry {
+                    slug: slug.to_string(),
+                    title: Some(title.clone()),
+                    match_prefixes: Some(vec![title.to_ascii_lowercase()]),
+                    duration: Some(0.0),
+                    ..SongEntry::default()
+                });
+                catalog.songs.last_mut().expect("just pushed song entry")
+            };
+
+            if !import.title.trim().is_empty() {
+                entry.title = Some(import.title.trim().to_string());
+            }
+            if let Some(d) = import.duration {
+                if d.is_finite() && d > 0.0 {
+                    entry.duration = Some(d);
+                } else if entry.duration.is_none() {
+                    entry.duration = Some(0.0);
+                }
+            } else if entry.duration.is_none() {
+                entry.duration = Some(0.0);
+            }
+
+            let mut tracks = entry.tracks.take().unwrap_or_default();
+            for (mode, rel_path) in &import.imported_tracks {
+                tracks.insert(mode.clone(), json!(rel_path));
+            }
+            if !tracks.is_empty() {
+                entry.tracks = Some(tracks);
+            }
+
+            if let Some(ref tls) = import.timelines {
+                write_timeline_into_song_entry(entry, "bass", &sort_markers(&tls.bass));
+                write_timeline_into_song_entry(entry, "guitar", &sort_markers(&tls.guitar));
+            }
+
+            if let Some(ref tcfg) = import.tabs {
+                write_tabs_into_song_entry(entry, tcfg);
+            }
+
+            if let Some(ref incoming_loops) = import.loops {
+                let existing_by_id: HashMap<String, SavedLoop> = parse_song_loops(entry)
+                    .into_iter()
+                    .map(|l| (l.id.clone(), l))
+                    .collect();
+                let merged: Vec<SavedLoop> = incoming_loops
+                    .iter()
+                    .map(|l| {
+                        let mut next = l.clone();
+                        if let Some(prev) = existing_by_id.get(&l.id) {
+                            next.mastery = prev.mastery;
+                            next.best_clean_speed_pct = prev.best_clean_speed_pct;
+                            next.practice_time_s = prev.practice_time_s;
+                            next.last_practiced_at = prev.last_practiced_at.clone();
+                        }
+                        next
+                    })
+                    .collect();
+                entry.loops = Some(serialize_loops(&merged));
+            }
+
+            Ok(((), true))
+        })
     }
 
     pub fn apply_tabs_calibration(
@@ -5731,6 +5883,232 @@ mod tests {
         assert_eq!(playable, expected);
         assert_eq!(repertoire, expected);
         assert_eq!(picker, expected);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_portable_song_snapshot_and_disk_only_fallback() {
+        let dir = mk_temp_dir("portable_snapshot");
+        let songs_dir = dir.join("songs");
+        fs::create_dir_all(songs_dir.join("pneuma")).unwrap();
+        fs::write(songs_dir.join("pneuma/full.flac"), b"dummy").unwrap();
+        fs::write(songs_dir.join("pneuma/no_bass.flac"), b"dummy").unwrap();
+        fs::create_dir_all(songs_dir.join("disk-only")).unwrap();
+        fs::write(songs_dir.join("disk-only/full.opus"), b"dummy").unwrap();
+        fs::create_dir_all(songs_dir.join("incomplete")).unwrap();
+        fs::write(songs_dir.join("incomplete/bass.opus"), b"dummy").unwrap();
+
+        let songs_file = dir.join("songs.json");
+        let raw = json!({
+            "preset_links": { "p-1": ["pneuma"] },
+            "songs": [
+                {
+                    "slug": "pneuma",
+                    "title": "Pneuma",
+                    "duration": 713.5,
+                    "timelines": {
+                        "bass": [{ "time": 12.0, "scene": 2, "label": "Verse" }],
+                        "guitar": []
+                    },
+                    "tabs": {
+                        "file": "pneuma/tab.gp5",
+                        "default_part": 3,
+                        "offset": -0.5,
+                        "unroll_repeats": true,
+                        "songsterr_url": "https://www.songsterr.com/a/wsa/tool-pneuma",
+                        "sync_anchors": [{ "bar": 1, "pass": 1, "time": 2.0 }]
+                    },
+                    "loops": [{
+                        "id": "loop-1",
+                        "label": "Intro",
+                        "start_s": 0.0,
+                        "end_s": 10.0,
+                        "mastery": "learned",
+                        "best_clean_speed_pct": 100,
+                        "practice_time_s": 120,
+                        "last_practiced_at": "2026-12-01T10:00:00Z"
+                    }]
+                }
+            ]
+        });
+        atomic_write_json(&songs_file, &raw).unwrap();
+        let catalog = SongCatalog::new(songs_file, songs_dir);
+
+        let snap = catalog
+            .portable_song_snapshot("pneuma")
+            .expect("catalog snapshot");
+        assert_eq!(snap.slug, "pneuma");
+        assert_eq!(snap.title, "Pneuma");
+        assert_eq!(snap.duration, 713.5);
+        assert!(snap.tracks.contains_key("full"));
+        assert!(snap.tracks.contains_key("no_bass"));
+        assert_eq!(snap.tabs.default_part, Some(3));
+        assert_eq!(snap.loops.len(), 1);
+        assert_eq!(snap.timelines.bass.len(), 1);
+
+        let disk_snap = catalog
+            .portable_song_snapshot("disk-only")
+            .expect("disk-only fallback snapshot");
+        assert_eq!(disk_snap.slug, "disk-only");
+        assert_eq!(disk_snap.title, "Disk Only");
+        assert!(disk_snap.tracks.contains_key("full"));
+
+        assert!(catalog.portable_song_snapshot("incomplete").is_none());
+        assert!(catalog.portable_song_snapshot("missing").is_none());
+        assert!(catalog.song_exists_in_catalog_or_disk("pneuma"));
+        assert!(catalog.song_exists_in_catalog_or_disk("disk-only"));
+        assert!(!catalog.song_exists_in_catalog_or_disk("missing"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_upsert_imported_song_preserves_local_state_and_loop_mastery() {
+        let dir = mk_temp_dir("upsert_import");
+        let songs_dir = dir.join("songs");
+        fs::create_dir_all(&songs_dir).unwrap();
+        let songs_file = dir.join("songs.json");
+        let initial = json!({
+            "preset_links": { "uuid-bass": ["pneuma"] },
+            "preset_tab_parts": { "uuid-bass": { "pneuma": 3 } },
+            "songs": [
+                {
+                    "slug": "pneuma",
+                    "title": "Pneuma (Local)",
+                    "match": ["tool pneuma", "pneuma"],
+                    "duration": 700.0,
+                    "tracks": {
+                        "full": "pneuma/full.flac",
+                        "vocals": "pneuma/vocals.flac"
+                    },
+                    "preset_sets": [
+                        { "id": "set-1", "label": "Live", "instrument": "bass", "members": ["u1", "u2"] }
+                    ],
+                    "loops": [
+                        {
+                            "id": "loop-1",
+                            "label": "Old Intro",
+                            "start_s": 0.0,
+                            "end_s": 10.0,
+                            "mastery": "learned",
+                            "best_clean_speed_pct": 105,
+                            "practice_time_s": 600,
+                            "last_practiced_at": "2026-12-20T09:30:00Z"
+                        },
+                        {
+                            "id": "loop-old",
+                            "label": "Removed",
+                            "start_s": 20.0,
+                            "end_s": 30.0
+                        }
+                    ]
+                }
+            ]
+        });
+        atomic_write_json(&songs_file, &initial).unwrap();
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        let mut imported_tracks = BTreeMap::new();
+        imported_tracks.insert("full".to_string(), "pneuma/full.m4a".to_string());
+        let import = PortableSongImport {
+            slug: "pneuma".to_string(),
+            title: "Pneuma".to_string(),
+            duration: Some(713.5),
+            imported_tracks,
+            tabs: Some(TabsCfg {
+                file: "pneuma/tab.gp".to_string(),
+                default_part: Some(2),
+                offset: 0.25,
+                unroll_repeats: true,
+                sync_anchors: vec![SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 1.5,
+                }],
+                songsterr_url: "https://www.songsterr.com/test".to_string(),
+            }),
+            loops: Some(vec![
+                SavedLoop {
+                    id: "loop-1".to_string(),
+                    label: "New Intro".to_string(),
+                    start_s: 1.0,
+                    end_s: 11.0,
+                    start_coord: None,
+                    end_coord: None,
+                    mastery: MasteryState::NotStarted,
+                    best_clean_speed_pct: None,
+                    practice_time_s: 0,
+                    last_practiced_at: None,
+                },
+                SavedLoop {
+                    id: "loop-2".to_string(),
+                    label: "Chorus".to_string(),
+                    start_s: 40.0,
+                    end_s: 60.0,
+                    start_coord: None,
+                    end_coord: None,
+                    mastery: MasteryState::NotStarted,
+                    best_clean_speed_pct: None,
+                    practice_time_s: 0,
+                    last_practiced_at: None,
+                },
+            ]),
+            timelines: Some(Timelines {
+                bass: vec![Marker {
+                    time: 5.0,
+                    scene: 3,
+                    label: "Heavy".to_string(),
+                }],
+                guitar: Vec::new(),
+            }),
+        };
+        catalog.upsert_imported_song(&import).expect("upsert");
+
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(saved["preset_links"]["uuid-bass"], json!(["pneuma"]));
+        assert_eq!(saved["preset_tab_parts"]["uuid-bass"]["pneuma"], 3);
+        let s0 = &saved["songs"][0];
+        assert_eq!(s0["title"], "Pneuma");
+        assert_eq!(s0["duration"], 713.5);
+        assert_eq!(s0["match"], json!(["tool pneuma", "pneuma"]));
+        assert_eq!(s0["preset_sets"][0]["id"], "set-1");
+        assert_eq!(s0["tracks"]["full"], "pneuma/full.m4a");
+        assert_eq!(s0["tracks"]["vocals"], "pneuma/vocals.flac");
+        assert_eq!(s0["tabs"]["file"], "pneuma/tab.gp");
+        assert_eq!(s0["timelines"]["bass"][0]["scene"], 3);
+
+        let loops = catalog.song_loops("pneuma");
+        assert_eq!(loops.len(), 2);
+        assert_eq!(loops[0].id, "loop-1");
+        assert_eq!(loops[0].label, "New Intro");
+        assert_eq!(loops[0].mastery, MasteryState::Learned);
+        assert_eq!(loops[0].best_clean_speed_pct, Some(105));
+        assert_eq!(loops[0].practice_time_s, 600);
+        assert_eq!(
+            loops[0].last_practiced_at.as_deref(),
+            Some("2026-12-20T09:30:00Z")
+        );
+        assert_eq!(loops[1].id, "loop-2");
+        assert_eq!(loops[1].mastery, MasteryState::NotStarted);
+
+        // Also test inserting a brand-new song into the catalog.
+        let mut new_tracks = BTreeMap::new();
+        new_tracks.insert("full".to_string(), "schism/full.opus".to_string());
+        catalog
+            .upsert_imported_song(&PortableSongImport {
+                slug: "schism".to_string(),
+                title: "Schism".to_string(),
+                duration: Some(407.0),
+                imported_tracks: new_tracks,
+                ..PortableSongImport::default()
+            })
+            .expect("upsert new song");
+        let saved2: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(saved2["songs"].as_array().unwrap().len(), 2);
+        assert_eq!(saved2["songs"][1]["slug"], "schism");
+        assert_eq!(saved2["songs"][1]["match"], json!(["schism"]));
 
         let _ = fs::remove_dir_all(&dir);
     }

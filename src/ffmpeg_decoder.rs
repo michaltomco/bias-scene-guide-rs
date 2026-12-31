@@ -8,12 +8,22 @@ use crate::audio_codec::{
     self, AudioCodec, AudioDecodeSpec, FlacStereoStream, PcmStream, SAMPLE_RATE,
     STREAM_CHUNK_FRAMES, WavStereoStream,
 };
+use crate::song_bundle::{AudioMetadataTags, BundleAudioTranscoder, BundleBitrate, BundleFormat};
 use crate::util::{
     configure_background_command, configure_parent_death_sigterm, resolve_bundled_tool,
 };
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+
+fn format_ffmpeg_exit_err(status: std::process::ExitStatus, stderr_text: &str) -> String {
+    let detail = stderr_text.trim();
+    if detail.is_empty() {
+        format!("ffmpeg exited with {status}")
+    } else {
+        format!("ffmpeg exited with {status}: {detail}")
+    }
+}
 
 fn path_ext_lower(path: &Path) -> String {
     path.extension()
@@ -100,12 +110,7 @@ impl FfmpegPcmStream {
                 .wait()
                 .map_err(|e| format!("ffmpeg wait failed: {e}"))?;
             if !status.success() {
-                let detail = stderr_text.trim();
-                return if detail.is_empty() {
-                    Err(format!("ffmpeg exited with {status}"))
-                } else {
-                    Err(format!("ffmpeg exited with {status}: {detail}"))
-                };
+                return Err(format_ffmpeg_exit_err(status, &stderr_text));
             }
         }
         Ok(())
@@ -414,6 +419,88 @@ pub fn compute_audio_file_waveform_peaks(
     bins: usize,
 ) -> Result<audio_codec::WaveformPeaks, String> {
     SystemAudioCodec.compute_waveform_peaks(path, duration_hint_s, bins)
+}
+
+/// Production [`BundleAudioTranscoder`] spawning bundled `ffmpeg` with
+/// Linux parent-death `SIGTERM` cleanup (`PR_SET_PDEATHSIG`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FfmpegBundleTranscoder;
+
+impl BundleAudioTranscoder for FfmpegBundleTranscoder {
+    fn transcode(
+        &self,
+        input_path: &Path,
+        output_path: &Path,
+        format: BundleFormat,
+        bitrate: &BundleBitrate,
+        tags: &AudioMetadataTags,
+    ) -> Result<(), String> {
+        bitrate.validate_for(format)?;
+
+        let mut cmd = Command::new(resolve_bundled_tool("ffmpeg"));
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(input_path)
+            .arg("-vn");
+
+        match format {
+            BundleFormat::M4a => {
+                let BundleBitrate::Kbps(kbps) = bitrate else {
+                    return Err("M4A format requires a numeric kbps bitrate.".to_string());
+                };
+                cmd.args([
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    &format!("{kbps}k"),
+                    "-movflags",
+                    "+faststart",
+                ]);
+            }
+            BundleFormat::Opus => {
+                let BundleBitrate::Kbps(kbps) = bitrate else {
+                    return Err("Opus format requires a numeric kbps bitrate.".to_string());
+                };
+                cmd.args(["-c:a", "libopus", "-b:a", &format!("{kbps}k"), "-vbr", "on"]);
+            }
+            BundleFormat::Mp3 => {
+                cmd.args(["-c:a", "libmp3lame"]);
+                match bitrate {
+                    BundleBitrate::Mp3Vbr(q) => {
+                        cmd.args(["-q:a", &q.to_string()]);
+                    }
+                    BundleBitrate::Kbps(kbps) => {
+                        cmd.args(["-b:a", &format!("{kbps}k")]);
+                    }
+                }
+            }
+        }
+        cmd.args(["-ar", "48000", "-ac", "2"]);
+
+        cmd.args([
+            "-metadata",
+            &format!("title={}", tags.title),
+            "-metadata",
+            &format!("album={}", tags.album),
+            "-metadata",
+            &format!("track={}", tags.track),
+        ])
+        .arg(output_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+        configure_parent_death_sigterm(&mut cmd);
+        configure_background_command(&mut cmd);
+
+        let out = cmd
+            .output()
+            .map_err(|e| format!("ffmpeg failed to launch: {e}"))?;
+        if !out.status.success() {
+            let detail = String::from_utf8_lossy(&out.stderr);
+            return Err(format_ffmpeg_exit_err(out.status, &detail));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -847,6 +934,173 @@ sys.stdout.buffer.flush()
             assert!(peaks.peaks[0] < 0.01);
             assert!((peaks.peaks[1] - 1.0).abs() < 1e-6);
         });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ffmpeg_bundle_transcoder_passes_exact_codec_bitrate_metadata_and_pdeathsig() {
+        let dir = tmp_dir("bundle-transcode");
+        let input = dir.join("full.flac");
+        fs::write(&input, b"fake-flac").expect("write input");
+        let args_log = dir.join("args.json");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import ctypes, json, signal, sys
+libc = ctypes.CDLL("libc.so.6")
+sig = ctypes.c_int(0)
+rc = libc.prctl(2, ctypes.byref(sig))
+if rc != 0 or sig.value != int(signal.SIGTERM):
+    sys.stderr.write(f"expected PDEATHSIG={{int(signal.SIGTERM)}}, got {{sig.value}}\n")
+    sys.exit(42)
+with open({:?}, "w") as f:
+    json.dump(sys.argv[1:], f)
+out_path = sys.argv[-1]
+with open(out_path, "wb") as out:
+    out.write(b"encoded")
+"#,
+            args_log.to_string_lossy().to_string()
+        );
+        let tags = AudioMetadataTags {
+            title: "Pneuma (Full)".to_string(),
+            album: "Pneuma".to_string(),
+            track: "1/3".to_string(),
+        };
+        let tc = FfmpegBundleTranscoder;
+        let read_args = || -> Vec<String> {
+            serde_json::from_str(&fs::read_to_string(&args_log).expect("read args")).unwrap()
+        };
+
+        with_fake_ffmpeg(&script, || {
+            let m4a_out = dir.join("full.m4a");
+            tc.transcode(
+                &input,
+                &m4a_out,
+                BundleFormat::M4a,
+                &BundleBitrate::Kbps(192),
+                &tags,
+            )
+            .expect("transcode m4a");
+            let m4a_args = read_args();
+            for expected in [
+                "-vn",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-movflags",
+                "+faststart",
+                "title=Pneuma (Full)",
+                "album=Pneuma",
+                "track=1/3",
+            ] {
+                assert!(
+                    m4a_args.iter().any(|a| a == expected),
+                    "missing '{expected}' in {m4a_args:?}"
+                );
+            }
+
+            let opus_out = dir.join("full.opus");
+            tc.transcode(
+                &input,
+                &opus_out,
+                BundleFormat::Opus,
+                &BundleBitrate::Kbps(128),
+                &tags,
+            )
+            .expect("transcode opus");
+            let opus_args = read_args();
+            for expected in [
+                "-vn",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "128k",
+                "-vbr",
+                "on",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "title=Pneuma (Full)",
+            ] {
+                assert!(
+                    opus_args.iter().any(|a| a == expected),
+                    "missing '{expected}' in {opus_args:?}"
+                );
+            }
+
+            let mp3_vbr_out = dir.join("full-vbr.mp3");
+            tc.transcode(
+                &input,
+                &mp3_vbr_out,
+                BundleFormat::Mp3,
+                &BundleBitrate::Mp3Vbr(2),
+                &tags,
+            )
+            .expect("transcode mp3 vbr");
+            let mp3_vbr_args = read_args();
+            for expected in [
+                "-c:a",
+                "libmp3lame",
+                "-q:a",
+                "2",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+            ] {
+                assert!(
+                    mp3_vbr_args.iter().any(|a| a == expected),
+                    "missing '{expected}' in {mp3_vbr_args:?}"
+                );
+            }
+
+            let mp3_cbr_out = dir.join("full-cbr.mp3");
+            tc.transcode(
+                &input,
+                &mp3_cbr_out,
+                BundleFormat::Mp3,
+                &BundleBitrate::Kbps(256),
+                &tags,
+            )
+            .expect("transcode mp3 cbr");
+            let mp3_cbr_args = read_args();
+            for expected in [
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "256k",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+            ] {
+                assert!(
+                    mp3_cbr_args.iter().any(|a| a == expected),
+                    "missing '{expected}' in {mp3_cbr_args:?}"
+                );
+            }
+        });
+
+        let fail_script = "#!/usr/bin/env bash\necho \"encoder boom\" >&2\nexit 12\n";
+        with_fake_ffmpeg(fail_script, || {
+            let err = tc
+                .transcode(
+                    &input,
+                    &dir.join("fail.m4a"),
+                    BundleFormat::M4a,
+                    &BundleBitrate::Kbps(192),
+                    &tags,
+                )
+                .expect_err("expected transcode failure");
+            assert!(err.contains("encoder boom"), "got: {err}");
+        });
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
