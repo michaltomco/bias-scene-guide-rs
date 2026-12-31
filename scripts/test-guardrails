@@ -1388,3 +1388,108 @@ ci_no_py_out="$(run_expect_fail "CI missing python3" env -u WAYLAND_DISPLAY -u R
 assert_contains "$ci_no_py_out" "python3" "CI missing python3"
 assert_contains "$ci_no_py_out" "CI" "CI missing python3"
 echo "PASS: default scripts/check fails fast in CI=true when python3 is absent"
+
+# Test 16: cfg(unix) dead-code guardrail positive & negative fixtures
+cfg_unix_ok_repo="$TMPDIR_ROOT/cfg-unix-ok"
+make_valid_repo "$cfg_unix_ok_repo"
+cat >"$cfg_unix_ok_repo/src/platform_ok.rs" <<'EOF'
+// Comment mentioning ungated_comment_only_helper()
+#[cfg(unix)]
+fn unix_only_helper() -> i32 {
+    1
+}
+
+#[cfg(any(unix, test))]
+pub fn unix_or_test_helper() -> i32 {
+    2
+}
+
+pub fn shared_helper() -> i32 {
+    3
+}
+
+pub fn run() -> i32 {
+    let _s = "unix_only_helper";
+    #[cfg(unix)]
+    {
+        return unix_only_helper() + unix_or_test_helper() + shared_helper();
+    }
+    #[cfg(not(unix))]
+    {
+        shared_helper()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tests_call_unix_or_test() {
+        assert_eq!(unix_or_test_helper(), 2);
+    }
+}
+EOF
+cfg_unix_ok_out="$("$CHECK_GUARDRAILS" "$cfg_unix_ok_repo" 2>&1)" \
+  || fail "cfg(unix) dead-code positive fixture failed: $cfg_unix_ok_out"
+echo "PASS: cfg(unix) dead-code guardrail positive fixtures"
+
+cfg_unix_bad_repo="$TMPDIR_ROOT/cfg-unix-bad"
+make_valid_repo "$cfg_unix_bad_repo"
+cat >"$cfg_unix_bad_repo/src/platform_bad.rs" <<'EOF'
+pub fn parse_alsa_only(input: &str) -> Option<u32> {
+    input.trim().parse().ok()
+}
+
+pub fn read_hardware() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        parse_alsa_only("3")
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses() {
+        assert_eq!(parse_alsa_only("3"), Some(3));
+    }
+}
+EOF
+out="$(run_expect_fail "cfg(unix)-only un-gated helper" "$CHECK_GUARDRAILS" "$cfg_unix_bad_repo")"
+assert_contains "$out" "src/platform_bad.rs:1:" "cfg(unix)-only un-gated helper"
+assert_contains "$out" "parse_alsa_only" "cfg(unix)-only un-gated helper"
+echo "PASS: cfg(unix) dead-code guardrail negative fixture"
+
+cfg_unix_cross_file_repo="$TMPDIR_ROOT/cfg-unix-cross-file"
+make_valid_repo "$cfg_unix_cross_file_repo"
+cat >"$cfg_unix_cross_file_repo/src/helper_mod.rs" <<'EOF'
+pub fn cross_file_shared() -> i32 {
+    7
+}
+
+pub fn run_here() -> i32 {
+    #[cfg(unix)]
+    {
+        cross_file_shared()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+EOF
+cat >"$cfg_unix_cross_file_repo/src/caller_mod.rs" <<'EOF'
+pub fn use_shared() -> i32 {
+    crate::helper_mod::cross_file_shared()
+}
+EOF
+cfg_unix_cross_out="$("$CHECK_GUARDRAILS" "$cfg_unix_cross_file_repo" 2>&1)" \
+  || fail "cfg(unix) cross-file positive fixture failed: $cfg_unix_cross_out"
+echo "PASS: cfg(unix) dead-code guardrail cross-file positive fixture"
