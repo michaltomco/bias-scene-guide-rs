@@ -1924,6 +1924,21 @@ fn import_conflict_banner(preview: &crate::song_bundle::ImportPreview) -> (kit::
     }
 }
 
+fn zip_file_filter_store() -> gio::ListStore {
+    let filter = FileFilter::new();
+    filter.set_name(Some("Song Bundle (*.zip)"));
+    filter.add_pattern("*.zip");
+    let filters = gio::ListStore::new::<FileFilter>();
+    filters.append(&filter);
+    filters
+}
+
+fn next_action_token(counter: &Cell<u64>) -> u64 {
+    let next = counter.get().wrapping_add(1);
+    counter.set(next);
+    next
+}
+
 pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_title: &str) {
     use crate::song_bundle::{BundleFormat, ExportOptions};
 
@@ -2035,7 +2050,7 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
             Some(kit::HelpSpec {
                 title: "Include Tabs",
                 shortcut: None,
-                body: Some("Bundle the Song's linked Tabs inside the archive."),
+                body: None,
             }),
             &ctx,
             |_| {},
@@ -2123,11 +2138,7 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
             if let Some(name) = cur.file_name().and_then(|n| n.to_str()) {
                 dialog.set_initial_name(Some(name));
             }
-            let filter = FileFilter::new();
-            filter.set_name(Some("Song Bundle (*.zip)"));
-            filter.add_pattern("*.zip");
-            let filters = gio::ListStore::new::<FileFilter>();
-            filters.append(&filter);
+            let filters = zip_file_filter_store();
             dialog.set_filters(Some(&filters));
 
             let dest_cb = dest_c.clone();
@@ -2143,10 +2154,38 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
         });
     }
 
+    let action_gen = Rc::new(Cell::new(0u64));
+    {
+        let gen_d = action_gen.clone();
+        root.connect_destroy(move |_| {
+            next_action_token(&gen_d);
+        });
+    }
+    let set_controls_sensitive: Rc<dyn Fn(bool)> = {
+        let export_c = export_btn.clone();
+        let choose_c = choose_btn.clone();
+        let fmt_c = fmt_seg.widget.clone();
+        let sw_c = inst_switches.clone();
+        let tabs_c = tabs_switch.clone();
+        Rc::new(move |sensitive: bool| {
+            export_c.set_sensitive(sensitive);
+            choose_c.set_sensitive(sensitive);
+            fmt_c.set_sensitive(sensitive);
+            for (_, sw) in sw_c.iter() {
+                sw.row.set_sensitive(sensitive);
+            }
+            if let Some(ref ts) = tabs_c {
+                ts.row.set_sensitive(sensitive);
+            }
+        })
+    };
+
     // Cancel
     {
         let app_c = app.clone();
+        let gen_c = action_gen.clone();
         cancel_btn.connect_clicked(move |_| {
+            next_action_token(&gen_c);
             pop_songs_sheet_view(&app_c);
         });
     }
@@ -2158,12 +2197,13 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
         let sw_c = inst_switches.clone();
         let tabs_c = tabs_switch.clone();
         let dest_c = dest_path.clone();
-        let choose_c = choose_btn.clone();
-        let fmt_seg_w = fmt_seg.widget.clone();
+        let set_sensitive_c = set_controls_sensitive.clone();
+        let gen_c = action_gen.clone();
         let prog_c = progress_bar.clone();
         let status_c = status_lbl.clone();
         let cancel_c = cancel_btn.clone();
-        export_btn.connect_clicked(move |btn| {
+        export_btn.connect_clicked(move |_| {
+            let token = next_action_token(&gen_c);
             let fmt = fmt_c.get();
             let selected_insts: Vec<String> = sw_c
                 .iter()
@@ -2188,26 +2228,15 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
                 out: Some(out_path),
             };
 
-            btn.set_sensitive(false);
-            choose_c.set_sensitive(false);
-            fmt_seg_w.set_sensitive(false);
-            for (_, sw) in sw_c.iter() {
-                sw.row.set_sensitive(false);
-            }
-            if let Some(ref ts) = tabs_c {
-                ts.row.set_sensitive(false);
-            }
+            set_sensitive_c(false);
             prog_c.set_fraction(0.0);
             prog_c.set_visible(true);
             status_c.set_label("Exporting Song Bundle…");
             kit::set_tone(&status_c, kit::Tone::Neutral);
             status_c.set_visible(true);
 
-            let btn_done = btn.clone();
-            let choose_done = choose_c.clone();
-            let fmt_done = fmt_seg_w.clone();
-            let sw_done = sw_c.clone();
-            let tabs_done = tabs_c.clone();
+            let set_sensitive_done = set_sensitive_c.clone();
+            let gen_tick = gen_c.clone();
             let prog_done = prog_c.clone();
             let status_done = status_c.clone();
             let cancel_done = cancel_c.clone();
@@ -2247,6 +2276,9 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
             });
 
             glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                if token != gen_tick.get() {
+                    return glib::ControlFlow::Break;
+                }
                 loop {
                     match rx.try_recv() {
                         Ok(ExportMsg::Progress(frac, stage)) => {
@@ -2254,15 +2286,7 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
                             status_tick.set_label(&stage);
                         }
                         Ok(ExportMsg::Done(res)) => {
-                            btn_done.set_sensitive(true);
-                            choose_done.set_sensitive(true);
-                            fmt_done.set_sensitive(true);
-                            for (_, sw) in sw_done.iter() {
-                                sw.row.set_sensitive(true);
-                            }
-                            if let Some(ref ts) = tabs_done {
-                                ts.row.set_sensitive(true);
-                            }
+                            set_sensitive_done(true);
                             match res {
                                 Ok(result) => {
                                     prog_done.set_fraction(1.0);
@@ -2285,15 +2309,7 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
                             return glib::ControlFlow::Continue;
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            btn_done.set_sensitive(true);
-                            choose_done.set_sensitive(true);
-                            fmt_done.set_sensitive(true);
-                            for (_, sw) in sw_done.iter() {
-                                sw.row.set_sensitive(true);
-                            }
-                            if let Some(ref ts) = tabs_done {
-                                ts.row.set_sensitive(true);
-                            }
+                            set_sensitive_done(true);
                             prog_done.set_visible(false);
                             status_done.set_label("Export worker terminated unexpectedly.");
                             kit::set_tone(&status_done, kit::Tone::Danger);
@@ -2422,9 +2438,17 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
 
     let selected_source: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
     let imported_slug: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let action_gen = Rc::new(Cell::new(0u64));
+    {
+        let gen_d = action_gen.clone();
+        root.connect_destroy(move |_| {
+            next_action_token(&gen_d);
+        });
+    }
 
     let run_import: Rc<dyn Fn(PathBuf, bool)> = {
         let app_i = app.clone();
+        let gen_i = action_gen.clone();
         let pick_zip_i = pick_zip_btn.clone();
         let pick_dir_i = pick_dir_btn.clone();
         let overwrite_i = overwrite_btn.clone();
@@ -2434,6 +2458,7 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
         let prog_i = progress_bar.clone();
         let slug_i = imported_slug.clone();
         Rc::new(move |source_path: PathBuf, force: bool| {
+            let token = next_action_token(&gen_i);
             pick_zip_i.set_sensitive(false);
             pick_dir_i.set_sensitive(false);
             overwrite_i.set_sensitive(false);
@@ -2445,6 +2470,7 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
             status_i.set_visible(true);
 
             let app_d = app_i.clone();
+            let gen_tick = gen_i.clone();
             let pick_zip_d = pick_zip_i.clone();
             let pick_dir_d = pick_dir_i.clone();
             let overwrite_d = overwrite_i.clone();
@@ -2471,6 +2497,9 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
             });
 
             glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                if token != gen_tick.get() {
+                    return glib::ControlFlow::Break;
+                }
                 let res = match rx.try_recv() {
                     Ok(res) => res,
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -2517,6 +2546,7 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
 
     let inspect_selected: Rc<dyn Fn(PathBuf)> = {
         let sel_c = selected_source.clone();
+        let gen_c = action_gen.clone();
         let preview_card_c = preview_card.clone();
         let preview_title_c = preview_title.clone();
         let preview_meta_c = preview_meta.clone();
@@ -2524,12 +2554,15 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
         let prog_c = progress_bar.clone();
         let overwrite_c = overwrite_btn.clone();
         let load_c = load_btn.clone();
+        let cancel_c = cancel_btn.clone();
         let pick_zip_c = pick_zip_btn.clone();
         let pick_dir_c = pick_dir_btn.clone();
         let run_import_c = run_import.clone();
 
         Rc::new(move |source_path: PathBuf| {
+            let token = next_action_token(&gen_c);
             *sel_c.borrow_mut() = Some(source_path.clone());
+            kit::set_button_label(&cancel_c, "Cancel");
             pick_zip_c.set_sensitive(false);
             pick_dir_c.set_sensitive(false);
             overwrite_c.set_visible(false);
@@ -2540,6 +2573,7 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
             kit::set_tone(&status_c, kit::Tone::Neutral);
             status_c.set_visible(true);
 
+            let gen_tick = gen_c.clone();
             let preview_card_d = preview_card_c.clone();
             let preview_title_d = preview_title_c.clone();
             let preview_meta_d = preview_meta_c.clone();
@@ -2566,6 +2600,9 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
             });
 
             glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                if token != gen_tick.get() {
+                    return glib::ControlFlow::Break;
+                }
                 let res = match rx.try_recv() {
                     Ok(res) => res,
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -2612,11 +2649,7 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
             let dialog = FileDialog::builder()
                 .title("Choose Song Bundle (.zip)")
                 .build();
-            let filter = FileFilter::new();
-            filter.set_name(Some("Song Bundle (*.zip)"));
-            filter.add_pattern("*.zip");
-            let filters = gio::ListStore::new::<FileFilter>();
-            filters.append(&filter);
+            let filters = zip_file_filter_store();
             dialog.set_filters(Some(&filters));
             let insp_cb = insp_c.clone();
             dialog.open(Some(&win_c), gio::Cancellable::NONE, move |res| {
@@ -2663,7 +2696,9 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
     {
         let app_c = app.clone();
         let slug_c = imported_slug.clone();
+        let gen_c = action_gen.clone();
         load_btn.connect_clicked(move |_| {
+            next_action_token(&gen_c);
             if let Some(slug) = slug_c.borrow().clone() {
                 set_songs_open(&app_c, false);
                 load_song_by_slug_into_app(&app_c, &slug);
@@ -2674,7 +2709,9 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
     // Cancel / Done
     {
         let app_c = app.clone();
+        let gen_c = action_gen.clone();
         cancel_btn.connect_clicked(move |_| {
+            next_action_token(&gen_c);
             pop_songs_sheet_view(&app_c);
         });
     }

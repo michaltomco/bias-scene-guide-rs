@@ -236,8 +236,6 @@ pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option
                 .set_placeholder_text(Some("https://www.youtube.com/watch?v=... or video ID"));
             d.browse_btn.set_visible(false);
             d.resep_info_lbl.set_visible(false);
-            d.lossy_banner.set_visible(false);
-            d.allow_lossy_switch.row.set_visible(false);
         }
         StemSourceMode::LocalFile => {
             d.src_row.set_visible(true);
@@ -245,8 +243,6 @@ pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option
                 .set_placeholder_text(Some("/path/to/audio.(flac|wav|mp3|m4a|ogg)"));
             d.browse_btn.set_visible(true);
             d.resep_info_lbl.set_visible(false);
-            d.lossy_banner.set_visible(false);
-            d.allow_lossy_switch.row.set_visible(false);
         }
         StemSourceMode::Reseparate => {
             d.src_row.set_visible(false);
@@ -580,7 +576,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             title: "Also export Song Bundle",
             shortcut: None,
             body: Some(
-                "Create a compressed Song Bundle archive in ~/Documents/BIAS-FX2/exports after separation.",
+                "Create a compressed Song Bundle archive in your exports folder after separation.",
             ),
         }),
         &ctx,
@@ -1017,7 +1013,6 @@ pub(super) fn open_stem_dialog(
             kit::Tone::Neutral,
         );
         dw.log_lbl.set_label("");
-        dw.start_btn.set_sensitive(true);
         dw.cancel_btn.set_visible(false);
         dw.load_btn.set_visible(false);
         sync_stem_resep_lossy_guard(app, &dw);
