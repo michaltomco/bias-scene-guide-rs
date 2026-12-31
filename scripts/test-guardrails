@@ -1574,3 +1574,99 @@ EOF
 out="$(run_expect_fail "capture-surface missing script fixture" "$CHECK_GUARDRAILS" "$cap_one_file_repo")"
 assert_contains "$out" "scripts/capture-ui" "capture-surface missing script fixture"
 echo "PASS: capture-surface negative fixture (only one file present)"
+
+# Test 18: scripts/check --fast runs fmt, check-guardrails, and locked clippy in order, skipping slow stages
+fast_repo="$TMPDIR_ROOT/check-fast-run"
+mkdir -p "$fast_repo/scripts"
+cp "$CHECK_SCRIPT" "$fast_repo/scripts/check"
+cp "$CARGO_ENV_SCRIPT" "$fast_repo/scripts/cargo-env.sh"
+chmod +x "$fast_repo/scripts/check"
+cat >"$fast_repo/scripts/check-guardrails" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAST_LOG:-}" ]]; then
+  printf 'guardrails\n' >>"$FAST_LOG"
+fi
+if [[ "${FAIL_GUARDRAILS:-0}" == "1" ]]; then
+  echo "guardrail failure diagnostic" >&2
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$fast_repo/scripts/check-guardrails"
+cat >"$fast_repo/scripts/test-guardrails" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAST_LOG:-}" ]]; then
+  printf 'test-guardrails\n' >>"$FAST_LOG"
+fi
+exit 0
+EOF
+chmod +x "$fast_repo/scripts/test-guardrails"
+
+fast_stub_bin="$TMPDIR_ROOT/fast-stub-bin"
+mkdir -p "$fast_stub_bin"
+cat >"$fast_stub_bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAST_LOG:-}" ]]; then
+  printf 'cargo %s\n' "$*" >>"$FAST_LOG"
+fi
+if [[ "${FAIL_FMT:-0}" == "1" && "${1:-}" == "fmt" ]]; then
+  echo "fmt failure diagnostic" >&2
+  exit 1
+fi
+if [[ "${FAIL_CLIPPY:-0}" == "1" && "${1:-}" == "clippy" ]]; then
+  echo "clippy failure diagnostic" >&2
+  exit 101
+fi
+exit 0
+EOF
+chmod +x "$fast_stub_bin/cargo"
+cat >"$fast_stub_bin/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAST_LOG:-}" ]]; then
+  printf 'shellcheck\n' >>"$FAST_LOG"
+fi
+exit 0
+EOF
+chmod +x "$fast_stub_bin/shellcheck"
+cat >"$fast_stub_bin/python3" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAST_LOG:-}" ]]; then
+  printf 'python3\n' >>"$FAST_LOG"
+fi
+exit 0
+EOF
+chmod +x "$fast_stub_bin/python3"
+
+fast_log="$TMPDIR_ROOT/fast-order.log"
+: >"$fast_log"
+fast_out="$(env -u CI -u DISPLAY -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" FAST_LOG="$fast_log" PATH="$fast_stub_bin:$empty_bin" "$fast_repo/scripts/check" --fast 2>&1)" \
+  || fail "scripts/check --fast stub run failed: $fast_out"
+expected_fast_log="$(cat <<'EOF'
+cargo fmt --check
+guardrails
+cargo clippy --locked --all-targets -- -D warnings
+EOF
+)"
+actual_fast_log="$(<"$fast_log")"
+if [[ "$actual_fast_log" != "$expected_fast_log" ]]; then
+  fail "scripts/check --fast order/stages mismatch: expected:
+$expected_fast_log
+got:
+$actual_fast_log"
+fi
+echo "PASS: scripts/check --fast runs fmt, guardrails, clippy in order and skips slow stages"
+
+: >"$fast_log"
+fast_fail_fmt="$(run_expect_fail "scripts/check --fast fmt failure" env -u CI -u DISPLAY -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" FAST_LOG="$fast_log" FAIL_FMT=1 PATH="$fast_stub_bin:$empty_bin" "$fast_repo/scripts/check" --fast)"
+assert_contains "$fast_fail_fmt" "fmt failure diagnostic" "scripts/check --fast fmt failure"
+echo "PASS: scripts/check --fast propagates cargo fmt --check failure"
+
+: >"$fast_log"
+fast_fail_guardrails="$(run_expect_fail "scripts/check --fast guardrails failure" env -u CI -u DISPLAY -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" FAST_LOG="$fast_log" FAIL_GUARDRAILS=1 PATH="$fast_stub_bin:$empty_bin" "$fast_repo/scripts/check" --fast)"
+assert_contains "$fast_fail_guardrails" "guardrail failure diagnostic" "scripts/check --fast guardrails failure"
+echo "PASS: scripts/check --fast propagates check-guardrails failure"
+
+: >"$fast_log"
+fast_fail_clippy="$(run_expect_fail "scripts/check --fast clippy failure" env -u CI -u DISPLAY -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" FAST_LOG="$fast_log" FAIL_CLIPPY=1 PATH="$fast_stub_bin:$empty_bin" "$fast_repo/scripts/check" --fast)"
+assert_contains "$fast_fail_clippy" "clippy failure diagnostic" "scripts/check --fast clippy failure"
+echo "PASS: scripts/check --fast propagates cargo clippy failure"
