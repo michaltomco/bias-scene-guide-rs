@@ -365,7 +365,8 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             let mut a = app.borrow_mut();
             a.edit_picker_row = None;
             set_edit_error(&a, None);
-            apply_overlay_visible_borrowed(&a, which, false);
+            drop(a);
+            apply_overlay_visible(app, which, false);
         }
         OverlayId::Looper => {
             stop_nudge_repeat(app);
@@ -655,12 +656,6 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
         | OverlayId::BiasSinks
         | OverlayId::TabParts
         | OverlayId::TunerPresets => {}
-    }
-}
-
-fn apply_overlay_visible_borrowed(a: &App, id: OverlayId, visible: bool) {
-    if let Some(w) = toolbar_dropdown_widgets(a, id).1 {
-        w.set_visible(visible);
     }
 }
 

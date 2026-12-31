@@ -546,15 +546,7 @@ impl<E: Clone, S> CaptureHubInner<E, S> {
 
     fn rollback_open(&mut self, id: u64, stop_flag: &Arc<AtomicBool>) {
         self.remove_subscriber(id);
-        if self
-            .worker_stop
-            .as_ref()
-            .is_some_and(|f| Arc::ptr_eq(f, stop_flag))
-        {
-            self.worker_running = false;
-            self.worker_stop = None;
-            self.active_stream_stop = None;
-        }
+        self.finish_worker(stop_flag);
     }
 
     fn finish_worker(&mut self, stop_flag: &Arc<AtomicBool>) {

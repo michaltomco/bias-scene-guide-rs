@@ -595,7 +595,7 @@ pub fn run(
     let app_cl = app.clone();
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
-        {
+        let close_plan = {
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
@@ -618,7 +618,11 @@ pub fn run(
             if let Some(h) = a.inst_detect.cal_handle.take() {
                 h.cancel();
             }
-            let _ = a.dropdowns.force_close_all();
+            a.dropdowns.force_close_all()
+        };
+        execute_dropdown_plan(&app_cl, close_plan);
+        {
+            let mut a = app_cl.borrow_mut();
             if let Some(host) = a.shell.as_ref().map(|_s| &_s.header.sheet_host) {
                 host.dismiss();
             }

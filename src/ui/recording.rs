@@ -116,6 +116,36 @@ fn run_guarded(active: &'static std::thread::LocalKey<Cell<bool>>, f: impl FnOnc
     f();
 }
 
+fn apply_rec_layout(
+    is_compact: bool,
+    b1: Option<(&gtk4::Box, &gtk4::Box, &gtk4::Box, &Button)>,
+    b3: Option<(&gtk4::Box, &gtk4::Box, &gtk4::Box, &gtk4::Box, &gtk4::Box)>,
+) {
+    if let Some((r1, r2, win_box, tabs_btn)) = b1 {
+        if is_compact {
+            reparent_to(win_box, r2);
+            reparent_to(tabs_btn, r1);
+            r2.set_visible(true);
+        } else {
+            r2.set_visible(false);
+            reparent_to(win_box, r1);
+            reparent_to(tabs_btn, r1);
+            r1.reorder_child_after(tabs_btn, Some(win_box));
+        }
+    }
+    if let Some((r1, r2, status_row, bpm_reset, di_box)) = b3 {
+        if is_compact {
+            reparent_to(bpm_reset, r2);
+            reparent_to(di_box, r2);
+            r2.set_visible(true);
+        } else {
+            r2.set_visible(false);
+            reparent_to(bpm_reset, r1);
+            reparent_to(di_box, status_row);
+        }
+    }
+}
+
 pub(super) fn refresh_rec_layout_app(app: &Rc<RefCell<App>>) {
     let (is_compact, b1, b3) = {
         let a = app.borrow();
@@ -145,29 +175,11 @@ pub(super) fn refresh_rec_layout_app(app: &Rc<RefCell<App>>) {
         });
         (is_compact, b1, b3)
     };
-    if let Some((r1, r2, win_box, tabs_btn)) = b1 {
-        if is_compact {
-            reparent_to(&win_box, &r2);
-            reparent_to(&tabs_btn, &r1);
-            r2.set_visible(true);
-        } else {
-            r2.set_visible(false);
-            reparent_to(&win_box, &r1);
-            reparent_to(&tabs_btn, &r1);
-            r1.reorder_child_after(&tabs_btn, Some(&win_box));
-        }
-    }
-    if let Some((r1, r2, status_row, bpm_reset, di_box)) = b3 {
-        if is_compact {
-            reparent_to(&bpm_reset, &r2);
-            reparent_to(&di_box, &r2);
-            r2.set_visible(true);
-        } else {
-            r2.set_visible(false);
-            reparent_to(&bpm_reset, &r1);
-            reparent_to(&di_box, &status_row);
-        }
-    }
+    apply_rec_layout(
+        is_compact,
+        b1.as_ref().map(|(r1, r2, w, t)| (r1, r2, w, t)),
+        b3.as_ref().map(|(r1, r2, s, b, d)| (r1, r2, s, b, d)),
+    );
 }
 
 pub(super) fn refresh_rec_layout(a: &App) {
@@ -178,40 +190,24 @@ pub(super) fn refresh_rec_layout(a: &App) {
     if a.shell.as_ref().and_then(|_s| _s.recording.compact_applied) == Some(is_compact) {
         return;
     }
-    if let (Some(r1), Some(r2), Some(win_box), Some(tabs_btn)) = (
-        a.shell.as_ref().map(|_s| &_s.recording.band1_row1),
-        a.shell.as_ref().map(|_s| &_s.recording.band1_row2),
-        a.shell.as_ref().map(|_s| &_s.recording.band1_window_box),
-        a.shell.as_ref().map(|_s| &_s.recording.tabs_toggle_btn),
-    ) {
-        if is_compact {
-            reparent_to(win_box, r2);
-            reparent_to(tabs_btn, r1);
-            r2.set_visible(true);
-        } else {
-            r2.set_visible(false);
-            reparent_to(win_box, r1);
-            reparent_to(tabs_btn, r1);
-            r1.reorder_child_after(tabs_btn, Some(win_box));
-        }
-    }
-    if let (Some(r1), Some(r2), Some(status_row), Some(bpm_reset), Some(di_box)) = (
-        a.shell.as_ref().map(|_s| &_s.recording.band3_row1),
-        a.shell.as_ref().map(|_s| &_s.recording.band3_row2),
-        a.shell.as_ref().map(|_s| &_s.recording.band3_status_row),
-        a.shell.as_ref().map(|_s| &_s.recording.band3_bpm_reset_box),
-        a.shell.as_ref().map(|_s| &_s.recording.band3_di_box),
-    ) {
-        if is_compact {
-            reparent_to(bpm_reset, r2);
-            reparent_to(di_box, r2);
-            r2.set_visible(true);
-        } else {
-            r2.set_visible(false);
-            reparent_to(bpm_reset, r1);
-            reparent_to(di_box, status_row);
-        }
-    }
+    let b1 = a.shell.as_ref().map(|_s| {
+        (
+            &_s.recording.band1_row1,
+            &_s.recording.band1_row2,
+            &_s.recording.band1_window_box,
+            &_s.recording.tabs_toggle_btn,
+        )
+    });
+    let b3 = a.shell.as_ref().map(|_s| {
+        (
+            &_s.recording.band3_row1,
+            &_s.recording.band3_row2,
+            &_s.recording.band3_status_row,
+            &_s.recording.band3_bpm_reset_box,
+            &_s.recording.band3_di_box,
+        )
+    });
+    apply_rec_layout(is_compact, b1, b3);
     // `compact_applied` is cached only by value through callers that hold `&mut App`;
     // here we check the current parent container so repeated calls remain cheap and exact.
 }
