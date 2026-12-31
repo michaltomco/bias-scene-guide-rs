@@ -53,3 +53,4 @@ Run `./scripts/capture-ui` and visually inspect the generated PNGs in `target/ui
 - Use full-window wide (`1260×780`) + compact (`560×720`) captures for layout, toolbar, or overlay changes.
 - Batch multiple themes or surfaces in a single invocation (e.g. `--theme dark,light --surface main,looper`) so the binary builds once, and pass `--no-build` when reusing an already-built binary.
 - Use `--dry-run` to inspect resolved paths and capture targets without launching a compositor or compiling.
+- Guard startup background worker seeds and main-thread channel drains on `!capture_mode` so live worker events never overwrite seeded capture state.

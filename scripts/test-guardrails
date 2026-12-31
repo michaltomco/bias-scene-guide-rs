@@ -1484,3 +1484,93 @@ if [[ "$(<"$precommit_log")" != "ran" ]]; then
   fail "pre-commit should invoke check-guardrails for staged src/ui/ file"
 fi
 echo "PASS: .githooks/pre-commit triggers and aborts on failure for staged src/ui/ files"
+
+# Test 17: Capture-surface parity guardrail (positive and negative fixtures)
+write_capture_surface_fixture() {
+  local dir="$1"
+  local help_surfaces="$2"
+  local match_arms="$3"
+  make_valid_repo "$dir"
+  mkdir -p "$dir/scripts" "$dir/src/ui"
+  cat >"$dir/scripts/capture-ui" <<EOF
+#!/usr/bin/env bash
+usage() {
+  cat <<'USAGE'
+Usage: ./scripts/capture-ui [OPTIONS]
+  --surface, --surfaces <list>      Surface(s), repeated or comma-separated (use none/main
+                                    for the default main window; $help_surfaces)
+  --tabs-collapsed                  Collapse the Tabs drawer
+USAGE
+}
+EOF
+  cat >"$dir/src/ui/run.rs" <<EOF
+fn run(capture: CaptureOptions) {
+    if let Some(surface) = capture.open_surface.as_deref() {
+        match surface {
+$match_arms
+            _ => {}
+        }
+    }
+}
+EOF
+}
+
+cap_ok_repo="$TMPDIR_ROOT/cap-surface-ok"
+write_capture_surface_fixture "$cap_ok_repo" \
+  "songs, separate, settings" \
+  '            "songs" => open_songs(),
+            "separate" | "stem-dialog" => open_stem(),
+            "settings" | "app-settings" => {
+                match flag {
+                    true => open_a(),
+                    false => open_b(),
+                }
+            }'
+cap_ok_out="$("$CHECK_GUARDRAILS" "$cap_ok_repo" 2>&1)" \
+  || fail "capture-surface positive fixture failed: $cap_ok_out"
+echo "PASS: capture-surface positive fixture (canonical names cover aliases)"
+
+cap_alias_repo="$TMPDIR_ROOT/cap-surface-alias"
+write_capture_surface_fixture "$cap_alias_repo" \
+  "songs, separate, stem-dialog" \
+  '            "songs" => open_songs(),
+            "separate" | "stem-dialog" => open_stem(),'
+cap_alias_out="$("$CHECK_GUARDRAILS" "$cap_alias_repo" 2>&1)" \
+  || fail "capture-surface alias fixture failed: $cap_alias_out"
+echo "PASS: capture-surface positive fixture (documented alias allowed)"
+
+cap_missing_repo="$TMPDIR_ROOT/cap-surface-missing"
+write_capture_surface_fixture "$cap_missing_repo" \
+  "songs" \
+  '            "songs" => open_songs(),
+            "instrument-detection" => open_detect(),'
+out="$(run_expect_fail "capture-surface missing fixture" "$CHECK_GUARDRAILS" "$cap_missing_repo")"
+assert_contains "$out" "instrument-detection" "capture-surface missing fixture"
+assert_contains "$out" "missing" "capture-surface missing fixture"
+echo "PASS: capture-surface negative fixture (missing surface)"
+
+cap_stale_repo="$TMPDIR_ROOT/cap-surface-stale"
+write_capture_surface_fixture "$cap_stale_repo" \
+  "songs, ghost-surface" \
+  '            "songs" => open_songs(),'
+out="$(run_expect_fail "capture-surface stale fixture" "$CHECK_GUARDRAILS" "$cap_stale_repo")"
+assert_contains "$out" "ghost-surface" "capture-surface stale fixture"
+assert_contains "$out" "stale" "capture-surface stale fixture"
+echo "PASS: capture-surface negative fixture (stale surface)"
+
+cap_one_file_repo="$TMPDIR_ROOT/cap-surface-one-file"
+make_valid_repo "$cap_one_file_repo"
+mkdir -p "$cap_one_file_repo/src/ui"
+cat >"$cap_one_file_repo/src/ui/run.rs" <<'EOF'
+fn run(capture: CaptureOptions) {
+    if let Some(surface) = capture.open_surface.as_deref() {
+        match surface {
+            "songs" => open_songs(),
+            _ => {}
+        }
+    }
+}
+EOF
+out="$(run_expect_fail "capture-surface missing script fixture" "$CHECK_GUARDRAILS" "$cap_one_file_repo")"
+assert_contains "$out" "scripts/capture-ui" "capture-surface missing script fixture"
+echo "PASS: capture-surface negative fixture (only one file present)"

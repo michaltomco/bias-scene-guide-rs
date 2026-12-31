@@ -921,6 +921,156 @@ def check_stems_dsp_zero_torch(repo_root: pathlib.Path, out_errors: list[str]) -
                 )
 
 
+CAPTURE_OPEN_MATCH_RE = re.compile(
+    r"capture\.open_surface\.as_deref\(\)\s*\{\s*match\s+surface\s*\{"
+)
+CAPTURE_SURFACE_FLAG_RE = re.compile(r"^\s*--surface\b")
+CAPTURE_OPTION_START_RE = re.compile(r"^\s*-{1,2}[A-Za-z]")
+
+
+def _parse_capture_ui_surfaces(capture_path: pathlib.Path) -> tuple[list[str], str | None]:
+    text = capture_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    block_lines: list[str] = []
+    in_flag = False
+    for line in lines:
+        if not in_flag:
+            if CAPTURE_SURFACE_FLAG_RE.search(line):
+                in_flag = True
+                block_lines.append(line)
+        else:
+            if not line.strip() or CAPTURE_OPTION_START_RE.match(line):
+                break
+            block_lines.append(line)
+    if not block_lines:
+        return [], "scripts/capture-ui: could not find --surface help block in usage()"
+    block = " ".join(part.strip() for part in block_lines)
+    m = re.search(r"\([^)]*;([^)]*)\)", block)
+    if not m:
+        return [], "scripts/capture-ui: could not find '; <surfaces>)' list in --surface help text"
+    raw_list = m.group(1)
+    surfaces = [item.strip() for item in raw_list.split(",") if item.strip()]
+    if not surfaces:
+        return [], "scripts/capture-ui: --surface help list is empty"
+    return surfaces, None
+
+
+def _parse_run_rs_capture_arms(run_rs_path: pathlib.Path) -> tuple[list[list[str]], str | None]:
+    raw = run_rs_path.read_text(encoding="utf-8")
+    src = strip_rust_comments(raw, mask_literals=False)
+    m = CAPTURE_OPEN_MATCH_RE.search(src)
+    if not m:
+        return [], "src/ui/run.rs: could not find `capture.open_surface.as_deref() { match surface {` block"
+    open_brace = m.end() - 1
+    end_brace = _find_matching_delimiter(src, open_brace, "{", "}")
+    body = src[open_brace + 1 : end_brace]
+    arms: list[list[str]] = []
+    n = len(body)
+    i = 0
+    while i < n:
+        # Skip whitespace and commas between arms
+        while i < n and (body[i].isspace() or body[i] == ","):
+            i += 1
+        if i >= n:
+            break
+        # Read pattern up to top-level '=>'
+        pat_start = i
+        depth = 0
+        arrow_pos = -1
+        while i < n:
+            sk = skip_rust_literal(body, i)
+            if sk > i:
+                i = sk
+                continue
+            ch = body[i]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0 and body.startswith("=>", i):
+                arrow_pos = i
+                break
+            i += 1
+        if arrow_pos < 0:
+            break
+        pattern = body[pat_start:arrow_pos].strip()
+        if pattern != "_":
+            names = [m_lit.group(1) for m_lit in re.finditer(r'"([^"]+)"', pattern)]
+            if names:
+                arms.append(names)
+        # Skip arm body after '=>'
+        i = arrow_pos + 2
+        while i < n and body[i].isspace():
+            i += 1
+        if i < n and body[i] == "{":
+            i = _find_matching_delimiter(body, i, "{", "}")
+        else:
+            depth = 0
+            while i < n:
+                sk = skip_rust_literal(body, i)
+                if sk > i:
+                    i = sk
+                    continue
+                ch = body[i]
+                if ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and ch == ",":
+                    i += 1
+                    break
+                i += 1
+    if not arms:
+        return [], "src/ui/run.rs: no --capture-open match arms found"
+    return arms, None
+
+
+def check_capture_surface_parity(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    capture_path = repo_root / "scripts/capture-ui"
+    run_rs_path = repo_root / "src/ui/run.rs"
+    has_capture = capture_path.is_file()
+    has_run_rs = run_rs_path.is_file()
+    if not has_capture and not has_run_rs:
+        return
+    if not has_capture:
+        out_errors.append(
+            "scripts/capture-ui: missing file required for capture-surface parity check "
+            "(src/ui/run.rs is present)"
+        )
+        return
+    if not has_run_rs:
+        out_errors.append(
+            "src/ui/run.rs: missing file required for capture-surface parity check "
+            "(scripts/capture-ui is present)"
+        )
+        return
+
+    advertised, cap_err = _parse_capture_ui_surfaces(capture_path)
+    if cap_err:
+        out_errors.append(cap_err)
+        return
+    arms, run_err = _parse_run_rs_capture_arms(run_rs_path)
+    if run_err:
+        out_errors.append(run_err)
+        return
+
+    advertised_set = set(advertised)
+    all_known = {name for arm in arms for name in arm}
+    for arm in arms:
+        if not any(name in advertised_set for name in arm):
+            canonical = arm[0]
+            out_errors.append(
+                f"scripts/capture-ui: missing capture surface '{canonical}' "
+                f"from --surface help list (defined in src/ui/run.rs)"
+            )
+    for name in advertised:
+        if name not in all_known:
+            out_errors.append(
+                f"scripts/capture-ui: stale capture surface '{name}' "
+                f"in --surface help list (no matching --capture-open arm in src/ui/run.rs)"
+            )
+
+
 check_inner_clippy_allows(root, errors)
 check_outer_clippy_allows(root, errors)
 check_spawn_parent_death(root, errors)
@@ -932,6 +1082,7 @@ check_help_spec_click_filler(root, errors)
 check_glossary_avoid_terms(root, errors)
 check_stems_python_syntax(root, errors)
 check_stems_dsp_zero_torch(root, errors)
+check_capture_surface_parity(root, errors)
 
 if errors:
     for err in errors:
