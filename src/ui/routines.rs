@@ -949,8 +949,10 @@ fn load_playlist_song_and_play(
             },
         );
     }
-    let mut a = app.borrow_mut();
-    a.routines.suppress_oob_depth = a.routines.suppress_oob_depth.saturating_sub(1);
+    {
+        let mut a = app.borrow_mut();
+        a.routines.suppress_oob_depth = a.routines.suppress_oob_depth.saturating_sub(1);
+    }
     rebuild_playlist_queue_popover(app);
 }
 
