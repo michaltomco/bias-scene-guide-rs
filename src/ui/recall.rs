@@ -5,9 +5,8 @@
 use super::*;
 use crate::audio_io::{AudioPlayback, WetAudioHub};
 use crate::lick_library::{
-    Lick, LickInstrument, SaveRecallLickRequest, default_recall_lick_instrument,
-    default_recall_lick_title, parse_tags_csv, reconcile_licks_dir, save_recall_slice_as_lick,
-    undo_saved_lick,
+    Lick, LickInstrument, SaveRecallLickRequest, default_recall_lick_title, parse_tags_csv,
+    reconcile_licks_dir, save_recall_slice_as_lick, undo_saved_lick,
 };
 use crate::recall_buffer::{
     DEFAULT_WAVEFORM_BINS, DURATION_PRESETS_MINS, RecallAuditionEvent, RecallChangeCallback,
@@ -1215,7 +1214,12 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
     } else {
         None
     };
-    let instrument = default_recall_lick_instrument(preset_inst, song_inst);
+    let detected_inst = a.inst_detect.effective_instrument().map(|i| i.as_str());
+    let instrument = crate::lick_library::default_recall_lick_instrument_with_detected(
+        detected_inst,
+        preset_inst,
+        song_inst,
+    );
 
     RecallSessionContext {
         preset,

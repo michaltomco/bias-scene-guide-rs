@@ -1,8 +1,12 @@
-use crate::audio_io::{AudioCapture, CaptureEvent, CaptureSource, PlatformAudioIo};
+#[cfg(test)]
+use crate::audio_io::AudioCapture;
+use crate::audio_io::{DryDiEvent, DryDiHub};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 pub const INPUT_SR: f64 = 48_000.0;
 pub const DECIM: usize = 2;
@@ -76,30 +80,28 @@ pub enum TunerUpdate {
 
 struct TunerInner {
     stop_flag: Option<Arc<AtomicBool>>,
-    stream_stop: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Clone)]
 pub struct TunerEngine {
     inner: Arc<Mutex<TunerInner>>,
     a4_bits: Arc<AtomicU32>,
-    capture: Arc<dyn AudioCapture>,
+    dry_hub: DryDiHub,
 }
 
 impl TunerEngine {
-    pub fn new(a4_hz: f64) -> Self {
-        Self::with_capture(a4_hz, Arc::new(PlatformAudioIo::new()))
+    #[cfg(test)]
+    pub fn with_capture(a4_hz: f64, capture: Arc<dyn AudioCapture>) -> Self {
+        let dry_hub = DryDiHub::new(capture, HOP_48K, Arc::new(Mutex::new(String::new())));
+        Self::with_dry_hub(a4_hz, dry_hub)
     }
 
-    pub fn with_capture(a4_hz: f64, capture: Arc<dyn AudioCapture>) -> Self {
+    pub fn with_dry_hub(a4_hz: f64, dry_hub: DryDiHub) -> Self {
         let clamped = a4_hz.clamp(MIN_A4_HZ, MAX_A4_HZ) as f32;
         Self {
-            inner: Arc::new(Mutex::new(TunerInner {
-                stop_flag: None,
-                stream_stop: None,
-            })),
+            inner: Arc::new(Mutex::new(TunerInner { stop_flag: None })),
             a4_bits: Arc::new(AtomicU32::new(clamped.to_bits())),
-            capture,
+            dry_hub,
         }
     }
 
@@ -109,15 +111,9 @@ impl TunerEngine {
     }
 
     pub fn stop(&self) {
-        let (flag, cancel) = {
-            let mut inner = self.inner.lock().unwrap();
-            (inner.stop_flag.take(), inner.stream_stop.take())
-        };
+        let flag = self.inner.lock().unwrap().stop_flag.take();
         if let Some(f) = flag {
             f.store(true, Ordering::Release);
-        }
-        if let Some(c) = cancel {
-            c();
         }
     }
 
@@ -127,29 +123,21 @@ impl TunerEngine {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.stop_flag = Some(stop_flag.clone());
-            inner.stream_stop = None;
         }
         let inner_ref = self.inner.clone();
         let a4_bits = self.a4_bits.clone();
-        let capture = self.capture.clone();
+        let dry_hub = self.dry_hub.clone();
 
         thread::spawn(move || {
             let res: Result<(), String> = (|| {
                 if stop_flag.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                let mut stream =
-                    capture.open_capture(CaptureSource::DryDiMono { override_port }, HOP_48K)?;
-                let cancel = stream.stop_handle();
-                {
-                    let mut inner = inner_ref.lock().unwrap();
-                    if stop_flag.load(Ordering::Acquire) {
-                        drop(inner);
-                        cancel();
-                        stream.stop();
-                        return Ok(());
-                    }
-                    inner.stream_stop = Some(cancel);
+                dry_hub.set_override_port(override_port);
+                let sub = dry_hub.subscribe()?;
+                if stop_flag.load(Ordering::Acquire) {
+                    drop(sub);
+                    return Ok(());
                 }
 
                 let mut filter = DiFilter::new(INPUT_SR, 1600.0);
@@ -163,8 +151,8 @@ impl TunerEngine {
                 let mut pending: Vec<f32> = Vec::with_capacity(HOP_48K * 2);
 
                 while !stop_flag.load(Ordering::Acquire) {
-                    match stream.next_event() {
-                        CaptureEvent::Frames(samples) => {
+                    match sub.recv_timeout(Duration::from_millis(25)) {
+                        Ok(DryDiEvent::Frames(samples)) => {
                             if stop_flag.load(Ordering::Acquire) {
                                 break;
                             }
@@ -202,17 +190,19 @@ impl TunerEngine {
                                 }
                             }
                         }
-                        CaptureEvent::PortLost(reason) => {
+                        Ok(DryDiEvent::PortLost(reason)) | Ok(DryDiEvent::Unavailable(reason)) => {
                             if !stop_flag.load(Ordering::Acquire) {
-                                stream.stop();
                                 return Err(reason);
                             }
                             break;
                         }
-                        CaptureEvent::Eof => break,
+                        Ok(DryDiEvent::Reconnected) => {}
+                        Ok(DryDiEvent::Eof) => break,
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
-                stream.stop();
+                drop(sub);
                 Ok(())
             })();
 
@@ -223,7 +213,6 @@ impl TunerEngine {
                     && Arc::ptr_eq(f, &stop_flag)
                 {
                     inner.stop_flag = None;
-                    inner.stream_stop = None;
                 }
             }
             if let Err(err) = res
@@ -604,6 +593,7 @@ impl PitchTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_io::CaptureSource;
 
     fn synth_sine(freq_hz: f64, sr: f64, len: usize, amp: f32) -> Vec<f32> {
         (0..len)

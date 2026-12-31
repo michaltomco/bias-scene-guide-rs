@@ -1001,6 +1001,454 @@ impl Drop for WetSubscription {
 }
 
 // ---------------------------------------------------------------------------
+// DryDiHub: ref-counted lazy single DryDiMono stream with fan-out
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DryDiEvent {
+    Frames(Arc<[f32]>),
+    PortLost(String),
+    Unavailable(String),
+    Eof,
+    Reconnected,
+}
+
+struct DryDiHubInner {
+    next_id: u64,
+    subscribers: Vec<(u64, mpsc::Sender<DryDiEvent>)>,
+    worker_running: bool,
+    worker_stop: Option<Arc<AtomicBool>>,
+    active_stream_stop: Option<Arc<dyn Fn() + Send + Sync>>,
+    active_override_port: String,
+    port_change_requested: bool,
+    last_error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct DryDiHub {
+    capture: Arc<dyn AudioCapture>,
+    chunk_frames: usize,
+    override_port: Arc<Mutex<String>>,
+    poll_interval: Duration,
+    inner: Arc<Mutex<DryDiHubInner>>,
+}
+
+impl DryDiHub {
+    pub fn new(
+        capture: Arc<dyn AudioCapture>,
+        chunk_frames: usize,
+        override_port: Arc<Mutex<String>>,
+    ) -> Self {
+        Self::with_poll_interval(
+            capture,
+            chunk_frames,
+            override_port,
+            Duration::from_millis(500),
+        )
+    }
+
+    pub fn with_poll_interval(
+        capture: Arc<dyn AudioCapture>,
+        chunk_frames: usize,
+        override_port: Arc<Mutex<String>>,
+        poll_interval: Duration,
+    ) -> Self {
+        Self {
+            capture,
+            chunk_frames: chunk_frames.max(1),
+            override_port,
+            poll_interval,
+            inner: Arc::new(Mutex::new(DryDiHubInner {
+                next_id: 1,
+                subscribers: Vec::new(),
+                worker_running: false,
+                worker_stop: None,
+                active_stream_stop: None,
+                active_override_port: String::new(),
+                port_change_requested: false,
+                last_error: None,
+            })),
+        }
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.inner.lock().unwrap().subscribers.len()
+    }
+
+    fn current_override_port(&self) -> String {
+        self.override_port
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Update the configured DI input port. If a stream is currently open on a different
+    /// port, cancel it so the background worker reopens on the new port immediately.
+    pub fn set_override_port(&self, port: String) {
+        if let Ok(mut g) = self.override_port.lock() {
+            *g = port.clone();
+        }
+        let stop_to_call = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.worker_running && inner.active_override_port != port {
+                inner.port_change_requested = true;
+                inner.active_stream_stop.take()
+            } else {
+                None
+            }
+        };
+        if let Some(cancel) = stop_to_call {
+            cancel();
+        }
+    }
+
+    /// Immediate-open subscription for `TunerEngine` and `LoopRecorderEngine`.
+    /// Opens a single shared `DryDiMono` stream when the first subscriber attaches,
+    /// returning an `Err` immediately if the capture device cannot be opened.
+    pub fn subscribe(&self) -> Result<DryDiSubscription, String> {
+        let (tx, rx) = mpsc::channel();
+        let mut should_spawn = false;
+        let mut stop_flag_opt: Option<Arc<AtomicBool>> = None;
+
+        let id = {
+            let mut inner = self.inner.lock().unwrap();
+            let id = inner.next_id;
+            inner.next_id = inner.next_id.saturating_add(1);
+            if !inner.worker_running {
+                let stop_flag = Arc::new(AtomicBool::new(false));
+                inner.worker_running = true;
+                inner.worker_stop = Some(stop_flag.clone());
+                inner.subscribers.push((id, tx));
+                stop_flag_opt = Some(stop_flag);
+                should_spawn = true;
+            } else if let Some(ref err) = inner.last_error {
+                return Err(err.clone());
+            } else {
+                inner.subscribers.push((id, tx));
+            }
+            id
+        };
+
+        if should_spawn {
+            let stop_flag = stop_flag_opt.unwrap();
+            let ov = self.current_override_port();
+            match self.capture.open_capture(
+                CaptureSource::DryDiMono {
+                    override_port: ov.clone(),
+                },
+                self.chunk_frames,
+            ) {
+                Ok(stream) => {
+                    let cancel = stream.stop_handle();
+                    {
+                        let mut inner = self.inner.lock().unwrap();
+                        if stop_flag.load(Ordering::Acquire) {
+                            drop(inner);
+                            cancel();
+                            return Err("Capture cancelled".to_string());
+                        }
+                        inner.active_override_port = ov;
+                        inner.active_stream_stop = Some(cancel);
+                        inner.last_error = None;
+                        inner.port_change_requested = false;
+                    }
+                    self.spawn_worker(Some(stream), stop_flag, false);
+                }
+                Err(err) => {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.subscribers.retain(|(sid, _)| *sid != id);
+                    inner.worker_running = false;
+                    inner.worker_stop = None;
+                    inner.active_stream_stop = None;
+                    inner.last_error = Some(err.clone());
+                    return Err(err);
+                }
+            }
+        }
+
+        Ok(DryDiSubscription {
+            id,
+            rx,
+            hub: self.inner.clone(),
+        })
+    }
+
+    /// Persistent subscription for `InstrumentDetector`. Emits `Unavailable(reason)` when
+    /// the device cannot be opened (e.g., Windows exclusive ASIO or interface unplugged),
+    /// retries every `poll_interval`, and emits `Reconnected` + `Frames` on recovery.
+    pub fn subscribe_persistent(&self) -> DryDiSubscription {
+        let (tx, rx) = mpsc::channel();
+        let mut should_spawn = false;
+        let mut stop_flag_opt: Option<Arc<AtomicBool>> = None;
+
+        let id = {
+            let mut inner = self.inner.lock().unwrap();
+            let id = inner.next_id;
+            inner.next_id = inner.next_id.saturating_add(1);
+            if !inner.worker_running {
+                let stop_flag = Arc::new(AtomicBool::new(false));
+                inner.worker_running = true;
+                inner.worker_stop = Some(stop_flag.clone());
+                inner.subscribers.push((id, tx));
+                stop_flag_opt = Some(stop_flag);
+                should_spawn = true;
+            } else {
+                if let Some(ref err) = inner.last_error {
+                    let _ = tx.send(DryDiEvent::Unavailable(err.clone()));
+                }
+                inner.subscribers.push((id, tx));
+            }
+            id
+        };
+
+        if should_spawn {
+            let stop_flag = stop_flag_opt.unwrap();
+            let ov = self.current_override_port();
+            let (initial_stream, started_unavailable) = match self.capture.open_capture(
+                CaptureSource::DryDiMono {
+                    override_port: ov.clone(),
+                },
+                self.chunk_frames,
+            ) {
+                Ok(stream) => {
+                    let cancel = stream.stop_handle();
+                    let mut inner = self.inner.lock().unwrap();
+                    if stop_flag.load(Ordering::Acquire) {
+                        drop(inner);
+                        cancel();
+                        (None, false)
+                    } else {
+                        inner.active_override_port = ov;
+                        inner.active_stream_stop = Some(cancel);
+                        inner.last_error = None;
+                        inner.port_change_requested = false;
+                        (Some(stream), false)
+                    }
+                }
+                Err(err) => {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.last_error = Some(err.clone());
+                    broadcast_dry_event(&mut inner.subscribers, DryDiEvent::Unavailable(err));
+                    (None, true)
+                }
+            };
+            self.spawn_worker(initial_stream, stop_flag, started_unavailable);
+        }
+
+        DryDiSubscription {
+            id,
+            rx,
+            hub: self.inner.clone(),
+        }
+    }
+
+    fn spawn_worker(
+        &self,
+        initial_stream: Option<Box<dyn CaptureStream>>,
+        stop_flag: Arc<AtomicBool>,
+        mut was_unavailable: bool,
+    ) {
+        let capture = self.capture.clone();
+        let chunk_frames = self.chunk_frames;
+        let poll_interval = self.poll_interval;
+        let inner_ref = self.inner.clone();
+        let hub_ref = self.clone();
+
+        thread::spawn(move || {
+            let mut active_stream: Option<Box<dyn CaptureStream>> = initial_stream;
+
+            while !stop_flag.load(Ordering::Acquire) {
+                if let Some(mut stream) = active_stream.take() {
+                    match stream.next_event() {
+                        CaptureEvent::Frames(frames) => {
+                            if stop_flag.load(Ordering::Acquire) {
+                                stream.stop();
+                                break;
+                            }
+                            let mut inner = inner_ref.lock().unwrap();
+                            broadcast_dry_event(&mut inner.subscribers, DryDiEvent::Frames(frames));
+                            if inner.subscribers.is_empty() {
+                                drop(inner);
+                                stream.stop();
+                                break;
+                            }
+                            active_stream = Some(stream);
+                        }
+                        CaptureEvent::PortLost(reason) => {
+                            stream.stop();
+                            if stop_flag.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let mut inner = inner_ref.lock().unwrap();
+                            inner.active_stream_stop = None;
+                            if inner.port_change_requested {
+                                inner.port_change_requested = false;
+                            } else {
+                                inner.last_error = Some(reason.clone());
+                                was_unavailable = true;
+                                broadcast_dry_event(
+                                    &mut inner.subscribers,
+                                    DryDiEvent::PortLost(reason),
+                                );
+                            }
+                            if inner.subscribers.is_empty() {
+                                break;
+                            }
+                        }
+                        CaptureEvent::Eof => {
+                            stream.stop();
+                            if stop_flag.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let mut inner = inner_ref.lock().unwrap();
+                            inner.active_stream_stop = None;
+                            if inner.port_change_requested {
+                                inner.port_change_requested = false;
+                                if inner.subscribers.is_empty() {
+                                    break;
+                                }
+                                continue;
+                            }
+                            let reason = "DI capture stream ended".to_string();
+                            inner.last_error = Some(reason);
+                            was_unavailable = true;
+                            broadcast_dry_event(&mut inner.subscribers, DryDiEvent::Eof);
+                            if inner.subscribers.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    let port_changed = {
+                        let inner = inner_ref.lock().unwrap();
+                        inner.port_change_requested
+                    };
+                    if !port_changed {
+                        let slice = poll_interval.min(Duration::from_millis(50));
+                        let deadline = Instant::now() + poll_interval;
+                        while Instant::now() < deadline {
+                            if stop_flag.load(Ordering::Acquire) {
+                                break;
+                            }
+                            if inner_ref.lock().unwrap().port_change_requested {
+                                break;
+                            }
+                            let rem = deadline.saturating_duration_since(Instant::now());
+                            thread::sleep(rem.min(slice));
+                        }
+                    }
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if inner_ref.lock().unwrap().subscribers.is_empty() {
+                        break;
+                    }
+                    let ov = hub_ref.current_override_port();
+                    match capture.open_capture(
+                        CaptureSource::DryDiMono {
+                            override_port: ov.clone(),
+                        },
+                        chunk_frames,
+                    ) {
+                        Ok(new_stream) => {
+                            let cancel = new_stream.stop_handle();
+                            let mut inner = inner_ref.lock().unwrap();
+                            if stop_flag.load(Ordering::Acquire) || inner.subscribers.is_empty() {
+                                drop(inner);
+                                cancel();
+                                let mut s = new_stream;
+                                s.stop();
+                                break;
+                            }
+                            inner.active_override_port = ov;
+                            inner.active_stream_stop = Some(cancel);
+                            inner.last_error = None;
+                            inner.port_change_requested = false;
+                            if was_unavailable {
+                                was_unavailable = false;
+                                broadcast_dry_event(
+                                    &mut inner.subscribers,
+                                    DryDiEvent::Reconnected,
+                                );
+                            }
+                            active_stream = Some(new_stream);
+                        }
+                        Err(err) => {
+                            let mut inner = inner_ref.lock().unwrap();
+                            inner.port_change_requested = false;
+                            let changed = inner.last_error.as_deref() != Some(err.as_str());
+                            inner.last_error = Some(err.clone());
+                            was_unavailable = true;
+                            if changed {
+                                broadcast_dry_event(
+                                    &mut inner.subscribers,
+                                    DryDiEvent::Unavailable(err),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(mut s) = active_stream {
+                s.stop();
+            }
+            let mut inner = inner_ref.lock().unwrap();
+            if let Some(ref f) = inner.worker_stop
+                && Arc::ptr_eq(f, &stop_flag)
+            {
+                inner.worker_running = false;
+                inner.worker_stop = None;
+                inner.active_stream_stop = None;
+            }
+        });
+    }
+}
+
+fn broadcast_dry_event(subscribers: &mut Vec<(u64, mpsc::Sender<DryDiEvent>)>, event: DryDiEvent) {
+    subscribers.retain(|(_, tx)| tx.send(event.clone()).is_ok());
+}
+
+pub struct DryDiSubscription {
+    id: u64,
+    rx: mpsc::Receiver<DryDiEvent>,
+    hub: Arc<Mutex<DryDiHubInner>>,
+}
+
+impl DryDiSubscription {
+    pub fn recv(&self) -> Result<DryDiEvent, mpsc::RecvError> {
+        self.rx.recv()
+    }
+
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<DryDiEvent, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for DryDiSubscription {
+    fn drop(&mut self) {
+        let stop_to_call = {
+            let mut inner = self.hub.lock().unwrap();
+            inner.subscribers.retain(|(sid, _)| *sid != self.id);
+            if inner.subscribers.is_empty() {
+                if let Some(flag) = inner.worker_stop.take() {
+                    flag.store(true, Ordering::Release);
+                }
+                inner.worker_running = false;
+                inner.last_error = None;
+                inner.port_change_requested = false;
+                inner.active_stream_stop.take()
+            } else {
+                None
+            }
+        };
+        if let Some(cancel) = stop_to_call {
+            cancel();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // FakeAudioIo: deterministic in-memory test adapter
 // ---------------------------------------------------------------------------
 
@@ -3294,5 +3742,150 @@ mod tests {
 
         fake.disconnect_link(TEST_MIC1, TEST_BIAS_IN).unwrap();
         assert!(fake.list_links().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dry_di_hub_shares_single_stream_and_tears_down_on_last_drop() {
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        let port = Arc::new(Mutex::new("Scarlett:capture_MONO".to_string()));
+        let hub = DryDiHub::with_poll_interval(
+            fake.clone(),
+            CHUNK_FRAMES,
+            port,
+            Duration::from_millis(20),
+        );
+
+        assert_eq!(fake.open_capture_count(), 0);
+        assert_eq!(hub.subscriber_count(), 0);
+
+        let sub1 = hub.subscribe().expect("first dry subscriber");
+        let sub2 = hub.subscribe().expect("second dry subscriber");
+        assert_eq!(fake.open_capture_count(), 1);
+        assert_eq!(hub.subscriber_count(), 2);
+        assert_eq!(
+            fake.opened_sources(),
+            vec![CaptureSource::DryDiMono {
+                override_port: "Scarlett:capture_MONO".to_string(),
+            }]
+        );
+
+        let chunk = vec![0.1f32, -0.2, 0.3, -0.4];
+        fake.push_frames(chunk.clone());
+        assert_eq!(
+            sub1.recv_timeout(Duration::from_secs(1)).unwrap(),
+            DryDiEvent::Frames(Arc::from(chunk.clone()))
+        );
+        assert_eq!(
+            sub2.recv_timeout(Duration::from_secs(1)).unwrap(),
+            DryDiEvent::Frames(Arc::from(chunk))
+        );
+
+        // Dropping one subscriber keeps the shared stream open.
+        drop(sub1);
+        assert_eq!(hub.subscriber_count(), 1);
+        let chunk2 = vec![0.5f32, -0.5];
+        fake.push_frames(chunk2.clone());
+        assert_eq!(
+            sub2.recv_timeout(Duration::from_secs(1)).unwrap(),
+            DryDiEvent::Frames(Arc::from(chunk2))
+        );
+
+        // Dropping the last subscriber stops the underlying stream.
+        drop(sub2);
+        assert_eq!(hub.subscriber_count(), 0);
+        thread::sleep(Duration::from_millis(50));
+        assert!(fake.stop_count() >= 1);
+    }
+
+    #[test]
+    fn dry_di_hub_persistent_handles_unavailable_and_reconnects() {
+        struct FailThenOkCapture {
+            fail: Arc<AtomicBool>,
+            inner: Arc<FakeAudioIo>,
+        }
+
+        impl AudioCapture for FailThenOkCapture {
+            fn open_capture(
+                &self,
+                source: CaptureSource,
+                chunk_frames: usize,
+            ) -> Result<Box<dyn CaptureStream>, String> {
+                if self.fail.load(Ordering::Acquire) {
+                    return Err("exclusive ASIO active".to_string());
+                }
+                self.inner.open_capture(source, chunk_frames)
+            }
+
+            fn probe_bias_ports(&self) -> BiasPortStatus {
+                self.inner.probe_bias_ports()
+            }
+        }
+
+        let inner = Arc::new(FakeAudioIo::ready_bias());
+        let fail = Arc::new(AtomicBool::new(true));
+        let cap = Arc::new(FailThenOkCapture {
+            fail: fail.clone(),
+            inner: inner.clone(),
+        });
+        let port = Arc::new(Mutex::new("Scarlett:capture_MONO".to_string()));
+        let hub = DryDiHub::with_poll_interval(cap, CHUNK_FRAMES, port, Duration::from_millis(20));
+
+        let sub = hub.subscribe_persistent();
+        assert_eq!(
+            sub.recv_timeout(Duration::from_secs(1)).unwrap(),
+            DryDiEvent::Unavailable("exclusive ASIO active".to_string())
+        );
+
+        // Immediate subscribe() fails while unavailable.
+        assert!(hub.subscribe().is_err());
+
+        // Device recovers -> Reconnected + Frames.
+        fail.store(false, Ordering::Release);
+        assert_eq!(
+            sub.recv_timeout(Duration::from_secs(1)).unwrap(),
+            DryDiEvent::Reconnected
+        );
+        let chunk = vec![0.01f32, -0.01];
+        inner.push_frames(chunk.clone());
+        assert_eq!(
+            sub.recv_timeout(Duration::from_secs(1)).unwrap(),
+            DryDiEvent::Frames(Arc::from(chunk))
+        );
+        assert_eq!(inner.open_capture_count(), 1);
+    }
+
+    #[test]
+    fn dry_di_hub_set_override_port_reopens_stream_on_new_port() {
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        let port = Arc::new(Mutex::new("port-a".to_string()));
+        let hub = DryDiHub::with_poll_interval(
+            fake.clone(),
+            CHUNK_FRAMES,
+            port,
+            Duration::from_millis(20),
+        );
+
+        let _sub = hub.subscribe().expect("subscribe port-a");
+        assert_eq!(fake.open_capture_count(), 1);
+
+        hub.set_override_port("port-b".to_string());
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if fake.open_capture_count() >= 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            fake.opened_sources(),
+            vec![
+                CaptureSource::DryDiMono {
+                    override_port: "port-a".to_string(),
+                },
+                CaptureSource::DryDiMono {
+                    override_port: "port-b".to_string(),
+                },
+            ]
+        );
     }
 }

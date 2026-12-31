@@ -520,7 +520,16 @@ pub(super) fn build_app_settings_drawer(
         if a.rec_input_port != txt {
             a.rec_input_port = txt.clone();
             if let Ok(mut shared) = a.rec_input_port_shared.lock() {
-                *shared = txt;
+                *shared = txt.clone();
+            }
+            a.inst_detect.dry_di_hub.set_override_port(txt.clone());
+            if !a.capture_mode {
+                let ch = a.inst_detect.active_channel(&txt);
+                if a.inst_detect.focusrite_auto_inst_air {
+                    a.inst_detect.focusrite_worker.request_enforce(ch);
+                } else {
+                    a.inst_detect.focusrite_worker.request_refresh(ch);
+                }
             }
             drop(a);
             schedule_prefs_save(&app_rpe, false);
@@ -801,6 +810,9 @@ pub(super) fn build_app_settings_drawer(
     tab_arch_row.append(&tab_arch_clear_btn);
     settings_body.append(&tab_arch_row);
 
+    // Section: Instrument Detection
+    super::instrument_detection::append_settings_section(app, &settings_body, ctx);
+
     let sep3 = gtk4::Separator::new(Orientation::Horizontal);
     kit::add_class(&sep3, kit::UiClass::Divider);
     settings_body.append(&sep3);
@@ -828,6 +840,7 @@ pub(super) fn build_app_settings_drawer(
 pub(super) fn build_header_row(
     app: &Rc<RefCell<App>>,
     header_center: &gtk4::Box,
+    inst_detect_pill: &Button,
     ctx: &kit::UiKitContext,
 ) -> (CenterBox, Button, DrawingArea) {
     let app_settings_btn = Button::new();
@@ -878,6 +891,7 @@ pub(super) fn build_header_row(
 
     let header_end = gtk4::Box::new(Orientation::Horizontal, 4);
     header_end.set_valign(Align::Center);
+    header_end.append(inst_detect_pill);
     header_end.append(&help_pill);
     header_end.append(&app_settings_btn);
 

@@ -7,9 +7,9 @@
 //! persistence + rollback off the GTK main thread.
 
 use crate::audio_codec::{self, AudioCodec, AudioDecodeSpec, WaveformPeaks};
-use crate::audio_io::{
-    AudioCapture, AudioPlayback, CaptureEvent, CaptureSource, PlatformAudioIo, PlaybackProfile,
-};
+#[cfg(test)]
+use crate::audio_io::AudioCapture;
+use crate::audio_io::{AudioPlayback, DryDiEvent, DryDiHub, PlaybackProfile};
 use crate::audio_settings::AudioMixSettings;
 use crate::click_audio::{
     ACCENT_BEAT_GAIN, ClickMixer, MetronomeSound, REGULAR_BEAT_GAIN, SOFT_CLAMP_LIMIT,
@@ -694,24 +694,20 @@ fn clear_playing_id(state: &Arc<Mutex<PreviewState>>, item_id: &str) {
     }
 }
 
-type StopHandle = Arc<dyn Fn() + Send + Sync>;
-
 #[derive(Clone)]
 struct LoopRecorderEngine {
     running: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
-    active_capture_stop: Arc<Mutex<Option<StopHandle>>>,
-    capture: Arc<dyn AudioCapture>,
+    dry_hub: DryDiHub,
     playback: Arc<dyn AudioPlayback>,
 }
 
 impl LoopRecorderEngine {
-    fn with_audio_io(capture: Arc<dyn AudioCapture>, playback: Arc<dyn AudioPlayback>) -> Self {
+    fn with_dry_hub(dry_hub: DryDiHub, playback: Arc<dyn AudioPlayback>) -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
-            active_capture_stop: Arc::new(Mutex::new(None)),
-            capture,
+            dry_hub,
             playback,
         }
     }
@@ -722,9 +718,6 @@ impl LoopRecorderEngine {
 
     fn stop(&self) {
         self.stop_flag.store(true, Ordering::Release);
-        if let Some(cancel) = self.active_capture_stop.lock().unwrap().take() {
-            cancel();
-        }
     }
 
     fn start(
@@ -742,14 +735,13 @@ impl LoopRecorderEngine {
         self.stop_flag.store(false, Ordering::Release);
         let running = self.running.clone();
         let stop_flag = self.stop_flag.clone();
-        let active_capture_stop = self.active_capture_stop.clone();
-        let capture = self.capture.clone();
+        let dry_hub = self.dry_hub.clone();
         let playback = self.playback.clone();
 
         thread::spawn(move || {
             let slot_key = recording_loop.key.clone();
             let mut error_msg: Option<String> = None;
-            let mut cap_stream = None;
+            let mut cap_sub = None;
 
             // Dedicated disk-saver thread so disk I/O never pauses capture reads
             let (save_tx, save_rx) = mpsc::channel::<(String, Vec<f32>, f64)>();
@@ -776,29 +768,34 @@ impl LoopRecorderEngine {
             });
 
             let res: Result<(), String> = (|| {
-                let mut cs = capture
-                    .open_capture(CaptureSource::DryDiMono { override_port }, REC_CHUNK_FRAMES)?;
-                let cancel = cs.stop_handle();
+                dry_hub.set_override_port(override_port);
+                let sub = dry_hub.subscribe()?;
                 if stop_flag.load(Ordering::Acquire) {
-                    cs.stop();
+                    drop(sub);
                     return Ok(());
                 }
-                *active_capture_stop.lock().unwrap() = Some(cancel);
 
                 // Wait for the first delivered capture chunk before starting playback so
                 // backing playback stays aligned with capture start, and keep that chunk.
-                let first_frames = match cs.next_event() {
-                    CaptureEvent::Frames(frames) => frames,
-                    CaptureEvent::PortLost(reason) => {
-                        cs.stop();
-                        return Err(reason);
-                    }
-                    CaptureEvent::Eof => {
-                        cs.stop();
+                let first_frames = loop {
+                    if stop_flag.load(Ordering::Acquire) {
+                        drop(sub);
                         return Ok(());
                     }
+                    match sub.recv_timeout(Duration::from_millis(25)) {
+                        Ok(DryDiEvent::Frames(frames)) => break frames,
+                        Ok(DryDiEvent::PortLost(reason)) | Ok(DryDiEvent::Unavailable(reason)) => {
+                            drop(sub);
+                            return Err(reason);
+                        }
+                        Ok(DryDiEvent::Reconnected) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Ok(DryDiEvent::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            drop(sub);
+                            return Ok(());
+                        }
+                    }
                 };
-                cap_stream = Some(cs);
+                cap_sub = Some(sub);
                 if stop_flag.load(Ordering::Acquire) {
                     return Ok(());
                 }
@@ -867,18 +864,24 @@ impl LoopRecorderEngine {
                 let mut last_ui = Instant::now() - Duration::from_secs(1);
                 let mut pending_first: Option<Arc<[f32]>> = Some(first_frames);
 
-                let stream_ref = cap_stream.as_mut().unwrap();
+                let sub_ref = cap_sub.as_ref().unwrap();
                 while !stop_flag.load(Ordering::Acquire) {
                     let samples = if let Some(first) = pending_first.take() {
                         first
                     } else {
-                        match stream_ref.next_event() {
-                            CaptureEvent::Frames(frames) => frames,
-                            CaptureEvent::PortLost(reason) => {
+                        match sub_ref.recv_timeout(Duration::from_millis(25)) {
+                            Ok(DryDiEvent::Frames(frames)) => frames,
+                            Ok(DryDiEvent::PortLost(reason))
+                            | Ok(DryDiEvent::Unavailable(reason)) => {
                                 error_msg = Some(reason);
                                 break;
                             }
-                            CaptureEvent::Eof => break,
+                            Ok(DryDiEvent::Reconnected) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                                continue;
+                            }
+                            Ok(DryDiEvent::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                break;
+                            }
                         }
                     };
                     if samples.is_empty() {
@@ -925,11 +928,8 @@ impl LoopRecorderEngine {
                 error_msg = Some(e);
             }
 
-            // Always tear down capture stream and clear stop handle.
-            *active_capture_stop.lock().unwrap() = None;
-            if let Some(mut cs) = cap_stream.take() {
-                cs.stop();
-            }
+            // Always drop capture subscription so DryDiHub releases the stream cleanly.
+            drop(cap_sub.take());
 
             // Ensure all completed takes are persisted before emitting CaptureStopped
             drop(save_tx);
@@ -2124,14 +2124,15 @@ pub struct RecordingController {
 }
 
 impl RecordingController {
-    /// Production constructor using `PlatformAudioIo` and an injected [`AudioCodec`].
-    pub fn new(
+    /// Production constructor sharing a [`DryDiHub`] across Tuner, Recorder, and Instrument Detection.
+    pub fn with_dry_hub(
+        dry_hub: DryDiHub,
+        playback: Arc<dyn AudioPlayback>,
         audio_settings: Arc<AudioMixSettings>,
         event_cb: Option<RecControllerCallback>,
         audio_codec: Arc<dyn AudioCodec>,
     ) -> Self {
-        let io = Arc::new(PlatformAudioIo::new());
-        Self::with_audio_io_and_codec(io.clone(), io, audio_settings, event_cb, audio_codec)
+        Self::build_with_hub(dry_hub, playback, audio_settings, event_cb, audio_codec)
     }
 
     /// Injectable constructor accepting `FakeAudioIo` and a default `FakeAudioCodec` for tests.
@@ -2152,8 +2153,24 @@ impl RecordingController {
     }
 
     /// Injectable constructor accepting custom audio IO and an [`AudioCodec`] seam.
+    #[cfg(test)]
     pub fn with_audio_io_and_codec(
         capture: Arc<dyn AudioCapture>,
+        playback: Arc<dyn AudioPlayback>,
+        audio_settings: Arc<AudioMixSettings>,
+        event_cb: Option<RecControllerCallback>,
+        audio_codec: Arc<dyn AudioCodec>,
+    ) -> Self {
+        let dry_hub = DryDiHub::new(
+            capture,
+            REC_CHUNK_FRAMES,
+            Arc::new(Mutex::new(String::new())),
+        );
+        Self::build_with_hub(dry_hub, playback, audio_settings, event_cb, audio_codec)
+    }
+
+    fn build_with_hub(
+        dry_hub: DryDiHub,
         playback: Arc<dyn AudioPlayback>,
         audio_settings: Arc<AudioMixSettings>,
         event_cb: Option<RecControllerCallback>,
@@ -2167,7 +2184,7 @@ impl RecordingController {
 
         let mut worker = ControllerWorker {
             cmd_tx: cmd_tx.clone(),
-            recorder: LoopRecorderEngine::with_audio_io(capture, playback.clone()),
+            recorder: LoopRecorderEngine::with_dry_hub(dry_hub, playback.clone()),
             preview: PreviewPlayer::with_audio_io(playback),
             live: LiveMixParams::new(Arc::new(Vec::new()), audio_settings.clone()),
             audio_settings,
@@ -2471,6 +2488,7 @@ impl Drop for RecordingController {
 mod tests {
     use super::*;
     use crate::audio_codec::FakeAudioCodec;
+    use crate::audio_io::CaptureSource;
     use crate::audio_io::FakeAudioIo;
     use crate::song_catalog::Marker;
     use std::f32::consts::PI;

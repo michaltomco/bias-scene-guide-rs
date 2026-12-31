@@ -65,6 +65,22 @@ pub fn state_file_path() -> PathBuf {
     }
 }
 
+pub fn instrument_profiles_file_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local)
+                .join("Maple")
+                .join("instrument_profiles.json");
+        }
+        return home_dir().join("AppData/Local/Maple/instrument_profiles.json");
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().join(".local/share/bias-guide/instrument_profiles.json")
+    }
+}
+
 pub fn pending_bundle_dir_path() -> PathBuf {
     #[cfg(windows)]
     {

@@ -86,6 +86,7 @@ pub enum OverlayId {
     PracticeHub,
     Recall,
     AppSettings,
+    InstrumentDetection,
     TabSettings,
     CompactOverflow,
     PlaylistQueue,
@@ -97,6 +98,7 @@ pub enum OverlayId {
     // Modals
     SeparateAudioMixes,
     SessionSummary,
+    InstrumentCalibration,
     // Floating Submenus
     BiasPresets,
     BiasSinks,
@@ -123,7 +125,7 @@ pub struct OverlaySpec {
 }
 
 impl OverlayId {
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 25;
 
     #[cfg(test)]
     pub const ALL: &'static [OverlayId] = &[
@@ -150,6 +152,8 @@ impl OverlayId {
         Self::BiasSinks,
         Self::TabParts,
         Self::TunerPresets,
+        Self::InstrumentDetection,
+        Self::InstrumentCalibration,
     ];
 
     /// Primary popovers and hover-enabled sheets coordinated by the hover/pin state machine.
@@ -165,6 +169,7 @@ impl OverlayId {
         Self::PracticeHub,
         Self::Recall,
         Self::AppSettings,
+        Self::InstrumentDetection,
         Self::TabSettings,
     ];
 
@@ -201,6 +206,8 @@ impl OverlayId {
             Self::BiasSinks => 20,
             Self::TabParts => 21,
             Self::TunerPresets => 22,
+            Self::InstrumentDetection => 23,
+            Self::InstrumentCalibration => 24,
         }
     }
 
@@ -230,6 +237,7 @@ impl OverlayId {
                 | Self::PracticeHub
                 | Self::Recall
                 | Self::AppSettings
+                | Self::InstrumentDetection
                 | Self::TabSettings
         )
     }
@@ -604,6 +612,38 @@ impl OverlayId {
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
             },
+            // InstrumentDetection (header pill popover)
+            OverlaySpec {
+                tier: OverlayTier::Tier1Popover,
+                parent: None,
+                align: DropdownAlign::End,
+                width: 260,
+                scroll_bounds: None,
+                open_on_hover: true,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: true,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // InstrumentCalibration (modal wizard)
+            OverlaySpec {
+                tier: OverlayTier::Modal,
+                parent: None,
+                align: DropdownAlign::Start,
+                width: 440,
+                scroll_bounds: None,
+                open_on_hover: false,
+                scrim_visible: true,
+                dismiss_on_scrim_click: true,
+                compact_only: false,
+                focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: true,
+            },
         ];
         &SPECS[self.index()]
     }
@@ -911,6 +951,9 @@ impl ToolbarDropdownManager {
         }
         if self.active_overlay == Some(OverlayId::SessionSummary) {
             return EscapeAction::CloseOverlay(OverlayId::SessionSummary);
+        }
+        if self.active_overlay == Some(OverlayId::InstrumentCalibration) {
+            return EscapeAction::CloseOverlay(OverlayId::InstrumentCalibration);
         }
         if self.active_overlay == Some(OverlayId::CompactOverflow) {
             return EscapeAction::CloseOverlay(OverlayId::CompactOverflow);
@@ -1242,7 +1285,7 @@ mod tests {
 
     #[test]
     fn single_overlay_spec_table_is_indexed_and_reconciled() {
-        assert_eq!(OverlayId::COUNT, 23);
+        assert_eq!(OverlayId::COUNT, 25);
         assert_eq!(OverlayId::ALL.len(), OverlayId::COUNT);
         for (i, &id) in OverlayId::ALL.iter().enumerate() {
             assert_eq!(id.index(), i);
@@ -1769,5 +1812,47 @@ mod tests {
         let _ = mgr.force_close_all();
         assert!(mgr.is_tabs_open());
         assert!(!mgr.is_open(OverlayId::TabSettings));
+    }
+
+    #[test]
+    fn instrument_detection_and_calibration_overlay_policies() {
+        let idle = DropdownContext::default();
+        assert_eq!(
+            OverlayId::InstrumentDetection.spec().align,
+            DropdownAlign::End
+        );
+        assert_eq!(
+            OverlayId::InstrumentDetection.spec().tier,
+            OverlayTier::Tier1Popover
+        );
+
+        let mut mgr = ToolbarDropdownManager::default();
+        let _ = mgr.open_overlay(OverlayId::InstrumentDetection, idle);
+        assert!(mgr.is_open(OverlayId::InstrumentDetection));
+        assert!(matches!(
+            mgr.on_escape(EscapeContext::default()),
+            EscapeAction::ApplyPlan(_)
+        ));
+        assert!(!mgr.is_open(OverlayId::InstrumentDetection));
+
+        // InstrumentCalibration is blocked while recording, opens with dismissible scrim,
+        // and closes on both scrim click and Escape.
+        let rec_ctx = DropdownContext {
+            rec_running: true,
+            ..idle
+        };
+        let _ = mgr.open_overlay(OverlayId::InstrumentCalibration, rec_ctx);
+        assert!(!mgr.is_open(OverlayId::InstrumentCalibration));
+
+        let open_plan = mgr.open_overlay(OverlayId::InstrumentCalibration, idle);
+        assert!(open_plan.scrim_visible && open_plan.scrim_dismisses);
+        assert!(mgr.is_open(OverlayId::InstrumentCalibration));
+        assert_eq!(
+            mgr.on_escape(EscapeContext::default()),
+            EscapeAction::CloseOverlay(OverlayId::InstrumentCalibration)
+        );
+
+        let _ = mgr.on_scrim_click();
+        assert!(!mgr.is_open(OverlayId::InstrumentCalibration));
     }
 }

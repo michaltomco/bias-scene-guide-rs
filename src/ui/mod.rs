@@ -5,6 +5,7 @@ pub(crate) mod css;
 mod dropdowns;
 mod edit_drawer;
 mod header;
+mod instrument_detection;
 #[allow(clippy::disallowed_methods)] // Permanent UI kit implementation seam.
 pub(crate) mod kit;
 mod licks;
@@ -30,6 +31,7 @@ use channel::{MainThreadChannel, MainThreadDrain};
 use css::*;
 use dropdowns::*;
 use edit_drawer::*;
+use instrument_detection::*;
 use licks::*;
 use looper::*;
 use playback_adapters::{
@@ -411,11 +413,16 @@ pub struct App {
     tab_sourcing_ui: TabSourcingWidgets,
     custom_tunings: Vec<crate::retune::CustomTuning>,
     tuner_tuning_midi: Vec<i32>,
+    tuner_tuning_bass_midi: Vec<i32>,
+    tuner_tuning_guitar_midi: Vec<i32>,
     tuner_fold_octaves: bool,
     tuner_tuning_tab: Option<crate::retune::InstrumentTab>,
     tuner_save_open: bool,
     tuner_draft_name: String,
     hover_dropdowns: bool,
+    last_preset_bass_uuid: String,
+    last_preset_guitar_uuid: String,
+    inst_detect: InstrumentDetectionUi,
 
     // Recording state
     rec_input_port: String,
@@ -1009,6 +1016,27 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         auto_btn_sensitive,
     ) = {
         let mut a = app.borrow_mut();
+        // Record last-used Preset UUID per Instrument for Instrument Detection fallback.
+        if let Some(uuid) = a.setup_session.active_setup().primary_preset_uuid() {
+            let uuid_s = uuid.to_string();
+            match a.setup_session.active_setup().instrument() {
+                Some("bass") => a.last_preset_bass_uuid = uuid_s,
+                Some("guitar") => a.last_preset_guitar_uuid = uuid_s,
+                _ => {}
+            }
+        }
+        // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
+        if !a.inst_detect.applying_switch
+            && !plan.reload_song_audio_ui
+            && plan.midi_switch.is_some()
+            && let (Some(eff), Some(chosen)) = (
+                a.inst_detect.effective_instrument(),
+                a.setup_session.active_setup().instrument(),
+            )
+            && eff.as_str() != chosen
+        {
+            a.inst_detect.detector.notify_manual_override();
+        }
         if plan.prefs_patch.is_some() {
             save_current_prefs(&a);
         }
@@ -1400,8 +1428,14 @@ fn save_current_prefs(a: &App) {
             practice_hub_tab: a.licks.tab,
             custom_tunings: a.custom_tunings.clone(),
             tuner_tuning_midi: a.tuner_tuning_midi.clone(),
+            tuner_tuning_bass_midi: a.tuner_tuning_bass_midi.clone(),
+            tuner_tuning_guitar_midi: a.tuner_tuning_guitar_midi.clone(),
             tuner_fold_octaves: a.tuner_fold_octaves,
             hover_dropdowns: a.hover_dropdowns,
+            instrument_detection_enabled: a.inst_detect.enabled,
+            focusrite_auto_inst_air: a.inst_detect.focusrite_auto_inst_air,
+            last_preset_bass_uuid: a.last_preset_bass_uuid.clone(),
+            last_preset_guitar_uuid: a.last_preset_guitar_uuid.clone(),
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -1969,8 +2003,13 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     let (practice_hub_btn, practice_hub_icon) = build_practice_hub_btn(app);
     let practice_hub_drawer = build_practice_hub_drawer(app, &practice_hub_btn);
 
+    let (inst_detect_pill, inst_detect_popover) = {
+        let pill = build_instrument_detection_pill(app, &ctx);
+        let popover = build_instrument_detection_popover(app, &pill, &ctx);
+        (pill, popover)
+    };
     let (header_row, app_settings_btn, app_settings_icon) =
-        header::build_header_row(app, &header_center, &ctx);
+        header::build_header_row(app, &header_center, &inst_detect_pill, &ctx);
 
     let (recall_pill, recall_icon) = build_recall_pill(app);
     let (recall_drawer, recall_widgets) = build_recall_drawer(app);
@@ -2111,6 +2150,14 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
                 close_stem_dialog(&app_sc);
                 return;
             }
+            if app_sc
+                .borrow()
+                .dropdowns
+                .is_open(OverlayId::InstrumentCalibration)
+            {
+                set_calibration_open(&app_sc, false);
+                return;
+            }
             let plan = app_sc.borrow_mut().dropdowns.on_scrim_click();
             execute_dropdown_plan(&app_sc, plan);
         });
@@ -2118,6 +2165,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
 
     let playlist_queue_popover = build_playlist_queue_popover(app);
     let session_summary_overlay = build_session_summary_overlay(app);
+    let inst_cal_sheet = build_calibration_modal(app, &ctx);
 
     let card_overlay = sheet_host.overlay.clone();
     card_overlay.add_overlay(&songs_drawer);
@@ -2126,6 +2174,9 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     card_overlay.set_measure_overlay(&playlist_queue_popover, false);
     card_overlay.add_overlay(&session_summary_overlay);
     card_overlay.set_measure_overlay(&session_summary_overlay, false);
+    card_overlay.add_overlay(&inst_cal_sheet.root);
+    card_overlay.set_measure_overlay(&inst_cal_sheet.root, false);
+    let _ = inst_detect_popover;
 
     // Mount reusable HelpCard + F1 / Ctrl+? / Esc key handling
     app.borrow()

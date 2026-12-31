@@ -161,6 +161,7 @@ pub(super) fn refresh_rec_btn(a: &App) {
 pub(super) fn refresh_rec_controls(a: &App) {
     let snap = a.rec_controller().snapshot();
     let is_live = snap.is_capturing;
+    super::instrument_detection::sync_detector_session_busy(a);
     let is_backing_prev = snap.playing_preview_id.as_deref() == Some("__backing__");
     let has_session = snap.slug.is_some();
     let has_slot = snap.selected_loop.is_some();

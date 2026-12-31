@@ -9,6 +9,7 @@ TARGET_ROOT="${1:-$DEFAULT_ROOT}"
 PURE_DOMAIN_MODULES=(
   "src/audio_codec.rs"
   "src/audio_settings.rs"
+  "src/instrument_detection.rs"
   "src/lick_library.rs"
   "src/playback_coordinator.rs"
   "src/practice_groove.rs"

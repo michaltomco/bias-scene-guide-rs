@@ -54,6 +54,7 @@ pub struct HealOutcome {
     pub connected: Vec<(String, String)>,
     pub disconnected: Vec<(String, String)>,
     pub should_unmute_bias: bool,
+    pub focusrite_hotplugged: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -493,6 +494,7 @@ impl BiasRouteHealer {
             self.consecutive_missing = 0;
             return HealOutcome {
                 status,
+                focusrite_hotplugged,
                 ..HealOutcome::default()
             };
         }
@@ -543,6 +545,7 @@ impl BiasRouteHealer {
                         connected,
                         disconnected,
                         should_unmute_bias: reamp_finished,
+                        focusrite_hotplugged,
                     };
                 }
                 Err(e) => {
@@ -565,6 +568,7 @@ impl BiasRouteHealer {
             return HealOutcome {
                 status,
                 should_unmute_bias: reamp_finished,
+                focusrite_hotplugged,
                 ..HealOutcome::default()
             };
         }
@@ -574,6 +578,7 @@ impl BiasRouteHealer {
             if self.consecutive_missing < REQUIRED_CONSECUTIVE_MISSES {
                 return HealOutcome {
                     status,
+                    focusrite_hotplugged,
                     ..HealOutcome::default()
                 };
             }
@@ -600,6 +605,7 @@ impl BiasRouteHealer {
             connected,
             disconnected: Vec::new(),
             should_unmute_bias: reamp_finished,
+            focusrite_hotplugged,
         }
     }
 }
@@ -609,6 +615,7 @@ pub fn start_bias_audio_route_watcher(
     preferred_output_sink: Arc<Mutex<String>>,
     suppress_unmute: Arc<AtomicBool>,
     on_status: impl Fn(BiasRouteStatus) + Send + 'static,
+    on_focusrite_hotplug: impl Fn() + Send + 'static,
 ) {
     start_bias_audio_route_watcher_with_adapter(
         Arc::new(PlatformAudioIo::new()),
@@ -616,6 +623,7 @@ pub fn start_bias_audio_route_watcher(
         preferred_output_sink,
         suppress_unmute,
         on_status,
+        on_focusrite_hotplug,
     );
 }
 
@@ -625,12 +633,14 @@ pub fn start_bias_audio_route_watcher_with_adapter(
     preferred_output_sink: Arc<Mutex<String>>,
     suppress_unmute: Arc<AtomicBool>,
     on_status: impl Fn(BiasRouteStatus) + Send + 'static,
+    on_focusrite_hotplug: impl Fn() + Send + 'static,
 ) {
     thread::spawn(move || {
         let mut healer = BiasRouteHealer::new();
         let mut last_status: Option<BiasRouteStatus> = None;
+        let mut last_focusrite_avail: Option<bool> = None;
         loop {
-            let status = if backend.supports_link_routing() {
+            let (status, hotplugged) = if backend.supports_link_routing() {
                 let ov = override_di_port
                     .lock()
                     .map(|g| g.clone())
@@ -645,11 +655,17 @@ pub fn start_bias_audio_route_watcher_with_adapter(
                 if outcome.should_unmute_bias && !suppress_unmute.load(Ordering::Acquire) {
                     unmute_bias_stream(backend.as_ref());
                 }
-                outcome.status
+                (outcome.status, outcome.focusrite_hotplugged)
             } else {
                 let sinks = backend.list_sinks().unwrap_or_default();
-                non_graph_bias_status(backend.as_ref(), &sinks)
+                let st = non_graph_bias_status(backend.as_ref(), &sinks);
+                let hp = last_focusrite_avail == Some(false) && st.focusrite_available;
+                last_focusrite_avail = Some(st.focusrite_available);
+                (st, hp)
             };
+            if hotplugged {
+                on_focusrite_hotplug();
+            }
             if last_status.as_ref() != Some(&status) {
                 last_status = Some(status.clone());
                 on_status(status);
@@ -1550,5 +1566,26 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.contains("Windows Sound settings"))
         );
+    }
+
+    #[test]
+    fn healer_reports_focusrite_hotplug_even_when_bias_not_running() {
+        let graph = FakeAudioIo::new(BiasPortStatus::Unavailable);
+        let mut healer = BiasRouteHealer::new();
+
+        // First poll: no Focusrite, no BIAS FX 2.
+        let o1 = healer.poll_once(&graph, "", "", None);
+        assert!(!o1.focusrite_hotplugged);
+
+        // Plug Focusrite in while BIAS FX 2 is stopped.
+        graph.set_input_ports(vec![SPK_FL.to_string(), SPK_FR.to_string()]);
+        let o2 = healer.poll_once(&graph, "", "", None);
+        assert!(!o2.status.bias_running);
+        assert!(o2.status.focusrite_available);
+        assert!(o2.focusrite_hotplugged);
+
+        // Subsequent poll stays false (edge-triggered).
+        let o3 = healer.poll_once(&graph, "", "", None);
+        assert!(!o3.focusrite_hotplugged);
     }
 }

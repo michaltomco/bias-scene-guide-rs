@@ -4,7 +4,10 @@ use crate::recall_buffer::{
     normalize_recall_duration_mins,
 };
 use crate::repertoire::RepertoireSort;
-use crate::retune::{CustomTuning, default_tuning_midi, is_valid_tuning};
+use crate::retune::{
+    CustomTuning, default_bass_tuning_midi, default_guitar_tuning_midi, default_tuning_midi,
+    is_valid_tuning, tuning_instrument_class,
+};
 use crate::theme::ThemeMode;
 use crate::util::atomic_write_json;
 use serde_json::{Value, json};
@@ -151,8 +154,14 @@ pub struct UserPrefs {
     pub practice_hub_tab: PracticeHubTab,
     pub custom_tunings: Vec<CustomTuning>,
     pub tuner_tuning_midi: Vec<i32>,
+    pub tuner_tuning_bass_midi: Vec<i32>,
+    pub tuner_tuning_guitar_midi: Vec<i32>,
     pub tuner_fold_octaves: bool,
     pub hover_dropdowns: bool,
+    pub instrument_detection_enabled: bool,
+    pub focusrite_auto_inst_air: bool,
+    pub last_preset_bass_uuid: String,
+    pub last_preset_guitar_uuid: String,
 }
 
 pub fn upsert_custom_tuning_in(list: &mut Vec<CustomTuning>, tuning: CustomTuning) -> bool {
@@ -255,8 +264,14 @@ impl Default for UserPrefs {
             practice_hub_tab: PracticeHubTab::default(),
             custom_tunings: Vec::new(),
             tuner_tuning_midi: default_tuning_midi(),
+            tuner_tuning_bass_midi: default_bass_tuning_midi(),
+            tuner_tuning_guitar_midi: default_guitar_tuning_midi(),
             tuner_fold_octaves: false,
             hover_dropdowns: true,
+            instrument_detection_enabled: false,
+            focusrite_auto_inst_air: true,
+            last_preset_bass_uuid: String::new(),
+            last_preset_guitar_uuid: String::new(),
         }
     }
 }
@@ -420,16 +435,34 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         }
     }
     let custom_tunings = normalize_custom_tunings(raw_custom_tunings);
-    let tuner_tuning_midi = raw
-        .get("tuner_tuning_midi")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .map(|v| v.as_i64().and_then(|n| i32::try_from(n).ok()))
-                .collect::<Option<Vec<i32>>>()
-        })
-        .filter(|t| is_valid_tuning(t))
-        .unwrap_or_else(default_tuning_midi);
+    let parse_tuning_arr = |key: &str| -> Option<Vec<i32>> {
+        raw.get(key)
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .map(|v| v.as_i64().and_then(|n| i32::try_from(n).ok()))
+                    .collect::<Option<Vec<i32>>>()
+            })
+            .filter(|t| is_valid_tuning(t))
+    };
+    let tuner_tuning_midi =
+        parse_tuning_arr("tuner_tuning_midi").unwrap_or_else(default_tuning_midi);
+    let legacy_class = tuning_instrument_class(&tuner_tuning_midi);
+    let tuner_tuning_bass_midi = parse_tuning_arr("tuner_tuning_bass_midi").unwrap_or_else(|| {
+        if legacy_class == "bass" {
+            tuner_tuning_midi.clone()
+        } else {
+            default_bass_tuning_midi()
+        }
+    });
+    let tuner_tuning_guitar_midi =
+        parse_tuning_arr("tuner_tuning_guitar_midi").unwrap_or_else(|| {
+            if legacy_class == "guitar" {
+                tuner_tuning_midi.clone()
+            } else {
+                default_guitar_tuning_midi()
+            }
+        });
     let tuner_fold_octaves = raw
         .get("tuner_fold_octaves")
         .and_then(|v| v.as_bool())
@@ -438,6 +471,25 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .get("hover_dropdowns")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    let instrument_detection_enabled = raw
+        .get("instrument_detection_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let focusrite_auto_inst_air = raw
+        .get("focusrite_auto_inst_air")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let last_preset_by_inst = raw.get("last_preset_by_instrument");
+    let last_preset_bass_uuid = last_preset_by_inst
+        .and_then(|m| m.get("bass"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let last_preset_guitar_uuid = last_preset_by_inst
+        .and_then(|m| m.get("guitar"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     UserPrefs {
         auto_switch,
         card_width,
@@ -468,8 +520,14 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         practice_hub_tab,
         custom_tunings,
         tuner_tuning_midi,
+        tuner_tuning_bass_midi,
+        tuner_tuning_guitar_midi,
         tuner_fold_octaves,
         hover_dropdowns,
+        instrument_detection_enabled,
+        focusrite_auto_inst_air,
+        last_preset_bass_uuid,
+        last_preset_guitar_uuid,
     }
 }
 
@@ -517,8 +575,24 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             } else {
                 default_tuning_midi()
             },
+            "tuner_tuning_bass_midi": if is_valid_tuning(&prefs.tuner_tuning_bass_midi) {
+                prefs.tuner_tuning_bass_midi.clone()
+            } else {
+                default_bass_tuning_midi()
+            },
+            "tuner_tuning_guitar_midi": if is_valid_tuning(&prefs.tuner_tuning_guitar_midi) {
+                prefs.tuner_tuning_guitar_midi.clone()
+            } else {
+                default_guitar_tuning_midi()
+            },
             "tuner_fold_octaves": prefs.tuner_fold_octaves,
             "hover_dropdowns": prefs.hover_dropdowns,
+            "instrument_detection_enabled": prefs.instrument_detection_enabled,
+            "focusrite_auto_inst_air": prefs.focusrite_auto_inst_air,
+            "last_preset_by_instrument": {
+                "bass": prefs.last_preset_bass_uuid,
+                "guitar": prefs.last_preset_guitar_uuid,
+            },
         }),
     )
 }
@@ -1180,6 +1254,47 @@ mod tests {
         assert_eq!(reloaded.tuner_tuning_midi, vec![64, 59, 55, 50, 45, 38]);
         assert!(reloaded.tuner_fold_octaves);
         assert!(!reloaded.hover_dropdowns);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instrument_detection_prefs_migrate_legacy_tuning_and_roundtrip() {
+        let dir = mk_temp_dir("inst_detect");
+        let state_file = dir.join("state.json");
+
+        // Legacy 6-string tuner_tuning_midi migrates into guitar slot, bass gets default.
+        fs::write(&state_file, r#"{"tuner_tuning_midi":[62,57,53,48,43,36]}"#).unwrap();
+        let migrated = load_prefs(&state_file);
+        assert!(!migrated.instrument_detection_enabled);
+        assert!(migrated.focusrite_auto_inst_air);
+        assert_eq!(
+            migrated.tuner_tuning_guitar_midi,
+            vec![62, 57, 53, 48, 43, 36]
+        );
+        assert_eq!(migrated.tuner_tuning_bass_midi, vec![43, 38, 33, 28]);
+
+        // Full round-trip including per-instrument last presets.
+        let prefs = UserPrefs {
+            instrument_detection_enabled: true,
+            focusrite_auto_inst_air: false,
+            tuner_tuning_bass_midi: vec![43, 38, 33, 26],
+            tuner_tuning_guitar_midi: vec![64, 59, 55, 50, 45, 38],
+            last_preset_bass_uuid: "uuid-bass".into(),
+            last_preset_guitar_uuid: "uuid-gtr".into(),
+            ..Default::default()
+        };
+        save_prefs(&state_file, &prefs).unwrap();
+        let reloaded = load_prefs(&state_file);
+        assert!(reloaded.instrument_detection_enabled);
+        assert!(!reloaded.focusrite_auto_inst_air);
+        assert_eq!(reloaded.tuner_tuning_bass_midi, vec![43, 38, 33, 26]);
+        assert_eq!(
+            reloaded.tuner_tuning_guitar_midi,
+            vec![64, 59, 55, 50, 45, 38]
+        );
+        assert_eq!(reloaded.last_preset_bass_uuid, "uuid-bass");
+        assert_eq!(reloaded.last_preset_guitar_uuid, "uuid-gtr");
 
         let _ = fs::remove_dir_all(&dir);
     }

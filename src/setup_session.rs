@@ -741,6 +741,103 @@ impl SetupSession {
         )
     }
 
+    /// Switch the active **Preset** or **Preset Set** when **Instrument Detection**
+    /// commits a physical `Bass` <-> `Guitar` change:
+    /// 1. Keep active **Preset Set** if already on `inst`, else pick the Song's first
+    ///    **Preset Set** matching `inst`.
+    /// 2. Keep active linked standalone **Preset** if already matching `inst`, else pick
+    ///    the Song's first linked standalone **Preset** matching `inst`.
+    /// 3. If the Song has no linked setup for `inst`, fall back to `fallback_preset_uuid`
+    ///    as an unlinked standalone preset (without mutating `songs.json`), or leave
+    ///    BIAS FX 2 untouched if no valid fallback exists.
+    pub fn switch_for_detected_instrument(
+        &mut self,
+        catalog: &SongCatalog,
+        all_presets: &[PresetInfo],
+        inst: &str,
+        fallback_preset_uuid: Option<&str>,
+        resolve_bias_scene: impl Fn(&str) -> i32,
+    ) -> SetupPlan {
+        let Some(song) = self.song.clone() else {
+            return SetupPlan::default();
+        };
+        let target_inst = if inst == "guitar" { "guitar" } else { "bass" };
+
+        // 1. Preset Set on the current Song matching target_inst
+        if let ActiveSetup::PresetSet { ref set, .. } = self.active_setup
+            && set.instrument == target_inst
+        {
+            return SetupPlan::default();
+        }
+        if let Some(ps) = song
+            .preset_sets
+            .iter()
+            .find(|p| p.instrument == target_inst)
+            .cloned()
+        {
+            let member0_bank = member0_bank_for_set(&ps, all_presets);
+            return self.activate_setup(
+                catalog,
+                all_presets,
+                &song.slug,
+                ActiveSetup::PresetSet {
+                    set: ps,
+                    member0_bank,
+                    linked_song_slug: Some(song.slug.clone()),
+                },
+                target_inst,
+                true,
+                &resolve_bias_scene,
+            );
+        }
+
+        // 2. Linked standalone Preset on the current Song matching target_inst
+        if let ActiveSetup::StandalonePreset { ref bank, .. } = self.active_setup
+            && song_catalog::infer_instrument_from_bank(bank) == target_inst
+        {
+            return SetupPlan::default();
+        }
+        if let Some(preset) = song.linked.get(target_inst).first().cloned() {
+            return self.activate_setup(
+                catalog,
+                all_presets,
+                &song.slug,
+                ActiveSetup::StandalonePreset {
+                    uuid: preset.uuid,
+                    name: preset.name,
+                    bank: preset.bank,
+                    linked_song_slug: Some(song.slug.clone()),
+                },
+                target_inst,
+                true,
+                &resolve_bias_scene,
+            );
+        }
+
+        // 3. Fallback to last-used Preset for target_inst (unlinked; never mutates songs.json)
+        if let Some(fb_uuid) = fallback_preset_uuid.filter(|u| !u.is_empty())
+            && let Some(preset) = all_presets.iter().find(|p| p.uuid == fb_uuid).cloned()
+        {
+            return self.activate_setup(
+                catalog,
+                all_presets,
+                &song.slug,
+                ActiveSetup::StandalonePreset {
+                    uuid: preset.uuid,
+                    name: preset.name,
+                    bank: preset.bank,
+                    linked_song_slug: None,
+                },
+                target_inst,
+                true,
+                &resolve_bias_scene,
+            );
+        }
+
+        // No linked setup and no fallback preset: align timeline_inst without sending MIDI.
+        self.set_timeline_inst(catalog, target_inst)
+    }
+
     fn resolve_song_default_setup(
         &self,
         catalog: &SongCatalog,
@@ -2937,5 +3034,88 @@ mod tests {
             p_reenter.song_loaded.as_ref().map(|s| s.slug.as_str()),
             Some("pneuma")
         );
+    }
+
+    #[test]
+    fn switch_for_detected_instrument_uses_linked_preset_or_fallback() {
+        let fx = TempFixture::new("inst-detect-switch");
+        let mut session = SetupSession::new(false);
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "pneuma",
+                target: ActivationTarget::StandalonePresetByUuid("u_bass_1".into()),
+                skip_if_same_song: false,
+                persist_prefs: false,
+            },
+            |_| 1,
+        );
+        assert_eq!(session.active_setup().instrument(), Some("bass"));
+
+        // Linked guitar preset on same Song switches directly.
+        let p_gtr =
+            session.switch_for_detected_instrument(&fx.catalog, &fx.presets, "guitar", None, |_| 1);
+        assert_eq!(session.active_setup().instrument(), Some("guitar"));
+        assert_eq!(
+            p_gtr.midi_switch.as_ref().map(|t| t.preset_uuid.as_str()),
+            Some("u_gtr_1")
+        );
+
+        // Song `schism` has a linked bass preset (`u_schism_bass`) -> picks it.
+        // Switching to `guitar` (no linked guitar preset on `schism`) falls back to
+        // `fallback_preset_uuid` without mutating songs.json.
+        let mut session2 = SetupSession::new(false);
+        let _ = session2.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "schism",
+                target: ActivationTarget::NoPreset,
+                skip_if_same_song: false,
+                persist_prefs: false,
+            },
+            |_| 1,
+        );
+        let p_linked = session2.switch_for_detected_instrument(
+            &fx.catalog,
+            &fx.presets,
+            "bass",
+            Some("u_bass_1"),
+            |_| 1,
+        );
+        assert_eq!(
+            p_linked
+                .midi_switch
+                .as_ref()
+                .map(|t| t.preset_uuid.as_str()),
+            Some("u_schism_bass")
+        );
+        assert!(matches!(
+            session2.active_setup(),
+            ActiveSetup::StandalonePreset {
+                linked_song_slug: Some(slug),
+                ..
+            } if slug == "schism"
+        ));
+
+        let p_fb = session2.switch_for_detected_instrument(
+            &fx.catalog,
+            &fx.presets,
+            "guitar",
+            Some("u_gtr_1"),
+            |_| 1,
+        );
+        assert_eq!(
+            p_fb.midi_switch.as_ref().map(|t| t.preset_uuid.as_str()),
+            Some("u_gtr_1")
+        );
+        assert!(matches!(
+            session2.active_setup(),
+            ActiveSetup::StandalonePreset {
+                linked_song_slug: None,
+                ..
+            }
+        ));
     }
 }

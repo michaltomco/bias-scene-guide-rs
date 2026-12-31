@@ -80,6 +80,7 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
         a.audio_settings
             .set_master_volume((a.pb().volume / 100.0) as f32);
         a.audio_settings.set_master_muted(a.pb().muted);
+        super::instrument_detection::sync_detector_session_busy(a);
     }
     if dirty.contains(DirtyUi::TAB_ANIM) && !a.pb().playing {
         a.anim_active = false;

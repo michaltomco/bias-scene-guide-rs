@@ -256,7 +256,24 @@ pub fn presets_for_instrument(inst: InstrumentTab) -> Vec<&'static TuningPreset>
 }
 
 pub fn default_tuning_midi() -> Vec<i32> {
+    default_bass_tuning_midi()
+}
+
+pub fn default_bass_tuning_midi() -> Vec<i32> {
     vec![43, 38, 33, 28]
+}
+
+pub fn default_guitar_tuning_midi() -> Vec<i32> {
+    vec![64, 59, 55, 50, 45, 38]
+}
+
+/// Classify a tuning as `"bass"` (`<= 5` strings) or `"guitar"` (`>= 6` strings).
+pub fn tuning_instrument_class(tuning_midi: &[i32]) -> &'static str {
+    if tuning_midi.len() <= 5 {
+        "bass"
+    } else {
+        "guitar"
+    }
 }
 
 pub fn is_valid_tuning(tuning_midi: &[i32]) -> bool {

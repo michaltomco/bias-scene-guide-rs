@@ -343,6 +343,20 @@ pub(super) fn apply_tuner_tuning(
         let mut a = app.borrow_mut();
         a.tuner_tuning_midi = tuning_midi.clone();
         a.tuner_fold_octaves = fold_octaves;
+        if crate::retune::tuning_instrument_class(&tuning_midi) == "bass" {
+            a.tuner_tuning_bass_midi = tuning_midi.clone();
+        } else {
+            a.tuner_tuning_guitar_midi = tuning_midi.clone();
+        }
+        if !a.inst_detect.applying_switch {
+            let eff = a.inst_detect.effective_instrument();
+            let chosen = crate::retune::tuning_instrument_class(&tuning_midi);
+            if let Some(d) = eff
+                && d.as_str() != chosen
+            {
+                a.inst_detect.detector.notify_manual_override();
+            }
+        }
         let plan = a.tabs_session.set_instrument_tuning(Some(PartRetuneCfg {
             tuning_midi,
             fold_octaves,

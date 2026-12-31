@@ -147,6 +147,14 @@ pub(super) fn toolbar_dropdown_widgets(
                 .as_ref()
                 .map(|_s| _s.header.app_settings_drawer.clone()),
         ),
+        OverlayId::InstrumentDetection => (
+            a.inst_detect.pill_btn.clone(),
+            a.inst_detect.popover.clone(),
+        ),
+        OverlayId::InstrumentCalibration => (
+            None,
+            a.inst_detect.cal_sheet.as_ref().map(|s| s.root.clone()),
+        ),
         OverlayId::TabSettings => (
             a.shell.as_ref().map(|_s| _s.tabs.settings_btn.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.settings_box.clone()),
@@ -309,6 +317,15 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
         OverlayId::PracticeHub => refresh_practice_hub_btn(a),
         OverlayId::Recall => refresh_recall_btn(a),
         OverlayId::AppSettings => refresh_app_settings_btn(a),
+        OverlayId::InstrumentDetection => {
+            if let Some(btn) = a.inst_detect.pill_btn.as_ref() {
+                kit::set_state(
+                    btn,
+                    kit::UiState::Open,
+                    a.dropdowns.is_pinned(OverlayId::InstrumentDetection),
+                );
+            }
+        }
         OverlayId::TabSettings => refresh_tab_settings_btn(a),
         _ => {}
     }

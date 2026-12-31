@@ -67,6 +67,28 @@ pub fn run(
     let rec_input_port_shared = Arc::new(Mutex::new(prefs.rec_input_port.clone()));
     let bias_output_sink_shared = Arc::new(Mutex::new(prefs.bias_output_sink.clone()));
     crate::midi::set_midi_output_port(prefs.midi_output_port.clone());
+    let dry_di_hub = crate::audio_io::DryDiHub::new(
+        practice_audio_io.clone(),
+        crate::audio_io::CHUNK_FRAMES,
+        rec_input_port_shared.clone(),
+    );
+    let init_inst_profiles =
+        crate::instrument_detection::load_profiles(&crate::util::instrument_profiles_file_path());
+    let (det_ch, det_tx) = MainThreadChannel::<crate::instrument_detector::DetectorEvent>::new();
+    let (cal_ch, cal_tx) = MainThreadChannel::<crate::instrument_detector::CalibrationEvent>::new();
+    let cal_emit: Arc<dyn Fn(crate::instrument_detector::CalibrationEvent) + Send + Sync> =
+        Arc::new(move |ev| cal_tx.send(ev));
+    let init_detector = crate::instrument_detector::InstrumentDetector::new(
+        dry_di_hub.clone(),
+        prefs.instrument_detection_enabled && !capture_mode,
+        init_inst_profiles,
+        move |ev| det_tx.send(ev),
+    );
+    let (fr_ch, fr_tx) = MainThreadChannel::<crate::focusrite_control::FocusriteSnapshot>::new();
+    let init_focusrite_worker = crate::focusrite_control::FocusriteWorker::new(move |snap| {
+        fr_tx.send(snap);
+    });
+    let focusrite_auto_flag = Arc::new(AtomicBool::new(prefs.focusrite_auto_inst_air));
     let tuner_suppress_unmute = Arc::new(AtomicBool::new(false));
     let (route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
     let init_bias_route_worker = BiasRouteWorker::new(rec_input_port_shared.clone(), move |snap| {
@@ -175,11 +197,27 @@ pub fn run(
         tab_sourcing_ui: TabSourcingWidgets::default(),
         custom_tunings: prefs.custom_tunings.clone(),
         tuner_tuning_midi: prefs.tuner_tuning_midi.clone(),
+        tuner_tuning_bass_midi: prefs.tuner_tuning_bass_midi.clone(),
+        tuner_tuning_guitar_midi: prefs.tuner_tuning_guitar_midi.clone(),
         tuner_fold_octaves: prefs.tuner_fold_octaves,
         tuner_tuning_tab: None,
         tuner_save_open: false,
         tuner_draft_name: String::new(),
         hover_dropdowns: prefs.hover_dropdowns,
+        last_preset_bass_uuid: prefs.last_preset_bass_uuid.clone(),
+        last_preset_guitar_uuid: prefs.last_preset_guitar_uuid.clone(),
+        inst_detect: {
+            let mut ui = InstrumentDetectionUi::new(
+                prefs.instrument_detection_enabled,
+                prefs.focusrite_auto_inst_air,
+                focusrite_auto_flag.clone(),
+                dry_di_hub.clone(),
+                init_detector,
+                init_focusrite_worker,
+            );
+            ui.cal_emit = Some(cal_emit);
+            ui
+        },
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared,
         metronome_volume: prefs.metronome_volume,
@@ -196,7 +234,7 @@ pub fn run(
         syncing_rec_controls: false,
         tuner_muted_bias: false,
         tuner_a4_hz: DEFAULT_A4_HZ,
-        tuner_engine: TunerEngine::new(DEFAULT_A4_HZ),
+        tuner_engine: TunerEngine::with_dry_hub(DEFAULT_A4_HZ, dry_di_hub.clone()),
         tuner_emit: None,
         tuner_pitch: None,
         tuner_active: false,
@@ -207,7 +245,9 @@ pub fn run(
             player,
             init_metro,
             None,
-            RecordingController::new(
+            RecordingController::with_dry_hub(
+                dry_di_hub.clone(),
+                practice_audio_io.clone(),
                 audio_settings.clone(),
                 None,
                 Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
@@ -289,6 +329,7 @@ pub fn run(
                 }
                 OverlayId::RecScenePicker => set_rec_scene_picker_open(&app_wc, false),
                 OverlayId::SeparateAudioMixes => close_stem_dialog(&app_wc),
+                OverlayId::InstrumentCalibration => set_calibration_open(&app_wc, false),
                 _ => {}
             }
         }
@@ -355,6 +396,10 @@ pub fn run(
                 }
                 EscapeAction::CloseOverlay(OverlayId::SessionSummary) => {
                     dismiss_session_summary(&app_k);
+                    return glib::Propagation::Stop;
+                }
+                EscapeAction::CloseOverlay(OverlayId::InstrumentCalibration) => {
+                    set_calibration_open(&app_k, false);
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::CloseOverlay(OverlayId::CompactOverflow) => {
@@ -781,6 +826,10 @@ pub fn run(
     let bias_output_sink_shared = app.borrow().bias_output_sink_shared.clone();
     let tuner_suppress_unmute = app.borrow().tuner_suppress_unmute.clone();
     let route_worker_for_watch = app.borrow().bias_route_worker.clone();
+    let fr_worker_for_hotplug = app.borrow().inst_detect.focusrite_worker.clone();
+    let port_for_hotplug = app.borrow().rec_input_port_shared.clone();
+    let fr_auto_flag_for_hotplug = app.borrow().inst_detect.focusrite_auto_flag.clone();
+    let is_capture_mode = capture_mode;
     crate::bias_audio::start_bias_audio_route_watcher(
         rec_input_port_shared,
         bias_output_sink_shared,
@@ -788,7 +837,35 @@ pub fn run(
         move |_status| {
             route_worker_for_watch.request_refresh();
         },
+        move || {
+            if is_capture_mode {
+                return;
+            }
+            let port = port_for_hotplug
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let ch = crate::focusrite_control::resolve_focusrite_channel(&port);
+            if fr_auto_flag_for_hotplug.load(Ordering::Acquire) {
+                fr_worker_for_hotplug.request_enforce(ch);
+            } else {
+                fr_worker_for_hotplug.request_refresh(ch);
+            }
+        },
     );
+
+    let app_det = app.clone();
+    let det_drain = det_ch.attach(move |ev| {
+        handle_detector_event(&app_det, ev);
+    });
+    let app_cal = app.clone();
+    let cal_drain = cal_ch.attach(move |ev| {
+        handle_calibration_event(&app_cal, ev);
+    });
+    let app_fr = app.clone();
+    let fr_drain = fr_ch.attach(move |snap| {
+        handle_focusrite_snapshot(&app_fr, snap);
+    });
 
     let app_inst = app.clone();
     let inst_drain = inst_ch.attach(move |st| {
@@ -863,6 +940,9 @@ pub fn run(
         ipc_drain,
         route_drain,
         inst_drain,
+        det_drain,
+        cal_drain,
+        fr_drain,
         tl_wf_drain,
         watch_drain,
     ]);
@@ -971,6 +1051,23 @@ pub fn run(
     };
     if startup_plan.song_loaded.is_some() {
         execute_setup_plan(&app, startup_plan);
+    }
+    // Seed InstrumentDetector with the restored session's active instrument so startup
+    // renders immediately and only switches after ~2 s if the *other* instrument is plugged in.
+    if !capture_mode {
+        let a = app.borrow();
+        let seeded = a
+            .setup_session
+            .active_setup()
+            .instrument()
+            .and_then(crate::instrument_detection::DetectedInstrument::from_str_lossy);
+        a.inst_detect.detector.seed_effective_instrument(seeded);
+        let ch = a.inst_detect.active_channel(&a.rec_input_port);
+        if a.inst_detect.focusrite_auto_inst_air {
+            a.inst_detect.focusrite_worker.request_enforce(ch);
+        } else {
+            a.inst_detect.focusrite_worker.request_refresh(ch);
+        }
     }
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);
@@ -1102,10 +1199,49 @@ pub fn run(
             "practice" => set_toolbar_dropdown_open(&app, OverlayId::Practice, true),
             "practice-hub" => set_toolbar_dropdown_open(&app, OverlayId::PracticeHub, true),
             "recall" => set_toolbar_dropdown_open(&app, OverlayId::Recall, true),
+            "instrument-detection" => {
+                {
+                    let mut a = app.borrow_mut();
+                    a.inst_detect.enabled = true;
+                    a.inst_detect.focusrite_state =
+                        Some(crate::instrument_detection::FocusriteAlsaState {
+                            channel: 1,
+                            inst: true,
+                            air: true,
+                        });
+                    a.inst_detect.state = crate::instrument_detection::DetectionState::Active {
+                        effective_instrument: Some(
+                            crate::instrument_detection::DetectedInstrument::Bass,
+                        ),
+                        physical_state: crate::instrument_detection::PhysicalState::Bass,
+                        manual_override: false,
+                        pending_switch: None,
+                        alsa_mismatch: None,
+                    };
+                }
+                refresh_instrument_detection_ui(&app);
+                set_toolbar_dropdown_open(&app, OverlayId::InstrumentDetection, true);
+            }
+            "instrument-calibration" => {
+                {
+                    let mut a = app.borrow_mut();
+                    a.inst_detect.focusrite_state =
+                        Some(crate::instrument_detection::FocusriteAlsaState {
+                            channel: 1,
+                            inst: true,
+                            air: true,
+                        });
+                    a.inst_detect.cal_step = crate::instrument_detection::ProfileClass::Guitar;
+                    a.inst_detect.cal_progress = 0.0;
+                    a.inst_detect.cal_peak_dbfs = Some(-88.4);
+                }
+                set_calibration_open(&app, true);
+            }
             "rec" | "recording" => set_rec_open(&app, true),
             _ => {}
         }
     }
+    refresh_instrument_detection_ui(&app);
     app.borrow().inst_audio.request_refresh();
     app.borrow().bias_route_worker.request_refresh();
     win.present();

@@ -225,6 +225,22 @@ pub(super) fn build_mix_popover(
             if !has_t {
                 return;
             }
+            if !app_m.borrow().inst_detect.applying_switch {
+                let eff = app_m.borrow().inst_detect.effective_instrument();
+                let opposes = matches!(
+                    (eff, mk_m.as_str()),
+                    (
+                        Some(crate::instrument_detection::DetectedInstrument::Bass),
+                        "no_guitar"
+                    ) | (
+                        Some(crate::instrument_detection::DetectedInstrument::Guitar),
+                        "no_bass"
+                    )
+                );
+                if opposes {
+                    app_m.borrow().inst_detect.detector.notify_manual_override();
+                }
+            }
             let _ = dispatch_playback(
                 &app_m,
                 PlaybackIntent::SetAudioMix {

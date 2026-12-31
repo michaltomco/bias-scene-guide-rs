@@ -570,6 +570,18 @@ pub fn default_recall_lick_instrument(
         .unwrap_or(LickInstrument::Bass)
 }
 
+/// Resolve the default Lick instrument preferring the currently detected physical
+/// **Instrument** when available.
+pub fn default_recall_lick_instrument_with_detected(
+    detected_inst: Option<&str>,
+    preset_inst: Option<&str>,
+    song_inst: Option<&str>,
+) -> LickInstrument {
+    detected_inst
+        .and_then(LickInstrument::from_str_lossy)
+        .unwrap_or_else(|| default_recall_lick_instrument(preset_inst, song_inst))
+}
+
 fn opt_non_empty(s: Option<String>) -> Option<String> {
     s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }

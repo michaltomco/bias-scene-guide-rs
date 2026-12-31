@@ -121,6 +121,58 @@ pub fn resolve_preferred_part_idx(
     chosen.min(parts.len().saturating_sub(1))
 }
 
+/// Resolve the preferred Tabs **Part** when **Instrument Detection** switches between
+/// `bass` and `guitar`. Per-Preset preference (`preset_pref`) always wins; otherwise
+/// pick the first matching `Bass` or `Guitar` Part before falling back to `default_part`.
+pub fn resolve_preferred_part_idx_for_instrument(
+    parts: &[TabPart],
+    preset_pref: Option<usize>,
+    preferred_inst: &str,
+    default_part: Option<usize>,
+) -> usize {
+    if parts.is_empty() {
+        return 0;
+    }
+    if let Some(pref) = preset_pref {
+        return pref.min(parts.len().saturating_sub(1));
+    }
+    let target = preferred_inst.trim().to_ascii_lowercase();
+    let matched = if target == "bass" {
+        parts
+            .iter()
+            .find(|p| p.name.to_ascii_lowercase().contains("bass"))
+            .or_else(|| {
+                parts.iter().find(|p| {
+                    p.is_fretted && !p.is_percussion && (4..=5).contains(&p.tuning_midi.len())
+                })
+            })
+            .map(|p| p.index)
+    } else if target == "guitar" {
+        parts
+            .iter()
+            .find(|p| {
+                let low = p.name.to_ascii_lowercase();
+                (low.contains("guitar") || low.contains("gtr")) && !low.contains("bass")
+            })
+            .or_else(|| {
+                parts.iter().find(|p| {
+                    let low = p.name.to_ascii_lowercase();
+                    p.is_fretted
+                        && !p.is_percussion
+                        && !low.contains("bass")
+                        && (6..=7).contains(&p.tuning_midi.len())
+                })
+            })
+            .map(|p| p.index)
+    } else {
+        None
+    };
+    if let Some(idx) = matched {
+        return idx.min(parts.len().saturating_sub(1));
+    }
+    resolve_preferred_part_idx(parts, None, default_part)
+}
+
 /// Pure fingerprint-based cache decision for loading a Song's Tabs file.
 pub fn plan_song_tabs_load(
     force_reload: bool,
@@ -692,6 +744,30 @@ impl TabsSession {
             return TabsUpdatePlan::default();
         };
         let next = resolve_preferred_part_idx(&score.parts, preset_part_pref, default_part);
+        if next == self.part_idx {
+            return TabsUpdatePlan::default();
+        }
+        self.part_idx = next;
+        self.recompute_timings(tabs_cfg, duration_s, true)
+    }
+
+    pub fn apply_instrument_part_preference(
+        &mut self,
+        preset_part_pref: Option<usize>,
+        detected_inst: &str,
+        default_part: Option<usize>,
+        tabs_cfg: &TabsCfg,
+        duration_s: f64,
+    ) -> TabsUpdatePlan {
+        let Some(ref score) = self.score else {
+            return TabsUpdatePlan::default();
+        };
+        let next = resolve_preferred_part_idx_for_instrument(
+            &score.parts,
+            preset_part_pref,
+            detected_inst,
+            default_part,
+        );
         if next == self.part_idx {
             return TabsUpdatePlan::default();
         }
@@ -1408,5 +1484,36 @@ mod tests {
         );
         assert_eq!(sess.original_fretted_tuning_midi(), None);
         assert_eq!(sess.active_retune_cfg(), None);
+    }
+
+    #[test]
+    fn resolves_preferred_part_for_detected_instrument_respecting_preset_override() {
+        let mk_part = |index: usize, name: &str, tuning: &[i32]| TabPart {
+            index,
+            name: name.to_string(),
+            is_percussion: false,
+            is_fretted: true,
+            string_count: tuning.len(),
+            tuning_midi: tuning.to_vec(),
+            tuning_labels: Vec::new(),
+            measures: Vec::new(),
+        };
+        let parts = vec![
+            mk_part(0, "Lead Guitar", &[64, 59, 55, 50, 45, 38]),
+            mk_part(1, "Bass", &[43, 38, 33, 28]),
+        ];
+        assert_eq!(
+            resolve_preferred_part_idx_for_instrument(&parts, None, "bass", Some(0)),
+            1
+        );
+        assert_eq!(
+            resolve_preferred_part_idx_for_instrument(&parts, None, "guitar", Some(1)),
+            0
+        );
+        // Per-Preset preferred Part always wins.
+        assert_eq!(
+            resolve_preferred_part_idx_for_instrument(&parts, Some(1), "guitar", Some(0)),
+            1
+        );
     }
 }

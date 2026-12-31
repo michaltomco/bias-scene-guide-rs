@@ -496,7 +496,7 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) -> Ed
         icons::UiIcon::Power,
         kit::ButtonVariant::FlatIcon,
         kit::HelpSpec {
-            title: "Auto-switch scenes",
+            title: "Automatic scene switching",
             shortcut: Some("Alt+M"),
             body: Some("Automatically switch BIAS FX 2 scenes during playback"),
         },
