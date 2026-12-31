@@ -151,6 +151,81 @@ fn auto_slug_on_mode_change(
     }
 }
 
+pub(super) fn is_lossy_reseparate_source(
+    mode: StemSourceMode,
+    slug: &str,
+    has_full: bool,
+    has_lossless_full: bool,
+) -> bool {
+    mode == StemSourceMode::Reseparate && !slug.trim().is_empty() && has_full && !has_lossless_full
+}
+
+fn stem_start_allowed(lossy_blocked: bool, allow_lossy: bool) -> bool {
+    !lossy_blocked || allow_lossy
+}
+
+fn format_stem_finished_status(
+    message: &str,
+    export_path: Option<&std::path::Path>,
+    export_warning: Option<&str>,
+) -> String {
+    let mut parts = vec![message.to_string()];
+    if let Some(path) = export_path {
+        let display = path.display().to_string();
+        if !message.contains(&display) {
+            parts.push(format!("Song Bundle: {display}"));
+        }
+    }
+    if let Some(warn) = export_warning {
+        let trimmed = warn.trim();
+        if !trimmed.is_empty() && !message.contains(trimmed) {
+            parts.push(format!("Warning: {trimmed}"));
+        }
+    }
+    parts.join("\n")
+}
+
+fn sync_stem_resep_lossy_guard(app: &Rc<RefCell<App>>, d: &StemDialogWidgets) {
+    let slug = d.slug_entry.text().trim().to_string();
+    let (has_full, has_lossless_full, running) = {
+        let a = app.borrow();
+        let has_full = if slug.is_empty() {
+            false
+        } else {
+            a.catalog.song_track_paths(&slug).contains_key("full")
+        };
+        let has_lossless = if slug.is_empty() {
+            false
+        } else {
+            a.catalog.song_has_lossless_full(&slug)
+        };
+        (has_full, has_lossless, a.stem_runner.is_running())
+    };
+    let lossy = is_lossy_reseparate_source(d.mode.get(), &slug, has_full, has_lossless_full);
+    d.lossy_blocked.set(lossy);
+    if !lossy {
+        d.allow_lossy_switch.set_active(false);
+    }
+    d.lossy_banner.set_visible(lossy);
+    d.allow_lossy_switch.row.set_visible(lossy);
+    let allow = d.allow_lossy_switch.is_active();
+    d.start_btn
+        .set_sensitive(!running && stem_start_allowed(lossy, allow));
+}
+
+pub(super) fn bundle_format_items() -> [(
+    crate::song_bundle::BundleFormat,
+    &'static str,
+    Option<kit::HelpSpec>,
+); 3] {
+    use crate::song_bundle::BundleFormat;
+    [
+        (BundleFormat::M4a, "M4A 192k", None),
+        (BundleFormat::Opus, "Opus 128k", None),
+        (BundleFormat::Mp3, "MP3 V2", None),
+    ]
+}
+
 pub(super) fn sync_stem_dialog_mode(d: &StemDialogWidgets, slug_override: Option<&str>) {
     let mode = d.mode.get();
     d.mode_seg.set_active(mode);
@@ -302,6 +377,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     let slug_manual = Rc::new(Cell::new(false));
     let syncing = Rc::new(Cell::new(false));
     let details_open = Rc::new(Cell::new(false));
+    let lossy_blocked = Rc::new(Cell::new(false));
+    let portable_format = Rc::new(Cell::new(crate::song_bundle::BundleFormat::M4a));
     let auto_title = Rc::new(RefCell::new(AutoTitleState::default()));
     let title_fetch_timer: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
 
@@ -379,6 +456,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                     dw.syncing.set(false);
                 }
                 sync_stem_dialog_mode(dw, next_slug.as_deref());
+                sync_stem_resep_lossy_guard(&app_mode_cb, dw);
                 let action = dw
                     .auto_title
                     .borrow_mut()
@@ -420,6 +498,38 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     resep_info_lbl.set_visible(false);
     root.append(&resep_info_lbl);
 
+    let lossy_banner = Label::builder()
+        .label("Re-separating from a lossy Song Bundle degrades quality because no lossless full.flac is present.")
+        .xalign(0.0)
+        .wrap(true)
+        .visible(false)
+        .build();
+    kit::add_class(&lossy_banner, kit::UiClass::Banner);
+    kit::set_tone(&lossy_banner, kit::Tone::Warn);
+    root.append(&lossy_banner);
+
+    let app_lossy_cb = app.clone();
+    let dw_lossy_cb = dw_slot.clone();
+    let allow_lossy_switch = kit::switch_row(
+        "Allow lossy source",
+        false,
+        Some(kit::HelpSpec {
+            title: "Allow lossy source",
+            shortcut: None,
+            body: Some("Permit re-separation from a compressed Song Bundle Audio Mix."),
+        }),
+        &ctx,
+        move |allowed| {
+            if let Some(ref dw) = *dw_lossy_cb.borrow() {
+                let running = app_lossy_cb.borrow().stem_runner.is_running();
+                dw.start_btn
+                    .set_sensitive(!running && stem_start_allowed(dw.lossy_blocked.get(), allowed));
+            }
+        },
+    );
+    allow_lossy_switch.row.set_visible(false);
+    root.append(&allow_lossy_switch.row);
+
     // Title
     root.append(&kit::section_header("TITLE"));
     let title_entry = Entry::new();
@@ -444,6 +554,38 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     qual_seg.widget.set_halign(Align::Fill);
     qual_seg.widget.set_homogeneous(true);
     root.append(&qual_seg.widget);
+
+    let fmt_for_cb = portable_format.clone();
+    let export_fmt_seg = kit::segmented_group(
+        &bundle_format_items(),
+        crate::song_bundle::BundleFormat::M4a,
+        &ctx,
+        move |fmt| {
+            fmt_for_cb.set(fmt);
+        },
+    );
+    export_fmt_seg.widget.set_halign(Align::Fill);
+    export_fmt_seg.widget.set_homogeneous(true);
+    export_fmt_seg.widget.set_visible(false);
+
+    let fmt_widget_toggle = export_fmt_seg.widget.clone();
+    let export_switch = kit::switch_row(
+        "Also export Song Bundle",
+        false,
+        Some(kit::HelpSpec {
+            title: "Also export Song Bundle",
+            shortcut: None,
+            body: Some(
+                "Create a compressed Song Bundle archive in your exports folder after separation.",
+            ),
+        }),
+        &ctx,
+        move |on| {
+            fmt_widget_toggle.set_visible(on);
+        },
+    );
+    root.append(&export_switch.row);
+    root.append(&export_fmt_seg.widget);
 
     let mid_sep = gtk4::Separator::new(Orientation::Horizontal);
     kit::add_class(&mid_sep, kit::UiClass::Divider);
@@ -544,6 +686,8 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         slug_manual,
         syncing,
         details_open,
+        lossy_blocked,
+        portable_format,
         auto_title,
         title_fetch_timer,
         mode_seg,
@@ -551,9 +695,13 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         src_entry,
         browse_btn,
         resep_info_lbl,
+        lossy_banner,
+        allow_lossy_switch,
         title_entry,
         slug_entry,
         qual_seg,
+        export_switch,
+        export_fmt_seg,
         details_chev,
         details_box,
         status_lbl,
@@ -639,6 +787,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     }
     // Slug manual edit tracking
     {
+        let app_c = app.clone();
         let dw_c = dw.clone();
         dw.slug_entry.connect_changed(move |e| {
             if dw_c.syncing.get() {
@@ -647,6 +796,7 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
             dw_c.slug_manual.set(!e.text().trim().is_empty());
             if dw_c.mode.get() == StemSourceMode::Reseparate {
                 sync_stem_dialog_mode(&dw_c, None);
+                sync_stem_resep_lossy_guard(&app_c, &dw_c);
             }
         });
     }
@@ -766,9 +916,9 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
                 title,
                 quality: dw_c.quality.get(),
                 register: true,
-                export_portable: false,
-                portable_format: crate::song_bundle::BundleFormat::default(),
-                force_lossy: false,
+                export_portable: dw_c.export_switch.is_active(),
+                portable_format: dw_c.portable_format.get(),
+                force_lossy: dw_c.allow_lossy_switch.is_active(),
             };
             let (runner, emit_opt) = {
                 let a = app_c.borrow();
@@ -847,6 +997,13 @@ pub(super) fn open_stem_dialog(
         dw.syncing.set(false);
         dw.quality.set(StemQuality::Sota);
         sync_stem_dialog_quality(&dw);
+        dw.portable_format
+            .set(crate::song_bundle::BundleFormat::M4a);
+        dw.export_fmt_seg
+            .set_active(crate::song_bundle::BundleFormat::M4a);
+        dw.export_switch.set_active(false);
+        dw.export_fmt_seg.widget.set_visible(false);
+        dw.allow_lossy_switch.set_active(false);
         dw.details_open.set(false);
         sync_stem_details_disclosure(&dw);
         dw.progress_bar.set_fraction(0.0);
@@ -856,9 +1013,9 @@ pub(super) fn open_stem_dialog(
             kit::Tone::Neutral,
         );
         dw.log_lbl.set_label("");
-        dw.start_btn.set_sensitive(true);
         dw.cancel_btn.set_visible(false);
         dw.load_btn.set_visible(false);
+        sync_stem_resep_lossy_guard(app, &dw);
         let mut a = app.borrow_mut();
         a.stem_log_lines.clear();
         a.stem_last_finished = None;
@@ -919,7 +1076,7 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
             ok,
             cancelled,
             message,
-            export_path: _,
+            export_path,
             export_warning,
         } => {
             let (songs_op, should_reload) = {
@@ -931,9 +1088,12 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                     a.stem_stage = "Complete".to_string();
                 }
                 if let Some(ref d) = a.stem_dialog {
-                    d.start_btn.set_sensitive(true);
+                    let allowed =
+                        stem_start_allowed(d.lossy_blocked.get(), d.allow_lossy_switch.is_active());
+                    d.start_btn.set_sensitive(allowed);
                     d.cancel_btn.set_visible(false);
                     d.load_btn.set_visible(ok);
+                    d.load_btn.set_sensitive(ok);
                     if ok {
                         d.progress_bar.set_fraction(1.0);
                         let tone = if export_warning.is_some() {
@@ -941,7 +1101,12 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                         } else {
                             kit::Tone::Ok
                         };
-                        set_stem_status(d, &message, tone);
+                        let status = format_stem_finished_status(
+                            &message,
+                            export_path.as_deref(),
+                            export_warning.as_deref(),
+                        );
+                        set_stem_status(d, &status, tone);
                     } else if cancelled {
                         set_stem_status(d, &message, kit::Tone::Neutral);
                     } else {
@@ -1366,6 +1531,60 @@ mod tests {
         assert_eq!(
             st.on_url_changed(StemSourceMode::Url, "dGR65RWwzg8"),
             UrlChangeAction::Noop
+        );
+    }
+
+    #[test]
+    fn lossy_reseparate_guard_blocks_only_lossy_resep_until_allowed() {
+        assert!(is_lossy_reseparate_source(
+            StemSourceMode::Reseparate,
+            "my-song",
+            true,
+            false
+        ));
+        assert!(!is_lossy_reseparate_source(
+            StemSourceMode::Reseparate,
+            "my-song",
+            true,
+            true
+        ));
+        assert!(!is_lossy_reseparate_source(
+            StemSourceMode::Reseparate,
+            "my-song",
+            false,
+            false
+        ));
+        assert!(!is_lossy_reseparate_source(
+            StemSourceMode::Url,
+            "my-song",
+            true,
+            false
+        ));
+        assert!(stem_start_allowed(false, false));
+        assert!(!stem_start_allowed(true, false));
+        assert!(stem_start_allowed(true, true));
+    }
+
+    #[test]
+    fn finished_status_surfaces_export_path_and_trailing_warning_without_duplicating() {
+        let path = PathBuf::from("/tmp/exports/demo-portable.zip");
+        let s = format_stem_finished_status(
+            "Separation complete.",
+            Some(&path),
+            Some("ffmpeg exited 1"),
+        );
+        assert!(s.contains("Separation complete."));
+        assert!(s.contains("/tmp/exports/demo-portable.zip"));
+        assert!(s.contains("Warning: ffmpeg exited 1"));
+
+        let already = format_stem_finished_status(
+            "Done (warning: disk full) /tmp/exports/demo-portable.zip",
+            Some(&path),
+            Some("warning: disk full"),
+        );
+        assert_eq!(
+            already,
+            "Done (warning: disk full) /tmp/exports/demo-portable.zip"
         );
     }
 }

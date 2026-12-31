@@ -466,6 +466,8 @@ struct StemDialogWidgets {
     slug_manual: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     details_open: Rc<Cell<bool>>,
+    lossy_blocked: Rc<Cell<bool>>,
+    portable_format: Rc<Cell<crate::song_bundle::BundleFormat>>,
     auto_title: Rc<RefCell<stem_dialog::AutoTitleState>>,
     title_fetch_timer: Rc<RefCell<Option<SourceId>>>,
     mode_seg: kit::SegmentedGroup<StemSourceMode>,
@@ -473,9 +475,13 @@ struct StemDialogWidgets {
     src_entry: Entry,
     browse_btn: Button,
     resep_info_lbl: Label,
+    lossy_banner: Label,
+    allow_lossy_switch: kit::SwitchRow,
     title_entry: Entry,
     slug_entry: Entry,
     qual_seg: kit::SegmentedGroup<StemQuality>,
+    export_switch: kit::SwitchRow,
+    export_fmt_seg: kit::SegmentedGroup<crate::song_bundle::BundleFormat>,
     details_chev: kit::IconView,
     details_box: gtk4::Box,
     status_lbl: Label,
@@ -2020,6 +2026,25 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
         open_stem_dialog(&app_sab, None);
     });
     songs_sheet.footer.append(&songs_add_btn);
+
+    let songs_import_btn = kit::action_btn(
+        "Import Bundle…",
+        Some(icons::UiIcon::Folder),
+        kit::ButtonVariant::Ghost,
+        Some(kit::HelpSpec {
+            title: "Import Song Bundle",
+            shortcut: None,
+            body: Some("Import a .zip or folder Song Bundle into your local Song Catalog."),
+        }),
+        &ctx,
+    );
+    songs_import_btn.set_focusable(false);
+    songs_import_btn.set_focus_on_click(false);
+    let app_imp = app.clone();
+    songs_import_btn.connect_clicked(move |_| {
+        songs_dialog::open_import_bundle_view(&app_imp);
+    });
+    songs_sheet.footer.append(&songs_import_btn);
     songs_sheet.set_footer_visible(true);
     let songs_drawer = songs_sheet.root.clone();
 
