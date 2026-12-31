@@ -144,18 +144,6 @@ class TestMsstRunnerHardening(unittest.TestCase):
             device=lambda s: types.SimpleNamespace(type="cpu"),
         )
 
-        runner = msst_runner.MSSTModel("mvsep_mega_53", device="cpu", use_amp=False)
-        runner.model = object()
-        runner.model_sr = 48000
-        runner.model_type = "bs_roformer"
-        runner.config = types.SimpleNamespace(
-            training=types.SimpleNamespace(
-                use_amp=False,
-                amp_dtype="float16",
-                target_instrument=None,
-                instruments=list(orig_instruments),
-            )
-        )
         audio = np.zeros((480, 2), dtype=np.float32)
 
         with (
@@ -165,6 +153,18 @@ class TestMsstRunnerHardening(unittest.TestCase):
                 {"utils": fake_utils, "utils.model_utils": fake_utils_model_utils},
             ),
         ):
+            runner = msst_runner.MSSTModel("mvsep_mega_53", device="cpu", use_amp=False)
+            runner.model = object()
+            runner.model_sr = 48000
+            runner.model_type = "bs_roformer"
+            runner.config = types.SimpleNamespace(
+                training=types.SimpleNamespace(
+                    use_amp=False,
+                    amp_dtype="float16",
+                    target_instrument=None,
+                    instruments=list(orig_instruments),
+                )
+            )
             out = runner.separate_array(audio, keep_stems={"guitar"})
 
         self.assertIsInstance(captured["model"], msst_runner._SelectStemsWrapper)
@@ -195,19 +195,7 @@ class TestMsstRunnerHardening(unittest.TestCase):
             device=lambda s: types.SimpleNamespace(type="cpu"),
         )
 
-        runner = msst_runner.MSSTModel("mvsep_mega_53", device="cpu", use_amp=False)
         raw_model = object()
-        runner.model = raw_model
-        runner.model_sr = 48000
-        runner.model_type = "bs_roformer"
-        runner.config = types.SimpleNamespace(
-            training=types.SimpleNamespace(
-                use_amp=False,
-                amp_dtype="float16",
-                target_instrument=None,
-                instruments=list(orig_instruments),
-            )
-        )
         audio = np.zeros((480, 2), dtype=np.float32)
 
         with (
@@ -217,6 +205,18 @@ class TestMsstRunnerHardening(unittest.TestCase):
                 {"utils": fake_utils, "utils.model_utils": fake_utils_model_utils},
             ),
         ):
+            runner = msst_runner.MSSTModel("mvsep_mega_53", device="cpu", use_amp=False)
+            runner.model = raw_model
+            runner.model_sr = 48000
+            runner.model_type = "bs_roformer"
+            runner.config = types.SimpleNamespace(
+                training=types.SimpleNamespace(
+                    use_amp=False,
+                    amp_dtype="float16",
+                    target_instrument=None,
+                    instruments=list(orig_instruments),
+                )
+            )
             with self.assertRaisesRegex(RuntimeError, "boom"):
                 runner.separate_array(audio, keep_stems={"guitar"})
         self.assertEqual(runner.config.training.instruments, orig_instruments)
