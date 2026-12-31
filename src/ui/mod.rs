@@ -2010,11 +2010,8 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     let (practice_hub_btn, practice_hub_icon) = build_practice_hub_btn(app);
     let practice_hub_drawer = build_practice_hub_drawer(app, &practice_hub_btn);
 
-    let (inst_detect_pill, inst_detect_popover) = {
-        let pill = build_instrument_detection_pill(app, &ctx);
-        let popover = build_instrument_detection_popover(app, &pill, &ctx);
-        (pill, popover)
-    };
+    let inst_detect_pill = build_instrument_detection_pill(app, &ctx);
+    build_instrument_detection_popover(app, &inst_detect_pill, &ctx);
     let (header_row, app_settings_btn, app_settings_icon) =
         header::build_header_row(app, &header_center, &inst_detect_pill, &ctx);
 
@@ -2183,8 +2180,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     card_overlay.set_measure_overlay(&session_summary_overlay, false);
     card_overlay.add_overlay(&inst_cal_sheet.root);
     card_overlay.set_measure_overlay(&inst_cal_sheet.root, false);
-    // `inst_detect_popover` is mounted automatically via the `OverlayId::TOOLBAR_POPOVERS` loop below.
-    drop(inst_detect_popover);
+    // `inst_detect.popover` is mounted automatically via the `OverlayId::TOOLBAR_POPOVERS` loop below.
 
     // Mount reusable HelpCard + F1 / Ctrl+? / Esc key handling
     app.borrow()
