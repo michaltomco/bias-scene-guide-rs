@@ -408,6 +408,10 @@ pub struct App {
     tab_convert_gen: u64,
     tab_convert_emit: Option<Arc<dyn Fn(TabConvertDone) + Send + Sync>>,
     tab_sourcing_ui: TabSourcingWidgets,
+    custom_tunings: Vec<crate::retune::CustomTuning>,
+    retune_tab: Option<crate::retune::InstrumentTab>,
+    retune_save_open: bool,
+    retune_draft_name: String,
 
     // Recording state
     rec_input_port: String,
@@ -1375,7 +1379,7 @@ fn save_current_prefs(a: &App) {
             theme_mode: a.theme_mode,
             hover_help_delay: a.help_ctrl.delay(),
             practice_hub_tab: a.licks.tab,
-            custom_tunings: Vec::new(),
+            custom_tunings: a.custom_tunings.clone(),
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);

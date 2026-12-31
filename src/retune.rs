@@ -236,6 +236,7 @@ const BUILTIN_PRESETS: &[TuningPreset] = &[
     },
 ];
 
+#[cfg(test)]
 pub fn all_presets() -> &'static [TuningPreset] {
     BUILTIN_PRESETS
 }
@@ -311,6 +312,7 @@ struct NotePlacement {
 #[derive(Clone, Debug)]
 struct BeatCandidateState {
     placements: Vec<NotePlacement>,
+    overflow: Vec<usize>,
     cost: i64,
     hand_pos: Option<i32>,
 }
@@ -460,24 +462,20 @@ fn build_chord_states(
     per_note_cands: &[Vec<NotePlacement>],
     locked_strings: &mut u32,
     is_bass: bool,
-) -> (Vec<BeatCandidateState>, Vec<usize>) {
-    // Returns (states, overflow_note_indices)
+) -> Vec<BeatCandidateState> {
     if per_note_cands.is_empty() {
-        return (
-            vec![BeatCandidateState {
-                placements: Vec::new(),
-                cost: 0,
-                hand_pos: None,
-            }],
-            Vec::new(),
-        );
+        return vec![BeatCandidateState {
+            placements: Vec::new(),
+            overflow: Vec::new(),
+            cost: 0,
+            hand_pos: None,
+        }];
     }
 
     // Track best assignments allowing maximum playable notes placed on distinct strings.
     let mut best_count = 0usize;
     let mut states: Vec<BeatCandidateState> = Vec::new();
     let mut current: Vec<NotePlacement> = Vec::with_capacity(per_note_cands.len());
-    let mut overflow_best: Vec<usize> = Vec::new();
     let mut cur_overflow: Vec<usize> = Vec::new();
 
     #[allow(clippy::too_many_arguments)] // recursive backtracking helper with explicit search buffers
@@ -490,7 +488,6 @@ fn build_chord_states(
         cur_overflow: &mut Vec<usize>,
         best_count: &mut usize,
         states: &mut Vec<BeatCandidateState>,
-        overflow_best: &mut Vec<usize>,
         is_bass: bool,
     ) {
         let remaining = per_note_cands.len() - idx;
@@ -505,11 +502,11 @@ fn build_chord_states(
             if placed > *best_count {
                 *best_count = placed;
                 states.clear();
-                overflow_best.clone_from(cur_overflow);
             }
             let total = cur_cost + chord_span_penalty(current, is_bass);
             states.push(BeatCandidateState {
                 placements: current.clone(),
+                overflow: cur_overflow.clone(),
                 cost: total,
                 hand_pos: beat_hand_pos(current),
             });
@@ -533,12 +530,11 @@ fn build_chord_states(
                 cur_overflow,
                 best_count,
                 states,
-                overflow_best,
                 is_bass,
             );
             current.pop();
         }
-        if !tried_any || current.len() + remaining - 1 >= *best_count {
+        if !tried_any || current.len() + remaining > *best_count {
             cur_overflow.push(per_note_cands[idx][0].note_idx);
             dfs(
                 idx + 1,
@@ -549,7 +545,6 @@ fn build_chord_states(
                 cur_overflow,
                 best_count,
                 states,
-                overflow_best,
                 is_bass,
             );
             cur_overflow.pop();
@@ -566,7 +561,6 @@ fn build_chord_states(
         &mut cur_overflow,
         &mut best_count,
         &mut states,
-        &mut overflow_best,
         is_bass,
     );
 
@@ -578,14 +572,12 @@ fn build_chord_states(
                 fallback_overflow.push(first.note_idx);
             }
         }
-        return (
-            vec![BeatCandidateState {
-                placements: Vec::new(),
-                cost: 0,
-                hand_pos: None,
-            }],
-            fallback_overflow,
-        );
+        return vec![BeatCandidateState {
+            placements: Vec::new(),
+            overflow: fallback_overflow,
+            cost: 0,
+            hand_pos: None,
+        }];
     }
 
     states.sort_by_key(|s| s.cost);
@@ -593,7 +585,7 @@ fn build_chord_states(
         states.truncate(MAX_CHORD_STATES);
     }
     *locked_strings = base_mask;
-    (states, overflow_best)
+    states
 }
 
 #[derive(Clone, Debug)]
@@ -605,7 +597,7 @@ struct BeatWork {
     tech_same_string_from_prev: Vec<usize>, // orig_string values that must match prev beat
 }
 
-fn solve_phrase(phrase: &[BeatWork]) -> Vec<Vec<NotePlacement>> {
+fn solve_phrase(phrase: &[BeatWork]) -> Vec<&BeatCandidateState> {
     if phrase.is_empty() {
         return Vec::new();
     }
@@ -678,9 +670,7 @@ fn solve_phrase(phrase: &[BeatWork]) -> Vec<Vec<NotePlacement>> {
     for t in (1..n).rev() {
         chosen[t - 1] = dp[t][chosen[t]].2;
     }
-    (0..n)
-        .map(|t| phrase[t].states[chosen[t]].placements.clone())
-        .collect()
+    (0..n).map(|t| &phrase[t].states[chosen[t]]).collect()
 }
 
 /// Recalculates playable `(string, fret)` positions for a fretted, non-percussion **Part**
@@ -708,15 +698,26 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
             return;
         }
         let solved = solve_phrase(phrase);
-        // Apply solved placements.
-        for (bw, placements) in phrase.iter().zip(solved.iter()) {
+        // Apply solved placements and the exact winning state's overflow notes.
+        for (bw, winning) in phrase.iter().zip(solved.iter()) {
             let notes = &mut out.measures[bw.measure_idx].beats[bw.beat_idx].notes;
-            for p in placements {
+            for p in &winning.placements {
                 let n = &mut notes[p.note_idx];
                 n.string = p.string;
                 n.fret = Some(p.fret);
                 n.midi = Some(p.midi);
                 n.retune_status = p.status;
+            }
+            for &ov_idx in &winning.overflow {
+                let orig_n = &bw.orig_notes[ov_idx];
+                let aligned_s = orig_n.string.min(n_strings - 1);
+                let target_midi =
+                    note_orig_midi(orig_n, &part.tuning_midi).map(|m| m + req.transpose_semitones);
+                let dst = &mut notes[ov_idx];
+                dst.string = aligned_s;
+                dst.fret = orig_n.fret.or(Some(0));
+                dst.midi = target_midi;
+                dst.retune_status = RetuneNoteStatus::OutOfRange;
             }
         }
         // Recompute hopo "h"/"p" directions from solved fret order across consecutive beats.
@@ -875,19 +876,7 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
                 continue;
             }
 
-            let (states, overflow_indices) =
-                build_chord_states(&per_note_cands, &mut locked_strings, is_bass);
-            for ov_idx in overflow_indices {
-                let orig_n = &beat.notes[ov_idx];
-                let aligned_s = orig_n.string.min(n_strings - 1);
-                let target_midi =
-                    note_orig_midi(orig_n, &part.tuning_midi).map(|m| m + req.transpose_semitones);
-                let dst = &mut out.measures[m_idx].beats[b_idx].notes[ov_idx];
-                dst.string = aligned_s;
-                dst.fret = orig_n.fret.or(Some(0));
-                dst.midi = target_midi;
-                dst.retune_status = RetuneNoteStatus::OutOfRange;
-            }
+            let states = build_chord_states(&per_note_cands, &mut locked_strings, is_bass);
 
             // Record same-string technique links from previous beat.
             let mut tech_links = Vec::new();
@@ -923,8 +912,8 @@ pub fn retune_part(part: &TabPart, req: &RetuneRequest) -> (TabPart, RetuneRepor
             if !beat.notes.iter().all(|n| n.dead || n.tied) {
                 // Solve current phrase snapshot to populate exact tied states for the next beat.
                 let snapshot = solve_phrase(&phrase);
-                if let Some(last_p) = snapshot.last() {
-                    for p in last_p {
+                if let Some(last_state) = snapshot.last() {
+                    for p in &last_state.placements {
                         next_tied.insert(
                             p.orig_string,
                             TiedState {

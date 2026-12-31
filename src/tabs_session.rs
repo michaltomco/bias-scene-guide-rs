@@ -289,7 +289,6 @@ impl TabsSession {
         self.original_active_part()
     }
 
-    #[allow(dead_code)] // Consumed by TabCanvas::set_data_rc wiring (#219).
     pub fn active_part_rc(&self) -> Option<Rc<TabPart>> {
         if let Some(ref c) = self.cached_play_part
             && c.part_idx == self.part_idx
@@ -309,12 +308,10 @@ impl TabsSession {
         self.retunings.get(&self.part_idx)
     }
 
-    #[allow(dead_code)] // Consumed by TabRetune UI and TabCanvas visual state (#219).
     pub fn is_retune_active(&self) -> bool {
         self.active_retune_cfg().is_some()
     }
 
-    #[allow(dead_code)] // Consumed by TabRetune diagnostic footer (#219).
     pub fn active_retune_report(&self) -> RetuneReport {
         if let Some(ref c) = self.cached_play_part
             && c.part_idx == self.part_idx
@@ -327,7 +324,6 @@ impl TabsSession {
         }
     }
 
-    #[allow(dead_code)] // Consumed by TabSettings/TabRetune readouts (#219).
     pub fn effective_tuning_midi(&self) -> Option<&[i32]> {
         if let Some(cfg) = self.active_retune_cfg() {
             Some(cfg.tuning_midi.as_slice())
@@ -381,7 +377,6 @@ impl TabsSession {
         });
     }
 
-    #[allow(dead_code)] // Wired by transport transpose updates (#219).
     pub fn set_transpose(&mut self, semitones: i32) -> TabsUpdatePlan {
         let clamped = semitones.clamp(-12, 12);
         if self.transpose == clamped {
@@ -401,7 +396,6 @@ impl TabsSession {
         }
     }
 
-    #[allow(dead_code)] // Wired by TabRetune submenu actions (#219).
     pub fn set_part_retuning(
         &mut self,
         part_idx: usize,

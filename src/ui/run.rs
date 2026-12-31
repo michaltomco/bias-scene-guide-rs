@@ -166,6 +166,10 @@ pub fn run(
         tab_convert_gen: 0,
         tab_convert_emit: None,
         tab_sourcing_ui: TabSourcingWidgets::default(),
+        custom_tunings: prefs.custom_tunings.clone(),
+        retune_tab: None,
+        retune_save_open: false,
+        retune_draft_name: String::new(),
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared,
         metronome_volume: prefs.metronome_volume,
@@ -1025,6 +1029,41 @@ pub fn run(
                 let app_sub = app.clone();
                 glib::idle_add_local_once(move || {
                     set_floating_submenu_open(&app_sub, OverlayId::TabParts, true);
+                    refresh_tabs_widgets(&app_sub);
+                    reposition_open_toolbar_dropdowns(&app_sub.borrow());
+                });
+            }
+            "tabs-retune" => {
+                set_tabs_open(&app, true);
+                {
+                    let mut a = app.borrow_mut();
+                    let target = a
+                        .tabs_session
+                        .original_active_part()
+                        .filter(|p| p.is_fretted && !p.is_percussion)
+                        .map(|p| {
+                            let mut t = p.tuning_midi.clone();
+                            if let Some(last) = t.last_mut() {
+                                *last = crate::retune::clamp_open_midi(*last - 2);
+                            }
+                            t
+                        });
+                    if let Some(tuning_midi) = target {
+                        let pi = a.tabs_session.part_idx();
+                        let plan = a.tabs_session.set_part_retuning(
+                            pi,
+                            Some(crate::retune::PartRetuneCfg {
+                                tuning_midi,
+                                fold_octaves: false,
+                            }),
+                        );
+                        execute_tabs_plan(&mut a, plan);
+                    }
+                }
+                set_toolbar_dropdown_open(&app, OverlayId::TabSettings, true);
+                let app_sub = app.clone();
+                glib::idle_add_local_once(move || {
+                    set_floating_submenu_open(&app_sub, OverlayId::TabRetune, true);
                     refresh_tabs_widgets(&app_sub);
                     reposition_open_toolbar_dropdowns(&app_sub.borrow());
                 });

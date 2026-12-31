@@ -2316,7 +2316,6 @@ impl TabCanvas {
         st.area.queue_draw();
     }
 
-    #[allow(dead_code)] // Wired by Play/Record TabsSession integration (#219).
     pub fn set_retune_state(&self, state: TabRetuneVisualState) {
         let mut st = self.inner.borrow_mut();
         if st.retune_state == state {

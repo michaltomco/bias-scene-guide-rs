@@ -851,7 +851,23 @@ pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
         .map(|sl| sl.part.clone())
         .or_else(|| a.tabs_session.active_part().cloned());
     let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
+    let retune_state = match a.tabs_session.active_retune_cfg() {
+        Some(cfg) => crate::tab_view::TabRetuneVisualState {
+            active: true,
+            target_tuning_midi: cfg.tuning_midi.clone(),
+            fold_octaves: cfg.fold_octaves,
+            effective_transpose_override: Some(0),
+        },
+        None => crate::tab_view::TabRetuneVisualState {
+            active: false,
+            target_tuning_midi: Vec::new(),
+            fold_octaves: false,
+            effective_transpose_override: Some(0),
+        },
+    };
     if let Some(rtc) = a.shell.as_ref().map(|_s| &_s.recording.tab_canvas) {
+        rtc.set_transpose(0);
+        rtc.set_retune_state(retune_state);
         if show_strip {
             rtc.set_data(part_opt, sliced_slots, true);
         } else {
@@ -878,6 +894,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
         rtc_opt,
         cur_pi,
         all_parts,
+        retune_state,
         ctx,
     ) = {
         let a = app.borrow();
@@ -901,6 +918,20 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             .score()
             .map(|sc| sc.parts.iter().map(|p| (p.index, p.name.clone())).collect())
             .unwrap_or_default();
+        let retune_state = match a.tabs_session.active_retune_cfg() {
+            Some(cfg) => crate::tab_view::TabRetuneVisualState {
+                active: true,
+                target_tuning_midi: cfg.tuning_midi.clone(),
+                fold_octaves: cfg.fold_octaves,
+                effective_transpose_override: Some(0),
+            },
+            None => crate::tab_view::TabRetuneVisualState {
+                active: false,
+                target_tuning_midi: Vec::new(),
+                fold_octaves: false,
+                effective_transpose_override: Some(0),
+            },
+        };
         (
             has_tab,
             has_window,
@@ -926,6 +957,7 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             a.shell.as_ref().map(|_s| _s.recording.tab_canvas.clone()),
             a.tabs_session.part_idx(),
             all_parts,
+            retune_state,
             a.kit_ctx(),
         )
     };
@@ -948,6 +980,8 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
         pl.set_text(&part_name);
     }
     if let Some(rtc) = rtc_opt {
+        rtc.set_transpose(0);
+        rtc.set_retune_state(retune_state);
         if show_strip {
             rtc.set_data(part_opt, sliced_slots, true);
         } else {

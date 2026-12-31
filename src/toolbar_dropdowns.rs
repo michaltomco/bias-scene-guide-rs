@@ -101,6 +101,7 @@ pub enum OverlayId {
     BiasPresets,
     BiasSinks,
     TabParts,
+    TabRetune,
 }
 
 /// Single declarative policy descriptor for an [`OverlayId`].
@@ -122,7 +123,7 @@ pub struct OverlaySpec {
 }
 
 impl OverlayId {
-    pub const COUNT: usize = 22;
+    pub const COUNT: usize = 23;
 
     #[cfg(test)]
     pub const ALL: &'static [OverlayId] = &[
@@ -148,6 +149,7 @@ impl OverlayId {
         Self::BiasPresets,
         Self::BiasSinks,
         Self::TabParts,
+        Self::TabRetune,
     ];
 
     /// Primary popovers and hover-enabled sheets coordinated by the hover/pin state machine.
@@ -167,8 +169,12 @@ impl OverlayId {
     ];
 
     /// Floating child submenus mounted over their parent popover.
-    pub const SUBMENUS: &'static [OverlayId] =
-        &[Self::BiasPresets, Self::BiasSinks, Self::TabParts];
+    pub const SUBMENUS: &'static [OverlayId] = &[
+        Self::BiasPresets,
+        Self::BiasSinks,
+        Self::TabParts,
+        Self::TabRetune,
+    ];
 
     pub const fn index(self) -> usize {
         match self {
@@ -194,6 +200,7 @@ impl OverlayId {
             Self::BiasPresets => 19,
             Self::BiasSinks => 20,
             Self::TabParts => 21,
+            Self::TabRetune => 22,
         }
     }
 
@@ -577,6 +584,22 @@ impl OverlayId {
                 dismiss_on_scrim_click: false,
                 compact_only: false,
                 focus_protected: false,
+                closes_rec_on_click: false,
+                blocks_hover_when_rec_open: false,
+                blocked_while_recording: false,
+            },
+            // TabRetune (floating submenu under TabSettings)
+            OverlaySpec {
+                tier: OverlayTier::Submenu,
+                parent: Some(OverlayId::TabSettings),
+                align: DropdownAlign::Start,
+                width: 340,
+                scroll_bounds: Some((120, 440)),
+                open_on_hover: false,
+                scrim_visible: false,
+                dismiss_on_scrim_click: false,
+                compact_only: false,
+                focus_protected: true,
                 closes_rec_on_click: false,
                 blocks_hover_when_rec_open: false,
                 blocked_while_recording: false,
@@ -1217,7 +1240,7 @@ mod tests {
 
     #[test]
     fn single_overlay_spec_table_is_indexed_and_reconciled() {
-        assert_eq!(OverlayId::COUNT, 22);
+        assert_eq!(OverlayId::COUNT, 23);
         assert_eq!(OverlayId::ALL.len(), OverlayId::COUNT);
         for (i, &id) in OverlayId::ALL.iter().enumerate() {
             assert_eq!(id.index(), i);
@@ -1235,6 +1258,9 @@ mod tests {
         assert_eq!(OverlayId::BiasSinks.spec().align, DropdownAlign::End);
         assert_eq!(OverlayId::TabParts.parent(), Some(OverlayId::TabSettings));
         assert_eq!(OverlayId::TabParts.spec().align, DropdownAlign::Start);
+        assert_eq!(OverlayId::TabRetune.parent(), Some(OverlayId::TabSettings));
+        assert_eq!(OverlayId::TabRetune.spec().align, DropdownAlign::Start);
+        assert!(OverlayId::TabRetune.spec().focus_protected);
 
         // Recall End-aligned popover clamps cleanly inside the minimum 520px card width.
         let pos_520 = compute_floating_dropdown_pos(
@@ -1253,6 +1279,57 @@ mod tests {
         assert_eq!(pos_520.margin_start, 0);
         assert!(pos_520.margin_end >= DROPDOWN_EDGE_PAD);
         assert!(pos_520.margin_end + OverlayId::Recall.spec().width <= 520 - DROPDOWN_EDGE_PAD);
+    }
+
+    #[test]
+    fn tab_retune_submenu_policy_mutual_exclusion_escape_and_cascade_close() {
+        let mut mgr = ToolbarDropdownManager::default();
+        let ctx = DropdownContext::default();
+
+        // Open parent TabSettings, then TabParts, then TabRetune (mutually exclusive).
+        let _ = mgr.set_open(OverlayId::TabSettings, true, ctx);
+        let _ = mgr.set_submenu_open(OverlayId::TabParts, true, ctx);
+        assert!(mgr.is_open(OverlayId::TabParts));
+
+        let p_open = mgr.set_submenu_open(OverlayId::TabRetune, true, ctx);
+        assert!(p_open.to_close_submenus.contains(&OverlayId::TabParts));
+        assert_eq!(p_open.to_open_submenu, Some(OverlayId::TabRetune));
+        assert!(!mgr.is_open(OverlayId::TabParts));
+        assert!(mgr.is_open(OverlayId::TabRetune));
+
+        // Clicking inside TabRetune keeps both open.
+        let keep = mgr.on_outside_click(|id| id == OverlayId::TabRetune, ctx);
+        assert!(keep.dropdown_plan.to_close_submenus.is_empty());
+        assert!(keep.dropdown_plan.to_close.is_empty());
+
+        // Clicking parent TabSettings closes only TabRetune submenu.
+        let close_sm = mgr.on_outside_click(|id| id == OverlayId::TabSettings, ctx);
+        assert!(
+            close_sm
+                .dropdown_plan
+                .to_close_submenus
+                .contains(&OverlayId::TabRetune)
+        );
+        assert!(!mgr.is_open(OverlayId::TabRetune));
+        assert!(mgr.is_open(OverlayId::TabSettings));
+
+        // Re-open TabRetune and verify Escape closes only submenu first.
+        let _ = mgr.set_submenu_open(OverlayId::TabRetune, true, ctx);
+        match mgr.on_escape(EscapeContext::default()) {
+            EscapeAction::ApplyPlan(plan) => {
+                assert!(plan.to_close_submenus.contains(&OverlayId::TabRetune));
+            }
+            other => panic!("expected ApplyPlan closing TabRetune, got {other:?}"),
+        }
+        assert!(!mgr.is_open(OverlayId::TabRetune));
+        assert!(mgr.is_open(OverlayId::TabSettings));
+
+        // Closing TabSettings cascades to close TabRetune.
+        let _ = mgr.set_submenu_open(OverlayId::TabRetune, true, ctx);
+        let cascade = mgr.set_open(OverlayId::TabSettings, false, ctx);
+        assert!(cascade.to_close_submenus.contains(&OverlayId::TabRetune));
+        assert!(!mgr.is_open(OverlayId::TabRetune));
+        assert!(!mgr.is_open(OverlayId::TabSettings));
     }
 
     #[test]

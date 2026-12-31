@@ -68,10 +68,13 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
         }
         sync_timeline_waveform_borrowed(a);
     }
-    if dirty.contains(DirtyUi::TAB_TRANSPOSE)
-        && let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas)
-    {
-        tc.set_transpose(a.pb().transpose);
+    if dirty.contains(DirtyUi::TAB_TRANSPOSE) {
+        let tr = a.pb().transpose;
+        let plan = a.tabs_session.set_transpose(tr);
+        execute_tabs_plan(a, plan);
+        if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
+            tc.set_transpose(tr);
+        }
     }
     if dirty.contains(DirtyUi::TRANSPORT) {
         a.audio_settings

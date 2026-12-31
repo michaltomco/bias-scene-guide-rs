@@ -197,6 +197,10 @@ pub(super) fn toolbar_dropdown_widgets(
             a.shell.as_ref().map(|_s| _s.tabs.part_toggle_btn.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.parts_menu.clone()),
         ),
+        OverlayId::TabRetune => (
+            a.shell.as_ref().map(|_s| _s.tabs.retune_toggle_btn.clone()),
+            a.shell.as_ref().map(|_s| _s.tabs.retune_menu.clone()),
+        ),
         OverlayId::SeparateAudioMixes | OverlayId::SessionSummary => (None, None),
     }
 }
@@ -240,6 +244,12 @@ pub(super) fn floating_submenu_widgets(
             a.shell.as_ref().map(|_s| _s.tabs.part_toggle_btn.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.parts_menu.clone()),
             a.shell.as_ref().map(|_s| _s.tabs.parts_scroll.clone()),
+            max_h,
+        ),
+        OverlayId::TabRetune => (
+            a.shell.as_ref().map(|_s| _s.tabs.retune_toggle_btn.clone()),
+            a.shell.as_ref().map(|_s| _s.tabs.retune_menu.clone()),
+            a.shell.as_ref().map(|_s| _s.tabs.retune_scroll.clone()),
             max_h,
         ),
         _ => (None, None, None, max_h),
@@ -331,7 +341,13 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             stop_nudge_repeat(app);
             flush_prefs_save(app);
         }
-        OverlayId::TabSettings | OverlayId::Metronome => stop_nudge_repeat(app),
+        OverlayId::TabSettings => {
+            stop_nudge_repeat(app);
+            let mut a = app.borrow_mut();
+            a.retune_save_open = false;
+            a.retune_draft_name.clear();
+        }
+        OverlayId::Metronome => stop_nudge_repeat(app),
         _ => {}
     }
 }
@@ -409,6 +425,11 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
     }
 
     // 2. Hide closed child submenus (outside App borrow).
+    if plan.to_close_submenus.contains(&OverlayId::TabRetune) {
+        let mut a = app.borrow_mut();
+        a.retune_save_open = false;
+        a.retune_draft_name.clear();
+    }
     for sm in &plan.to_close_submenus {
         apply_overlay_visible(app, *sm, false);
     }
@@ -827,6 +848,7 @@ pub(super) fn position_floating_submenu(
         OverlayId::BiasPresets => spec.width.min(max_ov_w),
         OverlayId::BiasSinks => (aw.round() as i32).clamp(180, max_ov_w.min(spec.width)),
         OverlayId::TabParts => (aw.round() as i32).clamp(240, max_ov_w.min(spec.width)),
+        OverlayId::TabRetune => spec.width.min(max_ov_w),
         _ => spec.width.min(max_ov_w),
     };
     menu.set_size_request(target_w, -1);
