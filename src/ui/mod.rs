@@ -1033,16 +1033,15 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             }
         }
         // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
-        if !a.inst_detect.applying_switch
-            && !plan.reload_song_audio_ui
+        if !plan.reload_song_audio_ui
             && plan.midi_switch.is_some()
-            && let (Some(eff), Some(chosen)) = (
-                a.inst_detect.effective_instrument(),
-                a.setup_session.active_setup().instrument(),
-            )
-            && eff.as_str() != chosen
+            && let Some(chosen) = a.setup_session.active_setup().instrument()
         {
-            a.inst_detect.detector.notify_manual_override();
+            a.inst_detect.detector.notify_user_override_if_opposing(
+                crate::instrument_detector::UserOverrideKind::PresetSwitch {
+                    instrument: chosen.to_string(),
+                },
+            );
         }
         if plan.prefs_patch.is_some() || last_preset_changed {
             save_current_prefs(&a);
@@ -1439,8 +1438,8 @@ fn save_current_prefs(a: &App) {
             tuner_tuning_guitar_midi: a.tuner_tuning_guitar_midi.clone(),
             tuner_fold_octaves: a.tuner_fold_octaves,
             hover_dropdowns: a.hover_dropdowns,
-            instrument_detection_enabled: a.inst_detect.enabled,
-            focusrite_auto_inst_air: a.inst_detect.focusrite_auto_inst_air,
+            instrument_detection_enabled: a.inst_detect.detector.snapshot().enabled,
+            focusrite_auto_inst_air: a.inst_detect.detector.snapshot().focusrite_auto_inst_air,
             last_preset_bass_uuid: a.last_preset_bass_uuid.clone(),
             last_preset_guitar_uuid: a.last_preset_guitar_uuid.clone(),
         },
