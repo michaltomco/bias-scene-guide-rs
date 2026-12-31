@@ -60,11 +60,11 @@ use crate::bias_audio::{
     AudioSinkInfo, BiasRouteSnapshot, BiasRouteStatus, BiasRouteWorker, is_focusrite_name,
     short_sink_label,
 };
+use crate::bias_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
 use crate::bias_library::{self, BiasLibrary};
 use crate::click_audio;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
-use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
 use crate::metronome::{self, PlayMetronome};
 use crate::midi::{SwitchTarget, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;

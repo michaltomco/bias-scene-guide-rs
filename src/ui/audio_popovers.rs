@@ -11,10 +11,10 @@ use super::{
     toggle_instrument_mute, toggle_metronome_mute, toggle_mute, wire_floating_submenu_motion,
     wire_toolbar_dropdown_motion,
 };
+use crate::bias_audio::MAX_INSTRUMENT_PCT;
 use crate::click_audio;
 use crate::hypr::BiasWinState;
 use crate::icons::{self, MixIconKind, UiIcon, draw_ui_icon};
-use crate::instrument_audio::MAX_INSTRUMENT_PCT;
 use crate::playback_coordinator::PlaybackIntent;
 use crate::song_catalog::ALL_TRACK_MODES;
 use crate::toolbar_dropdowns::{DropdownAlign, OverlayId};
