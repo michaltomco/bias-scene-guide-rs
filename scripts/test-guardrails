@@ -395,9 +395,18 @@ exit 0
 EOF
 chmod +x "$cargo_stub_bin/shellcheck"
 
+default_py_ok_bin="$TMPDIR_ROOT/default-py-ok-bin"
+default_no_venv_home="$TMPDIR_ROOT/default-no-venv-home"
+mkdir -p "$default_py_ok_bin" "$default_no_venv_home"
+cat >"$default_py_ok_bin/python3" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$default_py_ok_bin/python3"
+
 cargo_log="$TMPDIR_ROOT/default-cargo.log"
 : >"$cargo_log"
-default_out="$(env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR DISPLAY=":0" CARGO_LOG="$cargo_log" PATH="$cargo_stub_bin:$empty_bin" "$check_default_repo/scripts/check" 2>&1)" \
+default_out="$(env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$default_no_venv_home" DISPLAY=":0" CARGO_LOG="$cargo_log" PATH="$cargo_stub_bin:$default_py_ok_bin:$empty_bin" "$check_default_repo/scripts/check" 2>&1)" \
   || fail "default scripts/check stub run failed: $default_out"
 default_log="$(<"$cargo_log")"
 assert_contains "$default_log" $'fmt --check\n' "default scripts/check cargo log"
@@ -415,7 +424,7 @@ echo "PASS: default scripts/check invokes cargo test --locked -q alongside fmt a
 
 cargo_fail_log="$TMPDIR_ROOT/default-cargo-fail.log"
 : >"$cargo_fail_log"
-fail_out="$(run_expect_fail "default scripts/check failing test" env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR DISPLAY=":0" CARGO_LOG="$cargo_fail_log" CARGO_FAIL_TEST=1 PATH="$cargo_stub_bin:$empty_bin" "$check_default_repo/scripts/check")"
+fail_out="$(run_expect_fail "default scripts/check failing test" env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$default_no_venv_home" DISPLAY=":0" CARGO_LOG="$cargo_fail_log" CARGO_FAIL_TEST=1 PATH="$cargo_stub_bin:$default_py_ok_bin:$empty_bin" "$check_default_repo/scripts/check")"
 assert_contains "$fail_out" "failures:" "default scripts/check failing test"
 assert_contains "$fail_out" "sample_failing_test" "default scripts/check failing test"
 echo "PASS: default scripts/check surfaces failure diagnostics when cargo test fails"
@@ -1250,3 +1259,132 @@ echo "PASS: scripts/check --stems-test falls back to python3"
 out="$(run_expect_fail "--stems-test missing python3" env HOME="$no_venv_home" PATH="$empty_bin" "$CHECK_SCRIPT" --stems-test)"
 assert_contains "$out" "python3" "--stems-test missing python3"
 echo "PASS: scripts/check --stems-test fails fast when python3 absent"
+
+# Test 13: Default scripts/check invokes stems/ unittest discovery and propagates failures
+default_stems_home="$TMPDIR_ROOT/default-stems-home"
+default_stems_venv_bin="$default_stems_home/.local/share/bias-stems/.venv/bin"
+default_stems_py_bin="$TMPDIR_ROOT/default-stems-py-bin"
+mkdir -p "$default_stems_venv_bin" "$default_stems_py_bin"
+default_stems_log="$TMPDIR_ROOT/default-stems-test.log"
+
+make_default_stems_stub() {
+  local target="$1"
+  local tag="$2"
+  cat >"$target" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-c" ]]; then
+  exit 0
+fi
+printf '%s|%s|%s\n' '$tag' "\${PYTHONPATH:-}" "\$*" >>"\$STEMS_LOG"
+if [[ "\${STEMS_FAIL_DISCOVER:-0}" == "1" && "\${*}" == *"discover"* ]]; then
+  printf 'FAILED (failures=1)\nsample_stems_failure\n' >&2
+  exit 1
+fi
+exit 0
+EOF
+  chmod +x "$target"
+}
+
+make_default_stems_stub "$default_stems_venv_bin/python" "venv"
+make_default_stems_stub "$default_stems_py_bin/python3" "sys"
+
+: >"$default_stems_log"
+default_stems_out="$(env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$default_stems_home" DISPLAY=":0" STEMS_LOG="$default_stems_log" PATH="$cargo_stub_bin:$default_stems_py_bin:$empty_bin" "$check_default_repo/scripts/check" 2>&1)" \
+  || fail "default scripts/check stems discovery (venv) failed: $default_stems_out"
+actual_default_stems="$(<"$default_stems_log")"
+if [[ "$actual_default_stems" != "venv|stems|-m unittest discover -s stems -p test_*.py -v" ]]; then
+  fail "default scripts/check stems discovery (venv) mismatch: got '$actual_default_stems'"
+fi
+echo "PASS: default scripts/check invokes stems/ discovery with bias-stems venv"
+
+: >"$default_stems_log"
+default_stems_out="$(env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" DISPLAY=":0" STEMS_LOG="$default_stems_log" PATH="$cargo_stub_bin:$default_stems_py_bin:$empty_bin" "$check_default_repo/scripts/check" 2>&1)" \
+  || fail "default scripts/check stems discovery (python3 fallback) failed: $default_stems_out"
+actual_default_stems="$(<"$default_stems_log")"
+if [[ "$actual_default_stems" != "sys|stems|-m unittest discover -s stems -p test_*.py -v" ]]; then
+  fail "default scripts/check stems discovery (python3 fallback) mismatch: got '$actual_default_stems'"
+fi
+echo "PASS: default scripts/check invokes stems/ discovery with python3 fallback"
+
+: >"$default_stems_log"
+stems_fail_out="$(run_expect_fail "default scripts/check failing stems discovery" env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$default_stems_home" DISPLAY=":0" STEMS_LOG="$default_stems_log" STEMS_FAIL_DISCOVER=1 PATH="$cargo_stub_bin:$default_stems_py_bin:$empty_bin" "$check_default_repo/scripts/check")"
+assert_contains "$stems_fail_out" "FAILED (failures=1)" "default scripts/check failing stems discovery"
+assert_contains "$stems_fail_out" "sample_stems_failure" "default scripts/check failing stems discovery"
+echo "PASS: default scripts/check propagates non-zero stems/ discovery failures"
+
+# Test 14: Local (CI unset) graceful degradation when audio deps or python3 are missing
+stems_missing_deps_bin="$TMPDIR_ROOT/stems-missing-deps-bin"
+mkdir -p "$stems_missing_deps_bin"
+cat >"$stems_missing_deps_bin/python3" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-c" ]]; then
+  printf 'scipy, soundfile\n'
+  exit 1
+fi
+printf 'sys|%s|%s\n' "${PYTHONPATH:-}" "$*" >>"$STEMS_LOG"
+if [[ "${STEMS_FAIL_STDLIB:-0}" == "1" ]]; then
+  printf 'FAILED (failures=1)\nsample_stdlib_failure\n' >&2
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$stems_missing_deps_bin/python3"
+
+: >"$default_stems_log"
+: >"$cargo_log"
+local_missing_out="$(env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" DISPLAY=":0" CARGO_LOG="$cargo_log" STEMS_LOG="$default_stems_log" PATH="$cargo_stub_bin:$stems_missing_deps_bin:$empty_bin" "$check_default_repo/scripts/check" 2>&1)" \
+  || fail "local missing audio deps should warn and run stdlib tests, got: $local_missing_out"
+assert_contains "$local_missing_out" "warning:" "local missing audio deps warning"
+assert_contains "$local_missing_out" "scipy, soundfile" "local missing audio deps names"
+actual_local_stems="$(<"$default_stems_log")"
+if [[ "$actual_local_stems" != "sys|stems|-m unittest -v test_separate_song" ]]; then
+  fail "local missing audio deps expected stdlib test only, got: '$actual_local_stems'"
+fi
+assert_contains "$(<"$cargo_log")" $'test --locked -q' "local missing audio deps still runs cargo test"
+echo "PASS: default scripts/check warns locally and runs stdlib stems tests when audio deps missing"
+
+: >"$default_stems_log"
+stdlib_fail_out="$(run_expect_fail "local missing audio deps failing stdlib test" env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" DISPLAY=":0" STEMS_LOG="$default_stems_log" STEMS_FAIL_STDLIB=1 PATH="$cargo_stub_bin:$stems_missing_deps_bin:$empty_bin" "$check_default_repo/scripts/check")"
+assert_contains "$stdlib_fail_out" "FAILED (failures=1)" "local stdlib test failure"
+assert_contains "$stdlib_fail_out" "sample_stdlib_failure" "local stdlib test failure"
+echo "PASS: default scripts/check propagates stdlib stems test failures locally"
+
+local_no_py_out="$(env -u CI -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR HOME="$no_venv_home" DISPLAY=":0" PATH="$cargo_stub_bin:$empty_bin" "$check_default_repo/scripts/check" 2>&1)" \
+  || fail "local missing python3 should warn cleanly, got: $local_no_py_out"
+assert_contains "$local_no_py_out" "warning:" "local missing python3 warning"
+assert_contains "$local_no_py_out" "python3" "local missing python3 warning"
+echo "PASS: default scripts/check warns cleanly locally when python3 is absent"
+
+# Test 15: CI=true fails fast when python3 or required audio deps are missing
+: >"$default_stems_log"
+ci_missing_deps_out="$(run_expect_fail "CI missing audio deps (stub)" env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR CI=true HOME="$no_venv_home" DISPLAY=":0" STEMS_LOG="$default_stems_log" PATH="$cargo_stub_bin:$stems_missing_deps_bin:$empty_bin" "$check_default_repo/scripts/check")"
+assert_contains "$ci_missing_deps_out" "CI" "CI missing audio deps"
+assert_contains "$ci_missing_deps_out" "scipy, soundfile" "CI missing audio deps"
+assert_contains "$ci_missing_deps_out" "numpy" "CI missing audio deps"
+if [[ -s "$default_stems_log" ]]; then
+  fail "CI missing audio deps should fail fast without invoking unittest, got: $(<"$default_stems_log")"
+fi
+echo "PASS: default scripts/check fails fast in CI=true when audio deps are missing (stub)"
+
+real_py_path="$(command -v python3)"
+real_py_bin="$TMPDIR_ROOT/real-py-bin"
+block_deps_dir="$TMPDIR_ROOT/block-deps"
+mkdir -p "$real_py_bin" "$block_deps_dir"
+cat >"$real_py_bin/python3" <<'EOF'
+#!/usr/bin/env bash
+exec "$REAL_PY" "$@"
+EOF
+chmod +x "$real_py_bin/python3"
+for mod in numpy scipy soundfile; do
+  printf 'raise ImportError("blocked")\n' >"$block_deps_dir/$mod.py"
+done
+
+ci_real_probe_out="$(run_expect_fail "CI missing audio deps (real python probe)" env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR CI=true HOME="$no_venv_home" DISPLAY=":0" PYTHONPATH="$block_deps_dir" REAL_PY="$real_py_path" PATH="$cargo_stub_bin:$real_py_bin:$empty_bin" "$check_default_repo/scripts/check")"
+assert_contains "$ci_real_probe_out" "CI" "CI real python probe"
+assert_contains "$ci_real_probe_out" "numpy, scipy, soundfile" "CI real python probe"
+echo "PASS: default scripts/check fails fast in CI=true when real python probe detects missing audio deps"
+
+ci_no_py_out="$(run_expect_fail "CI missing python3" env -u WAYLAND_DISPLAY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR CI=true HOME="$no_venv_home" DISPLAY=":0" PATH="$cargo_stub_bin:$empty_bin" "$check_default_repo/scripts/check")"
+assert_contains "$ci_no_py_out" "python3" "CI missing python3"
+assert_contains "$ci_no_py_out" "CI" "CI missing python3"
+echo "PASS: default scripts/check fails fast in CI=true when python3 is absent"

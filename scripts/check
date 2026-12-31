@@ -81,14 +81,61 @@ resolve_stems_python() {
   elif command -v python3 >/dev/null 2>&1; then
     STEMS_PYTHON="python3"
   else
-    echo "error: python3 not found (needed for stems/ Python tests)" >&2
+    STEMS_PYTHON=""
     return 1
+  fi
+}
+
+probe_stems_audio_deps() {
+  "$STEMS_PYTHON" -c '
+import sys
+missing = []
+for mod in ("numpy", "scipy", "soundfile"):
+    try:
+        __import__(mod)
+    except Exception:
+        missing.append(mod)
+if missing:
+    print(", ".join(missing))
+    sys.exit(1)
+' 2>/dev/null
+}
+
+STEMS_STDLIB_TESTS=(
+  test_separate_song
+)
+
+run_stems_tests() {
+  if ! resolve_stems_python; then
+    if [[ -n "${CI:-}" ]]; then
+      echo "error: python3 is required in CI for stems/ Python tests (install python3, numpy, scipy, and soundfile)" >&2
+      return 1
+    else
+      echo "warning: python3 not found; skipping stems/ Python tests" >&2
+      return 0
+    fi
+  fi
+  local missing_deps=""
+  if missing_deps="$(probe_stems_audio_deps)"; then
+    PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest discover -s stems -p 'test_*.py' -v
+  else
+    local missing_label="${missing_deps:-numpy, scipy, soundfile}"
+    if [[ -n "${CI:-}" ]]; then
+      echo "error: required stems/ Python audio packages missing in CI (${missing_label}); install numpy, scipy, and soundfile" >&2
+      return 1
+    else
+      echo "warning: optional stems/ Python audio packages missing (${missing_label}); skipping audio-dependent stems tests and running stdlib-compatible tests" >&2
+      PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest -v "${STEMS_STDLIB_TESTS[@]}"
+    fi
   fi
 }
 
 if [[ "${1:-}" == "--stems-test" ]]; then
   shift
-  resolve_stems_python
+  if ! resolve_stems_python; then
+    echo "error: python3 not found (needed for stems/ Python tests)" >&2
+    exit 1
+  fi
   if [[ $# -eq 0 ]]; then
     exec env PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest discover -s stems -p 'test_*.py' -v
   else
@@ -120,3 +167,4 @@ run_shellcheck
 cargo clippy --locked --all-targets -- -D warnings
 ./scripts/test-guardrails
 "${TEST_CMD[@]}"
+run_stems_tests
