@@ -522,14 +522,8 @@ pub(super) fn build_app_settings_drawer(
             if let Ok(mut shared) = a.rec_input_port_shared.lock() {
                 *shared = txt.clone();
             }
-            a.inst_detect.dry_di_hub.set_override_port(txt.clone());
             if !a.capture_mode {
-                let ch = a.inst_detect.active_channel(&txt);
-                if a.inst_detect.focusrite_auto_inst_air {
-                    a.inst_detect.focusrite_worker.request_enforce(ch);
-                } else {
-                    a.inst_detect.focusrite_worker.request_refresh(ch);
-                }
+                a.inst_detect.detector.on_di_port_changed(txt);
             }
             drop(a);
             schedule_prefs_save(&app_rpe, false);

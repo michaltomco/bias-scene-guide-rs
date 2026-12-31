@@ -348,15 +348,12 @@ pub(super) fn apply_tuner_tuning(
         } else {
             a.tuner_tuning_guitar_midi = tuning_midi.clone();
         }
-        if !a.inst_detect.applying_switch {
-            let eff = a.inst_detect.effective_instrument();
-            let chosen = crate::retune::tuning_instrument_class(&tuning_midi);
-            if let Some(d) = eff
-                && d.as_str() != chosen
-            {
-                a.inst_detect.detector.notify_manual_override();
-            }
-        }
+        let chosen = crate::retune::tuning_instrument_class(&tuning_midi);
+        a.inst_detect.detector.notify_user_override_if_opposing(
+            crate::instrument_detector::UserOverrideKind::Retuning {
+                instrument: chosen.to_string(),
+            },
+        );
         let plan = a.tabs_session.set_instrument_tuning(Some(PartRetuneCfg {
             tuning_midi,
             fold_octaves,
