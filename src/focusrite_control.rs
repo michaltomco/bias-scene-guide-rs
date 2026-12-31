@@ -35,6 +35,7 @@ pub fn resolve_focusrite_channel(di_port: &str) -> u8 {
 }
 
 /// Extract the ALSA card index for a Focusrite Scarlett capture interface from `arecord -l`.
+#[cfg(any(unix, test))]
 pub fn parse_arecord_scarlett_card(stdout: &str) -> Option<u32> {
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -55,6 +56,7 @@ pub fn parse_arecord_scarlett_card(stdout: &str) -> Option<u32> {
 
 /// Parse `amixer -c <card> scontents` output for `Line In <channel> Level` (`Inst`/`Line`)
 /// and `Line In <channel> Air` (`on`/`off`). Ignores all phantom power controls.
+#[cfg(any(unix, test))]
 pub fn parse_amixer_scontents(stdout: &str, channel: u8) -> Option<FocusriteAlsaState> {
     let level_hdr = format!("Simple mixer control 'Line In {channel} Level'");
     let air_hdr = format!("Simple mixer control 'Line In {channel} Air'");
