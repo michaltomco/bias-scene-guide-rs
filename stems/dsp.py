@@ -116,30 +116,6 @@ def _validate_stft_inputs(arrays: list[np.ndarray] | tuple[np.ndarray, ...], min
     return first.shape[0], first.shape[1]
 
 
-def _channel_stfts(
-    arrays: list[np.ndarray] | tuple[np.ndarray, ...],
-    ch: int,
-    win: np.ndarray,
-    n_fft: int,
-    hop: int,
-    sr: int,
-) -> list[np.ndarray]:
-    zs = []
-    for a in arrays:
-        arr = np.asarray(a, dtype=np.float32)
-        _, _, z = signal.stft(
-            arr[:, ch],
-            fs=sr,
-            window=win,
-            nperseg=n_fft,
-            noverlap=n_fft - hop,
-            boundary="zeros",
-            padded=True,
-        )
-        zs.append(z)
-    return zs
-
-
 def _istft_to_len(
     z: np.ndarray,
     win: np.ndarray,
@@ -164,6 +140,43 @@ def _istft_to_len(
     return out
 
 
+STFT_BLOCK_SECONDS = 30.0
+
+
+def _stft_blend_channel_blocked(
+    arrays: list[np.ndarray] | tuple[np.ndarray, ...],
+    ch: int,
+    target_len: int,
+    win: np.ndarray,
+    n_fft: int,
+    hop: int,
+    sr: int,
+    halo_samples: int,
+    block_samples: int,
+    blend_fn,
+) -> np.ndarray:
+    """Apply a channel-wise STFT blend in overlapped time blocks to bound host RAM."""
+    if target_len <= block_samples:
+        slices = [np.asarray(a, dtype=np.float32)[:, ch] for a in arrays]
+        return blend_fn(slices, target_len)
+
+    out = np.empty(target_len, dtype=np.float32)
+    # Align block boundaries and halo to exact multiples of hop so every STFT
+    # frame lands on the identical sample grid as the full-signal STFT.
+    step = max(hop, (block_samples // hop) * hop)
+    halo = max(hop, ((halo_samples + hop - 1) // hop) * hop)
+    for start in range(0, target_len, step):
+        end = min(target_len, start + step)
+        blk_start = max(0, start - halo)
+        blk_end = min(target_len, end + halo)
+        slices = [np.asarray(a[blk_start:blk_end, ch], dtype=np.float32) for a in arrays]
+        blk_out = blend_fn(slices, blk_end - blk_start)
+        keep_start = start - blk_start
+        keep_end = keep_start + (end - start)
+        out[start:end] = blk_out[keep_start:keep_end]
+    return out
+
+
 def smooth_softmax_stft_n(
     arrays: list[np.ndarray] | tuple[np.ndarray, ...],
     power: float = 3.0,
@@ -171,17 +184,39 @@ def smooth_softmax_stft_n(
     hop: int = 1024,
     sigma: tuple[float, float] = (1.0, 1.5),
     sr: int = SAMPLE_RATE,
+    _block_samples: int | None = None,
 ) -> np.ndarray:
     """Numerically stabilized log-space N-way Gaussian-smoothed soft-max STFT blend."""
     target_len, n_ch = _validate_stft_inputs(arrays, min_count=2)
     win = np.hanning(n_fft).astype(np.float32)
     eps = 1e-7
+    block_samples = (
+        int(_block_samples)
+        if _block_samples is not None
+        else max(4 * n_fft, int(round(STFT_BLOCK_SECONDS * sr)))
+    )
+    halo_samples = max(4 * n_fft, (int(math.ceil(4.0 * max(sigma))) + 4) * hop + n_fft)
     out = np.empty((target_len, n_ch), dtype=np.float32)
 
-    for ch in range(n_ch):
-        zs = _channel_stfts(arrays, ch, win, n_fft, hop, sr)
+    def _blend(slices: list[np.ndarray], blk_len: int) -> np.ndarray:
+        zs = [
+            signal.stft(
+                s,
+                fs=sr,
+                window=win,
+                nperseg=n_fft,
+                noverlap=n_fft - hop,
+                boundary="zeros",
+                padded=True,
+            )[2]
+            for s in slices
+        ]
         log_ws = [
-            power * np.log(np.maximum(ndimage.gaussian_filter(np.abs(z).astype(np.float64), sigma=sigma), 0.0) + eps)
+            power
+            * np.log(
+                np.maximum(ndimage.gaussian_filter(np.abs(z).astype(np.float64), sigma=sigma), 0.0)
+                + eps
+            )
             for z in zs
         ]
         log_w_stack = np.stack(log_ws, axis=0)
@@ -191,7 +226,12 @@ def smooth_softmax_stft_n(
         z_out = np.zeros_like(zs[0], dtype=np.complex64)
         for k, z in enumerate(zs):
             z_out += ws[k].astype(np.float32) * z
-        out[:, ch] = _istft_to_len(z_out, win, n_fft, hop, sr, target_len)
+        return _istft_to_len(z_out, win, n_fft, hop, sr, blk_len)
+
+    for ch in range(n_ch):
+        out[:, ch] = _stft_blend_channel_blocked(
+            arrays, ch, target_len, win, n_fft, hop, sr, halo_samples, block_samples, _blend
+        )
     if not np.all(np.isfinite(out)):
         raise ValueError("Non-finite value in smooth_softmax_stft_n")
     return out
@@ -217,6 +257,7 @@ def median_fft_magnitude(
     n_fft: int = 4096,
     hop: int = 1024,
     sr: int = SAMPLE_RATE,
+    _block_samples: int | None = None,
 ) -> np.ndarray:
     """True magnitude-ordered odd-N complex STFT median (avoids lexicographic np.median)."""
     target_len, n_ch = _validate_stft_inputs(arrays, min_count=3)
@@ -224,14 +265,36 @@ def median_fft_magnitude(
         raise ValueError(f"Pass an odd number >= 3 arrays, got {len(arrays)}")
     win = np.hanning(n_fft).astype(np.float32)
     mid = len(arrays) // 2
+    block_samples = (
+        int(_block_samples)
+        if _block_samples is not None
+        else max(4 * n_fft, int(round(STFT_BLOCK_SECONDS * sr)))
+    )
+    halo_samples = 4 * n_fft
     out = np.empty((target_len, n_ch), dtype=np.float32)
 
-    for ch in range(n_ch):
-        zs = _channel_stfts(arrays, ch, win, n_fft, hop, sr)
+    def _blend(slices: list[np.ndarray], blk_len: int) -> np.ndarray:
+        zs = [
+            signal.stft(
+                s,
+                fs=sr,
+                window=win,
+                nperseg=n_fft,
+                noverlap=n_fft - hop,
+                boundary="zeros",
+                padded=True,
+            )[2]
+            for s in slices
+        ]
         stack = np.stack(zs, axis=0)
         order = np.argsort(np.abs(stack), axis=0)
         z_med = np.take_along_axis(stack, order[mid : mid + 1], axis=0)[0]
-        out[:, ch] = _istft_to_len(z_med, win, n_fft, hop, sr, target_len)
+        return _istft_to_len(z_med, win, n_fft, hop, sr, blk_len)
+
+    for ch in range(n_ch):
+        out[:, ch] = _stft_blend_channel_blocked(
+            arrays, ch, target_len, win, n_fft, hop, sr, halo_samples, block_samples, _blend
+        )
     return out
 
 

@@ -202,6 +202,22 @@ class TestSmoothSoftmaxStft(unittest.TestCase):
         with self.assertRaises(ValueError):
             dsp.smooth_softmax_stft_n([np.zeros((8192,), dtype=np.float32), np.zeros((8192,), dtype=np.float32)])
 
+    def test_chunked_matches_single_block(self) -> None:
+        import dsp
+
+        rng = np.random.default_rng(123)
+        n = 120000  # 2.5 s @ 48 kHz -> multiple 1 s blocks
+        a = (0.3 * rng.standard_normal((n, 2))).astype(np.float32)
+        b = (0.3 * rng.standard_normal((n, 2))).astype(np.float32)
+        c = (0.3 * rng.standard_normal((n, 2))).astype(np.float32)
+
+        single = dsp.smooth_softmax_stft_n([a, b, c], _block_samples=10_000_000)
+        chunked = dsp.smooth_softmax_stft_n([a, b, c], _block_samples=48000)
+        self.assertEqual(chunked.shape, single.shape)
+        self.assertTrue(np.all(np.isfinite(chunked)))
+        diff = float(np.max(np.abs(chunked - single)))
+        self.assertLess(diff, 1e-5, f"chunked softmax mismatch: {diff}")
+
 
 class TestMedianFftMagnitude(unittest.TestCase):
     def test_selects_magnitude_median_not_lexicographic_median(self) -> None:
@@ -229,6 +245,22 @@ class TestMedianFftMagnitude(unittest.TestCase):
             dsp.median_fft_magnitude(x, x)
         with self.assertRaises(ValueError):
             dsp.median_fft_magnitude(x, x, x, x)
+
+    def test_chunked_matches_single_block(self) -> None:
+        import dsp
+
+        rng = np.random.default_rng(456)
+        n = 120000  # 2.5 s @ 48 kHz -> multiple 1 s blocks
+        a = (0.3 * rng.standard_normal((n, 2))).astype(np.float32)
+        b = (0.3 * rng.standard_normal((n, 2))).astype(np.float32)
+        c = (0.3 * rng.standard_normal((n, 2))).astype(np.float32)
+
+        single = dsp.median_fft_magnitude(a, b, c, _block_samples=10_000_000)
+        chunked = dsp.median_fft_magnitude(a, b, c, _block_samples=48000)
+        self.assertEqual(chunked.shape, single.shape)
+        self.assertTrue(np.all(np.isfinite(chunked)))
+        diff = float(np.max(np.abs(chunked - single)))
+        self.assertLess(diff, 1e-5, f"chunked median mismatch: {diff}")
 
 
 class TestTruePeakAndPrescale(unittest.TestCase):
