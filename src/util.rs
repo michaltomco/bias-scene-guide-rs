@@ -95,6 +95,10 @@ pub fn recall_dir_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/recalls")
 }
 
+pub fn exports_dir_path() -> PathBuf {
+    home_dir().join("Documents/BIAS-FX2/exports")
+}
+
 fn expand_home_path(raw: &str, home: &Path) -> Option<PathBuf> {
     let trimmed = raw.trim().trim_matches('"').trim();
     if trimmed.is_empty() {
@@ -240,6 +244,36 @@ pub fn local_timestamp_compact() -> String {
 pub fn local_timestamp_hms() -> String {
     let (_, _, _, h, mi, s) = local_timestamp_parts();
     format!("{h:02}:{mi:02}:{s:02}")
+}
+
+/// Formats Unix epoch seconds as UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`)
+/// using Howard Hinnant's civil-from-days algorithm.
+pub fn format_unix_secs_iso(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let min = (sod % 3_600) / 60;
+    let sec = sod % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+pub fn utc_timestamp_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format_unix_secs_iso(secs)
 }
 
 pub fn atomic_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -518,6 +552,16 @@ mod tests {
             ctl_sock_path().file_name().and_then(|n| n.to_str()),
             Some("maple-ctl.sock")
         );
+    }
+
+    #[test]
+    fn exports_dir_and_iso_timestamp() {
+        assert!(exports_dir_path().ends_with("Documents/BIAS-FX2/exports"));
+        assert_eq!(format_unix_secs_iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_unix_secs_iso(1_735_689_600), "2025-01-01T00:00:00Z");
+        assert_eq!(format_unix_secs_iso(1_709_164_799), "2024-02-28T23:59:59Z");
+        assert_eq!(format_unix_secs_iso(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(format_unix_secs_iso(1_767_225_599), "2025-12-31T23:59:59Z");
     }
 
     #[test]
