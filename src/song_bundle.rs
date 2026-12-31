@@ -363,9 +363,6 @@ impl Drop for TempDirGuard {
 }
 
 fn validate_instrument_list(instruments: &[String]) -> Result<Vec<String>, String> {
-    if instruments.is_empty() {
-        return Err("Instrument list cannot be empty.".to_string());
-    }
     let mut seen = HashSet::new();
     for raw in instruments {
         let key = raw.trim().to_ascii_lowercase();
@@ -1358,14 +1355,13 @@ fn build_import_preview(
 }
 
 /// Inspects and validates a Song Bundle (`.zip` or plain directory) without modifying disk.
-#[allow(dead_code)] // Consumed by Song Bundle import UI conflict checks (#187).
+#[allow(dead_code)] // Convenience wrapper; UI import uses `inspect_bundle_with_catalog`.
 pub fn inspect_bundle(source_path: &Path, songs_dir: &Path) -> Result<ImportPreview, String> {
     let catalog = SongCatalog::new(songs_dir.join("songs.json"), songs_dir.to_path_buf());
     inspect_bundle_with_catalog(source_path, songs_dir, &catalog)
 }
 
 /// Inspects and validates a Song Bundle using an existing [`SongCatalog`] handle.
-#[allow(dead_code)] // Consumed by Song Bundle import UI conflict checks (#187).
 pub fn inspect_bundle_with_catalog(
     source_path: &Path,
     songs_dir: &Path,
@@ -1948,6 +1944,8 @@ mod tests {
         assert!(parse_export_cli_args(&s(&[])).is_err());
         assert!(parse_export_cli_args(&s(&["Bad_Slug"])).is_err());
         assert!(parse_export_cli_args(&s(&["pneuma", "--bogus"])).is_err());
+        assert!(parse_export_cli_args(&s(&["pneuma", "--instruments", ""])).is_err());
+        assert!(parse_export_cli_args(&s(&["pneuma", "--instruments="])).is_err());
 
         let CliParse::Run(imp) =
             parse_import_cli_args(&s(&["/tmp/pneuma.zip", "--force"])).unwrap()
@@ -2057,6 +2055,35 @@ mod tests {
             assert!(l0.get("practice_time_s").is_none());
             assert!(l0.get("last_practiced_at").is_none());
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_bundle_empty_instrument_list_exports_full_only() {
+        let dir = mk_tmp("export_full_only");
+        let (songs_dir, exports_dir, catalog) = seed_song(&dir, "pneuma", Some("gp5"));
+        let transcoder = FakeTranscoder::default();
+        let opts = ExportOptions {
+            slug: "pneuma".to_string(),
+            format: BundleFormat::M4a,
+            bitrate: BundleBitrate::Kbps(192),
+            instruments: Some(Vec::new()),
+            include_tabs: false,
+            zip: false,
+            out: None,
+        };
+        let res = export_bundle(&opts, &songs_dir, &catalog, &exports_dir, &transcoder, None)
+            .expect("full-only export");
+
+        assert_eq!(res.exported_mixes, vec!["full"]);
+        assert!(res.included_tab.is_none());
+        let calls = transcoder.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].output.ends_with("full.m4a"));
+
+        let raw = fs::read_to_string(res.output_path.join("song.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["export"]["instruments"], json!([]));
         let _ = fs::remove_dir_all(&dir);
     }
 
