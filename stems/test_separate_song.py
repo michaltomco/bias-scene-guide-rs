@@ -14,7 +14,13 @@ if str(STEMS_DIR) not in sys.path:
     sys.path.insert(0, str(STEMS_DIR))
 
 import separate_song
-from separate_song import _handle_sigterm, load_full_audio, register_song
+from separate_song import (
+    _handle_sigterm,
+    build_arg_parser,
+    load_full_audio,
+    register_song,
+    resolve_reseparate_source,
+)
 
 
 def _has_real_audio_deps() -> bool:
@@ -281,6 +287,65 @@ class TestLoadFullAudioAndSignals(unittest.TestCase):
             self.assertEqual(data.dtype, real_np.float32)
             self.assertTrue(real_np.all(real_np.isfinite(data)))
             self.assertFalse((tmp_root / "_decoded_48k.wav").exists())
+
+
+class TestReseparateLossyGuard(unittest.TestCase):
+    def test_reseparate_prefers_lossless_full_flac(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = Path(tmp)
+            for name in ("full.flac", "full.opus", "full.m4a", "full.mp3"):
+                (song_dir / name).write_bytes(b"audio")
+            src, is_lossy = resolve_reseparate_source(song_dir, force_lossy=False)
+            self.assertEqual(src, song_dir / "full.flac")
+            self.assertFalse(is_lossy)
+
+    def test_reseparate_blocks_lossy_by_default(self) -> None:
+        for ext in ("opus", "m4a", "mp3"):
+            with tempfile.TemporaryDirectory() as tmp:
+                song_dir = Path(tmp)
+                lossy = song_dir / f"full.{ext}"
+                lossy.write_bytes(b"audio")
+                with self.assertRaises(SystemExit) as ctx:
+                    resolve_reseparate_source(song_dir, force_lossy=False)
+                msg = str(ctx.exception)
+                self.assertIn(f"full.{ext}", msg)
+                self.assertIn("degrades", msg)
+                self.assertIn("--force-lossy", msg)
+
+    def test_reseparate_force_lossy_selects_priority_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = Path(tmp)
+            for name in ("full.opus", "full.m4a", "full.mp3"):
+                (song_dir / name).write_bytes(b"audio")
+
+            src, is_lossy = resolve_reseparate_source(song_dir, force_lossy=True)
+            self.assertEqual(src, song_dir / "full.opus")
+            self.assertTrue(is_lossy)
+
+            (song_dir / "full.opus").unlink()
+            src, is_lossy = resolve_reseparate_source(song_dir, force_lossy=True)
+            self.assertEqual(src, song_dir / "full.m4a")
+            self.assertTrue(is_lossy)
+
+            (song_dir / "full.m4a").unlink()
+            src, is_lossy = resolve_reseparate_source(song_dir, force_lossy=True)
+            self.assertEqual(src, song_dir / "full.mp3")
+            self.assertTrue(is_lossy)
+
+    def test_reseparate_missing_all_full_keeps_missing_flac_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = Path(tmp)
+            for force in (False, True):
+                with self.assertRaises(SystemExit) as ctx:
+                    resolve_reseparate_source(song_dir, force_lossy=force)
+                self.assertIn("full.flac", str(ctx.exception))
+
+    def test_cli_parser_accepts_force_lossy_flag(self) -> None:
+        ap = build_arg_parser()
+        default_args = ap.parse_args(["--reseparate", "--slug", "demo"])
+        self.assertFalse(default_args.force_lossy)
+        forced_args = ap.parse_args(["--reseparate", "--slug", "demo", "--force-lossy"])
+        self.assertTrue(forced_args.force_lossy)
 
 
 if __name__ == "__main__":

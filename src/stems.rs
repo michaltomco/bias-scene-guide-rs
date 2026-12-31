@@ -1,5 +1,10 @@
+use crate::ffmpeg_decoder::FfmpegBundleTranscoder;
+use crate::song_bundle::{
+    self, BundleAudioTranscoder, BundleFormat, ExportOptions, ExportResult, ProgressCallback,
+};
+use crate::song_catalog::SongCatalog;
 use crate::sync_data::resolve_repo_dir;
-use crate::util::home_dir;
+use crate::util::{self, home_dir};
 use std::io::{BufReader, Read};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -38,6 +43,9 @@ pub struct StemJobSpec {
     pub title: String,
     pub quality: StemQuality,
     pub register: bool,
+    pub export_portable: bool,
+    pub portable_format: BundleFormat,
+    pub force_lossy: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +61,9 @@ pub enum StemEvent {
         ok: bool,
         cancelled: bool,
         message: String,
+        #[allow(dead_code)] // Consumed by Song Bundle post-separation UI (#187).
+        export_path: Option<PathBuf>,
+        export_warning: Option<String>,
     },
     TitleFetched {
         generation: u64,
@@ -443,6 +454,9 @@ pub fn build_command(spec: &StemJobSpec, with_progress: bool) -> Result<Command,
         }
         StemSource::Reseparate => {
             cmd.arg("--reseparate");
+            if spec.force_lossy {
+                cmd.arg("--force-lossy");
+            }
         }
     }
 
@@ -461,7 +475,125 @@ pub fn build_command(spec: &StemJobSpec, with_progress: bool) -> Result<Command,
     Ok(cmd)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeparateCliArgs {
+    pub python_args: Vec<String>,
+    pub export_portable: bool,
+    pub portable_format: BundleFormat,
+    pub slug: Option<String>,
+    pub out_dir: Option<PathBuf>,
+}
+
+/// Intercepts and strips `--export-portable` and `--portable-format` before
+/// forwarding the remaining arguments untouched to `stems/separate_song.py`.
+pub fn parse_separate_cli_args(raw_args: &[String]) -> Result<SeparateCliArgs, String> {
+    let mut python_args = Vec::with_capacity(raw_args.len());
+    let mut export_portable = false;
+    let mut portable_format = BundleFormat::default();
+    let mut slug: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut wants_help = false;
+
+    let mut i = 0;
+    while i < raw_args.len() {
+        let arg = raw_args[i].as_str();
+        if matches!(arg, "-h" | "--help") {
+            wants_help = true;
+            python_args.push(raw_args[i].clone());
+        } else if arg == "--export-portable" {
+            export_portable = true;
+        } else if arg == "--portable-format" {
+            let val = raw_args
+                .get(i + 1)
+                .ok_or_else(|| "Missing value for --portable-format.".to_string())?;
+            portable_format = BundleFormat::parse(val)?;
+            i += 1;
+        } else if let Some(val) = arg.strip_prefix("--portable-format=") {
+            portable_format = BundleFormat::parse(val)?;
+        } else if arg == "--slug" {
+            python_args.push(raw_args[i].clone());
+            if let Some(val) = raw_args.get(i + 1) {
+                slug = Some(val.clone());
+                python_args.push(val.clone());
+                i += 1;
+            }
+        } else if let Some(val) = arg.strip_prefix("--slug=") {
+            slug = Some(val.to_string());
+            python_args.push(raw_args[i].clone());
+        } else if arg == "--out-dir" {
+            python_args.push(raw_args[i].clone());
+            if let Some(val) = raw_args.get(i + 1) {
+                out_dir = Some(PathBuf::from(val));
+                python_args.push(val.clone());
+                i += 1;
+            }
+        } else if let Some(val) = arg.strip_prefix("--out-dir=") {
+            out_dir = Some(PathBuf::from(val));
+            python_args.push(raw_args[i].clone());
+        } else {
+            python_args.push(raw_args[i].clone());
+        }
+        i += 1;
+    }
+
+    if export_portable && !wants_help && slug.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err("--export-portable requires --slug <slug>.".to_string());
+    }
+
+    Ok(SeparateCliArgs {
+        python_args,
+        export_portable,
+        portable_format,
+        slug,
+        out_dir,
+    })
+}
+
+fn scale_separation_progress(fraction: f64, export_portable: bool) -> f64 {
+    let clamped = fraction.clamp(0.0, 1.0);
+    if export_portable {
+        clamped * 0.95
+    } else {
+        clamped
+    }
+}
+
+fn run_post_separate_export_with(
+    slug: &str,
+    format: BundleFormat,
+    songs_dir: &Path,
+    exports_dir: &Path,
+    transcoder: &dyn BundleAudioTranscoder,
+    progress: Option<ProgressCallback<'_>>,
+) -> Result<ExportResult, String> {
+    let catalog = SongCatalog::new(songs_dir.join("songs.json"), songs_dir.to_path_buf());
+    let opts = ExportOptions {
+        slug: slug.to_string(),
+        format,
+        bitrate: format.default_bitrate(),
+        instruments: None,
+        include_tabs: true,
+        zip: true,
+        out: None,
+    };
+    song_bundle::export_bundle(
+        &opts,
+        songs_dir,
+        &catalog,
+        exports_dir,
+        transcoder,
+        progress,
+    )
+}
+
 pub fn cmd_separate(raw_args: &[String]) -> i32 {
+    let parsed = match parse_separate_cli_args(raw_args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
     let script = match resolve_separator_script() {
         Ok(p) => p,
         Err(e) => {
@@ -470,19 +602,69 @@ pub fn cmd_separate(raw_args: &[String]) -> i32 {
         }
     };
     let py = resolve_python_bin();
-    let status = Command::new(py)
-        .arg(script)
-        .args(raw_args)
+    let mut cmd = Command::new(py);
+    cmd.arg(script)
+        .args(&parsed.python_args)
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status();
-    match status {
+        .stderr(Stdio::inherit());
+    crate::util::configure_parent_death_sigterm(&mut cmd);
+    let status = cmd.status();
+    let exit_code = match status {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
             eprintln!("error: failed to launch separator: {e}");
+            return 1;
+        }
+    };
+    if exit_code != 0 || !parsed.export_portable {
+        return exit_code;
+    }
+
+    let Some(raw_slug) = parsed.slug.as_deref() else {
+        eprintln!("error: lossless separation succeeded, but --export-portable requires --slug.");
+        return 1;
+    };
+    let slug = match validate_slug(raw_slug) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: lossless separation succeeded, but Song Bundle export failed: {e}");
+            return 1;
+        }
+    };
+    let songs_dir = parsed.out_dir.unwrap_or_else(util::songs_dir_path);
+    let progress = |step: usize, total: usize, msg: &str| {
+        eprintln!("[{step}/{total}] {msg}");
+    };
+    match run_post_separate_export_with(
+        &slug,
+        parsed.portable_format,
+        &songs_dir,
+        &util::exports_dir_path(),
+        &FfmpegBundleTranscoder,
+        Some(&progress),
+    ) {
+        Ok(res) => {
+            println!(
+                "Exported Song Bundle '{}' ({} Audio Mix{}) to {}",
+                res.slug,
+                res.exported_mixes.len(),
+                if res.exported_mixes.len() == 1 {
+                    ""
+                } else {
+                    "es"
+                },
+                res.output_path.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!(
+                "error: lossless Audio Mix separation succeeded for '{slug}' (FLAC files kept intact), \
+                 but Song Bundle export failed: {e}"
+            );
             1
         }
     }
@@ -605,8 +787,22 @@ impl StemRunner {
         drop(guard);
 
         let last_err = Arc::new(Mutex::new(String::new()));
-        let t_out = stdout.map(|r| spawn_output_reader(r, emit.clone(), last_err.clone()));
-        let t_err = stderr.map(|r| spawn_output_reader(r, emit.clone(), last_err.clone()));
+        let export_portable = spec.export_portable;
+        let portable_format = spec.portable_format;
+        let reader_emit: Arc<dyn Fn(StemEvent) + Send + Sync> = if export_portable {
+            let inner_emit = emit.clone();
+            Arc::new(move |ev| match ev {
+                StemEvent::Progress { fraction, stage } => inner_emit(StemEvent::Progress {
+                    fraction: scale_separation_progress(fraction, true),
+                    stage,
+                }),
+                other => inner_emit(other),
+            })
+        } else {
+            emit.clone()
+        };
+        let t_out = stdout.map(|r| spawn_output_reader(r, reader_emit.clone(), last_err.clone()));
+        let t_err = stderr.map(|r| spawn_output_reader(r, reader_emit, last_err.clone()));
         let inner = self.inner.clone();
         let title = spec.title.clone();
 
@@ -618,20 +814,58 @@ impl StemRunner {
             if let Some(t) = t_err {
                 let _ = t.join();
             }
-            if let Ok(mut g) = inner.lock()
-                && g.as_ref().map(|j| j.pid) == Some(pid)
-            {
-                *g = None;
-            }
             let was_cancelled = cancelled.load(Ordering::Acquire);
+            let mut export_path: Option<PathBuf> = None;
+            let mut export_warning: Option<String> = None;
             let (ok, message) = if was_cancelled {
                 (false, "Separation cancelled.".to_string())
             } else {
                 match status {
-                    Ok(s) if s.success() => (
-                        true,
-                        format!("Finished separating '{slug}' (9 lossless 48 kHz Audio Mixes)."),
-                    ),
+                    Ok(s) if s.success() => {
+                        let base_msg = format!(
+                            "Finished separating '{slug}' (9 lossless 48 kHz Audio Mixes)."
+                        );
+                        if export_portable {
+                            emit(StemEvent::Progress {
+                                fraction: 0.95,
+                                stage: "Exporting Song Bundle...".to_string(),
+                            });
+                            let export_progress = |step: usize, total: usize, msg: &str| {
+                                let frac = 0.95 + 0.05 * (step as f64 / total.max(1) as f64);
+                                emit(StemEvent::Progress {
+                                    fraction: frac.clamp(0.95, 1.0),
+                                    stage: msg.to_string(),
+                                });
+                            };
+                            match run_post_separate_export_with(
+                                &slug,
+                                portable_format,
+                                &util::songs_dir_path(),
+                                &util::exports_dir_path(),
+                                &FfmpegBundleTranscoder,
+                                Some(&export_progress),
+                            ) {
+                                Ok(res) => {
+                                    let msg = format!(
+                                        "{base_msg} Exported Song Bundle to {}.",
+                                        res.output_path.display()
+                                    );
+                                    export_path = Some(res.output_path);
+                                    (true, msg)
+                                }
+                                Err(e) => {
+                                    let warn = format!(
+                                        "Song Bundle export failed (lossless Audio Mixes were kept): {e}"
+                                    );
+                                    let msg = format!("{base_msg} Warning: {warn}");
+                                    export_warning = Some(warn);
+                                    (true, msg)
+                                }
+                            }
+                        } else {
+                            (true, base_msg)
+                        }
+                    }
                     Ok(s) => {
                         let tail = last_err.lock().map(|g| g.clone()).unwrap_or_default();
                         let code = s
@@ -647,12 +881,19 @@ impl StemRunner {
                     Err(e) => (false, format!("Failed waiting on separator: {e}")),
                 }
             };
+            if let Ok(mut g) = inner.lock()
+                && g.as_ref().map(|j| j.pid) == Some(pid)
+            {
+                *g = None;
+            }
             emit(StemEvent::Finished {
                 slug,
                 title,
                 ok,
                 cancelled: was_cancelled,
                 message,
+                export_path,
+                export_warning,
             });
         });
 
@@ -933,5 +1174,178 @@ mod tests {
         .expect_err("expected error for invalid URL");
         assert!(!called.get());
         assert!(!err.is_empty());
+    }
+
+    fn str_vec(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn test_parse_separate_cli_args_extracts_and_strips_portable_flags() {
+        let parsed = parse_separate_cli_args(&str_vec(&[
+            "--reseparate",
+            "--slug",
+            "pneuma",
+            "--out-dir",
+            "/tmp/songs",
+            "--force-lossy",
+            "--quality",
+            "fast",
+            "--register",
+            "--export-portable",
+            "--portable-format",
+            "opus",
+        ]))
+        .expect("valid separate args");
+        assert!(parsed.export_portable);
+        assert_eq!(parsed.portable_format, BundleFormat::Opus);
+        assert_eq!(parsed.slug.as_deref(), Some("pneuma"));
+        assert_eq!(parsed.out_dir, Some(PathBuf::from("/tmp/songs")));
+        assert!(!parsed.python_args.iter().any(|a| a == "--export-portable"));
+        assert!(!parsed.python_args.iter().any(|a| a == "--portable-format"));
+        assert!(parsed.python_args.iter().any(|a| a == "--force-lossy"));
+        assert!(parsed.python_args.iter().any(|a| a == "--reseparate"));
+        assert!(parsed.python_args.iter().any(|a| a == "--slug"));
+        assert!(parsed.python_args.iter().any(|a| a == "--out-dir"));
+
+        let eq_parsed = parse_separate_cli_args(&str_vec(&[
+            "--slug=schism",
+            "--out-dir=/tmp/out",
+            "--export-portable",
+            "--portable-format=mp3",
+        ]))
+        .expect("valid equals form");
+        assert_eq!(eq_parsed.portable_format, BundleFormat::Mp3);
+        assert_eq!(eq_parsed.slug.as_deref(), Some("schism"));
+        assert_eq!(eq_parsed.out_dir, Some(PathBuf::from("/tmp/out")));
+
+        assert!(
+            parse_separate_cli_args(&str_vec(&[
+                "--slug",
+                "pneuma",
+                "--export-portable",
+                "--portable-format",
+                "wav"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_separate_cli_args(&str_vec(&["--slug", "pneuma", "--portable-format"])).is_err()
+        );
+        assert!(parse_separate_cli_args(&str_vec(&["--export-portable"])).is_err());
+    }
+
+    #[test]
+    fn test_build_command_passes_force_lossy_only_for_reseparate_and_never_portable_flags() {
+        let base_resep = StemJobSpec {
+            source: StemSource::Reseparate,
+            slug: "pneuma".to_string(),
+            title: "Pneuma".to_string(),
+            quality: StemQuality::Fast,
+            register: true,
+            export_portable: true,
+            portable_format: BundleFormat::Opus,
+            force_lossy: true,
+        };
+        let cmd_forced = build_command(&base_resep, true).expect("build forced reseparate");
+        let args_forced: Vec<String> = cmd_forced
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(args_forced.iter().any(|a| a == "--reseparate"));
+        assert!(args_forced.iter().any(|a| a == "--force-lossy"));
+        assert!(!args_forced.iter().any(|a| a == "--export-portable"));
+        assert!(!args_forced.iter().any(|a| a == "--portable-format"));
+
+        let mut no_force = base_resep.clone();
+        no_force.force_lossy = false;
+        let args_unforced: Vec<String> = build_command(&no_force, false)
+            .expect("build unforced reseparate")
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(args_unforced.iter().any(|a| a == "--reseparate"));
+        assert!(!args_unforced.iter().any(|a| a == "--force-lossy"));
+
+        let mut url_spec = base_resep;
+        url_spec.source = StemSource::Url("https://youtu.be/dGR65RWwzg8".to_string());
+        let args_url: Vec<String> = build_command(&url_spec, false)
+            .expect("build url spec")
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(args_url.iter().any(|a| a == "--url"));
+        assert!(!args_url.iter().any(|a| a == "--force-lossy"));
+        assert!(!args_url.iter().any(|a| a == "--export-portable"));
+    }
+
+    #[test]
+    fn test_scale_separation_progress_and_post_separate_export_success_and_non_fatal_failure() {
+        assert!((scale_separation_progress(0.0, true) - 0.0).abs() < 1e-9);
+        assert!((scale_separation_progress(1.0, true) - 0.95).abs() < 1e-9);
+        assert!((scale_separation_progress(1.5, true) - 0.95).abs() < 1e-9);
+        assert!((scale_separation_progress(1.0, false) - 1.0).abs() < 1e-9);
+
+        struct MockTranscoder {
+            fail: bool,
+        }
+        impl BundleAudioTranscoder for MockTranscoder {
+            fn transcode(
+                &self,
+                _input_path: &Path,
+                output_path: &Path,
+                _format: BundleFormat,
+                _bitrate: &song_bundle::BundleBitrate,
+                _tags: &song_bundle::AudioMetadataTags,
+            ) -> Result<(), String> {
+                if self.fail {
+                    Err("mock encode failure".to_string())
+                } else {
+                    std::fs::write(output_path, b"audio").map_err(|e| e.to_string())
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "maple-post-sep-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let songs_dir = dir.join("songs");
+        let song_dir = songs_dir.join("demo");
+        let exports_dir = dir.join("exports");
+        std::fs::create_dir_all(&song_dir).unwrap();
+        let full_flac = song_dir.join("full.flac");
+        std::fs::write(&full_flac, b"lossless-flac").unwrap();
+
+        let ok = run_post_separate_export_with(
+            "demo",
+            BundleFormat::M4a,
+            &songs_dir,
+            &exports_dir,
+            &MockTranscoder { fail: false },
+            None,
+        )
+        .expect("post-separate export should succeed");
+        assert_eq!(ok.output_path, exports_dir.join("demo-portable.zip"));
+        assert!(ok.output_path.is_file());
+
+        let err = run_post_separate_export_with(
+            "demo",
+            BundleFormat::M4a,
+            &songs_dir,
+            &exports_dir,
+            &MockTranscoder { fail: true },
+            None,
+        )
+        .expect_err("expected mock export failure");
+        assert!(err.contains("mock encode failure"), "got: {err}");
+        // Lossless FLAC remains untouched on export failure.
+        assert_eq!(std::fs::read(&full_flac).unwrap(), b"lossless-flac");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
