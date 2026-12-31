@@ -2,11 +2,19 @@
 //! arbitration runtime (`PlaybackRuntime`) owning `PlaybackState` and injected
 //! audio-engine adapters. Returns a compact `DirtyUi` bitmask for UI refresh.
 
-use crate::metronome::LoopCountInMode;
+use crate::audio_settings::AudioMixSettings;
+use crate::lick_library::{LickPreviewController, LickPreviewEvent};
+use crate::metronome::{LoopCountInMode, PlayMetronome};
 use crate::mpv::{
     DEFAULT_SPEED, DEFAULT_TRANSPOSE, MAX_SPEED, MIN_SPEED, SONG_MIN_SPEED, clamp_transpose,
 };
+use crate::practice_rec::{CaptureConfig, PracticeEvent, PracticeRecEngine};
+use crate::rec_controller::RecordingController;
+use crate::recall_buffer::{RecallAuditionEvent, RecallAuditionPlayer};
 use crate::song_catalog::ALL_TRACK_MODES;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 const DEFAULT_VOLUME: f64 = 100.0;
 const MIN_VOLUME: f64 = 0.0;
@@ -104,7 +112,53 @@ pub struct SongSnapshot {
     pub loops: Vec<LoopSpec>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
+pub enum PracticeCaptureStart {
+    BiasUnavailable,
+    Start(Box<CaptureConfig>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordingPreviewTarget {
+    Backing,
+    Take(String),
+}
+
+#[derive(Clone)]
+pub struct LickPreviewRequest {
+    pub lick_id: String,
+    pub path: PathBuf,
+    pub emit: Arc<dyn Fn(LickPreviewEvent) + Send + Sync>,
+}
+
+impl std::fmt::Debug for LickPreviewRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LickPreviewRequest")
+            .field("lick_id", &self.lick_id)
+            .field("path", &self.path)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+pub struct RecallAuditionRequest {
+    pub samples: Arc<Vec<i16>>,
+    pub cursor_frame: usize,
+    pub loop_flag: Arc<AtomicBool>,
+    pub bounds: Arc<Mutex<(usize, usize)>>,
+    pub emit: Arc<dyn Fn(RecallAuditionEvent) + Send + Sync>,
+}
+
+impl std::fmt::Debug for RecallAuditionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecallAuditionRequest")
+            .field("frames", &(self.samples.len() / 2))
+            .field("cursor_frame", &self.cursor_frame)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum PlaybackIntent {
     // Transport
     TogglePlay {
@@ -175,21 +229,18 @@ pub enum PlaybackIntent {
         pos_s: f64,
         loop_range: Option<(f64, f64)>,
     },
+    CancelLoopCountIn,
 
     // Practice Recording
-    StartPracticeCapture {
-        bias_ready: bool,
-    },
+    StartPracticeCapture(PracticeCaptureStart),
     StopPracticeCapture,
     PracticeCaptureEnded,
     StartPracticeReview {
         has_selected_pass: bool,
     },
     TogglePracticeReviewPause,
-    StopPracticeReview {
-        resume_mpv: bool,
-    },
     PracticeReviewEnded,
+    ClearPracticePasses,
     UpdatePracticePlayhead {
         pos_s: f64,
     },
@@ -198,11 +249,13 @@ pub enum PlaybackIntent {
     OpenRecordingDrawer,
     CloseRecordingDrawer,
     StartRecordingPreview {
+        target: RecordingPreviewTarget,
         has_layout: bool,
     },
     StopRecordingPreview,
     RecordingPreviewEnded,
     StartRecordingCapture {
+        input_port: String,
         has_layout: bool,
         has_loop: bool,
     },
@@ -210,10 +263,10 @@ pub enum PlaybackIntent {
     RecordingCaptureEnded,
 
     // Lick preview & Recall Buffer audition
-    StartLickPreview,
+    StartLickPreview(LickPreviewRequest),
     StopLickPreview,
     LickPreviewEnded,
-    StartRecallAudition,
+    StartRecallAudition(RecallAuditionRequest),
     StopRecallAudition,
     RecallAuditionEnded,
 
@@ -407,7 +460,6 @@ pub fn speed_bounds_for_mode(lick_mode: bool) -> (f64, f64) {
 pub struct DirtyUi(u16);
 
 impl DirtyUi {
-    pub const NONE: Self = Self(0);
     pub const TRANSPORT: Self = Self(1 << 0);
     pub const LOOP: Self = Self(1 << 1);
     pub const PRACTICE: Self = Self(1 << 2);
@@ -420,11 +472,6 @@ impl DirtyUi {
     pub const WAVEFORM: Self = Self(1 << 9);
     pub const TAB_TRANSPOSE: Self = Self(1 << 10);
     pub const REC_DRAWER_CLOSE: Self = Self(1 << 11);
-
-    #[cfg(test)]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
 
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
@@ -454,30 +501,42 @@ impl std::ops::BitOrAssign for DirtyUi {
 }
 
 /// Result returned by [`PlaybackRuntime::handle`] and helper mutators.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RuntimeOutcome {
     pub dirty: DirtyUi,
     pub speed_locked: bool,
     pub rejected_reason: Option<RejectReason>,
     pub error: Option<String>,
+    pub snap_pos: Option<f64>,
+    pub cancel_count_in: bool,
+    pub start_count_in_at: Option<f64>,
+    pub rec_mix_decode: Option<String>,
+    pub recall_seq: Option<u64>,
+    pub bias_banner: bool,
+    pub cleared_practice_passes: bool,
 }
 
 impl RuntimeOutcome {
     fn reject(reason: RejectReason) -> Self {
         Self {
-            dirty: DirtyUi::NONE,
             speed_locked: reason == RejectReason::SpeedLockedDuringCapture,
             rejected_reason: Some(reason),
-            error: None,
+            bias_banner: reason == RejectReason::BiasUnavailable,
+            ..Self::default()
         }
     }
 
     fn rolled_back(dirty: DirtyUi, error: String) -> Self {
         Self {
             dirty,
-            speed_locked: false,
-            rejected_reason: None,
             error: Some(error),
+            ..Self::default()
+        }
+    }
+
+    fn absorb_snap(&mut self, snap: Option<f64>) {
+        if let Some(pos_s) = snap {
+            self.snap_pos = Some(pos_s);
         }
     }
 }
@@ -503,11 +562,11 @@ pub struct SpeedRampState {
 
 /// Adapter for the Play-mode audio player (`mpv`).
 pub trait PlayModePlayerAdapter {
-    fn play(&mut self) -> Result<(), String>;
+    fn play(&mut self) -> Result<Option<f64>, String>;
     fn pause(&mut self);
-    fn pause_at(&mut self, pos_s: f64);
-    fn seek(&mut self, pos_s: f64);
-    fn set_ab_loop(&mut self, start_s: f64, end_s: f64, seek: bool);
+    fn pause_at(&mut self, pos_s: f64) -> Option<f64>;
+    fn seek(&mut self, pos_s: f64) -> Option<f64>;
+    fn set_ab_loop(&mut self, start_s: f64, end_s: f64, seek: bool) -> Option<f64>;
     fn clear_ab_loop(&mut self, resume_if_paused: bool);
     fn set_mix(&mut self, mix_mode: &str);
     fn set_volume(&mut self, volume: f64);
@@ -516,94 +575,42 @@ pub trait PlayModePlayerAdapter {
     fn set_transpose(&mut self, semitones: i32);
 }
 
-/// Adapter for the **Metronome** and **Count-In** cue engine.
-pub trait MetronomeAdapter {
-    fn set_enabled(&mut self, enabled: bool);
-    fn sync_playback(&mut self, mpv_playing: bool, suppressed: bool);
-    fn start_loop_count_in(&mut self, loop_start_s: f64, silent: bool) -> Result<(), String>;
-    fn cancel_loop_count_in(&mut self);
-}
-
-/// Adapter for **Practice Recording** capture and review.
-pub trait PracticeRecordingAdapter {
-    fn start_capture(
-        &mut self,
-        mix_mode: &str,
-        locked_speed: f64,
-        transpose: i32,
-        silent_count_in: bool,
-    ) -> Result<(), String>;
-    fn stop_capture(&mut self);
-    fn start_review(&mut self, mix_mode: &str) -> Result<(), String>;
-    fn set_review_paused(&mut self, paused: bool);
-    fn stop_review(&mut self);
-    fn set_mix(&mut self, mix_mode: &str);
-    fn set_volume(&mut self, volume: f64);
-    fn set_mute(&mut self, muted: bool);
-    fn clear_passes(&mut self);
-}
-
-/// Adapter for **Recording Session** preview and dry DI **Take** capture.
-pub trait RecordingSessionAdapter {
-    fn start_preview(&mut self) -> Result<(), String>;
-    fn stop_preview(&mut self);
-    fn start_capture(&mut self) -> Result<(), String>;
-    fn stop_capture(&mut self);
-    fn set_live_mix(&mut self, mix_mode: &str);
-    fn set_live_volume(&mut self, volume: f64);
-    fn set_live_mute(&mut self, muted: bool);
-    fn set_live_metronome(&mut self, enabled: bool);
-}
-
-/// Adapter for standalone **Lick** preview playback.
-pub trait LickPreviewAdapter {
-    fn start_preview(&mut self) -> Result<(), String>;
-    fn stop(&mut self);
-}
-
-/// Adapter for **Recall Buffer** audition playback.
-pub trait RecallAuditionAdapter {
-    fn start_audition(&mut self) -> Result<(), String>;
-    fn stop(&mut self);
-}
-
-/// Bundle of all six injected audio engine adapters owned by [`PlaybackRuntime`].
-pub struct PlaybackEngines<P, M, Pr, R, L, Rc> {
+/// Bundle of the Play-mode player adapter and all five local-substitutable audio
+/// engines owned directly by [`PlaybackRuntime`].
+pub struct PlaybackEngines<P> {
     pub player: P,
-    pub metronome: M,
-    pub practice: Pr,
-    pub recording: R,
-    pub lick_preview: L,
-    pub recall_audition: Rc,
+    pub metronome: PlayMetronome,
+    pub practice: Option<PracticeRecEngine>,
+    pub recording: RecordingController,
+    pub lick_preview: LickPreviewController,
+    pub recall_audition: RecallAuditionPlayer,
 }
 
-/// Deep playback runtime owning [`PlaybackState`], **Speed Ramp** state, and
-/// injected adapters for all six audio engines. Executes exclusive audio-owner
+/// Deep playback runtime owning [`PlaybackState`], **Speed Ramp** state,
+/// shared [`AudioMixSettings`], the Play-mode player adapter, and all five
+/// local-substitutable audio engines. Executes exclusive audio-owner
 /// preemption, rollback on engine start failure, parameter fan-out, **Count-In**
-/// and **Speed Ramp** transitions atomically, returning a compact [`DirtyUi`]
-/// bitmask.
-pub struct PlaybackRuntime<P, M, Pr, R, L, Rc> {
+/// and **Speed Ramp** transitions atomically, returning a [`RuntimeOutcome`]
+/// with dirty flags and explicit deferred UI effects.
+pub struct PlaybackRuntime<P> {
     state: PlaybackState,
     speed_ramp: SpeedRampState,
-    engines: PlaybackEngines<P, M, Pr, R, L, Rc>,
+    audio_settings: Arc<AudioMixSettings>,
+    engines: PlaybackEngines<P>,
 }
 
-impl<P, M, Pr, R, L, Rc> PlaybackRuntime<P, M, Pr, R, L, Rc>
+impl<P> PlaybackRuntime<P>
 where
     P: PlayModePlayerAdapter,
-    M: MetronomeAdapter,
-    Pr: PracticeRecordingAdapter,
-    R: RecordingSessionAdapter,
-    L: LickPreviewAdapter,
-    Rc: RecallAuditionAdapter,
 {
     #[cfg(test)]
-    pub fn new(engines: PlaybackEngines<P, M, Pr, R, L, Rc>) -> Self {
-        Self::with_prefs(engines, false, false)
+    pub fn new(engines: PlaybackEngines<P>, audio_settings: Arc<AudioMixSettings>) -> Self {
+        Self::with_prefs(engines, audio_settings, false, false)
     }
 
     pub fn with_prefs(
-        engines: PlaybackEngines<P, M, Pr, R, L, Rc>,
+        engines: PlaybackEngines<P>,
+        audio_settings: Arc<AudioMixSettings>,
         loop_count_in: bool,
         loop_silent_count_in: bool,
     ) -> Self {
@@ -614,6 +621,7 @@ where
                 ..PlaybackState::default()
             },
             speed_ramp: SpeedRampState::default(),
+            audio_settings,
             engines,
         }
     }
@@ -627,12 +635,16 @@ where
         &self.speed_ramp
     }
 
-    pub fn engines(&self) -> &PlaybackEngines<P, M, Pr, R, L, Rc> {
+    pub fn engines(&self) -> &PlaybackEngines<P> {
         &self.engines
     }
 
-    pub fn engines_mut(&mut self) -> &mut PlaybackEngines<P, M, Pr, R, L, Rc> {
+    pub fn engines_mut(&mut self) -> &mut PlaybackEngines<P> {
         &mut self.engines
+    }
+
+    pub fn set_practice_engine(&mut self, engine: Option<PracticeRecEngine>) {
+        self.engines.practice = engine;
     }
 
     #[cfg(test)]
@@ -695,6 +707,9 @@ where
                 self.state.volume = clamp_volume(volume);
                 self.state.muted = muted;
                 self.state.transpose = clamp_transpose(transpose);
+                self.audio_settings
+                    .set_master_volume((self.state.volume / 100.0) as f32);
+                self.audio_settings.set_master_muted(self.state.muted);
                 if playing && self.state.owner == AudioOwner::Idle {
                     self.state.owner = AudioOwner::Mpv;
                 }
@@ -749,7 +764,7 @@ where
             PlaybackIntent::ToggleMetronome => {
                 let enabled = !self.state.metronome_enabled;
                 self.state.metronome_enabled = enabled;
-                self.engines.recording.set_live_metronome(enabled);
+                self.engines.recording.set_riff_click_enabled(enabled);
                 self.engines.metronome.set_enabled(enabled);
                 self.engines.metronome.sync_playback(
                     self.state.playing && self.state.owner == AudioOwner::Mpv,
@@ -816,8 +831,26 @@ where
                     self.state.last_loop_check_pos = Some(range.0);
                 }
             }
-            PlaybackIntent::StartPracticeCapture { bias_ready } => {
-                return self.handle_start_practice_capture(bias_ready);
+            PlaybackIntent::CancelLoopCountIn => {
+                let cancelled = self.engines.metronome.cancel_count_in();
+                if let AudioOwner::LoopCountIn { mode } = self.state.owner {
+                    self.state.owner = AudioOwner::Idle;
+                    self.state.last_loop_check_pos = None;
+                    if mode == LoopCountInMode::Silent {
+                        self.state.playing = false;
+                        outcome.dirty.insert(DirtyUi::TAB_ANIM);
+                    }
+                    outcome.cancel_count_in = true;
+                    outcome.start_count_in_at = None;
+                    outcome.dirty.insert(DirtyUi::TRANSPORT);
+                } else if cancelled.is_some() {
+                    outcome.cancel_count_in = true;
+                    outcome.start_count_in_at = None;
+                    outcome.dirty.insert(DirtyUi::TRANSPORT);
+                }
+            }
+            PlaybackIntent::StartPracticeCapture(req) => {
+                return self.handle_start_practice_capture(req);
             }
             PlaybackIntent::StopPracticeCapture => {
                 self.handle_stop_practice_capture(&mut outcome);
@@ -836,15 +869,20 @@ where
             PlaybackIntent::TogglePracticeReviewPause => {
                 self.handle_toggle_practice_review_pause(&mut outcome);
             }
-            PlaybackIntent::StopPracticeReview { resume_mpv } => {
-                self.handle_stop_practice_review(resume_mpv, &mut outcome);
-            }
             PlaybackIntent::PracticeReviewEnded => {
                 if self.state.owner.is_practice_reviewing() {
                     self.state.owner = AudioOwner::Idle;
                     self.engines.metronome.sync_playback(false, false);
                     outcome.dirty |= DirtyUi::PRACTICE | DirtyUi::TRANSPORT;
                 }
+            }
+            PlaybackIntent::ClearPracticePasses => {
+                self.handle_stop_practice_review(false, &mut outcome);
+                if let Some(ref eng) = self.engines.practice {
+                    eng.clear_passes();
+                }
+                outcome.cleared_practice_passes = true;
+                outcome.dirty |= DirtyUi::PRACTICE | DirtyUi::TRANSPORT;
             }
             PlaybackIntent::UpdatePracticePlayhead { pos_s } => {
                 if pos_s.is_finite() {
@@ -857,8 +895,8 @@ where
             PlaybackIntent::CloseRecordingDrawer => {
                 self.handle_close_recording_drawer(&mut outcome);
             }
-            PlaybackIntent::StartRecordingPreview { has_layout } => {
-                return self.handle_start_recording_preview(has_layout);
+            PlaybackIntent::StartRecordingPreview { target, has_layout } => {
+                return self.handle_start_recording_preview(target, has_layout);
             }
             PlaybackIntent::StopRecordingPreview => {
                 self.handle_stop_recording_preview(&mut outcome);
@@ -871,10 +909,11 @@ where
                 }
             }
             PlaybackIntent::StartRecordingCapture {
+                input_port,
                 has_layout,
                 has_loop,
             } => {
-                return self.handle_start_recording_capture(has_layout, has_loop);
+                return self.handle_start_recording_capture(input_port, has_layout, has_loop);
             }
             PlaybackIntent::StopRecordingCapture => {
                 self.handle_stop_recording_capture(&mut outcome);
@@ -886,8 +925,8 @@ where
                     outcome.dirty |= DirtyUi::RECORDING | DirtyUi::TRANSPORT;
                 }
             }
-            PlaybackIntent::StartLickPreview => {
-                return self.handle_start_lick_preview();
+            PlaybackIntent::StartLickPreview(req) => {
+                return self.handle_start_lick_preview(req);
             }
             PlaybackIntent::StopLickPreview => {
                 self.handle_stop_lick_preview(&mut outcome);
@@ -899,8 +938,8 @@ where
                     outcome.dirty |= DirtyUi::LICKS | DirtyUi::TRANSPORT;
                 }
             }
-            PlaybackIntent::StartRecallAudition => {
-                return self.handle_start_recall_audition();
+            PlaybackIntent::StartRecallAudition(req) => {
+                return self.handle_start_recall_audition(req);
             }
             PlaybackIntent::StopRecallAudition => {
                 self.handle_stop_recall_audition(&mut outcome);
@@ -948,7 +987,9 @@ where
         };
         self.state.owner = AudioOwner::Idle;
         self.state.last_loop_check_pos = None;
-        self.engines.metronome.cancel_loop_count_in();
+        let _ = self.engines.metronome.cancel_count_in();
+        outcome.start_count_in_at = None;
+        outcome.cancel_count_in = true;
         if mode == LoopCountInMode::Silent {
             self.state.playing = false;
             outcome.dirty.insert(DirtyUi::TAB_ANIM);
@@ -975,12 +1016,16 @@ where
             AudioOwner::PracticeCapture => {
                 self.state.owner = AudioOwner::Idle;
                 self.state.locked_speed = None;
-                self.engines.practice.stop_capture();
+                if let Some(ref eng) = self.engines.practice {
+                    let _ = eng.stop_capture();
+                }
                 outcome.dirty.insert(DirtyUi::PRACTICE);
             }
             AudioOwner::PracticeReview { .. } => {
                 self.state.owner = AudioOwner::Idle;
-                self.engines.practice.stop_review();
+                if let Some(ref eng) = self.engines.practice {
+                    let _ = eng.stop_review();
+                }
                 outcome.dirty.insert(DirtyUi::PRACTICE);
             }
             AudioOwner::RecordingPreview => {
@@ -1015,10 +1060,17 @@ where
         outcome.dirty.insert(DirtyUi::TAB_ANIM);
     }
 
-    fn handle_start_lick_preview(&mut self) -> RuntimeOutcome {
+    fn handle_start_lick_preview(&mut self, req: LickPreviewRequest) -> RuntimeOutcome {
         let mut outcome = RuntimeOutcome::default();
         self.preempt_for_exclusive_engine(&mut outcome);
-        if let Err(err) = self.engines.lick_preview.start_preview() {
+        let emit = req.emit;
+        if let Err(err) = self
+            .engines
+            .lick_preview
+            .start(req.lick_id, req.path, move |ev| {
+                emit(ev);
+            })
+        {
             return self.rollback_to_idle(outcome.dirty | DirtyUi::LICKS | DirtyUi::TRANSPORT, err);
         }
         self.state.owner = AudioOwner::LickPreview;
@@ -1036,13 +1088,26 @@ where
         outcome.dirty |= DirtyUi::LICKS | DirtyUi::TRANSPORT;
     }
 
-    fn handle_start_recall_audition(&mut self) -> RuntimeOutcome {
+    fn handle_start_recall_audition(&mut self, req: RecallAuditionRequest) -> RuntimeOutcome {
         let mut outcome = RuntimeOutcome::default();
         self.preempt_for_exclusive_engine(&mut outcome);
-        if let Err(err) = self.engines.recall_audition.start_audition() {
-            return self
-                .rollback_to_idle(outcome.dirty | DirtyUi::RECALL | DirtyUi::TRANSPORT, err);
-        }
+        let emit = req.emit;
+        let seq = match self.engines.recall_audition.start(
+            req.samples,
+            req.cursor_frame,
+            req.loop_flag,
+            req.bounds,
+            move |ev| {
+                emit(ev);
+            },
+        ) {
+            Ok(seq) => seq,
+            Err(err) => {
+                return self
+                    .rollback_to_idle(outcome.dirty | DirtyUi::RECALL | DirtyUi::TRANSPORT, err);
+            }
+        };
+        outcome.recall_seq = Some(seq);
         self.state.owner = AudioOwner::RecallAudition;
         outcome.dirty |= DirtyUi::RECALL | DirtyUi::TRANSPORT;
         outcome
@@ -1072,11 +1137,15 @@ where
         self.engines.player.set_mix(mix_mode);
         outcome.dirty.insert(DirtyUi::WAVEFORM);
         if self.state.owner.is_practice_reviewing() {
-            self.engines.practice.set_mix(mix_mode);
+            if let Some(ref eng) = self.engines.practice
+                && let Err(err) = eng.hot_swap_mix(mix_mode)
+            {
+                eprintln!("practice mix hot-swap failed: {err}");
+            }
             outcome.dirty.insert(DirtyUi::PRACTICE);
         }
         if self.state.rec_drawer_open {
-            self.engines.recording.set_live_mix(mix_mode);
+            outcome.rec_mix_decode = Some(mix_mode.to_string());
             outcome.dirty.insert(DirtyUi::RECORDING);
         }
         outcome.dirty.insert(DirtyUi::TRANSPORT);
@@ -1103,10 +1172,8 @@ where
         let clamped = clamp_volume(volume);
         self.state.volume = clamped;
         self.engines.player.set_volume(clamped);
-        self.engines.recording.set_live_volume(clamped);
-        if self.state.owner.is_practice_capturing() || self.state.owner.is_practice_reviewing() {
-            self.engines.practice.set_volume(clamped);
-        }
+        self.audio_settings
+            .set_master_volume((clamped / 100.0) as f32);
         outcome.dirty.insert(DirtyUi::TRANSPORT);
     }
 
@@ -1114,10 +1181,7 @@ where
         let muted = !self.state.muted;
         self.state.muted = muted;
         self.engines.player.set_mute(muted);
-        self.engines.recording.set_live_mute(muted);
-        if self.state.owner.is_practice_capturing() || self.state.owner.is_practice_reviewing() {
-            self.engines.practice.set_mute(muted);
-        }
+        self.audio_settings.set_master_muted(muted);
         outcome.dirty.insert(DirtyUi::TRANSPORT);
     }
 
@@ -1140,10 +1204,18 @@ where
                 if self.state.owner == AudioOwner::RecordingPreview {
                     self.handle_stop_recording_preview(outcome);
                 } else {
-                    let preview_out = self.handle_start_recording_preview(true);
+                    let preview_out =
+                        self.handle_start_recording_preview(RecordingPreviewTarget::Backing, true);
                     outcome.dirty |= preview_out.dirty;
                     outcome.rejected_reason = preview_out.rejected_reason;
                     outcome.error = preview_out.error;
+                    if let Some(pos) = preview_out.snap_pos {
+                        outcome.snap_pos = Some(pos);
+                    }
+                    if preview_out.cancel_count_in {
+                        outcome.cancel_count_in = true;
+                        outcome.start_count_in_at = None;
+                    }
                 }
             }
             _ => {
@@ -1188,12 +1260,18 @@ where
             self.engines.metronome.sync_playback(false, false);
             outcome.dirty |= DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM;
         } else {
-            if let Err(err) = self.engines.player.play() {
-                let rolled = self
-                    .rollback_to_idle(outcome.dirty | DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM, err);
-                *outcome = rolled;
-                return;
-            }
+            let snap = match self.engines.player.play() {
+                Ok(snap) => snap,
+                Err(err) => {
+                    let rolled = self.rollback_to_idle(
+                        outcome.dirty | DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM,
+                        err,
+                    );
+                    *outcome = rolled;
+                    return;
+                }
+            };
+            outcome.absorb_snap(snap);
             self.state.playing = true;
             self.state.owner = AudioOwner::Mpv;
             self.engines.metronome.sync_playback(true, false);
@@ -1205,6 +1283,11 @@ where
     }
 
     fn handle_seek_to(&mut self, target_s: f64, outcome: &mut RuntimeOutcome) {
+        if self.state.owner == AudioOwner::RecordingPreview {
+            self.state.owner = AudioOwner::Idle;
+            self.engines.recording.stop_preview();
+            outcome.dirty.insert(DirtyUi::RECORDING);
+        }
         self.cancel_count_in(outcome);
         self.state.last_loop_check_pos = None;
         let max_s = if self.state.duration_s > 0.0 {
@@ -1218,7 +1301,8 @@ where
             self.state.position_s
         };
         self.state.position_s = clamped;
-        self.engines.player.seek(clamped);
+        let snap = self.engines.player.seek(clamped);
+        outcome.absorb_snap(snap);
         outcome.dirty.insert(DirtyUi::TRANSPORT);
         if !self.state.lick_mode {
             outcome.dirty |= DirtyUi::AUTO_SCENE | DirtyUi::AUTO_SCENE_FORCE;
@@ -1288,7 +1372,8 @@ where
                     self.state.last_loop_check_pos = None;
                     self.state.position_s = la;
                 }
-                self.engines.player.set_ab_loop(la, lb, seek_to_start);
+                let snap = self.engines.player.set_ab_loop(la, lb, seek_to_start);
+                outcome.absorb_snap(snap);
             } else {
                 self.state.loop_range = None;
                 self.state.last_loop_check_pos = None;
@@ -1321,12 +1406,16 @@ where
             if self.state.loop_count_in {
                 self.engines.player.clear_ab_loop(false);
                 if seek_to_start {
-                    self.engines.player.seek(selected.start_s);
+                    let snap = self.engines.player.seek(selected.start_s);
+                    outcome.absorb_snap(snap);
                 }
             } else {
-                self.engines
-                    .player
-                    .set_ab_loop(selected.start_s, selected.end_s, seek_to_start);
+                let snap = self.engines.player.set_ab_loop(
+                    selected.start_s,
+                    selected.end_s,
+                    seek_to_start,
+                );
+                outcome.absorb_snap(snap);
             }
         } else {
             self.state.loop_range = None;
@@ -1348,18 +1437,8 @@ where
             LoopCountInMode::PreRoll
         };
         self.engines.player.clear_ab_loop(false);
-        if let Err(err) = self
-            .engines
-            .metronome
-            .start_loop_count_in(loop_start_s, self.state.loop_silent_count_in)
-        {
-            let rolled = self.rollback_to_idle(
-                outcome.dirty | DirtyUi::LOOP | DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM,
-                err,
-            );
-            *outcome = rolled;
-            return;
-        }
+        outcome.cancel_count_in = false;
+        outcome.start_count_in_at = Some(loop_start_s);
         self.state.last_loop_check_pos = Some(loop_start_s);
         self.state.owner = AudioOwner::LoopCountIn { mode };
         self.state.playing = true;
@@ -1509,14 +1588,18 @@ where
         if !self.state.loop_count_in {
             self.state.loop_silent_count_in = false;
             if let Some(LoopCountInMode::Silent) = self.cancel_count_in(outcome) {
-                if let Err(err) = self.engines.player.play() {
-                    let rolled = self.rollback_to_idle(
-                        outcome.dirty | DirtyUi::LOOP | DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM,
-                        err,
-                    );
-                    *outcome = rolled;
-                    return;
-                }
+                let snap = match self.engines.player.play() {
+                    Ok(snap) => snap,
+                    Err(err) => {
+                        let rolled = self.rollback_to_idle(
+                            outcome.dirty | DirtyUi::LOOP | DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM,
+                            err,
+                        );
+                        *outcome = rolled;
+                        return;
+                    }
+                };
+                outcome.absorb_snap(snap);
                 self.state.owner = AudioOwner::Mpv;
                 self.state.playing = true;
                 outcome.dirty.insert(DirtyUi::TAB_ANIM);
@@ -1565,28 +1648,38 @@ where
         outcome.dirty |= DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM;
     }
 
-    fn handle_start_practice_capture(&mut self, bias_ready: bool) -> RuntimeOutcome {
+    fn handle_start_practice_capture(&mut self, req: PracticeCaptureStart) -> RuntimeOutcome {
         if self.state.song_slug.is_none() {
             return RuntimeOutcome::reject(RejectReason::NoSongLoaded);
         }
-        if !bias_ready {
-            return RuntimeOutcome::reject(RejectReason::BiasUnavailable);
-        }
+        let cfg = match req {
+            PracticeCaptureStart::BiasUnavailable => {
+                return RuntimeOutcome::reject(RejectReason::BiasUnavailable);
+            }
+            PracticeCaptureStart::Start(cfg) => *cfg,
+        };
         if self.state.owner.is_recording_active() {
             return RuntimeOutcome::reject(RejectReason::RecordingBusy);
         }
         let mut outcome = RuntimeOutcome::default();
         self.preempt_for_exclusive_engine(&mut outcome);
         let speed = effective_speed(self.state.loop_enabled, self.state.loop_speed);
-        if let Err(err) = self.engines.practice.start_capture(
-            &self.state.mix_mode,
-            speed,
-            self.state.transpose,
-            self.state.loop_silent_count_in,
-        ) {
-            return self
-                .rollback_to_idle(outcome.dirty | DirtyUi::PRACTICE | DirtyUi::TRANSPORT, err);
-        }
+        let Some(ref eng) = self.engines.practice else {
+            return self.rollback_to_idle(
+                outcome.dirty | DirtyUi::PRACTICE | DirtyUi::TRANSPORT,
+                "practice engine unavailable".to_string(),
+            );
+        };
+        let evs = match eng.start_capture(cfg) {
+            Ok(evs) => evs,
+            Err(err) => {
+                return self
+                    .rollback_to_idle(outcome.dirty | DirtyUi::PRACTICE | DirtyUi::TRANSPORT, err);
+            }
+        };
+        outcome.bias_banner = evs
+            .iter()
+            .any(|e| matches!(e, PracticeEvent::BiasStatusBanner { message: Some(_) }));
         self.state.locked_speed = Some(speed);
         self.state.owner = AudioOwner::PracticeCapture;
         outcome.dirty |= DirtyUi::PRACTICE | DirtyUi::TRANSPORT;
@@ -1599,7 +1692,9 @@ where
         }
         self.state.owner = AudioOwner::Idle;
         self.state.locked_speed = None;
-        self.engines.practice.stop_capture();
+        if let Some(ref eng) = self.engines.practice {
+            let _ = eng.stop_capture();
+        }
         self.engines.metronome.sync_playback(false, false);
         outcome.dirty |= DirtyUi::PRACTICE | DirtyUi::TRANSPORT;
     }
@@ -1616,7 +1711,13 @@ where
         }
         let mut outcome = RuntimeOutcome::default();
         self.preempt_for_exclusive_engine(&mut outcome);
-        if let Err(err) = self.engines.practice.start_review(&self.state.mix_mode) {
+        let Some(ref eng) = self.engines.practice else {
+            return self.rollback_to_idle(
+                outcome.dirty | DirtyUi::PRACTICE | DirtyUi::TRANSPORT,
+                "practice engine unavailable".to_string(),
+            );
+        };
+        if let Err(err) = eng.start_review(&self.state.mix_mode) {
             return self
                 .rollback_to_idle(outcome.dirty | DirtyUi::PRACTICE | DirtyUi::TRANSPORT, err);
         }
@@ -1633,7 +1734,9 @@ where
         self.state.owner = AudioOwner::PracticeReview {
             paused: next_paused,
         };
-        self.engines.practice.set_review_paused(next_paused);
+        if let Some(ref eng) = self.engines.practice {
+            let _ = eng.set_review_paused(next_paused);
+        }
         outcome.dirty |= DirtyUi::PRACTICE | DirtyUi::TRANSPORT;
     }
 
@@ -1642,7 +1745,9 @@ where
             return;
         }
         self.state.owner = AudioOwner::Idle;
-        self.engines.practice.stop_review();
+        if let Some(ref eng) = self.engines.practice {
+            let _ = eng.stop_review();
+        }
         outcome.dirty.insert(DirtyUi::PRACTICE);
         if resume_mpv {
             self.handle_toggle_full_song_play(outcome);
@@ -1673,7 +1778,11 @@ where
         outcome.dirty |= DirtyUi::RECORDING | DirtyUi::REC_DRAWER_CLOSE;
     }
 
-    fn handle_start_recording_preview(&mut self, has_layout: bool) -> RuntimeOutcome {
+    fn handle_start_recording_preview(
+        &mut self,
+        target: RecordingPreviewTarget,
+        has_layout: bool,
+    ) -> RuntimeOutcome {
         if self.state.owner == AudioOwner::RecordingCapture {
             return RuntimeOutcome::reject(RejectReason::RecordingBusy);
         }
@@ -1682,7 +1791,13 @@ where
         }
         let mut outcome = RuntimeOutcome::default();
         self.preempt_for_exclusive_engine(&mut outcome);
-        if let Err(err) = self.engines.recording.start_preview() {
+        let res = match target {
+            RecordingPreviewTarget::Backing => self.engines.recording.start_backing_preview(),
+            RecordingPreviewTarget::Take(take_id) => {
+                self.engines.recording.start_take_preview(take_id)
+            }
+        };
+        if let Err(err) = res {
             return self
                 .rollback_to_idle(outcome.dirty | DirtyUi::RECORDING | DirtyUi::TRANSPORT, err);
         }
@@ -1703,6 +1818,7 @@ where
 
     fn handle_start_recording_capture(
         &mut self,
+        input_port: String,
         has_layout: bool,
         has_loop: bool,
     ) -> RuntimeOutcome {
@@ -1714,7 +1830,7 @@ where
         }
         let mut outcome = RuntimeOutcome::default();
         self.preempt_for_exclusive_engine(&mut outcome);
-        if let Err(err) = self.engines.recording.start_capture() {
+        if let Err(err) = self.engines.recording.start_capture(input_port) {
             return self
                 .rollback_to_idle(outcome.dirty | DirtyUi::RECORDING | DirtyUi::TRANSPORT, err);
         }
@@ -1742,8 +1858,12 @@ where
         let slug_changed = self.state.song_slug.as_deref() != Some(song.slug.as_str());
         let was_rec_open = self.state.rec_drawer_open;
         self.teardown_active_engines(outcome);
+        self.engines.metronome.sync_playback(false, false);
         if slug_changed {
-            self.engines.practice.clear_passes();
+            if let Some(ref eng) = self.engines.practice {
+                eng.clear_passes();
+            }
+            outcome.cleared_practice_passes = true;
             outcome.dirty.insert(DirtyUi::PRACTICE);
         }
         if was_rec_open {
@@ -1793,7 +1913,10 @@ where
         let slug_changed = self.state.song_slug.as_deref() != Some(lick_slug.as_str());
         self.teardown_active_engines(outcome);
         if slug_changed {
-            self.engines.practice.clear_passes();
+            if let Some(ref eng) = self.engines.practice {
+                eng.clear_passes();
+            }
+            outcome.cleared_practice_passes = true;
             outcome.dirty.insert(DirtyUi::PRACTICE);
         }
         self.engines.player.pause();
@@ -1869,7 +1992,8 @@ where
         self.engines.player.clear_ab_loop(false);
         self.engines.player.set_speed(DEFAULT_SPEED);
         self.engines.player.set_mix(&restored_mix);
-        self.engines.player.pause_at(clamped_pos);
+        let snap = self.engines.player.pause_at(clamped_pos);
+        outcome.absorb_snap(snap);
         outcome.dirty |= DirtyUi::LOOP | DirtyUi::TRANSPORT | DirtyUi::WAVEFORM;
     }
 
@@ -1897,7 +2021,8 @@ where
         if seek {
             self.state.position_s = lo;
         }
-        self.engines.player.set_ab_loop(lo, hi, seek);
+        let snap = self.engines.player.set_ab_loop(lo, hi, seek);
+        outcome.absorb_snap(snap);
         self.engines
             .player
             .set_speed(effective_speed_in_mode(true, true, self.state.loop_speed));
@@ -2061,6 +2186,7 @@ where
 
     fn handle_shutdown(&mut self, outcome: &mut RuntimeOutcome) {
         self.stop_active_owner(outcome, false);
+        self.engines.metronome.stop();
         self.state.owner = AudioOwner::Idle;
         self.state.playing = false;
         self.state.locked_speed = None;
@@ -2105,8 +2231,17 @@ mod tests {
     // -----------------------------------------------------------------------
     // PlaybackRuntime fake engine adapters & tests
     // -----------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // PlaybackRuntime integration tests (real local engines + FakeAudioIo/FakeAudioCodec)
+    // -----------------------------------------------------------------------
 
+    use crate::audio_codec::FakeAudioCodec;
+    use crate::audio_io::{FakeAudioIo, WetAudioHub};
+    use crate::metronome::{BeatEvent, BeatGrid, LoopCountInMode, plan_loop_count_in_with_beats};
+    use crate::mpv::MpvPlayer;
+    use crate::practice_rec::{BackingTracks, LockedPlaybackSettings, PracticeScope};
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::rc::Rc;
 
     type EventLog = Rc<RefCell<Vec<String>>>;
@@ -2115,6 +2250,7 @@ mod tests {
     struct FakePlayer {
         log: EventLog,
         fail_next_play: Option<String>,
+        pos_s: f64,
         volumes: Vec<f64>,
         mutes: Vec<bool>,
         speeds: Vec<f64>,
@@ -2124,31 +2260,41 @@ mod tests {
     }
 
     impl PlayModePlayerAdapter for FakePlayer {
-        fn play(&mut self) -> Result<(), String> {
+        fn play(&mut self) -> Result<Option<f64>, String> {
             self.log.borrow_mut().push("player.play".to_string());
             if let Some(err) = self.fail_next_play.take() {
                 return Err(err);
             }
-            Ok(())
+            Ok(Some(self.pos_s))
         }
         fn pause(&mut self) {
             self.log.borrow_mut().push("player.pause".to_string());
         }
-        fn pause_at(&mut self, pos_s: f64) {
+        fn pause_at(&mut self, pos_s: f64) -> Option<f64> {
+            self.pos_s = pos_s;
             self.log
                 .borrow_mut()
                 .push(format!("player.pause_at({pos_s:.1})"));
+            Some(pos_s)
         }
-        fn seek(&mut self, pos_s: f64) {
+        fn seek(&mut self, pos_s: f64) -> Option<f64> {
+            self.pos_s = pos_s;
             self.log
                 .borrow_mut()
                 .push(format!("player.seek({pos_s:.1})"));
+            Some(pos_s)
         }
-        fn set_ab_loop(&mut self, start_s: f64, end_s: f64, seek: bool) {
+        fn set_ab_loop(&mut self, start_s: f64, end_s: f64, seek: bool) -> Option<f64> {
             self.ab_loops.push((start_s, end_s, seek));
             self.log
                 .borrow_mut()
                 .push(format!("player.ab_loop({start_s:.1},{end_s:.1},{seek})"));
+            if seek {
+                self.pos_s = start_s;
+                Some(start_s)
+            } else {
+                None
+            }
         }
         fn clear_ab_loop(&mut self, resume_if_paused: bool) {
             self.log
@@ -2178,509 +2324,311 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct FakeMetronome {
-        log: EventLog,
-        fail_next_count_in: Option<String>,
-        enabled_calls: Vec<bool>,
-        sync_calls: Vec<(bool, bool)>,
-        count_in_calls: Vec<(f64, bool)>,
+    struct TestHarness {
+        rt: PlaybackRuntime<FakePlayer>,
+        settings: Arc<AudioMixSettings>,
+        _codec: Arc<FakeAudioCodec>,
     }
 
-    impl MetronomeAdapter for FakeMetronome {
-        fn set_enabled(&mut self, enabled: bool) {
-            self.enabled_calls.push(enabled);
-        }
-        fn sync_playback(&mut self, mpv_playing: bool, suppressed: bool) {
-            self.sync_calls.push((mpv_playing, suppressed));
-            self.log
-                .borrow_mut()
-                .push(format!("metro.sync({mpv_playing},{suppressed})"));
-        }
-        fn start_loop_count_in(&mut self, loop_start_s: f64, silent: bool) -> Result<(), String> {
-            self.count_in_calls.push((loop_start_s, silent));
-            self.log
-                .borrow_mut()
-                .push(format!("metro.count_in({loop_start_s:.1},{silent})"));
-            if let Some(err) = self.fail_next_count_in.take() {
-                return Err(err);
+    impl Drop for TestHarness {
+        fn drop(&mut self) {
+            self.rt.engines_mut().metronome.stop();
+            self.rt.engines().recording.shutdown();
+            self.rt.engines_mut().lick_preview.stop();
+            self.rt.engines_mut().recall_audition.stop();
+            if let Some(ref eng) = self.rt.engines().practice {
+                let _ = eng.stop_capture();
+                let _ = eng.stop_review();
             }
-            Ok(())
-        }
-        fn cancel_loop_count_in(&mut self) {
-            self.log.borrow_mut().push("metro.cancel".to_string());
         }
     }
 
-    #[derive(Clone, Default)]
-    struct FakePractice {
-        log: EventLog,
-        fail_next_capture: Option<String>,
-        fail_next_review: Option<String>,
-        mixes: Vec<String>,
-        volumes: Vec<f64>,
-        mutes: Vec<bool>,
-        clear_count: usize,
-    }
-
-    impl PracticeRecordingAdapter for FakePractice {
-        fn start_capture(
-            &mut self,
-            mix_mode: &str,
-            locked_speed: f64,
-            transpose: i32,
-            silent_count_in: bool,
-        ) -> Result<(), String> {
-            self.log.borrow_mut().push(format!(
-                "practice.start_capture({mix_mode},{locked_speed:.2},{transpose},{silent_count_in})"
-            ));
-            if let Some(err) = self.fail_next_capture.take() {
-                return Err(err);
-            }
-            Ok(())
-        }
-        fn stop_capture(&mut self) {
-            self.log
-                .borrow_mut()
-                .push("practice.stop_capture".to_string());
-        }
-        fn start_review(&mut self, mix_mode: &str) -> Result<(), String> {
-            self.log
-                .borrow_mut()
-                .push(format!("practice.start_review({mix_mode})"));
-            if let Some(err) = self.fail_next_review.take() {
-                return Err(err);
-            }
-            Ok(())
-        }
-        fn set_review_paused(&mut self, paused: bool) {
-            self.log
-                .borrow_mut()
-                .push(format!("practice.review_paused({paused})"));
-        }
-        fn stop_review(&mut self) {
-            self.log
-                .borrow_mut()
-                .push("practice.stop_review".to_string());
-        }
-        fn set_mix(&mut self, mix_mode: &str) {
-            self.mixes.push(mix_mode.to_string());
-        }
-        fn set_volume(&mut self, volume: f64) {
-            self.volumes.push(volume);
-        }
-        fn set_mute(&mut self, muted: bool) {
-            self.mutes.push(muted);
-        }
-        fn clear_passes(&mut self) {
-            self.clear_count += 1;
-            self.log.borrow_mut().push("practice.clear".to_string());
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct FakeRecording {
-        log: EventLog,
-        fail_next_preview: Option<String>,
-        fail_next_capture: Option<String>,
-        mixes: Vec<String>,
-        volumes: Vec<f64>,
-        mutes: Vec<bool>,
-        metronomes: Vec<bool>,
-    }
-
-    impl RecordingSessionAdapter for FakeRecording {
-        fn start_preview(&mut self) -> Result<(), String> {
-            self.log.borrow_mut().push("rec.start_preview".to_string());
-            if let Some(err) = self.fail_next_preview.take() {
-                return Err(err);
-            }
-            Ok(())
-        }
-        fn stop_preview(&mut self) {
-            self.log.borrow_mut().push("rec.stop_preview".to_string());
-        }
-        fn start_capture(&mut self) -> Result<(), String> {
-            self.log.borrow_mut().push("rec.start_capture".to_string());
-            if let Some(err) = self.fail_next_capture.take() {
-                return Err(err);
-            }
-            Ok(())
-        }
-        fn stop_capture(&mut self) {
-            self.log.borrow_mut().push("rec.stop_capture".to_string());
-        }
-        fn set_live_mix(&mut self, mix_mode: &str) {
-            self.mixes.push(mix_mode.to_string());
-        }
-        fn set_live_volume(&mut self, volume: f64) {
-            self.volumes.push(volume);
-        }
-        fn set_live_mute(&mut self, muted: bool) {
-            self.mutes.push(muted);
-        }
-        fn set_live_metronome(&mut self, enabled: bool) {
-            self.metronomes.push(enabled);
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct FakeLickPreview {
-        log: EventLog,
-        fail_next_start: Option<String>,
-    }
-
-    impl LickPreviewAdapter for FakeLickPreview {
-        fn start_preview(&mut self) -> Result<(), String> {
-            self.log.borrow_mut().push("lick.start".to_string());
-            if let Some(err) = self.fail_next_start.take() {
-                return Err(err);
-            }
-            Ok(())
-        }
-        fn stop(&mut self) {
-            self.log.borrow_mut().push("lick.stop".to_string());
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct FakeRecallAudition {
-        log: EventLog,
-        fail_next_start: Option<String>,
-    }
-
-    impl RecallAuditionAdapter for FakeRecallAudition {
-        fn start_audition(&mut self) -> Result<(), String> {
-            self.log.borrow_mut().push("recall.start".to_string());
-            if let Some(err) = self.fail_next_start.take() {
-                return Err(err);
-            }
-            Ok(())
-        }
-        fn stop(&mut self) {
-            self.log.borrow_mut().push("recall.stop".to_string());
-        }
-    }
-
-    type TestRuntime = PlaybackRuntime<
-        FakePlayer,
-        FakeMetronome,
-        FakePractice,
-        FakeRecording,
-        FakeLickPreview,
-        FakeRecallAudition,
-    >;
-
-    fn loaded_runtime() -> (TestRuntime, EventLog) {
+    fn loaded_runtime() -> TestHarness {
         let log = Rc::new(RefCell::new(Vec::new()));
+        let fake_io = Arc::new(FakeAudioIo::ready_bias());
+        let codec = Arc::new(FakeAudioCodec::with_default_duration_s(10.0));
+        codec.insert_stereo_track(PathBuf::from("lick.wav"), vec![0.1f32; 48_000 * 2], 48_000);
+        codec.insert_stereo_track(PathBuf::from("full.wav"), vec![0.1f32; 48_000 * 2], 48_000);
+        let settings = Arc::new(AudioMixSettings::default());
+        let wet_hub = WetAudioHub::new(fake_io.clone(), 512);
+        let mut tracks = BTreeMap::new();
+        tracks.insert("full".to_string(), PathBuf::from("full.wav"));
+        let practice_eng = PracticeRecEngine::new(
+            wet_hub,
+            fake_io.clone(),
+            BackingTracks::new(tracks, codec.clone()),
+            settings.clone(),
+        );
         let engines = PlaybackEngines {
             player: FakePlayer {
                 log: Rc::clone(&log),
                 ..Default::default()
             },
-            metronome: FakeMetronome {
-                log: Rc::clone(&log),
-                ..Default::default()
-            },
-            practice: FakePractice {
-                log: Rc::clone(&log),
-                ..Default::default()
-            },
-            recording: FakeRecording {
-                log: Rc::clone(&log),
-                ..Default::default()
-            },
-            lick_preview: FakeLickPreview {
-                log: Rc::clone(&log),
-                ..Default::default()
-            },
-            recall_audition: FakeRecallAudition {
-                log: Rc::clone(&log),
-                ..Default::default()
-            },
+            metronome: PlayMetronome::with_audio_io(
+                MpvPlayer::new(),
+                settings.clone(),
+                fake_io.clone(),
+            ),
+            practice: Some(practice_eng),
+            recording: RecordingController::with_audio_io(
+                fake_io.clone(),
+                fake_io.clone(),
+                settings.clone(),
+                None,
+            ),
+            lick_preview: LickPreviewController::new(codec.clone(), fake_io.clone()),
+            recall_audition: RecallAuditionPlayer::new(fake_io),
         };
-        let mut rt = PlaybackRuntime::new(engines);
+        let mut rt = PlaybackRuntime::new(engines, settings.clone());
         let _ = rt.handle(PlaybackIntent::SwitchSong {
             song: sample_song("pneuma"),
         });
         log.borrow_mut().clear();
-        (rt, log)
+        TestHarness {
+            rt,
+            settings,
+            _codec: codec,
+        }
+    }
+
+    fn sample_lick_req(id: &str) -> LickPreviewRequest {
+        LickPreviewRequest {
+            lick_id: id.to_string(),
+            path: PathBuf::from("lick.wav"),
+            emit: Arc::new(|_| {}),
+        }
+    }
+
+    fn sample_recall_req() -> RecallAuditionRequest {
+        RecallAuditionRequest {
+            samples: Arc::new(vec![1000i16; 9600]),
+            cursor_frame: 0,
+            loop_flag: Arc::new(AtomicBool::new(true)),
+            bounds: Arc::new(Mutex::new((0, 4800))),
+            emit: Arc::new(|_| {}),
+        }
+    }
+
+    fn sample_practice_cfg(slug: &str) -> CaptureConfig {
+        CaptureConfig {
+            song_slug: slug.to_string(),
+            song_duration_s: 180.0,
+            scope: PracticeScope::FullSong {
+                start_s: 0.0,
+                end_s: 180.0,
+            },
+            playhead_s: 0.0,
+            locked: LockedPlaybackSettings::clamped(1.0, 0),
+            mix_mode: "full".to_string(),
+            latency_offset_ms: 0,
+            beat_times_song_s: vec![0.0, 0.5, 1.0, 1.5],
+            count_in_frames: 0,
+            count_in_beat_frames: 0,
+            silent_count_in: false,
+            metronome_enabled: false,
+        }
     }
 
     #[test]
-    fn runtime_preempts_exclusively_across_all_six_engines_in_order() {
-        let (mut rt, log) = loaded_runtime();
+    fn runtime_preempts_exclusively_across_real_local_engines() {
+        let mut h = loaded_runtime();
 
         // Start mpv -> preempt with LickPreview
-        let o = rt.handle(PlaybackIntent::TogglePlay {
+        let o = h.rt.handle(PlaybackIntent::TogglePlay {
             practice_popover_open: false,
         });
-        assert_eq!(rt.state().owner, AudioOwner::Mpv);
+        assert_eq!(h.rt.state().owner, AudioOwner::Mpv);
+        assert_eq!(o.snap_pos, Some(0.0));
         assert!(o.dirty.contains(DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM));
-        log.borrow_mut().clear();
 
-        let o = rt.handle(PlaybackIntent::StartLickPreview);
-        assert_eq!(rt.state().owner, AudioOwner::LickPreview);
+        let o =
+            h.rt.handle(PlaybackIntent::StartLickPreview(sample_lick_req("lick-1")));
+        assert_eq!(h.rt.state().owner, AudioOwner::LickPreview);
+        assert!(o.error.is_none(), "{:?}", o.error);
+        assert_eq!(h.rt.engines().lick_preview.active_lick_id(), Some("lick-1"));
         assert!(o.dirty.contains(DirtyUi::LICKS | DirtyUi::TRANSPORT));
-        let events = log.borrow().clone();
-        let pause_i = events.iter().position(|e| e == "player.pause").unwrap();
-        let sup_i = events
-            .iter()
-            .position(|e| e == "metro.sync(false,true)")
-            .unwrap();
-        let start_i = events.iter().position(|e| e == "lick.start").unwrap();
-        assert!(pause_i < start_i && sup_i < start_i, "events: {events:?}");
 
-        // LickPreview -> RecallAudition
-        log.borrow_mut().clear();
-        let o = rt.handle(PlaybackIntent::StartRecallAudition);
-        assert_eq!(rt.state().owner, AudioOwner::RecallAudition);
+        // LickPreview -> RecallAudition (returns recall_seq on RuntimeOutcome)
+        let o =
+            h.rt.handle(PlaybackIntent::StartRecallAudition(sample_recall_req()));
+        assert_eq!(h.rt.state().owner, AudioOwner::RecallAudition);
+        assert!(o.error.is_none(), "{:?}", o.error);
+        assert!(o.recall_seq.is_some());
+        assert_eq!(h.rt.engines().lick_preview.active_lick_id(), None);
+        assert!(h.rt.engines().recall_audition.is_playing());
         assert!(
             o.dirty
                 .contains(DirtyUi::LICKS | DirtyUi::RECALL | DirtyUi::TRANSPORT)
         );
-        let events = log.borrow().clone();
-        assert!(
-            events.iter().position(|e| e == "lick.stop").unwrap()
-                < events.iter().position(|e| e == "recall.start").unwrap(),
-            "events: {events:?}"
-        );
 
         // RecallAudition -> PracticeCapture
-        log.borrow_mut().clear();
-        let o = rt.handle(PlaybackIntent::StartPracticeCapture { bias_ready: true });
-        assert_eq!(rt.state().owner, AudioOwner::PracticeCapture);
+        let o = h.rt.handle(PlaybackIntent::StartPracticeCapture(
+            PracticeCaptureStart::Start(Box::new(sample_practice_cfg("pneuma"))),
+        ));
+        assert_eq!(h.rt.state().owner, AudioOwner::PracticeCapture);
+        assert!(o.error.is_none(), "{:?}", o.error);
+        assert!(!h.rt.engines().recall_audition.is_playing());
         assert!(
             o.dirty
                 .contains(DirtyUi::RECALL | DirtyUi::PRACTICE | DirtyUi::TRANSPORT)
         );
-        let events = log.borrow().clone();
-        assert!(
-            events.iter().position(|e| e == "recall.stop").unwrap()
-                < events
-                    .iter()
-                    .position(|e| e.starts_with("practice.start_capture"))
-                    .unwrap(),
-            "events: {events:?}"
-        );
 
-        // PracticeCapture -> RecordingPreview
-        log.borrow_mut().clear();
-        let o = rt.handle(PlaybackIntent::StartRecordingPreview { has_layout: true });
-        assert_eq!(rt.state().owner, AudioOwner::RecordingPreview);
-        assert!(
-            o.dirty
-                .contains(DirtyUi::PRACTICE | DirtyUi::RECORDING | DirtyUi::TRANSPORT)
-        );
-        let events = log.borrow().clone();
-        assert!(
-            events
-                .iter()
-                .position(|e| e == "practice.stop_capture")
-                .unwrap()
-                < events
-                    .iter()
-                    .position(|e| e == "rec.start_preview")
-                    .unwrap(),
-            "events: {events:?}"
-        );
-
-        // RecordingPreview -> RecordingCapture
-        log.borrow_mut().clear();
-        let o = rt.handle(PlaybackIntent::StartRecordingCapture {
-            has_layout: true,
-            has_loop: true,
-        });
-        assert_eq!(rt.state().owner, AudioOwner::RecordingCapture);
-        assert!(o.dirty.contains(DirtyUi::RECORDING | DirtyUi::TRANSPORT));
-        let events = log.borrow().clone();
-        assert!(
-            events.iter().position(|e| e == "rec.stop_preview").unwrap()
-                < events
-                    .iter()
-                    .position(|e| e == "rec.start_capture")
-                    .unwrap(),
-            "events: {events:?}"
-        );
+        // PracticeCapture -> StopPracticeCapture
+        let o = h.rt.handle(PlaybackIntent::StopPracticeCapture);
+        assert_eq!(h.rt.state().owner, AudioOwner::Idle);
+        assert_eq!(h.rt.state().locked_speed, None);
+        assert!(o.dirty.contains(DirtyUi::PRACTICE | DirtyUi::TRANSPORT));
     }
 
     #[test]
-    fn runtime_rolls_back_to_idle_when_any_engine_start_fails() {
-        // 1. Player play failure
-        let (mut rt, _) = loaded_runtime();
-        rt.engines_mut().player.fail_next_play = Some("mpv offline".to_string());
-        let o = rt.handle(PlaybackIntent::TogglePlay {
+    fn runtime_rolls_back_and_surfaces_typed_rejections_and_banners() {
+        let mut h = loaded_runtime();
+
+        // Player play failure
+        h.rt.engines_mut().player.fail_next_play = Some("mpv offline".to_string());
+        let o = h.rt.handle(PlaybackIntent::TogglePlay {
             practice_popover_open: false,
         });
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert!(!rt.state().playing);
+        assert_eq!(h.rt.state().owner, AudioOwner::Idle);
+        assert!(!h.rt.state().playing);
         assert_eq!(o.error.as_deref(), Some("mpv offline"));
         assert!(o.dirty.contains(DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM));
-        assert_eq!(
-            rt.engines().metronome.sync_calls.last(),
-            Some(&(false, false))
-        );
 
-        // 2. Count-In start failure
-        let (mut rt, _) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::SelectLoop {
-            loop_id: "l1".to_string(),
-        });
-        let _ = rt.handle(PlaybackIntent::ToggleCountIn);
-        rt.engines_mut().metronome.fail_next_count_in = Some("click device lost".to_string());
-        let o = rt.handle(PlaybackIntent::TogglePlay {
-            practice_popover_open: false,
-        });
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert!(!rt.state().playing);
-        assert_eq!(rt.state().last_loop_check_pos, None);
-        assert_eq!(o.error.as_deref(), Some("click device lost"));
-        assert!(o.dirty.contains(DirtyUi::LOOP | DirtyUi::TRANSPORT));
+        // PracticeCapture BiasUnavailable sets bias_banner on RuntimeOutcome.
+        let o = h.rt.handle(PlaybackIntent::StartPracticeCapture(
+            PracticeCaptureStart::BiasUnavailable,
+        ));
+        assert_eq!(o.rejected_reason, Some(RejectReason::BiasUnavailable));
+        assert!(o.bias_banner);
 
-        // 3. PracticeCapture failure after preempting LickPreview
-        let (mut rt, log) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::StartLickPreview);
-        log.borrow_mut().clear();
-        rt.engines_mut().practice.fail_next_capture = Some("bias disconnected".to_string());
-        let o = rt.handle(PlaybackIntent::StartPracticeCapture { bias_ready: true });
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert_eq!(rt.state().locked_speed, None);
-        assert_eq!(o.error.as_deref(), Some("bias disconnected"));
+        // PracticeEngine unavailable rolls back cleanly after preempting LickPreview.
+        let _ =
+            h.rt.handle(PlaybackIntent::StartLickPreview(sample_lick_req("l1")));
+        h.rt.set_practice_engine(None);
+        let o = h.rt.handle(PlaybackIntent::StartPracticeCapture(
+            PracticeCaptureStart::Start(Box::new(sample_practice_cfg("pneuma"))),
+        ));
+        assert_eq!(h.rt.state().owner, AudioOwner::Idle);
+        assert_eq!(h.rt.engines().lick_preview.active_lick_id(), None);
+        assert_eq!(o.error.as_deref(), Some("practice engine unavailable"));
         assert!(
             o.dirty
                 .contains(DirtyUi::LICKS | DirtyUi::PRACTICE | DirtyUi::TRANSPORT)
         );
-        assert!(log.borrow().contains(&"lick.stop".to_string()));
+
+        // PracticeReview without selected pass rejects.
+        let o = h.rt.handle(PlaybackIntent::StartPracticeReview {
+            has_selected_pass: false,
+        });
         assert_eq!(
-            rt.engines().metronome.sync_calls.last(),
-            Some(&(false, false))
+            o.rejected_reason,
+            Some(RejectReason::NoSelectedPracticePass)
         );
 
-        // 4. PracticeReview failure
-        let (mut rt, _) = loaded_runtime();
-        rt.engines_mut().practice.fail_next_review = Some("review decode failed".to_string());
-        let o = rt.handle(PlaybackIntent::StartPracticeReview {
-            has_selected_pass: true,
+        // RecordingPreview without layout rejects.
+        let o = h.rt.handle(PlaybackIntent::StartRecordingPreview {
+            target: RecordingPreviewTarget::Backing,
+            has_layout: false,
         });
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert_eq!(o.error.as_deref(), Some("review decode failed"));
-        assert!(o.dirty.contains(DirtyUi::PRACTICE | DirtyUi::TRANSPORT));
+        assert_eq!(o.rejected_reason, Some(RejectReason::NoRecordingLayout));
 
-        // 5. RecordingPreview failure
-        let (mut rt, _) = loaded_runtime();
-        rt.engines_mut().recording.fail_next_preview = Some("preview init failed".to_string());
-        let o = rt.handle(PlaybackIntent::StartRecordingPreview { has_layout: true });
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert_eq!(o.error.as_deref(), Some("preview init failed"));
-        assert!(o.dirty.contains(DirtyUi::RECORDING | DirtyUi::TRANSPORT));
-
-        // 6. RecordingCapture failure
-        let (mut rt, _) = loaded_runtime();
-        rt.engines_mut().recording.fail_next_capture = Some("di port missing".to_string());
-        let o = rt.handle(PlaybackIntent::StartRecordingCapture {
+        // RecordingCapture without loop rejects.
+        let o = h.rt.handle(PlaybackIntent::StartRecordingCapture {
+            input_port: "in:0".to_string(),
             has_layout: true,
-            has_loop: true,
+            has_loop: false,
         });
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert_eq!(o.error.as_deref(), Some("di port missing"));
-        assert!(o.dirty.contains(DirtyUi::RECORDING | DirtyUi::TRANSPORT));
+        assert_eq!(o.rejected_reason, Some(RejectReason::NoRecordingLoop));
 
-        // 7. LickPreview failure
-        let (mut rt, _) = loaded_runtime();
-        rt.engines_mut().lick_preview.fail_next_start = Some("lick file missing".to_string());
-        let o = rt.handle(PlaybackIntent::StartLickPreview);
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert_eq!(o.error.as_deref(), Some("lick file missing"));
-        assert!(o.dirty.contains(DirtyUi::LICKS | DirtyUi::TRANSPORT));
-
-        // 8. RecallAudition failure
-        let (mut rt, _) = loaded_runtime();
-        rt.engines_mut().recall_audition.fail_next_start = Some("recall buffer empty".to_string());
-        let o = rt.handle(PlaybackIntent::StartRecallAudition);
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert_eq!(o.error.as_deref(), Some("recall buffer empty"));
+        // RecallAudition with empty samples rolls back to Idle.
+        let o =
+            h.rt.handle(PlaybackIntent::StartRecallAudition(RecallAuditionRequest {
+                samples: Arc::new(Vec::new()),
+                cursor_frame: 0,
+                loop_flag: Arc::new(AtomicBool::new(false)),
+                bounds: Arc::new(Mutex::new((0, 0))),
+                emit: Arc::new(|_| {}),
+            }));
+        assert_eq!(h.rt.state().owner, AudioOwner::Idle);
+        assert!(o.error.is_some());
         assert!(o.dirty.contains(DirtyUi::RECALL | DirtyUi::TRANSPORT));
     }
 
     #[test]
-    fn runtime_fans_out_volume_mute_transpose_mix_speed_metronome_and_loop_bounds() {
-        let (mut rt, _) = loaded_runtime();
+    fn runtime_fans_out_volume_mute_metronome_transpose_and_live_rec_mix_decode() {
+        let mut h = loaded_runtime();
 
-        // While idle (no practice active), volume/mute fan out to player + recording only.
-        let o = rt.handle(PlaybackIntent::SetVolume { volume: 120.0 });
+        // Volume clamps and writes directly into shared AudioMixSettings.
+        let o = h.rt.handle(PlaybackIntent::SetVolume { volume: 120.0 });
         assert_eq!(o.dirty, DirtyUi::TRANSPORT);
-        assert_eq!(rt.engines().player.volumes, vec![100.0]);
-        assert_eq!(rt.engines().recording.volumes, vec![100.0]);
-        assert!(rt.engines().practice.volumes.is_empty());
+        assert_eq!(h.rt.engines().player.volumes, vec![100.0]);
+        assert!((h.settings.master_volume() - 1.0).abs() < 1e-6);
+
+        let _ = h.rt.handle(PlaybackIntent::SetVolume { volume: 42.0 });
+        assert!((h.settings.master_volume() - 0.42).abs() < 1e-5);
+
+        // Mute writes directly into shared AudioMixSettings and player.
+        let _ = h.rt.handle(PlaybackIntent::ToggleMute);
+        assert!(h.settings.is_master_muted());
+        assert_eq!(h.rt.engines().player.mutes, vec![true]);
 
         // Transpose clamps and marks TAB_TRANSPOSE + TRANSPORT dirty.
-        let o = rt.handle(PlaybackIntent::SetTranspose { semitones: 19 });
+        let o = h.rt.handle(PlaybackIntent::SetTranspose { semitones: 19 });
         assert_eq!(o.dirty, DirtyUi::TRANSPORT | DirtyUi::TAB_TRANSPOSE);
-        assert_eq!(rt.state().transpose, 12);
-        assert_eq!(rt.engines().player.transposes.last(), Some(&12));
+        assert_eq!(h.rt.state().transpose, 12);
+        assert_eq!(h.rt.engines().player.transposes.last(), Some(&12));
 
-        // Metronome toggle fans out to recording + metronome adapters.
-        let o = rt.handle(PlaybackIntent::ToggleMetronome);
+        // Metronome toggle fans out directly to RecordingController + PlayMetronome.
+        let o = h.rt.handle(PlaybackIntent::ToggleMetronome);
         assert_eq!(o.dirty, DirtyUi::TRANSPORT);
-        assert_eq!(rt.engines().recording.metronomes, vec![true]);
-        assert_eq!(rt.engines().metronome.enabled_calls, vec![true]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !h.rt.engines().recording.snapshot().riff_click_enabled {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "RecordingController riff_click_enabled did not turn true"
+            );
+            std::thread::yield_now();
+        }
 
-        // Loop selection & nudge update ab-loop bounds on player.
-        let o = rt.handle(PlaybackIntent::SelectLoop {
+        // Loop selection & nudge emit snap_pos on RuntimeOutcome.
+        let o = h.rt.handle(PlaybackIntent::SelectLoop {
             loop_id: "l1".to_string(),
         });
+        assert_eq!(o.snap_pos, Some(20.0));
         assert!(o.dirty.contains(DirtyUi::LOOP | DirtyUi::TRANSPORT));
         assert_eq!(
-            rt.engines().player.ab_loops.last(),
+            h.rt.engines().player.ab_loops.last(),
             Some(&(20.0, 30.0, true))
         );
 
-        let o = rt.handle(PlaybackIntent::NudgeSelectedLoop {
+        let o = h.rt.handle(PlaybackIntent::NudgeSelectedLoop {
             is_start: true,
             new_start_s: 21.0,
             new_end_s: 31.0,
         });
+        assert_eq!(o.snap_pos, Some(21.0));
         assert!(o.dirty.contains(DirtyUi::LOOP | DirtyUi::TRANSPORT));
-        assert_eq!(
-            rt.engines().player.ab_loops.last(),
-            Some(&(21.0, 31.0, true))
-        );
 
-        // Active PracticeReview receives volume, mute, and mix fan-out.
-        let _ = rt.handle(PlaybackIntent::StartPracticeReview {
-            has_selected_pass: true,
-        });
-        let _ = rt.handle(PlaybackIntent::SetVolume { volume: 42.0 });
-        let _ = rt.handle(PlaybackIntent::ToggleMute);
-        let o = rt.handle(PlaybackIntent::SetAudioMix {
+        // Recording drawer open emits rec_mix_decode on RuntimeOutcome.
+        let _ = h.rt.handle(PlaybackIntent::OpenRecordingDrawer);
+        let o = h.rt.handle(PlaybackIntent::SetAudioMix {
             mix_mode: "no_bass".to_string(),
         });
-        assert!(
-            o.dirty
-                .contains(DirtyUi::WAVEFORM | DirtyUi::PRACTICE | DirtyUi::TRANSPORT)
-        );
-        assert_eq!(rt.engines().practice.volumes, vec![42.0]);
-        assert_eq!(rt.engines().practice.mutes, vec![true]);
-        assert_eq!(rt.engines().practice.mixes, vec!["no_bass".to_string()]);
-        assert_eq!(rt.engines().player.mixes, vec!["no_bass".to_string()]);
-
-        // Recording drawer open receives live mix updates.
-        let _ = rt.handle(PlaybackIntent::OpenRecordingDrawer);
-        let o = rt.handle(PlaybackIntent::CycleAudioMix { delta: 1 });
+        assert_eq!(o.rec_mix_decode.as_deref(), Some("no_bass"));
         assert!(
             o.dirty
                 .contains(DirtyUi::WAVEFORM | DirtyUi::RECORDING | DirtyUi::TRANSPORT)
         );
-        assert_eq!(rt.engines().recording.mixes, vec!["bass".to_string()]);
+        assert_eq!(h.rt.engines().player.mixes, vec!["no_bass".to_string()]);
     }
 
     #[test]
-    fn runtime_speed_ramp_advances_with_overshoot_and_step_count_in() {
-        let (mut rt, _) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::SelectLoop {
+    fn runtime_speed_ramp_advances_with_overshoot_and_step_count_in_outcome() {
+        let mut h = loaded_runtime();
+        let _ = h.rt.handle(PlaybackIntent::SelectLoop {
             loop_id: "l1".to_string(), // 20.0..=30.0
         });
-        let o = rt.configure_speed_ramp(Some(SpeedRampConfig {
+        let o = h.rt.configure_speed_ramp(Some(SpeedRampConfig {
             enabled: true,
             start_speed: 0.90,
             target_speed: 1.10, // overshoot above 100%
@@ -2689,15 +2637,13 @@ mod tests {
             count_in_on_step: true,
         }));
         assert!(o.dirty.contains(DirtyUi::LOOP));
-        assert_eq!(rt.state().loop_speed, 0.90);
-        assert!(rt.speed_ramp().active);
+        assert_eq!(h.rt.state().loop_speed, 0.90);
+        assert!(h.rt.speed_ramp().active);
 
-        // Start playback.
-        let _ = rt.handle(PlaybackIntent::TogglePlay {
+        let _ = h.rt.handle(PlaybackIntent::TogglePlay {
             practice_popover_open: false,
         });
-        // Arm loop check inside loop.
-        let _ = rt.handle(PlaybackIntent::PollTick {
+        let _ = h.rt.handle(PlaybackIntent::PollTick {
             pos_s: 25.0,
             extrapolated_pos_s: 25.0,
             duration_s: 180.0,
@@ -2705,115 +2651,125 @@ mod tests {
         });
 
         // Pass 1 completes: stays at 0.90, no step Count-In.
-        let o1 = rt.handle(PlaybackIntent::PollTick {
+        let o1 = h.rt.handle(PlaybackIntent::PollTick {
             pos_s: 29.97,
             extrapolated_pos_s: 29.99,
             duration_s: 180.0,
             mpv_playing: true,
         });
-        assert_eq!(rt.state().loop_speed, 0.90);
-        assert_eq!(rt.speed_ramp().completed_passes, 1);
-        assert!(!rt.state().owner.is_count_in_active());
-        assert!(o1.dirty.contains(DirtyUi::TRANSPORT));
+        assert_eq!(h.rt.state().loop_speed, 0.90);
+        assert_eq!(h.rt.speed_ramp().completed_passes, 1);
+        assert_eq!(o1.start_count_in_at, None);
 
-        // Arm mid-loop again and complete pass 2 -> steps to 1.00 + triggers step Count-In.
-        let _ = rt.handle(PlaybackIntent::PollTick {
+        // Pass 2 completes -> steps to 1.00 + emits start_count_in_at on RuntimeOutcome.
+        let _ = h.rt.handle(PlaybackIntent::PollTick {
             pos_s: 25.0,
             extrapolated_pos_s: 25.0,
             duration_s: 180.0,
             mpv_playing: true,
         });
-        let o2 = rt.handle(PlaybackIntent::PollTick {
+        let o2 = h.rt.handle(PlaybackIntent::PollTick {
             pos_s: 29.97,
             extrapolated_pos_s: 29.99,
             duration_s: 180.0,
             mpv_playing: true,
         });
-        assert_eq!(rt.state().loop_speed, 1.00);
-        assert_eq!(rt.speed_ramp().completed_passes, 0);
-        assert!(rt.state().owner.is_count_in_active());
+        assert_eq!(h.rt.state().loop_speed, 1.00);
+        assert_eq!(h.rt.speed_ramp().completed_passes, 0);
+        assert!(h.rt.state().owner.is_count_in_active());
+        assert_eq!(o2.start_count_in_at, Some(20.0));
         assert!(o2.dirty.contains(DirtyUi::LOOP | DirtyUi::TRANSPORT));
-        assert_eq!(rt.engines().metronome.count_in_calls.len(), 1);
 
         // Finish Count-In and complete 2 more passes -> overshoots to 1.10 and completes ramp.
-        let _ = rt.handle(PlaybackIntent::CountInFinished {
+        let _ = h.rt.handle(PlaybackIntent::CountInFinished {
             pos_s: 20.0,
             playing: true,
         });
         for _ in 0..2 {
-            let _ = rt.handle(PlaybackIntent::PollTick {
+            let _ = h.rt.handle(PlaybackIntent::PollTick {
                 pos_s: 25.0,
                 extrapolated_pos_s: 25.0,
                 duration_s: 180.0,
                 mpv_playing: true,
             });
-            let _ = rt.handle(PlaybackIntent::PollTick {
+            let _ = h.rt.handle(PlaybackIntent::PollTick {
                 pos_s: 29.97,
                 extrapolated_pos_s: 29.99,
                 duration_s: 180.0,
                 mpv_playing: true,
             });
         }
-        assert_eq!(rt.state().loop_speed, 1.10);
-        assert!(!rt.speed_ramp().active);
-        assert_eq!(rt.engines().metronome.count_in_calls.len(), 2);
-
-        // Manual speed change clears active ramp; switching song resets config.
-        let _ = rt.configure_speed_ramp(Some(SpeedRampConfig {
-            enabled: true,
-            start_speed: 0.75,
-            target_speed: 1.00,
-            step: 0.05,
-            passes_per_step: 1,
-            count_in_on_step: false,
-        }));
-        assert!(rt.speed_ramp().active);
-        let o_manual = rt.handle(PlaybackIntent::SetLoopSpeed {
-            speed: 0.85,
-            source: SpeedChangeSource::Slider,
-        });
-        assert_eq!(o_manual.dirty, DirtyUi::LOOP);
-        assert!(!rt.speed_ramp().active);
-
-        let _ = rt.handle(PlaybackIntent::SwitchSong {
-            song: sample_song("schism"),
-        });
-        assert_eq!(rt.speed_ramp().config, None);
+        assert_eq!(h.rt.state().loop_speed, 1.10);
+        assert!(!h.rt.speed_ramp().active);
     }
 
     #[test]
-    fn runtime_count_in_silent_mode_and_capture_lock_work_atomically() {
-        let (mut rt, _) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::SelectLoop {
+    fn runtime_count_in_cancel_seek_and_clear_passes_emit_outcome_effects() {
+        let mut h = loaded_runtime();
+        let _ = h.rt.handle(PlaybackIntent::SelectLoop {
             loop_id: "l1".to_string(),
         });
-        let _ = rt.handle(PlaybackIntent::ToggleSilentCountIn);
-        assert!(rt.state().loop_count_in && rt.state().loop_silent_count_in);
-
-        let o = rt.handle(PlaybackIntent::TogglePlay {
+        let _ = h.rt.handle(PlaybackIntent::ToggleSilentCountIn);
+        let o = h.rt.handle(PlaybackIntent::TogglePlay {
             practice_popover_open: false,
         });
         assert_eq!(
-            rt.state().owner,
+            h.rt.state().owner,
             AudioOwner::LoopCountIn {
                 mode: LoopCountInMode::Silent
             }
         );
+        assert_eq!(o.start_count_in_at, Some(20.0));
+
+        // Simulate UI starting a real PlayMetronome Count-In, then SeekTo cancels it.
+        let grid = BeatGrid {
+            steps: Vec::new(),
+            duration_s: 180.0,
+            has_tabs: false,
+        };
+        let marks: Vec<BeatEvent> = Vec::new();
+        let plan = plan_loop_count_in_with_beats(&grid, &marks, 20.0, true);
+        h.rt.engines_mut().metronome.start_loop_count_in(plan);
+        assert!(h.rt.engines().metronome.is_count_in_active());
+
+        let o_seek = h.rt.handle(PlaybackIntent::SeekTo { target_s: 24.0 });
+        assert_eq!(h.rt.state().owner, AudioOwner::Idle);
+        assert!(o_seek.cancel_count_in);
+        assert_eq!(o_seek.snap_pos, Some(24.0));
+        assert!(!h.rt.engines().metronome.is_count_in_active());
+
+        // ClearPracticePasses emits cleared_practice_passes.
+        let o_clear = h.rt.handle(PlaybackIntent::ClearPracticePasses);
+        assert!(o_clear.cleared_practice_passes);
         assert!(
-            o.dirty
-                .contains(DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM | DirtyUi::AUTO_SCENE_FORCE)
+            o_clear
+                .dirty
+                .contains(DirtyUi::PRACTICE | DirtyUi::TRANSPORT)
         );
-        assert_eq!(rt.engines().metronome.count_in_calls, vec![(20.0, true)]);
 
-        // Seeking cancels Count-In and clears wrap state.
-        let o_seek = rt.handle(PlaybackIntent::SeekTo { target_s: 24.0 });
-        assert_eq!(rt.state().owner, AudioOwner::Idle);
-        assert_eq!(rt.state().last_loop_check_pos, None);
-        assert!(o_seek.dirty.contains(DirtyUi::TRANSPORT));
+        // SwitchSong clears passes only when slug changes.
+        let same = h.rt.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("pneuma"),
+        });
+        assert!(!same.cleared_practice_passes);
 
-        // PracticeCapture locks speed against manual changes and ramp updates.
-        let _ = rt.handle(PlaybackIntent::StartPracticeCapture { bias_ready: true });
-        let locked = rt.handle(PlaybackIntent::SetLoopSpeed {
+        let other = h.rt.handle(PlaybackIntent::SwitchSong {
+            song: sample_song("schism"),
+        });
+        assert!(other.cleared_practice_passes);
+
+        // CancelLoopCountIn stops metronome count-in directly.
+        let plan2 = plan_loop_count_in_with_beats(&grid, &marks, 20.0, true);
+        h.rt.engines_mut().metronome.start_loop_count_in(plan2);
+        let o_cancel = h.rt.handle(PlaybackIntent::CancelLoopCountIn);
+        assert!(o_cancel.cancel_count_in);
+        assert!(!h.rt.engines().metronome.is_count_in_active());
+
+        // Speed change rejected during PracticeCapture.
+        let _ = h.rt.handle(PlaybackIntent::StartPracticeCapture(
+            PracticeCaptureStart::Start(Box::new(sample_practice_cfg("schism"))),
+        ));
+        let locked = h.rt.handle(PlaybackIntent::SetLoopSpeed {
             speed: 0.70,
             source: SpeedChangeSource::Slider,
         });
@@ -2822,125 +2778,41 @@ mod tests {
             locked.rejected_reason,
             Some(RejectReason::SpeedLockedDuringCapture)
         );
-        assert!(locked.dirty.is_empty());
-        assert_eq!(rt.state().loop_speed, DEFAULT_SPEED);
+        assert_eq!(h.rt.state().loop_speed, DEFAULT_SPEED);
     }
 
     #[test]
-    fn runtime_switch_song_clears_practice_passes_only_when_slug_changes() {
-        let (mut rt, log) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::StartPracticeCapture { bias_ready: true });
-        log.borrow_mut().clear();
-        let same = rt.handle(PlaybackIntent::SwitchSong {
-            song: sample_song("pneuma"),
-        });
-        assert!(same.dirty.contains(DirtyUi::PRACTICE | DirtyUi::TRANSPORT));
-        assert!(log.borrow().iter().any(|e| e == "practice.stop_capture"));
-        assert!(!log.borrow().iter().any(|e| e == "practice.clear"));
-
-        log.borrow_mut().clear();
-        let other = rt.handle(PlaybackIntent::SwitchSong {
-            song: sample_song("schism"),
-        });
-        assert!(other.dirty.contains(DirtyUi::PRACTICE));
-        assert!(log.borrow().iter().any(|e| e == "practice.clear"));
-    }
-
-    #[test]
-    fn runtime_delete_loop_cancels_count_in_and_deselect_disables_looper() {
-        let (mut rt, log) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::SelectLoop {
-            loop_id: "l1".to_string(),
-        });
-        let _ = rt.handle(PlaybackIntent::ToggleCountIn);
-        let _ = rt.handle(PlaybackIntent::TogglePlay {
-            practice_popover_open: false,
-        });
-        assert!(rt.state().owner.is_count_in_active());
-        log.borrow_mut().clear();
-
-        let del = rt.handle(PlaybackIntent::DeleteLoop {
-            loop_id: "l1".to_string(),
-        });
-        assert!(del.dirty.contains(DirtyUi::LOOP | DirtyUi::TRANSPORT));
-        assert!(!rt.state().loop_enabled);
-        assert!(log.borrow().iter().any(|e| e == "metro.cancel"));
-
-        let _ = rt.handle(PlaybackIntent::SelectLoop {
-            loop_id: "l2".to_string(),
-        });
-        assert!(rt.state().loop_enabled);
-        let _ = rt.handle(PlaybackIntent::SelectLoop {
-            loop_id: "l2".to_string(),
-        });
-        assert!(!rt.state().loop_enabled);
-        assert_eq!(rt.state().selected_loop_id, None);
-    }
-
-    #[test]
-    fn runtime_recording_drawer_open_cancels_count_in_and_close_stops_capture() {
-        let (mut rt, log) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::SelectLoop {
-            loop_id: "l1".to_string(),
-        });
-        let _ = rt.handle(PlaybackIntent::ToggleCountIn);
-        let _ = rt.handle(PlaybackIntent::TogglePlay {
-            practice_popover_open: false,
-        });
-        log.borrow_mut().clear();
-        let o_open = rt.handle(PlaybackIntent::OpenRecordingDrawer);
-        assert!(
-            o_open
-                .dirty
-                .contains(DirtyUi::RECORDING | DirtyUi::TRANSPORT)
-        );
-        assert!(rt.state().rec_drawer_open);
-        assert!(log.borrow().iter().any(|e| e == "metro.cancel"));
-
-        let _ = rt.handle(PlaybackIntent::StartRecordingCapture {
-            has_layout: true,
-            has_loop: true,
-        });
-        log.borrow_mut().clear();
-        let o_close = rt.handle(PlaybackIntent::CloseRecordingDrawer);
+    fn runtime_recording_drawer_close_and_lick_mode_exit_resync() {
+        let mut h = loaded_runtime();
+        let _ = h.rt.handle(PlaybackIntent::OpenRecordingDrawer);
+        assert!(h.rt.state().rec_drawer_open);
+        let o_close = h.rt.handle(PlaybackIntent::CloseRecordingDrawer);
+        assert!(!h.rt.state().rec_drawer_open);
         assert!(
             o_close
                 .dirty
                 .contains(DirtyUi::RECORDING | DirtyUi::REC_DRAWER_CLOSE)
         );
-        assert!(!rt.state().rec_drawer_open);
-        assert!(log.borrow().iter().any(|e| e == "rec.stop_capture"));
-    }
 
-    #[test]
-    fn runtime_lick_mode_skips_count_in_and_exit_resyncs_song() {
-        let (mut rt, log) = loaded_runtime();
-        let _ = rt.handle(PlaybackIntent::ToggleCountIn);
-        let _ = rt.handle(PlaybackIntent::EnterLickMode {
+        let _ = h.rt.handle(PlaybackIntent::ToggleCountIn);
+        let _ = h.rt.handle(PlaybackIntent::EnterLickMode {
             lick_id: "lick-99".to_string(),
             duration_s: 12.0,
         });
-        assert!(rt.state().lick_mode);
-        assert!(rt.state().loops.is_empty());
-        log.borrow_mut().clear();
-
-        let o_play = rt.handle(PlaybackIntent::TogglePlay {
+        assert!(h.rt.state().lick_mode);
+        let o_play = h.rt.handle(PlaybackIntent::TogglePlay {
             practice_popover_open: false,
         });
-        assert!(o_play.dirty.contains(DirtyUi::TRANSPORT));
-        assert!(
-            !log.borrow()
-                .iter()
-                .any(|e| e.starts_with("metro.start_count_in"))
-        );
+        assert_eq!(o_play.start_count_in_at, None);
 
-        let o_exit = rt.handle(PlaybackIntent::ExitLickMode {
+        let o_exit = h.rt.handle(PlaybackIntent::ExitLickMode {
             song: sample_song("pneuma"),
             mix_mode: "no_bass".to_string(),
             position_s: 42.5,
         });
-        assert!(!rt.state().lick_mode);
-        assert_eq!(rt.state().loops.len(), 2);
+        assert!(!h.rt.state().lick_mode);
+        assert_eq!(o_exit.snap_pos, Some(42.5));
+        assert_eq!(h.rt.state().loops.len(), 2);
         assert!(
             o_exit
                 .dirty

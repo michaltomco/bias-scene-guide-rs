@@ -72,33 +72,34 @@ pub fn run(
         crate::audio_io::CHUNK_FRAMES,
         rec_input_port_shared.clone(),
     );
-    let init_inst_profiles =
-        crate::instrument_detection::load_profiles(&crate::util::instrument_profiles_file_path());
     let (det_ch, det_tx) = MainThreadChannel::<crate::instrument_detector::DetectorEvent>::new();
     let (cal_ch, cal_tx) = MainThreadChannel::<crate::instrument_detector::CalibrationEvent>::new();
     let cal_emit: Arc<dyn Fn(crate::instrument_detector::CalibrationEvent) + Send + Sync> =
         Arc::new(move |ev| cal_tx.send(ev));
     let init_detector = crate::instrument_detector::InstrumentDetector::new(
         dry_di_hub.clone(),
+        Arc::new(crate::focusrite_control::SystemFocusriteControl::new()),
+        crate::util::instrument_profiles_file_path(),
         prefs.instrument_detection_enabled && !capture_mode,
-        init_inst_profiles.clone(),
+        prefs.focusrite_auto_inst_air,
+        prefs.rec_input_port.clone(),
         move |ev| det_tx.send(ev),
     );
-    let (fr_ch, fr_tx) = MainThreadChannel::<crate::focusrite_control::FocusriteSnapshot>::new();
-    let init_focusrite_worker = crate::focusrite_control::FocusriteWorker::new(move |snap| {
-        fr_tx.send(snap);
-    });
-    let focusrite_auto_flag = Arc::new(AtomicBool::new(prefs.focusrite_auto_inst_air));
     let tuner_suppress_unmute = Arc::new(AtomicBool::new(false));
     let (route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
-    let init_bias_route_worker = BiasRouteWorker::new(rec_input_port_shared.clone(), move |snap| {
-        route_tx.send(snap);
-    });
+    let init_bias_route_worker = BiasRouteWorker::with_adapter(
+        practice_audio_io.clone(),
+        rec_input_port_shared.clone(),
+        move |snap| {
+            route_tx.send(snap);
+        },
+    );
 
     let (inst_ch, inst_tx) = MainThreadChannel::<InstrumentAudioState>::new();
-    let init_inst_audio = InstrumentAudioWorker::new(move |st| {
-        inst_tx.send(st);
-    });
+    let init_inst_audio =
+        InstrumentAudioWorker::with_adapter(practice_audio_io.clone(), move |st| {
+            inst_tx.send(st);
+        });
 
     let (tl_wf_ch, tl_wf_tx) = MainThreadChannel::<TimelineWaveformResult>::new();
     let init_tl_wf_worker = TimelineWaveformWorker::new(move |res| {
@@ -207,15 +208,7 @@ pub fn run(
         last_preset_bass_uuid: prefs.last_preset_bass_uuid.clone(),
         last_preset_guitar_uuid: prefs.last_preset_guitar_uuid.clone(),
         inst_detect: {
-            let mut ui = InstrumentDetectionUi::new(
-                prefs.instrument_detection_enabled,
-                prefs.focusrite_auto_inst_air,
-                focusrite_auto_flag.clone(),
-                dry_di_hub.clone(),
-                init_inst_profiles,
-                init_detector,
-                init_focusrite_worker,
-            );
+            let mut ui = InstrumentDetectionUi::new(init_detector);
             ui.cal_emit = Some(cal_emit);
             ui
         },
@@ -258,6 +251,7 @@ pub fn run(
                 practice_audio_io.clone(),
             ),
             crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
+            audio_settings.clone(),
         ),
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io: practice_audio_io.clone(),
@@ -654,13 +648,16 @@ pub fn run(
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
-            a.play_metro_mut().stop();
             a.tuner_engine.stop();
             if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
                 && let InstrumentAudioState::Available { id, .. } =
-                    crate::instrument_audio::query_bias_audio()
+                    crate::audio_io::InstrumentAudio::query_bias_audio(a.practice_audio_io.as_ref())
             {
-                let _ = crate::instrument_audio::set_stream_mute(id, false);
+                let _ = crate::audio_io::InstrumentAudio::set_stream_mute(
+                    a.practice_audio_io.as_ref(),
+                    id,
+                    false,
+                );
             }
             a.stem_runner.cancel();
             let _ = a.dropdowns.close_overlay(OverlayId::SeparateAudioMixes);
@@ -827,11 +824,11 @@ pub fn run(
     let bias_output_sink_shared = app.borrow().bias_output_sink_shared.clone();
     let tuner_suppress_unmute = app.borrow().tuner_suppress_unmute.clone();
     let route_worker_for_watch = app.borrow().bias_route_worker.clone();
-    let fr_worker_for_hotplug = app.borrow().inst_detect.focusrite_worker.clone();
-    let port_for_hotplug = app.borrow().rec_input_port_shared.clone();
-    let fr_auto_flag_for_hotplug = app.borrow().inst_detect.focusrite_auto_flag.clone();
+    let det_for_hotplug = app.borrow().inst_detect.detector.clone();
     let is_capture_mode = capture_mode;
-    crate::bias_audio::start_bias_audio_route_watcher(
+    let audio_io_for_watch = app.borrow().practice_audio_io.clone();
+    crate::bias_audio::start_bias_audio_route_watcher_with_adapter(
+        audio_io_for_watch,
         rec_input_port_shared,
         bias_output_sink_shared,
         tuner_suppress_unmute,
@@ -842,16 +839,7 @@ pub fn run(
             if is_capture_mode {
                 return;
             }
-            let port = port_for_hotplug
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let ch = crate::focusrite_control::resolve_focusrite_channel(&port);
-            if fr_auto_flag_for_hotplug.load(Ordering::Acquire) {
-                fr_worker_for_hotplug.request_enforce(ch);
-            } else {
-                fr_worker_for_hotplug.request_refresh(ch);
-            }
+            det_for_hotplug.on_focusrite_hotplug();
         },
     );
 
@@ -862,10 +850,6 @@ pub fn run(
     let app_cal = app.clone();
     let cal_drain = cal_ch.attach(move |ev| {
         handle_calibration_event(&app_cal, ev);
-    });
-    let app_fr = app.clone();
-    let fr_drain = fr_ch.attach(move |snap| {
-        handle_focusrite_snapshot(&app_fr, snap);
     });
 
     let app_inst = app.clone();
@@ -943,7 +927,6 @@ pub fn run(
         inst_drain,
         det_drain,
         cal_drain,
-        fr_drain,
         tl_wf_drain,
         watch_drain,
     ]);
@@ -1063,12 +1046,7 @@ pub fn run(
             .instrument()
             .and_then(crate::instrument_detection::DetectedInstrument::from_str_lossy);
         a.inst_detect.detector.seed_effective_instrument(seeded);
-        let ch = a.inst_detect.active_channel(&a.rec_input_port);
-        if a.inst_detect.focusrite_auto_inst_air {
-            a.inst_detect.focusrite_worker.request_enforce(ch);
-        } else {
-            a.inst_detect.focusrite_worker.request_refresh(ch);
-        }
+        a.inst_detect.detector.on_focusrite_hotplug();
     }
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);
@@ -1203,22 +1181,30 @@ pub fn run(
             "instrument-detection" => {
                 {
                     let mut a = app.borrow_mut();
-                    a.inst_detect.enabled = true;
-                    a.inst_detect.focusrite_state =
-                        Some(crate::instrument_detection::FocusriteAlsaState {
-                            channel: 1,
-                            inst: true,
-                            air: true,
+                    a.inst_detect.capture_snapshot =
+                        Some(crate::instrument_detector::InstrumentDetectionSnapshot {
+                            enabled: true,
+                            focusrite_auto_inst_air: true,
+                            is_calibrated: true,
+                            take_counts: [1, 1, 1],
+                            state: crate::instrument_detection::DetectionState::Active {
+                                effective_instrument: Some(
+                                    crate::instrument_detection::DetectedInstrument::Bass,
+                                ),
+                                physical_state: crate::instrument_detection::PhysicalState::Bass,
+                                manual_override: false,
+                                pending_switch: None,
+                                alsa_mismatch: None,
+                            },
+                            focusrite_state: Some(
+                                crate::instrument_detection::FocusriteAlsaState {
+                                    channel: 1,
+                                    inst: true,
+                                    air: true,
+                                },
+                            ),
+                            focusrite_error: None,
                         });
-                    a.inst_detect.state = crate::instrument_detection::DetectionState::Active {
-                        effective_instrument: Some(
-                            crate::instrument_detection::DetectedInstrument::Bass,
-                        ),
-                        physical_state: crate::instrument_detection::PhysicalState::Bass,
-                        manual_override: false,
-                        pending_switch: None,
-                        alsa_mismatch: None,
-                    };
                 }
                 refresh_instrument_detection_ui(&app);
                 set_toolbar_dropdown_open(&app, OverlayId::InstrumentDetection, true);
@@ -1226,12 +1212,13 @@ pub fn run(
             "instrument-calibration" => {
                 {
                     let mut a = app.borrow_mut();
-                    a.inst_detect.focusrite_state =
-                        Some(crate::instrument_detection::FocusriteAlsaState {
-                            channel: 1,
-                            inst: true,
-                            air: true,
-                        });
+                    let mut snap = a.inst_detect.detector.snapshot();
+                    snap.focusrite_state = Some(crate::instrument_detection::FocusriteAlsaState {
+                        channel: 1,
+                        inst: true,
+                        air: true,
+                    });
+                    a.inst_detect.capture_snapshot = Some(snap);
                     a.inst_detect.cal_step = crate::instrument_detection::ProfileClass::Guitar;
                     a.inst_detect.cal_progress = 0.0;
                     a.inst_detect.cal_peak_dbfs = Some(-88.4);
