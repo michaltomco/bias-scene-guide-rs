@@ -71,6 +71,15 @@ class TestMsstRunnerHardening(unittest.TestCase):
         fake_utils.settings = fake_utils_settings
         fake_utils.model_utils = fake_utils_model_utils
 
+        fake_torch = types.SimpleNamespace(
+            cuda=types.SimpleNamespace(is_available=lambda: False),
+            backends=types.SimpleNamespace(cudnn=types.SimpleNamespace(benchmark=False)),
+            device=lambda device_str: types.SimpleNamespace(
+                type=str(device_str).split(":", 1)[0]
+            ),
+            load=mock.Mock(return_value={}),
+        )
+
         spec = msst_runner.MODEL_REGISTRY["mvsep_mega_53"]
         with (
             mock.patch.object(
@@ -78,7 +87,7 @@ class TestMsstRunnerHardening(unittest.TestCase):
                 "ensure_model_files",
                 return_value=(spec, Path("/fake/mega.yaml"), Path("/fake/mega.ckpt")),
             ),
-            mock.patch.object(msst_runner.torch, "load", return_value={}),
+            mock.patch.object(msst_runner, "torch", fake_torch),
             mock.patch.dict(
                 sys.modules,
                 {
@@ -92,6 +101,11 @@ class TestMsstRunnerHardening(unittest.TestCase):
             with runner as loaded:
                 self.assertEqual(loaded.config.inference.chunk_size, 220500)
                 self.assertEqual(loaded.config.inference.num_overlap, 4)
+                fake_torch.load.assert_called_once_with(
+                    str(Path("/fake/mega.ckpt")),
+                    weights_only=False,
+                    map_location="cpu",
+                )
 
 
 if __name__ == "__main__":
