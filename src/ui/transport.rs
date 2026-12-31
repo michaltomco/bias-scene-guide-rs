@@ -91,9 +91,6 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
     if dirty.contains(DirtyUi::PRACTICE) {
         refresh_practice_ui(a);
     }
-    if dirty.contains(DirtyUi::RECORDING) {
-        refresh_rec_controls(a);
-    }
     if dirty.contains(DirtyUi::TRANSPORT) {
         refresh_count_in_badge(a);
         refresh_player_widgets(a);
@@ -112,23 +109,27 @@ pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: Deferred
     if dirty.contains(DirtyUi::LICKS) {
         rebuild_lick_rows(app);
     }
+    if dirty.contains(DirtyUi::RECORDING) {
+        refresh_rec_controls_app(app);
+    }
     if dirty.contains(DirtyUi::RECALL) {
         refresh_recall_ui(&app.borrow());
     }
     if dirty.contains(DirtyUi::REC_DRAWER_CLOSE) {
-        let close_plans = {
+        let (drawer, close_plans) = {
             let mut a = app.borrow_mut();
             a.rec_anim_active = false;
             let p1 = a.dropdowns.close_overlay(OverlayId::RecTabParts);
             let p2 = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
-            if let Some(d) = a.shell.as_ref().map(|_s| &_s.recording.drawer) {
-                d.set_visible(false);
-            }
-            refresh_rec_btn(&a);
-            (p1, p2)
+            let drawer = a.shell.as_ref().map(|_s| _s.recording.drawer.clone());
+            (drawer, (p1, p2))
         };
         execute_dropdown_plan(app, close_plans.0);
         execute_dropdown_plan(app, close_plans.1);
+        if let Some(d) = drawer {
+            d.set_visible(false);
+        }
+        refresh_rec_btn_app(app);
         update_window_geometry(app);
     }
     if let Some(mix_mode) = deferred.rec_mix_decode {
