@@ -34,10 +34,7 @@ use edit_drawer::*;
 use instrument_detection::*;
 use licks::*;
 use looper::*;
-use playback_adapters::{
-    AppPlaybackRuntime, PendingLickPreview, PendingRecallAudition, RecPreviewTarget,
-    new_app_playback_runtime,
-};
+use playback_adapters::{AppPlaybackRuntime, new_app_playback_runtime};
 use playlists_tab::*;
 use practice_rec::*;
 use recall::*;
@@ -926,27 +923,27 @@ impl App {
     }
 
     pub(super) fn play_metro(&self) -> &PlayMetronome {
-        self.playback.engines().metronome.inner()
+        &self.playback.engines().metronome
     }
 
     pub(super) fn play_metro_mut(&mut self) -> &mut PlayMetronome {
-        self.playback.engines_mut().metronome.inner_mut()
+        &mut self.playback.engines_mut().metronome
     }
 
     pub(super) fn practice_engine(&self) -> Option<&crate::practice_rec::PracticeRecEngine> {
-        self.playback.engines().practice.inner()
+        self.playback.engines().practice.as_ref()
     }
 
     pub(super) fn rec_controller(&self) -> &RecordingController {
-        self.playback.engines().recording.inner()
+        &self.playback.engines().recording
     }
 
     pub(super) fn lick_preview(&self) -> &crate::lick_library::LickPreviewController {
-        self.playback.engines().lick_preview.inner()
+        &self.playback.engines().lick_preview
     }
 
     pub(super) fn recall_audition(&self) -> &crate::recall_buffer::RecallAuditionPlayer {
-        self.playback.engines().recall_audition.inner()
+        &self.playback.engines().recall_audition
     }
 
     pub(super) fn saved_loops(&self) -> &[SavedLoop] {

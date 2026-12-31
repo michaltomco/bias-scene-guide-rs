@@ -179,11 +179,8 @@ pub(super) fn stop_count_in_ui_timer(a: &mut App) {
 }
 
 pub(super) fn cancel_loop_count_in(a: &mut App) {
-    let cancelled = a.play_metro_mut().cancel_count_in();
     stop_count_in_ui_timer(a);
-    if cancelled.is_some() {
-        refresh_count_in_badge(a);
-    }
+    refresh_count_in_badge(a);
 }
 
 pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {

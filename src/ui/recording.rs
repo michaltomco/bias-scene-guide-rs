@@ -1333,13 +1333,14 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             (true, deferred)
         } else {
-            a.playback
-                .engines_mut()
-                .recording
-                .stage_preview(RecPreviewTarget::Take(take.id.clone()));
             let outcome = dispatch_playback_borrowed(
                 &mut a,
-                PlaybackIntent::StartRecordingPreview { has_layout: true },
+                PlaybackIntent::StartRecordingPreview {
+                    target: crate::playback_coordinator::RecordingPreviewTarget::Take(
+                        take.id.clone(),
+                    ),
+                    has_layout: true,
+                },
             );
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             if outcome.rejected_reason.is_some() || outcome.error.is_some() {
@@ -1379,13 +1380,12 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
 pub(super) fn start_rec_backing_live(app: &Rc<RefCell<App>>) {
     let (ok, deferred) = {
         let mut a = app.borrow_mut();
-        a.playback
-            .engines_mut()
-            .recording
-            .stage_preview(RecPreviewTarget::Backing);
         let outcome = dispatch_playback_borrowed(
             &mut a,
-            PlaybackIntent::StartRecordingPreview { has_layout: true },
+            PlaybackIntent::StartRecordingPreview {
+                target: crate::playback_coordinator::RecordingPreviewTarget::Backing,
+                has_layout: true,
+            },
         );
         let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
         if outcome.rejected_reason.is_some() || outcome.error.is_some() {
@@ -1459,10 +1459,10 @@ pub(super) fn start_rec_capture_live(app: &Rc<RefCell<App>>) {
         let has_layout = snap.layout.is_some();
         let has_loop = snap.selected_loop.is_some();
         let port = a.rec_input_port.clone();
-        a.playback.engines_mut().recording.stage_capture(port);
         let outcome = dispatch_playback_borrowed(
             &mut a,
             PlaybackIntent::StartRecordingCapture {
+                input_port: port,
                 has_layout,
                 has_loop,
             },
