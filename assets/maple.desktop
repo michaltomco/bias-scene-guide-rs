@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Maple
+Comment=Guitar & bass practice studio with live Guitar Pro tabs and BIAS FX 2 integration
+Exec=maple
+Icon=maple
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=maple

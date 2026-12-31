@@ -40,6 +40,11 @@ try {
 
     Copy-Item -Force $MapleExe (Join-Path $OutPath "maple.exe")
 
+    $MapleIco = Join-Path $RepoRoot "assets\icons\maple.ico"
+    if (Test-Path $MapleIco) {
+        Copy-Item -Force $MapleIco (Join-Path $OutPath "maple.ico")
+    }
+
     # Copy bundled media helpers directly alongside maple.exe so all MSYS2 DLLs resolve in one directory.
     $BundledTools = @("mpv.exe", "ffmpeg.exe", "ffprobe.exe")
     $ScanTargets = [System.Collections.Generic.List[string]]::new()

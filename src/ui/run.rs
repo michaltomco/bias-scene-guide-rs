@@ -6,6 +6,7 @@ pub fn run(
     capture: crate::CaptureOptions,
 ) -> glib::MainLoop {
     gtk4::init().expect("Failed to initialize GTK4");
+    Window::set_default_icon_name("maple");
     let win = Window::new();
     win.set_title(Some("Maple"));
     win.set_resizable(true);

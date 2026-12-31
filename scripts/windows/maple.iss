@@ -24,6 +24,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 DisableProgramGroupPage=yes
+SetupIconFile=..\..\assets\icons\maple.ico
 
 [Types]
 Name: "full"; Description: "Full studio setup (recommended)"
@@ -64,8 +65,8 @@ Source: "{#STAGE_DIR}\installers\loopMIDI_Setup.exe"; DestDir: "{tmp}"; Flags: n
 #endif
 
 [Icons]
-Name: "{group}\Maple"; Filename: "{app}\maple.exe"
-Name: "{autodesktop}\Maple"; Filename: "{app}\maple.exe"
+Name: "{group}\Maple"; Filename: "{app}\maple.exe"; IconFilename: "{app}\maple.ico"
+Name: "{autodesktop}\Maple"; Filename: "{app}\maple.exe"; IconFilename: "{app}\maple.ico"
 
 [Run]
 #if FileExists(AddBackslash(STAGE_DIR) + "installers\BIAS_FX_2_Setup.exe")
