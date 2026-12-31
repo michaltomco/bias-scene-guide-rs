@@ -327,7 +327,34 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
             }
         }
         OverlayId::TabSettings => refresh_tab_settings_btn(a),
-        _ => {}
+        OverlayId::Songs => {
+            if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
+                kit::set_state(
+                    btn,
+                    kit::UiState::Open,
+                    a.dropdowns.is_open(OverlayId::Songs),
+                );
+            }
+        }
+        OverlayId::CompactOverflow => {
+            let open = a.dropdowns.is_open(OverlayId::CompactOverflow);
+            if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.overflow.btn) {
+                kit::set_state(btn, kit::UiState::Active, open);
+            }
+            if let Some(ic) = a.shell.as_ref().map(|_s| &_s.header.overflow.icon) {
+                ic.set_active(open);
+            }
+        }
+        OverlayId::PlaylistQueue
+        | OverlayId::RecScenePicker
+        | OverlayId::RecTabParts
+        | OverlayId::SeparateAudioMixes
+        | OverlayId::SessionSummary
+        | OverlayId::InstrumentCalibration
+        | OverlayId::BiasPresets
+        | OverlayId::BiasSinks
+        | OverlayId::TabParts
+        | OverlayId::TunerPresets => {}
     }
 }
 
@@ -338,6 +365,7 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             let mut a = app.borrow_mut();
             a.edit_picker_row = None;
             set_edit_error(&a, None);
+            apply_overlay_visible_borrowed(&a, which, false);
         }
         OverlayId::Looper => {
             stop_nudge_repeat(app);
@@ -356,28 +384,108 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
                 a.editing_loop_id = None;
                 a.editing_loop_entry = None;
             }
+            apply_overlay_visible(app, which, false);
         }
         OverlayId::Tuner => {
-            let mut a = app.borrow_mut();
-            a.tuner_tuning_tab = None;
-            a.tuner_save_open = false;
-            a.tuner_draft_name.clear();
-            a.tuner_detector.reset_pending();
-            clear_tuner_readout(&mut a);
-            a.tuner_engine.stop();
-            restore_bias_mute_after_tuner(&mut a);
+            {
+                let mut a = app.borrow_mut();
+                a.tuner_tuning_tab = None;
+                a.tuner_save_open = false;
+                a.tuner_draft_name.clear();
+                a.tuner_detector.reset_pending();
+                clear_tuner_readout(&mut a);
+                a.tuner_engine.stop();
+                restore_bias_mute_after_tuner(&mut a);
+            }
+            apply_overlay_visible(app, which, false);
         }
-        OverlayId::PracticeHub => on_practice_hub_close(app),
-        OverlayId::Recall => on_recall_close(app),
+        OverlayId::PracticeHub => {
+            on_practice_hub_close(app);
+            apply_overlay_visible(app, which, false);
+        }
+        OverlayId::Recall => {
+            on_recall_close(app);
+            apply_overlay_visible(app, which, false);
+        }
         OverlayId::AppSettings => {
             stop_nudge_repeat(app);
             flush_prefs_save(app);
+            apply_overlay_visible(app, which, false);
         }
-        OverlayId::TabSettings => {
+        OverlayId::TabSettings | OverlayId::Metronome => {
             stop_nudge_repeat(app);
+            apply_overlay_visible(app, which, false);
         }
-        OverlayId::Metronome => stop_nudge_repeat(app),
-        _ => {}
+        OverlayId::Sound
+        | OverlayId::AudioMix
+        | OverlayId::BiasSound
+        | OverlayId::Practice
+        | OverlayId::InstrumentDetection
+        | OverlayId::CompactOverflow
+        | OverlayId::PlaylistQueue
+        | OverlayId::RecScenePicker
+        | OverlayId::RecTabParts
+        | OverlayId::BiasPresets
+        | OverlayId::BiasSinks
+        | OverlayId::TabParts
+        | OverlayId::TunerPresets => {
+            apply_overlay_visible(app, which, false);
+        }
+        OverlayId::Songs => {
+            {
+                let mut a = app.borrow_mut();
+                clear_songs_sheet_views(&a);
+                a.songs_expand = None;
+                a.repertoire.on_overlay_closed();
+            }
+            apply_overlay_visible(app, which, false);
+        }
+        OverlayId::SeparateAudioMixes => {
+            let (host_opt, dw_opt) = {
+                let a = app.borrow();
+                (
+                    a.shell.as_ref().map(|s| s.header.sheet_host.clone()),
+                    a.stem_dialog.clone(),
+                )
+            };
+            if let Some(ref dw) = dw_opt {
+                cancel_title_fetch_timer(dw);
+                dw.auto_title.borrow_mut().cancel_pending_fetch();
+            }
+            if let Some(host) = host_opt {
+                host.dismiss();
+            }
+        }
+        OverlayId::SessionSummary => {
+            let ov_opt = {
+                let mut a = app.borrow_mut();
+                a.routines.summary = None;
+                a.routines.adhoc_to_save = None;
+                if let Some(ref lbl) = a.routines.summary_error_lbl {
+                    lbl.set_text("");
+                    lbl.set_visible(false);
+                }
+                a.routines.summary_overlay.clone()
+            };
+            if let Some(ov) = ov_opt {
+                ov.set_visible(false);
+            }
+        }
+        OverlayId::InstrumentCalibration => {
+            let sheet_opt = {
+                let mut a = app.borrow_mut();
+                if let Some(h) = a.inst_detect.cal_handle.take() {
+                    h.cancel();
+                }
+                a.inst_detect.cal_running = false;
+                a.inst_detect.cal_clear_confirm = false;
+                a.inst_detect.cal_sheet.clone()
+            };
+            if let Some(sheet) = sheet_opt {
+                sheet.root.set_visible(false);
+            }
+            refresh_instrument_detection_ui(app);
+        }
     }
 }
 
@@ -386,6 +494,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
         OverlayId::Edit => {
             rebuild_edit_rows(app);
             refresh_edit_set_bar(&app.borrow());
+            show_toolbar_dropdown(app, which, true);
         }
         OverlayId::Looper => {
             {
@@ -396,14 +505,21 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 update_loop_controls(&a);
             }
             rebuild_loop_rows(app);
+            show_toolbar_dropdown(app, which, true);
         }
         OverlayId::BiasSound => {
             rebuild_bias_presets(app);
-            let a = app.borrow();
-            a.inst_audio.request_refresh();
-            a.bias_route_worker.request_refresh();
+            {
+                let a = app.borrow();
+                a.inst_audio.request_refresh();
+                a.bias_route_worker.request_refresh();
+            }
+            show_toolbar_dropdown(app, which, true);
         }
-        OverlayId::Metronome => refresh_metro_dropdown_widgets(&app.borrow()),
+        OverlayId::Metronome => {
+            refresh_metro_dropdown_widgets(&app.borrow());
+            show_toolbar_dropdown(app, which, true);
+        }
         OverlayId::Tuner => {
             let start_args = {
                 let mut a = app.borrow_mut();
@@ -420,18 +536,131 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 engine.start(port, move |u| emit(u));
             }
             rebuild_tuner_tuning_ui(app);
+            show_toolbar_dropdown(app, which, true);
         }
         OverlayId::Practice => {
             rebuild_practice_pass_pills(app);
             refresh_practice_ui(&app.borrow());
+            show_toolbar_dropdown(app, which, true);
         }
-        OverlayId::PracticeHub => on_practice_hub_open(app),
-        OverlayId::Recall => on_recall_open(app),
+        OverlayId::PracticeHub => {
+            on_practice_hub_open(app);
+            show_toolbar_dropdown(app, which, true);
+        }
+        OverlayId::Recall => {
+            on_recall_open(app);
+            show_toolbar_dropdown(app, which, true);
+        }
         OverlayId::TabSettings => {
             refresh_tabs_widgets(app);
             refresh_tabs_sourcing_ui(app);
+            show_toolbar_dropdown(app, which, true);
         }
-        _ => {}
+        OverlayId::Sound
+        | OverlayId::AudioMix
+        | OverlayId::AppSettings
+        | OverlayId::InstrumentDetection => {
+            show_toolbar_dropdown(app, which, true);
+        }
+        OverlayId::CompactOverflow => {
+            let (drawer, stack, anchor) = {
+                let a = app.borrow();
+                refresh_compact_overflow_widgets(&a);
+                (
+                    a.shell.as_ref().map(|_s| _s.header.overflow.drawer.clone()),
+                    a.shell.as_ref().map(|_s| _s.header.overflow.stack.clone()),
+                    a.shell.as_ref().map(|_s| _s.header.overflow.btn.clone()),
+                )
+            };
+            if let Some(d) = drawer {
+                if let Some(st) = stack {
+                    st.set_visible_child_name("menu");
+                }
+                if let Some(btn) = anchor {
+                    position_floating_dropdown(
+                        &app.borrow(),
+                        &d,
+                        &btn,
+                        OverlayId::CompactOverflow.spec().align,
+                        None,
+                    );
+                }
+                d.set_visible(true);
+            }
+        }
+        OverlayId::PlaylistQueue => {
+            rebuild_playlist_queue_popover(app);
+            let qp_opt = {
+                let a = app.borrow();
+                position_playlist_queue_popover(&a);
+                a.routines.queue_popover.clone()
+            };
+            if let Some(qp) = qp_opt {
+                qp.set_visible(true);
+            }
+        }
+        OverlayId::RecScenePicker => {
+            apply_overlay_visible(app, which, true);
+        }
+        OverlayId::RecTabParts => {
+            refresh_rec_tabs(app);
+        }
+        OverlayId::Songs => {
+            let drawer = {
+                let a = app.borrow();
+                refresh_songs_add_btn(&a);
+                reposition_songs_drawer(&a);
+                sync_songs_sheet_bounds(&a);
+                a.shell.as_ref().map(|_s| _s.drawers.songs.drawer.clone())
+            };
+            if let Some(d) = drawer {
+                d.set_visible(true);
+            }
+        }
+        OverlayId::SeparateAudioMixes => {
+            let (host_opt, dw_opt) = {
+                let a = app.borrow();
+                (
+                    a.shell.as_ref().map(|_s| _s.header.sheet_host.clone()),
+                    a.stem_dialog.clone(),
+                )
+            };
+            if let (Some(host), Some(dw)) = (host_opt, dw_opt) {
+                host.present_widget(&dw.root, 480, 48, true, true);
+            }
+        }
+        OverlayId::SessionSummary => {
+            let ov_opt = app.borrow().routines.summary_overlay.clone();
+            if let Some(ov) = ov_opt {
+                ov.set_visible(true);
+            }
+        }
+        OverlayId::InstrumentCalibration => {
+            let (sheet_opt, should_enforce) = {
+                let a = app.borrow();
+                (a.inst_detect.cal_sheet.clone(), !a.capture_mode)
+            };
+            if let Some(sheet) = sheet_opt {
+                sheet.root.set_visible(true);
+            }
+            if should_enforce {
+                app.borrow()
+                    .inst_detect
+                    .detector
+                    .request_focusrite_enforce_if_auto();
+            }
+            refresh_instrument_detection_ui(app);
+        }
+        OverlayId::BiasPresets
+        | OverlayId::BiasSinks
+        | OverlayId::TabParts
+        | OverlayId::TunerPresets => {}
+    }
+}
+
+fn apply_overlay_visible_borrowed(a: &App, id: OverlayId, visible: bool) {
+    if let Some(w) = toolbar_dropdown_widgets(a, id).1 {
+        w.set_visible(visible);
     }
 }
 
@@ -459,16 +688,12 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         apply_overlay_visible(app, *sm, false);
     }
 
-    // 3. Run on_close teardown hooks and hide closed primary drawers (outside App borrow).
+    // 3. Run exhaustive on_close teardown hooks and hide closed overlays (outside App borrow).
     for id in plan.to_close {
         run_dropdown_on_close(app, id);
-        apply_overlay_visible(app, id, false);
     }
 
-    // 4. Close external drawers / popups (outside App borrow).
-    if plan.close_songs {
-        set_songs_open(app, false);
-    }
+    // 4. Close external tab popups / recording drawer (outside App borrow).
     if plan.close_tab_popups {
         close_tab_popups(app);
     }
@@ -476,46 +701,19 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         set_rec_open(app, false);
     }
 
-    // Sync non-toolbar overlay visibility & scrim.
-    let (ov_opt, pq_opt, rp_opt, rs_opt, ov_active, pq_active, rs_active) = {
-        let a = app.borrow();
-        let active = a.dropdowns.active_overlay();
-        if let Some(host) = a.shell.as_ref().map(|_s| &_s.header.sheet_host) {
-            host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
-        }
-        (
-            a.shell.as_ref().map(|_s| _s.header.overflow.drawer.clone()),
-            a.routines.queue_popover.clone(),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tab_parts_box.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.scene_picker_box.clone()),
-            active == Some(OverlayId::CompactOverflow),
-            active == Some(OverlayId::PlaylistQueue),
-            active == Some(OverlayId::RecScenePicker),
-        )
-    };
-    if !ov_active && let Some(d) = ov_opt {
-        d.set_visible(false);
-    }
-    if !pq_active && let Some(d) = pq_opt {
-        d.set_visible(false);
-    }
-    if app.borrow().dropdowns.active_overlay() != Some(OverlayId::RecTabParts)
-        && let Some(d) = rp_opt
-    {
-        d.set_visible(false);
-    }
-    if !rs_active && let Some(d) = rs_opt {
-        d.set_visible(false);
+    // 5. Sync scrim AFTER any host.dismiss() performed by closed modals.
+    let host_opt = app
+        .borrow()
+        .shell
+        .as_ref()
+        .map(|_s| _s.header.sheet_host.clone());
+    if let Some(host) = host_opt {
+        host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
     }
 
-    // 5. Refresh content BEFORE positioning and showing newly opened dropdown / submenu.
+    // 6. Refresh content, position, and show newly opened overlay / submenu.
     if let Some(id) = plan.to_open {
         run_dropdown_on_open(app, id);
-        show_toolbar_dropdown(app, id, true);
     }
     if let Some(sm) = plan.to_open_submenu {
         apply_overlay_visible(app, sm, true);
@@ -550,7 +748,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         });
     }
 
-    // 6. Refresh affected toolbar button styles.
+    // 7. Refresh affected toolbar button styles.
     if !plan.refresh_buttons.is_empty() {
         let a = app.borrow();
         for id in &plan.refresh_buttons {
@@ -558,7 +756,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         }
     }
 
-    // 7. Start hover-close timers.
+    // 8. Start hover-close timers.
     for id in plan.timers_to_start {
         let app_t = app.clone();
         let tid = glib::timeout_add_local_once(
@@ -582,7 +780,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         }
     }
 
-    // 8. Clear focus if it remains inside a closed dropdown (NEVER hold App borrow across set_focus).
+    // 9. Clear focus if it remains inside a closed dropdown (NEVER hold App borrow across set_focus).
     for id in plan.clear_focus_if_inside {
         let win_to_clear = {
             let a = app.borrow();
@@ -642,41 +840,6 @@ pub(super) fn set_compact_overflow_open(app: &Rc<RefCell<App>>, open: bool) {
         }
     };
     execute_dropdown_plan(app, plan);
-    let (drawer, stack, anchor, icon) = {
-        let a = app.borrow();
-        if open {
-            refresh_compact_overflow_widgets(&a);
-        }
-        (
-            a.shell.as_ref().map(|_s| _s.header.overflow.drawer.clone()),
-            a.shell.as_ref().map(|_s| _s.header.overflow.stack.clone()),
-            a.shell.as_ref().map(|_s| _s.header.overflow.btn.clone()),
-            a.shell.as_ref().map(|_s| _s.header.overflow.icon.clone()),
-        )
-    };
-    if let Some(ref btn) = anchor {
-        kit::set_state(btn, kit::UiState::Active, open);
-    }
-    if let Some(ref ic) = icon {
-        ic.set_active(open);
-    }
-    if let Some(d) = drawer {
-        if open {
-            if let Some(st) = stack {
-                st.set_visible_child_name("menu");
-            }
-            if let Some(btn) = anchor {
-                position_floating_dropdown(
-                    &app.borrow(),
-                    &d,
-                    &btn,
-                    OverlayId::CompactOverflow.spec().align,
-                    None,
-                );
-            }
-        }
-        d.set_visible(open);
-    }
 }
 
 pub(super) fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: OverlayId, open: bool) {

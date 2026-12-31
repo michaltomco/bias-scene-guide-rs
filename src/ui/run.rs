@@ -276,58 +276,44 @@ pub fn run(
     let app_wc = app.clone();
     wc.connect_pressed(move |_g, _n, x, y| {
         let (click_plan, unfocus) = {
-            let mut a = app_wc.borrow_mut();
-            let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
-            let p_ref = picked.as_ref();
-            let ctx = dropdown_context(&a);
-            let click_plan = {
-                // Borrow `a` immutably inside the hit-test closure, then write back updated state.
-                let mut mgr = a.dropdowns.clone();
-                let res = mgr.on_outside_click(
-                    |id| {
-                        let (btn, drawer) = toolbar_dropdown_widgets(&a, id);
-                        is_descendant(p_ref, btn.as_ref().map(|w| w.upcast_ref()))
-                            || is_descendant(p_ref, drawer.as_ref().map(|w| w.upcast_ref()))
-                    },
-                    ctx,
-                );
-                a.dropdowns = mgr;
-                res
-            };
-            let mut uf = false;
-            if let Some(fw) = RootExt::focus(&a.win)
-                && (fw.is::<Text>() || fw.is::<Entry>())
-            {
-                let fe = if fw.is::<Text>() {
-                    fw.parent().unwrap_or_else(|| fw.clone())
-                } else {
-                    fw.clone()
+            let p_ref;
+            let (picked, sub_hit, active_hit, ctx, uf) = {
+                let a = app_wc.borrow();
+                let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
+                p_ref = picked.as_ref();
+                let is_hit = |id: OverlayId| {
+                    let (btn, drawer) = toolbar_dropdown_widgets(&a, id);
+                    is_descendant(p_ref, btn.as_ref().map(|w| w.upcast_ref()))
+                        || is_descendant(p_ref, drawer.as_ref().map(|w| w.upcast_ref()))
                 };
-                if !is_descendant(p_ref, Some(&fe)) && !is_descendant(p_ref, Some(&fw)) {
-                    uf = true;
+                let sh = a.dropdowns.open_submenu().map(|id| (id, is_hit(id)));
+                let ah = a.dropdowns.active_overlay().map(|id| (id, is_hit(id)));
+                let mut uf = false;
+                if let Some(fw) = RootExt::focus(&a.win)
+                    && (fw.is::<Text>() || fw.is::<Entry>())
+                {
+                    let fe = if fw.is::<Text>() {
+                        fw.parent().unwrap_or_else(|| fw.clone())
+                    } else {
+                        fw.clone()
+                    };
+                    if !is_descendant(p_ref, Some(&fe)) && !is_descendant(p_ref, Some(&fw)) {
+                        uf = true;
+                    }
                 }
-            }
-            (click_plan, uf)
+                (picked.clone(), sh, ah, dropdown_context(&a), uf)
+            };
+            let _ = picked;
+            let plan = app_wc.borrow_mut().dropdowns.on_outside_click(
+                |id| {
+                    sub_hit.is_some_and(|(s, h)| s == id && h)
+                        || active_hit.is_some_and(|(a_id, h)| a_id == id && h)
+                },
+                ctx,
+            );
+            (plan, uf)
         };
-        execute_dropdown_plan(&app_wc, click_plan.dropdown_plan);
-        for id in click_plan.to_close {
-            match id {
-                OverlayId::PlaylistQueue => set_playlist_queue_open(&app_wc, false),
-                OverlayId::Songs => set_songs_open(&app_wc, false),
-                OverlayId::CompactOverflow => set_compact_overflow_open(&app_wc, false),
-                OverlayId::RecTabParts => {
-                    let _ = app_wc
-                        .borrow_mut()
-                        .dropdowns
-                        .close_overlay(OverlayId::RecTabParts);
-                    refresh_rec_tabs(&app_wc);
-                }
-                OverlayId::RecScenePicker => set_rec_scene_picker_open(&app_wc, false),
-                OverlayId::SeparateAudioMixes => close_stem_dialog(&app_wc),
-                OverlayId::InstrumentCalibration => set_calibration_open(&app_wc, false),
-                _ => {}
-            }
-        }
+        execute_dropdown_plan(&app_wc, click_plan);
         if unfocus {
             RootExt::set_focus(&app_wc.borrow().win, None::<&Widget>);
         }
@@ -371,13 +357,17 @@ pub fn run(
                     .is_some_and(|e| {
                         is_descendant(RootExt::focus(&a.win).as_ref(), Some(e.upcast_ref()))
                     });
+                let songs_has_nested_view = a
+                    .shell
+                    .as_ref()
+                    .is_some_and(|s| s.drawers.songs.sheet.push_depth() > 0);
                 let esc_ctx = EscapeContext {
                     lick_preview_active: a.lick_preview().active_lick_id().is_some(),
                     tab_loop_pick_active: a.tabs_session.loop_pick()
                         != crate::tabs_session::TabLoopPick::Idle,
                     editing_loop_active: a.editing_loop_id.is_some(),
                     transpose_entry_focused,
-                    songs_has_nested_view: false,
+                    songs_has_nested_view,
                     rec_open: a.rec_open(),
                     rec_running: a.rec_running(),
                 };
@@ -385,45 +375,6 @@ pub fn run(
             };
             match action {
                 EscapeAction::None => {}
-                EscapeAction::CloseOverlay(OverlayId::SeparateAudioMixes) => {
-                    close_stem_dialog(&app_k);
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(OverlayId::SessionSummary) => {
-                    dismiss_session_summary(&app_k);
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(OverlayId::InstrumentCalibration) => {
-                    set_calibration_open(&app_k, false);
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(OverlayId::CompactOverflow) => {
-                    set_compact_overflow_open(&app_k, false);
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(OverlayId::PlaylistQueue) => {
-                    set_playlist_queue_open(&app_k, false);
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(OverlayId::RecTabParts) => {
-                    let _ = app_k
-                        .borrow_mut()
-                        .dropdowns
-                        .close_overlay(OverlayId::RecTabParts);
-                    refresh_rec_tabs(&app_k);
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(OverlayId::RecScenePicker) => {
-                    set_rec_scene_picker_open(&app_k, false);
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(OverlayId::Songs) => {
-                    if !pop_songs_sheet_view(&app_k) {
-                        set_songs_open(&app_k, false);
-                    }
-                    return glib::Propagation::Stop;
-                }
-                EscapeAction::CloseOverlay(_) => return glib::Propagation::Stop,
                 EscapeAction::PopSongsSheetView => {
                     pop_songs_sheet_view(&app_k);
                     return glib::Propagation::Stop;
@@ -660,7 +611,14 @@ pub fn run(
                 );
             }
             a.stem_runner.cancel();
-            let _ = a.dropdowns.close_overlay(OverlayId::SeparateAudioMixes);
+            if let Some(ref dw) = a.stem_dialog {
+                cancel_title_fetch_timer(dw);
+                dw.auto_title.borrow_mut().cancel_pending_fetch();
+            }
+            if let Some(h) = a.inst_detect.cal_handle.take() {
+                h.cancel();
+            }
+            let _ = a.dropdowns.force_close_all();
             if let Some(host) = a.shell.as_ref().map(|_s| &_s.header.sheet_host) {
                 host.dismiss();
             }

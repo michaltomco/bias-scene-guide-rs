@@ -116,21 +116,19 @@ pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: Deferred
         refresh_recall_ui(&app.borrow());
     }
     if dirty.contains(DirtyUi::REC_DRAWER_CLOSE) {
-        let mut a = app.borrow_mut();
-        a.rec_anim_active = false;
-        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
-        let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
-        if let Some(d) = a.shell.as_ref().map(|_s| &_s.recording.drawer) {
-            d.set_visible(false);
-        }
-        if let Some(pb) = a.shell.as_ref().map(|_s| &_s.recording.tab_parts_box) {
-            pb.set_visible(false);
-        }
-        if let Some(spb) = a.shell.as_ref().map(|_s| &_s.recording.scene_picker_box) {
-            spb.set_visible(false);
-        }
-        refresh_rec_btn(&a);
-        drop(a);
+        let close_plans = {
+            let mut a = app.borrow_mut();
+            a.rec_anim_active = false;
+            let p1 = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+            let p2 = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
+            if let Some(d) = a.shell.as_ref().map(|_s| &_s.recording.drawer) {
+                d.set_visible(false);
+            }
+            refresh_rec_btn(&a);
+            (p1, p2)
+        };
+        execute_dropdown_plan(app, close_plans.0);
+        execute_dropdown_plan(app, close_plans.1);
         update_window_geometry(app);
     }
     if let Some(mix_mode) = deferred.rec_mix_decode {
