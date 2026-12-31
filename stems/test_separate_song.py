@@ -428,6 +428,7 @@ class TestPipelineOrchestration(unittest.TestCase):
         argv: list[str],
         src_stems: dict,
         fail_on_model: str | None = None,
+        fail_exc: BaseException | None = None,
     ) -> tuple[int, str, list[dict], list[dict], int]:
         import numpy as np
         import soundfile as sf
@@ -470,6 +471,8 @@ class TestPipelineOrchestration(unittest.TestCase):
 
             def __enter__(self):
                 if fail_on_model is not None and self.model_key == fail_on_model:
+                    if fail_exc is not None:
+                        raise fail_exc
                     raise RuntimeError(f"boom in {self.model_key}")
                 return self
 
@@ -598,6 +601,24 @@ class TestPipelineOrchestration(unittest.TestCase):
             self.assertLessEqual(summary["max_complement_residual_db"], -90.0)
             self.assertEqual(set(summary["mixes"].keys()), set(dsp.MIX_ORDER))
 
+            # Verify Stage 3 guitar output on disk matches median_fft_magnitude (not e.g. avg_wave).
+            expected_guitar = dsp.median_fft_magnitude(
+                stems["guitar"] * 1.05,
+                stems["guitar"] * 0.98,
+                stems["guitar"] * 1.02,
+                n_fft=4096,
+                hop=1024,
+            )
+            shared_gain = 10.0 ** (summary["shared_gain_db"] / 20.0)
+            guitar_disk, _ = sf.read(
+                str(out_dir / "demo-sota" / "guitar.flac"), dtype="float32", always_2d=True
+            )
+            np.testing.assert_allclose(
+                guitar_disk,
+                (expected_guitar / _pre_scale) * shared_gain,
+                atol=5e-4,
+            )
+
             # All 5 Hard Gates pass on disk
             song_dir = out_dir / "demo-sota"
             report = dsp.verify_song_mixes(song_dir)
@@ -660,36 +681,48 @@ class TestPipelineOrchestration(unittest.TestCase):
         import soundfile as sf
 
         full, stems = self._make_hot_signal(n=4096)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            out_dir = root / "songs"
-            song_dir = out_dir / "demo-fail"
-            song_dir.mkdir(parents=True)
-            full_path = song_dir / "full.flac"
-            vocals_path = song_dir / "vocals.flac"
-            sf.write(str(full_path), full * 0.5, 48000, format="FLAC", subtype="PCM_16")
-            vocals_path.write_bytes(b"SENTINEL_VOCALS")
-            orig_full_bytes = full_path.read_bytes()
+        for exc_cls, exc_val in (
+            (RuntimeError, RuntimeError("boom in bs_roformer_4stem")),
+            (SystemExit, SystemExit(128 + signal.SIGTERM)),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out_dir = root / "songs"
+                song_dir = out_dir / "demo-fail"
+                song_dir.mkdir(parents=True)
+                full_path = song_dir / "full.flac"
+                vocals_path = song_dir / "vocals.flac"
+                sf.write(str(full_path), full * 0.5, 48000, format="FLAC", subtype="PCM_16")
+                vocals_path.write_bytes(b"SENTINEL_VOCALS")
+                orig_full_bytes = full_path.read_bytes()
 
-            with self.assertRaises(RuntimeError):
-                self._run_mocked_pipeline(
-                    [
-                        "--reseparate",
-                        "--slug", "demo-fail",
-                        "--out-dir", str(out_dir),
-                        "--model-dir", str(root / "models"),
-                        "--quality", "sota",
-                    ],
-                    stems,
-                    fail_on_model="bs_roformer_4stem",
+                with (
+                    mock.patch.object(
+                        separate_song,
+                        "_handle_sigterm",
+                        side_effect=exc_val,
+                    ),
+                    self.assertRaises(exc_cls),
+                ):
+                    self._run_mocked_pipeline(
+                        [
+                            "--reseparate",
+                            "--slug", "demo-fail",
+                            "--out-dir", str(out_dir),
+                            "--model-dir", str(root / "models"),
+                            "--quality", "sota",
+                        ],
+                        stems,
+                        fail_on_model="bs_roformer_4stem",
+                        fail_exc=exc_val,
+                    )
+
+                self.assertEqual(full_path.read_bytes(), orig_full_bytes)
+                self.assertEqual(vocals_path.read_bytes(), b"SENTINEL_VOCALS")
+                self.assertEqual(
+                    sorted(p.name for p in song_dir.iterdir()),
+                    ["full.flac", "vocals.flac"],
                 )
-
-            self.assertEqual(full_path.read_bytes(), orig_full_bytes)
-            self.assertEqual(vocals_path.read_bytes(), b"SENTINEL_VOCALS")
-            self.assertEqual(
-                sorted(p.name for p in song_dir.iterdir()),
-                ["full.flac", "vocals.flac"],
-            )
 
 
 if __name__ == "__main__":
