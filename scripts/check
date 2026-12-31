@@ -52,6 +52,7 @@ SHELLCHECK_SCRIPTS=(
   scripts/cargo-env.sh
   scripts/check-guardrails
   scripts/test-guardrails
+  .githooks/pre-commit
 )
 
 run_shellcheck() {
