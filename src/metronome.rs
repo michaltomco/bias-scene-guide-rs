@@ -2364,15 +2364,13 @@ mod tests {
             vec![PlaybackProfile::LowLatency]
         );
 
-        // Stop cleanly and confirm no further frames are emitted after teardown.
+        // Stop cleanly and confirm the playback stream is closed before reopening.
         metro.stop();
-        thread::sleep(std::time::Duration::from_millis(25));
-        let len_after_stop = fake.playback_frames().len();
-        thread::sleep(std::time::Duration::from_millis(25));
-        assert_eq!(
-            fake.playback_frames().len(),
-            len_after_stop,
-            "playback frames continued growing after stop()"
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.playback_stop_count() == 1
+            }),
+            "expected playback stream to stop cleanly after stop()"
         );
 
         // Re-syncing after stop opens a fresh LowLatency playback stream.
@@ -2388,6 +2386,12 @@ mod tests {
             vec![PlaybackProfile::LowLatency, PlaybackProfile::LowLatency]
         );
         metro.stop();
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.playback_stop_count() == 2
+            }),
+            "expected reopened playback stream to stop cleanly after stop()"
+        );
         player.stop_and_close();
     }
 
@@ -2427,7 +2431,12 @@ mod tests {
             }),
             "expected silent count-in to complete"
         );
-        thread::sleep(std::time::Duration::from_millis(20));
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.playback_stop_count() == 1
+            }),
+            "expected silent count-in playback stream to stop cleanly"
+        );
 
         assert_eq!(
             fake.opened_playback_profiles(),
@@ -2496,10 +2505,12 @@ mod tests {
             "expected pre-roll count-in to emit audible click energy"
         );
         // After PreRoll completes with continuous metronome OFF, worker stops cleanly.
-        thread::sleep(std::time::Duration::from_millis(20));
-        let len_after_finish = fake.playback_frames().len();
-        thread::sleep(std::time::Duration::from_millis(20));
-        assert_eq!(fake.playback_frames().len(), len_after_finish);
+        assert!(
+            wait_until(std::time::Duration::from_secs(1), || {
+                fake.playback_stop_count() == 1
+            }),
+            "expected count-in playback stream to stop cleanly"
+        );
         player.stop_and_close();
     }
 

@@ -1,0 +1,651 @@
+"""Subprocess tests for scripts/check, scripts/capture-ui, and .githooks/pre-commit."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import unittest
+
+from guardrails.test_support import (
+    CAPTURE_SCRIPT,
+    CARGO_ENV_SCRIPT,
+    CHECK_SCRIPT,
+    REPO_ROOT,
+    TempRepoTestCase,
+    base_env,
+    make_minimal_bin,
+    run_cmd,
+    write_file,
+)
+
+
+class TestHarnessScripts(TempRepoTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.empty_bin = make_minimal_bin(self.tmpdir)
+        self.stub_bin = self.tmpdir / "stub-bin"
+        write_file(self.stub_bin / "sccache", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+
+        self.cargo_stub_bin = self.tmpdir / "cargo-stub-bin"
+        write_file(
+            self.cargo_stub_bin / "cargo",
+            """#!/usr/bin/env bash
+if [[ -n "${CARGO_LOG:-}" ]]; then
+  printf '%s\\n' "$*" >>"$CARGO_LOG"
+fi
+if [[ "${CARGO_FAIL_TEST:-0}" == "1" && "${1:-}" == "test" ]]; then
+  printf 'failures:\\n    sample_failing_test\\n' >&2
+  exit 101
+fi
+exit 0
+""",
+            executable=True,
+        )
+        write_file(self.cargo_stub_bin / "shellcheck", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        self.no_venv_home = self.tmpdir / "no-venv-home"
+        self.no_venv_home.mkdir()
+
+    def _make_stub_check_repo(self, name: str) -> pathlib.Path:
+        repo = self.tmpdir / name
+        (repo / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(CHECK_SCRIPT, repo / "scripts/check")
+        shutil.copy2(CARGO_ENV_SCRIPT, repo / "scripts/cargo-env.sh")
+        (repo / "scripts/check").chmod(0o755)
+        write_file(repo / "scripts/check-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(repo / "scripts/test-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        return repo
+
+    def test_sccache_wrapper_precedence(self) -> None:
+        path = f"{self.stub_bin}:{os.environ['PATH']}"
+        proc = run_cmd([CHECK_SCRIPT, "--print-rustc-wrapper"], env=base_env("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", PATH=path))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "sccache")
+
+        proc = run_cmd([CHECK_SCRIPT, "--print-rustc-wrapper"], env=base_env("CARGO_BUILD_RUSTC_WRAPPER", RUSTC_WRAPPER="/custom/wrapper", PATH=path))
+        self.assertEqual(proc.stdout.strip(), "/custom/wrapper")
+
+        proc = run_cmd([CHECK_SCRIPT, "--print-rustc-wrapper"], env=base_env("RUSTC_WRAPPER", CARGO_BUILD_RUSTC_WRAPPER="/custom/cargo-wrapper", PATH=path))
+        self.assertEqual(proc.stdout.strip(), "<unset>")
+
+        proc = run_cmd([CHECK_SCRIPT, "--print-rustc-wrapper"], env=base_env("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", PATH=str(self.empty_bin)))
+        self.assertEqual(proc.stdout.strip(), "<unset>")
+
+    def test_print_test_cmd_display_and_headless(self) -> None:
+        proc = run_cmd([CHECK_SCRIPT, "--print-test-cmd"], env=base_env("WAYLAND_DISPLAY", DISPLAY=":0", PATH=str(self.empty_bin)))
+        self.assertEqual(proc.stdout.strip(), "cargo test --locked -q")
+
+        proc = run_cmd([CHECK_SCRIPT, "--print-test-cmd"], env=base_env("DISPLAY", WAYLAND_DISPLAY="wayland-0", PATH=str(self.empty_bin)))
+        self.assertEqual(proc.stdout.strip(), "cargo test --locked -q")
+
+        xvfb_bin = self.tmpdir / "xvfb-bin"
+        write_file(xvfb_bin / "xvfb-run", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        proc = run_cmd([CHECK_SCRIPT, "--print-test-cmd"], env=base_env("DISPLAY", "WAYLAND_DISPLAY", PATH=f"{xvfb_bin}:{self.empty_bin}"))
+        self.assertEqual(proc.stdout.strip(), "xvfb-run -a cargo test --locked -q")
+
+        proc = run_cmd([CHECK_SCRIPT, "--print-test-cmd"], env=base_env("DISPLAY", "WAYLAND_DISPLAY", PATH=str(self.empty_bin)))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("xvfb-run", proc.stderr)
+        self.assertIn("xorg-server-xvfb", proc.stderr)
+
+    def test_default_check_and_targeted_flags(self) -> None:
+        check_repo = self._make_stub_check_repo("check-default-run")
+        py_ok_bin = self.tmpdir / "default-py-ok-bin"
+        write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        cargo_log = self.tmpdir / "default-cargo.log"
+        cargo_log.write_text("", encoding="utf-8")
+
+        env = base_env(
+            "CI",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            HOME=str(self.no_venv_home),
+            DISPLAY=":0",
+            CARGO_LOG=str(cargo_log),
+            PATH=f"{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}",
+        )
+        proc = run_cmd([check_repo / "scripts/check"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        lines = cargo_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("fmt --check", lines)
+        self.assertIn("clippy --locked --all-targets -- -D warnings", lines)
+        self.assertIn("test --locked -q", lines)
+
+        cargo_log.write_text("", encoding="utf-8")
+        fail_proc = run_cmd([check_repo / "scripts/check"], env={**env, "CARGO_FAIL_TEST": "1"})
+        self.assertNotEqual(fail_proc.returncode, 0)
+        self.assertIn("failures:", fail_proc.stderr + fail_proc.stdout)
+        self.assertIn("sample_failing_test", fail_proc.stderr + fail_proc.stdout)
+
+        # --check passes --locked --all-targets
+        check_only_log = self.tmpdir / "check-only.log"
+        check_only_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--check"],
+            env=base_env("WAYLAND_DISPLAY", DISPLAY=":0", CARGO_LOG=str(check_only_log), PATH=f"{self.cargo_stub_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(check_only_log.read_text(encoding="utf-8").strip(), "check --locked --all-targets")
+
+        # --test stays verbose (no -q)
+        targeted_log = self.tmpdir / "targeted.log"
+        targeted_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--test", "my_filter", "--", "--nocapture"],
+            env=base_env("WAYLAND_DISPLAY", DISPLAY=":0", CARGO_LOG=str(targeted_log), PATH=f"{self.cargo_stub_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(targeted_log.read_text(encoding="utf-8").strip(), "test --locked my_filter -- --nocapture")
+
+        xvfb_log_bin = self.tmpdir / "xvfb-log-bin"
+        write_file(xvfb_log_bin / "xvfb-run", '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$XVFB_LOG"\nexit 0\n', executable=True)
+        xvfb_log = self.tmpdir / "targeted-xvfb.log"
+        xvfb_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--test", "my_filter"],
+            env=base_env("DISPLAY", "WAYLAND_DISPLAY", XVFB_LOG=str(xvfb_log), PATH=f"{xvfb_log_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(xvfb_log.read_text(encoding="utf-8").strip(), "-a cargo test --locked my_filter")
+
+    def test_linked_worktree_target_dir_and_capture_ui_dry_run(self) -> None:
+        wt_main = self.tmpdir / "wt-main"
+        wt_linked = self.tmpdir / "wt-linked"
+        (wt_main / "scripts").mkdir(parents=True)
+        shutil.copy2(CHECK_SCRIPT, wt_main / "scripts/check")
+        shutil.copy2(CAPTURE_SCRIPT, wt_main / "scripts/capture-ui")
+        shutil.copy2(CARGO_ENV_SCRIPT, wt_main / "scripts/cargo-env.sh")
+        (wt_main / "scripts/check").chmod(0o755)
+        (wt_main / "scripts/capture-ui").chmod(0o755)
+
+        run_cmd(["git", "-C", wt_main, "init", "-q", "-b", "main"])
+        run_cmd(["git", "-C", wt_main, "config", "user.email", "test@example.com"])
+        run_cmd(["git", "-C", wt_main, "config", "user.name", "Test"])
+        run_cmd(["git", "-C", wt_main, "add", "scripts/"])
+        run_cmd(["git", "-C", wt_main, "commit", "-q", "-m", "init"])
+        run_cmd(["git", "-C", wt_main, "worktree", "add", "-q", "-b", "test-wt", wt_linked])
+
+        for script in (wt_main / "scripts/check", wt_linked / "scripts/check"):
+            self.assertEqual(
+                run_cmd([script, "--print-target-dir"], env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")).stdout.strip(),
+                "<unset>",
+            )
+        self.assertEqual(
+            run_cmd([wt_linked / "scripts/check", "--print-target-dir"], env=base_env("CARGO_BUILD_TARGET_DIR", CARGO_TARGET_DIR="/custom/target")).stdout.strip(),
+            "/custom/target",
+        )
+        self.assertEqual(
+            run_cmd([wt_linked / "scripts/check", "--print-target-dir"], env=base_env("CARGO_TARGET_DIR", CARGO_BUILD_TARGET_DIR="/custom/cargo-target")).stdout.strip(),
+            "<unset>",
+        )
+        self.assertEqual(
+            run_cmd([wt_linked / "scripts/check", "--print-target-dir"], env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", PATH=str(self.empty_bin))).stdout.strip(),
+            "<unset>",
+        )
+
+        dry_out = self.tmpdir / "nonexistent-dry-run-dir"
+        path = f"{self.stub_bin}:{os.environ['PATH']}"
+        self.assertEqual(
+            run_cmd([CAPTURE_SCRIPT, "--out", dry_out, "--print-rustc-wrapper"], env=base_env("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", PATH=path)).stdout.strip(),
+            "sccache",
+        )
+        self.assertEqual(
+            run_cmd([CAPTURE_SCRIPT, "--out", dry_out, "--print-rustc-wrapper"], env=base_env("CARGO_BUILD_RUSTC_WRAPPER", RUSTC_WRAPPER="/custom/wrapper", PATH=path)).stdout.strip(),
+            "/custom/wrapper",
+        )
+        self.assertEqual(
+            run_cmd([CAPTURE_SCRIPT, "--out", dry_out, "--print-rustc-wrapper"], env=base_env("RUSTC_WRAPPER", CARGO_BUILD_RUSTC_WRAPPER="/custom/cargo-wrapper", PATH=path)).stdout.strip(),
+            "<unset>",
+        )
+        self.assertEqual(
+            run_cmd([CAPTURE_SCRIPT, "--out", dry_out, "--print-rustc-wrapper"], env=base_env("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", PATH=str(self.empty_bin))).stdout.strip(),
+            "<unset>",
+        )
+
+        for script in (wt_main / "scripts/capture-ui", wt_linked / "scripts/capture-ui"):
+            self.assertEqual(
+                run_cmd([script, "--out", dry_out, "--print-target-dir"], env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")).stdout.strip(),
+                "<unset>",
+            )
+        self.assertEqual(
+            run_cmd([wt_linked / "scripts/capture-ui", "--out", dry_out, "--print-target-dir"], env=base_env("CARGO_BUILD_TARGET_DIR", CARGO_TARGET_DIR="/custom/target")).stdout.strip(),
+            "/custom/target",
+        )
+        self.assertEqual(
+            run_cmd([wt_linked / "scripts/capture-ui", "--out", dry_out, "--print-target-dir"], env=base_env("CARGO_TARGET_DIR", CARGO_BUILD_TARGET_DIR="/custom/cargo-target")).stdout.strip(),
+            "<unset>",
+        )
+        self.assertEqual(
+            run_cmd([wt_linked / "scripts/capture-ui", "--out", dry_out, "--print-target-dir"], env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", PATH=str(self.empty_bin))).stdout.strip(),
+            "<unset>",
+        )
+
+        dry_default = run_cmd([wt_linked / "scripts/capture-ui", "--out", dry_out, "--dry-run"], env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"))
+        self.assertEqual(dry_default.returncode, 0, dry_default.stderr)
+        for needle in (
+            "mode=window",
+            "build=yes",
+            f"bin={wt_linked}/target/debug/maple",
+            f"{dry_out}/maple-dark-1260x780.png",
+            f"{dry_out}/maple-dark-560x720.png",
+        ):
+            self.assertIn(needle, dry_default.stdout)
+
+        dry_nobuild = run_cmd(
+            [wt_linked / "scripts/capture-ui", "--no-build", "--out", dry_out, "--dry-run"],
+            env=base_env("CARGO_TARGET_DIR", CARGO_BUILD_TARGET_DIR="/custom/cargo-target"),
+        )
+        self.assertIn("build=no", dry_nobuild.stdout)
+        self.assertIn("bin=/custom/cargo-target/debug/maple", dry_nobuild.stdout)
+
+        dry_csv = run_cmd(
+            [wt_linked / "scripts/capture-ui", "--theme", "dark,light", "--surface", "main,looper,edit", "--size", "1260x780", "--out", dry_out, "--dry-run"],
+            env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"),
+        )
+        expected_csv = "\n".join([
+            f"target theme=dark surface=none size=1260x780 out={dry_out}/maple-dark-1260x780.png",
+            f"target theme=dark surface=looper size=1260x780 out={dry_out}/maple-dark-1260x780-looper.png",
+            f"target theme=dark surface=edit size=1260x780 out={dry_out}/maple-dark-1260x780-edit.png",
+            f"target theme=light surface=none size=1260x780 out={dry_out}/maple-light-1260x780.png",
+            f"target theme=light surface=looper size=1260x780 out={dry_out}/maple-light-1260x780-looper.png",
+            f"target theme=light surface=edit size=1260x780 out={dry_out}/maple-light-1260x780-edit.png",
+        ])
+        self.assertIn("build=yes", dry_csv.stdout)
+        self.assertIn(expected_csv, dry_csv.stdout)
+
+        dry_rep = run_cmd(
+            [wt_linked / "scripts/capture-ui", "--theme", "dark", "--theme", "light", "--surface", "looper", "--surface", "edit", "--size", "1260x780", "--size", "560x720", "--out", dry_out, "--dry-run"],
+            env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"),
+        )
+        expected_rep = "\n".join([
+            f"target theme=dark surface=looper size=1260x780 out={dry_out}/maple-dark-1260x780-looper.png",
+            f"target theme=dark surface=looper size=560x720 out={dry_out}/maple-dark-560x720-looper.png",
+            f"target theme=dark surface=edit size=1260x780 out={dry_out}/maple-dark-1260x780-edit.png",
+            f"target theme=dark surface=edit size=560x720 out={dry_out}/maple-dark-560x720-edit.png",
+            f"target theme=light surface=looper size=1260x780 out={dry_out}/maple-light-1260x780-looper.png",
+            f"target theme=light surface=looper size=560x720 out={dry_out}/maple-light-560x720-looper.png",
+            f"target theme=light surface=edit size=1260x780 out={dry_out}/maple-light-1260x780-edit.png",
+            f"target theme=light surface=edit size=560x720 out={dry_out}/maple-light-560x720-edit.png",
+        ])
+        self.assertIn(expected_rep, dry_rep.stdout)
+
+        dry_empty = run_cmd(
+            [wt_linked / "scripts/capture-ui", "--surface", "", "--size", "1260x780", "--out", dry_out, "--dry-run"],
+            env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"),
+        )
+        self.assertIn(
+            f"target theme=dark surface=none size=1260x780 out={dry_out}/maple-dark-1260x780.png",
+            dry_empty.stdout,
+        )
+
+        dry_components = run_cmd(
+            [wt_linked / "scripts/capture-ui", "--components", "--out", dry_out, "--dry-run"],
+            env=base_env("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"),
+        )
+        self.assertIn("mode=components", dry_components.stdout)
+        self.assertIn(f"target out={dry_out}/components", dry_components.stdout)
+
+        reject = run_cmd([wt_linked / "scripts/capture-ui", "--components", "--no-build", "--out", dry_out, "--dry-run"])
+        self.assertNotEqual(reject.returncode, 0)
+        self.assertIn("--no-build", reject.stderr)
+        self.assertFalse(dry_out.exists(), "inspection flags must not create output directory")
+
+    def test_shellcheck_flag_and_live_repo(self) -> None:
+        sc_pass_bin = self.tmpdir / "sc-pass-bin"
+        sc_args_file = self.tmpdir / "sc-args.txt"
+        write_file(sc_pass_bin / "shellcheck", '#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" >"$SC_ARGS_FILE"\nexit 0\n', executable=True)
+
+        proc = run_cmd([CHECK_SCRIPT, "--shellcheck"], env=base_env("CI", SC_ARGS_FILE=str(sc_args_file), PATH=f"{sc_pass_bin}:{self.empty_bin}"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            sc_args_file.read_text(encoding="utf-8").splitlines(),
+            [
+                "-x",
+                "scripts/check",
+                "scripts/capture-ui",
+                "scripts/cargo-env.sh",
+                "scripts/check-guardrails",
+                "scripts/test-guardrails",
+                ".githooks/pre-commit",
+            ],
+        )
+
+        sc_fail_bin = self.tmpdir / "sc-fail-bin"
+        write_file(sc_fail_bin / "shellcheck", '#!/usr/bin/env bash\necho "SC2086: Double quote to prevent globbing" >&2\nexit 1\n', executable=True)
+        fail = run_cmd([CHECK_SCRIPT, "--shellcheck"], env=base_env("CI", PATH=f"{sc_fail_bin}:{self.empty_bin}"))
+        self.assertNotEqual(fail.returncode, 0)
+        self.assertIn("SC2086", fail.stderr)
+
+        skip = run_cmd([CHECK_SCRIPT, "--shellcheck"], env=base_env("CI", PATH=str(self.empty_bin)))
+        self.assertEqual(skip.returncode, 0, skip.stderr)
+        self.assertIn("warning: shellcheck not installed", skip.stderr)
+
+        ci_fail = run_cmd([CHECK_SCRIPT, "--shellcheck"], env=base_env(CI="true", PATH=str(self.empty_bin)))
+        self.assertNotEqual(ci_fail.returncode, 0)
+        self.assertIn("shellcheck", ci_fail.stderr)
+        self.assertIn("CI", ci_fail.stderr)
+
+        if shutil.which("shellcheck") or os.environ.get("CI"):
+            live = run_cmd([CHECK_SCRIPT, "--shellcheck"])
+            self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+
+    def test_stems_test_flag_and_default_degradation(self) -> None:
+        stems_home = self.tmpdir / "stems-home"
+        stems_venv_bin = stems_home / ".local/share/bias-stems/.venv/bin"
+        stems_py_bin = self.tmpdir / "stems-py-bin"
+        stems_log = self.tmpdir / "stems-test.log"
+
+        def _make_stub(target: pathlib.Path, tag: str) -> None:
+            write_file(
+                target,
+                f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "-c" ]]; then
+  exit 0
+fi
+printf '%s|%s|%s\\n' '{tag}' "${{PYTHONPATH:-}}" "$*" >>"$STEMS_LOG"
+if [[ "${{STEMS_FAIL_DISCOVER:-0}}" == "1" && "${{*}}" == *"discover"* ]]; then
+  printf 'FAILED (failures=1)\\nsample_stems_failure\\n' >&2
+  exit 1
+fi
+exit 0
+""",
+                executable=True,
+            )
+
+        _make_stub(stems_venv_bin / "python", "venv")
+        _make_stub(stems_py_bin / "python3", "sys")
+
+        stems_log.write_text("", encoding="utf-8")
+        self.assertEqual(
+            run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(stems_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
+            0,
+        )
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest discover -s stems -p test_*.py -v")
+
+        stems_log.write_text("", encoding="utf-8")
+        self.assertEqual(
+            run_cmd([CHECK_SCRIPT, "--stems-test", "test_dsp.TestResampleArray"], env=base_env(HOME=str(stems_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
+            0,
+        )
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest -v test_dsp.TestResampleArray")
+
+        stems_log.write_text("", encoding="utf-8")
+        self.assertEqual(
+            run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(self.no_venv_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
+            0,
+        )
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest discover -s stems -p test_*.py -v")
+
+        miss_py = run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(self.no_venv_home), PATH=str(self.empty_bin)))
+        self.assertNotEqual(miss_py.returncode, 0)
+        self.assertIn("python3", miss_py.stderr)
+
+        # Default scripts/check stems discovery & CI/local degradation
+        check_repo = self._make_stub_check_repo("check-stems-run")
+        common_env = base_env(
+            "CI",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            DISPLAY=":0",
+            STEMS_LOG=str(stems_log),
+        )
+
+        stems_log.write_text("", encoding="utf-8")
+        self.assertEqual(
+            run_cmd([check_repo / "scripts/check"], env={**common_env, "HOME": str(stems_home), "PATH": f"{self.cargo_stub_bin}:{stems_py_bin}:{self.empty_bin}"}).returncode,
+            0,
+        )
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest discover -s stems -p test_*.py -v")
+
+        stems_log.write_text("", encoding="utf-8")
+        self.assertEqual(
+            run_cmd([check_repo / "scripts/check"], env={**common_env, "HOME": str(self.no_venv_home), "PATH": f"{self.cargo_stub_bin}:{stems_py_bin}:{self.empty_bin}"}).returncode,
+            0,
+        )
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest discover -s stems -p test_*.py -v")
+
+        fail_disc = run_cmd(
+            [check_repo / "scripts/check"],
+            env={**common_env, "HOME": str(stems_home), "STEMS_FAIL_DISCOVER": "1", "PATH": f"{self.cargo_stub_bin}:{stems_py_bin}:{self.empty_bin}"},
+        )
+        self.assertNotEqual(fail_disc.returncode, 0)
+        self.assertIn("FAILED (failures=1)", fail_disc.stderr + fail_disc.stdout)
+        self.assertIn("sample_stems_failure", fail_disc.stderr + fail_disc.stdout)
+
+        # Missing audio deps
+        missing_deps_bin = self.tmpdir / "stems-missing-deps-bin"
+        write_file(
+            missing_deps_bin / "python3",
+            """#!/usr/bin/env bash
+if [[ "${1:-}" == "-c" ]]; then
+  printf 'scipy, soundfile\\n'
+  exit 1
+fi
+printf 'sys|%s|%s\\n' "${PYTHONPATH:-}" "$*" >>"$STEMS_LOG"
+if [[ "${STEMS_FAIL_STDLIB:-0}" == "1" ]]; then
+  printf 'FAILED (failures=1)\\nsample_stdlib_failure\\n' >&2
+  exit 1
+fi
+exit 0
+""",
+            executable=True,
+        )
+        cargo_log = self.tmpdir / "stems-cargo.log"
+        cargo_log.write_text("", encoding="utf-8")
+        stems_log.write_text("", encoding="utf-8")
+        local_warn = run_cmd(
+            [check_repo / "scripts/check"],
+            env={**common_env, "HOME": str(self.no_venv_home), "CARGO_LOG": str(cargo_log), "PATH": f"{self.cargo_stub_bin}:{missing_deps_bin}:{self.empty_bin}"},
+        )
+        self.assertEqual(local_warn.returncode, 0, local_warn.stdout + local_warn.stderr)
+        self.assertIn("warning:", local_warn.stdout + local_warn.stderr)
+        self.assertIn("scipy, soundfile", local_warn.stdout + local_warn.stderr)
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest -v test_separate_song")
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8"))
+
+        stdlib_fail = run_cmd(
+            [check_repo / "scripts/check"],
+            env={**common_env, "HOME": str(self.no_venv_home), "STEMS_FAIL_STDLIB": "1", "PATH": f"{self.cargo_stub_bin}:{missing_deps_bin}:{self.empty_bin}"},
+        )
+        self.assertNotEqual(stdlib_fail.returncode, 0)
+        self.assertIn("sample_stdlib_failure", stdlib_fail.stderr + stdlib_fail.stdout)
+
+        local_no_py = run_cmd(
+            [check_repo / "scripts/check"],
+            env={**common_env, "HOME": str(self.no_venv_home), "PATH": f"{self.cargo_stub_bin}:{self.empty_bin}"},
+        )
+        self.assertEqual(local_no_py.returncode, 0, local_no_py.stdout + local_no_py.stderr)
+        self.assertIn("warning:", local_no_py.stdout + local_no_py.stderr)
+        self.assertIn("python3", local_no_py.stdout + local_no_py.stderr)
+
+        # CI=true fails fast
+        stems_log.write_text("", encoding="utf-8")
+        ci_miss_deps = run_cmd(
+            [check_repo / "scripts/check"],
+            env={**common_env, "CI": "true", "HOME": str(self.no_venv_home), "PATH": f"{self.cargo_stub_bin}:{missing_deps_bin}:{self.empty_bin}"},
+        )
+        self.assertNotEqual(ci_miss_deps.returncode, 0)
+        for needle in ("CI", "scipy, soundfile", "numpy"):
+            self.assertIn(needle, ci_miss_deps.stderr + ci_miss_deps.stdout)
+        self.assertEqual(stems_log.read_text(encoding="utf-8"), "")
+
+        real_py = shutil.which("python3")
+        self.assertIsNotNone(real_py)
+        real_py_bin = self.tmpdir / "real-py-bin"
+        block_deps_dir = self.tmpdir / "block-deps"
+        write_file(real_py_bin / "python3", '#!/usr/bin/env bash\nexec "$REAL_PY" "$@"\n', executable=True)
+        for mod in ("numpy", "scipy", "soundfile"):
+            write_file(block_deps_dir / f"{mod}.py", 'raise ImportError("blocked")\n')
+
+        ci_real = run_cmd(
+            [check_repo / "scripts/check"],
+            env={
+                **common_env,
+                "CI": "true",
+                "HOME": str(self.no_venv_home),
+                "PYTHONPATH": str(block_deps_dir),
+                "REAL_PY": str(real_py),
+                "PATH": f"{self.cargo_stub_bin}:{real_py_bin}:{self.empty_bin}",
+            },
+        )
+        self.assertNotEqual(ci_real.returncode, 0)
+        self.assertIn("CI", ci_real.stderr + ci_real.stdout)
+        self.assertIn("numpy, scipy, soundfile", ci_real.stderr + ci_real.stdout)
+
+        ci_no_py = run_cmd(
+            [check_repo / "scripts/check"],
+            env={**common_env, "CI": "true", "HOME": str(self.no_venv_home), "PATH": f"{self.cargo_stub_bin}:{self.empty_bin}"},
+        )
+        self.assertNotEqual(ci_no_py.returncode, 0)
+        self.assertIn("python3", ci_no_py.stderr + ci_no_py.stdout)
+        self.assertIn("CI", ci_no_py.stderr + ci_no_py.stdout)
+
+    def test_pre_commit_hook(self) -> None:
+        precommit_src = REPO_ROOT / ".githooks/pre-commit"
+        self.assertTrue(os.access(precommit_src, os.X_OK), ".githooks/pre-commit must be executable")
+
+        repo = self.tmpdir / "precommit-repo"
+        (repo / ".githooks").mkdir(parents=True)
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "src/ui").mkdir(parents=True)
+        shutil.copy2(precommit_src, repo / ".githooks/pre-commit")
+        log = self.tmpdir / "precommit.log"
+        write_file(
+            repo / "scripts/check-guardrails",
+            """#!/usr/bin/env bash
+echo "ran" >>"$PRECOMMIT_LOG"
+if [[ "${FAIL_GUARDRAILS:-0}" == "1" ]]; then
+  echo "guardrail violation" >&2
+  exit 1
+fi
+exit 0
+""",
+            executable=True,
+        )
+        run_cmd(["git", "-C", repo, "init", "-q"])
+        run_cmd(["git", "-C", repo, "config", "user.email", "test@example.com"])
+        run_cmd(["git", "-C", repo, "config", "user.name", "Test"])
+
+        # Unrelated file -> skip
+        log.write_text("", encoding="utf-8")
+        write_file(repo / "README.md", "hello\n")
+        run_cmd(["git", "-C", repo, "add", "README.md"])
+        proc = run_cmd([repo / ".githooks/pre-commit"], cwd=repo, env=base_env(PRECOMMIT_LOG=str(log), FAIL_GUARDRAILS="1"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(log.read_text(encoding="utf-8"), "")
+
+        # GLOSSARY.md -> pass
+        run_cmd(["git", "-C", repo, "reset", "-q"])
+        log.write_text("", encoding="utf-8")
+        write_file(repo / "GLOSSARY.md", "# Glossary\n")
+        run_cmd(["git", "-C", repo, "add", "GLOSSARY.md"])
+        proc = run_cmd([repo / ".githooks/pre-commit"], cwd=repo, env=base_env(PRECOMMIT_LOG=str(log)))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(log.read_text(encoding="utf-8").strip(), "ran")
+
+        # GLOSSARY.md -> abort on failure
+        log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / ".githooks/pre-commit"], cwd=repo, env=base_env(PRECOMMIT_LOG=str(log), FAIL_GUARDRAILS="1"))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("guardrail violation", proc.stderr)
+        self.assertEqual(log.read_text(encoding="utf-8").strip(), "ran")
+
+        # src/ui/ -> trigger and abort on failure
+        run_cmd(["git", "-C", repo, "reset", "-q"])
+        log.write_text("", encoding="utf-8")
+        write_file(repo / "src/ui/view.rs", "pub fn ui() {}\n")
+        run_cmd(["git", "-C", repo, "add", "src/ui/view.rs"])
+        proc = run_cmd([repo / ".githooks/pre-commit"], cwd=repo, env=base_env(PRECOMMIT_LOG=str(log), FAIL_GUARDRAILS="1"))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("guardrail violation", proc.stderr)
+        self.assertEqual(log.read_text(encoding="utf-8").strip(), "ran")
+
+    def test_fast_check_mode_order_and_failures(self) -> None:
+        fast_repo = self.tmpdir / "check-fast-run"
+        (fast_repo / "scripts").mkdir(parents=True)
+        shutil.copy2(CHECK_SCRIPT, fast_repo / "scripts/check")
+        shutil.copy2(CARGO_ENV_SCRIPT, fast_repo / "scripts/cargo-env.sh")
+        (fast_repo / "scripts/check").chmod(0o755)
+        write_file(
+            fast_repo / "scripts/check-guardrails",
+            """#!/usr/bin/env bash
+[[ -n "${FAST_LOG:-}" ]] && printf 'guardrails\\n' >>"$FAST_LOG"
+if [[ "${FAIL_GUARDRAILS:-0}" == "1" ]]; then
+  echo "guardrail failure diagnostic" >&2
+  exit 1
+fi
+exit 0
+""",
+            executable=True,
+        )
+        write_file(
+            fast_repo / "scripts/test-guardrails",
+            '#!/usr/bin/env bash\n[[ -n "${FAST_LOG:-}" ]] && printf \'test-guardrails\\n\' >>"$FAST_LOG"\nexit 0\n',
+            executable=True,
+        )
+        fast_bin = self.tmpdir / "fast-stub-bin"
+        write_file(
+            fast_bin / "cargo",
+            """#!/usr/bin/env bash
+[[ -n "${FAST_LOG:-}" ]] && printf 'cargo %s\\n' "$*" >>"$FAST_LOG"
+if [[ "${FAIL_FMT:-0}" == "1" && "${1:-}" == "fmt" ]]; then
+  echo "fmt failure diagnostic" >&2
+  exit 1
+fi
+if [[ "${FAIL_CLIPPY:-0}" == "1" && "${1:-}" == "clippy" ]]; then
+  echo "clippy failure diagnostic" >&2
+  exit 101
+fi
+exit 0
+""",
+            executable=True,
+        )
+        write_file(fast_bin / "shellcheck", '#!/usr/bin/env bash\n[[ -n "${FAST_LOG:-}" ]] && printf \'shellcheck\\n\' >>"$FAST_LOG"\nexit 0\n', executable=True)
+        write_file(fast_bin / "python3", '#!/usr/bin/env bash\n[[ -n "${FAST_LOG:-}" ]] && printf \'python3\\n\' >>"$FAST_LOG"\nexit 0\n', executable=True)
+
+        fast_log = self.tmpdir / "fast-order.log"
+        env = base_env(
+            "CI",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            HOME=str(self.no_venv_home),
+            FAST_LOG=str(fast_log),
+            PATH=f"{fast_bin}:{self.empty_bin}",
+        )
+
+        fast_log.write_text("", encoding="utf-8")
+        proc = run_cmd([fast_repo / "scripts/check", "--fast"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            fast_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "cargo fmt --check",
+                "guardrails",
+                "cargo clippy --locked --all-targets -- -D warnings",
+            ],
+        )
+
+        for flag, needle in (
+            ("FAIL_FMT", "fmt failure diagnostic"),
+            ("FAIL_GUARDRAILS", "guardrail failure diagnostic"),
+            ("FAIL_CLIPPY", "clippy failure diagnostic"),
+        ):
+            with self.subTest(flag=flag):
+                fast_log.write_text("", encoding="utf-8")
+                fail = run_cmd([fast_repo / "scripts/check", "--fast"], env={**env, flag: "1"})
+                self.assertNotEqual(fail.returncode, 0)
+                self.assertIn(needle, fail.stderr + fail.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
