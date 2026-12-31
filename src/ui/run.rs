@@ -949,6 +949,7 @@ pub fn run(
     if let Some(surface) = capture.open_surface.as_deref() {
         match surface {
             "songs" => set_songs_open(&app, true),
+            "separate" | "stem-dialog" => open_stem_dialog(&app, None),
             "settings" | "app-settings" => set_app_settings_open(&app, true),
             "sound" | "transpose" => set_toolbar_dropdown_open(&app, OverlayId::Sound, true),
             "mix" | "audio-mix" => set_toolbar_dropdown_open(&app, OverlayId::AudioMix, true),

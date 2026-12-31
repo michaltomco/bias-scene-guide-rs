@@ -432,8 +432,28 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     let qual_for_cb = quality.clone();
     let qual_seg = kit::segmented_group(
         &[
-            (StemQuality::Sota, "Best", None),
-            (StemQuality::Fast, "Fast", None),
+            (
+                StemQuality::Sota,
+                "Best",
+                Some(kit::HelpSpec {
+                    title: "Best (SOTA)",
+                    shortcut: None,
+                    body: Some(
+                        "3-stage separation cascade (~20 min per Song) for final Audio Mixes.",
+                    ),
+                }),
+            ),
+            (
+                StemQuality::Fast,
+                "Fast",
+                Some(kit::HelpSpec {
+                    title: "Fast",
+                    shortcut: None,
+                    body: Some(
+                        "Single-pass BS-Roformer-SW separation (~1 min per Song) for a quick preview.",
+                    ),
+                }),
+            ),
         ],
         StemQuality::Sota,
         &ctx,
