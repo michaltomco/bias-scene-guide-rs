@@ -371,7 +371,7 @@ fn apply_snapshot_waveform(a: &mut App, snap: &crate::rec_controller::RecordingS
 }
 
 pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
-    let (box_opt, list_opt, snap, ctx) = {
+    let (plan_opt, list_opt, snap, ctx) = {
         let mut a = app.borrow_mut();
         if open && a.rec_running() {
             return;
@@ -380,16 +380,14 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
         if open && snap.selected_loop.is_none() {
             return;
         }
-        if open {
+        let plan = if open {
             let ctx = dropdown_context(&a);
-            let _ = a.dropdowns.open_overlay(OverlayId::RecScenePicker, ctx);
+            a.dropdowns.open_overlay(OverlayId::RecScenePicker, ctx)
         } else {
-            let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
-        }
+            a.dropdowns.close_overlay(OverlayId::RecScenePicker)
+        };
         (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.scene_picker_box.clone()),
+            Some(plan),
             a.shell
                 .as_ref()
                 .map(|_s| _s.recording.scene_picker_list.clone()),
@@ -397,6 +395,9 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
             a.kit_ctx(),
         )
     };
+    if let Some(plan) = plan_opt {
+        execute_dropdown_plan(app, plan);
+    }
     if open
         && let Some(ref list) = list_opt
         && let Some(state) = rec_scene_picker_state(&snap.loops, snap.selected_loop_idx)
@@ -478,9 +479,6 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
             });
             list.append(&row_btn);
         }
-    }
-    if let Some(ref b) = box_opt {
-        b.set_visible(open);
     }
 }
 
@@ -991,11 +989,12 @@ pub(super) fn refresh_rec_tabs(app: &Rc<RefCell<App>>) {
             }
             let app_p = app.clone();
             ib.connect_clicked(move |_| {
-                {
+                let close_plan = {
                     let mut a = app_p.borrow_mut();
-                    let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
                     select_active_tabs_part(&mut a, idx);
-                }
+                    a.dropdowns.close_overlay(OverlayId::RecTabParts)
+                };
+                execute_dropdown_plan(&app_p, close_plan);
                 refresh_rec_tabs(&app_p);
             });
             plist.append(&ib);
@@ -1715,27 +1714,25 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
     } else {
         stop_nudge_repeat(app);
         set_rec_scene_picker_open(app, false);
-        let deferred = {
+        let (deferred, close_plan) = {
             let mut a = app.borrow_mut();
             let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
             a.rec_anim_active = false;
-            let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+            let close_plan = a.dropdowns.close_overlay(OverlayId::RecTabParts);
             a.rec_explicit_dir = None;
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
             if let Some(d) = a.shell.as_ref().map(|_s| &_s.recording.drawer) {
                 d.set_visible(false);
             }
-            if let Some(pb) = a.shell.as_ref().map(|_s| &_s.recording.tab_parts_box) {
-                pb.set_visible(false);
-            }
             if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
                 tl.queue_draw();
             }
             refresh_rec_btn(&a);
             refresh_tab_toolbar_btn_visibility(&a);
-            apply_dirty_ui_borrowed(&mut a, &outcome)
+            (apply_dirty_ui_borrowed(&mut a, &outcome), close_plan)
         };
+        execute_dropdown_plan(app, close_plan);
         run_deferred_ui_actions(app, deferred);
         if !app.borrow().dropdowns.is_tabs_open() {
             set_tabs_open(app, true);
@@ -2297,12 +2294,17 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
     rec_tabs_toggle_btn.set_valign(Align::Center);
     let app_rtt = app.clone();
     rec_tabs_toggle_btn.connect_clicked(move |_| {
-        {
+        let close_plan = {
             let mut a = app_rtt.borrow_mut();
             a.rec_tabs_visible = !a.rec_tabs_visible;
             if !a.rec_tabs_visible {
-                let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+                Some(a.dropdowns.close_overlay(OverlayId::RecTabParts))
+            } else {
+                None
             }
+        };
+        if let Some(plan) = close_plan {
+            execute_dropdown_plan(&app_rtt, plan);
         }
         refresh_rec_tabs(&app_rtt);
     });
@@ -2346,16 +2348,16 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
     }
     let app_rtpb = app.clone();
     rec_tab_part_btn.connect_clicked(move |_| {
-        {
+        let plan = {
             let mut a = app_rtpb.borrow_mut();
             if a.dropdowns.is_open(OverlayId::RecTabParts) {
-                let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+                a.dropdowns.close_overlay(OverlayId::RecTabParts)
             } else {
                 let ctx = dropdown_context(&a);
-                let _ = a.dropdowns.open_overlay(OverlayId::RecTabParts, ctx);
+                a.dropdowns.open_overlay(OverlayId::RecTabParts, ctx)
             }
-        }
-        refresh_rec_tabs(&app_rtpb);
+        };
+        execute_dropdown_plan(&app_rtpb, plan);
     });
     rec_tabs_hdr.append(&rt_lbl);
     rec_tabs_hdr.append(&rec_tab_part_btn);

@@ -1920,7 +1920,6 @@ fn render_song_info(
             transpose,
         });
         refresh_edit_set_bar(&a);
-        let _ = a.dropdowns.close_overlay(OverlayId::Songs);
         a.songs_expand = None;
         let transpose_outcome = a.playback.handle(PlaybackIntent::SetTranspose {
             semitones: crate::mpv::DEFAULT_TRANSPOSE,
@@ -1930,7 +1929,6 @@ fn render_song_info(
         a.dropdowns.set_tabs_open(false);
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
-        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
         a.rec_controller().close_session();
         a.rec_explicit_dir = None;
         a.play_metro_mut().stop();
@@ -2146,22 +2144,6 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     {
         let app_sc = app.clone();
         sheet_host.set_on_scrim_click(move || {
-            if app_sc
-                .borrow()
-                .dropdowns
-                .is_open(OverlayId::SeparateAudioMixes)
-            {
-                close_stem_dialog(&app_sc);
-                return;
-            }
-            if app_sc
-                .borrow()
-                .dropdowns
-                .is_open(OverlayId::InstrumentCalibration)
-            {
-                set_calibration_open(&app_sc, false);
-                return;
-            }
             let plan = app_sc.borrow_mut().dropdowns.on_scrim_click();
             execute_dropdown_plan(&app_sc, plan);
         });

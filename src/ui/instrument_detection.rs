@@ -732,38 +732,17 @@ pub(super) fn set_instrument_detection_enabled(app: &Rc<RefCell<App>>, enabled: 
 }
 
 pub(super) fn set_calibration_open(app: &Rc<RefCell<App>>, open: bool) {
-    let (plan, sheet_opt, enforce_ch) = {
+    let plan = {
         let mut a = app.borrow_mut();
-        let ctx = super::dropdown_context(&a);
-        let plan = if open {
+        if open {
+            let ctx = super::dropdown_context(&a);
             a.dropdowns
                 .open_overlay(OverlayId::InstrumentCalibration, ctx)
         } else {
-            if let Some(h) = a.inst_detect.cal_handle.take() {
-                h.cancel();
-            }
-            a.inst_detect.cal_running = false;
-            a.inst_detect.cal_clear_confirm = false;
             a.dropdowns.close_overlay(OverlayId::InstrumentCalibration)
-        };
-        let enforce_ch = if open && a.inst_detect.focusrite_auto_inst_air && !a.capture_mode {
-            Some(a.inst_detect.active_channel(&a.rec_input_port))
-        } else {
-            None
-        };
-        (plan, a.inst_detect.cal_sheet.clone(), enforce_ch)
+        }
     };
     execute_dropdown_plan(app, plan);
-    if let Some(sheet) = sheet_opt {
-        sheet.root.set_visible(open);
-    }
-    if let Some(ch) = enforce_ch {
-        app.borrow()
-            .inst_detect
-            .focusrite_worker
-            .request_enforce(ch);
-    }
-    refresh_instrument_detection_ui(app);
 }
 
 fn start_calibration_take_ui(app: &Rc<RefCell<App>>) {

@@ -127,7 +127,6 @@ pub struct OverlaySpec {
 impl OverlayId {
     pub const COUNT: usize = 25;
 
-    #[cfg(test)]
     pub const ALL: &'static [OverlayId] = &[
         Self::Sound,
         Self::AudioMix,
@@ -677,7 +676,6 @@ pub struct DropdownPlan {
     pub to_open: Option<OverlayId>,
     pub to_open_submenu: Option<OverlayId>,
     pub refresh_buttons: Vec<OverlayId>,
-    pub close_songs: bool,
     pub close_tab_popups: bool,
     pub close_recording: bool,
     pub scrim_visible: bool,
@@ -690,7 +688,6 @@ pub struct DropdownPlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EscapeAction {
     None,
-    CloseOverlay(OverlayId),
     PopSongsSheetView,
     StopLickPreview,
     CancelTabLoopPick,
@@ -698,12 +695,6 @@ pub enum EscapeAction {
     UnfocusTransposeEntry,
     CloseRecording,
     ApplyPlan(DropdownPlan),
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ClickAwayPlan {
-    pub to_close: Vec<OverlayId>,
-    pub dropdown_plan: DropdownPlan,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -717,9 +708,6 @@ struct EntryState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolbarDropdownManager {
     states: [EntryState; OverlayId::COUNT],
-    active_overlay: Option<OverlayId>,
-    active_overlay_pinned: bool,
-    open_submenu: Option<OverlayId>,
     tabs_open: bool,
 }
 
@@ -732,21 +720,11 @@ fn push_unique(list: &mut Vec<OverlayId>, id: OverlayId) {
 impl ToolbarDropdownManager {
     /// Returns whether the given overlay (popover, sheet, modal, or submenu) is open.
     pub fn is_open(&self, id: OverlayId) -> bool {
-        if id.is_submenu() {
-            self.open_submenu == Some(id)
-        } else if id.is_toolbar_popover() {
-            self.states[id.index()].open
-        } else {
-            self.active_overlay == Some(id)
-        }
+        self.states[id.index()].open
     }
 
     pub fn is_pinned(&self, id: OverlayId) -> bool {
-        if id.is_toolbar_popover() {
-            self.states[id.index()].pinned
-        } else {
-            self.active_overlay == Some(id) && self.active_overlay_pinned
-        }
+        self.states[id.index()].pinned
     }
 
     pub fn is_tabs_open(&self) -> bool {
@@ -765,21 +743,27 @@ impl ToolbarDropdownManager {
     }
 
     pub fn active_overlay(&self) -> Option<OverlayId> {
-        self.active_overlay
+        OverlayId::ALL
+            .iter()
+            .copied()
+            .find(|&id| !id.is_submenu() && self.is_open(id))
     }
 
     pub fn open_submenu(&self) -> Option<OverlayId> {
-        self.open_submenu
+        OverlayId::SUBMENUS
+            .iter()
+            .copied()
+            .find(|&id| self.is_open(id))
     }
 
     pub fn has_open_submenu_for(&self, parent: OverlayId) -> bool {
-        self.open_submenu
+        self.open_submenu()
             .is_some_and(|sm| sm.parent() == Some(parent))
     }
 
     /// Returns `(scrim_visible, scrim_dismisses)` for the currently active overlay.
     pub fn scrim_state(&self) -> (bool, bool) {
-        match self.active_overlay {
+        match self.active_overlay() {
             Some(id) => {
                 let spec = id.spec();
                 (spec.scrim_visible, spec.dismiss_on_scrim_click)
@@ -795,16 +779,16 @@ impl ToolbarDropdownManager {
     }
 
     fn close_submenu_for_parent(&mut self, parent: OverlayId, plan: &mut DropdownPlan) {
-        if let Some(sm) = self.open_submenu
+        if let Some(sm) = self.open_submenu()
             && sm.parent() == Some(parent)
         {
-            self.open_submenu = None;
+            self.states[sm.index()] = EntryState::default();
             push_unique(&mut plan.to_close_submenus, sm);
         }
     }
 
     /// Opens an [`OverlayId`] with strict mutual exclusion across all primary tiers.
-    /// For [`OverlayTier::Submenu`], delegates to [`Self::open_submenu`].
+    /// For [`OverlayTier::Submenu`], delegates to [`Self::set_submenu_open`].
     pub fn open_overlay(&mut self, id: OverlayId, ctx: DropdownContext) -> DropdownPlan {
         if id.is_submenu() {
             return self.set_submenu_open(id, true, ctx);
@@ -817,39 +801,32 @@ impl ToolbarDropdownManager {
             self.sync_plan_scrim(&mut plan);
             return plan;
         }
-        let mut plan = self.force_close_all();
-        plan.close_songs = id != OverlayId::Songs;
+        let was_open = self.states[id.index()].open;
+        let mut plan = self.close_all_except(Some(id));
         plan.close_tab_popups = true;
-        self.active_overlay = Some(id);
-        self.active_overlay_pinned = true;
+        self.states[id.index()].open = true;
+        self.states[id.index()].pinned = true;
+        if !was_open {
+            plan.to_open = Some(id);
+        }
+        push_unique(&mut plan.refresh_buttons, id);
         self.sync_plan_scrim(&mut plan);
         plan
     }
 
     /// Closes the specified [`OverlayId`] if it is currently active.
     pub fn close_overlay(&mut self, id: OverlayId) -> DropdownPlan {
+        let mut plan = DropdownPlan::default();
         if id.is_submenu() {
-            let mut plan = DropdownPlan::default();
-            if self.open_submenu == Some(id) {
-                self.open_submenu = None;
+            if self.states[id.index()].open {
+                self.states[id.index()] = EntryState::default();
                 push_unique(&mut plan.to_close_submenus, id);
             }
             self.sync_plan_scrim(&mut plan);
             return plan;
         }
-        if id.is_toolbar_popover() {
-            let mut plan = DropdownPlan::default();
-            if self.states[id.index()].open {
-                self.close_entry(id, &mut plan);
-            }
-            self.sync_plan_scrim(&mut plan);
-            return plan;
-        }
-        let mut plan = DropdownPlan::default();
-        if self.active_overlay == Some(id) {
-            self.active_overlay = None;
-            self.active_overlay_pinned = false;
-            plan.close_songs = id == OverlayId::Songs;
+        if self.states[id.index()].open {
+            self.close_entry(id, &mut plan);
         }
         self.sync_plan_scrim(&mut plan);
         plan
@@ -869,10 +846,10 @@ impl ToolbarDropdownManager {
             return plan;
         }
         if open {
-            if let Some(prev) = self.open_submenu
+            if let Some(prev) = self.open_submenu()
                 && prev != id
             {
-                self.open_submenu = None;
+                self.states[prev.index()] = EntryState::default();
                 push_unique(&mut plan.to_close_submenus, prev);
                 if let Some(prev_parent) = prev.parent()
                     && prev_parent != id.parent().unwrap_or(prev_parent)
@@ -881,10 +858,11 @@ impl ToolbarDropdownManager {
                     push_unique(&mut plan.timers_to_start, prev_parent);
                 }
             }
-            self.open_submenu = Some(id);
+            self.states[id.index()].open = true;
+            self.states[id.index()].pinned = true;
             plan.to_open_submenu = Some(id);
-        } else if self.open_submenu == Some(id) {
-            self.open_submenu = None;
+        } else if self.states[id.index()].open {
+            self.states[id.index()] = EntryState::default();
             push_unique(&mut plan.to_close_submenus, id);
             if let Some(parent) = id.parent()
                 && self.should_schedule_hover_close(parent, ctx)
@@ -899,7 +877,8 @@ impl ToolbarDropdownManager {
     /// Closes any currently open floating submenu.
     pub fn close_all_submenus(&mut self, ctx: DropdownContext) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
-        if let Some(sm) = self.open_submenu.take() {
+        if let Some(sm) = self.open_submenu() {
+            self.states[sm.index()] = EntryState::default();
             push_unique(&mut plan.to_close_submenus, sm);
             if let Some(parent) = sm.parent()
                 && self.should_schedule_hover_close(parent, ctx)
@@ -924,18 +903,15 @@ impl ToolbarDropdownManager {
 
     /// Auto-pins a hover-preview overlay (such as `Practice`) when the user clicks inside it.
     pub fn click_inside_overlay(&mut self, id: OverlayId) {
-        if self.active_overlay == Some(id) {
-            self.active_overlay_pinned = true;
-            if id.is_toolbar_popover() {
-                self.states[id.index()].pinned = true;
-            }
+        if self.states[id.index()].open {
+            self.states[id.index()].pinned = true;
         }
     }
 
     /// Dismisses the active overlay only if its policy allows scrim-click dismissal.
     pub fn on_scrim_click(&mut self) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
-        if let Some(id) = self.active_overlay
+        if let Some(id) = self.active_overlay()
             && id.spec().dismiss_on_scrim_click
         {
             return self.close_overlay(id);
@@ -946,20 +922,17 @@ impl ToolbarDropdownManager {
 
     /// Single authoritative Escape precedence resolver across all overlay tiers and modes.
     pub fn on_escape(&mut self, ctx: EscapeContext) -> EscapeAction {
-        if self.active_overlay == Some(OverlayId::SeparateAudioMixes) {
-            return EscapeAction::CloseOverlay(OverlayId::SeparateAudioMixes);
-        }
-        if self.active_overlay == Some(OverlayId::SessionSummary) {
-            return EscapeAction::CloseOverlay(OverlayId::SessionSummary);
-        }
-        if self.active_overlay == Some(OverlayId::InstrumentCalibration) {
-            return EscapeAction::CloseOverlay(OverlayId::InstrumentCalibration);
-        }
-        if self.active_overlay == Some(OverlayId::CompactOverflow) {
-            return EscapeAction::CloseOverlay(OverlayId::CompactOverflow);
-        }
-        if self.active_overlay == Some(OverlayId::PlaylistQueue) {
-            return EscapeAction::CloseOverlay(OverlayId::PlaylistQueue);
+        let active = self.active_overlay();
+        for priority in [
+            OverlayId::SeparateAudioMixes,
+            OverlayId::SessionSummary,
+            OverlayId::InstrumentCalibration,
+            OverlayId::CompactOverflow,
+            OverlayId::PlaylistQueue,
+        ] {
+            if active == Some(priority) {
+                return EscapeAction::ApplyPlan(self.close_overlay(priority));
+            }
         }
         if ctx.lick_preview_active {
             return EscapeAction::StopLickPreview;
@@ -973,13 +946,12 @@ impl ToolbarDropdownManager {
         if ctx.transpose_entry_focused {
             return EscapeAction::UnfocusTransposeEntry;
         }
-        if self.active_overlay == Some(OverlayId::RecTabParts) {
-            return EscapeAction::CloseOverlay(OverlayId::RecTabParts);
+        for rec_ov in [OverlayId::RecTabParts, OverlayId::RecScenePicker] {
+            if active == Some(rec_ov) {
+                return EscapeAction::ApplyPlan(self.close_overlay(rec_ov));
+            }
         }
-        if self.active_overlay == Some(OverlayId::RecScenePicker) {
-            return EscapeAction::CloseOverlay(OverlayId::RecScenePicker);
-        }
-        if self.open_submenu.is_some() {
+        if self.open_submenu().is_some() {
             let plan = self.close_all_submenus(DropdownContext {
                 rec_open: ctx.rec_open,
                 rec_running: ctx.rec_running,
@@ -988,14 +960,13 @@ impl ToolbarDropdownManager {
             return EscapeAction::ApplyPlan(plan);
         }
         if let Some(id) = self.first_open() {
-            let plan = self.close_overlay(id);
-            return EscapeAction::ApplyPlan(plan);
+            return EscapeAction::ApplyPlan(self.close_overlay(id));
         }
-        if self.active_overlay == Some(OverlayId::Songs) {
+        if active == Some(OverlayId::Songs) {
             if ctx.songs_has_nested_view {
                 return EscapeAction::PopSongsSheetView;
             }
-            return EscapeAction::CloseOverlay(OverlayId::Songs);
+            return EscapeAction::ApplyPlan(self.close_overlay(OverlayId::Songs));
         }
         if ctx.rec_open && !ctx.rec_running {
             return EscapeAction::CloseRecording;
@@ -1009,70 +980,52 @@ impl ToolbarDropdownManager {
         &mut self,
         is_inside: impl Fn(OverlayId) -> bool,
         ctx: DropdownContext,
-    ) -> ClickAwayPlan {
-        let mut out = ClickAwayPlan::default();
-
+    ) -> DropdownPlan {
         // 1. Check floating submenu first. Clicking inside the submenu keeps both it and its parent open.
-        if let Some(sm) = self.open_submenu {
+        if let Some(sm) = self.open_submenu() {
             if is_inside(sm) {
-                self.sync_plan_scrim(&mut out.dropdown_plan);
-                return out;
+                let mut plan = DropdownPlan::default();
+                self.sync_plan_scrim(&mut plan);
+                return plan;
             }
-            let parent_clicked = sm.parent().is_some_and(&is_inside);
-            if parent_clicked {
-                out.dropdown_plan = self.set_submenu_open(sm, false, ctx);
-                return out;
-            }
-        }
-
-        // 2. Check active non-popover overlay (Tier 2 sheet, Modal, CompactOverflow, etc.).
-        if let Some(active) = self.active_overlay
-            && !active.is_toolbar_popover()
-            && !is_inside(active)
-        {
-            match active.tier() {
-                OverlayTier::Modal => {
-                    if active.spec().dismiss_on_scrim_click {
-                        out.to_close.push(active);
-                    }
-                }
-                OverlayTier::Tier2Sheet | OverlayTier::Tier1Popover => {
-                    out.to_close.push(active);
-                }
-                OverlayTier::Submenu => {}
+            if sm.parent().is_some_and(&is_inside) {
+                return self.set_submenu_open(sm, false, ctx);
             }
         }
 
-        // 3. Check open toolbar popover (respecting child submenu hit-test already handled above).
-        if let Some(dd) = self.first_open() {
+        // 2. Check the active primary overlay (popover, sheet, or modal).
+        if let Some(active) = self.active_overlay() {
             let inside_child = self
-                .open_submenu
-                .is_some_and(|sm| sm.parent() == Some(dd) && is_inside(sm));
-            if !is_inside(dd) && !inside_child {
-                out.dropdown_plan = self.set_open(dd, false, ctx);
-                return out;
+                .open_submenu()
+                .is_some_and(|sm| sm.parent() == Some(active) && is_inside(sm));
+            if !is_inside(active) && !inside_child {
+                let should_close = match active.tier() {
+                    OverlayTier::Modal => active.spec().dismiss_on_scrim_click,
+                    OverlayTier::Tier2Sheet | OverlayTier::Tier1Popover => true,
+                    OverlayTier::Submenu => false,
+                };
+                if should_close {
+                    return self.close_overlay(active);
+                }
             }
         }
 
-        self.sync_plan_scrim(&mut out.dropdown_plan);
-        out
+        let mut plan = DropdownPlan::default();
+        self.sync_plan_scrim(&mut plan);
+        plan
     }
 
     fn close_entry(&mut self, id: OverlayId, plan: &mut DropdownPlan) {
-        let st = &mut self.states[id.index()];
-        st.open = false;
-        st.pinned = false;
-        st.btn_hovered = false;
-        st.drawer_hovered = false;
+        self.states[id.index()] = EntryState::default();
         self.close_submenu_for_parent(id, plan);
-        if self.active_overlay == Some(id) {
-            self.active_overlay = None;
-            self.active_overlay_pinned = false;
-        }
         push_unique(&mut plan.to_close, id);
-        push_unique(&mut plan.timers_to_cancel, id);
-        push_unique(&mut plan.clear_focus_if_inside, id);
-        push_unique(&mut plan.refresh_buttons, id);
+        if id.is_toolbar_popover() {
+            push_unique(&mut plan.timers_to_cancel, id);
+            push_unique(&mut plan.clear_focus_if_inside, id);
+            push_unique(&mut plan.refresh_buttons, id);
+        } else {
+            push_unique(&mut plan.refresh_buttons, id);
+        }
     }
 
     fn is_focus_protected(which: OverlayId, ctx: DropdownContext) -> bool {
@@ -1081,7 +1034,8 @@ impl ToolbarDropdownManager {
 
     fn should_schedule_hover_close(&self, which: OverlayId, ctx: DropdownContext) -> bool {
         let st = self.states[which.index()];
-        st.open
+        which.is_toolbar_popover()
+            && st.open
             && !st.pinned
             && !st.btn_hovered
             && !st.drawer_hovered
@@ -1114,20 +1068,17 @@ impl ToolbarDropdownManager {
             self.sync_plan_scrim(&mut plan);
             return plan;
         }
-        plan.close_songs = true;
         plan.close_tab_popups = true;
         plan.close_recording = which.spec().closes_rec_on_click && ctx.rec_open;
         push_unique(&mut plan.timers_to_cancel, which);
-        for &other in OverlayId::TOOLBAR_POPOVERS {
-            if other != which && self.states[other.index()].open {
+        for &other in OverlayId::ALL {
+            if other != which && !other.is_submenu() && self.states[other.index()].open {
                 self.close_entry(other, &mut plan);
             }
         }
         let was_open = self.states[which.index()].open;
         self.states[which.index()].open = true;
         self.states[which.index()].pinned = true;
-        self.active_overlay = Some(which);
-        self.active_overlay_pinned = true;
         if !was_open {
             plan.to_open = Some(which);
         }
@@ -1146,31 +1097,24 @@ impl ToolbarDropdownManager {
             || !which.spec().open_on_hover
             || (ctx.rec_running && which.spec().blocked_while_recording)
             || (ctx.rec_open && which.spec().blocks_hover_when_rec_open);
-        let blocked_by_other = OverlayId::TOOLBAR_POPOVERS.iter().copied().any(|other| {
+        let blocked_by_other = OverlayId::ALL.iter().copied().any(|other| {
             other != which
+                && !other.is_submenu()
                 && self.states[other.index()].open
                 && (self.states[other.index()].pinned || Self::is_focus_protected(other, ctx))
-        }) || matches!(
-            self.active_overlay,
-            Some(active)
-                if active != which
-                    && active.tier() != OverlayTier::Tier1Popover
-                    && self.active_overlay_pinned
-        );
+        });
         if blocked_by_policy || blocked_by_other {
             self.sync_plan_scrim(&mut plan);
             return plan;
         }
         if !self.states[which.index()].open {
-            for &other in OverlayId::TOOLBAR_POPOVERS {
-                if other != which && self.states[other.index()].open {
+            for &other in OverlayId::ALL {
+                if other != which && !other.is_submenu() && self.states[other.index()].open {
                     self.close_entry(other, &mut plan);
                 }
             }
             self.states[which.index()].open = true;
             self.states[which.index()].pinned = false;
-            self.active_overlay = Some(which);
-            self.active_overlay_pinned = false;
             plan.to_open = Some(which);
             push_unique(&mut plan.refresh_buttons, which);
         }
@@ -1230,18 +1174,14 @@ impl ToolbarDropdownManager {
 
     pub fn on_recording_started(&mut self) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
-        for &dd in OverlayId::TOOLBAR_POPOVERS {
-            if dd.spec().blocked_while_recording && self.states[dd.index()].open {
-                self.close_entry(dd, &mut plan);
+        for &id in OverlayId::ALL {
+            if id.is_submenu() {
+                continue;
             }
-        }
-        if let Some(active) = self.active_overlay
-            && !active.is_toolbar_popover()
-            && active.spec().blocked_while_recording
-        {
-            self.active_overlay = None;
-            self.active_overlay_pinned = false;
-            plan.close_songs = active == OverlayId::Songs;
+            let should_close = id.spec().blocked_while_recording || id.tier() == OverlayTier::Modal;
+            if should_close && self.states[id.index()].open {
+                self.close_entry(id, &mut plan);
+            }
         }
         self.sync_plan_scrim(&mut plan);
         plan
@@ -1249,26 +1189,27 @@ impl ToolbarDropdownManager {
 
     pub fn close_all_except(&mut self, keep: Option<OverlayId>) -> DropdownPlan {
         let mut plan = DropdownPlan::default();
-        for &dd in OverlayId::TOOLBAR_POPOVERS {
-            if Some(dd) == keep {
+        for &id in OverlayId::ALL {
+            if Some(id) == keep || id.is_submenu() {
                 continue;
             }
-            if self.states[dd.index()].open {
-                self.close_entry(dd, &mut plan);
+            if self.states[id.index()].open {
+                self.close_entry(id, &mut plan);
             } else {
-                self.states[dd.index()] = EntryState::default();
-                push_unique(&mut plan.timers_to_cancel, dd);
+                self.states[id.index()] = EntryState::default();
+                if id.is_toolbar_popover() {
+                    push_unique(&mut plan.timers_to_cancel, id);
+                }
             }
         }
-        if let Some(sm) = self.open_submenu
-            && sm.parent() != keep
-        {
-            self.open_submenu = None;
-            push_unique(&mut plan.to_close_submenus, sm);
-        }
-        if keep.is_none() {
-            self.active_overlay = None;
-            self.active_overlay_pinned = false;
+        for &sm in OverlayId::SUBMENUS {
+            if Some(sm) == keep || (keep.is_some() && sm.parent() == keep) {
+                continue;
+            }
+            if self.states[sm.index()].open {
+                self.states[sm.index()] = EntryState::default();
+                push_unique(&mut plan.to_close_submenus, sm);
+            }
         }
         self.sync_plan_scrim(&mut plan);
         plan
@@ -1482,22 +1423,16 @@ mod tests {
         // Clicking inside Tuner (outside submenu) closes only TunerPresets.
         let _ = mgr.set_submenu_open(OverlayId::TunerPresets, true, ctx);
         let res = mgr.on_outside_click(|id| id == OverlayId::Tuner, ctx);
-        assert_eq!(
-            res.dropdown_plan.to_close_submenus,
-            vec![OverlayId::TunerPresets]
-        );
-        assert!(res.dropdown_plan.to_close.is_empty());
+        assert_eq!(res.to_close_submenus, vec![OverlayId::TunerPresets]);
+        assert!(res.to_close.is_empty());
         assert!(!mgr.is_open(OverlayId::TunerPresets));
         assert!(mgr.is_open(OverlayId::Tuner));
 
         // Clicking outside both closes Tuner and TunerPresets together.
         let _ = mgr.set_submenu_open(OverlayId::TunerPresets, true, ctx);
         let res = mgr.on_outside_click(|_| false, ctx);
-        assert_eq!(
-            res.dropdown_plan.to_close_submenus,
-            vec![OverlayId::TunerPresets]
-        );
-        assert_eq!(res.dropdown_plan.to_close, vec![OverlayId::Tuner]);
+        assert_eq!(res.to_close_submenus, vec![OverlayId::TunerPresets]);
+        assert_eq!(res.to_close, vec![OverlayId::Tuner]);
         assert!(!mgr.is_open(OverlayId::TunerPresets));
         assert!(!mgr.is_open(OverlayId::Tuner));
 
@@ -1524,8 +1459,13 @@ mod tests {
                 rec_open: true,
                 ..idle
             }),
-            EscapeAction::CloseOverlay(OverlayId::SeparateAudioMixes)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::SeparateAudioMixes],
+                refresh_buttons: vec![OverlayId::SeparateAudioMixes],
+                ..Default::default()
+            })
         );
+        assert!(!mgr.is_open(OverlayId::SeparateAudioMixes));
 
         // 2. SessionSummary modal beats lower layers.
         let mut mgr = ToolbarDropdownManager::default();
@@ -1535,24 +1475,39 @@ mod tests {
                 tab_loop_pick_active: true,
                 ..idle
             }),
-            EscapeAction::CloseOverlay(OverlayId::SessionSummary)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::SessionSummary],
+                refresh_buttons: vec![OverlayId::SessionSummary],
+                ..Default::default()
+            })
         );
+        assert!(!mgr.is_open(OverlayId::SessionSummary));
 
         // 3. CompactOverflow beats lower modes.
         let mut mgr = ToolbarDropdownManager::default();
         let _ = mgr.open_overlay(OverlayId::CompactOverflow, DropdownContext::default());
         assert_eq!(
             mgr.on_escape(idle),
-            EscapeAction::CloseOverlay(OverlayId::CompactOverflow)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::CompactOverflow],
+                refresh_buttons: vec![OverlayId::CompactOverflow],
+                ..Default::default()
+            })
         );
+        assert!(!mgr.is_open(OverlayId::CompactOverflow));
 
         // 4. PlaylistQueue beats lower modes.
         let mut mgr = ToolbarDropdownManager::default();
         let _ = mgr.open_overlay(OverlayId::PlaylistQueue, DropdownContext::default());
         assert_eq!(
             mgr.on_escape(idle),
-            EscapeAction::CloseOverlay(OverlayId::PlaylistQueue)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::PlaylistQueue],
+                refresh_buttons: vec![OverlayId::PlaylistQueue],
+                ..Default::default()
+            })
         );
+        assert!(!mgr.is_open(OverlayId::PlaylistQueue));
 
         // 5. Mode cancellations follow exact order: lick preview > tab loop pick > loop rename > transpose entry.
         let mut mgr = ToolbarDropdownManager::default();
@@ -1599,7 +1554,11 @@ mod tests {
                 rec_open: true,
                 ..idle
             }),
-            EscapeAction::CloseOverlay(OverlayId::RecTabParts)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::RecTabParts],
+                refresh_buttons: vec![OverlayId::RecTabParts],
+                ..Default::default()
+            })
         );
         let mut mgr = ToolbarDropdownManager::default();
         let _ = mgr.open_overlay(OverlayId::RecScenePicker, DropdownContext::default());
@@ -1608,7 +1567,11 @@ mod tests {
                 rec_open: true,
                 ..idle
             }),
-            EscapeAction::CloseOverlay(OverlayId::RecScenePicker)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::RecScenePicker],
+                refresh_buttons: vec![OverlayId::RecScenePicker],
+                ..Default::default()
+            })
         );
 
         // 7. Submenu closes before its parent popover.
@@ -1649,7 +1612,11 @@ mod tests {
                 songs_has_nested_view: false,
                 ..idle
             }),
-            EscapeAction::CloseOverlay(OverlayId::Songs)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::Songs],
+                refresh_buttons: vec![OverlayId::Songs],
+                ..Default::default()
+            })
         );
 
         // 10. Recording drawer closes only when idle (not actively recording).
@@ -1682,30 +1649,22 @@ mod tests {
         let _ = mgr.set_submenu_open(OverlayId::BiasPresets, true, ctx);
         let res = mgr.on_outside_click(|id| id == OverlayId::BiasPresets, ctx);
         assert!(res.to_close.is_empty());
-        assert!(res.dropdown_plan.to_close_submenus.is_empty());
-        assert!(res.dropdown_plan.to_close.is_empty());
+        assert!(res.to_close_submenus.is_empty());
         assert!(mgr.is_open(OverlayId::BiasPresets));
         assert!(mgr.is_open(OverlayId::BiasSound));
 
         // Clicking inside parent popover (outside submenu) closes ONLY submenu.
         let res = mgr.on_outside_click(|id| id == OverlayId::BiasSound, ctx);
         assert!(res.to_close.is_empty());
-        assert_eq!(
-            res.dropdown_plan.to_close_submenus,
-            vec![OverlayId::BiasPresets]
-        );
-        assert!(res.dropdown_plan.to_close.is_empty());
+        assert_eq!(res.to_close_submenus, vec![OverlayId::BiasPresets]);
         assert!(!mgr.is_open(OverlayId::BiasPresets));
         assert!(mgr.is_open(OverlayId::BiasSound));
 
         // Clicking outside both closes parent and submenu together.
         let _ = mgr.set_submenu_open(OverlayId::BiasSinks, true, ctx);
         let res = mgr.on_outside_click(|_| false, ctx);
-        assert_eq!(
-            res.dropdown_plan.to_close_submenus,
-            vec![OverlayId::BiasSinks]
-        );
-        assert_eq!(res.dropdown_plan.to_close, vec![OverlayId::BiasSound]);
+        assert_eq!(res.to_close_submenus, vec![OverlayId::BiasSinks]);
+        assert_eq!(res.to_close, vec![OverlayId::BiasSound]);
         assert!(!mgr.is_open(OverlayId::BiasSinks));
         assert!(!mgr.is_open(OverlayId::BiasSound));
 
@@ -1786,7 +1745,8 @@ mod tests {
         let mut mgr = ToolbarDropdownManager::default();
         let _ = mgr.open_overlay(OverlayId::Songs, idle);
         let p = mgr.on_recording_started();
-        assert!(p.close_songs);
+        assert_eq!(p.to_close, vec![OverlayId::Songs]);
+        assert!(!p.scrim_visible && !p.scrim_dismisses);
         assert!(!mgr.is_open(OverlayId::Songs));
 
         // Non-dismissible SessionSummary ignores scrim click.
@@ -1845,14 +1805,143 @@ mod tests {
         assert!(!mgr.is_open(OverlayId::InstrumentCalibration));
 
         let open_plan = mgr.open_overlay(OverlayId::InstrumentCalibration, idle);
+        assert_eq!(open_plan.to_open, Some(OverlayId::InstrumentCalibration));
         assert!(open_plan.scrim_visible && open_plan.scrim_dismisses);
         assert!(mgr.is_open(OverlayId::InstrumentCalibration));
         assert_eq!(
             mgr.on_escape(EscapeContext::default()),
-            EscapeAction::CloseOverlay(OverlayId::InstrumentCalibration)
+            EscapeAction::ApplyPlan(DropdownPlan {
+                to_close: vec![OverlayId::InstrumentCalibration],
+                refresh_buttons: vec![OverlayId::InstrumentCalibration],
+                ..Default::default()
+            })
         );
-
-        let _ = mgr.on_scrim_click();
         assert!(!mgr.is_open(OverlayId::InstrumentCalibration));
+
+        let _ = mgr.open_overlay(OverlayId::InstrumentCalibration, idle);
+        let scrim_plan = mgr.on_scrim_click();
+        assert_eq!(scrim_plan.to_close, vec![OverlayId::InstrumentCalibration]);
+        assert!(!scrim_plan.scrim_visible && !scrim_plan.scrim_dismisses);
+        assert!(!mgr.is_open(OverlayId::InstrumentCalibration));
+    }
+
+    #[test]
+    fn all_25_overlays_uniform_mutual_exclusion_force_close_and_recording_start() {
+        let idle = DropdownContext::default();
+
+        // Cross-tier mutual exclusion: opening any non-submenu overlay closes any previously open one.
+        for &first in OverlayId::ALL {
+            if first.is_submenu() {
+                continue;
+            }
+            for &second in OverlayId::ALL {
+                if second.is_submenu() || first == second {
+                    continue;
+                }
+                let mut mgr = ToolbarDropdownManager::default();
+                let open_first = mgr.open_overlay(first, idle);
+                assert_eq!(open_first.to_open, Some(first));
+                assert!(mgr.is_open(first));
+                assert_eq!(mgr.active_overlay(), Some(first));
+
+                let open_second = mgr.open_overlay(second, idle);
+                assert_eq!(open_second.to_open, Some(second));
+                assert!(
+                    open_second.to_close.contains(&first),
+                    "{first:?} -> {second:?}"
+                );
+                assert!(
+                    !mgr.is_open(first),
+                    "{first:?} still open after opening {second:?}"
+                );
+                assert!(mgr.is_open(second), "{second:?} not open");
+                assert_eq!(mgr.active_overlay(), Some(second));
+                assert_eq!(
+                    (open_second.scrim_visible, open_second.scrim_dismisses),
+                    (
+                        second.spec().scrim_visible,
+                        second.spec().dismiss_on_scrim_click
+                    ),
+                    "scrim mismatch for {second:?}"
+                );
+            }
+        }
+
+        // force_close_all emits every open non-submenu overlay in to_close and clears scrim.
+        for &id in OverlayId::ALL {
+            let mut mgr = ToolbarDropdownManager::default();
+            let _ = mgr.open_overlay(id, idle);
+            assert!(mgr.is_open(id));
+            let close = mgr.force_close_all();
+            if id.is_submenu() {
+                assert_eq!(close.to_close_submenus, vec![id]);
+            } else {
+                assert_eq!(close.to_close, vec![id], "force_close_all missed {id:?}");
+            }
+            assert!(!close.scrim_visible && !close.scrim_dismisses);
+            assert!(!mgr.is_open(id));
+            assert_eq!(mgr.active_overlay(), None);
+            assert_eq!(mgr.open_submenu(), None);
+        }
+
+        // on_recording_started dismisses all blocked overlays AND all modals with scrim cleared.
+        for &id in OverlayId::ALL {
+            if id.is_submenu() {
+                continue;
+            }
+            let mut mgr = ToolbarDropdownManager::default();
+            let _ = mgr.open_overlay(id, idle);
+            let rec_plan = mgr.on_recording_started();
+            let must_close = id.spec().blocked_while_recording || id.tier() == OverlayTier::Modal;
+            if must_close {
+                assert_eq!(
+                    rec_plan.to_close,
+                    vec![id],
+                    "on_recording_started must close {id:?}"
+                );
+                assert!(!mgr.is_open(id));
+                assert!(!rec_plan.scrim_visible && !rec_plan.scrim_dismisses);
+            } else {
+                assert!(
+                    rec_plan.to_close.is_empty(),
+                    "on_recording_started unexpectedly closed {id:?}"
+                );
+                assert!(mgr.is_open(id));
+            }
+        }
+
+        // Escape and outside-click across all 25 overlays.
+        for &id in OverlayId::ALL {
+            let mut mgr = ToolbarDropdownManager::default();
+            let _ = mgr.open_overlay(id, idle);
+            match mgr.on_escape(EscapeContext::default()) {
+                EscapeAction::ApplyPlan(plan) => {
+                    if id.is_submenu() {
+                        assert_eq!(plan.to_close_submenus, vec![id]);
+                    } else {
+                        assert_eq!(plan.to_close, vec![id], "escape missed {id:?}");
+                    }
+                    assert!(!mgr.is_open(id));
+                }
+                other => panic!("expected ApplyPlan on Escape for {id:?}, got {other:?}"),
+            }
+
+            let mut mgr = ToolbarDropdownManager::default();
+            let _ = mgr.open_overlay(id, idle);
+            let inside = mgr.on_outside_click(|cand| cand == id, idle);
+            assert!(inside.to_close.is_empty() && inside.to_close_submenus.is_empty());
+            assert!(mgr.is_open(id));
+
+            let outside = mgr.on_outside_click(|_| false, idle);
+            if id.is_submenu() {
+                assert!(mgr.is_open(id));
+            } else if id.tier() == OverlayTier::Modal && !id.spec().dismiss_on_scrim_click {
+                assert!(outside.to_close.is_empty());
+                assert!(mgr.is_open(id));
+            } else {
+                assert_eq!(outside.to_close, vec![id], "outside-click missed {id:?}");
+                assert!(!mgr.is_open(id));
+            }
+        }
     }
 }
