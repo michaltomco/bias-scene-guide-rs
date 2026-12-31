@@ -1286,6 +1286,29 @@ impl SongCatalog {
         self.with_catalog(|catalog| parse_song_tabs_cfg(catalog, slug))
     }
 
+    /// Returns `(title, duration, tabs_cfg)` for a song present in `songs.json`
+    /// without requiring audio tracks on disk.
+    pub fn song_tab_metadata(&self, slug: &str) -> Option<(String, f64, TabsCfg)> {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.with_catalog(|catalog| {
+            let entry = find_song_entry(catalog, trimmed).ok()?;
+            let title = entry
+                .title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| title_case_slug(trimmed));
+            Some((
+                title,
+                entry.duration_or_zero(),
+                parse_tabs_from_entry(entry),
+            ))
+        })
+    }
+
     pub fn preferred_tabs_part(&self, song_slug: &str, preset_or_set_key: &str) -> Option<usize> {
         if preset_or_set_key.is_empty() {
             return None;

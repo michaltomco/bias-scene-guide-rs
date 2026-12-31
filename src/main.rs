@@ -32,6 +32,7 @@ mod song_catalog;
 mod song_picker;
 mod stems;
 mod sync_data;
+mod tab_info;
 mod tab_sync;
 mod tab_view;
 mod tabs_converter;
@@ -140,6 +141,9 @@ enum CliAction {
     Separate {
         args: Vec<String>,
     },
+    TabInfo {
+        args: Vec<String>,
+    },
     TabSync {
         args: Vec<String>,
     },
@@ -205,6 +209,11 @@ fn parse_args() -> CliAction {
             }
             "separate" | "--separate" => {
                 return CliAction::Separate {
+                    args: args[1..].to_vec(),
+                };
+            }
+            "tab-info" | "--tab-info" => {
+                return CliAction::TabInfo {
                     args: args[1..].to_vec(),
                 };
             }
@@ -298,6 +307,9 @@ fn main() {
         }
         CliAction::Separate { args } => {
             std::process::exit(stems::cmd_separate(&args));
+        }
+        CliAction::TabInfo { args } => {
+            std::process::exit(tab_info::cmd_tab_info(&args));
         }
         CliAction::TabSync { args } => {
             std::process::exit(tab_sync::cmd_tab_sync(&args));
