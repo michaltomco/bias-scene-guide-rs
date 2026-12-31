@@ -177,6 +177,20 @@ def _clean_state_dict(raw_ckpt: object) -> dict:
     return sd
 
 
+class _SelectStemsWrapper:
+    """Slice multi-stem model output (B, S, C, T) to kept stem indices on-device before demix accumulation."""
+
+    def __init__(self, inner: object, indices: list[int]) -> None:
+        self._inner = inner
+        self._indices = indices
+
+    def __call__(self, x: object) -> object:
+        out = self._inner(x)
+        if getattr(out, "ndim", 0) == 4 and out.shape[1] > len(self._indices):
+            return out[:, self._indices]
+        return out
+
+
 class MSSTModel:
     """Context manager to load one MSST model on CUDA and free VRAM cleanly."""
 
@@ -314,33 +328,50 @@ class MSSTModel:
             attempts.append((True, alt))
             attempts.append((False, "float32"))
 
+        want = {s.strip().lower() for s in keep_stems} if keep_stems is not None else None
+        target_inst = getattr(self.config.training, "target_instrument", None)
+        orig_instruments = list(getattr(self.config.training, "instruments", []) or [])
+        demix_model: object = self.model
+        filtered_instruments = orig_instruments
+        if want is not None and not target_inst and len(orig_instruments) > 1:
+            keep_indices = [
+                i for i, name in enumerate(orig_instruments) if str(name).strip().lower() in want
+            ]
+            if 0 < len(keep_indices) < len(orig_instruments):
+                demix_model = _SelectStemsWrapper(self.model, keep_indices)
+                filtered_instruments = [orig_instruments[i] for i in keep_indices]
+
         last_err: Exception | None = None
         waveforms = None
-        for use_amp_try, dtype_try in attempts:
-            self.config.training.use_amp = use_amp_try
-            if dtype_try in ("float16", "bfloat16"):
-                self.config.training.amp_dtype = dtype_try
-            try:
-                waveforms = demix(
-                    self.config,
-                    self.model,
-                    mix_ct,
-                    self.device,
-                    model_type=self.model_type,
-                    pbar=self.pbar,
-                )
-                break
-            except torch.cuda.OutOfMemoryError:
-                raise
-            except Exception as e:
-                last_err = e
-                print(
-                    f"  [{self.model_key}] demix failed with amp={use_amp_try}/{dtype_try}: "
-                    f"{type(e).__name__}: {e}; trying fallback...",
-                    flush=True,
-                )
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+        try:
+            self.config.training.instruments = filtered_instruments
+            for use_amp_try, dtype_try in attempts:
+                self.config.training.use_amp = use_amp_try
+                if dtype_try in ("float16", "bfloat16"):
+                    self.config.training.amp_dtype = dtype_try
+                try:
+                    waveforms = demix(
+                        self.config,
+                        demix_model,
+                        mix_ct,
+                        self.device,
+                        model_type=self.model_type,
+                        pbar=self.pbar,
+                    )
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except Exception as e:
+                    last_err = e
+                    print(
+                        f"  [{self.model_key}] demix failed with amp={use_amp_try}/{dtype_try}: "
+                        f"{type(e).__name__}: {e}; trying fallback...",
+                        flush=True,
+                    )
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+        finally:
+            self.config.training.instruments = orig_instruments
 
         if waveforms is None:
             assert last_err is not None
@@ -350,7 +381,6 @@ class MSSTModel:
         if arr_in is not arr:
             del arr_in
 
-        want = {s.strip().lower() for s in keep_stems} if keep_stems is not None else None
         out: dict[str, np.ndarray] = {}
         for k in list(waveforms.keys()):
             v = waveforms.pop(k)
