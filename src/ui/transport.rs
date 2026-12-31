@@ -94,9 +94,6 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
     if dirty.contains(DirtyUi::PRACTICE) {
         refresh_practice_ui(a);
     }
-    if dirty.contains(DirtyUi::RECORDING) {
-        refresh_rec_controls(a);
-    }
     if dirty.contains(DirtyUi::TRANSPORT) {
         refresh_count_in_badge(a);
         refresh_player_widgets(a);
@@ -115,25 +112,38 @@ pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: Deferred
     if dirty.contains(DirtyUi::LICKS) {
         rebuild_lick_rows(app);
     }
+    if dirty.contains(DirtyUi::RECORDING) {
+        refresh_rec_controls_app(app);
+    }
     if dirty.contains(DirtyUi::RECALL) {
         refresh_recall_ui(&app.borrow());
     }
     if dirty.contains(DirtyUi::REC_DRAWER_CLOSE) {
-        let mut a = app.borrow_mut();
-        a.rec_anim_active = false;
-        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
-        let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
-        if let Some(d) = a.shell.as_ref().map(|_s| &_s.recording.drawer) {
+        let (drawer, parts_box, picker_box) = {
+            let mut a = app.borrow_mut();
+            a.rec_anim_active = false;
+            let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+            let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
+            (
+                a.shell.as_ref().map(|_s| _s.recording.drawer.clone()),
+                a.shell
+                    .as_ref()
+                    .map(|_s| _s.recording.tab_parts_box.clone()),
+                a.shell
+                    .as_ref()
+                    .map(|_s| _s.recording.scene_picker_box.clone()),
+            )
+        };
+        if let Some(d) = drawer {
             d.set_visible(false);
         }
-        if let Some(pb) = a.shell.as_ref().map(|_s| &_s.recording.tab_parts_box) {
+        if let Some(pb) = parts_box {
             pb.set_visible(false);
         }
-        if let Some(spb) = a.shell.as_ref().map(|_s| &_s.recording.scene_picker_box) {
+        if let Some(spb) = picker_box {
             spb.set_visible(false);
         }
-        refresh_rec_btn(&a);
-        drop(a);
+        refresh_rec_btn_app(app);
         update_window_geometry(app);
     }
     if let Some(mix_mode) = deferred.rec_mix_decode {
