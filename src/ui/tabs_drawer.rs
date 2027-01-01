@@ -1250,28 +1250,6 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
 
     let tab_loaded_box = gtk4::Box::new(Orientation::Vertical, 6);
 
-    let tab_loop_btn = kit::action_btn(
-        "Pick Loop",
-        None,
-        ButtonVariant::Action,
-        Some(HelpSpec {
-            title: "Pick loop range",
-            shortcut: None,
-            body: Some("Select start and end bars or beats directly on the tab timeline."),
-        }),
-        &kit_ctx,
-    );
-    tab_loop_btn.set_halign(Align::Start);
-    tab_loop_btn.set_focusable(false);
-    tab_loop_btn.set_focus_on_click(false);
-    let app_tlb = app.clone();
-    tab_loop_btn.connect_clicked(move |_| {
-        let mut a = app_tlb.borrow_mut();
-        let plan = a.core.tabs_session.toggle_loop_pick();
-        execute_tabs_plan(&mut a, plan);
-    });
-    tab_loaded_box.append(&tab_loop_btn);
-
     let settings_ib = kit::icon_btn(
         UiIcon::Tabs,
         ButtonVariant::FlatIcon,

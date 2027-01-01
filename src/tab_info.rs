@@ -2,9 +2,9 @@ use crate::gp_parser::{self, SyncAnchor, TabMeasure, TabScore};
 use crate::song_catalog::{SongCatalog, TabsCfg};
 use crate::util;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub const TAB_INFO_USAGE: &str = "Usage: maple tab-info <slug> [--part <index>] [--json] [--songs-dir <dir>] [--songs-file <path>]";
+pub const TAB_INFO_USAGE: &str = "Usage: maple tab-info (<slug> | --tab <path>) [--part <index>] [--json] [--songs-dir <dir>] [--songs-file <path>]";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SyncAnchorInfo {
@@ -63,17 +63,25 @@ pub struct TabBarInfo {
     pub fret_min: Option<i32>,
     pub fret_max: Option<i32>,
     pub beat_texts: Vec<String>,
+    pub repeat_start: bool,
+    pub repeat_end: i32,
+    pub alt_endings: Vec<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TabInfoReport {
     pub slug: String,
     pub title: String,
+    #[serde(skip_serializing)]
+    pub source_path: String,
     pub duration: f64,
     pub offset: f64,
     pub unroll_repeats: bool,
     pub default_part: Option<usize>,
     pub selected_part: usize,
+    pub bar_count: usize,
+    pub slot_count: usize,
+    pub has_repeats: bool,
     pub sync_anchors: Vec<SyncAnchorInfo>,
     pub parts: Vec<TabPartInfo>,
     pub sections: Vec<TabSectionInfo>,
@@ -87,8 +95,14 @@ pub enum CliParseOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabInfoTarget {
+    Slug(String),
+    TabPath(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliOpts {
-    pub slug: String,
+    pub target: TabInfoTarget,
     pub part: Option<usize>,
     pub json_out: bool,
     pub songs_dir: PathBuf,
@@ -97,6 +111,7 @@ pub struct CliOpts {
 
 pub fn parse_cli_opts(args: &[String]) -> Result<CliParseOutcome, String> {
     let mut slug: Option<String> = None;
+    let mut tab_path: Option<PathBuf> = None;
     let mut part: Option<usize> = None;
     let mut json_out = false;
     let mut songs_dir: Option<PathBuf> = None;
@@ -105,6 +120,17 @@ pub fn parse_cli_opts(args: &[String]) -> Result<CliParseOutcome, String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--tab" => {
+                if tab_path.is_some() {
+                    return Err("Duplicate --tab flag".to_string());
+                }
+                i += 1;
+                let v = args.get(i).ok_or("--tab requires a path")?;
+                if v.trim().is_empty() || v.starts_with('-') {
+                    return Err("--tab requires a path".to_string());
+                }
+                tab_path = Some(PathBuf::from(v));
+            }
             "--part" => {
                 i += 1;
                 let v = args.get(i).ok_or("--part requires an index")?;
@@ -139,12 +165,24 @@ pub fn parse_cli_opts(args: &[String]) -> Result<CliParseOutcome, String> {
         i += 1;
     }
 
-    let slug = slug.ok_or("Missing <slug> argument")?;
+    let target = match (slug, tab_path) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "Cannot specify both <slug> and --tab <path> (targets are mutually exclusive)"
+                    .to_string(),
+            );
+        }
+        (Some(s), None) => TabInfoTarget::Slug(s),
+        (None, Some(p)) => TabInfoTarget::TabPath(p),
+        (None, None) => {
+            return Err("Missing target: provide either <slug> or --tab <path>".to_string());
+        }
+    };
     let songs_dir = songs_dir.unwrap_or_else(util::songs_dir_path);
     let songs_file = songs_file.unwrap_or_else(util::songs_file_path);
 
     Ok(CliParseOutcome::Run(CliOpts {
-        slug,
+        target,
         part,
         json_out,
         songs_dir,
@@ -197,6 +235,14 @@ pub fn build_tab_info(
     part_override: Option<usize>,
 ) -> Result<TabInfoReport, String> {
     if score.parts.is_empty() {
+        if slug.is_empty() {
+            let label = if score.source_path.is_empty() {
+                "<tab>"
+            } else {
+                &score.source_path
+            };
+            return Err(format!("Tabs file '{label}' contains no Parts."));
+        }
         return Err(format!("Song '{slug}' Tabs contain no Parts."));
     }
 
@@ -272,17 +318,32 @@ pub fn build_tab_info(
             fret_min,
             fret_max,
             beat_texts,
+            repeat_start: measure.repeat_start,
+            repeat_end: measure.repeat_end,
+            alt_endings: measure.alt_endings.clone(),
         });
     }
+
+    let bar_count = score.bar_count;
+    let slot_count = bars.len();
+    let has_repeats = target_part
+        .measures
+        .iter()
+        .any(|m| m.repeat_start || m.repeat_end >= 2 || !m.alt_endings.is_empty())
+        || slot_count > bar_count;
 
     Ok(TabInfoReport {
         slug: slug.to_string(),
         title: title.to_string(),
+        source_path: score.source_path.clone(),
         duration,
         offset: tabs_cfg.offset,
         unroll_repeats: tabs_cfg.unroll_repeats,
         default_part: tabs_cfg.default_part,
         selected_part,
+        bar_count,
+        slot_count,
+        has_repeats,
         sync_anchors: tabs_cfg.sync_anchors.iter().map(Into::into).collect(),
         parts,
         sections,
@@ -300,14 +361,22 @@ fn format_bar_label(bar_number: i32, pass_num: i32) -> String {
 
 pub fn format_tab_info_human(report: &TabInfoReport) -> String {
     let mut out = String::new();
+    let header_id = if report.slug.is_empty() {
+        report.source_path.as_str()
+    } else {
+        report.slug.as_str()
+    };
     out.push_str(&format!(
-        "{} ({}) | duration {} | offset {} | unroll_repeats {} | sync_anchors {}\n",
+        "{} ({}) | duration {} | offset {} | unroll_repeats {} | sync_anchors {} | bars {} | slots {} | repeats {}\n",
         report.title,
-        report.slug,
+        header_id,
         util::fmt_time_cs(report.duration),
         util::fmt_offset(report.offset),
         report.unroll_repeats,
         report.sync_anchors.len(),
+        report.bar_count,
+        report.slot_count,
+        report.has_repeats,
     ));
 
     out.push_str("\nParts:\n");
@@ -360,6 +429,21 @@ pub fn format_tab_info_human(report: &TabInfoReport) -> String {
         };
         let pm = if bar.palm_mute { " PM" } else { "" };
         let mut extras = Vec::new();
+        if bar.repeat_start {
+            extras.push("|:".to_string());
+        }
+        if bar.repeat_end >= 2 {
+            extras.push(format!(":|x{}", bar.repeat_end));
+        }
+        if !bar.alt_endings.is_empty() {
+            let endings = bar
+                .alt_endings
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            extras.push(format!("v{endings}"));
+        }
         if !bar.section.is_empty() {
             extras.push(format!("[{}]", bar.section));
         }
@@ -389,32 +473,84 @@ pub fn format_tab_info_human(report: &TabInfoReport) -> String {
     out
 }
 
+fn format_tab_info_output(report: &TabInfoReport, json_out: bool) -> Result<String, String> {
+    if json_out {
+        serde_json::to_string_pretty(report).map_err(|e| format!("failed to serialize JSON: {e}"))
+    } else {
+        Ok(format_tab_info_human(report))
+    }
+}
+
+fn resolve_standalone_title(score_title: &str, path: &Path) -> String {
+    let trimmed = score_title.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn run_standalone_tab_info(opts: &CliOpts, path: &Path) -> Result<(i32, String), String> {
+    let score = gp_parser::parse_tab_file(path)
+        .map_err(|e| format!("failed to parse '{}': {e}", path.display()))?;
+    let title = resolve_standalone_title(&score.title, path);
+    let tabs_cfg = TabsCfg {
+        file: path.display().to_string(),
+        default_part: None,
+        offset: 0.0,
+        unroll_repeats: true,
+        sync_anchors: Vec::new(),
+        ..TabsCfg::default()
+    };
+    let mut report = build_tab_info("", &title, 0.0, &tabs_cfg, &score, opts.part)?;
+    report.duration = report.bars.last().map_or(0.0, |b| b.end_time);
+    if report.source_path.is_empty() {
+        report.source_path = path.display().to_string();
+    }
+    let output = format_tab_info_output(&report, opts.json_out)?;
+    Ok((0, output))
+}
+
+pub fn run_tab_info(opts: &CliOpts) -> Result<(i32, String), String> {
+    match &opts.target {
+        TabInfoTarget::TabPath(path) => run_standalone_tab_info(opts, path),
+        TabInfoTarget::Slug(_) => {
+            let catalog = SongCatalog::new(opts.songs_file.clone(), opts.songs_dir.clone());
+            run_tab_info_with_catalog(opts, &catalog)
+        }
+    }
+}
+
 pub fn run_tab_info_with_catalog(
     opts: &CliOpts,
     catalog: &SongCatalog,
 ) -> Result<(i32, String), String> {
-    let Some((title, duration, tabs_cfg)) = catalog.song_tab_metadata(&opts.slug) else {
-        if catalog.song_exists_in_catalog_or_disk(&opts.slug) {
-            return Err(format!("song '{}' has no attached Tabs file", opts.slug));
+    let slug = match &opts.target {
+        TabInfoTarget::TabPath(path) => return run_standalone_tab_info(opts, path),
+        TabInfoTarget::Slug(s) => s,
+    };
+
+    let Some((title, duration, tabs_cfg)) = catalog.song_tab_metadata(slug) else {
+        if catalog.song_exists_in_catalog_or_disk(slug) {
+            return Err(format!("song '{slug}' has no attached Tabs file"));
         }
-        return Err(format!("unknown song '{}'", opts.slug));
+        return Err(format!("unknown song '{slug}'"));
     };
 
     if tabs_cfg.file.trim().is_empty() {
-        return Err(format!("song '{}' has no attached Tabs file", opts.slug));
+        return Err(format!("song '{slug}' has no attached Tabs file"));
     }
 
     let tab_path = catalog.tab_file_path(&tabs_cfg.file);
     let score = gp_parser::parse_tab_file(&tab_path)
         .map_err(|e| format!("failed to parse '{}': {e}", tab_path.display()))?;
 
-    let report = build_tab_info(&opts.slug, &title, duration, &tabs_cfg, &score, opts.part)?;
-    let output = if opts.json_out {
-        serde_json::to_string_pretty(&report)
-            .map_err(|e| format!("failed to serialize JSON: {e}"))?
-    } else {
-        format_tab_info_human(&report)
-    };
+    let report = build_tab_info(slug, &title, duration, &tabs_cfg, &score, opts.part)?;
+    let output = format_tab_info_output(&report, opts.json_out)?;
     Ok((0, output))
 }
 
@@ -432,8 +568,7 @@ pub fn cmd_tab_info(args: &[String]) -> i32 {
         }
     };
 
-    let catalog = SongCatalog::new(opts.songs_file.clone(), opts.songs_dir.clone());
-    match run_tab_info_with_catalog(&opts, &catalog) {
+    match run_tab_info(&opts) {
         Ok((code, output)) => {
             if opts.json_out {
                 println!("{output}");
@@ -610,11 +745,12 @@ mod tests {
         }
     }
 
-    fn write_minimal_gp_zip(path: &PathBuf) {
-        let gpif = r#"<?xml version="1.0" encoding="UTF-8"?>
+    fn write_gp_zip_with_title(path: &PathBuf, title: &str) {
+        let gpif = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <GPIF>
   <Score>
-    <Title>ZIP Fixture</Title>
+    <Title>{title}</Title>
     <Artist>Tester</Artist>
   </Score>
   <MasterTrack>
@@ -696,7 +832,8 @@ mod tests {
     <Rhythm id="0"><NoteValue>Whole</NoteValue></Rhythm>
   </Rhythms>
 </GPIF>
-"#;
+"#
+        );
         let file = std::fs::File::create(path).expect("create gp zip");
         let mut zip = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default();
@@ -704,6 +841,148 @@ mod tests {
             .expect("start gpif");
         zip.write_all(gpif.as_bytes()).expect("write gpif");
         zip.finish().expect("finish zip");
+    }
+
+    fn write_minimal_gp_zip(path: &PathBuf) {
+        write_gp_zip_with_title(path, "ZIP Fixture");
+    }
+
+    #[test]
+    fn parse_cli_opts_handles_mutually_exclusive_targets_and_usage() {
+        assert_eq!(
+            TAB_INFO_USAGE,
+            "Usage: maple tab-info (<slug> | --tab <path>) [--part <index>] [--json] [--songs-dir <dir>] [--songs-file <path>]"
+        );
+
+        assert_eq!(
+            parse_cli_opts(&["--help".to_string()]).expect("help"),
+            CliParseOutcome::Help
+        );
+        assert_eq!(
+            parse_cli_opts(&["-h".to_string()]).expect("short help"),
+            CliParseOutcome::Help
+        );
+
+        // Standalone --tab target
+        let tab_opts = match parse_cli_opts(&[
+            "--tab".to_string(),
+            "candidate.gp".to_string(),
+            "--part".to_string(),
+            "1".to_string(),
+            "--json".to_string(),
+        ])
+        .expect("parse --tab")
+        {
+            CliParseOutcome::Run(o) => o,
+            CliParseOutcome::Help => panic!("expected Run"),
+        };
+        assert_eq!(
+            tab_opts.target,
+            TabInfoTarget::TabPath(PathBuf::from("candidate.gp"))
+        );
+        assert_eq!(tab_opts.part, Some(1));
+        assert!(tab_opts.json_out);
+
+        // Missing target
+        let err = parse_cli_opts(&["--json".to_string()]).expect_err("missing target");
+        assert!(
+            err.contains("<slug>") && err.contains("--tab"),
+            "unexpected err: {err}"
+        );
+
+        // Both <slug> and --tab <path> (both orders)
+        let err = parse_cli_opts(&[
+            "my-song".to_string(),
+            "--tab".to_string(),
+            "candidate.gp".to_string(),
+        ])
+        .expect_err("slug then --tab should fail");
+        assert!(
+            err.contains("mutually exclusive") || err.contains("both"),
+            "unexpected err: {err}"
+        );
+
+        let err = parse_cli_opts(&[
+            "--tab".to_string(),
+            "candidate.gp".to_string(),
+            "my-song".to_string(),
+        ])
+        .expect_err("--tab then slug should fail");
+        assert!(
+            err.contains("mutually exclusive") || err.contains("both"),
+            "unexpected err: {err}"
+        );
+
+        // Duplicate --tab
+        let err = parse_cli_opts(&[
+            "--tab".to_string(),
+            "a.gp".to_string(),
+            "--tab".to_string(),
+            "b.gp".to_string(),
+        ])
+        .expect_err("duplicate --tab should fail");
+        assert!(
+            err.to_ascii_lowercase().contains("duplicate") || err.contains("multiple"),
+            "unexpected err: {err}"
+        );
+
+        // --tab without value
+        let err = parse_cli_opts(&["--tab".to_string()]).expect_err("--tab without value");
+        assert!(err.contains("--tab"), "unexpected err: {err}");
+
+        // --tab followed by another flag
+        let err = parse_cli_opts(&["--tab".to_string(), "--json".to_string()])
+            .expect_err("--tab followed by flag should fail");
+        assert!(
+            err.contains("--tab requires a path"),
+            "unexpected err: {err}"
+        );
+
+        // --tab followed by blank path
+        let err = parse_cli_opts(&["--tab".to_string(), "   ".to_string()])
+            .expect_err("--tab with blank value should fail");
+        assert!(
+            err.contains("--tab requires a path"),
+            "unexpected err: {err}"
+        );
+    }
+
+    #[test]
+    fn build_tab_info_empty_parts_uses_path_when_standalone() {
+        let empty_score = TabScore {
+            source_path: "/tmp/empty.gp".to_string(),
+            title: String::new(),
+            artist: String::new(),
+            bar_count: 0,
+            parts: Vec::new(),
+        };
+        let cfg = TabsCfg::default();
+
+        let err_standalone = build_tab_info("", "Empty", 0.0, &cfg, &empty_score, None)
+            .expect_err("standalone empty score should fail");
+        assert!(!err_standalone.contains("Song ''"), "{err_standalone}");
+        assert_eq!(
+            err_standalone,
+            "Tabs file '/tmp/empty.gp' contains no Parts."
+        );
+
+        let err_no_path = build_tab_info(
+            "",
+            "Empty",
+            0.0,
+            &cfg,
+            &TabScore {
+                source_path: String::new(),
+                ..empty_score.clone()
+            },
+            None,
+        )
+        .expect_err("standalone empty score without path should fail");
+        assert_eq!(err_no_path, "Tabs file '<tab>' contains no Parts.");
+
+        let err_song = build_tab_info("my-song", "My Song", 0.0, &cfg, &empty_score, None)
+            .expect_err("song empty score should fail");
+        assert_eq!(err_song, "Song 'my-song' Tabs contain no Parts.");
     }
 
     #[test]
@@ -788,6 +1067,61 @@ mod tests {
     }
 
     #[test]
+    fn build_tab_info_exposes_repeat_and_volta_metadata_in_report_and_human_output() {
+        let mut score = make_score_with_repeat();
+        score.parts[0].measures[1].alt_endings = vec![1];
+        score.parts[0].measures[2].alt_endings = vec![2];
+        let cfg = TabsCfg {
+            file: "fixture.gp".to_string(),
+            default_part: Some(0),
+            offset: 0.0,
+            unroll_repeats: true,
+            sync_anchors: Vec::new(),
+            ..TabsCfg::default()
+        };
+
+        let report =
+            build_tab_info("fixture", "Fixture Song", 12.0, &cfg, &score, None).expect("report");
+        // Volta unrolling: pass 1 plays bars 1, 2 (1st ending); pass 2 plays bars 1, 3 (2nd ending).
+        assert_eq!(report.bar_count, 3);
+        assert_eq!(report.slot_count, 4);
+        assert!(report.has_repeats);
+
+        assert!(report.bars[0].repeat_start);
+        assert_eq!(report.bars[0].repeat_end, 0);
+        assert!(report.bars[0].alt_endings.is_empty());
+
+        assert!(!report.bars[1].repeat_start);
+        assert_eq!(report.bars[1].repeat_end, 2);
+        assert_eq!(report.bars[1].alt_endings, vec![1]);
+
+        let bar3 = report.bars.last().expect("last bar");
+        assert_eq!(bar3.alt_endings, vec![2]);
+
+        let json_val: serde_json::Value = serde_json::to_value(&report).expect("serialize report");
+        assert_eq!(json_val["bar_count"], 3);
+        assert_eq!(json_val["slot_count"], 4);
+        assert_eq!(json_val["has_repeats"], true);
+        assert_eq!(json_val["bars"][0]["repeat_start"], true);
+        assert_eq!(json_val["bars"][1]["repeat_end"], 2);
+        assert_eq!(json_val["bars"][1]["alt_endings"], serde_json::json!([1]));
+        assert!(
+            json_val.get("source_path").is_none(),
+            "source_path must be skipped in JSON: {json_val}"
+        );
+
+        let human = format_tab_info_human(&report);
+        assert!(human.contains("Fixture Song (fixture)"), "{human}");
+        assert!(human.contains("bars 3"), "{human}");
+        assert!(human.contains("slots 4"), "{human}");
+        assert!(human.contains("repeats true"), "{human}");
+        assert!(human.contains("|:"), "{human}");
+        assert!(human.contains(":|x2"), "{human}");
+        assert!(human.contains("v1"), "{human}");
+        assert!(human.contains("v2"), "{human}");
+    }
+
+    #[test]
     fn cli_end_to_end_json_human_and_error_paths() {
         let root = make_temp_dir("maple-tab-info");
         let songs_dir = root.join("songs");
@@ -865,6 +1199,13 @@ mod tests {
         assert_eq!(parsed["parts"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["sections"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["bars"].as_array().unwrap().len(), 4);
+        assert_eq!(parsed["bar_count"], 2);
+        assert_eq!(parsed["slot_count"], 4);
+        assert_eq!(parsed["has_repeats"], true);
+        assert_eq!(parsed["bars"][0]["repeat_start"], true);
+        assert_eq!(parsed["bars"][1]["repeat_end"], 2);
+        assert_eq!(parsed["bars"][1]["alt_endings"], serde_json::json!([]));
+        assert!(parsed.get("source_path").is_none());
         assert!((parsed["bars"][0]["start_time"].as_f64().unwrap() - 0.75).abs() < 1e-6);
         assert_eq!(parsed["bars"][0]["fret_min"], 7);
 
@@ -886,7 +1227,7 @@ mod tests {
         // Unknown slug error
         let err_unknown = run_tab_info_with_catalog(
             &CliOpts {
-                slug: "missing-song".to_string(),
+                target: TabInfoTarget::Slug("missing-song".to_string()),
                 ..opts_human.clone()
             },
             &catalog,
@@ -897,7 +1238,7 @@ mod tests {
         // Song without Tabs error
         let err_no_tabs = run_tab_info_with_catalog(
             &CliOpts {
-                slug: "no-tabs".to_string(),
+                target: TabInfoTarget::Slug("no-tabs".to_string()),
                 ..opts_human.clone()
             },
             &catalog,
@@ -915,6 +1256,114 @@ mod tests {
         )
         .expect_err("bad part should fail");
         assert!(err_part.contains("out of range"), "{err_part}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn standalone_tab_mode_bypasses_catalog_reports_repeats_and_falls_back_title() {
+        let root = make_temp_dir("maple-tab-info-standalone");
+        let gp_path = root.join("candidate-riff.gp");
+        write_minimal_gp_zip(&gp_path);
+
+        let missing_dir = root.join("nonexistent-songs-dir");
+        let missing_file = root.join("nonexistent-songs.json");
+
+        // JSON mode with no SongCatalog present
+        let opts_json = match parse_cli_opts(&[
+            "--tab".to_string(),
+            gp_path.to_string_lossy().to_string(),
+            "--part".to_string(),
+            "1".to_string(),
+            "--json".to_string(),
+            "--songs-dir".to_string(),
+            missing_dir.to_string_lossy().to_string(),
+            "--songs-file".to_string(),
+            missing_file.to_string_lossy().to_string(),
+        ])
+        .expect("parse standalone json opts")
+        {
+            CliParseOutcome::Run(o) => o,
+            CliParseOutcome::Help => panic!("expected Run"),
+        };
+
+        let (code, json_out) = run_tab_info(&opts_json).expect("standalone json");
+        assert_eq!(code, 0);
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).expect("valid json");
+        assert_eq!(parsed["slug"], "");
+        assert_eq!(parsed["title"], "ZIP Fixture");
+        assert_eq!(parsed["offset"], 0.0);
+        assert_eq!(parsed["unroll_repeats"], true);
+        assert!(parsed["default_part"].is_null());
+        assert_eq!(parsed["selected_part"], 1);
+        assert_eq!(parsed["sync_anchors"], serde_json::json!([]));
+        assert_eq!(parsed["bar_count"], 2);
+        assert_eq!(parsed["slot_count"], 4);
+        assert_eq!(parsed["has_repeats"], true);
+        assert_eq!(parsed["bars"][0]["repeat_start"], true);
+        assert_eq!(parsed["bars"][1]["repeat_end"], 2);
+        assert_eq!(parsed["bars"][1]["alt_endings"], serde_json::json!([]));
+        assert!(parsed.get("source_path").is_none());
+        let last_end = parsed["bars"].as_array().unwrap().last().unwrap()["end_time"]
+            .as_f64()
+            .unwrap();
+        assert!((parsed["duration"].as_f64().unwrap() - last_end).abs() < 1e-6);
+
+        // run_tab_info_with_catalog also bypasses catalog for TabPath
+        let empty_catalog = SongCatalog::new(missing_file.clone(), missing_dir.clone());
+        let (code_cat, _) =
+            run_tab_info_with_catalog(&opts_json, &empty_catalog).expect("catalog bypass");
+        assert_eq!(code_cat, 0);
+
+        // Human output shows inspected path in header instead of empty ()
+        let opts_human = CliOpts {
+            json_out: false,
+            part: None,
+            ..opts_json.clone()
+        };
+        let (code_h, human_out) = run_tab_info(&opts_human).expect("standalone human");
+        assert_eq!(code_h, 0);
+        let expected_header = format!("ZIP Fixture ({})", gp_path.display());
+        assert!(human_out.contains(&expected_header), "{human_out}");
+        assert!(human_out.contains("bars 2"), "{human_out}");
+        assert!(human_out.contains("slots 4"), "{human_out}");
+        assert!(human_out.contains("repeats true"), "{human_out}");
+        assert!(human_out.contains("|:"), "{human_out}");
+        assert!(human_out.contains(":|x2"), "{human_out}");
+        assert!(human_out.contains("* [0] Bass"), "{human_out}");
+
+        // Blank title falls back to filename stem
+        let blank_path = root.join("my-unnamed-tab.gp");
+        write_gp_zip_with_title(&blank_path, "   ");
+        let opts_blank = CliOpts {
+            target: TabInfoTarget::TabPath(blank_path.clone()),
+            json_out: true,
+            ..opts_human.clone()
+        };
+        let (_, blank_json) = run_tab_info(&opts_blank).expect("blank title run");
+        let blank_parsed: serde_json::Value =
+            serde_json::from_str(&blank_json).expect("valid blank json");
+        assert_eq!(blank_parsed["title"], "my-unnamed-tab");
+
+        // Path with no stem falls back to path display
+        assert_eq!(resolve_standalone_title("  ", Path::new("..")), "..");
+
+        // Out-of-range --part fails cleanly
+        let err_part = run_tab_info(&CliOpts {
+            part: Some(9),
+            ..opts_human.clone()
+        })
+        .expect_err("out of range part should fail");
+        assert!(err_part.contains("out of range"), "{err_part}");
+
+        // Missing file fails cleanly
+        let missing_gp = root.join("does-not-exist.gp");
+        let err_missing = run_tab_info(&CliOpts {
+            target: TabInfoTarget::TabPath(missing_gp),
+            ..opts_human
+        })
+        .expect_err("missing file should fail");
+        assert!(err_missing.contains("failed to parse"), "{err_missing}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
