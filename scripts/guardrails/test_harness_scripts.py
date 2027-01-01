@@ -342,8 +342,11 @@ exit 0
             write_file(
                 target,
                 f"""#!/usr/bin/env bash
-if [[ "${{1:-}}" == "-c" ]]; then
+if [[ "${{1:-}}" == "-c" && $# -eq 2 ]]; then
   exit 0
+fi
+if [[ "${{1:-}}" == "-c" && $# -gt 2 ]]; then
+  shift 2
 fi
 printf '%s|%s|%s\\n' '{tag}' "${{PYTHONPATH:-}}" "$*" >>"$STEMS_LOG"
 if [[ "${{STEMS_FAIL_DISCOVER:-0}}" == "1" && "${{*}}" == *"discover"* ]]; then
@@ -363,21 +366,21 @@ exit 0
             run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(stems_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|discover -s stems -p test_*.py -v")
 
         stems_log.write_text("", encoding="utf-8")
         self.assertEqual(
             run_cmd([CHECK_SCRIPT, "--stems-test", "test_dsp.TestResampleArray"], env=base_env(HOME=str(stems_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest -v test_dsp.TestResampleArray")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-v test_dsp.TestResampleArray")
 
         stems_log.write_text("", encoding="utf-8")
         self.assertEqual(
             run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(self.no_venv_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|discover -s stems -p test_*.py -v")
 
         miss_py = run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(self.no_venv_home), PATH=str(self.empty_bin)))
         self.assertNotEqual(miss_py.returncode, 0)
@@ -401,14 +404,14 @@ exit 0
             run_cmd([check_repo / "scripts/check"], env={**common_env, "HOME": str(stems_home), "PATH": f"{self.cargo_stub_bin}:{stems_py_bin}:{self.empty_bin}"}).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|discover -s stems -p test_*.py -v")
 
         stems_log.write_text("", encoding="utf-8")
         self.assertEqual(
             run_cmd([check_repo / "scripts/check"], env={**common_env, "HOME": str(self.no_venv_home), "PATH": f"{self.cargo_stub_bin}:{stems_py_bin}:{self.empty_bin}"}).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|discover -s stems -p test_*.py -v")
 
         fail_disc = run_cmd(
             [check_repo / "scripts/check"],
@@ -423,9 +426,12 @@ exit 0
         write_file(
             missing_deps_bin / "python3",
             """#!/usr/bin/env bash
-if [[ "${1:-}" == "-c" ]]; then
+if [[ "${1:-}" == "-c" && $# -eq 2 ]]; then
   printf 'scipy, soundfile\\n'
   exit 1
+fi
+if [[ "${1:-}" == "-c" && $# -gt 2 ]]; then
+  shift 2
 fi
 printf 'sys|%s|%s\\n' "${PYTHONPATH:-}" "$*" >>"$STEMS_LOG"
 if [[ "${STEMS_FAIL_STDLIB:-0}" == "1" ]]; then
@@ -446,7 +452,7 @@ exit 0
         self.assertEqual(local_warn.returncode, 0, local_warn.stdout + local_warn.stderr)
         self.assertIn("warning:", local_warn.stdout + local_warn.stderr)
         self.assertIn("scipy, soundfile", local_warn.stdout + local_warn.stderr)
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest -v test_separate_song")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-v test_separate_song")
         self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8"))
 
         stdlib_fail = run_cmd(
@@ -505,6 +511,104 @@ exit 0
         self.assertNotEqual(ci_no_py.returncode, 0)
         self.assertIn("python3", ci_no_py.stderr + ci_no_py.stdout)
         self.assertIn("CI", ci_no_py.stderr + ci_no_py.stdout)
+
+    def test_stems_zero_torch_blocker(self) -> None:
+        real_py = shutil.which("python3")
+        self.assertIsNotNone(real_py)
+        real_py_bin = self.tmpdir / "zero-torch-py-bin"
+        write_file(real_py_bin / "python3", '#!/usr/bin/env bash\nexec "$REAL_PY" "$@"\n', executable=True)
+
+        fake_deps = self.tmpdir / "zero-torch-deps"
+        for mod in ("numpy", "scipy", "soundfile"):
+            write_file(fake_deps / f"{mod}.py", "OK = True\n")
+        write_file(fake_deps / "torch" / "__init__.py", "INSTALLED = True\n")
+        write_file(fake_deps / "torch" / "nn.py", "SUBMODULE = True\n")
+
+        check_repo = self._make_stub_check_repo("check-zero-torch-run")
+        write_file(
+            check_repo / "stems" / "test_unmocked_torch.py",
+            """import unittest
+import torch
+
+class TestUnmockedTorch(unittest.TestCase):
+    def test_import_torch(self):
+        self.assertTrue(torch.INSTALLED)
+""",
+        )
+        write_file(
+            check_repo / "stems" / "test_unmocked_torch_sub.py",
+            """import unittest
+import torch.nn
+
+class TestUnmockedTorchSub(unittest.TestCase):
+    def test_import_torch_sub(self):
+        self.assertTrue(torch.nn.SUBMODULE)
+""",
+        )
+        write_file(
+            check_repo / "stems" / "test_safe_torch.py",
+            """import sys
+import types
+import unittest
+from unittest import mock
+
+class TestSafeTorch(unittest.TestCase):
+    def test_torch_import_raises_module_not_found(self):
+        with self.assertRaises(ModuleNotFoundError):
+            import torch  # noqa: F401
+        with self.assertRaises(ModuleNotFoundError):
+            import torch.nn  # noqa: F401
+
+    def test_mocked_torch_in_sys_modules_works(self):
+        fake = types.SimpleNamespace(marker="mocked")
+        with mock.patch.dict(sys.modules, {"torch": fake}):
+            import torch
+            self.assertEqual(torch.marker, "mocked")
+
+    def test_scipy_style_sys_modules_check_does_not_crash(self):
+        # scipy's array_api_compat inspects sys.modules["torch"] and breaks if None is stored there.
+        if "torch" in sys.modules:
+            self.assertIsNotNone(sys.modules["torch"])
+        mod = sys.modules.get("torch")
+        self.assertIsNone(mod)
+""",
+        )
+
+        env = base_env(
+            "CI",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            HOME=str(self.no_venv_home),
+            DISPLAY=":0",
+            REAL_PY=str(real_py),
+            PYTHONPATH=str(fake_deps),
+            PATH=f"{self.cargo_stub_bin}:{real_py_bin}:{self.empty_bin}",
+        )
+
+        # --stems-test blocks import torch and import torch.nn
+        for target in ("test_unmocked_torch", "test_unmocked_torch_sub"):
+            with self.subTest(mode="--stems-test", target=target):
+                proc = run_cmd([check_repo / "scripts/check", "--stems-test", target], env=env)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("ModuleNotFoundError", proc.stdout + proc.stderr)
+
+        # --stems-test passes when torch is caught, mocked, or inspected via sys.modules.get
+        safe_proc = run_cmd([check_repo / "scripts/check", "--stems-test", "test_safe_torch"], env=env)
+        self.assertEqual(safe_proc.returncode, 0, safe_proc.stdout + safe_proc.stderr)
+
+        # Full default scripts/check run also blocks unmocked torch imports
+        full_fail = run_cmd([check_repo / "scripts/check"], env=env)
+        self.assertNotEqual(full_fail.returncode, 0, full_fail.stdout + full_fail.stderr)
+        self.assertIn("ModuleNotFoundError", full_fail.stdout + full_fail.stderr)
+
+        # Removing unmocked torch tests lets full default scripts/check pass with safe test
+        (check_repo / "stems" / "test_unmocked_torch.py").unlink()
+        (check_repo / "stems" / "test_unmocked_torch_sub.py").unlink()
+        full_ok = run_cmd([check_repo / "scripts/check"], env=env)
+        self.assertEqual(full_ok.returncode, 0, full_ok.stdout + full_ok.stderr)
 
     def test_pre_commit_hook(self) -> None:
         precommit_src = REPO_ROOT / ".githooks/pre-commit"
