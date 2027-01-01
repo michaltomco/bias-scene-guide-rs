@@ -4041,19 +4041,16 @@ pub(crate) mod tests {
                     ],
                 }],
             };
-            let slots = vec![PlaybackSlot {
-                slot_idx: 0,
-                measure_idx: 0,
-                bar_number: 3,
-                pass_num: 1,
-                beat_quarters: 6.0,
-                nominal_duration: 5.38,
-                start_time: 0.0,
-                end_time: 5.38,
-            }];
+            let timing = TabTimingMap::raw(&gp_parser::TabScore {
+                title: String::new(),
+                artist: String::new(),
+                parts: vec![part.clone()],
+                bar_count: 1,
+                source_path: String::new(),
+            });
 
             let tc = TabCanvas::new(|_| {}, |_| {});
-            tc.set_data(Some(part), slots, true);
+            tc.set_data(Some(part), timing, true);
             tc.set_state(4.95);
             let _ = render_tc(&tc, 520, 140);
             let (sig_a, callout_len, token_labels) = {
