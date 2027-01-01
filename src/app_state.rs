@@ -108,44 +108,25 @@ pub enum SongActivationKind {
 /// Options controlling a **Song** activation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SongActivationOptions {
-    /// Forces a full [`SongActivationKind::Switch`] even when the resolved Song
+    /// Forces a full [`SongActivationKind::Switch`] even when the resolved **Song**
     /// matches `loaded_song` (used when leaving **Lick** mode).
     pub force_switch: bool,
-    /// The active **Preset** bank (instrument) changed during a same-Song refresh.
-    pub bank_changed: bool,
-    /// The active **Preset** or **Preset Set** changed during a same-Song refresh.
-    pub preset_changed: bool,
-}
-
-fn merge_tabs_plans(a: Option<TabsUpdatePlan>, b: TabsUpdatePlan) -> TabsUpdatePlan {
-    match a {
-        None => b,
-        Some(prev) => TabsUpdatePlan {
-            refresh_play_canvas_data: prev.refresh_play_canvas_data || b.refresh_play_canvas_data,
-            refresh_play_canvas_pos: prev.refresh_play_canvas_pos || b.refresh_play_canvas_pos,
-            refresh_record_canvas: prev.refresh_record_canvas || b.refresh_record_canvas,
-            refresh_metronome_beats: prev.refresh_metronome_beats || b.refresh_metronome_beats,
-            sync_loop_bounds_to_playback: prev.sync_loop_bounds_to_playback
-                || b.sync_loop_bounds_to_playback,
-            refresh_tab_loop_widgets: prev.refresh_tab_loop_widgets || b.refresh_tab_loop_widgets,
-            refresh_status: prev.refresh_status || b.refresh_status,
-        },
-    }
 }
 
 /// Single outcome of a **Song** activation for the GTK renderer.
 #[derive(Clone, Debug, Default)]
 pub struct SongActivationOutcome {
     pub kind: SongActivationKind,
-    /// Playback runtime outcome of the Song switch or same-Song loop sync (dirty
-    /// flags to apply).
+    /// Playback runtime outcome of the **Song** switch or same-**Song** **Loop** sync
+    /// (dirty flags to apply).
     pub playback: Option<RuntimeOutcome>,
-    /// The Tuner was stopped and asked to restore the BIAS FX 2 mute it had
+    /// The **Tuner** was stopped and asked to restore the BIAS FX 2 mute it had
     /// applied, so instrument-volume and BIAS widgets must refresh.
     pub tuner_restored_bias_mute: bool,
-    /// **Tabs** reload or part-preference update plan for the renderer.
+    /// **Tabs** reload or **Part**-preference update plan for the renderer.
     pub tabs_plan: Option<TabsUpdatePlan>,
-    /// Overlay force-close plan (Switch only).
+    /// Overlay force-close plan on a **Song** switch (`switch_song` also
+    /// force-closes overlays on a same-**Song** **Preset** switch).
     pub dropdown_plan: Option<DropdownPlan>,
     /// Whether the **Songs** dialog rows should be rebuilt (Refresh only).
     pub rebuild_songs_rows: bool,
@@ -248,6 +229,7 @@ pub struct SessionAdvancePlan {
 pub struct InstrumentSwitchPlan {
     #[cfg(test)]
     pub instrument: Option<DetectedInstrument>,
+    pub exited_lick_mode: bool,
     pub setup_plan: SetupPlan,
     pub activation: SongActivationOutcome,
     pub next_mix_mode: Option<String>,
@@ -493,8 +475,6 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                 song,
                 SongActivationOptions {
                     force_switch: exited_lick_mode,
-                    bank_changed: false,
-                    preset_changed: false,
                 },
             ),
             None => match self.setup_session.song().cloned() {
@@ -503,7 +483,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                         || setup_plan.clear_tab_part_to_default
                         || setup_plan.refresh_scene_buttons
                         || setup_plan.midi_switch.is_some();
-                    self.refresh_loaded_song(&song, false, preset_changed)
+                    self.refresh_loaded_song(&song, preset_changed)
                 }
                 None => SongActivationOutcome {
                     kind: SongActivationKind::Refresh,
@@ -543,7 +523,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         opts: SongActivationOptions,
     ) -> SongActivationOutcome {
         if !opts.force_switch && !is_song_switch(self.loaded_song.as_ref(), song) {
-            return self.refresh_loaded_song(song, opts.bank_changed, opts.preset_changed);
+            return self.refresh_loaded_song(song, false);
         }
         let snapshot = SongSnapshot {
             slug: song.slug.clone(),
@@ -621,19 +601,12 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
     fn refresh_loaded_song(
         &mut self,
         song: &SongInfo,
-        bank_changed: bool,
         preset_changed: bool,
     ) -> SongActivationOutcome {
         let loops_changed = self
             .setup_session
             .song()
             .is_some_and(|s| s.loops.as_slice() != song.loops.as_slice());
-        if bank_changed {
-            let def_inst = song.default_inst.clone();
-            let _ = self
-                .setup_session
-                .set_timeline_inst(&self.catalog, &def_inst);
-        }
         self.setup_session.replace_active_song(song.clone());
         let marker_times = self
             .setup_session
@@ -702,7 +675,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             let part_plan =
                 self.tabs_session
                     .apply_part_preference(pref, tcfg.default_part, &tcfg, dur);
-            tabs_plan = Some(merge_tabs_plans(tabs_plan, part_plan));
+            tabs_plan = Some(TabsUpdatePlan::merge_opt(tabs_plan, part_plan));
         }
 
         SongActivationOutcome {
@@ -834,47 +807,64 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             inst.as_str(),
             |uuid| bias.resolve_bias_scene(uuid),
         );
-        let exited_lick_mode = self.in_lick_mode;
-        let loaded_differs = match (self.loaded_song.as_ref(), self.setup_session.song()) {
-            (Some(l), Some(s)) => l.slug != s.slug,
-            (None, Some(_)) => true,
-            _ => false,
-        };
-        let activation = if setup_plan.song_loaded.is_some() || exited_lick_mode || loaded_differs {
-            if exited_lick_mode {
-                self.in_lick_mode = false;
-            }
-            match setup_plan
-                .song_loaded
-                .clone()
-                .or_else(|| self.setup_session.song().cloned())
-            {
-                Some(song) => self.activate_loaded_song_with(
-                    &song,
-                    SongActivationOptions {
-                        force_switch: exited_lick_mode,
-                        bank_changed: false,
-                        preset_changed: false,
-                    },
-                ),
-                None => SongActivationOutcome::default(),
-            }
-        } else {
-            let marker_times = self
-                .setup_session
-                .markers()
-                .iter()
-                .map(|m| m.time)
-                .collect();
-            let _ = self.playback.handle(PlaybackIntent::UpdateSceneMarkers {
-                times: marker_times,
-            });
-            SongActivationOutcome {
-                kind: SongActivationKind::Refresh,
-                auto_btn_sensitive: !self.setup_session.markers().is_empty(),
-                ..SongActivationOutcome::default()
-            }
-        };
+        let exited_lick_mode = self.in_lick_mode || self.setup_session.in_lick_mode();
+        let loaded_differs = self
+            .setup_session
+            .song()
+            .is_some_and(|s| is_song_switch(self.loaded_song.as_ref(), s));
+        let mut activation =
+            if setup_plan.song_loaded.is_some() || exited_lick_mode || loaded_differs {
+                if exited_lick_mode {
+                    self.in_lick_mode = false;
+                }
+                match setup_plan
+                    .song_loaded
+                    .clone()
+                    .or_else(|| self.setup_session.song().cloned())
+                {
+                    Some(song) => self.activate_loaded_song_with(
+                        &song,
+                        SongActivationOptions {
+                            force_switch: exited_lick_mode,
+                        },
+                    ),
+                    None => SongActivationOutcome::default(),
+                }
+            } else {
+                let marker_times = self
+                    .setup_session
+                    .markers()
+                    .iter()
+                    .map(|m| m.time)
+                    .collect();
+                let _ = self.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+                    times: marker_times,
+                });
+                let mut tabs_plan = None;
+                if (setup_plan.preferred_tab_part.is_some() || setup_plan.clear_tab_part_to_default)
+                    && let Some(song) = self.setup_session.song().cloned()
+                {
+                    let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+                    let dur = if self.playback.state().duration_s > 0.0 {
+                        self.playback.state().duration_s
+                    } else {
+                        song.duration
+                    };
+                    let part_plan = self.tabs_session.apply_part_preference(
+                        setup_plan.preferred_tab_part,
+                        song.tabs.default_part,
+                        &tcfg,
+                        dur,
+                    );
+                    tabs_plan = Some(part_plan);
+                }
+                SongActivationOutcome {
+                    kind: SongActivationKind::Refresh,
+                    tabs_plan,
+                    auto_btn_sensitive: !self.setup_session.markers().is_empty(),
+                    ..SongActivationOutcome::default()
+                }
+            };
         let cur_mix = self.playback.state().mix_mode.clone();
         let switch_plan = plan_instrument_switch(
             inst,
@@ -889,29 +879,32 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         );
         let tabs_plan = self.setup_session.song().cloned().map(|song| {
             let tcfg = self.catalog.song_tabs_cfg(&song.slug);
-            let preset_pref = self
-                .setup_session
-                .active_setup()
-                .tab_part_key()
-                .and_then(|k| self.catalog.preferred_tabs_part(&song.slug, k));
+            let preset_pref = setup_plan.preferred_tab_part.or_else(|| {
+                self.setup_session
+                    .active_setup()
+                    .tab_part_key()
+                    .and_then(|k| self.catalog.preferred_tabs_part(&song.slug, k))
+            });
             let dur = if self.playback.state().duration_s > 0.0 {
                 self.playback.state().duration_s
             } else {
                 song.duration
             };
-            self.tabs_session.apply_instrument_part_preference(
+            let inst_plan = self.tabs_session.apply_instrument_part_preference(
                 preset_pref,
                 inst.as_str(),
                 song.tabs.default_part,
                 &tcfg,
                 dur,
-            )
+            );
+            TabsUpdatePlan::merge_opt(activation.tabs_plan.take(), inst_plan)
         });
         let next_tuning_midi =
             is_valid_tuning(&switch_plan.next_tuning_midi).then_some(switch_plan.next_tuning_midi);
         InstrumentSwitchPlan {
             #[cfg(test)]
             instrument: Some(inst),
+            exited_lick_mode,
             setup_plan,
             activation,
             next_mix_mode: switch_plan.next_mix_mode.map(str::to_string),
@@ -1948,6 +1941,7 @@ mod tests {
         // Exiting Lick mode via Instrument Detection runs a full Switch activation.
         state.in_lick_mode = true;
         let switch_plan = state.apply_detected_instrument_switch(DetectedInstrument::Bass);
+        assert!(switch_plan.exited_lick_mode);
         assert_eq!(switch_plan.activation.kind, SongActivationKind::Switch);
         assert!(!state.in_lick_mode);
         assert_eq!(

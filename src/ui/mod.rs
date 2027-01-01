@@ -951,6 +951,7 @@ pub(super) fn execute_activated_setup_plan(
 ) {
     let (
         reload_song_opt,
+        playback_to_apply,
         rebuild_edit,
         rebuild_loops,
         refresh_tabs,
@@ -986,11 +987,13 @@ pub(super) fn execute_activated_setup_plan(
         let suppress_midi = !plan.reload_song_audio_ui
             && a.rec_open()
             && a.core.setup_session.is_rec_dry_monitor_active();
+        let mut playback_to_apply = None;
         if reload_song_opt.is_none() {
             if let Some(ref act) = activation {
                 if let Some(tabs_plan) = act.tabs_plan.clone() {
                     execute_tabs_plan(&mut a, tabs_plan);
                 }
+                playback_to_apply = act.playback.clone();
             } else {
                 let marker_times = a
                     .core
@@ -1033,6 +1036,7 @@ pub(super) fn execute_activated_setup_plan(
         }
         (
             reload_song_opt,
+            playback_to_apply,
             !plan.reload_song_audio_ui
                 && plan.rebuild_edit_rows
                 && a.core.dropdowns.is_open(OverlayId::Edit),
@@ -1056,6 +1060,9 @@ pub(super) fn execute_activated_setup_plan(
         )
     };
 
+    if let Some(ref outcome) = playback_to_apply {
+        apply_dirty_ui(app, outcome);
+    }
     if let Some(info) = reload_song_opt {
         let activation =
             activation.unwrap_or_else(|| app.borrow_mut().core.activate_loaded_song(&info));
@@ -1714,7 +1721,7 @@ fn render_song_info(app: &Rc<RefCell<App>>, song: SongInfo, activation: SongActi
         SongActivationKind::Switch => true,
     };
     if let Some(outcome) = activation.playback.as_ref() {
-        {
+        if is_song_switch {
             let mut a = app.borrow_mut();
             let slug_changed = a.practice_engine_slug != song.slug;
             if let Some(eng) = a.practice_engine() {

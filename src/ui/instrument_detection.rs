@@ -786,6 +786,9 @@ pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: Det
         let mut a = app.borrow_mut();
         a.core.bias_library = BiasLibrarySnapshot::from_global();
         let switch_plan = a.core.apply_detected_instrument_switch(inst);
+        if switch_plan.exited_lick_mode {
+            super::licks::clear_lick_mode_state(&mut a);
+        }
         if let Some(tabs_plan) = switch_plan.tabs_plan.clone() {
             execute_tabs_plan(&mut a, tabs_plan);
         }

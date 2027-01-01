@@ -81,6 +81,32 @@ pub struct TabsUpdatePlan {
     pub refresh_status: bool,
 }
 
+impl TabsUpdatePlan {
+    /// Combines two update plans by OR-ing each refresh flag.
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            refresh_play_canvas_data: self.refresh_play_canvas_data
+                || other.refresh_play_canvas_data,
+            refresh_play_canvas_pos: self.refresh_play_canvas_pos || other.refresh_play_canvas_pos,
+            refresh_record_canvas: self.refresh_record_canvas || other.refresh_record_canvas,
+            refresh_metronome_beats: self.refresh_metronome_beats || other.refresh_metronome_beats,
+            sync_loop_bounds_to_playback: self.sync_loop_bounds_to_playback
+                || other.sync_loop_bounds_to_playback,
+            refresh_tab_loop_widgets: self.refresh_tab_loop_widgets
+                || other.refresh_tab_loop_widgets,
+            refresh_status: self.refresh_status || other.refresh_status,
+        }
+    }
+
+    /// Merges `next` into an optional previous plan.
+    pub fn merge_opt(prev: Option<Self>, next: Self) -> Self {
+        match prev {
+            None => next,
+            Some(p) => p.merge(next),
+        }
+    }
+}
+
 /// Inputs required to load or refresh Tabs for the active Song.
 pub struct TabsLoadRequest<'a> {
     pub song_slug: &'a str,
