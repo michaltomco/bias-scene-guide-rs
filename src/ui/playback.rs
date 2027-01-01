@@ -258,6 +258,85 @@ mod tests {
     use super::*;
     use recording::tests::{pump_gtk, with_test_rec_app};
 
+    fn activate_verse(app: &Rc<RefCell<App>>, tmp: &std::path::Path) {
+        let audio = tmp.join("songs/verse/full.flac");
+        std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        std::fs::write(&audio, []).unwrap();
+        std::fs::write(
+            tmp.join("songs.json"),
+            serde_json::json!({
+                "songs": [{
+                    "slug": "verse", "title": "Verse", "duration": 60.0,
+                    "default_inst": "bass", "tracks": { "full": audio },
+                    "timelines": { "bass": [
+                        { "time": 0.0, "scene": 1 },
+                        { "time": 10.0, "scene": 3 }
+                    ] }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        {
+            use crate::setup_session::{ActivationRequest, ActivationTarget};
+            let core = &mut app.borrow_mut().core;
+            core.setup_session.activate(
+                &core.catalog,
+                &[],
+                ActivationRequest {
+                    song_slug: "verse",
+                    target: ActivationTarget::StandalonePreset(bias_library::PresetInfo {
+                        name: "Test Bass".into(),
+                        uuid: "test-bass".into(),
+                        bank: "AI Bass".into(),
+                    }),
+                    skip_if_same_song: false,
+                    persist_prefs: false,
+                },
+                |_| 1,
+            );
+        }
+    }
+
+    #[test]
+    fn adding_loop_before_idle_cancels_pending_silent_count_in() {
+        with_test_rec_app(|app, tmp| {
+            activate_verse(&app, tmp);
+            prepare_loop(&app);
+            app.borrow_mut()
+                .dispatch_playback(PlaybackIntent::TogglePlay {
+                    practice_popover_open: false,
+                });
+
+            add_loop_from_range(&app, 22.0, 27.0, true, None);
+            pump_gtk();
+
+            assert_eq!(app.borrow().saved_loops().len(), 1);
+            assert!(!app.borrow().play_metro().is_count_in_active());
+        });
+    }
+
+    #[test]
+    fn playback_dispatch_forces_auto_scene_after_a_paused_seek() {
+        with_test_rec_app(|app, tmp| {
+            activate_verse(&app, tmp);
+            app.borrow_mut().core.setup_session.set_auto_switch(true);
+            let targets = crate::midi::capture_targets(|| {
+                app.borrow_mut()
+                    .dispatch_playback(PlaybackIntent::SeekTo { target_s: 15.0 });
+                pump_gtk();
+            });
+            assert_eq!(
+                targets,
+                [SwitchTarget {
+                    preset_uuid: "test-bass".into(),
+                    local_scene: Some(3),
+                }]
+            );
+        });
+    }
+
     fn prepare_loop(app: &Rc<RefCell<App>>) {
         dispatch_playback(app, PlaybackIntent::ToggleSilentCountIn);
         dispatch_playback(

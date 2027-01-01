@@ -370,7 +370,7 @@ pub fn run(
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::StopLickPreview => {
-                    let _ = dispatch_playback(&app_k, PlaybackIntent::StopLickPreview);
+                    dispatch_playback(&app_k, PlaybackIntent::StopLickPreview);
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::CancelTabLoopPick => {
@@ -581,10 +581,14 @@ pub fn run(
     let rt_cl = ui_runtime.clone();
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
-        let (close_plan, restore_target) = {
+        let restore_target = app_cl
+            .borrow_mut()
+            .core
+            .setup_session
+            .exit_rec_dry_monitor(None);
+        dispatch_playback(&app_cl, PlaybackIntent::Shutdown);
+        let close_plan = {
             let mut a = app_cl.borrow_mut();
-            let restore_target = a.core.setup_session.exit_rec_dry_monitor(None);
-            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
             a.core.tuner.shutdown();
             a.stem_runner.cancel();
@@ -597,7 +601,7 @@ pub fn run(
             if let Some(h) = a.inst_detect.cal_handle.take() {
                 h.cancel();
             }
-            (a.core.dropdowns.force_close_all(), restore_target)
+            a.core.dropdowns.force_close_all()
         };
         if let Some(target) = restore_target {
             send_target(target);

@@ -730,13 +730,13 @@ fn load_routine_item_paused(
 ) {
     app.borrow_mut().routines.suppress_oob_depth += 1;
     // Stop active Count-In before transitioning via PlaybackRuntime.
-    let _ = dispatch_playback(app, PlaybackIntent::CancelLoopCountIn);
+    dispatch_playback(app, PlaybackIntent::CancelLoopCountIn);
     match target {
         RoutineItemTarget::Song { song_slug } => {
             load_song_with_optional_override(app, song_slug, preset_override);
             set_looper_enabled(app, false);
             if app.borrow().pb().playing {
-                let _ = dispatch_playback(
+                dispatch_playback(
                     app,
                     PlaybackIntent::TogglePlay {
                         practice_popover_open: false,
@@ -754,7 +754,7 @@ fn load_routine_item_paused(
             set_looper_enabled(app, true);
             select_saved_loop(app, loop_id);
             if app.borrow().pb().playing {
-                let _ = dispatch_playback(
+                dispatch_playback(
                     app,
                     PlaybackIntent::TogglePlay {
                         practice_popover_open: false,
@@ -774,7 +774,7 @@ fn load_routine_item_paused(
             if let Some(l) = lick {
                 enter_lick_mode(app, &l);
                 if app.borrow().pb().playing {
-                    let _ = dispatch_playback(
+                    dispatch_playback(
                         app,
                         PlaybackIntent::TogglePlay {
                             practice_popover_open: false,
@@ -836,7 +836,7 @@ fn load_playlist_song_and_play(
         set_transpose(app, crate::mpv::DEFAULT_TRANSPOSE);
     }
     if reset_speed {
-        let _ = dispatch_playback(
+        dispatch_playback(
             app,
             PlaybackIntent::SetLoopSpeed {
                 speed: 1.0,
@@ -856,11 +856,11 @@ fn load_playlist_song_and_play(
         } else {
             "Full".to_string()
         };
-        let _ = dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode: mode });
+        dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode: mode });
     }
     seek_to(app, 0.0, true);
     if !app.borrow().pb().playing {
-        let _ = dispatch_playback(
+        dispatch_playback(
             app,
             PlaybackIntent::TogglePlay {
                 practice_popover_open: false,
