@@ -556,20 +556,23 @@ class TestDetectOnlyCliAndOrchestrator(unittest.TestCase):
 
 
 class TestGatedRestoration(unittest.TestCase):
-    def test_gating_config_validation_and_empty_windows_skips_restorer(self) -> None:
+    def test_restore_config_validation_and_empty_windows_skips_restorer(self) -> None:
         import restore_mix
 
-        cfg = restore_mix.GatingConfig()
+        cfg = restore_mix.RestoreConfig()
         self.assertEqual(cfg.crossfade_ms, 100.0)
-        self.assertEqual(cfg.max_rms_match_db, 3.0)
-        self.assertEqual(cfg.neighbor_ms, 200.0)
+        self.assertEqual(cfg.rms_match_max_db, 3.0)
+        self.assertEqual(cfg.rms_neighbor_ms, 200.0)
+        self.assertEqual(cfg.target_tp_dbtp, restore_mix.dsp.TARGET_TP_DBTP)
 
         with self.assertRaises(ValueError):
-            restore_mix.GatingConfig(crossfade_ms=-1.0)
+            restore_mix.RestoreConfig(crossfade_ms=-1.0)
         with self.assertRaises(ValueError):
-            restore_mix.GatingConfig(max_rms_match_db=-0.5)
+            restore_mix.RestoreConfig(rms_match_max_db=-0.5)
         with self.assertRaises(ValueError):
-            restore_mix.GatingConfig(neighbor_ms=0.0)
+            restore_mix.RestoreConfig(rms_neighbor_ms=0.0)
+        with self.assertRaises(ValueError):
+            restore_mix.RestoreConfig(target_tp_dbtp=0.5)
 
         canonical = np.ones((4800, 2), dtype=np.float32) * 0.1
         called = False
@@ -579,12 +582,61 @@ class TestGatedRestoration(unittest.TestCase):
             called = True
             return audio
 
-        repaired, stats = restore_mix.apply_gated_restoration(
+        repaired, stats = restore_mix.blend_restored_segments(
             canonical, [], fail_if_called, sr=48000, config=cfg
         )
         self.assertFalse(called)
         self.assertEqual(stats, [])
         self.assertTrue(np.array_equal(repaired, canonical))
+
+    def test_match_segment_rms_clamps_extreme_gains_and_skips_silence(self) -> None:
+        import restore_mix
+
+        sr = 48000
+        n = 3 * sr
+        t = np.arange(n, dtype=np.float64) / float(sr)
+        sig = (0.20 * np.sin(2.0 * math.pi * 440.0 * t)).astype(np.float32)
+        canonical = np.stack([sig, sig], axis=1)
+        s0, s1 = sr, 2 * sr
+        dry_seg = canonical[s0:s1].copy()
+
+        # 10x louder wet (+20 dB) clamped to -3.0 dB.
+        matched_loud, db_loud = restore_mix.match_segment_rms(
+            dry_seg * 10.0, canonical, s0, s1, sr=sr, max_db=3.0, neighbor_ms=200.0
+        )
+        self.assertAlmostEqual(db_loud, -3.0, places=3)
+        self.assertAlmostEqual(
+            restore_mix.dsp.rms_db(matched_loud) - restore_mix.dsp.rms_db(dry_seg * 10.0),
+            -3.0,
+            places=2,
+        )
+
+        # 0.1x quieter wet (-20 dB) clamped to +3.0 dB.
+        matched_quiet, db_quiet = restore_mix.match_segment_rms(
+            dry_seg * 0.1, canonical, s0, s1, sr=sr, max_db=3.0, neighbor_ms=200.0
+        )
+        self.assertAlmostEqual(db_quiet, 3.0, places=3)
+        self.assertAlmostEqual(
+            restore_mix.dsp.rms_db(matched_quiet) - restore_mix.dsp.rms_db(dry_seg * 0.1),
+            3.0,
+            places=2,
+        )
+
+        # Silent neighbor (<= -60 dBFS) returns wet unchanged with 0.0 dB.
+        silent_can = np.zeros_like(canonical)
+        out_s1, db_s1 = restore_mix.match_segment_rms(
+            dry_seg, silent_can, s0, s1, sr=sr, max_db=3.0, neighbor_ms=200.0
+        )
+        self.assertEqual(db_s1, 0.0)
+        self.assertTrue(np.array_equal(out_s1, dry_seg))
+
+        # Silent wet (<= -60 dBFS) returns wet unchanged with 0.0 dB.
+        silent_wet = np.zeros_like(dry_seg)
+        out_s2, db_s2 = restore_mix.match_segment_rms(
+            silent_wet, canonical, s0, s1, sr=sr, max_db=3.0, neighbor_ms=200.0
+        )
+        self.assertEqual(db_s2, 0.0)
+        self.assertTrue(np.array_equal(out_s2, silent_wet))
 
     def test_invokes_restorer_only_on_windows_with_hann_fade_and_rms_clamp(self) -> None:
         import restore_mix
@@ -610,6 +662,11 @@ class TestGatedRestoration(unittest.TestCase):
             indicators={"deficit": 0.8},
         )
 
+        # Verify raised-cosine window boundary invariants directly.
+        w = restore_mix._hann_window_weights(s1 - s0, 4800)
+        self.assertEqual(float(w[0]), 0.0)
+        self.assertEqual(float(w[-1]), 0.0)
+
         seen_calls: list[tuple[tuple[int, int], int]] = []
 
         def loud_restorer(audio: np.ndarray, rate: int) -> np.ndarray:
@@ -617,8 +674,8 @@ class TestGatedRestoration(unittest.TestCase):
             # Return 10x louder audio (+20 dB): must be clamped down to -3.0 dB vs neighbor.
             return (audio * 10.0).astype(np.float32)
 
-        cfg = restore_mix.GatingConfig(crossfade_ms=100.0, max_rms_match_db=3.0, neighbor_ms=200.0)
-        repaired, stats = restore_mix.apply_gated_restoration(
+        cfg = restore_mix.RestoreConfig(crossfade_ms=100.0, rms_match_max_db=3.0, rms_neighbor_ms=200.0)
+        repaired, stats = restore_mix.blend_restored_segments(
             canonical, [win], loud_restorer, sr=sr, config=cfg
         )
 
@@ -638,11 +695,11 @@ class TestGatedRestoration(unittest.TestCase):
 
         # Bad restorer outputs (wrong shape / NaN) must fail fast.
         with self.assertRaises(ValueError):
-            restore_mix.apply_gated_restoration(
+            restore_mix.blend_restored_segments(
                 canonical, [win], lambda a, r: a[:-1], sr=sr, config=cfg
             )
         with self.assertRaises(ValueError):
-            restore_mix.apply_gated_restoration(
+            restore_mix.blend_restored_segments(
                 canonical,
                 [win],
                 lambda a, r: np.full_like(a, np.nan),
@@ -669,12 +726,12 @@ class TestGatedRestoration(unittest.TestCase):
             worst_band="body",
             indicators={"deficit": 0.8},
         )
-        repaired, stats = restore_mix.apply_gated_restoration(
+        repaired, stats = restore_mix.blend_restored_segments(
             canonical,
             [win],
             lambda a, r: np.full_like(a, 0.2),
             sr=sr,
-            config=restore_mix.GatingConfig(crossfade_ms=100.0),
+            config=restore_mix.RestoreConfig(crossfade_ms=100.0),
         )
         self.assertEqual(stats[0]["crossfade_samples"], 100)
         self.assertTrue(np.array_equal(repaired[:s0], canonical[:s0]))
@@ -716,22 +773,23 @@ class TestSidecarFinalizeAndVerify(unittest.TestCase):
             canonical_f32, _ = sf.read(str(song_dir / "no_guitar.flac"), dtype="float32", always_2d=True)
             canonical_i16, _ = sf.read(str(song_dir / "no_guitar.flac"), dtype="int16", always_2d=True)
 
-            repaired, _ = restore_mix.apply_gated_restoration(
+            repaired, _ = restore_mix.blend_restored_segments(
                 canonical_f32,
                 [win],
                 lambda a, r: (a * 1.1).astype(np.float32),
                 sr=48000,
             )
             sidecar = root / "no_guitar.restored.flac"
-            applied_gain = restore_mix._write_restored_sidecar_atomic(
-                sidecar_path=sidecar,
+            meta = restore_mix.write_restored_sidecar_atomic(
+                dest_path=sidecar,
+                repaired_f32=repaired,
                 canonical_no_path=song_dir / "no_guitar.flac",
-                repaired=repaired,
                 windows=[win],
                 sr=48000,
                 rng=np.random.default_rng(1),
             )
-            self.assertEqual(applied_gain, 1.0)
+            self.assertEqual(meta["global_gain"], 1.0)
+            self.assertTrue(meta["dithered_flagged_only"])
             self.assertTrue(sidecar.is_file())
             self.assertEqual(list(root.glob("*.tmp*")), [])
 
@@ -741,19 +799,23 @@ class TestSidecarFinalizeAndVerify(unittest.TestCase):
             self.assertTrue(np.array_equal(sidecar_i16[win.end_sample :], canonical_i16[win.end_sample :]))
 
             ver = restore_mix.verify_restored_sidecar(
+                sidecar_path=sidecar,
                 song_dir=song_dir,
                 instrument="guitar",
-                sidecar_path=sidecar,
-                flagged_windows=[win],
-                applied_gain=applied_gain,
+                windows=[win],
+                global_gain=meta["global_gain"],
             )
             self.assertTrue(ver["passed"], msg=f"Verification failed: {ver}")
+            self.assertTrue(ver["format_ok"])
+            self.assertTrue(ver["lag_ok"])
+            self.assertTrue(ver["no_clips_ok"])
+            self.assertTrue(ver["true_peak_ok"])
+            self.assertTrue(ver["outside_windows_ok"])
             self.assertEqual(ver["lag_samples"], 0)
             self.assertEqual(ver["clips"], 0)
             self.assertLessEqual(ver["true_peak_dbtp"], -1.0)
-            self.assertTrue(ver["outside_window_bit_identical"])
             self.assertEqual(ver["outside_window_max_diff"], 0.0)
-            self.assertIsNotNone(ver["gate2_complement_residual_inside_db"])
+            self.assertIsNotNone(ver["flagged_complement_residual_db"])
 
     def test_true_peak_attenuation_and_linear_gain_verification(self) -> None:
         import restore_mix
@@ -767,32 +829,34 @@ class TestSidecarFinalizeAndVerify(unittest.TestCase):
             # while staying phase-aligned with full.flac.
             full_f32, _ = sf.read(str(song_dir / "full.flac"), dtype="float32", always_2d=True)
             repaired = canonical_f32.copy()
-            s_mid = (win.start_sample + win.end_sample) // 2
             repaired[win.start_sample : win.end_sample] = (
                 full_f32[win.start_sample : win.end_sample] * 2.5
             )
             self.assertGreater(restore_mix.dsp.true_peak_4x(repaired), restore_mix.dsp.TARGET_TP_LIN)
 
             sidecar = root / "no_guitar.restored.flac"
-            applied_gain = restore_mix._write_restored_sidecar_atomic(
-                sidecar_path=sidecar,
+            meta = restore_mix.write_restored_sidecar_atomic(
+                dest_path=sidecar,
+                repaired_f32=repaired,
                 canonical_no_path=song_dir / "no_guitar.flac",
-                repaired=repaired,
                 windows=[win],
                 sr=48000,
                 rng=np.random.default_rng(2),
             )
-            self.assertLess(applied_gain, 1.0)
-            self.assertGreater(s_mid, win.start_sample)
+            self.assertLess(meta["global_gain"], 1.0)
+            self.assertFalse(meta["dithered_flagged_only"])
 
             ver = restore_mix.verify_restored_sidecar(
+                sidecar_path=sidecar,
                 song_dir=song_dir,
                 instrument="guitar",
-                sidecar_path=sidecar,
-                flagged_windows=[win],
-                applied_gain=applied_gain,
+                windows=[win],
+                global_gain=meta["global_gain"],
             )
             self.assertTrue(ver["passed"], msg=f"Verification failed: {ver}")
+            self.assertTrue(ver["true_peak_ok"])
+            self.assertTrue(ver["no_clips_ok"])
+            self.assertTrue(ver["outside_windows_ok"])
             self.assertLessEqual(ver["true_peak_dbtp"], -1.0)
             self.assertEqual(ver["clips"], 0)
             self.assertLessEqual(ver["outside_window_max_diff"], 1e-4)
@@ -809,8 +873,9 @@ class TestSidecarFinalizeAndVerify(unittest.TestCase):
             lagged = np.roll(canonical_f32, 12, axis=0)
             p_lag = root / "lag.flac"
             sf.write(str(p_lag), lagged, 48000, format="FLAC", subtype="PCM_16")
-            v_lag = restore_mix.verify_restored_sidecar(song_dir, "guitar", p_lag, [win], 1.0)
+            v_lag = restore_mix.verify_restored_sidecar(p_lag, song_dir, "guitar", [win], 1.0)
             self.assertFalse(v_lag["passed"])
+            self.assertFalse(v_lag["lag_ok"])
             self.assertNotEqual(v_lag["lag_samples"], 0)
 
             # 2) Clip & true-peak violation.
@@ -818,8 +883,10 @@ class TestSidecarFinalizeAndVerify(unittest.TestCase):
             clipped[win.start_sample : win.start_sample + 20] = 1.0
             p_clip = root / "clip.flac"
             sf.write(str(p_clip), clipped, 48000, format="FLAC", subtype="PCM_16")
-            v_clip = restore_mix.verify_restored_sidecar(song_dir, "guitar", p_clip, [win], 1.0)
+            v_clip = restore_mix.verify_restored_sidecar(p_clip, song_dir, "guitar", [win], 1.0)
             self.assertFalse(v_clip["passed"])
+            self.assertFalse(v_clip["no_clips_ok"])
+            self.assertFalse(v_clip["true_peak_ok"])
             self.assertGreater(v_clip["clips"], 0)
             self.assertGreater(v_clip["true_peak_dbtp"], -1.0)
 
@@ -828,9 +895,18 @@ class TestSidecarFinalizeAndVerify(unittest.TestCase):
             mutated[100, 0] += 0.01
             p_mut = root / "mut.flac"
             sf.write(str(p_mut), mutated, 48000, format="FLAC", subtype="PCM_16")
-            v_mut = restore_mix.verify_restored_sidecar(song_dir, "guitar", p_mut, [win], 1.0)
+            v_mut = restore_mix.verify_restored_sidecar(p_mut, song_dir, "guitar", [win], 1.0)
             self.assertFalse(v_mut["passed"])
-            self.assertFalse(v_mut["outside_window_bit_identical"])
+            self.assertFalse(v_mut["outside_windows_ok"])
+
+            # 4) Informational Gate 2 complement residual inside flagged window does not fail.
+            inside_changed = canonical_f32.copy()
+            inside_changed[win.start_sample : win.end_sample] = 0.0
+            p_in = root / "inside_zero.flac"
+            sf.write(str(p_in), inside_changed, 48000, format="FLAC", subtype="PCM_16")
+            v_in = restore_mix.verify_restored_sidecar(p_in, song_dir, "guitar", [win], 1.0)
+            self.assertTrue(v_in["passed"], msg=f"Unexpected failure: {v_in}")
+            self.assertIsNotNone(v_in["flagged_complement_residual_db"])
 
 
 class TestEndToEndRestoreMode(unittest.TestCase):
@@ -846,7 +922,7 @@ class TestEndToEndRestoreMode(unittest.TestCase):
             song_dir = _write_song_dir(root / "song", mixes)
             hashes_before = _sha256_map(song_dir)
 
-            out_dir = root / "sidecars"
+            output_dir = root / "sidecars"
             report_path = root / "reports" / "restore.json"
             calls = 0
 
@@ -860,12 +936,13 @@ class TestEndToEndRestoreMode(unittest.TestCase):
                 song_dir=song_dir,
                 instruments=["guitar", "bass"],
                 mode="restore",
-                out_dir=out_dir,
+                output_dir=output_dir,
                 report_path=report_path,
                 restorer=fake_restorer,
             )
 
             self.assertEqual(report["mode"], "restore")
+            self.assertTrue(report["passed"])
             self.assertEqual(calls, 1)
             self.assertTrue(report_path.is_file())
 
@@ -873,16 +950,17 @@ class TestEndToEndRestoreMode(unittest.TestCase):
             self.assertEqual(gtr["status"], "restored")
             self.assertIsNotNone(gtr["sidecar_path"])
             sidecar_path = Path(gtr["sidecar_path"])
-            self.assertEqual(sidecar_path, out_dir / "no_guitar.restored.flac")
+            self.assertEqual(sidecar_path, output_dir / "no_guitar.restored.flac")
             self.assertTrue(sidecar_path.is_file())
+            self.assertIsNotNone(gtr["restoration"])
             self.assertTrue(gtr["verification"]["passed"], msg=f"{gtr['verification']}")
-            self.assertTrue(gtr["verification"]["outside_window_bit_identical"])
+            self.assertTrue(gtr["verification"]["outside_windows_ok"])
 
             bass = report["results"]["bass"]
             self.assertEqual(bass["status"], "no-op")
             self.assertIsNone(bass["sidecar_path"])
             self.assertEqual(bass["window_count"], 0)
-            self.assertFalse((out_dir / "no_bass.restored.flac").exists())
+            self.assertFalse((output_dir / "no_bass.restored.flac").exists())
 
             # All 9 canonical FLACs remain byte-for-byte untouched.
             self.assertEqual(_sha256_map(song_dir), hashes_before)
@@ -918,6 +996,7 @@ class TestEndToEndRestoreMode(unittest.TestCase):
                     AssertionError("should not be called")
                 ),
             )
+            self.assertTrue(r_clean["passed"])
             self.assertTrue(all(val["status"] == "no-op" for val in r_clean["results"].values()))
             self.assertEqual(_sha256_map(clean_dir), clean_hashes)
             gate_report = restore_mix.dsp.verify_song_mixes(clean_dir)
@@ -957,53 +1036,94 @@ class TestEndToEndRestoreMode(unittest.TestCase):
                 "/tmp/fake-song",
                 "--mode",
                 "restore",
-                "--out-dir",
+                "--output-dir",
                 "/tmp/out",
                 "--crossfade-ms",
                 "80",
-                "--max-rms-match-db",
+                "--rms-match-max-db",
                 "2.5",
-                "--neighbor-ms",
+                "--rms-neighbor-ms",
                 "250",
             ]
         )
         self.assertEqual(args.mode, "restore")
-        self.assertEqual(args.out_dir, Path("/tmp/out"))
+        self.assertEqual(args.output_dir, Path("/tmp/out"))
         self.assertEqual(args.crossfade_ms, 80.0)
-        self.assertEqual(args.max_rms_match_db, 2.5)
-        self.assertEqual(args.neighbor_ms, 250.0)
+        self.assertEqual(args.rms_match_max_db, 2.5)
+        self.assertEqual(args.rms_neighbor_ms, 250.0)
 
-    def test_sigterm_during_sidecar_write_cleans_up_temp_file(self) -> None:
+    def test_cli_exits_nonzero_when_report_passed_is_false(self) -> None:
         import restore_mix
-        import signal as stdlib_signal
         from unittest import mock
 
+        fake_report = {"mode": "restore", "passed": False, "results": {}}
+        with mock.patch.object(restore_mix, "run_restoration", return_value=fake_report):
+            rc = restore_mix.main(["/tmp/fake-song", "--mode", "restore"])
+        self.assertEqual(rc, 1)
+
+    def test_sigterm_during_sidecar_write_cleans_up_temp_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             mixes = _make_clean_song_mixes(duration_s=2.0)
             song_dir = _write_song_dir(root / "song", mixes)
             can_path = song_dir / "no_guitar.flac"
-            can_f32, _ = sf.read(str(can_path), dtype="float32", always_2d=True)
             sidecar = root / "no_guitar.restored.flac"
 
-            real_write = sf.write
-
-            def write_then_sigterm(path: str, *args, **kwargs):
-                real_write(path, *args, **kwargs)
-                stdlib_signal.raise_signal(stdlib_signal.SIGTERM)
-
-            with mock.patch.object(restore_mix.sf, "write", side_effect=write_then_sigterm):
-                with self.assertRaises(SystemExit) as ctx:
-                    restore_mix._write_restored_sidecar_atomic(
-                        sidecar_path=sidecar,
-                        canonical_no_path=can_path,
-                        repaired=can_f32,
-                        windows=[],
-                        sr=48000,
-                    )
-            self.assertEqual(ctx.exception.code, 128 + stdlib_signal.SIGTERM)
+            code = (
+                f"import signal, sys\n"
+                f"from pathlib import Path\n"
+                f"sys.path.insert(0, {str(STEMS_DIR)!r})\n"
+                "import restore_mix, soundfile as sf\n"
+                f"can_path = Path({str(can_path)!r})\n"
+                f"sidecar = Path({str(sidecar)!r})\n"
+                "can_f32, _ = sf.read(str(can_path), dtype='float32', always_2d=True)\n"
+                "real_write = sf.write\n"
+                "def write_then_sigterm(path, *args, **kwargs):\n"
+                "    real_write(path, *args, **kwargs)\n"
+                "    signal.raise_signal(signal.SIGTERM)\n"
+                "restore_mix.sf.write = write_then_sigterm\n"
+                "restore_mix.write_restored_sidecar_atomic(sidecar, can_f32, can_path, [], sr=48000)\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
             self.assertFalse(sidecar.exists())
             self.assertEqual(list(root.glob("*.tmp*")), [])
+
+    def test_full_restore_pipeline_subprocess_zero_torch_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mixes = _make_clean_song_mixes(duration_s=6.0)
+            s0, s1 = int(2.0 * 48000), int(3.2 * 48000)
+            mixes["no_guitar"][s0:s1] *= 0.05
+            song_dir = _write_song_dir(root / "song", mixes)
+            out_dir = root / "out"
+
+            code = (
+                f"import sys\n"
+                f"sys.path.insert(0, {str(STEMS_DIR)!r})\n"
+                "import restore_mix\n"
+                f"rep = restore_mix.run_restoration({str(song_dir)!r}, instruments=['guitar'], "
+                f"mode='restore', output_dir={str(out_dir)!r}, "
+                "restorer=lambda a, sr: (a * 1.1).astype('float32'))\n"
+                "assert rep['passed'] is True, rep\n"
+                "assert rep['results']['guitar']['status'] == 'restored'\n"
+                "for mod in ('torch', 'audio_separator', 'msst_runner', 'apollo_restorer'):\n"
+                "    assert mod not in sys.modules, f'{mod} imported'\n"
+                "print('OK')\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+            self.assertEqual(proc.stdout.strip(), "OK")
 
     def test_restore_mode_requires_restorer_when_anomalies_present(self) -> None:
         import restore_mix
