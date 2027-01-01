@@ -7,9 +7,12 @@ import re
 from typing import NamedTuple
 
 from .rust_scan import (
+    CFG_TEST_RE,
     blank_spans,
     find_cfg_item_spans,
+    find_impl_or_trait_spans,
     find_matching_delimiter,
+    is_in_spans,
     strip_cfg_test_items,
     strip_rust_comments,
 )
@@ -65,6 +68,22 @@ DETACHED_SPAWN_FILES = {
 SPAWN_CALL_RE = re.compile(r"\.\s*spawn\s*\(\s*\)")
 
 CFG_UNIX_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*unix\s*\)\s*\]")
+CFG_ALL_TEST_UNIX_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*all\s*\(\s*(?:test\s*,\s*unix|unix\s*,\s*test)\s*\)\s*\)\s*\]"
+)
+CFG_UNIX_OR_ALL_TEST_UNIX_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*(?:unix|all\s*\(\s*(?:test\s*,\s*unix|unix\s*,\s*test)\s*\))\s*\)\s*\]"
+)
+TEST_ATTR_RE = re.compile(r"#\s*\[\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*test\s*\]")
+ITEM_DEF_RE = re.compile(
+    r"(?:^[ \t]*)(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?"
+    r"(?:fn|struct|enum|const|static|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+USE_STMT_RE = re.compile(
+    r"(?:^[ \t]*)(?:pub(?:\s*\([^)]*\))?\s+)?use\s+",
+    re.MULTILINE,
+)
 MODULE_ALLOW_DEAD_CODE_RE = re.compile(
     r"#\s*!\s*\[\s*allow\s*\([^)]*\bdead_code\b[^)]*\)\s*\]"
 )
@@ -77,12 +96,31 @@ ALLOW_DEAD_CODE_ATTR_RE = re.compile(
 )
 
 
+FN_DEF_PREFIX_RE = re.compile(r"\bfn\s+$")
+
+
 class _FileScanInfo(NamedTuple):
     rel: str
     prod: str
     non_unix: str
     unix_spans: list[tuple[int, int]]
+    impl_trait_spans: list[tuple[int, int]]
     allows_dead: bool
+
+
+def _has_ident_ref(text: str, name_re: re.Pattern[str], *, ignore_methods: bool) -> bool:
+    """Return True if `name_re` matches in `text` (excluding `.name` / `fn name` when `ignore_methods`)."""
+    for m in name_re.finditer(text):
+        if ignore_methods:
+            j = m.start() - 1
+            while j >= 0 and text[j].isspace():
+                j -= 1
+            if j >= 0 and text[j] == ".":
+                continue
+            if FN_DEF_PREFIX_RE.search(text[: m.start()]):
+                continue
+        return True
+    return False
 
 
 def check_pure_domain_modules(
@@ -283,13 +321,21 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
         prod = strip_cfg_test_items(masked)
         unix_spans = find_cfg_item_spans(prod, CFG_UNIX_RE)
         non_unix = blank_spans(prod, unix_spans)
+        impl_trait_spans = find_impl_or_trait_spans(prod)
         allows_dead = bool(MODULE_ALLOW_DEAD_CODE_RE.search(prod))
-        file_info.append(_FileScanInfo(rel, prod, non_unix, unix_spans, allows_dead))
+        file_info.append(
+            _FileScanInfo(rel, prod, non_unix, unix_spans, impl_trait_spans, allows_dead)
+        )
+
+    all_unix_text = "\n".join(
+        info.prod[s:e] for info in file_info for s, e in info.unix_spans
+    )
+    if not all_unix_text:
+        return
 
     for info in file_info:
-        if info.allows_dead or not info.unix_spans:
+        if info.allows_dead:
             continue
-        unix_text = "\n".join(info.prod[s:e] for s, e in info.unix_spans)
         for match in FN_DEF_RE.finditer(info.non_unix):
             name = match.group(1)
             if name == "main":
@@ -297,14 +343,15 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
             attrs = _preceding_outer_attrs(info.non_unix, match.start())
             if _has_cfg_gate_attr(attrs):
                 continue
+            is_free_fn = not is_in_spans(match.start(), info.impl_trait_spans)
             name_re = re.compile(r"\b" + re.escape(name) + r"\b")
-            if not name_re.search(unix_text):
+            if not _has_ident_ref(all_unix_text, name_re, ignore_methods=is_free_fn):
                 continue
             other_in_file = info.non_unix[: match.start()] + info.non_unix[match.end() :]
-            if name_re.search(other_in_file):
+            if _has_ident_ref(other_in_file, name_re, ignore_methods=is_free_fn):
                 continue
             if any(
-                name_re.search(other.non_unix)
+                _has_ident_ref(other.non_unix, name_re, ignore_methods=is_free_fn)
                 for other in file_info
                 if other.rel != info.rel
             ):
@@ -314,3 +361,119 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
                 f"{info.rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
                 f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
             )
+
+
+def _has_unix_gate_attr(attrs: str) -> bool:
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(", attrs):
+        end = find_matching_delimiter(attrs, m.end() - 1, "(", ")")
+        inner = attrs[m.end() : end - 1]
+        if re.search(r"\bunix\b", inner) and not re.search(r"\bnot\s*\(\s*unix\s*\)", inner):
+            return True
+    return False
+
+
+def _collect_unix_helper_names(text: str, out: set[str]) -> None:
+    for m in ITEM_DEF_RE.finditer(text):
+        name = m.group(1)
+        if name == "main":
+            continue
+        attrs = _preceding_outer_attrs(text, m.start())
+        if TEST_ATTR_RE.search(attrs):
+            continue
+        out.add(name)
+
+
+def check_cfg_unix_test_helpers(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag un-gated test `use` re-exports or `#[test]` fns referencing `#[cfg(unix)]` test helpers."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+
+    file_masked: list[tuple[str, str]] = []
+    unix_test_helpers: set[str] = set()
+    ungated_defs: set[str] = set()
+
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        file_masked.append((rel, masked))
+
+        # Production non-unix defs satisfy cross-platform name lookups.
+        prod = strip_cfg_test_items(masked)
+        prod_non_unix = blank_spans(prod, find_cfg_item_spans(prod, CFG_UNIX_RE))
+        prod_non_unix = blank_spans(
+            prod_non_unix, find_cfg_item_spans(prod_non_unix, CFG_ALL_TEST_UNIX_RE)
+        )
+        for m in ITEM_DEF_RE.finditer(prod_non_unix):
+            ungated_defs.add(m.group(1))
+
+        # Collect helpers from top-level #[cfg(all(test, unix))] items.
+        for us, ue in find_cfg_item_spans(prod, CFG_ALL_TEST_UNIX_RE):
+            _collect_unix_helper_names(prod[us:ue], unix_test_helpers)
+
+        # Collect helpers (and non-unix defs) inside #[cfg(test)] regions.
+        for ts, te in find_cfg_item_spans(masked, CFG_TEST_RE, allow_field=True):
+            region = masked[ts:te]
+            if _has_unix_gate_attr(_preceding_outer_attrs(masked, ts)):
+                _collect_unix_helper_names(region, unix_test_helpers)
+                continue
+            unix_spans = find_cfg_item_spans(region, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
+            non_unix_region = blank_spans(region, unix_spans)
+            for m in ITEM_DEF_RE.finditer(non_unix_region):
+                ungated_defs.add(m.group(1))
+            for us, ue in unix_spans:
+                _collect_unix_helper_names(region[us:ue], unix_test_helpers)
+
+    gated_helpers = sorted(unix_test_helpers - ungated_defs)
+    if not gated_helpers:
+        return
+    helper_patterns = [
+        (name, re.compile(r"\b" + re.escape(name) + r"\b")) for name in gated_helpers
+    ]
+
+    for rel, masked in file_masked:
+        for ts, te in find_cfg_item_spans(masked, CFG_TEST_RE, allow_field=True):
+            if _has_unix_gate_attr(_preceding_outer_attrs(masked, ts)):
+                continue
+            region = masked[ts:te]
+            unix_spans = find_cfg_item_spans(region, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
+            non_unix_region = blank_spans(region, unix_spans)
+
+            # 1. Un-gated `use` imports / re-exports referencing Unix-only test helpers.
+            for um in USE_STMT_RE.finditer(non_unix_region):
+                semi = non_unix_region.find(";", um.end())
+                if semi < 0:
+                    continue
+                stmt = non_unix_region[um.start() : semi + 1]
+                for name, name_re in helper_patterns:
+                    if _has_ident_ref(stmt, name_re, ignore_methods=True):
+                        line_no = masked.count("\n", 0, ts + um.start()) + 1
+                        out_errors.append(
+                            f"{rel}:{line_no}: un-gated test 'use' references #[cfg(unix)] test "
+                            f"helper '{name}'; gate it with #[cfg(unix)] or #[cfg(all(test, unix))]"
+                        )
+
+            # 2. Un-gated `#[test]` functions referencing Unix-only test helpers.
+            for s, e in find_cfg_item_spans(region, TEST_ATTR_RE):
+                if is_in_spans(s, unix_spans):
+                    continue
+                fn_match = FN_DEF_RE.search(region, s, e)
+                if not fn_match:
+                    continue
+                fn_name = fn_match.group(1)
+                preceding = _preceding_outer_attrs(region, s)
+                between = region[s : fn_match.start()]
+                if _has_unix_gate_attr(preceding + "\n" + between):
+                    continue
+                test_text = region[s:e]
+                inner_unix = find_cfg_item_spans(test_text, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
+                ungated_test_text = blank_spans(test_text, inner_unix)
+                for name, name_re in helper_patterns:
+                    if _has_ident_ref(ungated_test_text, name_re, ignore_methods=True):
+                        line_no = masked.count("\n", 0, ts + fn_match.start(1)) + 1
+                        out_errors.append(
+                            f"{rel}:{line_no}: un-gated #[test] fn '{fn_name}' references "
+                            f"#[cfg(unix)] test helper '{name}'; gate it with #[cfg(unix)] or "
+                            f"#[cfg(all(test, unix))]"
+                        )

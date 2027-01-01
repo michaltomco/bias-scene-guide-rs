@@ -503,7 +503,7 @@ impl BundleAudioTranscoder for FfmpegBundleTranscoder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use tests::with_fake_ffmpeg;
 
 #[cfg(test)]
@@ -750,6 +750,7 @@ exit 7
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_backing_factory_routes_unity_non_flac_to_ffmpeg_without_rubberband() {
         let dir = tmp_dir("unity-non-flac");
@@ -787,6 +788,7 @@ sys.stdout.buffer.flush()
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_backing_factory_keeps_unity_flac_on_native_stream() {
         let dir = tmp_dir("unity-flac");
@@ -810,6 +812,7 @@ exit 99
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn decode_audio_window_uses_native_flac_and_wav_without_ffmpeg() {
         let dir = tmp_dir("window-native");
@@ -857,6 +860,7 @@ exit 99
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn decode_audio_window_falls_back_to_ffmpeg_and_propagates_errors() {
         let dir = tmp_dir("window-ffmpeg");

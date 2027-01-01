@@ -291,6 +291,44 @@ def strip_cfg_test_items(source: str) -> str:
     return blank_spans(source, find_cfg_item_spans(source, CFG_TEST_RE, allow_field=True))
 
 
+IMPL_OR_TRAIT_RE = re.compile(
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait)\b"
+)
+
+
+def find_impl_or_trait_spans(source: str) -> list[tuple[int, int]]:
+    """Return `(open_brace, close_end)` byte spans for item-level `impl` and `trait` bodies."""
+    spans: list[tuple[int, int]] = []
+    n = len(source)
+    for match in IMPL_OR_TRAIT_RE.finditer(source):
+        # Ignore type-position `impl Trait` (`x: impl Read`, `-> impl Iterator`, etc.).
+        j = match.start() - 1
+        while j >= 0 and source[j].isspace():
+            j -= 1
+        if j >= 0 and source[j] not in (";", "{", "}", "]"):
+            continue
+        i = match.end()
+        paren_depth = 0
+        while i < n:
+            sk = skip_rust_literal(source, i)
+            if sk > i:
+                i = sk
+                continue
+            ch = source[i]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == ";" and paren_depth == 0:
+                break
+            elif ch == "{" and paren_depth == 0:
+                end = find_matching_delimiter(source, i, "{", "}")
+                spans.append((i, end))
+                break
+            i += 1
+    return spans
+
+
 def extract_rust_string_literals(source: str):
     """Yield `(start_offset, end_offset, content)` for normal and raw string literals."""
     i = 0
