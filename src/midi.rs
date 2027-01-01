@@ -339,7 +339,37 @@ fn dispatch_winmm(msg: MidiMessage) {
     let _ = conn.send(bytes);
 }
 
+#[cfg(test)]
+thread_local! {
+    static CAPTURED_TARGETS: std::cell::RefCell<Option<Vec<SwitchTarget>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Observe UI dispatch without starting the MIDI worker or contacting hardware.
+#[cfg(test)]
+pub(crate) fn capture_targets(f: impl FnOnce()) -> Vec<SwitchTarget> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURED_TARGETS.take();
+        }
+    }
+    let _reset = Reset;
+    CAPTURED_TARGETS.set(Some(Vec::new()));
+    f();
+    CAPTURED_TARGETS.take().unwrap()
+}
+
 pub fn send_target(target: SwitchTarget) -> bool {
+    #[cfg(test)]
+    if CAPTURED_TARGETS.with_borrow_mut(|targets| {
+        if let Some(targets) = targets {
+            targets.push(target.clone());
+            return true;
+        }
+        false
+    }) {
+        return true;
+    }
     MidiSwitcher::global().switch_to(target)
 }
 

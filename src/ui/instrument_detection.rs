@@ -798,7 +798,7 @@ pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: Det
     execute_activated_setup_plan(app, switch_plan.setup_plan, Some(switch_plan.activation));
 
     if let Some(mode) = switch_plan.next_mix_mode {
-        let _ = super::dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode: mode });
+        super::dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode: mode });
     }
 
     if let Some(next_tuning) = switch_plan.next_tuning_midi {
