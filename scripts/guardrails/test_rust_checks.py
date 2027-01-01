@@ -429,6 +429,117 @@ pub fn read_hardware() -> u32 {
         out = self.assert_checks_fail(repo, "src/platform_field.rs:11:", "test_only_helper")
         self.assertNotIn("used_after_cfg_test_field", out)
 
+    def test_ui_refcell_borrow_mut_across_handle_call_fails(self) -> None:
+        repo = self.make_repo("ui-refcell-borrow-mut-bad")
+        write_file(
+            repo / "src/ui/panel.rs",
+            """pub fn update(app: &AppHandle) {
+    let mut a = app.borrow_mut();
+    a.dirty = true;
+    refresh_ui(app);
+}
+""",
+        )
+        self.assert_checks_fail(
+            repo, "src/ui/panel.rs:4:", "borrow_mut", "app"
+        )
+
+    def test_ui_refcell_borrow_across_handle_in_enclosing_block_fails(self) -> None:
+        repo = self.make_repo("ui-refcell-borrow-nested-bad")
+        write_file(
+            repo / "src/ui/nested.rs",
+            """pub fn update(app: &AppHandle, flag: bool) {
+    let a = app.borrow();
+    if flag {
+        refresh_ui(&app);
+    }
+    let _ = a.dirty;
+}
+""",
+        )
+        self.assert_checks_fail(
+            repo, "src/ui/nested.rs:4:", "borrow", "app"
+        )
+
+    def test_ui_refcell_borrow_cloned_or_reborrowed_arg_fails(self) -> None:
+        for name, call_expr in [
+            ("clone-arg", "refresh_ui(app.clone());"),
+            ("reborrow-arg", "refresh_ui(&app.borrow_mut());"),
+        ]:
+            with self.subTest(name=name):
+                repo = self.make_repo(f"ui-refcell-{name}-bad")
+                write_file(
+                    repo / "src/ui/arg.rs",
+                    f"""pub fn update(app: &AppHandle) {{
+    let a = app.borrow();
+    {call_expr}
+    let _ = a.dirty;
+}}
+""",
+                )
+                self.assert_checks_fail(repo, "src/ui/arg.rs:3:", "app")
+
+    def test_ui_refcell_scoped_and_dropped_borrows_pass(self) -> None:
+        repo = self.make_repo("ui-refcell-scoped-ok")
+        write_file(
+            repo / "src/ui/ok.rs",
+            """pub fn scoped(app: &AppHandle) {
+    {
+        let mut a = app.borrow_mut();
+        a.dirty = true;
+    }
+    refresh_ui(app);
+}
+
+pub fn explicit_drop(app: &AppHandle) {
+    let mut a = app.borrow_mut();
+    a.dirty = true;
+    drop(a);
+    refresh_ui(app);
+}
+
+pub fn std_mem_drop(app: &AppHandle) {
+    let a = app.borrow();
+    let _ = a.dirty;
+    std::mem::drop(a);
+    refresh_ui(&app);
+}
+""",
+        )
+        self.assert_checks_pass(repo)
+
+    def test_ui_refcell_false_positives_pass(self) -> None:
+        repo = self.make_repo("ui-refcell-no-fp")
+        write_file(
+            repo / "src/ui/clean.rs",
+            """pub fn clean(app: &AppHandle) {
+    let ctx = app.borrow().kit_ctx();
+    refresh_with_ctx(app, &ctx);
+
+    let a = app.borrow();
+    a.do_something();
+    let other = 42;
+    helper_without_handle(other);
+    let _app_c = app.clone();
+    let _app_rc = Rc::clone(&app);
+    // refresh_ui(app);
+    let _s = "let mut a = app.borrow_mut(); refresh_ui(app);";
+    let _ = a.dirty;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allowed_in_test() {
+        let mut a = app.borrow_mut();
+        a.dirty = true;
+        refresh_ui(app);
+    }
+}
+""",
+        )
+        self.assert_checks_pass(repo)
+
 
 if __name__ == "__main__":
     unittest.main()

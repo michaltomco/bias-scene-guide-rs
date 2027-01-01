@@ -10,6 +10,8 @@ from .rust_scan import (
     blank_spans,
     find_cfg_item_spans,
     find_matching_delimiter,
+    parse_call_args,
+    skip_rust_literal,
     strip_cfg_test_items,
     strip_rust_comments,
 )
@@ -83,6 +85,60 @@ class _FileScanInfo(NamedTuple):
     non_unix: str
     unix_spans: list[tuple[int, int]]
     allows_dead: bool
+
+
+class _BorrowGuard(NamedTuple):
+    guard: str
+    handle: str
+    method: str
+    line: int
+
+
+LET_BORROW_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*"
+    r"(?:&\s*(?:mut\s+)?)?([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(borrow_mut|borrow)\s*\(\s*\)\s*;"
+)
+DROP_CALL_RE = re.compile(
+    r"(?:(?:std|core)::mem::)?drop\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"
+)
+CALL_NAME_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*$")
+NON_CALL_KEYWORDS = frozenset(
+    {
+        "if",
+        "else",
+        "while",
+        "for",
+        "match",
+        "return",
+        "let",
+        "fn",
+        "struct",
+        "enum",
+        "type",
+        "where",
+        "in",
+        "as",
+        "ref",
+        "mut",
+        "pub",
+        "impl",
+        "trait",
+        "const",
+        "static",
+        "unsafe",
+        "async",
+        "move",
+        "loop",
+        "break",
+        "continue",
+        "mod",
+        "use",
+        "crate",
+        "super",
+        "drop",
+    }
+)
+SAFE_CLONE_CALL_RE = re.compile(r"(?:(?:std|alloc)::rc::)?Rc::clone\s*$")
 
 
 def check_pure_domain_modules(
@@ -314,3 +370,120 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
                 f"{info.rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
                 f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
             )
+
+
+def _arg_passes_handle(arg: str, handle: str) -> bool:
+    if handle not in arg:
+        return False
+    pattern = re.compile(
+        r"^(?:&\s*(?:mut\s+)?)?"
+        + re.escape(handle)
+        + r"(?:\s*\.\s*(?:clone|borrow|borrow_mut)\s*\(\s*\))?$"
+    )
+    return bool(pattern.match(arg))
+
+
+def _is_fn_def_header(src: str, name_start: int) -> bool:
+    before = src[max(0, name_start - 32) : name_start].rstrip()
+    return bool(re.search(r"\bfn\s+$", before))
+
+
+def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
+    scopes: list[list[_BorrowGuard]] = [[]]
+    active_count = 0
+    n = len(prod)
+    i = 0
+    while i < n:
+        sk = skip_rust_literal(prod, i)
+        if sk > i:
+            i = sk
+            continue
+        ch = prod[i]
+        if prod.startswith("#[", i) or prod.startswith("#![", i):
+            open_idx = i + (2 if prod[i + 1] == "!" else 1)
+            i = find_matching_delimiter(prod, open_idx, "[", "]")
+            continue
+        if ch == "{":
+            scopes.append([])
+            i += 1
+            continue
+        if ch == "}":
+            if len(scopes) > 1:
+                active_count -= len(scopes.pop())
+            i += 1
+            continue
+
+        at_boundary = i == 0 or not (prod[i - 1].isalnum() or prod[i - 1] == "_")
+        if at_boundary and prod.startswith("let", i):
+            m = LET_BORROW_RE.match(prod, i)
+            if m:
+                guard, handle, method = m.group(1), m.group(2), m.group(3)
+                line_no = prod.count("\n", 0, m.start()) + 1
+                scopes[-1].append(_BorrowGuard(guard, handle, method, line_no))
+                active_count += 1
+                i = m.end()
+                continue
+
+        if at_boundary and active_count and (
+            prod.startswith("drop", i)
+            or prod.startswith("std::mem::drop", i)
+            or prod.startswith("core::mem::drop", i)
+        ):
+            dm = DROP_CALL_RE.match(prod, i)
+            if dm and not prod[max(0, i - 16) : i].rstrip().endswith("."):
+                target = dm.group(1)
+                for scope in reversed(scopes):
+                    for idx in range(len(scope) - 1, -1, -1):
+                        if scope[idx].guard == target:
+                            scope.pop(idx)
+                            active_count -= 1
+                            break
+                    else:
+                        continue
+                    break
+                i = dm.end()
+                continue
+
+        if ch == "(" and active_count:
+            win_start = max(0, i - 128)
+            name_m = CALL_NAME_RE.search(prod, win_start, i)
+            if name_m:
+                call_name = name_m.group(1)
+                is_macro = prod[max(0, i - 32) : i].rstrip().endswith("!")
+                if (
+                    not is_macro
+                    and call_name not in NON_CALL_KEYWORDS
+                    and not _is_fn_def_header(prod, name_m.start(1))
+                    and not SAFE_CLONE_CALL_RE.search(prod, max(0, i - 64), i)
+                ):
+                    active_guards: list[_BorrowGuard] = [
+                        g for scope in scopes for g in scope
+                    ]
+                    args = parse_call_args(prod, i)
+                    for _arg_offset, arg_text in args:
+                        for guard in active_guards:
+                            if _arg_passes_handle(arg_text, guard.handle):
+                                call_line = prod.count("\n", 0, i) + 1
+                                out_errors.append(
+                                    f"{rel}:{call_line}: handle '{guard.handle}' passed to "
+                                    f"'{call_name}(...)' while '{guard.guard}' holds "
+                                    f"{guard.handle}.{guard.method}() from line {guard.line}; "
+                                    f"scope the borrow or drop({guard.guard}) before calling"
+                                )
+                                break
+        i += 1
+
+
+def check_ui_refcell_borrow_across_handle(
+    repo_root: pathlib.Path, out_errors: list[str]
+) -> None:
+    """Reject passing a borrowed RefCell handle into a call while its borrow guard is alive."""
+    ui_dir = repo_root / "src" / "ui"
+    if not ui_dir.is_dir():
+        return
+    for path in sorted(ui_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        prod = strip_cfg_test_items(masked)
+        _scan_ui_refcell_source(rel, prod, out_errors)
