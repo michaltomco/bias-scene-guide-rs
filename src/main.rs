@@ -58,7 +58,7 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordLaunchRequest {
     pub slug: Option<String>,
     pub explicit_dir: Option<PathBuf>,
@@ -80,41 +80,6 @@ impl CaptureOptions {
             || self.open_surface.is_some()
             || self.tabs_collapsed
     }
-
-    pub fn parse_from_args(args: &[String]) -> Self {
-        let mut opts = Self::default();
-        let mut i = 0;
-        while i < args.len() {
-            match args[i].as_str() {
-                "--capture-theme" => {
-                    if let Some(val) = args.get(i + 1) {
-                        opts.theme = Some(theme::ThemeMode::from_str_lossy(val));
-                        i += 1;
-                    }
-                }
-                "--capture-size" => {
-                    if let Some(val) = args.get(i + 1)
-                        && let Some((w, h)) = parse_capture_size(val)
-                    {
-                        opts.size = Some((w, h));
-                        i += 1;
-                    }
-                }
-                "--capture-open" => {
-                    if let Some(val) = args.get(i + 1) {
-                        opts.open_surface = Some(val.trim().to_ascii_lowercase());
-                        i += 1;
-                    }
-                }
-                "--capture-tabs-collapsed" => {
-                    opts.tabs_collapsed = true;
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        opts
-    }
 }
 
 fn parse_capture_size(raw: &str) -> Option<(i32, i32)> {
@@ -129,7 +94,10 @@ fn parse_capture_size(raw: &str) -> Option<(i32, i32)> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum CliAction {
+    Help,
+    UsageError(String),
     RunGui {
         record: Option<RecordLaunchRequest>,
         capture: CaptureOptions,
@@ -191,23 +159,46 @@ fn parse_record_target(raw: &str) -> RecordLaunchRequest {
     }
 }
 
+fn format_top_level_usage() -> String {
+    [
+        "Usage: maple [COMMAND | OPTIONS]",
+        "",
+        "Commands:",
+        "  separate          Separate Song audio into Stems and Audio Mixes",
+        "  tab-info          Inspect Guitar Pro Tabs metadata and Parts",
+        "  tab-sync          Align Tabs measures with Song audio",
+        "  audio             Manage BIAS FX 2 audio utilities",
+        "  export            Export a portable Song Bundle",
+        "  import            Import a portable Song Bundle",
+        "",
+        "Options:",
+        "  --record [TARGET] Launch or forward to Recording Session",
+        "  --sync-export     Export local data to the sync repository",
+        "  --sync-restore    Restore local data from the sync repository",
+        "  --sync-midi       Sync MIDI mappings (--live, --force)",
+        "  -h, --help        Show this help message and exit",
+        "",
+        "Run `maple <subcommand> --help` for subcommand options.",
+        "",
+    ]
+    .join("\n")
+}
+
 fn parse_args() -> CliAction {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    parse_args_from(&args)
+}
+
+fn parse_args_from(args: &[String]) -> CliAction {
     if let Some(first) = args.first().map(|s| s.as_str()) {
         match first {
+            "-h" | "--help" | "help" => return CliAction::Help,
             "--sync-export" => return CliAction::SyncExport,
             "--sync-restore" => return CliAction::SyncRestore,
             "--sync-midi" => {
                 let write_live = args.iter().any(|a| a == "--live");
                 let force = args.iter().any(|a| a == "--force");
                 return CliAction::SyncMidi { write_live, force };
-            }
-            "--record" => {
-                let target = args.get(1).map(|s| s.as_str()).unwrap_or("");
-                return CliAction::RunGui {
-                    record: Some(parse_record_target(target)),
-                    capture: CaptureOptions::parse_from_args(&args),
-                };
             }
             "separate" | "--separate" => {
                 return CliAction::Separate {
@@ -240,19 +231,112 @@ fn parse_args() -> CliAction {
                 };
             }
             "--install-bundle-presets" => {
-                if let Some(dir) = args.get(1) {
-                    return CliAction::InstallBundlePresets {
-                        dir: PathBuf::from(dir),
-                    };
-                }
+                return match args.get(1) {
+                    Some(dir) if !dir.trim().is_empty() && !dir.starts_with('-') => {
+                        if let Some(extra) = args.get(2) {
+                            CliAction::UsageError(format!(
+                                "unexpected argument `{extra}` after --install-bundle-presets <dir>"
+                            ))
+                        } else {
+                            CliAction::InstallBundlePresets {
+                                dir: PathBuf::from(dir),
+                            }
+                        }
+                    }
+                    _ => CliAction::UsageError(
+                        "--install-bundle-presets requires a <dir> argument".to_string(),
+                    ),
+                };
             }
             _ => {}
         }
     }
-    CliAction::RunGui {
-        record: None,
-        capture: CaptureOptions::parse_from_args(&args),
+    parse_gui_args(args)
+}
+
+fn parse_gui_args(args: &[String]) -> CliAction {
+    let mut record: Option<RecordLaunchRequest> = None;
+    let mut capture = CaptureOptions::default();
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--record" => {
+                if record.is_some() {
+                    return CliAction::UsageError("duplicate `--record` flag".to_string());
+                }
+                let target = match args.get(i + 1) {
+                    Some(next) if !next.starts_with('-') => {
+                        i += 1;
+                        next.as_str()
+                    }
+                    _ => "",
+                };
+                record = Some(parse_record_target(target));
+            }
+            "--capture-theme" => {
+                let Some(val) = args.get(i + 1) else {
+                    return CliAction::UsageError(
+                        "`--capture-theme` requires one of: dark, light, system".to_string(),
+                    );
+                };
+                let theme_mode = match val.trim().to_ascii_lowercase().as_str() {
+                    "dark" => theme::ThemeMode::Dark,
+                    "light" => theme::ThemeMode::Light,
+                    "system" => theme::ThemeMode::System,
+                    _ => {
+                        return CliAction::UsageError(format!(
+                            "invalid `--capture-theme` value `{val}` (expected dark, light, or system)"
+                        ));
+                    }
+                };
+                capture.theme = Some(theme_mode);
+                i += 1;
+            }
+            "--capture-size" => {
+                let Some(val) = args.get(i + 1) else {
+                    return CliAction::UsageError(
+                        "`--capture-size` requires a `<W>x<H>` value (minimum 200x200)".to_string(),
+                    );
+                };
+                let Some((w, h)) = parse_capture_size(val) else {
+                    return CliAction::UsageError(format!(
+                        "invalid `--capture-size` value `{val}` (expected `<W>x<H>` with both >= 200)"
+                    ));
+                };
+                capture.size = Some((w, h));
+                i += 1;
+            }
+            "--capture-open" => {
+                let Some(val) = args.get(i + 1) else {
+                    return CliAction::UsageError(
+                        "`--capture-open` requires a non-empty surface name".to_string(),
+                    );
+                };
+                let trimmed = val.trim();
+                if trimmed.is_empty() || trimmed.starts_with('-') {
+                    return CliAction::UsageError(format!(
+                        "invalid `--capture-open` value `{val}`"
+                    ));
+                }
+                capture.open_surface = Some(trimmed.to_ascii_lowercase());
+                i += 1;
+            }
+            "--capture-tabs-collapsed" => {
+                capture.tabs_collapsed = true;
+            }
+            _ if arg.starts_with('-') => {
+                return CliAction::UsageError(format!("unknown flag `{arg}`"));
+            }
+            _ => {
+                return CliAction::UsageError(format!("unexpected argument `{arg}`"));
+            }
+        }
+        i += 1;
     }
+
+    CliAction::RunGui { record, capture }
 }
 
 fn forward_record_request(req: &RecordLaunchRequest) -> bool {
@@ -295,6 +379,14 @@ fn resolve_repo_or_exit() -> std::path::PathBuf {
 fn main() {
     let action = parse_args();
     match action {
+        CliAction::Help => {
+            print!("{}", format_top_level_usage());
+        }
+        CliAction::UsageError(msg) => {
+            eprintln!("error: {msg}");
+            eprintln!("Run `maple --help` for usage.");
+            std::process::exit(2);
+        }
         CliAction::SyncExport => {
             let repo = resolve_repo_or_exit();
             std::process::exit(sync_data::cmd_export(&repo));
@@ -450,25 +542,281 @@ mod tests {
         assert_eq!(util::parse_offset("-1.25s"), Some(-1.25));
     }
 
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
     #[test]
-    fn test_capture_options_parse_and_active() {
-        let empty = CaptureOptions::parse_from_args(&[]);
+    fn test_top_level_usage_lists_user_commands_and_omits_internal_flags() {
+        let usage = format_top_level_usage();
+        for expected in [
+            "separate",
+            "tab-info",
+            "tab-sync",
+            "audio",
+            "export",
+            "import",
+            "--record",
+            "--sync-export",
+            "--sync-restore",
+            "--sync-midi",
+            "-h",
+            "--help",
+            "maple <subcommand> --help",
+        ] {
+            assert!(
+                usage.contains(expected),
+                "expected top-level usage to contain `{expected}`, got:\n{usage}"
+            );
+        }
+        assert!(
+            !usage.contains("--capture-"),
+            "top-level usage must omit internal --capture-* flags"
+        );
+        assert!(
+            !usage.contains("--install-bundle-presets"),
+            "top-level usage must omit internal --install-bundle-presets flag"
+        );
+    }
+
+    #[test]
+    fn test_parse_args_from_help_flags() {
+        assert_eq!(parse_args_from(&strs(&["-h"])), CliAction::Help);
+        assert_eq!(parse_args_from(&strs(&["--help"])), CliAction::Help);
+        assert_eq!(parse_args_from(&strs(&["help"])), CliAction::Help);
+    }
+
+    #[test]
+    fn test_parse_args_from_subcommands_and_aliases() {
+        assert_eq!(
+            parse_args_from(&strs(&["--sync-export"])),
+            CliAction::SyncExport
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--sync-restore"])),
+            CliAction::SyncRestore
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--sync-midi"])),
+            CliAction::SyncMidi {
+                write_live: false,
+                force: false,
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--sync-midi", "--live", "--force"])),
+            CliAction::SyncMidi {
+                write_live: true,
+                force: true,
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["separate", "--help"])),
+            CliAction::Separate {
+                args: strs(&["--help"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--separate", "song"])),
+            CliAction::Separate {
+                args: strs(&["song"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["tab-info", "--tab", "a.gp5"])),
+            CliAction::TabInfo {
+                args: strs(&["--tab", "a.gp5"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--tab-info", "song"])),
+            CliAction::TabInfo {
+                args: strs(&["song"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["tab-sync", "a"])),
+            CliAction::TabSync { args: strs(&["a"]) }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--tab-sync", "a"])),
+            CliAction::TabSync { args: strs(&["a"]) }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["audio", "status"])),
+            CliAction::Audio {
+                args: strs(&["status"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--audio", "status"])),
+            CliAction::Audio {
+                args: strs(&["status"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["export", "song"])),
+            CliAction::Export {
+                args: strs(&["song"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--export", "song"])),
+            CliAction::Export {
+                args: strs(&["song"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["import", "bundle.zip"])),
+            CliAction::Import {
+                args: strs(&["bundle.zip"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--import", "bundle.zip"])),
+            CliAction::Import {
+                args: strs(&["bundle.zip"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--install-bundle-presets", "presets_dir"])),
+            CliAction::InstallBundlePresets {
+                dir: PathBuf::from("presets_dir"),
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_args_from_gui_record_and_capture_combinations() {
+        assert_eq!(
+            parse_args_from(&[]),
+            CliAction::RunGui {
+                record: None,
+                capture: CaptureOptions::default(),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--record"])),
+            CliAction::RunGui {
+                record: Some(RecordLaunchRequest {
+                    slug: None,
+                    explicit_dir: None,
+                }),
+                capture: CaptureOptions::default(),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--record", "my-song"])),
+            CliAction::RunGui {
+                record: Some(RecordLaunchRequest {
+                    slug: Some("my-song".to_string()),
+                    explicit_dir: None,
+                }),
+                capture: CaptureOptions::default(),
+            }
+        );
+        let combined_record_first = parse_args_from(&strs(&[
+            "--record",
+            "my-song",
+            "--capture-theme",
+            "LIGHT",
+            "--capture-size",
+            "560x720",
+            "--capture-open",
+            "Songs",
+            "--capture-tabs-collapsed",
+        ]));
+        let combined_capture_first = parse_args_from(&strs(&[
+            "--capture-theme",
+            "light",
+            "--capture-size",
+            "560x720",
+            "--capture-open",
+            "songs",
+            "--capture-tabs-collapsed",
+            "--record",
+            "my-song",
+        ]));
+        let expected_combined = CliAction::RunGui {
+            record: Some(RecordLaunchRequest {
+                slug: Some("my-song".to_string()),
+                explicit_dir: None,
+            }),
+            capture: CaptureOptions {
+                theme: Some(theme::ThemeMode::Light),
+                size: Some((560, 720)),
+                open_surface: Some("songs".to_string()),
+                tabs_collapsed: true,
+            },
+        };
+        assert_eq!(combined_record_first, expected_combined);
+        assert_eq!(combined_capture_first, expected_combined);
+
+        assert_eq!(
+            parse_args_from(&strs(&["--record", "--capture-tabs-collapsed"])),
+            CliAction::RunGui {
+                record: Some(RecordLaunchRequest {
+                    slug: None,
+                    explicit_dir: None,
+                }),
+                capture: CaptureOptions {
+                    tabs_collapsed: true,
+                    ..CaptureOptions::default()
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_args_from_rejects_unknown_and_malformed_args() {
+        let invalid_cases: &[&[&str]] = &[
+            &["--unknown"],
+            &["bogus"],
+            &["--install-bundle-presets"],
+            &["--install-bundle-presets", ""],
+            &["--install-bundle-presets", "--other"],
+            &["--install-bundle-presets", "dir", "extra"],
+            &["--capture-theme"],
+            &["--capture-theme", "sepia"],
+            &["--capture-size"],
+            &["--capture-size", "bad"],
+            &["--capture-size", "100x720"],
+            &["--capture-size", "720x100"],
+            &["--capture-open"],
+            &["--capture-open", "   "],
+            &["--capture-open", "--oops"],
+            &["--record", "a", "--record", "b"],
+            &["--record", "a", "unexpected"],
+        ];
+        for case in invalid_cases {
+            let action = parse_args_from(&strs(case));
+            assert!(
+                matches!(action, CliAction::UsageError(_)),
+                "expected UsageError for {case:?}, got {action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_capture_options_is_active() {
+        let empty = CaptureOptions::default();
         assert!(!empty.is_active());
 
-        let args = vec![
-            "--capture-theme".to_string(),
-            "light".to_string(),
-            "--capture-size".to_string(),
-            "560x720".to_string(),
-            "--capture-open".to_string(),
-            "Songs".to_string(),
-            "--capture-tabs-collapsed".to_string(),
-        ];
-        let parsed = CaptureOptions::parse_from_args(&args);
-        assert!(parsed.is_active());
-        assert_eq!(parsed.theme, Some(theme::ThemeMode::Light));
-        assert_eq!(parsed.size, Some((560, 720)));
-        assert_eq!(parsed.open_surface.as_deref(), Some("songs"));
-        assert!(parsed.tabs_collapsed);
+        let CliAction::RunGui { capture, .. } = parse_args_from(&strs(&[
+            "--capture-theme",
+            "system",
+            "--capture-size",
+            "560x720",
+            "--capture-open",
+            "Songs",
+            "--capture-tabs-collapsed",
+        ])) else {
+            panic!("expected RunGui");
+        };
+        assert!(capture.is_active());
+        assert_eq!(capture.theme, Some(theme::ThemeMode::System));
+        assert_eq!(capture.size, Some((560, 720)));
+        assert_eq!(capture.open_surface.as_deref(), Some("songs"));
+        assert!(capture.tabs_collapsed);
     }
 }
