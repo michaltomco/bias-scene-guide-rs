@@ -72,6 +72,22 @@ if [[ "${1:-}" == "--shellcheck" ]]; then
   exit 0
 fi
 
+run_ruff() {
+  if command -v ruff >/dev/null 2>&1; then
+    ruff check --select E,F,W,B --ignore E501,E402,B905 scripts/guardrails stems
+  elif [[ -n "${CI:-}" ]]; then
+    echo "error: ruff is required in CI (install ruff)" >&2
+    return 1
+  else
+    echo "warning: ruff not installed; skipping Python lint" >&2
+  fi
+}
+
+if [[ "${1:-}" == "--ruff" ]]; then
+  run_ruff
+  exit 0
+fi
+
 if [[ "${1:-}" == "--check" ]]; then
   exec cargo check --locked --all-targets
 fi
@@ -217,6 +233,7 @@ record_verified_tree() {
 }
 
 run_shellcheck
+run_ruff
 ./scripts/check-guardrails
 cargo clippy --locked --all-targets -- -D warnings
 ./scripts/test-guardrails

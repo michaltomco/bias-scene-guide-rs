@@ -97,6 +97,13 @@ FN_DEF_RE = re.compile(
 ALLOW_DEAD_CODE_ATTR_RE = re.compile(
     r"#\s*\[\s*(?:allow|cfg_attr)\s*\([^]]*\bdead_code\b[^]]*\)\s*\]"
 )
+ALLOW_UNUSED_IMPORTS_ATTR_RE = re.compile(
+    r"#\s*\[\s*(?:allow|cfg_attr)\s*\([^]]*\bunused_imports\b[^]]*\)\s*\]"
+)
+MODULE_ALLOW_UNUSED_IMPORTS_RE = re.compile(
+    r"#\s*!\s*\[\s*allow\s*\([^)]*\bunused_imports\b[^)]*\)\s*\]"
+)
+USE_DECL_RE = re.compile(r"^[ \t]*(pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);", re.MULTILINE)
 
 
 class _FileScanInfo(NamedTuple):
@@ -415,6 +422,125 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
                 f"{info.rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
                 f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
             )
+
+
+def _extract_use_imported_names(tree: str) -> list[str]:
+    """Return local identifiers imported by a Rust `use` path expression (skipping `*`)."""
+    names: list[str] = []
+
+    def _split_top_level(text: str) -> list[str]:
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        for idx, ch in enumerate(text):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth = max(0, depth - 1)
+            elif ch == "," and depth == 0:
+                parts.append(text[start:idx])
+                start = idx + 1
+        parts.append(text[start:])
+        return parts
+
+    def _walk(prefix: str, expr: str) -> None:
+        item = expr.strip()
+        if not item:
+            return
+        if "{" in item:
+            brace_open = item.index("{")
+            brace_close = find_matching_delimiter(item, brace_open, "{", "}")
+            sub_prefix = item[:brace_open].strip().rstrip(":")
+            full_prefix = sub_prefix or prefix
+            inner = item[brace_open + 1 : brace_close - 1]
+            for part in _split_top_level(inner):
+                _walk(full_prefix, part)
+            return
+        if item == "*":
+            return
+        alias_m = re.search(r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", item)
+        if alias_m:
+            ident = alias_m.group(1)
+            if ident != "_":
+                names.append(ident)
+            return
+        if item == "self":
+            if prefix:
+                ident = prefix.rsplit("::", 1)[-1].strip()
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
+                    names.append(ident)
+            return
+        ident = item.rsplit("::", 1)[-1].strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
+            names.append(ident)
+
+    _walk("", tree)
+    return names
+
+
+def _check_scope_unix_imports(
+    rel: str, scope_src: str, base_offset: int, full_masked: str, out_errors: list[str]
+) -> None:
+    if MODULE_ALLOW_UNUSED_IMPORTS_RE.search(scope_src):
+        return
+    unix_spans = find_cfg_item_spans(scope_src, CFG_UNIX_RE)
+    if not unix_spans:
+        return
+    unix_text = "\n".join(scope_src[s:e] for s, e in unix_spans)
+    non_unix = blank_spans(scope_src, unix_spans)
+
+    for match in USE_DECL_RE.finditer(non_unix):
+        if match.group(1):
+            # pub / pub(...) use re-exports may be used externally.
+            continue
+        attrs = _preceding_outer_attrs(non_unix, match.start())
+        if _has_cfg_gate_attr(attrs) or ALLOW_UNUSED_IMPORTS_ATTR_RE.search(attrs):
+            continue
+        names = _extract_use_imported_names(match.group(2))
+        if not names:
+            continue
+        other_non_unix = non_unix[: match.start()] + non_unix[match.end() :]
+        unix_only: list[str] = []
+        for sym in names:
+            sym_re = re.compile(r"\b" + re.escape(sym) + r"\b")
+            if sym_re.search(unix_text) and not sym_re.search(other_non_unix):
+                unix_only.append(sym)
+        if not unix_only:
+            continue
+        line_no = full_masked.count("\n", 0, base_offset + match.start(2)) + 1
+        syms = ", ".join(unix_only)
+        out_errors.append(
+            f"{rel}:{line_no}: un-gated import ({syms}) is only referenced inside cfg(unix) blocks; "
+            f"gate it with #[cfg(unix)]"
+        )
+
+
+def check_cfg_unix_imports(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag un-gated private `use` imports only referenced inside `#[cfg(unix)]` blocks."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+
+        # 1. Production scope (outside #[cfg(test)] items).
+        prod = strip_cfg_test_items(masked)
+        _check_scope_unix_imports(rel, prod, 0, masked, out_errors)
+
+        # 2. Non-unix-gated #[cfg(test)] module scopes.
+        for s, e in find_cfg_item_spans(masked, CFG_TEST_RE):
+            chunk = masked[s:e]
+            if _has_unix_gate_attr(chunk[: chunk.find("mod ") if "mod " in chunk else len(chunk)]):
+                continue
+            brace_open = chunk.find("{")
+            if brace_open < 0:
+                continue
+            brace_close = find_matching_delimiter(chunk, brace_open, "{", "}")
+            body_start = s + brace_open + 1
+            body = masked[body_start : s + brace_close - 1]
+            _check_scope_unix_imports(rel, body, body_start, masked, out_errors)
 
 
 def _has_unix_gate_attr(attrs: str) -> bool:

@@ -7,12 +7,14 @@ import pathlib
 from .repo_checks import (
     check_capture_surface_parity,
     check_doc_pointers,
+    check_guardrails_python_syntax,
     check_stems_dsp_zero_torch,
     check_stems_python_syntax,
 )
 from .rust_checks import (
     PURE_DOMAIN_MODULES,
     check_cfg_unix_dead_code,
+    check_cfg_unix_imports,
     check_cfg_unix_test_helpers,
     check_inner_clippy_allows,
     check_outer_clippy_allows,
@@ -42,6 +44,7 @@ def run_all_checks(repo_root: pathlib.Path) -> list[str]:
     check_outer_clippy_allows(root, errors)
     check_spawn_parent_death(root, errors)
     check_cfg_unix_dead_code(root, errors)
+    check_cfg_unix_imports(root, errors)
     check_cfg_unix_test_helpers(root, errors)
     check_ui_refcell_borrow_across_handle(root, errors)
     check_doc_pointers(root, errors)
@@ -52,6 +55,7 @@ def run_all_checks(repo_root: pathlib.Path) -> list[str]:
     check_ui_copy_limits(root, errors)
     check_glossary_avoid_terms(root, errors)
     check_stems_python_syntax(root, errors)
+    check_guardrails_python_syntax(root, errors)
     check_stems_dsp_zero_torch(root, errors)
     check_capture_surface_parity(root, errors)
     return errors

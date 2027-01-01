@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shlex
 import shutil
 import unittest
 
@@ -43,6 +44,7 @@ exit 0
             executable=True,
         )
         write_file(self.cargo_stub_bin / "shellcheck", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(self.cargo_stub_bin / "ruff", "#!/usr/bin/env bash\nexit 0\n", executable=True)
         self.no_venv_home = self.tmpdir / "no-venv-home"
         self.no_venv_home.mkdir()
 
@@ -905,6 +907,64 @@ exit 0
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
         self.assertEqual(linked_stamp.read_text(encoding="utf-8").strip(), tree_b)
+
+    def test_test_guardrails_filter_args(self) -> None:
+        script = REPO_ROOT / "scripts/test-guardrails"
+
+        # Short module name auto-prefixed with guardrails.
+        proc = run_cmd([script, "test_repo_checks.TestRepoChecks.test_list_pure_domain_modules_is_deterministic"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 1 test", proc.stderr)
+
+        # Fully qualified guardrails.* name works directly.
+        proc = run_cmd([script, "guardrails.test_repo_checks.TestRepoChecks.test_list_pure_domain_modules_is_deterministic"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 1 test", proc.stderr)
+
+        # -k flag passes through to unittest discover.
+        proc = run_cmd([script, "-k", "test_list_pure_domain_modules_is_deterministic"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 1 test", proc.stderr)
+
+    def test_ruff_flag_and_missing_behavior(self) -> None:
+        ruff_log = self.tmpdir / "ruff.log"
+        ruff_bin = self.tmpdir / "ruff-stub"
+        ruff_stub = ruff_bin / "ruff"
+        write_file(
+            ruff_stub,
+            f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> {shlex.quote(str(ruff_log))}
+exit 0
+""",
+        )
+        ruff_stub.chmod(0o755)
+        # 1. --ruff invokes ruff with scripts/guardrails stems.
+        ruff_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--ruff"],
+            env=base_env("CI", PATH=f"{ruff_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        logged = ruff_log.read_text(encoding="utf-8").strip()
+        self.assertIn("check", logged)
+        self.assertIn("scripts/guardrails", logged)
+        self.assertIn("stems", logged)
+
+        # 2. Missing ruff warns locally and exits 0.
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--ruff"],
+            env=base_env("CI", PATH=str(self.empty_bin)),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("warning: ruff not installed", proc.stderr)
+
+        # 3. Missing ruff fails in CI.
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--ruff"],
+            env=base_env(CI="true", PATH=str(self.empty_bin)),
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("error: ruff is required in CI", proc.stderr)
 
 
 if __name__ == "__main__":

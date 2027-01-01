@@ -799,6 +799,81 @@ mod tests {
         )
         self.assert_checks_pass(repo)
 
+    def test_cfg_unix_imports_prod_and_test_module(self) -> None:
+        bad_prod = self.make_repo("cfg-unix-imports-prod-bad")
+        write_file(
+            bad_prod / "src/lib.rs",
+            """use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+fn run_unix() {
+    let _ = Command::new("true").stdout(Stdio::null());
+}
+""",
+        )
+        self.assert_checks_fail(
+            bad_prod, "src/lib.rs:1:", "Command", "Stdio", "cfg(unix)"
+        )
+
+        bad_test = self.make_repo("cfg-unix-imports-test-bad")
+        write_file(
+            bad_test / "src/lib.rs",
+            """#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    #[cfg(unix)]
+    #[test]
+    fn uses_arc_only_on_unix() {
+        let _x = Arc::new(1);
+    }
+}
+""",
+        )
+        self.assert_checks_fail(bad_test, "src/lib.rs:3:", "Arc", "cfg(unix)")
+
+        ok_repo = self.make_repo("cfg-unix-imports-ok")
+        write_file(
+            ok_repo / "src/lib.rs",
+            """#[cfg(unix)]
+use std::process::{Command, Stdio};
+use std::path::PathBuf;
+pub use std::collections::HashMap;
+
+pub fn shared_path() -> PathBuf {
+    PathBuf::from(".")
+}
+
+pub fn other_path() -> PathBuf {
+    shared_path()
+}
+
+#[cfg(unix)]
+fn run_unix() {
+    let _ = Command::new("true").stdout(Stdio::null());
+    let _ = shared_path();
+    let _ = HashMap::<u8, u8>::new();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::sync::Arc;
+
+    #[cfg(unix)]
+    #[test]
+    fn uses_arc_gated() {
+        let _x = Arc::new(1);
+        let mut buf: Vec<u8> = Vec::new();
+        let _ = buf.write_all(b"hi");
+    }
+}
+""",
+        )
+        self.assert_checks_pass(ok_repo)
+
     def test_is_fn_def_header(self) -> None:
         from guardrails.rust_checks import _is_fn_def_header
 

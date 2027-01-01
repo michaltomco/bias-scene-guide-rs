@@ -89,6 +89,17 @@ MSG = "Zero torch / audio_separator / msst_runner imports"
         write_file(syntax_repo / "stems/broken.py", "def ok():\n    return (1 + 2\n")
         self.assert_checks_fail(syntax_repo, "stems/broken.py:2:", "Python syntax error")
 
+        guardrails_syntax_repo = self.make_repo("guardrails-syntax-bad")
+        write_file(
+            guardrails_syntax_repo / "scripts/guardrails/broken.py",
+            "def bad():\n    return (1 + 2\n",
+        )
+        self.assert_checks_fail(
+            guardrails_syntax_repo,
+            "scripts/guardrails/broken.py:2:",
+            "Python syntax error",
+        )
+
         import_repo = self.make_repo("stems-import-bad")
         write_file(
             import_repo / "stems/dsp.py",

@@ -18,8 +18,8 @@ For code review and standards audits, read `CODING_STANDARDS.md` (review-only ju
 
 ## Development
 
-- **Checks**: Use `./scripts/check --check` for fast typechecks, `./scripts/check --fast` for rapid Rust inner-loop verification (`fmt --check`, `check-guardrails`, and locked `clippy -D warnings`), `./scripts/check --test <filter>` for targeted Rust TDD runs, `./scripts/check --stems-test [filter]` for `stems/` Python tests (prefers `~/.local/share/bias-stems/.venv/bin/python`), and `./scripts/check` (or `--fix-fmt`) for the full check suite. `.githooks/pre-push` automatically runs the full check suite on push (fresh clones: `git config core.hooksPath .githooks`).
-- **CI & worktrees**: Watch CI runs compactly with `gh run watch <run-id> --exit-status --compact` and inspect failed jobs with `gh run view <run-id> --log-failed` (or `--job <job-id> --log-failed`). Prune stale merged sibling worktrees after landing changes with `git worktree remove <path>` and `git worktree prune`.
+- **Checks**: Use `./scripts/check --check` for fast typechecks, `./scripts/check --fast` for rapid Rust inner-loop verification (`fmt --check`, `check-guardrails`, and locked `clippy -D warnings`), `./scripts/check --test <filter>` for targeted Rust TDD runs, `./scripts/test-guardrails [filter]` for guardrail Python tests, `./scripts/check --stems-test [filter]` for `stems/` Python tests (prefers `~/.local/share/bias-stems/.venv/bin/python`), and `./scripts/check` (or `--fix-fmt`) for the full check suite. `.githooks/pre-push` automatically runs the full check suite on push (fresh clones: `git config core.hooksPath .githooks`).
+- **CI & worktrees**: Watch CI runs compactly with `gh run watch <run-id> --exit-status --compact -i 30` and inspect failed jobs with `gh run view <run-id> --log-failed` (or `--job <job-id> --log-failed`). Prune stale merged sibling worktrees after landing changes with `git worktree remove <path>` and `git worktree prune`.
 
 ## UI Design System & Guardrails
 

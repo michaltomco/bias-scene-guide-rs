@@ -37,8 +37,8 @@ from dsp import (  # noqa: E402
     lag_samples,
     resample_array,
     rms_db,
-    smooth_softmax_stft,
-    smooth_softmax_stft_n,
+    smooth_softmax_stft as smooth_softmax_stft,
+    smooth_softmax_stft_n as smooth_softmax_stft_n,
 )
 
 MSST_DIR = Path.home() / ".local/share/bias-stems/msst"

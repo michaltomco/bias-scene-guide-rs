@@ -509,11 +509,14 @@ pub(crate) use tests::with_fake_ffmpeg;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::practice_rec::{BackingTracks, LockedPlaybackSettings};
+    #[cfg(unix)]
     use std::collections::BTreeMap;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};

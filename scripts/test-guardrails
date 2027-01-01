@@ -5,4 +5,16 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -B -m unittest discover -s "$SCRIPT_DIR/guardrails" -p 'test_*.py' -v "$@"
+if [[ $# -eq 0 || "${1:-}" == -* ]]; then
+  exec python3 -B -m unittest discover -s "$SCRIPT_DIR/guardrails" -p 'test_*.py' -v "$@"
+fi
+
+targets=()
+for arg in "$@"; do
+  if [[ "$arg" == -* || "$arg" == guardrails.* ]]; then
+    targets+=("$arg")
+  else
+    targets+=("guardrails.$arg")
+  fi
+done
+exec python3 -B -m unittest -v "${targets[@]}"
