@@ -1,0 +1,572 @@
+//! Pure time mapping for Tabs, including repeats, Sync Anchors and audio offset.
+
+use crate::gp_parser::{TabMeasure, TabScore};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncAnchor {
+    pub bar: i32,
+    pub pass: i32,
+    pub time: f64,
+}
+
+/// Keep the last finite time for each bar and pass, in catalog order.
+pub fn normalize_anchors(anchors: &[SyncAnchor]) -> Vec<SyncAnchor> {
+    let mut by_bar = BTreeMap::new();
+    for a in anchors.iter().filter(|a| a.time.is_finite()) {
+        let pass = a.pass.max(1);
+        let time = (a.time * 100.0).round() / 100.0;
+        by_bar.insert(
+            (a.bar, pass),
+            SyncAnchor {
+                bar: a.bar,
+                pass,
+                time,
+            },
+        );
+    }
+    by_bar.into_values().collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct PlaybackSlot {
+    pub slot_idx: usize,
+    pub measure_idx: usize,
+    pub bar_number: i32,
+    pub pass_num: i32,
+    pub beat_quarters: f64,
+    pub nominal_duration: f64,
+    pub start_time: f64,
+    pub end_time: f64,
+}
+
+/// Metric count beats per measure (e.g., 4 in 4/4, 7 in 7/4, 5 in 5/8, 6 in 6/8).
+pub fn metric_beats_per_bar(time_num: i32, time_den: i32, beat_quarters: f64) -> usize {
+    if matches!(time_den, 2 | 4 | 8 | 16) {
+        time_num.max(1) as usize
+    } else {
+        beat_quarters.round().max(1.0) as usize
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TabTimingMap {
+    slots: Arc<[PlaybackSlot]>,
+    beats_per_measure: Arc<[usize]>,
+}
+
+impl TabTimingMap {
+    pub fn raw(score: &TabScore) -> Self {
+        let beats_per_measure = score
+            .parts
+            .first()
+            .into_iter()
+            .flat_map(|part| &part.measures)
+            .map(|m| metric_beats_per_bar(m.time_num, m.time_den, measure_quarters(m)))
+            .collect();
+        Self {
+            slots: build_playback_slots(score).into(),
+            beats_per_measure,
+        }
+    }
+
+    /// Apply Song audio timing to the original score durations. Reapplying never adds drift.
+    pub fn synced(&self, anchors: &[SyncAnchor], offset: f64) -> Self {
+        Self {
+            slots: compute_slot_timings(&self.slots, &normalize_anchors(anchors), offset).into(),
+            beats_per_measure: self.beats_per_measure.clone(),
+        }
+    }
+
+    /// Effective quarter-note tempo of the mapped bar, extending the first bar into the intro.
+    pub fn tempo_at(&self, time: f64) -> f64 {
+        let (index, _) = self.locate_time(time);
+        self.slots
+            .get(index)
+            .filter(|s| time < s.end_time)
+            .map(|s| normalize_tempo(60.0 * s.beat_quarters / (s.end_time - s.start_time)))
+            .unwrap_or(DEFAULT_TEMPO)
+    }
+
+    pub fn snap_bar_start(&self, time: f64) -> f64 {
+        let (index, _) = self.locate_time(time);
+        self.slots
+            .get(index)
+            .filter(|s| s.start_time <= time && time < s.end_time)
+            .map_or(time, |s| s.start_time)
+    }
+
+    /// Keep a Recording Loop end within 50 ms of a bar start where it is.
+    pub fn snap_bar_end(&self, time: f64) -> f64 {
+        let (index, _) = self.locate_time(time);
+        self.slots
+            .get(index)
+            .filter(|s| s.start_time + 0.05 < time && time <= s.end_time)
+            .map_or(time, |s| s.end_time)
+    }
+
+    /// Sync analysis includes bars touching either edge.
+    pub fn slots_covering(&self, start: f64, end: f64) -> impl Iterator<Item = &PlaybackSlot> {
+        self.slots
+            .iter()
+            .filter(move |s| s.end_time >= start && s.start_time <= end)
+    }
+
+    /// The compact Tab Timeline discards edge slivers and uses local slot indices.
+    pub fn record_window(&self, start: f64, end: f64) -> Self {
+        let slots = self
+            .slots_covering(start, end)
+            .filter(|s| s.end_time > start + 0.05 && s.start_time < end - 0.05)
+            .enumerate()
+            .map(|(slot_idx, s)| PlaybackSlot {
+                slot_idx,
+                ..s.clone()
+            })
+            .collect();
+        Self {
+            slots,
+            beats_per_measure: self.beats_per_measure.clone(),
+        }
+    }
+
+    pub fn locate_time(&self, t: f64) -> (usize, f64) {
+        let slots = self.slots();
+        if slots.is_empty() {
+            return (0, 0.0);
+        }
+        if t <= slots[0].start_time {
+            return (0, 0.0);
+        }
+        if t >= slots.last().unwrap().end_time {
+            return (slots.len() - 1, 1.0);
+        }
+        let idx = slots
+            .partition_point(|s| s.start_time <= t)
+            .saturating_sub(1)
+            .min(slots.len() - 1);
+        let s = &slots[idx];
+        let span = (s.end_time - s.start_time).max(1e-6);
+        let frac = ((t - s.start_time) / span).clamp(0.0, 1.0);
+        (idx, frac)
+    }
+
+    pub fn pick_slot_for_measure(
+        &self,
+        measure_idx: usize,
+        current_time: f64,
+    ) -> Option<&PlaybackSlot> {
+        let mut best: Option<&PlaybackSlot> = None;
+        let mut best_dist = f64::INFINITY;
+        for s in self.slots() {
+            if s.measure_idx != measure_idx {
+                continue;
+            }
+            let d = (s.start_time - current_time).abs();
+            if d < best_dist {
+                best_dist = d;
+                best = Some(s);
+            }
+        }
+        best
+    }
+
+    pub fn slots(&self) -> &[PlaybackSlot] {
+        &self.slots
+    }
+
+    /// The bar number, pass and metric beat are all one-based.
+    pub fn beat_time(&self, bar: i32, pass: i32, beat: usize) -> Option<f64> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.bar_number == bar && s.pass_num == pass)?;
+        let count = self.beats_per_measure[slot.measure_idx];
+        (1..=count)
+            .contains(&beat)
+            .then(|| slot.beat_span(beat - 1, count).0)
+    }
+
+    pub fn beat_at(&self, time: f64) -> Option<(i32, i32, usize)> {
+        let (index, _) = self.locate_time(time);
+        let slot = self.slots.get(index)?;
+        let count = self.beats_per_measure[slot.measure_idx];
+        let beat = (0..count).find(|&beat| time < slot.beat_span(beat, count).1)?;
+        (time >= slot.start_time).then_some((slot.bar_number, slot.pass_num, beat + 1))
+    }
+}
+
+impl PlaybackSlot {
+    /// Guitar Pro notes can start at the very end of a measure (#276).
+    pub fn note_span(&self, start_frac: f64, dur_quarters: f64) -> (f64, f64) {
+        let available = (1.0 - start_frac).max(0.001);
+        let fraction =
+            (dur_quarters / self.beat_quarters.max(0.25)).clamp(0.02_f64.min(available), available);
+        let duration = (self.end_time - self.start_time).max(0.01);
+        (
+            self.start_time + start_frac * duration,
+            self.start_time + (start_frac + fraction) * duration,
+        )
+    }
+
+    /// A zero-based metric beat, with adjacent spans sharing an exact boundary.
+    pub fn beat_span(&self, beat_idx: usize, count: usize) -> (f64, f64) {
+        let count = count.max(1);
+        let beat = beat_idx.min(count - 1);
+        let boundary = |b| {
+            if b == count {
+                self.end_time
+            } else {
+                self.start_time + b as f64 / count as f64 * (self.end_time - self.start_time)
+            }
+        };
+        (boundary(beat), boundary(beat + 1))
+    }
+}
+
+pub const DEFAULT_TEMPO: f64 = 120.0;
+
+pub fn normalize_tempo(bpm: f64) -> f64 {
+    if bpm.is_finite() && bpm > 0.0 {
+        bpm.clamp(40.0, 240.0)
+    } else {
+        DEFAULT_TEMPO
+    }
+}
+
+fn measure_quarters(m: &TabMeasure) -> f64 {
+    (m.time_num as f64 * (4.0 / m.time_den.max(1) as f64)).max(0.25)
+}
+
+// ---------------------------------------------------------------------------
+// Playback traversal & Sync Anchor timing engine
+// ---------------------------------------------------------------------------
+
+pub fn measure_duration_sec(m: &TabMeasure) -> (f64, f64) {
+    let beat_q = measure_quarters(m);
+    let bpm = normalize_tempo(m.tempo_bpm);
+    if m.tempo_changes.is_empty() {
+        return (beat_q, beat_q * (60.0 / bpm));
+    }
+    let mut pts = vec![(0.0, bpm)];
+    let mut rest: Vec<(f64, f64)> = m
+        .tempo_changes
+        .iter()
+        .map(|&(f, b)| (f.clamp(0.0, 1.0), normalize_tempo(b)))
+        .collect();
+    rest.sort_by(|a, b| a.0.total_cmp(&b.0));
+    pts.extend(rest);
+    let mut dur = 0.0;
+    for i in 0..pts.len() {
+        let (f0, b0) = pts[i];
+        let f1 = if i + 1 < pts.len() { pts[i + 1].0 } else { 1.0 };
+        if f1 > f0 {
+            dur += beat_q * (f1 - f0) * (60.0 / b0);
+        }
+    }
+    (beat_q, dur.max(0.05))
+}
+
+pub fn build_playback_slots(score: &TabScore) -> Vec<PlaybackSlot> {
+    let Some(first_part) = score.parts.first() else {
+        return Vec::new();
+    };
+    let measures = &first_part.measures;
+    let n = measures.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let cap = (n * 8).max(64);
+    let mut slots = Vec::new();
+    let mut idx = 0usize;
+    let mut rep_start = 0usize;
+    let mut pass_num = 1i32;
+    let mut in_repeat = false;
+    let mut last_rep_end: Option<usize> = None;
+    let mut end_rem: HashMap<usize, i32> = HashMap::new();
+
+    while idx < n && slots.len() < cap {
+        let m = &measures[idx];
+        if in_repeat && last_rep_end.map(|lr| idx > lr).unwrap_or(false) && m.alt_endings.is_empty()
+        {
+            pass_num = 1;
+            in_repeat = false;
+            last_rep_end = None;
+            rep_start = idx;
+        }
+        if m.repeat_start && !in_repeat {
+            rep_start = idx;
+            pass_num = 1;
+            in_repeat = true;
+        }
+        if !m.alt_endings.is_empty() && !m.alt_endings.contains(&pass_num) {
+            idx += 1;
+            continue;
+        }
+        let (beat_q, dur_s) = measure_duration_sec(m);
+        slots.push(PlaybackSlot {
+            slot_idx: slots.len(),
+            measure_idx: idx,
+            bar_number: m.bar_number,
+            pass_num,
+            beat_quarters: beat_q,
+            nominal_duration: dur_s,
+            start_time: 0.0,
+            end_time: 0.0,
+        });
+        if m.repeat_end >= 2 {
+            let rem = *end_rem.get(&idx).unwrap_or(&(m.repeat_end - 1));
+            if rem > 0 {
+                end_rem.insert(idx, rem - 1);
+                last_rep_end = Some(idx);
+                pass_num += 1;
+                idx = rep_start;
+                in_repeat = true;
+                continue;
+            } else {
+                end_rem.remove(&idx);
+                pass_num = 1;
+                in_repeat = false;
+                last_rep_end = None;
+                rep_start = idx + 1;
+            }
+        }
+        idx += 1;
+    }
+    compute_slot_timings(&slots, &[], 0.0)
+}
+
+pub fn compute_slot_timings(
+    slots: &[PlaybackSlot],
+    sync_anchors: &[SyncAnchor],
+    offset: f64,
+) -> Vec<PlaybackSlot> {
+    if slots.is_empty() {
+        return Vec::new();
+    }
+    let mut raw_t = Vec::with_capacity(slots.len() + 1);
+    raw_t.push(0.0);
+    let mut acc = 0.0;
+    for s in slots {
+        acc += s.nominal_duration.max(0.01);
+        raw_t.push(acc);
+    }
+
+    let mut anchor_map: HashMap<usize, f64> = HashMap::new();
+    for a in sync_anchors {
+        if !a.time.is_finite() {
+            continue;
+        }
+        let matched = slots
+            .iter()
+            .find(|s| s.bar_number == a.bar && s.pass_num == a.pass)
+            .or_else(|| slots.iter().find(|s| s.bar_number == a.bar))
+            .map(|s| s.slot_idx);
+        if let Some(si) = matched {
+            anchor_map.insert(si, a.time);
+        }
+    }
+    let mut anchors: Vec<(usize, f64)> = anchor_map.into_iter().collect();
+    anchors.sort_by_key(|p| p.0);
+
+    let n = slots.len();
+    let mut base_t = vec![0.0; n + 1];
+    if anchors.is_empty() {
+        base_t = raw_t;
+    } else {
+        let (s0, t0) = anchors[0];
+        for i in 0..=s0 {
+            base_t[i] = t0 - (raw_t[s0] - raw_t[i]);
+        }
+        for k in 0..anchors.len() - 1 {
+            let (sa, ta) = anchors[k];
+            let (sb, tb) = anchors[k + 1];
+            let raw_span = (raw_t[sb] - raw_t[sa]).max(1e-6);
+            let scale = (tb - ta) / raw_span;
+            for i in sa..=sb {
+                base_t[i] = ta + (raw_t[i] - raw_t[sa]) * scale;
+            }
+        }
+        let (sl, tl) = *anchors.last().unwrap();
+        for i in sl..=n {
+            base_t[i] = tl + (raw_t[i] - raw_t[sl]);
+        }
+    }
+
+    slots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let st = base_t[i] + offset;
+            let et = (st + 0.01).max(base_t[i + 1] + offset);
+            let mut c = s.clone();
+            c.start_time = st;
+            c.end_time = et;
+            c
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gp_parser::build_empty_tab_score;
+
+    #[test]
+    fn raw_timing_distinguishes_repeat_passes_and_tempo_changes() {
+        let mut score = build_empty_tab_score("Repeat", 6.0, 120.0, "Bass");
+        let measures = &mut score.parts[0].measures;
+        measures[0].repeat_start = true;
+        measures[1].repeat_end = 2;
+        measures[1].tempo_bpm = 60.0;
+        let map = TabTimingMap::raw(&score);
+
+        for (bar, pass, beat, time) in [
+            (1, 1, 2, 0.5),
+            (2, 1, 3, 4.0),
+            (1, 2, 1, 6.0),
+            (2, 2, 4, 11.0),
+            (3, 1, 1, 12.0),
+        ] {
+            assert_eq!(map.beat_time(bar, pass, beat), Some(time));
+            assert_eq!(map.beat_at(time), Some((bar, pass, beat)));
+        }
+        assert_eq!(map.beat_time(3, 2, 1), None);
+    }
+    #[test]
+    fn anchors_are_normalized_once_per_bar_and_pass() {
+        let anchors = [
+            SyncAnchor {
+                bar: 2,
+                pass: 1,
+                time: 4.047,
+            },
+            SyncAnchor {
+                bar: 1,
+                pass: 1,
+                time: 0.1,
+            },
+            SyncAnchor {
+                bar: 1,
+                pass: 0,
+                time: 0.444,
+            },
+            SyncAnchor {
+                bar: 2,
+                pass: 2,
+                time: f64::NAN,
+            },
+        ];
+        let normalized = normalize_anchors(&anchors);
+        assert_eq!(
+            normalized,
+            [
+                SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 0.44
+                },
+                SyncAnchor {
+                    bar: 2,
+                    pass: 1,
+                    time: 4.05
+                },
+            ]
+        );
+        assert_eq!(normalize_anchors(&normalized), normalized);
+    }
+    #[test]
+    fn anchors_stretch_metric_beats_before_offset_without_changing_raw_times() {
+        let mut score = build_empty_tab_score("Synced", 6.0, 120.0, "Bass");
+        score.parts[0].measures[0].time_num = 6;
+        score.parts[0].measures[0].time_den = 8;
+        let raw = TabTimingMap::raw(&score);
+        let synced = raw.synced(
+            &[
+                SyncAnchor {
+                    bar: 1,
+                    pass: 0,
+                    time: 0.254,
+                },
+                SyncAnchor {
+                    bar: 2,
+                    pass: 1,
+                    time: 3.25,
+                },
+            ],
+            0.5,
+        );
+        assert_eq!(raw.beat_time(1, 1, 6), Some(1.25));
+        assert_eq!(synced.beat_time(1, 1, 6), Some(3.25));
+        assert_eq!(synced.beat_at(3.25), Some((1, 1, 6)));
+        assert_eq!(synced.beat_at(3.75), Some((2, 1, 1)));
+        assert_eq!(synced.beat_at(0.74), None);
+        assert_eq!(synced.beat_at(7.75), None);
+    }
+    #[test]
+    fn tempo_follows_synced_bar_duration_with_limits_and_fallback() {
+        let mut score = build_empty_tab_score("Tempo", 8.0, 120.0, "Bass");
+        score.parts[0].measures[1].tempo_bpm = 20.0;
+        score.parts[0].measures[2].tempo_bpm = 400.0;
+        score.parts[0].measures[3].tempo_bpm = f64::NAN;
+        let map = TabTimingMap::raw(&score).synced(
+            &[
+                SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 1.0,
+                },
+                SyncAnchor {
+                    bar: 2,
+                    pass: 1,
+                    time: 5.0,
+                },
+            ],
+            0.0,
+        );
+        assert_eq!(map.tempo_at(0.0), 60.0);
+        assert_eq!(map.tempo_at(4.0), 60.0);
+        assert_eq!(map.tempo_at(5.0), 40.0);
+        assert_eq!(map.tempo_at(11.0), 240.0);
+        assert_eq!(map.tempo_at(12.0), 120.0);
+        assert_eq!(TabTimingMap::default().tempo_at(0.0), 120.0);
+        assert_eq!(normalize_tempo(-1.0), 120.0);
+    }
+    #[test]
+    fn snap_retains_boundaries_and_extends_only_after_fifty_ms() {
+        let score = build_empty_tab_score("Bars", 4.0, 120.0, "Bass");
+        let map = TabTimingMap::raw(&score);
+        assert_eq!(map.snap_bar_start(1.99), 0.0);
+        assert_eq!(map.snap_bar_start(2.0), 2.0);
+        assert_eq!(map.snap_bar_end(1.99), 2.0);
+        assert_eq!(map.snap_bar_end(2.0), 2.0);
+        assert_eq!(map.snap_bar_end(2.05), 2.05);
+        assert_eq!(map.snap_bar_end(2.051), 4.0);
+        assert_eq!(map.snap_bar_end(5.0), 5.0);
+        assert_eq!(map.snap_bar_start(-1.0), -1.0);
+    }
+    #[test]
+    fn note_spans_near_the_bar_end_never_invert_the_duration_bounds() {
+        let score = build_empty_tab_score("Short note", 2.0, 120.0, "Bass");
+        let map = TabTimingMap::raw(&score);
+        let slot = &map.slots()[0];
+        assert_eq!(slot.note_span(0.984375, 0.25), (1.96875, 2.0));
+        assert_eq!(slot.note_span(0.999, 0.25), (1.998, 2.0));
+        assert_eq!(slot.note_span(1.0, 0.25), (2.0, 2.002));
+    }
+    #[test]
+    fn covering_range_includes_touching_bars_but_record_window_excludes_them() {
+        let score = build_empty_tab_score("Bars", 8.0, 120.0, "Bass");
+        let map = TabTimingMap::raw(&score);
+        let bars: Vec<_> = map.slots_covering(2.0, 6.0).map(|s| s.bar_number).collect();
+        assert_eq!(bars, [1, 2, 3, 4]);
+        let slice = map.record_window(1.98, 6.02);
+        let bars: Vec<_> = slice
+            .slots()
+            .iter()
+            .map(|s| (s.slot_idx, s.bar_number))
+            .collect();
+        assert_eq!(bars, [(0, 2), (1, 3)]);
+        assert_eq!(slice.beat_at(2.0), Some((2, 1, 1)));
+    }
+}

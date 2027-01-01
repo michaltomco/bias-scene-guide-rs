@@ -1,9 +1,6 @@
-use crate::gp_parser::{
-    PlaybackSlot, RetuneNoteStatus, TabPart, locate_time, pick_slot_for_measure,
-    transpose_tuning_labels,
-};
-use crate::metronome::metric_beats_per_bar;
+use crate::gp_parser::{RetuneNoteStatus, TabPart, transpose_tuning_labels};
 use crate::retune::format_note_with_octave;
+use crate::tab_timing::{PlaybackSlot, TabTimingMap, measure_duration_sec, metric_beats_per_bar};
 use crate::theme::{ThemeColor, ThemePalette};
 use crate::ui::kit::cairo_set_color;
 use gtk4::cairo::{
@@ -132,7 +129,7 @@ struct TabCanvasInner {
     scroll_win: Option<ScrolledWindow>,
     palette: ThemePalette,
     part: Option<Rc<TabPart>>,
-    slots: Vec<PlaybackSlot>,
+    timing: TabTimingMap,
     slots_by_measure: HashMap<usize, Vec<PlaybackSlot>>,
     unroll: bool,
     pos: f64,
@@ -299,20 +296,6 @@ fn cell_beat_span_x(
         playhead_x(unroll, cell, (b + 1) as f64 / bpb as f64, next).clamp(x_min, x_max)
     };
     (bx0, bx1.max(bx0))
-}
-
-#[inline]
-fn cell_beat_time_span(slot_st: f64, slot_en: f64, beat_idx: usize, bpb: usize) -> (f64, f64) {
-    let bpb = bpb.max(1);
-    let b = beat_idx.min(bpb - 1);
-    let dur = (slot_en - slot_st).max(0.0);
-    let beat_st = slot_st + (b as f64 / bpb as f64) * dur;
-    let beat_en = if b + 1 == bpb {
-        slot_en
-    } else {
-        slot_st + ((b + 1) as f64 / bpb as f64) * dur
-    };
-    (beat_st, beat_en)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1220,19 +1203,19 @@ impl TabCanvasInner {
     }
 
     fn recompute_active(&mut self) {
-        if self.slots.is_empty() || self.part.is_none() {
+        if self.timing.slots().is_empty() || self.part.is_none() {
             self.active_slot_idx = None;
             self.active_frac = 0.0;
             self.active_visual_idx = None;
             return;
         }
-        let (idx, frac) = locate_time(&self.slots, self.pos);
+        let (idx, frac) = self.timing.locate_time(self.pos);
         self.active_slot_idx = Some(idx);
         self.active_frac = frac;
         self.active_visual_idx = Some(if self.unroll {
             idx
         } else {
-            self.slots[idx].measure_idx
+            self.timing.slots()[idx].measure_idx
         });
     }
 
@@ -1253,7 +1236,7 @@ impl TabCanvasInner {
         }
         let sig = LayoutSig {
             part_ptr: Rc::as_ptr(part) as usize,
-            slots_len: self.slots.len(),
+            slots_len: self.timing.slots().len(),
             unroll: self.unroll,
             width,
         };
@@ -1281,8 +1264,8 @@ impl TabCanvasInner {
             dur: f64,
         }
         let mut items: Vec<Item> = Vec::new();
-        if self.unroll && !self.slots.is_empty() {
-            for s in &self.slots {
+        if self.unroll && !self.timing.slots().is_empty() {
+            for s in self.timing.slots() {
                 let Some(m) = part.measures.get(s.measure_idx) else {
                     continue;
                 };
@@ -1311,8 +1294,7 @@ impl TabCanvasInner {
                         s.nominal_duration.max(0.05)
                     }
                 } else {
-                    let q = (m.time_num as f64 * 4.0) / m.time_den.max(1) as f64;
-                    (q * 60.0 / m.tempo_bpm.max(1.0)).max(0.05)
+                    measure_duration_sec(m).1.max(0.05)
                 };
                 items.push(Item {
                     vis_idx: m.index,
@@ -1457,14 +1439,20 @@ impl TabCanvasInner {
             .or(Some(*last))
     }
 
+    fn cell_slot(&self, cell: &CellBox) -> Option<&PlaybackSlot> {
+        if self.unroll
+            && let Some(index) = cell.slot_idx
+        {
+            self.timing.slots().get(index)
+        } else {
+            self.timing
+                .pick_slot_for_measure(cell.measure_idx, self.pos)
+        }
+    }
+
     fn time_at_point(&self, x: f64, y: f64, snap_nearest: bool) -> Option<f64> {
         let cell = self.cell_at_or_nearest(x, y, snap_nearest)?;
-        let (st_t, en_t) = if self.unroll && cell.slot_idx.is_some() {
-            (cell.slot_start, cell.slot_end)
-        } else {
-            let sl = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)?;
-            (sl.start_time, sl.end_time)
-        };
+        let slot = self.cell_slot(&cell)?;
         let row = self.rows.get(cell.row_idx)?;
         let idx_r = row
             .iter()
@@ -1473,7 +1461,7 @@ impl TabCanvasInner {
         let nxt = row.get(idx_r + 1);
         let (x0, x1) = bar_x_span(self.unroll, &cell, nxt);
         let frac = ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 0.999);
-        Some((st_t + frac * (en_t - st_t).max(0.0)).max(0.0))
+        Some((slot.start_time + frac * (slot.end_time - slot.start_time).max(0.0)).max(0.0))
     }
 
     fn update_cursor(&self, x: Option<f64>, y: Option<f64>) {
@@ -1513,17 +1501,12 @@ impl TabCanvasInner {
 
     fn hit_test_beat_inner(&self, x: f64, y: f64) -> Option<BeatPick> {
         let cell = self.hit_test(x, y)?;
-        let (slot_st, slot_en, pass_num) = if self.unroll && cell.slot_idx.is_some() {
-            (cell.slot_start, cell.slot_end, cell.pass_num)
-        } else {
-            let sl = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)?;
-            (sl.start_time, sl.end_time, sl.pass_num)
-        };
+        let slot = self.cell_slot(&cell)?;
         let (beat_idx, bpb) = self.hit_test_beat_idx(&cell, x)?;
-        let (start_t, end_t) = cell_beat_time_span(slot_st, slot_en, beat_idx, bpb);
+        let (start_t, end_t) = slot.beat_span(beat_idx, bpb);
         Some(BeatPick {
             bar_number: cell.bar_number,
-            pass_num,
+            pass_num: slot.pass_num,
             beat: beat_idx + 1,
             beats_in_bar: bpb,
             start_t,
@@ -1631,17 +1614,12 @@ impl TabCanvasInner {
             if let Some((pa, pb)) = self.pending_pick_range {
                 let hover_range = hover_vis.and_then(|hv| {
                     let cell = self.cells.iter().find(|c| c.visual_idx == hv)?;
-                    let (st_t, en_t) = if self.unroll && cell.slot_idx.is_some() {
-                        (cell.slot_start, cell.slot_end)
-                    } else {
-                        let sl = pick_slot_for_measure(&self.slots, cell.measure_idx, self.pos)?;
-                        (sl.start_time, sl.end_time)
-                    };
+                    let slot = self.cell_slot(cell)?;
                     if let Some(hb) = hover_beat_opt {
                         let bpb = cell_metric_beats(part, cell);
-                        Some(cell_beat_time_span(st_t, en_t, hb, bpb))
+                        Some(slot.beat_span(hb, bpb))
                     } else {
-                        Some((st_t, en_t))
+                        Some((slot.start_time, slot.end_time))
                     }
                 });
                 match hover_range {
@@ -1990,7 +1968,7 @@ impl TabCanvas {
             scroll_win: None,
             palette: ThemePalette::dark(),
             part: None,
-            slots: Vec::new(),
+            timing: TabTimingMap::default(),
             slots_by_measure: HashMap::new(),
             unroll: false,
             pos: 0.0,
@@ -2281,18 +2259,18 @@ impl TabCanvas {
         });
     }
 
-    pub fn set_data(&self, part: Option<TabPart>, slots: Vec<PlaybackSlot>, unroll: bool) {
-        self.set_data_rc(part.map(Rc::new), slots, unroll);
+    pub fn set_data(&self, part: Option<TabPart>, timing: TabTimingMap, unroll: bool) {
+        self.set_data_rc(part.map(Rc::new), timing, unroll);
     }
 
-    pub fn set_data_rc(&self, part: Option<Rc<TabPart>>, slots: Vec<PlaybackSlot>, unroll: bool) {
+    pub fn set_data_rc(&self, part: Option<Rc<TabPart>>, timing: TabTimingMap, unroll: bool) {
         let mut st = self.inner.borrow_mut();
         st.part = part;
         let mut by_m: HashMap<usize, Vec<PlaybackSlot>> = HashMap::new();
-        for s in &slots {
+        for s in timing.slots() {
             by_m.entry(s.measure_idx).or_default().push(s.clone());
         }
-        st.slots = slots;
+        st.timing = timing;
         st.slots_by_measure = by_m;
         st.unroll = unroll;
         st.layout_sig = None;
@@ -2382,7 +2360,8 @@ impl TabCanvas {
     #[allow(dead_code)] // Retained for active-bar lookup by sync/calibration tooling.
     pub fn get_active_slot(&self) -> Option<PlaybackSlot> {
         let st = self.inner.borrow();
-        st.active_slot_idx.and_then(|i| st.slots.get(i).cloned())
+        st.active_slot_idx
+            .and_then(|i| st.timing.slots().get(i).cloned())
     }
 
     #[cfg(test)]
@@ -2468,7 +2447,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn make_dense_mixed_meter_score() -> (TabPart, Vec<PlaybackSlot>) {
+    fn make_dense_mixed_meter_score() -> (TabPart, TabTimingMap) {
         use crate::gp_parser::{TabBeat, TabMeasure, TabNote, TabScore};
 
         let meters = [(4i32, 4i32), (7, 4), (5, 8), (6, 8)];
@@ -2543,9 +2522,8 @@ pub(crate) mod tests {
             bar_count: 60,
             source_path: String::new(),
         };
-        let slots =
-            gp_parser::compute_slot_timings(&gp_parser::build_playback_slots(&score), &[], 0.78);
-        (bass, slots)
+        let timing = TabTimingMap::raw(&score).synced(&[], 0.78);
+        (bass, timing)
     }
 
     #[test]
@@ -2554,9 +2532,9 @@ pub(crate) mod tests {
     }
 
     fn run_mixed_meter_layout_hidpi_cache_and_loop_picking() {
-        let (bass, slots) = make_dense_mixed_meter_score();
+        let (bass, timing) = make_dense_mixed_meter_score();
         let tc = TabCanvas::new(|_| {}, |_| {});
-        tc.set_data(Some(bass), slots, false);
+        tc.set_data(Some(bass), timing, false);
         tc.inner.borrow_mut().ensure_layout(782);
 
         {
@@ -2617,9 +2595,9 @@ pub(crate) mod tests {
     }
 
     fn run_tab_canvas_row_cache_frame_time_bench() {
-        let (bass, slots) = make_dense_mixed_meter_score();
+        let (bass, timing) = make_dense_mixed_meter_score();
         let tc = TabCanvas::new(|_| {}, |_| {});
-        tc.set_data(Some(bass), slots, false);
+        tc.set_data(Some(bass), timing, false);
         tc.inner.borrow_mut().ensure_layout(782);
 
         let surf = ImageSurface::create(Format::ARgb32, 782, 340).unwrap();
@@ -2672,7 +2650,7 @@ pub(crate) mod tests {
         assert!(avg < 0.25);
     }
 
-    fn make_mixed_meter_fixture() -> (TabPart, Vec<PlaybackSlot>) {
+    fn make_mixed_meter_fixture() -> (TabPart, TabTimingMap) {
         use crate::gp_parser::TabMeasure;
         let specs = [
             (0usize, 13i32, 4i32, 4i32, 0.0f64, 2.0f64),
@@ -2682,12 +2660,12 @@ pub(crate) mod tests {
         ];
         let measures = specs
             .iter()
-            .map(|&(idx, bar, tn, td, _, _)| TabMeasure {
+            .map(|&(idx, bar, tn, td, start, end)| TabMeasure {
                 index: idx,
                 bar_number: bar,
                 time_num: tn,
                 time_den: td,
-                tempo_bpm: 120.0,
+                tempo_bpm: (tn as f64 * 4.0 / td as f64) * 60.0 / (end - start),
                 tempo_changes: Vec::new(),
                 repeat_start: false,
                 repeat_end: 0,
@@ -2709,20 +2687,15 @@ pub(crate) mod tests {
                 .collect(),
             measures,
         };
-        let slots = specs
-            .iter()
-            .map(|&(idx, bar, tn, td, st, en)| PlaybackSlot {
-                slot_idx: idx,
-                measure_idx: idx,
-                bar_number: bar,
-                pass_num: 1,
-                beat_quarters: (tn as f64 * 4.0) / td as f64,
-                nominal_duration: en - st,
-                start_time: st,
-                end_time: en,
-            })
-            .collect();
-        (part, slots)
+        let score = gp_parser::TabScore {
+            title: String::new(),
+            artist: String::new(),
+            parts: vec![part.clone()],
+            bar_count: specs.len(),
+            source_path: String::new(),
+        };
+        let timing = TabTimingMap::raw(&score);
+        (part, timing)
     }
 
     fn read_px(surf: &mut ImageSurface, x: i32, y: i32) -> (f64, f64, f64) {
@@ -2758,9 +2731,9 @@ pub(crate) mod tests {
     }
 
     fn run_sub_bar_beat_hit_testing_mixed_meter() {
-        let (part, slots) = make_mixed_meter_fixture();
+        let (part, timing) = make_mixed_meter_fixture();
         let tc = TabCanvas::new(|_| {}, |_| {});
-        tc.set_data(Some(part), slots, false);
+        tc.set_data(Some(part), timing, false);
         tc.inner.borrow_mut().ensure_layout(1200);
 
         let expected = [
@@ -2801,7 +2774,7 @@ pub(crate) mod tests {
         use crate::gp_parser::TabScore;
         use crate::metronome::{build_beat_grid_from_tabs, format_default_loop_label};
 
-        let (part, slots) = make_mixed_meter_fixture();
+        let (part, timing) = make_mixed_meter_fixture();
         let score = TabScore {
             title: "Test".to_string(),
             artist: "Test".to_string(),
@@ -2809,9 +2782,9 @@ pub(crate) mod tests {
             bar_count: 4,
             source_path: String::new(),
         };
-        let grid = build_beat_grid_from_tabs(&score, &slots, 0, 8.0);
+        let grid = build_beat_grid_from_tabs(&score, timing.slots(), 0, 8.0);
         let tc = TabCanvas::new(|_| {}, |_| {});
-        tc.set_data(Some(part), slots, false);
+        tc.set_data(Some(part), timing, false);
         tc.inner.borrow_mut().ensure_layout(1200);
 
         let pick_bar_beat = |bar: i32, beat_1idx: usize| -> BeatPick {
@@ -2903,9 +2876,9 @@ pub(crate) mod tests {
     }
 
     fn run_multi_loop_repeat_signs_visibility_and_row_sig() {
-        let (part, slots) = make_mixed_meter_fixture();
+        let (part, timing) = make_mixed_meter_fixture();
         let tc = TabCanvas::new(|_| {}, |_| {});
-        tc.set_data(Some(part), slots, false);
+        tc.set_data(Some(part), timing, false);
 
         let w = 1200;
         let h = 160;
@@ -3009,9 +2982,9 @@ pub(crate) mod tests {
     }
 
     fn run_seamless_barline_playhead_and_zero_bar_cache_miss() {
-        let (part, slots) = make_mixed_meter_fixture();
+        let (part, timing) = make_mixed_meter_fixture();
         let tc = TabCanvas::new(|_| {}, |_| {});
-        tc.set_data(Some(part), slots, false);
+        tc.set_data(Some(part), timing, false);
 
         let w = 1200;
         let h = 160;
@@ -3116,7 +3089,7 @@ pub(crate) mod tests {
         n
     }
 
-    fn make_fretted_part_with_notes() -> (TabPart, Vec<PlaybackSlot>) {
+    fn make_fretted_part_with_notes() -> (TabPart, TabTimingMap) {
         use crate::gp_parser::{TabBeat, TabMeasure, TabNote};
         let mut part_slots = make_mixed_meter_fixture();
         part_slots.0.measures[0].beats.push(TabBeat {
@@ -3174,9 +3147,9 @@ pub(crate) mod tests {
         part_slots
     }
 
-    fn make_percussion_part_with_notes() -> (TabPart, Vec<PlaybackSlot>) {
+    fn make_percussion_part_with_notes() -> (TabPart, TabTimingMap) {
         use crate::gp_parser::{TabBeat, TabNote};
-        let (mut part, slots) = make_mixed_meter_fixture();
+        let (mut part, timing) = make_mixed_meter_fixture();
         part.name = "Drums".to_string();
         part.is_percussion = true;
         part.is_fretted = false;
@@ -3205,7 +3178,7 @@ pub(crate) mod tests {
             palm_mute: false,
             text: String::new(),
         });
-        (part, slots)
+        (part, timing)
     }
 
     #[test]
@@ -3215,9 +3188,9 @@ pub(crate) mod tests {
             let h = 180;
 
             // --- Fretted part: tuning gutter tint, label change, cache invalidation, preserved frets ---
-            let (part, slots) = make_fretted_part_with_notes();
+            let (part, timing) = make_fretted_part_with_notes();
             let tc = TabCanvas::new(|_| {}, |_| {});
-            tc.set_data(Some(part), slots, false);
+            tc.set_data(Some(part), timing, false);
 
             let mut s0 = render_tc(&tc, w, h);
             let (sig0, bg_ptr0, notes_bytes0, gx0, gy0, gx1, gy1) = {
@@ -3320,9 +3293,9 @@ pub(crate) mod tests {
             );
 
             // --- Percussion part: HI/MD/LO stay untouched and muted grey ---
-            let (perc, perc_slots) = make_percussion_part_with_notes();
+            let (perc, perc_timing) = make_percussion_part_with_notes();
             let ptc = TabCanvas::new(|_| {}, |_| {});
-            ptc.set_data(Some(perc), perc_slots, false);
+            ptc.set_data(Some(perc), perc_timing, false);
             let mut p0 = render_tc(&ptc, w, h);
             let p_gutter0 = snapshot_rect_bytes(&mut p0, gx0, gy0, gx1, gy1);
             assert!(
@@ -3348,9 +3321,9 @@ pub(crate) mod tests {
     #[test]
     fn tab_canvas_theme_switch_invalidates_cache_and_flips_polarity() {
         with_gtk_thread(|| {
-            let (part, slots) = make_fretted_part_with_notes();
+            let (part, timing) = make_fretted_part_with_notes();
             let tc = TabCanvas::new(|_| {}, |_| {});
-            tc.set_data(Some(part), slots, false);
+            tc.set_data(Some(part), timing, false);
             let mut dark_pal = ThemePalette::dark();
             dark_pal.generation = 1;
             tc.set_palette(dark_pal);
@@ -3382,9 +3355,9 @@ pub(crate) mod tests {
     #[test]
     fn tab_playhead_drag_maps_across_bars_and_rows_and_blocks_set_state() {
         with_gtk_thread(|| {
-            let (part, slots) = make_fretted_part_with_notes();
+            let (part, timing) = make_fretted_part_with_notes();
             let tc = TabCanvas::new(|_| {}, |_| {});
-            tc.set_data(Some(part), slots, false);
+            tc.set_data(Some(part), timing, false);
             tc.inner.borrow_mut().ensure_layout(340);
 
             let (rows_len, first_cell, second_cell, row1_cell, ph_px, ph_y0, ph_h) = {
@@ -3474,9 +3447,9 @@ pub(crate) mod tests {
         with_gtk_thread(|| {
             let w = 1200;
             let h = 180;
-            let (part, slots) = make_fretted_part_with_notes();
+            let (part, timing) = make_fretted_part_with_notes();
             let tc = TabCanvas::new(|_| {}, |_| {});
-            tc.set_data(Some(part), slots, false);
+            tc.set_data(Some(part), timing, false);
 
             let _ = render_tc(&tc, w, h);
             let sig_orig = tc.inner.borrow().row_cache.get(&0).unwrap().sig;

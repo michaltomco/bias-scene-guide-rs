@@ -40,14 +40,7 @@ fn beats_per_bar(time_num: i32, time_den: i32, beat_quarters: f64) -> usize {
     }
 }
 
-/// Metric count beats per measure (e.g., 4 in 4/4, 7 in 7/4, 5 in 5/8, 6 in 6/8).
-pub fn metric_beats_per_bar(time_num: i32, time_den: i32, beat_quarters: f64) -> usize {
-    if matches!(time_den, 2 | 4 | 8 | 16) {
-        time_num.max(1) as usize
-    } else {
-        beat_quarters.round().max(1.0) as usize
-    }
-}
+pub use crate::tab_timing::metric_beats_per_bar;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BeatGridStep {

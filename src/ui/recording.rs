@@ -987,16 +987,16 @@ pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
         .as_ref()
         .map(|sl| sl.part.clone())
         .or_else(|| a.core.tabs_session.active_part().cloned());
-    let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
+    let sliced_timing = slice_opt.map(|sl| sl.timing).unwrap_or_default();
     let retune_state = rec_retune_visual_state(a);
     if let Some(views) = shell::try_ui_shell() {
         let rtc = &views.recording.tab_canvas;
         rtc.set_transpose(0);
         rtc.set_retune_state(retune_state);
         if show_strip {
-            rtc.set_data(part_opt, sliced_slots, true);
+            rtc.set_data(part_opt, sliced_timing, true);
         } else {
-            rtc.set_data(None, Vec::new(), true);
+            rtc.set_data(None, Default::default(), true);
         }
     }
 }
@@ -1014,7 +1014,7 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
         show_strip,
         part_name,
         part_opt,
-        sliced_slots,
+        sliced_timing,
         parts_open,
         parts_list_opt,
         parts_box_opt,
@@ -1044,7 +1044,7 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
             .as_ref()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "Part".to_string());
-        let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
+        let sliced_timing = slice_opt.map(|sl| sl.timing).unwrap_or_default();
         let all_parts: Vec<(usize, String)> = a
             .core
             .tabs_session
@@ -1058,7 +1058,7 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
             show_strip,
             part_name,
             part_opt,
-            sliced_slots,
+            sliced_timing,
             a.core.dropdowns.is_open(OverlayId::RecTabParts),
             shell::try_ui_shell().map(|v| v.recording.tab_parts_list.clone()),
             shell::try_ui_shell().map(|v| v.recording.tab_parts_box.clone()),
@@ -1095,9 +1095,9 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
         rtc.set_transpose(0);
         rtc.set_retune_state(retune_state);
         if show_strip {
-            rtc.set_data(part_opt, sliced_slots, true);
+            rtc.set_data(part_opt, sliced_timing, true);
         } else {
-            rtc.set_data(None, Vec::new(), true);
+            rtc.set_data(None, Default::default(), true);
         }
     }
     if parts_open && let Some(plist) = parts_list_opt {

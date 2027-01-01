@@ -35,6 +35,7 @@ mod stems;
 mod sync_data;
 mod tab_info;
 mod tab_sync;
+pub mod tab_timing;
 mod tab_view;
 mod tabs_converter;
 mod tabs_session;
