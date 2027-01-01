@@ -10,6 +10,7 @@ from .rust_scan import (
     blank_spans,
     find_cfg_item_spans,
     find_matching_delimiter,
+    skip_rust_literal,
     strip_cfg_test_items,
     strip_rust_comments,
 )
@@ -65,6 +66,11 @@ DETACHED_SPAWN_FILES = {
 SPAWN_CALL_RE = re.compile(r"\.\s*spawn\s*\(\s*\)")
 
 CFG_UNIX_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*unix\s*\)\s*\]")
+CFG_WINDOWS_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*windows\s*\)\s*\]")
+LEADING_RETURN_RE = re.compile(r"\breturn\b")
+BLOCK_STMT_START_RE = re.compile(
+    r"(?:if|else|match|for|while|loop|unsafe|async|fn|struct|enum|impl|mod|const|type)\b"
+)
 MODULE_ALLOW_DEAD_CODE_RE = re.compile(
     r"#\s*!\s*\[\s*allow\s*\([^)]*\bdead_code\b[^)]*\)\s*\]"
 )
@@ -314,3 +320,160 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
                 f"{info.rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
                 f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
             )
+
+
+def _find_fn_body_brace(source: str, match_end: int, limit: int) -> int | None:
+    """Return the index of the opening `{` of a `fn` body starting from `FN_DEF_RE`'s end."""
+    i = match_end - 1
+    if i >= limit:
+        return None
+    if source[i] == "<":
+        angle_depth = 1
+        i += 1
+        while i < limit and angle_depth > 0:
+            sk = skip_rust_literal(source, i)
+            if sk > i:
+                i = sk
+                continue
+            if source[i] == "<":
+                angle_depth += 1
+            elif source[i] == ">":
+                angle_depth -= 1
+            i += 1
+        while i < limit and source[i].isspace():
+            i += 1
+        if i >= limit or source[i] != "(":
+            return None
+    if source[i] != "(":
+        return None
+    i = find_matching_delimiter(source, i, "(", ")")
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    while i < limit:
+        sk = skip_rust_literal(source, i)
+        if sk > i:
+            i = sk
+            continue
+        ch = source[i]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "{":
+            if paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
+                return i
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+        elif ch == ";" and paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
+            return None
+        i += 1
+    return None
+
+
+def _last_top_level_statement(
+    source: str, body_start: int, body_end: int
+) -> tuple[int, str] | None:
+    """Return `(start_offset, stripped_text)` for the last non-empty top-level statement."""
+    last_stmt: tuple[int, str] | None = None
+    stmt_start = body_start
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+
+    def _record(start: int, end: int) -> None:
+        nonlocal last_stmt
+        seg = source[start:end]
+        stripped = seg.strip()
+        if stripped:
+            lead = len(seg) - len(seg.lstrip())
+            last_stmt = (start + lead, stripped)
+
+    i = body_start
+    while i < body_end:
+        sk = skip_rust_literal(source, i)
+        if sk > i:
+            i = sk
+            continue
+        ch = source[i]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+            if brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+                seg_stripped = source[stmt_start : i + 1].lstrip()
+                nxt = i + 1
+                while nxt < body_end and source[nxt].isspace():
+                    nxt += 1
+                next_is_semi = nxt < body_end and source[nxt] == ";"
+                if BLOCK_STMT_START_RE.match(seg_stripped) and not next_is_semi:
+                    _record(stmt_start, i + 1)
+                    stmt_start = i + 1
+        elif ch == ";" and brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+            _record(stmt_start, i + 1)
+            stmt_start = i + 1
+        i += 1
+
+    _record(stmt_start, body_end)
+    return last_stmt
+
+
+def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag needless trailing `return ...;` statements inside `#[cfg(windows)]` blocks/fns."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        checked_braces: set[int] = set()
+        for span_start, span_end in find_cfg_item_spans(masked, CFG_WINDOWS_RE):
+            bodies: list[int] = []
+
+            attr_match = CFG_WINDOWS_RE.match(masked, span_start)
+            if attr_match:
+                i = attr_match.end()
+                while i < span_end:
+                    while i < span_end and masked[i].isspace():
+                        i += 1
+                    if masked.startswith("#[", i):
+                        i = find_matching_delimiter(masked, i + 1, "[", "]")
+                    else:
+                        break
+                if i < span_end and masked[i] == "{":
+                    bodies.append(i)
+
+            for fn_match in FN_DEF_RE.finditer(masked, span_start, span_end):
+                brace_idx = _find_fn_body_brace(masked, fn_match.end(), span_end)
+                if brace_idx is not None:
+                    bodies.append(brace_idx)
+
+            for brace_idx in bodies:
+                if brace_idx in checked_braces:
+                    continue
+                checked_braces.add(brace_idx)
+                close_idx = find_matching_delimiter(masked, brace_idx, "{", "}")
+                last = _last_top_level_statement(masked, brace_idx + 1, close_idx - 1)
+                if last is None:
+                    continue
+                stmt_start, stmt_text = last
+                if LEADING_RETURN_RE.match(stmt_text) and stmt_text.endswith(";"):
+                    line_no = masked.count("\n", 0, stmt_start) + 1
+                    out_errors.append(
+                        f"{rel}:{line_no}: needless trailing return inside cfg(windows) block; "
+                        f"remove 'return' and the trailing ';'"
+                    )
