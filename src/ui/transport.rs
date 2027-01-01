@@ -61,7 +61,7 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
     if dirty.contains(DirtyUi::WAVEFORM) {
         let mix_mode = a.pb().mix_mode.clone();
         if mix_mode != "full" {
-            a.mix_inst = mix_mode
+            a.core.mix_inst = mix_mode
                 .strip_prefix("no_")
                 .unwrap_or(&mix_mode)
                 .to_string();
@@ -541,11 +541,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn resolve_fallback_bpm(a: &App) -> f64 {
-    let snap = a.rec_controller().snapshot();
-    if snap.slug.is_some() && snap.fallback_bpm > 0.0 {
-        return snap.fallback_bpm;
-    }
-    120.0
+    a.core.fallback_bpm()
 }
 
 pub(super) fn refresh_play_metronome_beats(a: &App) {

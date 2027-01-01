@@ -749,58 +749,8 @@ pub(super) fn ensure_song_tabs_loaded(a: &mut App) {
     load_song_tabs_state_inner(a, false, false);
 }
 
-pub(super) fn clear_song_tabs_state(a: &mut App, key: Option<TabsScoreKey>) {
-    let _ = a.core.tabs_session.clear(key, None);
-}
-
 pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
-    let Some(song) = a.core.setup_session.song().cloned() else {
-        let plan = a.core.tabs_session.clear(None, None);
-        execute_tabs_plan(a, plan);
-        return;
-    };
-    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
-    let (tab_path, mtime) = if tcfg.file.is_empty() {
-        (None, None)
-    } else {
-        let p = a.core.catalog.tab_file_path(&tcfg.file);
-        let m = mtime_secs(&p);
-        (Some(p), m)
-    };
-    let preset_part_pref = a
-        .active_tab_part_key()
-        .and_then(|k| a.core.catalog.preferred_tabs_part(&song.slug, &k));
-    let dur = if a.pb().duration_s > 0.0 {
-        a.pb().duration_s
-    } else {
-        song.duration
-    };
-    let _ = a.core.tabs_session.set_transpose(a.pb().transpose);
-    let plan = if let Some(tp) = tab_path {
-        a.core.tabs_session.load_for_song(
-            TabsLoadRequest {
-                song_slug: &song.slug,
-                tab_path: Some(tp),
-                mtime_secs: mtime,
-                tabs_cfg: &tcfg,
-                preset_part_pref,
-                force_reload,
-                duration_s: dur,
-            },
-            sync_loop_player,
-        )
-    } else {
-        a.core.tabs_session.load_empty_for_song(
-            &song.slug,
-            &song.title,
-            dur,
-            resolve_fallback_bpm(a),
-            &song.default_inst,
-            &tcfg,
-            sync_loop_player,
-            force_reload,
-        )
-    };
+    let plan = a.core.load_song_tabs(force_reload, sync_loop_player);
     execute_tabs_plan(a, plan);
 }
 

@@ -389,7 +389,6 @@ impl SetupSession {
         }
     }
 
-    #[cfg(test)]
     pub fn in_lick_mode(&self) -> bool {
         self.lick_mode.active
     }

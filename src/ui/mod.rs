@@ -53,7 +53,8 @@ pub use run::run;
 
 use crate::RecordLaunchRequest;
 use crate::app_state::{
-    AppState, AppStateParts, BiasLibrarySnapshot, LoadedSongState, NavigationOrigin,
+    AppState, AppStateParts, BiasLibrarySnapshot, NavigationOrigin, SongActivationKind,
+    SongActivationOutcome,
 };
 use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
@@ -84,10 +85,7 @@ use crate::song_catalog::{
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
 use crate::tab_view::{BeatPick, TabCanvas};
-use crate::tabs_session::{
-    TabsLoadRequest, TabsScoreKey, TabsSession, TabsUpdatePlan, clamp_playhead_pos,
-    map_record_playhead,
-};
+use crate::tabs_session::{TabsSession, TabsUpdatePlan, clamp_playhead_pos, map_record_playhead};
 use crate::toolbar_dropdowns::{
     DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, EscapeAction, EscapeContext,
     HOVER_CLOSE_DELAY_MS, OverlayId, OverlayTier, compute_floating_dropdown_pos,
@@ -303,15 +301,6 @@ fn has_coord_saved_loops(loops: &[SavedLoop]) -> bool {
         .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
 }
 
-fn should_switch_song(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool {
-    loaded.is_none_or(|cur| {
-        cur.slug != next.slug
-            || cur.title != next.title
-            || (cur.duration - next.duration).abs() > f64::EPSILON
-            || cur.tracks != next.tracks
-    })
-}
-
 pub struct App {
     core: AppState<MpvPlayerAdapter>,
     size: (i32, i32),
@@ -319,7 +308,6 @@ pub struct App {
     bias_state: BiasWinState,
     bias_launching: bool,
     launch_bias_on_start: bool,
-    mix_inst: String,
 
     drag_preview_pos: Option<f64>,
     hover_x: Option<f64>,
@@ -951,8 +939,19 @@ impl App {
 }
 
 pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
+    execute_activated_setup_plan(app, plan, None);
+}
+
+/// Executes `plan`; when it reloads a Song, renders `activation` (or activates the
+/// resolved Song on `AppState` first when the caller did not).
+pub(super) fn execute_activated_setup_plan(
+    app: &Rc<RefCell<App>>,
+    plan: SetupPlan,
+    activation: Option<SongActivationOutcome>,
+) {
     let (
         reload_song_opt,
+        playback_to_apply,
         rebuild_edit,
         rebuild_loops,
         refresh_tabs,
@@ -984,40 +983,48 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         } else {
             None
         };
+        let mut playback_to_apply = None;
         if reload_song_opt.is_none() {
-            let marker_times = a
-                .core
-                .setup_session
-                .markers()
-                .iter()
-                .map(|m| m.time)
-                .collect();
-            // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
-            let _ = a.core.playback.handle(PlaybackIntent::UpdateSceneMarkers {
-                times: marker_times,
-            });
+            if let Some(ref act) = activation {
+                if let Some(tabs_plan) = act.tabs_plan.clone() {
+                    execute_tabs_plan(&mut a, tabs_plan);
+                }
+                playback_to_apply = act.playback.clone();
+            } else {
+                let marker_times = a
+                    .core
+                    .setup_session
+                    .markers()
+                    .iter()
+                    .map(|m| m.time)
+                    .collect();
+                // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
+                let _ = a.core.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+                    times: marker_times,
+                });
+                if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
+                    && let Some(song) = a.core.setup_session.song().cloned()
+                {
+                    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
+                    let dur = if a.pb().duration_s > 0.0 {
+                        a.pb().duration_s
+                    } else {
+                        song.duration
+                    };
+                    let tabs_plan = a.core.tabs_session.apply_part_preference(
+                        plan.preferred_tab_part,
+                        song.tabs.default_part,
+                        &tcfg,
+                        dur,
+                    );
+                    execute_tabs_plan(&mut a, tabs_plan);
+                }
+            }
             if plan.rebuild_edit_rows {
                 a.edit_picker_row = None;
             }
             if let Some(views) = shell::try_ui_shell() {
                 views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
-            }
-            if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
-                && let Some(song) = a.core.setup_session.song().cloned()
-            {
-                let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
-                let dur = if a.pb().duration_s > 0.0 {
-                    a.pb().duration_s
-                } else {
-                    song.duration
-                };
-                let tabs_plan = a.core.tabs_session.apply_part_preference(
-                    plan.preferred_tab_part,
-                    song.tabs.default_part,
-                    &tcfg,
-                    dur,
-                );
-                execute_tabs_plan(&mut a, tabs_plan);
             }
             if plan.refresh_edit_set_bar {
                 refresh_edit_set_bar(&a);
@@ -1025,6 +1032,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         }
         (
             reload_song_opt,
+            playback_to_apply,
             !plan.reload_song_audio_ui
                 && plan.rebuild_edit_rows
                 && a.core.dropdowns.is_open(OverlayId::Edit),
@@ -1044,8 +1052,13 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         )
     };
 
+    if let Some(ref outcome) = playback_to_apply {
+        apply_dirty_ui(app, outcome);
+    }
     if let Some(info) = reload_song_opt {
-        render_song_info(app, info, true, true);
+        let activation =
+            activation.unwrap_or_else(|| app.borrow_mut().core.activate_loaded_song(&info));
+        render_song_info(app, info, activation);
         let a = app.borrow();
         if let Some(views) = shell::try_ui_shell() {
             views.edit.auto_btn.set_sensitive(auto_btn_sensitive);
@@ -1681,43 +1694,15 @@ fn position_card_popup(
     }
 }
 
-fn render_song_info(
-    app: &Rc<RefCell<App>>,
-    song: SongInfo,
-    bank_changed: bool,
-    preset_changed: bool,
-) {
-    let is_song_switch = should_switch_song(app.borrow().core.loaded_song.as_ref(), &song);
-    if is_song_switch {
-        let outcome = {
+fn render_song_info(app: &Rc<RefCell<App>>, song: SongInfo, activation: SongActivationOutcome) {
+    let is_song_switch = match activation.kind {
+        SongActivationKind::NotRun => return,
+        SongActivationKind::Refresh => false,
+        SongActivationKind::Switch => true,
+    };
+    if let Some(outcome) = activation.playback.as_ref() {
+        if is_song_switch {
             let mut a = app.borrow_mut();
-            let snapshot = SongSnapshot {
-                slug: song.slug.clone(),
-                duration_s: song.duration,
-                available_mixes: ALL_TRACK_MODES
-                    .iter()
-                    .filter(|m| song.tracks.contains_key(**m))
-                    .map(|m| (*m).to_string())
-                    .collect(),
-                scene_marker_times: a
-                    .core
-                    .setup_session
-                    .markers()
-                    .iter()
-                    .map(|m| m.time)
-                    .collect(),
-                loops: song
-                    .loops
-                    .iter()
-                    .map(|l| LoopSpec {
-                        id: l.id.clone(),
-                        start_s: l.start_s,
-                        end_s: l.end_s,
-                    })
-                    .collect(),
-            };
-            let outcome =
-                dispatch_playback_borrowed(&mut a, PlaybackIntent::SwitchSong { song: snapshot });
             let slug_changed = a.practice_engine_slug != song.slug;
             if let Some(eng) = a.practice_engine() {
                 let tracks_map: BTreeMap<String, PathBuf> = song
@@ -1735,148 +1720,69 @@ fn render_song_info(
                 a.practice_count_in_text = None;
                 a.practice_error_msg = None;
             }
-            outcome
-        };
-        apply_dirty_ui(app, &outcome);
+        }
+        apply_dirty_ui(app, outcome);
     }
     if !is_song_switch {
-        let (songs_op, edit_op, loop_op, tabs_op, sync_outcome) = {
+        {
             let mut a = app.borrow_mut();
             set_edit_error(&a, None);
-            let loops_changed = a.saved_loops() != song.loops.as_slice();
-            if bank_changed {
-                let def_inst = song.default_inst.clone();
-                let _ = a.run_setup_transition(|ss, cat| ss.set_timeline_inst(cat, &def_inst));
-            }
-            a.core.setup_session.replace_active_song(song);
             refresh_edit_set_bar(&a);
             if let Some(views) = shell::try_ui_shell() {
                 views
                     .edit
                     .auto_btn
-                    .set_sensitive(!a.core.setup_session.markers().is_empty());
+                    .set_sensitive(activation.auto_btn_sensitive);
             }
-            let prev_tab_sig = a.core.tabs_session.view_sig().map(|s| s.to_string());
-            let had_tab_score = a.core.tabs_session.has_score();
-            ensure_tabs_for_saved_loops(&mut a);
-            let tabs_changed = a.core.tabs_session.view_sig() != prev_tab_sig.as_deref()
-                || a.core.tabs_session.has_score() != had_tab_score;
-            let sync_outcome = if loops_changed
-                || (tabs_changed && a.pb().loop_enabled && a.pb().selected_loop_id.is_some())
-            {
-                let loops = resolved_loop_specs(&a);
-                Some(dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::SyncLoops {
-                        loops,
-                        seek_to_start: false,
-                    },
-                ))
-            } else {
+            if let Some(tabs_plan) = activation.tabs_plan {
+                execute_tabs_plan(&mut a, tabs_plan);
+            }
+            if activation.refresh_player_widgets {
                 refresh_player_widgets(&a);
-                None
-            };
-            (
-                a.core.dropdowns.is_open(OverlayId::Songs),
-                a.core.dropdowns.is_open(OverlayId::Edit),
-                a.core.dropdowns.is_open(OverlayId::Looper) && loops_changed,
-                a.core.dropdowns.is_tabs_open() && preset_changed,
-                sync_outcome,
-            )
-        };
-        if let Some(outcome) = sync_outcome {
-            apply_dirty_ui(app, &outcome);
+            }
         }
-        if songs_op {
+        if activation.rebuild_songs_rows {
             rebuild_songs_rows(app);
         }
-        if edit_op {
+        if activation.rebuild_edit_rows {
             rebuild_edit_rows(app);
         }
-        if loop_op {
+        if activation.rebuild_loop_rows {
             rebuild_loop_rows(app);
         }
-        if tabs_op {
-            {
-                let mut a = app.borrow_mut();
-                if let Some(song) = a.core.setup_session.song().cloned() {
-                    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
-                    let pref = a
-                        .active_tab_part_key()
-                        .and_then(|k| a.core.catalog.preferred_tabs_part(&song.slug, &k));
-                    let dur = if a.pb().duration_s > 0.0 {
-                        a.pb().duration_s
-                    } else {
-                        song.duration
-                    };
-                    let tabs_plan = a.core.tabs_session.apply_part_preference(
-                        pref,
-                        tcfg.default_part,
-                        &tcfg,
-                        dur,
-                    );
-                    execute_tabs_plan(&mut a, tabs_plan);
-                }
-            }
+        if activation.refresh_tabs_widgets {
             refresh_tabs_widgets(app);
         }
-        if preset_changed {
+        if activation.run_auto_switch {
             maybe_auto_switch(app, true);
         }
         return;
     }
 
+    // Real Song switch: `AppState::activate_loaded_song` already performed the
+    // domain teardown; only UI-only transient state and widgets are reset here.
     stop_nudge_repeat();
     flush_prefs_save(app);
-    let close_plan = {
+    {
         let mut a = app.borrow_mut();
         a.editing_loop_id = None;
         if let Some(sw) = shell::ui_widgets() {
             *sw.editing_loop_entry.borrow_mut() = None;
         }
-        a.core.dropdowns.force_close_all()
-    };
-    execute_dropdown_plan(app, close_plan);
+    }
+    if let Some(close_plan) = activation.dropdown_plan {
+        execute_dropdown_plan(app, close_plan);
+    }
     {
         let mut a = app.borrow_mut();
         set_edit_error(&a, None);
         a.anim_active = false;
-        a.mix_inst = song_catalog::pick_default_mix_instrument(&song.default_inst, &song.tracks);
         a.edit_picker_row = None;
-        a.core.setup_session.replace_active_song(song.clone());
-        a.core.playback.engines_mut().player.load_song(
-            &song.slug,
-            song.tracks.clone(),
-            song.duration,
-        );
-        let snap = a.player().snapshot();
-        let vol = a.player().volume();
-        let muted = a.player().muted();
-        let transpose = a.player().transpose();
-        // Pure state sync; SyncPlayerInit never emits dirty flags or errors.
-        let _ = a.core.playback.handle(PlaybackIntent::SyncPlayerInit {
-            pos_s: snap.pos,
-            duration_s: song.duration,
-            playing: snap.playing,
-            mix_mode: snap.mode,
-            volume: vol,
-            muted,
-            transpose,
-        });
         refresh_edit_set_bar(&a);
         a.songs_expand = None;
-        let transpose_outcome = a.core.playback.handle(PlaybackIntent::SetTranspose {
-            semitones: crate::mpv::DEFAULT_TRANSPOSE,
-        });
-        // Apply DirtyUi::TRANSPORT | TAB_TRANSPOSE so transpose_entry Active state clears too.
-        let _ = apply_dirty_ui_borrowed(&mut a, &transpose_outcome);
-        a.core.dropdowns.set_tabs_open(false);
-        clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
-        a.rec_controller().close_session();
         a.rec_explicit_dir = None;
-        a.play_metro_mut().stop();
-        if a.core.tuner.stop_and_restore_bias_mute() {
+        if activation.tuner_restored_bias_mute {
             a.inst_vol_muted = false;
             refresh_instrument_vol_widgets(&mut a);
             refresh_bias_btn(&a);
@@ -1887,8 +1793,9 @@ fn render_song_info(
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
         a.dragging = false;
-        a.core.loaded_song = Some(LoadedSongState::from_song(&song));
-        load_song_tabs_state(&mut a, false);
+        if let Some(tabs_plan) = activation.tabs_plan {
+            execute_tabs_plan(&mut a, tabs_plan);
+        }
         refresh_player_widgets(&a);
         refresh_bias_btn(&a);
         refresh_recall_ui(&a);
@@ -2307,58 +2214,6 @@ fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metron
 mod tests {
     use super::*;
     use crate::song_catalog::LoopCoord;
-
-    #[test]
-    fn test_should_switch_song_distinguishes_switch_from_metadata_refresh() {
-        let mut tracks = BTreeMap::new();
-        tracks.insert("full".to_string(), "/tmp/full.mp3".to_string());
-        let song_a = SongInfo {
-            slug: "song-a".to_string(),
-            title: "Song A".to_string(),
-            duration: 180.0,
-            tracks,
-            timelines: song_catalog::Timelines::default(),
-            default_inst: "bass".to_string(),
-            linked: song_catalog::LinkedPresets::default(),
-            preset_sets: Vec::new(),
-            loops: Vec::new(),
-            tabs: song_catalog::TabsCfg::default(),
-        };
-        assert!(
-            should_switch_song(None, &song_a),
-            "initial load into persistent shell must switch"
-        );
-        let loaded = LoadedSongState::from_song(&song_a);
-        assert!(
-            !should_switch_song(Some(&loaded), &song_a),
-            "identical song shell state must refresh in place"
-        );
-
-        let mut song_a_meta = song_a.clone();
-        song_a_meta.default_inst = "guitar".to_string();
-        assert!(
-            !should_switch_song(Some(&loaded), &song_a_meta),
-            "metadata-only change must not trigger song switch reset"
-        );
-
-        let mut song_b = song_a.clone();
-        song_b.slug = "song-b".to_string();
-        assert!(should_switch_song(Some(&loaded), &song_b));
-
-        let mut song_a_renamed = song_a.clone();
-        song_a_renamed.title = "Song A (Remastered)".to_string();
-        assert!(should_switch_song(Some(&loaded), &song_a_renamed));
-
-        let mut song_a_dur = song_a.clone();
-        song_a_dur.duration = 185.0;
-        assert!(should_switch_song(Some(&loaded), &song_a_dur));
-
-        let mut song_a_tracks = song_a;
-        song_a_tracks
-            .tracks
-            .insert("no_bass".to_string(), "/tmp/no_bass.mp3".to_string());
-        assert!(should_switch_song(Some(&loaded), &song_a_tracks));
-    }
 
     #[test]
     fn test_resolve_timeline_loop_brackets() {
