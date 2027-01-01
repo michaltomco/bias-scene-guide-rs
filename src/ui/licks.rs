@@ -1621,8 +1621,7 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
 
 /// Clear Lick Mode when user selects a Song from `[Song Title ▾]`.
 pub(super) fn clear_lick_mode_state(a: &mut App) {
-    let outcome = dispatch_playback_borrowed(a, PlaybackIntent::StopLickPreview);
-    let _ = apply_dirty_ui_borrowed(a, &outcome);
+    a.dispatch_playback(PlaybackIntent::StopLickPreview);
     a.core.setup_session.clear_lick_mode();
     a.core.in_lick_mode = false;
     a.licks.active_lick = None;
@@ -1846,6 +1845,60 @@ mod tests {
     use super::*;
     use crate::lick_library::LICK_EPHEMERAL_NUDGE_S;
     use crate::lick_library::{LickReturnContext, enter_lick_mode_context};
+
+    #[test]
+    fn clearing_lick_mode_stops_the_library_row_preview_after_borrow_release() {
+        recording::tests::with_test_rec_app(|app, tmp| {
+            let catalog = tmp.join("licks.json");
+            std::fs::write(
+                &catalog,
+                r#"{"licks":[{"id":"solo","file":"solo.wav","title":"Solo"}]}"#,
+            )
+            .unwrap();
+            let path = tmp.join("solo.wav");
+            let codec = Arc::new(crate::audio_codec::FakeAudioCodec::with_default_duration_s(
+                1.0,
+            ));
+            codec.insert_stereo_track(path.clone(), vec![0.1; 48_000 * 2], 48_000);
+            {
+                let mut a = app.borrow_mut();
+                a.core.lick_catalog = load_lick_catalog(&catalog).unwrap();
+                a.core.playback.engines_mut().lick_preview =
+                    crate::lick_library::LickPreviewController::new(
+                        codec,
+                        Arc::new(crate::audio_io::FakeAudioIo::ready_bias()),
+                    );
+            }
+            let rows = shell::ui_widgets()
+                .unwrap()
+                .licks
+                .borrow()
+                .rows_box
+                .clone()
+                .unwrap();
+            let preview_active = || {
+                let card = rows.first_child().expect("Solo row");
+                let header = card.first_child().expect("row header");
+                let title = header.first_child().expect("title");
+                let favorite = title.next_sibling().expect("favorite button");
+                let preview = favorite.next_sibling().expect("preview button");
+                preview.has_css_class(kit::UiState::Active.as_str())
+            };
+            dispatch_playback(
+                &app,
+                PlaybackIntent::StartLickPreview(crate::playback_coordinator::LickPreviewRequest {
+                    lick_id: "solo".into(),
+                    path,
+                    emit: Arc::new(|_| {}),
+                }),
+            );
+            assert!(preview_active());
+
+            clear_lick_mode_state(&mut app.borrow_mut());
+            recording::tests::pump_gtk();
+            assert!(!preview_active());
+        });
+    }
 
     #[test]
     fn lick_title_click_loads_when_present_and_disables_when_missing() {

@@ -472,15 +472,11 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
             Ok(saved) => {
                 let _ = saved;
                 a.refresh_active_song_loops();
-                let outcome = dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::NudgeSelectedLoop {
-                        is_start,
-                        new_start_s,
-                        new_end_s,
-                    },
-                );
-                let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
+                a.dispatch_playback(PlaybackIntent::NudgeSelectedLoop {
+                    is_start,
+                    new_start_s,
+                    new_end_s,
+                });
                 true
             }
             Err(e) => {
@@ -558,13 +554,9 @@ pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
                         *sw.editing_loop_entry.borrow_mut() = None;
                     }
                 }
-                let outcome = dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::DeleteLoop {
-                        loop_id: loop_id.to_string(),
-                    },
-                );
-                let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
+                a.dispatch_playback(PlaybackIntent::DeleteLoop {
+                    loop_id: loop_id.to_string(),
+                });
                 sync_tab_loops(&a);
                 refresh_player_widgets(&a);
                 true
@@ -927,14 +919,10 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> 
         }
         let snapped =
             crate::playback_coordinator::clamp_speed_for_mode(pct / 100.0, a.licks.in_lick_mode());
-        let outcome = dispatch_playback_borrowed(
-            &mut a,
-            PlaybackIntent::SetLoopSpeed {
-                speed: snapped,
-                source: SpeedChangeSource::Slider,
-            },
-        );
-        let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
+        let outcome = a.dispatch_playback(PlaybackIntent::SetLoopSpeed {
+            speed: snapped,
+            source: SpeedChangeSource::Slider,
+        });
         if outcome.speed_locked {
             refresh_loop_speed_widgets(&a);
         }
