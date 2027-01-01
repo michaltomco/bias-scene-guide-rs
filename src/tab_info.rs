@@ -126,6 +126,9 @@ pub fn parse_cli_opts(args: &[String]) -> Result<CliParseOutcome, String> {
                 }
                 i += 1;
                 let v = args.get(i).ok_or("--tab requires a path")?;
+                if v.trim().is_empty() || v.starts_with('-') {
+                    return Err("--tab requires a path".to_string());
+                }
                 tab_path = Some(PathBuf::from(v));
             }
             "--part" => {
@@ -232,6 +235,14 @@ pub fn build_tab_info(
     part_override: Option<usize>,
 ) -> Result<TabInfoReport, String> {
     if score.parts.is_empty() {
+        if slug.is_empty() {
+            let label = if score.source_path.is_empty() {
+                "<tab>"
+            } else {
+                &score.source_path
+            };
+            return Err(format!("Tabs file '{label}' contains no Parts."));
+        }
         return Err(format!("Song '{slug}' Tabs contain no Parts."));
     }
 
@@ -918,6 +929,60 @@ mod tests {
         // --tab without value
         let err = parse_cli_opts(&["--tab".to_string()]).expect_err("--tab without value");
         assert!(err.contains("--tab"), "unexpected err: {err}");
+
+        // --tab followed by another flag
+        let err = parse_cli_opts(&["--tab".to_string(), "--json".to_string()])
+            .expect_err("--tab followed by flag should fail");
+        assert!(
+            err.contains("--tab requires a path"),
+            "unexpected err: {err}"
+        );
+
+        // --tab followed by blank path
+        let err = parse_cli_opts(&["--tab".to_string(), "   ".to_string()])
+            .expect_err("--tab with blank value should fail");
+        assert!(
+            err.contains("--tab requires a path"),
+            "unexpected err: {err}"
+        );
+    }
+
+    #[test]
+    fn build_tab_info_empty_parts_uses_path_when_standalone() {
+        let empty_score = TabScore {
+            source_path: "/tmp/empty.gp".to_string(),
+            title: String::new(),
+            artist: String::new(),
+            bar_count: 0,
+            parts: Vec::new(),
+        };
+        let cfg = TabsCfg::default();
+
+        let err_standalone = build_tab_info("", "Empty", 0.0, &cfg, &empty_score, None)
+            .expect_err("standalone empty score should fail");
+        assert!(!err_standalone.contains("Song ''"), "{err_standalone}");
+        assert_eq!(
+            err_standalone,
+            "Tabs file '/tmp/empty.gp' contains no Parts."
+        );
+
+        let err_no_path = build_tab_info(
+            "",
+            "Empty",
+            0.0,
+            &cfg,
+            &TabScore {
+                source_path: String::new(),
+                ..empty_score.clone()
+            },
+            None,
+        )
+        .expect_err("standalone empty score without path should fail");
+        assert_eq!(err_no_path, "Tabs file '<tab>' contains no Parts.");
+
+        let err_song = build_tab_info("my-song", "My Song", 0.0, &cfg, &empty_score, None)
+            .expect_err("song empty score should fail");
+        assert_eq!(err_song, "Song 'my-song' Tabs contain no Parts.");
     }
 
     #[test]
