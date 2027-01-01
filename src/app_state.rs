@@ -441,11 +441,14 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
     /// Aligns `SetupSession`, **Audio Mix** mode, **Tabs** **Part** preference,
     /// and **Re-Tuning** slot using the injected `BiasLibrarySnapshot` without
     /// touching GTK widgets or `BiasLibrary::global()`.
+    ///
+    /// Callers that execute the returned UI/audio side effects must hold
+    /// `self.inst_detect.enter_apply_switch()` across both this call and those
+    /// side effects so automatic updates are not treated as manual overrides.
     pub fn apply_detected_instrument_switch(
         &mut self,
         inst: DetectedInstrument,
     ) -> InstrumentSwitchPlan {
-        let _apply_guard = self.inst_detect.enter_apply_switch();
         let bias = &self.bias_library;
         let setup_plan = self.setup_session.switch_for_detected_instrument(
             &self.catalog,

@@ -344,7 +344,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
 pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
     match which {
         OverlayId::Edit => {
-            stop_nudge_repeat(app);
+            stop_nudge_repeat();
             let mut a = app.borrow_mut();
             a.edit_picker_row = None;
             set_edit_error(&a, None);
@@ -352,7 +352,7 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             apply_overlay_visible(app, which, false);
         }
         OverlayId::Looper => {
-            stop_nudge_repeat(app);
+            stop_nudge_repeat();
             let pending_rename = {
                 let mut a = app.borrow_mut();
                 shell::ui_widgets()
@@ -398,12 +398,12 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             apply_overlay_visible(app, which, false);
         }
         OverlayId::AppSettings => {
-            stop_nudge_repeat(app);
+            stop_nudge_repeat();
             flush_prefs_save(app);
             apply_overlay_visible(app, which, false);
         }
         OverlayId::TabSettings | OverlayId::Metronome => {
-            stop_nudge_repeat(app);
+            stop_nudge_repeat();
             apply_overlay_visible(app, which, false);
         }
         OverlayId::Sound

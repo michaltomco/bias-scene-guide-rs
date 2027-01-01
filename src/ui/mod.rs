@@ -483,7 +483,7 @@ fn attach_hold_repeat(
     let held_p = held.clone();
     let btn_p = btn.clone();
     gest.connect_pressed(move |g, _n, _x, _y| {
-        stop_nudge_repeat(&app_p);
+        stop_nudge_repeat();
         held_p.set(true);
         cb_p();
         if !held_p.get() || !g.is_active() {
@@ -554,40 +554,40 @@ fn attach_hold_repeat(
             rt_h.borrow_mut().nudge_timer = Some(tid);
         }
     });
-    let (app_rel, held_rel) = (app.clone(), held.clone());
+    let held_rel = held.clone();
     gest.connect_released(move |_g, _n, _x, _y| {
         held_rel.set(false);
-        stop_nudge_repeat(&app_rel);
+        stop_nudge_repeat();
     });
-    let (app_can, held_can) = (app.clone(), held.clone());
+    let held_can = held.clone();
     gest.connect_cancel(move |_g, _s| {
         held_can.set(false);
-        stop_nudge_repeat(&app_can);
+        stop_nudge_repeat();
     });
-    let (app_stp, held_stp) = (app.clone(), held.clone());
+    let held_stp = held.clone();
     gest.connect_stopped(move |_g| {
         held_stp.set(false);
-        stop_nudge_repeat(&app_stp);
+        stop_nudge_repeat();
     });
-    let (app_unp, held_unp) = (app.clone(), held.clone());
+    let held_unp = held.clone();
     gest.connect_unpaired_release(move |_g, _x, _y, _b, _s| {
         held_unp.set(false);
-        stop_nudge_repeat(&app_unp);
+        stop_nudge_repeat();
     });
     btn.add_controller(gest);
 
     let mot = EventControllerMotion::new();
-    let (app_lv, held_lv) = (app, held);
+    let held_lv = held;
     mot.connect_leave(move |_m| {
         if held_lv.get() {
             held_lv.set(false);
-            stop_nudge_repeat(&app_lv);
+            stop_nudge_repeat();
         }
     });
     btn.add_controller(mot);
 }
 
-fn stop_nudge_repeat(_app: &Rc<RefCell<App>>) {
+fn stop_nudge_repeat() {
     if let Some(rt) = shell::try_ui_runtime()
         && let Some(tid) = rt.borrow_mut().nudge_timer.take()
     {
@@ -1300,7 +1300,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn cancel_width_save_timer(_app: &Rc<RefCell<App>>) {
+fn cancel_width_save_timer() {
     if let Some(rt) = shell::try_ui_runtime()
         && let Some(tid) = rt.borrow_mut().width_save_timer.take()
     {
@@ -1386,7 +1386,7 @@ fn save_current_prefs(a: &App) {
 }
 
 fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
-    cancel_width_save_timer(app);
+    cancel_width_save_timer();
     if save_now {
         save_current_prefs(&app.borrow());
     } else {
@@ -1828,7 +1828,7 @@ fn render_song_info(
         return;
     }
 
-    stop_nudge_repeat(app);
+    stop_nudge_repeat();
     flush_prefs_save(app);
     let close_plan = {
         let mut a = app.borrow_mut();

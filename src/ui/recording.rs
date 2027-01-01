@@ -146,8 +146,7 @@ fn apply_rec_layout(
     }
 }
 
-pub(super) fn refresh_rec_layout_app(app: &Rc<RefCell<App>>) {
-    let _ = app;
+pub(super) fn refresh_rec_layout_app() {
     let Some(views) = shell::try_ui_shell() else {
         return;
     };
@@ -209,7 +208,7 @@ pub(super) fn refresh_rec_layout(_a: &App) {
     views.recording_compact_applied.set(Some(is_compact));
 }
 
-pub(super) fn set_rec_status_app(_app: &Rc<RefCell<App>>, msg: impl Into<String>) {
+pub(super) fn set_rec_status_app(msg: impl Into<String>) {
     let s = msg.into();
     if let Some(views) = shell::try_ui_shell() {
         views.recording.status_lbl.set_text(&s);
@@ -298,7 +297,7 @@ pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
     refresh_rec_btn_app(app);
 }
 
-pub(super) fn update_rec_meter_app(_app: &Rc<RefCell<App>>, peak_dbfs: f64) {
+pub(super) fn update_rec_meter_app(peak_dbfs: f64) {
     let (frac, _zone) = rec_meter_level(peak_dbfs);
     if let Some(views) = shell::try_ui_shell() {
         *views.recording.meter_state.borrow_mut() = (frac, peak_dbfs);
@@ -1655,7 +1654,7 @@ pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
     let running = app.borrow().rec_running();
     if running {
         let _ = dispatch_playback(app, PlaybackIntent::StopRecordingCapture);
-        set_rec_status_app(app, "Stopping… (discarding partial loop)");
+        set_rec_status_app("Stopping… (discarding partial loop)");
         return;
     }
     start_rec_capture_live(app);
@@ -1762,7 +1761,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                 };
             }
             if let Some(pk) = peak_dbfs {
-                update_rec_meter_app(app, pk);
+                update_rec_meter_app(pk);
                 if let Some(ln) = loop_num {
                     let msg = if pos_s < entry_s {
                         format!(
@@ -1776,7 +1775,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                             (total_s - entry_s).max(0.0),
                         )
                     };
-                    set_rec_status_app(app, msg);
+                    set_rec_status_app(msg);
                 }
             }
         }
@@ -1800,7 +1799,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                 let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
                 (wf_opt, deferred)
             };
-            update_rec_meter_app(app, -99.0);
+            update_rec_meter_app(-99.0);
             if let Some(wf) = wf_opt {
                 wf.set_playhead(None, WaveformPlayMode::Idle);
             }
@@ -1863,7 +1862,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
-        refresh_rec_layout_app(app);
+        refresh_rec_layout_app();
         run_deferred_ui_actions(app, deferred);
         load_rec_slots_for_song(app, None);
         let (tl_opt, send_sc, refresh_scenes) = {
@@ -1894,7 +1893,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         update_window_geometry(app);
     } else {
-        stop_nudge_repeat(app);
+        stop_nudge_repeat();
         set_rec_scene_picker_open(app, false);
         let (drawer_opt, tl_opt, deferred, close_plan) = {
             let mut a = app.borrow_mut();

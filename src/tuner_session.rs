@@ -273,8 +273,9 @@ impl TunerSession {
         self.suppress_unmute.store(false, Ordering::Release);
         if std::mem::take(&mut self.muted_bias)
             && let InstrumentAudioState::Available { id, .. } = self.bias_audio.query_bias_audio()
+            && let Err(err) = self.bias_audio.set_stream_mute(id, false)
         {
-            let _ = self.bias_audio.set_stream_mute(id, false);
+            eprintln!("maple: failed to restore BIAS FX 2 mute on shutdown: {err}");
         }
     }
 

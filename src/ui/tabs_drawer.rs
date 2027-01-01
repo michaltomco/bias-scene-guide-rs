@@ -1034,7 +1034,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         ensure_tab_anim(app);
     } else {
-        stop_nudge_repeat(app);
+        stop_nudge_repeat();
         set_toolbar_dropdown_open(app, OverlayId::TabSettings, false);
         let mut a = app.borrow_mut();
         a.anim_active = false;

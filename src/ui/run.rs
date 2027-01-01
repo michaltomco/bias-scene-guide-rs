@@ -121,10 +121,7 @@ pub fn run(
         init_inst_audio.clone(),
     );
 
-    let (init_licks, init_lick_catalog) = {
-        let (l, c) = LickModeState::new(practice_audio_io.clone());
-        (l, c)
-    };
+    let (init_licks, init_lick_catalog) = LickModeState::new(practice_audio_io.clone());
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
         bias_library: BiasLibrarySnapshot::from_global(),
@@ -310,12 +307,9 @@ pub fn run(
             RootExt::set_focus(&win_wc, None::<&Widget>);
         }
     });
-    let app_wcr = app.clone();
-    wc.connect_released(move |_g, _n, _x, _y| stop_nudge_repeat(&app_wcr));
-    let app_wcs = app.clone();
-    wc.connect_stopped(move |_g| stop_nudge_repeat(&app_wcs));
-    let app_wcu = app.clone();
-    wc.connect_unpaired_release(move |_g, _x, _y, _b, _s| stop_nudge_repeat(&app_wcu));
+    wc.connect_released(move |_g, _n, _x, _y| stop_nudge_repeat());
+    wc.connect_stopped(move |_g| stop_nudge_repeat());
+    wc.connect_unpaired_release(move |_g, _x, _y, _b, _s| stop_nudge_repeat());
     win.add_controller(wc);
 
     // Keyboard shortcuts (CAPTURE phase)
@@ -921,7 +915,7 @@ pub fn run(
                                     if is_sys && changed { maybe_pal } else { None }
                                 };
                                 if let Some(pal) = next_pal {
-                                    apply_live_theme_palette(&app_d, pal);
+                                    apply_live_theme_palette(pal);
                                 }
                             },
                         );
@@ -1164,10 +1158,7 @@ pub fn run(
 
 /// Applies a new [`crate::theme::ThemePalette`] to the live `CssProvider` and notifies
 /// all registered theme-reactive Cairo widgets.
-pub(super) fn apply_live_theme_palette(
-    _app: &Rc<RefCell<App>>,
-    palette: crate::theme::ThemePalette,
-) {
+pub(super) fn apply_live_theme_palette(palette: crate::theme::ThemePalette) {
     let combined_css = crate::theme::build_app_css(&palette);
     let (provider, registry, tab_canvas, rec_tab_canvas, rec_waveform) = {
         let sh = shell::try_ui_shell();
@@ -1210,5 +1201,5 @@ pub(super) fn apply_theme_mode(app: &Rc<RefCell<App>>, mode: crate::theme::Theme
             a.last_omarchy_gen = omarchy_gen;
         }
     }
-    apply_live_theme_palette(app, palette);
+    apply_live_theme_palette(palette);
 }

@@ -935,11 +935,11 @@ pub(super) fn start_playlist_by_id(app: &Rc<RefCell<App>>, playlist_id: &str, st
     rebuild_playlist_queue_popover(app);
 }
 
-pub(super) fn dock_prev(app: &Rc<RefCell<App>>) {
+fn dock_step(app: &Rc<RefCell<App>>, delta: i32) {
     let plan = {
         let mut a = app.borrow_mut();
         a.core.bias_library = BiasLibrarySnapshot::from_global();
-        a.core.advance_active_session(-1)
+        a.core.advance_active_session(delta)
     };
     apply_routine_effects(app, plan.routine_effects);
     apply_playlist_effects(app, plan.playlist_effects);
@@ -951,20 +951,12 @@ pub(super) fn dock_prev(app: &Rc<RefCell<App>>) {
     }
 }
 
+pub(super) fn dock_prev(app: &Rc<RefCell<App>>) {
+    dock_step(app, -1);
+}
+
 pub(super) fn dock_next(app: &Rc<RefCell<App>>) {
-    let plan = {
-        let mut a = app.borrow_mut();
-        a.core.bias_library = BiasLibrarySnapshot::from_global();
-        a.core.advance_active_session(1)
-    };
-    apply_routine_effects(app, plan.routine_effects);
-    apply_playlist_effects(app, plan.playlist_effects);
-    if plan.refresh_dock {
-        refresh_top_dock(&app.borrow());
-    }
-    if plan.refresh_practice_hub_btn {
-        refresh_practice_hub_btn(&app.borrow());
-    }
+    dock_step(app, 1);
 }
 
 pub(super) fn dock_toggle_pause(app: &Rc<RefCell<App>>) {

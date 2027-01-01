@@ -781,6 +781,7 @@ pub(super) fn handle_detector_event(app: &Rc<RefCell<App>>, ev: DetectorEvent) {
 /// Apply a committed physical `Bass` <-> `Guitar` change across Preset/Preset Set,
 /// Audio Mix (`no_bass` <-> `no_guitar`), Tabs Part, Re-Tuning, and default Lick instrument.
 pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: DetectedInstrument) {
+    let _apply_guard = app.borrow().core.inst_detect.enter_apply_switch();
     let switch_plan = {
         let mut a = app.borrow_mut();
         a.core.bias_library = BiasLibrarySnapshot::from_global();
