@@ -540,11 +540,13 @@ mod tests {
         SongCatalog::new(songs_file, songs_dir)
     }
 
-    fn make_headless_state(root: &std::path::Path) -> (TempDir, AppState<FakePlayer>) {
+    fn make_headless_state_with_codec(
+        root: &std::path::Path,
+        codec: Arc<FakeAudioCodec>,
+    ) -> (TempDir, AppState<FakePlayer>) {
         let tmp = TempDir::new("headless");
         let catalog = seed_catalog(root);
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
-        let codec = Arc::new(FakeAudioCodec::with_default_duration_s(10.0));
         let bias_library = BiasLibrarySnapshot {
             presets: vec![
                 PresetInfo {
@@ -577,6 +579,11 @@ mod tests {
             auto_switch: true,
         });
         (tmp, state)
+    }
+
+    fn make_headless_state(root: &std::path::Path) -> (TempDir, AppState<FakePlayer>) {
+        let codec = Arc::new(FakeAudioCodec::with_default_duration_s(10.0));
+        make_headless_state_with_codec(root, codec)
     }
 
     #[test]
@@ -700,5 +707,228 @@ mod tests {
         let outcome = state.stop_take_preview();
         assert!(outcome.error.is_none());
         assert!(!state.playback.state().owner.is_recording_active());
+    }
+
+    #[test]
+    fn headless_cross_tier_overlay_dismissal_closes_popovers_and_cancels_tasks() {
+        let root = TempDir::new("overlay-dismiss");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        let ctx = DropdownContext::default();
+
+        // Opening cross-tier overlays closes any active toolbar popover.
+        for cross_tier in [
+            OverlayId::RecScenePicker,
+            OverlayId::RecTabParts,
+            OverlayId::Songs,
+            OverlayId::SeparateAudioMixes,
+        ] {
+            let _ = state.dropdowns.set_open(OverlayId::AudioMix, true, ctx);
+            assert!(state.dropdowns.is_open(OverlayId::AudioMix));
+
+            let plan = state.dropdowns.set_open(cross_tier, true, ctx);
+            assert!(
+                plan.to_close.contains(&OverlayId::AudioMix),
+                "opening {cross_tier:?} must close AudioMix popover"
+            );
+            assert!(!state.dropdowns.is_open(OverlayId::AudioMix));
+            assert!(state.dropdowns.is_open(cross_tier));
+
+            let _ = state.dropdowns.force_close_all();
+        }
+
+        // force_close_all() closes modal/sheet overlays so callers cancel background tasks.
+        for modal in [
+            OverlayId::InstrumentCalibration,
+            OverlayId::SeparateAudioMixes,
+            OverlayId::SessionSummary,
+        ] {
+            let _ = state.dropdowns.set_open(modal, true, ctx);
+            assert!(state.dropdowns.is_open(modal));
+            let plan = state.dropdowns.force_close_all();
+            assert!(
+                plan.to_close.contains(&modal),
+                "force_close_all must close {modal:?}"
+            );
+            assert!(!state.dropdowns.is_open(modal));
+        }
+
+        // on_recording_started() closes blocked popovers and all modals.
+        let _ = state.dropdowns.set_open(OverlayId::Tuner, true, ctx);
+        let rec_tuner_plan = state.dropdowns.on_recording_started();
+        assert!(rec_tuner_plan.to_close.contains(&OverlayId::Tuner));
+        assert!(!state.dropdowns.is_open(OverlayId::Tuner));
+
+        let _ = state
+            .dropdowns
+            .set_open(OverlayId::InstrumentCalibration, true, ctx);
+        let rec_cal_plan = state.dropdowns.on_recording_started();
+        assert!(
+            rec_cal_plan
+                .to_close
+                .contains(&OverlayId::InstrumentCalibration)
+        );
+        assert!(!state.dropdowns.is_open(OverlayId::InstrumentCalibration));
+    }
+
+    #[test]
+    fn headless_playback_runtime_preemption_over_fake_audio_io() {
+        use crate::playback_coordinator::{AudioOwner, LickPreviewRequest, RecallAuditionRequest};
+        use std::sync::atomic::AtomicBool;
+
+        let root = TempDir::new("playback-preempt");
+        let lick_path = root.0.join("lick.wav");
+        fs::write(&lick_path, b"stub").expect("write stub lick");
+        let codec = Arc::new(FakeAudioCodec::with_default_duration_s(10.0));
+        codec.insert_stereo_track(&lick_path, vec![0.0_f32; 960 * 2], 48_000);
+        let (_tmp, mut state) = make_headless_state_with_codec(&root.0, codec);
+        let _ = state.playback.handle(PlaybackIntent::SwitchSong {
+            song: crate::playback_coordinator::SongSnapshot {
+                slug: "song-a".to_string(),
+                duration_s: 180.0,
+                available_mixes: vec!["full".to_string(), "no_bass".to_string()],
+                scene_marker_times: vec![10.0, 40.0],
+                loops: Vec::new(),
+            },
+        });
+
+        // Shared AudioMixSettings propagates directly via PlaybackRuntime.
+        let vol_out = state
+            .playback
+            .handle(PlaybackIntent::SetVolume { volume: 65.0 });
+        assert!(vol_out.error.is_none());
+        assert_eq!(state.playback.state().volume, 65.0);
+
+        let mute_out = state.playback.handle(PlaybackIntent::ToggleMute);
+        assert!(mute_out.error.is_none());
+        assert!(state.playback.state().muted);
+
+        // Start a Lick preview via typed payload, then preempt with Recall audition.
+        let lick_out =
+            state
+                .playback
+                .handle(PlaybackIntent::StartLickPreview(LickPreviewRequest {
+                    lick_id: "lick-1".to_string(),
+                    path: lick_path,
+                    emit: Arc::new(|_| {}),
+                }));
+        assert!(
+            lick_out.error.is_none(),
+            "unexpected lick error: {:?}",
+            lick_out.error
+        );
+        assert_eq!(state.playback.state().owner, AudioOwner::LickPreview);
+
+        let recall_out =
+            state
+                .playback
+                .handle(PlaybackIntent::StartRecallAudition(RecallAuditionRequest {
+                    samples: Arc::new(vec![0i16; 960]),
+                    cursor_frame: 0,
+                    loop_flag: Arc::new(AtomicBool::new(false)),
+                    bounds: Arc::new(Mutex::new((0, 480))),
+                    emit: Arc::new(|_| {}),
+                }));
+        assert!(recall_out.error.is_none());
+        assert_eq!(state.playback.state().owner, AudioOwner::RecallAudition);
+
+        // Explicit StopRecallAudition returns owner to Idle; SeekTo emits snap_pos.
+        let stop_recall = state.playback.handle(PlaybackIntent::StopRecallAudition);
+        assert!(stop_recall.error.is_none());
+        assert_eq!(state.playback.state().owner, AudioOwner::Idle);
+
+        let seek_out = state
+            .playback
+            .handle(PlaybackIntent::SeekTo { target_s: 12.5 });
+        assert!(seek_out.error.is_none());
+        assert_eq!(seek_out.snap_pos, Some(12.5));
+    }
+
+    #[test]
+    fn headless_instrument_switch_uses_setup_session_fallback_preset_and_retuning() {
+        let root = TempDir::new("inst-fallback");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        // Seed per-instrument fallback presets on SetupSession.
+        state
+            .setup_session
+            .set_last_preset_fallbacks("bass-uuid", "guitar-uuid");
+
+        // Switch to song-b (no linked preset on song-b).
+        let _ = state.switch_song(
+            "song-b",
+            ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: false,
+            },
+            false,
+            false,
+        );
+
+        let bass_plan = state.apply_detected_instrument_switch(DetectedInstrument::Bass);
+        assert_eq!(bass_plan.instrument, Some(DetectedInstrument::Bass));
+        assert_eq!(state.setup_session.last_preset_bass_uuid(), "bass-uuid");
+        assert_eq!(bass_plan.next_tuning_midi, Some(vec![43, 38, 33, 28]));
+
+        let gtr_plan = state.apply_detected_instrument_switch(DetectedInstrument::Guitar);
+        assert_eq!(gtr_plan.instrument, Some(DetectedInstrument::Guitar));
+        assert_eq!(state.setup_session.last_preset_guitar_uuid(), "guitar-uuid");
+        assert_eq!(
+            gtr_plan.next_tuning_midi,
+            Some(vec![64, 59, 55, 50, 45, 40])
+        );
+    }
+
+    #[test]
+    fn headless_unified_activation_oob_and_lick_teardown() {
+        let root = TempDir::new("oob-lick");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+
+        // Start a playlist session so we can verify OOB stop on user navigation.
+        let playlist = Playlist {
+            id: "pl-oob".to_string(),
+            name: "Setlist".to_string(),
+            song_slugs: vec!["song-a".to_string(), "song-b".to_string()],
+        };
+        {
+            let resolver = SongCatalogResolver::new(&state.catalog, &state.bias_library.presets);
+            let _ = state.session_mgr.start_playlist(&playlist, 0, &resolver);
+        }
+        assert!(matches!(
+            state.session_mgr.active(),
+            ActiveSession::Playlist(_)
+        ));
+
+        // In-band playlist advance keeps the playlist active.
+        let adv = state.advance_active_session(1);
+        assert!(adv.playlist_effects.iter().any(|e| matches!(
+            e,
+            PlaylistEffect::LoadSongAndPlay { song_slug, .. } if song_slug == "song-b"
+        )));
+        assert!(matches!(
+            state.session_mgr.active(),
+            ActiveSession::Playlist(p) if !p.is_stopped()
+        ));
+
+        // User-origin song/preset switch tears down Lick mode and notifies playlist OOB.
+        state.in_lick_mode = true;
+        if let ActiveSession::Playlist(p) = state.session_mgr.active_mut() {
+            let fx = p.on_out_of_band_song_load();
+            assert!(fx.contains(&PlaylistEffect::Stop));
+        }
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::StandalonePreset(PresetInfo {
+                uuid: "bass-uuid".to_string(),
+                name: "Bass Tone".to_string(),
+                bank: "AI Bass".to_string(),
+            }),
+            true,
+            false,
+        );
+        assert!(plan.ran);
+        assert!(plan.exited_lick_mode);
+        assert!(!state.in_lick_mode);
+        assert!(matches!(
+            state.session_mgr.active(),
+            ActiveSession::Playlist(p) if p.is_stopped()
+        ));
     }
 }

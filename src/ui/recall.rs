@@ -232,9 +232,6 @@ pub(super) struct RecallUiState {
     pub(super) drag_orig_start: f64,
     pub(super) drag_orig_end: f64,
     pub(super) syncing_settings: bool,
-    // Expand-phase bridge fields read by Batch 1 (`dropdowns.rs`); removed in #254.
-    pub(super) pill_btn: Option<Button>,
-    pub(super) drawer: Option<gtk4::Box>,
 }
 
 impl RecallUiState {
@@ -280,8 +277,6 @@ impl RecallUiState {
             drag_orig_start: 0.0,
             drag_orig_end: 0.0,
             syncing_settings: false,
-            pill_btn: None,
-            drawer: None,
         }
     }
 
@@ -808,8 +803,6 @@ impl RecallUiState {
         drawer: gtk4::Box,
         w: RecallDrawerWidgets,
     ) {
-        self.pill_btn = Some(pill_btn.clone());
-        self.drawer = Some(drawer.clone());
         if let Some(sw) = shell::ui_widgets() {
             let mut rw = sw.recall.borrow_mut();
             rw.pill_btn = Some(pill_btn);

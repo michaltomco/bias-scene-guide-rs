@@ -1,9 +1,9 @@
-//! Expand-phase split handle pairing immutable [`UiShell`] (outside `RefCell`),
+//! Contracted split handle pairing immutable [`UiShell`] (outside `RefCell`),
 //! mutable GLib [`UiRuntime`], and headless [`crate::app_state::AppState`].
 //!
 //! Zero circular ownership: neither `UiShell`, `UiRuntime`, nor `AppState` holds
-//! an `Rc<UiApp>`. Unmigrated UI modules continue using `App.shell: Option<ShellViews>`
-//! until #252 and #253 migrate them onto `UiApp`.
+//! an `Rc<UiApp>`. All shell views live in immutable `Rc<UiShellViews>` outside
+//! `RefCell<App>`.
 
 use super::playback_adapters::MpvPlayerAdapter;
 use super::{
@@ -114,12 +114,15 @@ pub(super) struct SongsHandles {
     pub(super) scroll: ScrolledWindow,
 }
 
-/// Immutable header handles needed by Batch 1 UI modules without borrowing `App`.
+/// Immutable header handles needed by UI modules without borrowing `App`.
 pub(super) struct HeaderShellRefs {
     pub(super) card_overlay: Overlay,
+    pub(super) player_overlay: Overlay,
+    pub(super) player_card: gtk4::Box,
     pub(super) sheet_host: kit::SheetHost,
     pub(super) songs_btn: Button,
     pub(super) app_settings_btn: Button,
+    pub(super) app_settings_icon: DrawingArea,
     pub(super) app_settings_drawer: gtk4::Box,
     pub(super) overflow: OverflowShellRefs,
     pub(super) compact_mode: Cell<bool>,
@@ -139,7 +142,10 @@ pub(super) struct OverflowShellRefs {
 
 pub(super) struct MixShellRefs {
     pub(super) btn: Button,
+    pub(super) icon: DrawingArea,
     pub(super) drawer: gtk4::Box,
+    pub(super) mode_btns: BTreeMap<String, Button>,
+    pub(super) mode_icons: BTreeMap<String, DrawingArea>,
 }
 
 pub(super) struct SoundShellRefs {
@@ -156,13 +162,23 @@ pub(super) struct SoundShellRefs {
 
 pub(super) struct BiasShellRefs {
     pub(super) btn: Button,
+    pub(super) icon: DrawingArea,
     pub(super) drawer: gtk4::Box,
+    pub(super) power_btn: Button,
+    pub(super) power_icon: DrawingArea,
+    pub(super) win_btn: Button,
+    pub(super) win_icon: DrawingArea,
+    pub(super) preset_chip: Label,
     pub(super) preset_btn: Button,
     pub(super) presets_menu: gtk4::Box,
     pub(super) presets_scroll: ScrolledWindow,
+    pub(super) route_status_lbl: Label,
+    pub(super) fix_btn: Button,
     pub(super) sink_toggle_btn: Button,
+    pub(super) sink_toggle_lbl: Label,
     pub(super) sinks_menu: gtk4::Box,
     pub(super) sinks_scroll: ScrolledWindow,
+    pub(super) sinks_box: gtk4::Box,
     pub(super) inst_vol_box: gtk4::Box,
     pub(super) inst_vol_icon: DrawingArea,
     pub(super) inst_vol_scale: Scale,
@@ -182,9 +198,16 @@ pub(super) struct MetroShellRefs {
 }
 
 pub(super) struct TransportShellRefs {
+    pub(super) play_btn: Button,
+    pub(super) play_icon: DrawingArea,
     pub(super) timeline: DrawingArea,
+    pub(super) tl_hover_lbl: Label,
+    pub(super) time_cur: Label,
+    pub(super) time_tot: Label,
     pub(super) count_in_lbl: Label,
+    pub(super) scene_semaphore_box: gtk4::Box,
     pub(super) edit_btn: Button,
+    pub(super) edit_icon: DrawingArea,
     pub(super) loop_btn: Button,
     pub(super) loop_icon: DrawingArea,
     pub(super) rec_btn: Button,
@@ -197,6 +220,9 @@ pub(super) struct TransportShellRefs {
 
 pub(super) struct TabsShellRefs {
     pub(super) canvas: crate::tab_view::TabCanvas,
+    pub(super) scroll: ScrolledWindow,
+    pub(super) drawer: gtk4::Box,
+    pub(super) loaded_box: gtk4::Box,
     pub(super) parts_menu: gtk4::Box,
     pub(super) parts_scroll: ScrolledWindow,
     pub(super) part_toggle_btn: Button,
@@ -207,6 +233,8 @@ pub(super) struct TabsShellRefs {
 pub(super) struct EditShellRefs {
     pub(super) drawer: gtk4::Box,
     pub(super) scroll: ScrolledWindow,
+    pub(super) auto_btn: Button,
+    pub(super) auto_icon: kit::IconView,
 }
 
 #[allow(dead_code)]
@@ -353,9 +381,12 @@ pub(super) fn register_views(views: &ShellViews) {
     let shared = Rc::new(UiShellViews {
         header: HeaderShellRefs {
             card_overlay: views.header.card_overlay.clone(),
+            player_overlay: views.header.player_overlay.clone(),
+            player_card: views.header.player_card.clone(),
             sheet_host: views.header.sheet_host.clone(),
             songs_btn: views.header.songs_btn.clone(),
             app_settings_btn: views.header.app_settings_btn.clone(),
+            app_settings_icon: views.header.app_settings_icon.clone(),
             app_settings_drawer: views.header.app_settings_drawer.clone(),
             overflow: OverflowShellRefs {
                 btn: views.header.overflow.btn.clone(),
@@ -371,16 +402,26 @@ pub(super) fn register_views(views: &ShellViews) {
             compact_mode: Cell::new(views.header.compact_mode),
         },
         transport: TransportShellRefs {
+            play_btn: views.transport.play_btn.clone(),
+            play_icon: views.transport.play_icon.clone(),
             timeline: views.transport.timeline.clone(),
+            tl_hover_lbl: views.transport.tl_hover_lbl.clone(),
+            time_cur: views.transport.time_cur.clone(),
+            time_tot: views.transport.time_tot.clone(),
             count_in_lbl: views.transport.count_in_lbl.clone(),
+            scene_semaphore_box: views.transport.scene_semaphore_box.clone(),
             edit_btn: views.transport.edit_btn.clone(),
+            edit_icon: views.transport.edit_icon.clone(),
             loop_btn: views.transport.loop_btn.clone(),
             loop_icon: views.transport.loop_icon.clone(),
             rec_btn: views.transport.rec_btn.clone(),
             rec_icon: views.transport.rec_icon.clone(),
             mix: MixShellRefs {
                 btn: views.transport.mix.btn.clone(),
+                icon: views.transport.mix.icon.clone(),
                 drawer: views.transport.mix.drawer.clone(),
+                mode_btns: views.transport.mix.mode_btns.clone(),
+                mode_icons: views.transport.mix.mode_icons.clone(),
             },
             sound: SoundShellRefs {
                 vol_btn: views.transport.sound.vol_btn.clone(),
@@ -395,13 +436,23 @@ pub(super) fn register_views(views: &ShellViews) {
             },
             bias: BiasShellRefs {
                 btn: views.transport.bias.btn.clone(),
+                icon: views.transport.bias.icon.clone(),
                 drawer: views.transport.bias.drawer.clone(),
+                power_btn: views.transport.bias.power_btn.clone(),
+                power_icon: views.transport.bias.power_icon.clone(),
+                win_btn: views.transport.bias.win_btn.clone(),
+                win_icon: views.transport.bias.win_icon.clone(),
+                preset_chip: views.transport.bias.preset_chip.clone(),
                 preset_btn: views.transport.bias.preset_btn.clone(),
                 presets_menu: views.transport.bias.presets_menu.clone(),
                 presets_scroll: views.transport.bias.presets_scroll.clone(),
+                route_status_lbl: views.transport.bias.route_status_lbl.clone(),
+                fix_btn: views.transport.bias.fix_btn.clone(),
                 sink_toggle_btn: views.transport.bias.sink_toggle_btn.clone(),
+                sink_toggle_lbl: views.transport.bias.sink_toggle_lbl.clone(),
                 sinks_menu: views.transport.bias.sinks_menu.clone(),
                 sinks_scroll: views.transport.bias.sinks_scroll.clone(),
+                sinks_box: views.transport.bias.sinks_box.clone(),
                 inst_vol_box: views.transport.bias.inst_vol_box.clone(),
                 inst_vol_icon: views.transport.bias.inst_vol_icon.clone(),
                 inst_vol_scale: views.transport.bias.inst_vol_scale.clone(),
@@ -421,6 +472,9 @@ pub(super) fn register_views(views: &ShellViews) {
         },
         tabs: TabsShellRefs {
             canvas: views.tabs.canvas.clone(),
+            scroll: views.tabs.scroll.clone(),
+            drawer: views.tabs.drawer.clone(),
+            loaded_box: views.tabs.loaded_box.clone(),
             parts_menu: views.tabs.parts_menu.clone(),
             parts_scroll: views.tabs.parts_scroll.clone(),
             part_toggle_btn: views.tabs.part_toggle_btn.clone(),
@@ -434,6 +488,8 @@ pub(super) fn register_views(views: &ShellViews) {
         edit: EditShellRefs {
             drawer: views.drawers.edit.drawer.clone(),
             scroll: views.drawers.edit.scroll.clone(),
+            auto_btn: views.drawers.edit.auto_btn.clone(),
+            auto_icon: views.drawers.edit.auto_icon.clone(),
         },
         tuner: TunerShellRefs {
             btn: views.drawers.tuner.btn.clone(),
