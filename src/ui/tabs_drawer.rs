@@ -108,14 +108,10 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
     }
     if plan.sync_loop_bounds_to_playback && a.pb().selected_loop_id.is_some() {
         let loops = resolved_loop_specs(a);
-        let outcome = dispatch_playback_borrowed(
-            a,
-            PlaybackIntent::SyncLoops {
-                loops,
-                seek_to_start: false,
-            },
-        );
-        let _ = apply_dirty_ui_borrowed(a, &outcome);
+        a.dispatch_playback(PlaybackIntent::SyncLoops {
+            loops,
+            seek_to_start: false,
+        });
     } else if plan.refresh_tab_loop_widgets {
         refresh_tab_loop_widgets(a);
     }
