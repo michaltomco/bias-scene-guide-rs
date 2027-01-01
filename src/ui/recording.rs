@@ -1991,6 +1991,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         let (drawer_opt, deferred) = {
             let mut a = app.borrow_mut();
             let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
+            a.core.setup_session.set_rec_drawer_open(true);
             let drawer_opt = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             (drawer_opt, deferred)
@@ -2021,6 +2022,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         let (drawer_opt, tl_opt, deferred, close_plan) = {
             let mut a = app.borrow_mut();
             let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
+            a.core.setup_session.set_rec_drawer_open(false);
             a.rec_anim_active = false;
             let close_plan = a.core.dropdowns.close_overlay(OverlayId::RecTabParts);
             a.rec_explicit_dir = None;

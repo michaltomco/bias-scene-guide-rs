@@ -980,14 +980,10 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             save_current_prefs(&a);
         }
         let reload_song_opt = if plan.reload_song_audio_ui {
-            a.core.setup_session.clear_rec_dry_monitor();
             plan.song_loaded.clone()
         } else {
             None
         };
-        let suppress_midi = !plan.reload_song_audio_ui
-            && a.rec_open()
-            && a.core.setup_session.is_rec_dry_monitor_active();
         if reload_song_opt.is_none() {
             let marker_times = a
                 .core
@@ -1041,11 +1037,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             plan.rebuild_scene_semaphore,
             plan.refresh_scene_buttons,
             plan.refresh_player_widgets,
-            if suppress_midi {
-                None
-            } else {
-                plan.midi_switch
-            },
+            plan.midi_switch,
             plan.edit_error,
             plan.refresh_edit_set_bar,
             plan.auto_btn_sensitive,
@@ -1180,22 +1172,15 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
         }
         a.core.setup_session.select_scene_manual(scene_num)
     };
+    execute_scene_plan(app, plan);
+}
+
+fn execute_scene_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     if plan.refresh_scene_buttons {
-        let suppress_midi = {
-            let a = app.borrow();
-            a.rec_open() && a.core.setup_session.is_rec_dry_monitor_active()
-        };
-        let midi_switch = plan.midi_switch.clone();
-        execute_setup_plan(
-            app,
-            SetupPlan {
-                midi_switch: None,
-                ..plan
-            },
-        );
-        if !suppress_midi {
-            dispatch_scene_midi(scene_num, midi_switch);
-        }
+        refresh_scene_btns(&app.borrow());
+    }
+    if let Some(target) = plan.midi_switch {
+        send_target(target);
     }
 }
 
@@ -1440,19 +1425,14 @@ fn preset_connected_for_auto(a: &App) -> bool {
 fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
     let plan = {
         let mut a = app.borrow_mut();
-        if a.licks.in_lick_mode()
-            || (a.rec_open() && a.core.setup_session.is_rec_dry_monitor_active())
-        {
+        if a.licks.in_lick_mode() {
             return;
         }
         let pos = a.pb().position_s;
         let playing = a.pb().playing;
         a.run_setup_transition(|ss, cat| ss.on_playhead_tick(cat, pos, playing, force))
     };
-    if let Some(target) = plan.midi_switch {
-        refresh_scene_btns(&app.borrow());
-        send_target(target);
-    }
+    execute_scene_plan(app, plan);
 }
 
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
