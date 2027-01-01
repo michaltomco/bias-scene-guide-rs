@@ -899,6 +899,7 @@ fn draw_practice_overview(a: &App, cr: &Context, w: f64, h: f64) {
 // Variant D GTK4 widget construction & refresh
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(super) struct PracticeRecView {
     pub(super) rec_btn: Button,
     pub(super) rec_icon: kit::IconView,
@@ -985,10 +986,7 @@ fn pin_practice_preview_on_click(app: &Rc<RefCell<App>>) {
         }
         a.dropdowns.click_inside_overlay(OverlayId::Practice);
         let (vis, dismiss) = a.dropdowns.scrim_state();
-        a.shell
-            .as_ref()
-            .map(|_s| _s.header.sheet_host.clone())
-            .map(|h| (h, vis, dismiss))
+        shell::current_views().map(|v| (v.header.sheet_host.clone(), vis, dismiss))
     };
     if let Some((host, vis, dismiss)) = scrim_update {
         host.set_scrim(vis, dismiss);
@@ -1359,9 +1357,10 @@ pub(super) fn build_practice_drawer(
 }
 
 pub(super) fn refresh_practice_toolbar_btn(a: &App) {
-    let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.practice.btn) else {
+    let Some(views) = shell::current_views() else {
         return;
     };
+    let btn = &views.practice.btn;
     let pinned = a.dropdowns.is_pinned(OverlayId::Practice);
     let snap = a.practice_engine().map(|e| e.snapshot());
     let capturing = snap.as_ref().is_some_and(|s| s.is_capturing());
@@ -1378,24 +1377,26 @@ pub(super) fn refresh_practice_ui(a: &App) {
     let has_passes = snap.as_ref().is_some_and(|s| s.has_passes());
     let selected_pass = snap.as_ref().and_then(|s| s.selected_pass());
 
+    let Some(views) = shell::current_views() else {
+        return;
+    };
+    let pr = &views.practice;
+
     // Center transport Rec button (preserved CP1 icon-only circular trigger)
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.practice.rec_btn) {
+    {
         let st = practice_rec_btn_state(capturing, has_passes, bias_running);
-        btn.set_sensitive(st.sensitive);
-        kit::set_state(btn, kit::UiState::RecLive, st.is_live);
-        if let Some(ic) = a.shell.as_ref().map(|_s| &_s.drawers.practice.rec_icon) {
-            ic.set_active(st.is_live);
-            ic.set_icon(crate::icons::UiIcon::PracticeRec {
-                live: st.is_live,
-                disabled: false,
-            });
-        }
+        pr.rec_btn.set_sensitive(st.sensitive);
+        kit::set_state(&pr.rec_btn, kit::UiState::RecLive, st.is_live);
+        pr.rec_icon.set_active(st.is_live);
+        pr.rec_icon.set_icon(crate::icons::UiIcon::PracticeRec {
+            live: st.is_live,
+            disabled: false,
+        });
     }
 
     // Centered meta slot badge (count-in or error only — BIAS banner lives inside drawer)
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.transport.count_in_lbl)
-        && a.play_metro().count_in_status().is_none()
-    {
+    if a.play_metro().count_in_status().is_none() {
+        let lbl = &views.transport.count_in_lbl;
         if let Some(ref ci) = a.practice_count_in_text {
             lbl.set_text(ci);
             lbl.set_visible(true);
@@ -1410,108 +1411,78 @@ pub(super) fn refresh_practice_ui(a: &App) {
     refresh_practice_toolbar_btn(a);
 
     // Header chips
-    if let Some(sc) = a.shell.as_ref().map(|_s| &_s.drawers.practice.scope_chip) {
+    {
         let loop_r = if a.pb().loop_enabled {
             a.pb().loop_range
         } else {
             None
         };
-        sc.set_text(&format_scope_chip(selected_pass.map(|p| &p.scope), loop_r));
+        pr.scope_chip
+            .set_text(&format_scope_chip(selected_pass.map(|p| &p.scope), loop_r));
     }
-    if let Some(sum) = a.shell.as_ref().map(|_s| &_s.drawers.practice.summary_lbl) {
-        if let Some(ref ci) = a.practice_count_in_text {
-            sum.set_text(ci);
-        } else if let Some(ref err) = a.practice_error_msg {
-            sum.set_text(err);
-        } else {
-            sum.set_text(&format_pocket_summary(selected_pass.map(|p| &p.groove)));
-        }
+    if let Some(ref ci) = a.practice_count_in_text {
+        pr.summary_lbl.set_text(ci);
+    } else if let Some(ref err) = a.practice_error_msg {
+        pr.summary_lbl.set_text(err);
+    } else {
+        pr.summary_lbl
+            .set_text(&format_pocket_summary(selected_pass.map(|p| &p.groove)));
     }
 
     // Conditional BIAS unavailable banner inside drawer
-    if let Some(banner) = a.shell.as_ref().map(|_s| &_s.drawers.practice.bias_banner) {
-        banner.set_visible(!bias_running);
-    }
+    pr.bias_banner.set_visible(!bias_running);
 
     // New Pass / Stop button
-    if let Some(np) = a.shell.as_ref().map(|_s| &_s.drawers.practice.new_pass_btn) {
-        kit::set_state(np, kit::UiState::Active, capturing);
-        np.set_sensitive(capturing || bias_running);
-    }
-    if let Some(np_lbl) = a.shell.as_ref().map(|_s| &_s.drawers.practice.new_pass_lbl) {
-        np_lbl.set_text(if capturing { "Stop" } else { "New Pass" });
-    }
-    if let Some(cl) = a.shell.as_ref().map(|_s| &_s.drawers.practice.clear_btn) {
-        cl.button.set_sensitive(!capturing && has_passes);
-        if capturing || !has_passes {
-            cl.cancel();
-        }
+    kit::set_state(&pr.new_pass_btn, kit::UiState::Active, capturing);
+    pr.new_pass_btn.set_sensitive(capturing || bias_running);
+    pr.new_pass_lbl
+        .set_text(if capturing { "Stop" } else { "New Pass" });
+    pr.clear_btn.button.set_sensitive(!capturing && has_passes);
+    if capturing || !has_passes {
+        pr.clear_btn.cancel();
     }
 
     // Empty vs Plots (+ >32-beat overview strip)
     let has_selected = selected_pass.is_some();
-    if let Some(emp) = a.shell.as_ref().map(|_s| &_s.drawers.practice.empty_lbl) {
-        emp.set_visible(!has_selected && !capturing);
-    }
-    if let Some(pb) = a.shell.as_ref().map(|_s| &_s.drawers.practice.plots_box) {
-        pb.set_visible(has_selected);
-    }
-    if let Some(ov) = a.shell.as_ref().map(|_s| &_s.drawers.practice.overview_da) {
+    pr.empty_lbl.set_visible(!has_selected && !capturing);
+    pr.plots_box.set_visible(has_selected);
+    {
         let total_beats = selected_pass.map(|p| p.groove.offsets.len()).unwrap_or(0);
-        ov.set_visible(should_show_overview_strip(total_beats));
-        ov.queue_draw();
+        pr.overview_da
+            .set_visible(should_show_overview_strip(total_beats));
+        pr.overview_da.queue_draw();
     }
-    if let Some(wf) = a.shell.as_ref().map(|_s| &_s.drawers.practice.waveform_da) {
-        wf.queue_draw();
-    }
-    if let Some(lp) = a.shell.as_ref().map(|_s| &_s.drawers.practice.lollipop_da) {
-        lp.queue_draw();
-    }
+    pr.waveform_da.queue_draw();
+    pr.lollipop_da.queue_draw();
 
     // Self-review controls
     let is_playing_review = reviewing && !rev_paused;
-    if let Some(rv) = a.shell.as_ref().map(|_s| &_s.drawers.practice.review_btn) {
-        rv.set_sensitive(!capturing && has_selected);
-        kit::set_state(rv, kit::UiState::Active, is_playing_review);
-    }
-    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.drawers.practice.review_icon) {
-        ic.set_icon(crate::icons::UiIcon::Play {
-            playing: is_playing_review,
-        });
-        ic.set_active(is_playing_review);
-    }
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.drawers.practice.review_lbl) {
-        lbl.set_text(if is_playing_review { "Pause" } else { "Review" });
-    }
+    pr.review_btn.set_sensitive(!capturing && has_selected);
+    kit::set_state(&pr.review_btn, kit::UiState::Active, is_playing_review);
+    pr.review_icon.set_icon(crate::icons::UiIcon::Play {
+        playing: is_playing_review,
+    });
+    pr.review_icon.set_active(is_playing_review);
+    pr.review_lbl
+        .set_text(if is_playing_review { "Pause" } else { "Review" });
 
     let mixer = snap.as_ref().map(|s| s.mixer).unwrap_or_default();
-    if let Some(seg) = a.shell.as_ref().map(|_s| &_s.drawers.practice.solo_group)
-        && seg.active() != mixer.solo_mode
+    if pr.solo_group.active() != mixer.solo_mode {
+        pr.solo_group.set_active(mixer.solo_mode);
+    }
+    kit::set_state(&pr.mute_rec_btn, kit::UiState::Danger, mixer.mute_rec);
+    kit::set_state(&pr.mute_rec_btn, kit::UiState::Muted, mixer.mute_rec);
+    pr.mute_rec_icon.set_icon(crate::icons::UiIcon::Volume {
+        vol: 80,
+        muted: mixer.mute_rec,
+    });
+    pr.ab_mix_lbl
+        .set_text(crate::song_catalog::track_title(&a.pb().mix_mode));
     {
-        seg.set_active(mixer.solo_mode);
-    }
-    if let Some(mr) = a.shell.as_ref().map(|_s| &_s.drawers.practice.mute_rec_btn) {
-        kit::set_state(mr, kit::UiState::Danger, mixer.mute_rec);
-        kit::set_state(mr, kit::UiState::Muted, mixer.mute_rec);
-    }
-    if let Some(ic) = a
-        .shell
-        .as_ref()
-        .map(|_s| &_s.drawers.practice.mute_rec_icon)
-    {
-        ic.set_icon(crate::icons::UiIcon::Volume {
-            vol: 80,
-            muted: mixer.mute_rec,
-        });
-    }
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.drawers.practice.ab_mix_lbl) {
-        lbl.set_text(crate::song_catalog::track_title(&a.pb().mix_mode));
-    }
-    if let Some(sc) = a.shell.as_ref().map(|_s| &_s.drawers.practice.ab_scale) {
         let target = mixer.ab_balance as f64;
-        if (sc.value() - target).abs() >= 0.5 {
+        if (pr.ab_scale.value() - target).abs() >= 0.5 {
             a.syncing_practice_ui.set(true);
-            sc.set_value(target);
+            pr.ab_scale.set_value(target);
             a.syncing_practice_ui.set(false);
         }
     }
@@ -1520,24 +1491,17 @@ pub(super) fn refresh_practice_ui(a: &App) {
     let lat_ms = selected_pass
         .map(|p| p.groove.latency_offset_ms)
         .unwrap_or(a.practice_latency_ms);
-    if let Some(lv) = a.shell.as_ref().map(|_s| &_s.drawers.practice.lat_val_lbl) {
-        lv.set_text(&format_latency_ms(lat_ms));
-    }
-    if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.practice.auto_lat_btn) {
-        ab.set_sensitive(has_selected);
-    }
+    pr.lat_val_lbl.set_text(&format_latency_ms(lat_ms));
+    pr.auto_lat_btn.set_sensitive(has_selected);
 }
 
 pub(super) fn rebuild_practice_pass_pills(app: &Rc<RefCell<App>>) {
     let (pills_box_opt, passes, selected_id, ctx) = {
-        let a = app.borrow();
-        let Some(box_w) = a
-            .shell
-            .as_ref()
-            .map(|_s| &_s.drawers.practice.pass_pills_box)
-        else {
+        let Some(views) = shell::current_views() else {
             return;
         };
+        let box_w = &views.practice.pass_pills_box;
+        let a = app.borrow();
         let snap = a.practice_engine().map(|e| e.snapshot());
         let list: Vec<(u64, String)> = snap
             .as_ref()

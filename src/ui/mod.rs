@@ -1284,6 +1284,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         if let Some(ref mut _s) = a.shell {
             _s.header.compact_mode = is_compact;
+            shell::set_compact_mode(is_compact);
             for btn in _s.transport.mix.mode_btns.values() {
                 kit::set_state(btn, kit::UiState::Compact, is_compact);
             }
@@ -2203,6 +2204,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
             quick_queue_btn: Some(parts_quick_queue_btn),
             error_lbl: Some(parts_error_lbl),
         };
+        shell::register_views(&views);
         let ui_shell = Rc::new(shell::UiShell {
             win: a.win.clone(),
             views: shell::ShellHandles::from_shell_views(&views),
