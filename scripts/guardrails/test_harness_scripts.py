@@ -936,8 +936,8 @@ exit 0
 printf '%s\\n' "$*" >> {shlex.quote(str(ruff_log))}
 exit 0
 """,
+            executable=True,
         )
-        ruff_stub.chmod(0o755)
         # 1. --ruff invokes ruff with scripts/guardrails stems.
         ruff_log.write_text("", encoding="utf-8")
         proc = run_cmd(

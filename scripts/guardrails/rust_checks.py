@@ -426,6 +426,7 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
 
 def _extract_use_imported_names(tree: str) -> list[str]:
     """Return local identifiers imported by a Rust `use` path expression (skipping `*`)."""
+    ident_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
     names: list[str] = []
 
     def _split_top_level(text: str) -> list[str]:
@@ -443,6 +444,10 @@ def _extract_use_imported_names(tree: str) -> list[str]:
         parts.append(text[start:])
         return parts
 
+    def _add_ident(ident: str) -> None:
+        if ident != "_" and ident_re.fullmatch(ident):
+            names.append(ident)
+
     def _walk(prefix: str, expr: str) -> None:
         item = expr.strip()
         if not item:
@@ -451,7 +456,10 @@ def _extract_use_imported_names(tree: str) -> list[str]:
             brace_open = item.index("{")
             brace_close = find_matching_delimiter(item, brace_open, "{", "}")
             sub_prefix = item[:brace_open].strip().rstrip(":")
-            full_prefix = sub_prefix or prefix
+            if prefix and sub_prefix:
+                full_prefix = f"{prefix}::{sub_prefix}"
+            else:
+                full_prefix = sub_prefix or prefix
             inner = item[brace_open + 1 : brace_close - 1]
             for part in _split_top_level(inner):
                 _walk(full_prefix, part)
@@ -460,19 +468,13 @@ def _extract_use_imported_names(tree: str) -> list[str]:
             return
         alias_m = re.search(r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", item)
         if alias_m:
-            ident = alias_m.group(1)
-            if ident != "_":
-                names.append(ident)
+            _add_ident(alias_m.group(1))
             return
         if item == "self":
             if prefix:
-                ident = prefix.rsplit("::", 1)[-1].strip()
-                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
-                    names.append(ident)
+                _add_ident(prefix.rsplit("::", 1)[-1].strip())
             return
-        ident = item.rsplit("::", 1)[-1].strip()
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
-            names.append(ident)
+        _add_ident(item.rsplit("::", 1)[-1].strip())
 
     _walk("", tree)
     return names
@@ -532,9 +534,13 @@ def check_cfg_unix_imports(repo_root: pathlib.Path, out_errors: list[str]) -> No
         # 2. Non-unix-gated #[cfg(test)] module scopes.
         for s, e in find_cfg_item_spans(masked, CFG_TEST_RE):
             chunk = masked[s:e]
-            if _has_unix_gate_attr(chunk[: chunk.find("mod ") if "mod " in chunk else len(chunk)]):
+            mod_pos = chunk.find("mod ")
+            if mod_pos < 0:
                 continue
-            brace_open = chunk.find("{")
+            outer_attrs = _preceding_outer_attrs(masked, s)
+            if _has_unix_gate_attr(outer_attrs) or _has_unix_gate_attr(chunk[:mod_pos]):
+                continue
+            brace_open = chunk.find("{", mod_pos)
             if brace_open < 0:
                 continue
             brace_close = find_matching_delimiter(chunk, brace_open, "{", "}")

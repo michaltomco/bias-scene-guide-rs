@@ -30,7 +30,7 @@ jobs:
         run: |
           uv tool install ruff
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/ruff" check --select E,F,W,B --ignore E501,E402,B905 scripts/guardrails stems
+          PATH="$HOME/.local/bin:$PATH" ./scripts/check --ruff
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
