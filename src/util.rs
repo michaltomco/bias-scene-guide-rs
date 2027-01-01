@@ -612,6 +612,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn downloads_dir_resolves_env_user_dirs_and_fallback() {
         let home = PathBuf::from("/tmp/maple_dl_home");
