@@ -34,10 +34,7 @@ use edit_drawer::*;
 use instrument_detection::*;
 use licks::*;
 use looper::*;
-use playback_adapters::{
-    AppPlaybackRuntime, PendingLickPreview, PendingRecallAudition, RecPreviewTarget,
-    new_app_playback_runtime,
-};
+use playback_adapters::{AppPlaybackRuntime, new_app_playback_runtime};
 use playlists_tab::*;
 use practice_rec::*;
 use recall::*;
@@ -60,11 +57,11 @@ use crate::bias_audio::{
     AudioSinkInfo, BiasRouteSnapshot, BiasRouteStatus, BiasRouteWorker, is_focusrite_name,
     short_sink_label,
 };
+use crate::bias_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
 use crate::bias_library::{self, BiasLibrary};
 use crate::click_audio;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
-use crate::instrument_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
 use crate::metronome::{self, PlayMetronome};
 use crate::midi::{SwitchTarget, send_scene_midi, send_target};
 use crate::mpv::MpvPlayer;
@@ -929,27 +926,27 @@ impl App {
     }
 
     pub(super) fn play_metro(&self) -> &PlayMetronome {
-        self.playback.engines().metronome.inner()
+        &self.playback.engines().metronome
     }
 
     pub(super) fn play_metro_mut(&mut self) -> &mut PlayMetronome {
-        self.playback.engines_mut().metronome.inner_mut()
+        &mut self.playback.engines_mut().metronome
     }
 
     pub(super) fn practice_engine(&self) -> Option<&crate::practice_rec::PracticeRecEngine> {
-        self.playback.engines().practice.inner()
+        self.playback.engines().practice.as_ref()
     }
 
     pub(super) fn rec_controller(&self) -> &RecordingController {
-        self.playback.engines().recording.inner()
+        &self.playback.engines().recording
     }
 
     pub(super) fn lick_preview(&self) -> &crate::lick_library::LickPreviewController {
-        self.playback.engines().lick_preview.inner()
+        &self.playback.engines().lick_preview
     }
 
     pub(super) fn recall_audition(&self) -> &crate::recall_buffer::RecallAuditionPlayer {
-        self.playback.engines().recall_audition.inner()
+        &self.playback.engines().recall_audition
     }
 
     pub(super) fn saved_loops(&self) -> &[SavedLoop] {
@@ -1036,16 +1033,15 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             }
         }
         // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
-        if !a.inst_detect.applying_switch
-            && !plan.reload_song_audio_ui
+        if !plan.reload_song_audio_ui
             && plan.midi_switch.is_some()
-            && let (Some(eff), Some(chosen)) = (
-                a.inst_detect.effective_instrument(),
-                a.setup_session.active_setup().instrument(),
-            )
-            && eff.as_str() != chosen
+            && let Some(chosen) = a.setup_session.active_setup().instrument()
         {
-            a.inst_detect.detector.notify_manual_override();
+            a.inst_detect.detector.notify_user_override_if_opposing(
+                crate::instrument_detector::UserOverrideKind::PresetSwitch {
+                    instrument: chosen.to_string(),
+                },
+            );
         }
         if plan.prefs_patch.is_some() || last_preset_changed {
             save_current_prefs(&a);
@@ -1442,8 +1438,8 @@ fn save_current_prefs(a: &App) {
             tuner_tuning_guitar_midi: a.tuner_tuning_guitar_midi.clone(),
             tuner_fold_octaves: a.tuner_fold_octaves,
             hover_dropdowns: a.hover_dropdowns,
-            instrument_detection_enabled: a.inst_detect.enabled,
-            focusrite_auto_inst_air: a.inst_detect.focusrite_auto_inst_air,
+            instrument_detection_enabled: a.inst_detect.detector.snapshot().enabled,
+            focusrite_auto_inst_air: a.inst_detect.detector.snapshot().focusrite_auto_inst_air,
             last_preset_bass_uuid: a.last_preset_bass_uuid.clone(),
             last_preset_guitar_uuid: a.last_preset_guitar_uuid.clone(),
         },
@@ -1923,7 +1919,6 @@ fn render_song_info(
             transpose,
         });
         refresh_edit_set_bar(&a);
-        let _ = a.dropdowns.close_overlay(OverlayId::Songs);
         a.songs_expand = None;
         let transpose_outcome = a.playback.handle(PlaybackIntent::SetTranspose {
             semitones: crate::mpv::DEFAULT_TRANSPOSE,
@@ -1933,7 +1928,6 @@ fn render_song_info(
         a.dropdowns.set_tabs_open(false);
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
-        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
         a.rec_controller().close_session();
         a.rec_explicit_dir = None;
         a.play_metro_mut().stop();
@@ -2149,22 +2143,6 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     {
         let app_sc = app.clone();
         sheet_host.set_on_scrim_click(move || {
-            if app_sc
-                .borrow()
-                .dropdowns
-                .is_open(OverlayId::SeparateAudioMixes)
-            {
-                close_stem_dialog(&app_sc);
-                return;
-            }
-            if app_sc
-                .borrow()
-                .dropdowns
-                .is_open(OverlayId::InstrumentCalibration)
-            {
-                set_calibration_open(&app_sc, false);
-                return;
-            }
             let plan = app_sc.borrow_mut().dropdowns.on_scrim_click();
             execute_dropdown_plan(&app_sc, plan);
         });

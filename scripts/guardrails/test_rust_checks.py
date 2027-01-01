@@ -429,6 +429,462 @@ pub fn read_hardware() -> u32 {
         out = self.assert_checks_fail(repo, "src/platform_field.rs:11:", "test_only_helper")
         self.assertNotIn("used_after_cfg_test_field", out)
 
+    def test_cfg_unix_dead_code_cross_file_without_local_unix_block(self) -> None:
+        bad_repo = self.make_repo("cfg-unix-cross-no-local")
+        write_file(
+            bad_repo / "src/helper_only.rs",
+            """pub fn unix_only_cross_helper(input: &str) -> u32 {
+    input.len() as u32
+}
+""",
+        )
+        write_file(
+            bad_repo / "src/platform_caller.rs",
+            """pub fn run() -> u32 {
+    #[cfg(unix)]
+    {
+        crate::helper_only::unix_only_cross_helper("abc")
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+""",
+        )
+        self.assert_checks_fail(
+            bad_repo, "src/helper_only.rs:1:", "unix_only_cross_helper"
+        )
+
+        ok_repo = self.make_repo("cfg-unix-cross-gated")
+        write_file(
+            ok_repo / "src/helper_only.rs",
+            """#[cfg(unix)]
+pub fn unix_only_cross_helper(input: &str) -> u32 {
+    input.len() as u32
+}
+
+#[cfg(any(unix, test))]
+pub fn unix_or_test_cross_helper(input: &str) -> u32 {
+    input.len() as u32
+}
+""",
+        )
+        write_file(
+            ok_repo / "src/platform_caller.rs",
+            """pub fn run() -> u32 {
+    #[cfg(unix)]
+    {
+        crate::helper_only::unix_only_cross_helper("abc")
+            + crate::helper_only::unix_or_test_cross_helper("def")
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+""",
+        )
+        self.assert_checks_pass(ok_repo)
+
+    def test_cfg_unix_dead_code_ignores_method_calls_for_free_fns_only(self) -> None:
+        bad_repo = self.make_repo("cfg-unix-method-shadow-free")
+        write_file(
+            bad_repo / "src/free_mod.rs",
+            """pub fn take_generic(x: impl std::fmt::Debug) -> usize {
+    format!("{x:?}").len()
+}
+
+pub fn parse_row(input: &str) -> u32 {
+    input.len() as u32
+}
+
+pub fn unix_caller() -> u32 {
+    #[cfg(unix)]
+    {
+        parse_row("abc")
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+""",
+        )
+        write_file(
+            bad_repo / "src/other_mod.rs",
+            """pub struct Scanner;
+
+impl Scanner {
+    pub fn parse_row(&self, input: &str) -> u32 {
+        input.len() as u32
+    }
+
+    pub fn connect(&self) -> u32 {
+        1
+    }
+}
+
+pub fn non_unix_usage(scanner: &Scanner) -> u32 {
+    let _ = scanner.parse_row("hello");
+    scanner.connect()
+}
+
+pub fn unix_connect(scanner: &Scanner) -> u32 {
+    #[cfg(unix)]
+    {
+        scanner.connect()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+""",
+        )
+        out = self.assert_checks_fail(bad_repo, "src/free_mod.rs:5:", "parse_row")
+        self.assertNotIn("connect", out)
+
+        ok_trait_repo = self.make_repo("cfg-unix-trait-method-ok")
+        write_file(
+            ok_trait_repo / "src/iface.rs",
+            """pub trait Connector {
+    fn open_pipe(&self) -> u32;
+}
+
+pub struct UnixPipe;
+
+impl Connector for UnixPipe {
+    fn open_pipe(&self) -> u32 {
+        1
+    }
+}
+
+pub fn run_all(c: &dyn Connector) -> u32 {
+    #[cfg(unix)]
+    {
+        c.open_pipe()
+    }
+    #[cfg(not(unix))]
+    {
+        c.open_pipe()
+    }
+}
+""",
+        )
+        self.assert_checks_pass(ok_trait_repo)
+
+    def test_cfg_unix_test_helpers_guardrail(self) -> None:
+        bad_use_repo = self.make_repo("cfg-unix-test-bad-use")
+        write_file(
+            bad_use_repo / "src/fake_bins.rs",
+            """#[cfg(test)]
+pub(crate) mod helpers {
+    #[cfg(unix)]
+    pub(crate) fn write_fake_exec(name: &str) -> String {
+        name.to_string()
+    }
+}
+""",
+        )
+        write_file(
+            bad_use_repo / "src/consumer.rs",
+            """#[cfg(test)]
+mod tests {
+    use crate::fake_bins::helpers::write_fake_exec;
+
+    #[test]
+    fn uses_fake_exec() {
+        let _ = write_fake_exec("ffmpeg");
+    }
+}
+""",
+        )
+        out = self.assert_checks_fail(
+            bad_use_repo,
+            "src/consumer.rs:3:",
+            "write_fake_exec",
+            "src/consumer.rs:6:",
+        )
+        self.assertIn("use", out)
+
+        bad_reexport_repo = self.make_repo("cfg-unix-test-bad-reexport")
+        write_file(
+            bad_reexport_repo / "src/fake_bins.rs",
+            """#[cfg(test)]
+#[cfg(unix)]
+pub(crate) fn make_fake_script() -> u32 {
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    pub(crate) use super::{make_fake_script};
+}
+""",
+        )
+        self.assert_checks_fail(
+            bad_reexport_repo, "src/fake_bins.rs:9:", "make_fake_script"
+        )
+
+        ok_repo = self.make_repo("cfg-unix-test-ok")
+        write_file(
+            ok_repo / "src/fake_bins.rs",
+            """#[cfg(test)]
+pub(crate) mod helpers {
+    #[cfg(unix)]
+    pub(crate) fn write_fake_exec(name: &str) -> String {
+        name.to_string()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_fallback() -> u32 {
+        1
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn with_fallback() -> u32 {
+        2
+    }
+}
+""",
+        )
+        write_file(
+            ok_repo / "src/consumer.rs",
+            """#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use crate::fake_bins::helpers::write_fake_exec;
+    use crate::fake_bins::helpers::with_fallback;
+
+    #[cfg(unix)]
+    #[test]
+    fn gated_before_test() {
+        let _ = write_fake_exec("ffmpeg");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn gated_after_test() {
+        let _ = write_fake_exec("mpv");
+    }
+
+    #[test]
+    fn uses_fallback() {
+        assert_eq!(with_fallback(), 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_only_tests {
+    use crate::fake_bins::helpers::write_fake_exec;
+
+    #[test]
+    fn works_in_all_test_unix() {
+        let _ = write_fake_exec("sox");
+    }
+}
+""",
+        )
+        self.assert_checks_pass(ok_repo)
+
+    def test_ui_refcell_borrow_mut_across_handle_call_fails(self) -> None:
+        repo = self.make_repo("ui-refcell-borrow-mut-bad")
+        write_file(
+            repo / "src/ui/panel.rs",
+            """pub fn update(app: &AppHandle) {
+    let mut a = app.borrow_mut();
+    a.dirty = true;
+    refresh_ui(app);
+}
+""",
+        )
+        self.assert_checks_fail(
+            repo, "src/ui/panel.rs:4:", "borrow_mut", "app"
+        )
+
+    def test_ui_refcell_borrow_across_handle_in_enclosing_block_fails(self) -> None:
+        repo = self.make_repo("ui-refcell-borrow-nested-bad")
+        write_file(
+            repo / "src/ui/nested.rs",
+            """pub fn update(app: &AppHandle, flag: bool) {
+    let a = app.borrow();
+    if flag {
+        refresh_ui(&app);
+    }
+    let _ = a.dirty;
+}
+""",
+        )
+        self.assert_checks_fail(
+            repo, "src/ui/nested.rs:4:", "borrow", "app"
+        )
+
+    def test_ui_refcell_borrow_cloned_or_reborrowed_arg_fails(self) -> None:
+        for name, call_expr in [
+            ("clone-arg", "refresh_ui(app.clone());"),
+            ("reborrow-arg", "refresh_ui(&app.borrow_mut());"),
+        ]:
+            with self.subTest(name=name):
+                repo = self.make_repo(f"ui-refcell-{name}-bad")
+                write_file(
+                    repo / "src/ui/arg.rs",
+                    f"""pub fn update(app: &AppHandle) {{
+    let a = app.borrow();
+    {call_expr}
+    let _ = a.dirty;
+}}
+""",
+                )
+                self.assert_checks_fail(repo, "src/ui/arg.rs:3:", "app")
+
+    def test_ui_refcell_scoped_and_dropped_borrows_pass(self) -> None:
+        repo = self.make_repo("ui-refcell-scoped-ok")
+        write_file(
+            repo / "src/ui/ok.rs",
+            """pub fn scoped(app: &AppHandle) {
+    {
+        let mut a = app.borrow_mut();
+        a.dirty = true;
+    }
+    refresh_ui(app);
+}
+
+pub fn explicit_drop(app: &AppHandle) {
+    let mut a = app.borrow_mut();
+    a.dirty = true;
+    drop(a);
+    refresh_ui(app);
+}
+
+pub fn std_mem_drop(app: &AppHandle) {
+    let a = app.borrow();
+    let _ = a.dirty;
+    std::mem::drop(a);
+    refresh_ui(&app);
+}
+""",
+        )
+        self.assert_checks_pass(repo)
+
+    def test_ui_refcell_false_positives_pass(self) -> None:
+        repo = self.make_repo("ui-refcell-no-fp")
+        write_file(
+            repo / "src/ui/clean.rs",
+            """pub fn clean(app: &AppHandle) {
+    let ctx = app.borrow().kit_ctx();
+    refresh_with_ctx(app, &ctx);
+
+    let a = app.borrow();
+    a.do_something();
+    let other = 42;
+    helper_without_handle(other);
+    let _app_c = app.clone();
+    let _app_rc = Rc::clone(&app);
+    // refresh_ui(app);
+    let _s = "let mut a = app.borrow_mut(); refresh_ui(app);";
+    let _ = a.dirty;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allowed_in_test() {
+        let mut a = app.borrow_mut();
+        a.dirty = true;
+        refresh_ui(app);
+    }
+}
+""",
+        )
+        self.assert_checks_pass(repo)
+
+    def test_cfg_unix_imports_prod_and_test_module(self) -> None:
+        bad_prod = self.make_repo("cfg-unix-imports-prod-bad")
+        write_file(
+            bad_prod / "src/lib.rs",
+            """use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+fn run_unix() {
+    let _ = Command::new("true").stdout(Stdio::null());
+}
+""",
+        )
+        self.assert_checks_fail(
+            bad_prod, "src/lib.rs:1:", "Command", "Stdio", "cfg(unix)"
+        )
+
+        bad_test = self.make_repo("cfg-unix-imports-test-bad")
+        write_file(
+            bad_test / "src/lib.rs",
+            """#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    #[cfg(unix)]
+    #[test]
+    fn uses_arc_only_on_unix() {
+        let _x = Arc::new(1);
+    }
+}
+""",
+        )
+        self.assert_checks_fail(bad_test, "src/lib.rs:3:", "Arc", "cfg(unix)")
+
+        ok_repo = self.make_repo("cfg-unix-imports-ok")
+        write_file(
+            ok_repo / "src/lib.rs",
+            """#[cfg(unix)]
+use std::process::{Command, Stdio};
+use std::path::PathBuf;
+pub use std::collections::HashMap;
+
+pub fn shared_path() -> PathBuf {
+    PathBuf::from(".")
+}
+
+pub fn other_path() -> PathBuf {
+    shared_path()
+}
+
+#[cfg(unix)]
+fn run_unix() {
+    let _ = Command::new("true").stdout(Stdio::null());
+    let _ = shared_path();
+    let _ = HashMap::<u8, u8>::new();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::sync::Arc;
+
+    #[cfg(unix)]
+    #[test]
+    fn uses_arc_gated() {
+        let _x = Arc::new(1);
+        let mut buf: Vec<u8> = Vec::new();
+        let _ = buf.write_all(b"hi");
+    }
+}
+""",
+        )
+        self.assert_checks_pass(ok_repo)
+
+    def test_is_fn_def_header(self) -> None:
+        from guardrails.rust_checks import _is_fn_def_header
+
+        src = "pub fn helper(app: &AppHandle) {}"
+        name_start = src.index("helper")
+        self.assertTrue(_is_fn_def_header(src, name_start))
+
+        self.assertFalse(_is_fn_def_header("refresh_ui(app);", 0))
+        self.assertFalse(_is_fn_def_header("let x = fn_like(app);", 8))
+
+
     def test_windows_needless_return_guardrail(self) -> None:
         ok_repo = self.make_repo("win-return-ok")
         write_file(

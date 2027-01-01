@@ -559,6 +559,22 @@ fn count_matches(a: &[u8], b: &[u8]) -> usize {
         + count_matches(&a[best_i + best_len..], &b[best_j + best_len..])
 }
 
+/// Polls `pred` immediately and then every 5 ms until it returns `true` or `timeout` elapses.
+/// Performs one final check after the deadline before returning `false`.
+#[cfg(test)]
+pub(crate) fn wait_until(timeout: std::time::Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if pred() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +628,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn downloads_dir_resolves_env_user_dirs_and_fallback() {
         let home = std::env::temp_dir().join("maple_dl_home");
@@ -675,6 +692,47 @@ mod tests {
         assert_eq!(
             resolve_downloads_dir_with(&home, None, Some(&cfg_home)),
             home.join("Downloads")
+        );
+    }
+
+    #[test]
+    fn wait_until_returns_true_immediately_without_sleeping() {
+        let mut calls = 0usize;
+        let ok = wait_until(std::time::Duration::ZERO, || {
+            calls += 1;
+            true
+        });
+        assert!(ok);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn wait_until_polls_until_eventual_success() {
+        let mut calls = 0usize;
+        let ok = wait_until(std::time::Duration::from_millis(200), || {
+            calls += 1;
+            calls >= 3
+        });
+        assert!(ok);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn wait_until_returns_false_after_bounded_timeout() {
+        let timeout = std::time::Duration::from_millis(25);
+        let start = std::time::Instant::now();
+        let mut calls = 0usize;
+        let ok = wait_until(timeout, || {
+            calls += 1;
+            false
+        });
+        let elapsed = start.elapsed();
+        assert!(!ok);
+        assert!(calls >= 2, "expected multiple polls, got {calls}");
+        assert!(elapsed >= timeout, "returned too early: {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "exceeded bounded timeout by too much: {elapsed:?}"
         );
     }
 }

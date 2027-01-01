@@ -8,11 +8,14 @@ from typing import NamedTuple
 
 from .rust_scan import (
     CFG_TEST_RE,
+    FN_DEF_PREFIX_RE,
     blank_spans,
-    extract_single_string_literal,
     find_cfg_item_spans,
+    find_impl_or_trait_spans,
     find_matching_delimiter,
     is_free_call,
+    extract_single_string_literal,
+    is_in_spans,
     parse_call_args,
     skip_rust_literal,
     strip_cfg_test_items,
@@ -37,6 +40,7 @@ PURE_DOMAIN_MODULES: tuple[str, ...] = (
     "src/retune.rs",
     "src/setup_session.rs",
     "src/song_bundle.rs",
+    "src/tab_info.rs",
     "src/tab_sync.rs",
     "src/tabs_session.rs",
     "src/tabs_sourcing.rs",
@@ -82,6 +86,22 @@ LEADING_RETURN_RE = re.compile(r"\breturn\b")
 BLOCK_STMT_START_RE = re.compile(
     r"(?:if|else|match|for|while|loop|unsafe|async|fn|struct|enum|impl|mod|const|type)\b"
 )
+CFG_ALL_TEST_UNIX_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*all\s*\(\s*(?:test\s*,\s*unix|unix\s*,\s*test)\s*\)\s*\)\s*\]"
+)
+CFG_UNIX_OR_ALL_TEST_UNIX_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*(?:unix|all\s*\(\s*(?:test\s*,\s*unix|unix\s*,\s*test)\s*\))\s*\)\s*\]"
+)
+TEST_ATTR_RE = re.compile(r"#\s*\[\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*test\s*\]")
+ITEM_DEF_RE = re.compile(
+    r"(?:^[ \t]*)(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?"
+    r"(?:fn|struct|enum|const|static|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+USE_STMT_RE = re.compile(
+    r"(?:^[ \t]*)(?:pub(?:\s*\([^)]*\))?\s+)?use\s+",
+    re.MULTILINE,
+)
 MODULE_ALLOW_DEAD_CODE_RE = re.compile(
     r"#\s*!\s*\[\s*allow\s*\([^)]*\bdead_code\b[^)]*\)\s*\]"
 )
@@ -92,6 +112,13 @@ FN_DEF_RE = re.compile(
 ALLOW_DEAD_CODE_ATTR_RE = re.compile(
     r"#\s*\[\s*(?:allow|cfg_attr)\s*\([^]]*\bdead_code\b[^]]*\)\s*\]"
 )
+ALLOW_UNUSED_IMPORTS_ATTR_RE = re.compile(
+    r"#\s*\[\s*(?:allow|cfg_attr)\s*\([^]]*\bunused_imports\b[^]]*\)\s*\]"
+)
+MODULE_ALLOW_UNUSED_IMPORTS_RE = re.compile(
+    r"#\s*!\s*\[\s*allow\s*\([^)]*\bunused_imports\b[^)]*\)\s*\]"
+)
+USE_DECL_RE = re.compile(r"^[ \t]*(pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);", re.MULTILINE)
 
 
 class _FileScanInfo(NamedTuple):
@@ -99,7 +126,77 @@ class _FileScanInfo(NamedTuple):
     prod: str
     non_unix: str
     unix_spans: list[tuple[int, int]]
+    impl_trait_spans: list[tuple[int, int]]
     allows_dead: bool
+
+
+def _has_ident_ref(text: str, name_re: re.Pattern[str], *, ignore_methods: bool) -> bool:
+    """Return True if `name_re` matches in `text` (excluding `.name` / `fn name` when `ignore_methods`)."""
+    for m in name_re.finditer(text):
+        if ignore_methods:
+            j = m.start() - 1
+            while j >= 0 and text[j].isspace():
+                j -= 1
+            if j >= 0 and text[j] == ".":
+                continue
+            if FN_DEF_PREFIX_RE.search(text[: m.start()]):
+                continue
+        return True
+    return False
+
+
+class _BorrowGuard(NamedTuple):
+    guard: str
+    handle: str
+    method: str
+    line: int
+
+
+LET_BORROW_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*"
+    r"(?:&\s*(?:mut\s+)?)?([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(borrow_mut|borrow)\s*\(\s*\)\s*;"
+)
+DROP_CALL_RE = re.compile(
+    r"(?:(?:std|core)::mem::)?drop\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"
+)
+CALL_NAME_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*$")
+NON_CALL_KEYWORDS = frozenset(
+    {
+        "if",
+        "else",
+        "while",
+        "for",
+        "match",
+        "return",
+        "let",
+        "fn",
+        "struct",
+        "enum",
+        "type",
+        "where",
+        "in",
+        "as",
+        "ref",
+        "mut",
+        "pub",
+        "impl",
+        "trait",
+        "const",
+        "static",
+        "unsafe",
+        "async",
+        "move",
+        "loop",
+        "break",
+        "continue",
+        "mod",
+        "use",
+        "crate",
+        "super",
+        "drop",
+    }
+)
+SAFE_CLONE_CALL_RE = re.compile(r"(?:(?:std|alloc)::rc::)?Rc::clone\s*$")
 
 
 def check_pure_domain_modules(
@@ -300,13 +397,21 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
         prod = strip_cfg_test_items(masked)
         unix_spans = find_cfg_item_spans(prod, CFG_UNIX_RE)
         non_unix = blank_spans(prod, unix_spans)
+        impl_trait_spans = find_impl_or_trait_spans(prod)
         allows_dead = bool(MODULE_ALLOW_DEAD_CODE_RE.search(prod))
-        file_info.append(_FileScanInfo(rel, prod, non_unix, unix_spans, allows_dead))
+        file_info.append(
+            _FileScanInfo(rel, prod, non_unix, unix_spans, impl_trait_spans, allows_dead)
+        )
+
+    all_unix_text = "\n".join(
+        info.prod[s:e] for info in file_info for s, e in info.unix_spans
+    )
+    if not all_unix_text:
+        return
 
     for info in file_info:
-        if info.allows_dead or not info.unix_spans:
+        if info.allows_dead:
             continue
-        unix_text = "\n".join(info.prod[s:e] for s, e in info.unix_spans)
         for match in FN_DEF_RE.finditer(info.non_unix):
             name = match.group(1)
             if name == "main":
@@ -314,14 +419,15 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
             attrs = _preceding_outer_attrs(info.non_unix, match.start())
             if _has_cfg_gate_attr(attrs):
                 continue
+            is_free_fn = not is_in_spans(match.start(), info.impl_trait_spans)
             name_re = re.compile(r"\b" + re.escape(name) + r"\b")
-            if not name_re.search(unix_text):
+            if not _has_ident_ref(all_unix_text, name_re, ignore_methods=is_free_fn):
                 continue
             other_in_file = info.non_unix[: match.start()] + info.non_unix[match.end() :]
-            if name_re.search(other_in_file):
+            if _has_ident_ref(other_in_file, name_re, ignore_methods=is_free_fn):
                 continue
             if any(
-                name_re.search(other.non_unix)
+                _has_ident_ref(other.non_unix, name_re, ignore_methods=is_free_fn)
                 for other in file_info
                 if other.rel != info.rel
             ):
@@ -332,6 +438,362 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
                 f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
             )
 
+
+def _extract_use_imported_names(tree: str) -> list[str]:
+    """Return local identifiers imported by a Rust `use` path expression (skipping `*`)."""
+    ident_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+    names: list[str] = []
+
+    def _split_top_level(text: str) -> list[str]:
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        for idx, ch in enumerate(text):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth = max(0, depth - 1)
+            elif ch == "," and depth == 0:
+                parts.append(text[start:idx])
+                start = idx + 1
+        parts.append(text[start:])
+        return parts
+
+    def _add_ident(ident: str) -> None:
+        if ident != "_" and ident_re.fullmatch(ident):
+            names.append(ident)
+
+    def _walk(prefix: str, expr: str) -> None:
+        item = expr.strip()
+        if not item:
+            return
+        if "{" in item:
+            brace_open = item.index("{")
+            brace_close = find_matching_delimiter(item, brace_open, "{", "}")
+            sub_prefix = item[:brace_open].strip().rstrip(":")
+            if prefix and sub_prefix:
+                full_prefix = f"{prefix}::{sub_prefix}"
+            else:
+                full_prefix = sub_prefix or prefix
+            inner = item[brace_open + 1 : brace_close - 1]
+            for part in _split_top_level(inner):
+                _walk(full_prefix, part)
+            return
+        if item == "*":
+            return
+        alias_m = re.search(r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", item)
+        if alias_m:
+            _add_ident(alias_m.group(1))
+            return
+        if item == "self":
+            if prefix:
+                _add_ident(prefix.rsplit("::", 1)[-1].strip())
+            return
+        _add_ident(item.rsplit("::", 1)[-1].strip())
+
+    _walk("", tree)
+    return names
+
+
+def _check_scope_unix_imports(
+    rel: str, scope_src: str, base_offset: int, full_masked: str, out_errors: list[str]
+) -> None:
+    if MODULE_ALLOW_UNUSED_IMPORTS_RE.search(scope_src):
+        return
+    unix_spans = find_cfg_item_spans(scope_src, CFG_UNIX_RE)
+    if not unix_spans:
+        return
+    unix_text = "\n".join(scope_src[s:e] for s, e in unix_spans)
+    non_unix = blank_spans(scope_src, unix_spans)
+
+    for match in USE_DECL_RE.finditer(non_unix):
+        if match.group(1):
+            # pub / pub(...) use re-exports may be used externally.
+            continue
+        attrs = _preceding_outer_attrs(non_unix, match.start())
+        if _has_cfg_gate_attr(attrs) or ALLOW_UNUSED_IMPORTS_ATTR_RE.search(attrs):
+            continue
+        names = _extract_use_imported_names(match.group(2))
+        if not names:
+            continue
+        other_non_unix = non_unix[: match.start()] + non_unix[match.end() :]
+        unix_only: list[str] = []
+        for sym in names:
+            sym_re = re.compile(r"\b" + re.escape(sym) + r"\b")
+            if sym_re.search(unix_text) and not sym_re.search(other_non_unix):
+                unix_only.append(sym)
+        if not unix_only:
+            continue
+        line_no = full_masked.count("\n", 0, base_offset + match.start(2)) + 1
+        syms = ", ".join(unix_only)
+        out_errors.append(
+            f"{rel}:{line_no}: un-gated import ({syms}) is only referenced inside cfg(unix) blocks; "
+            f"gate it with #[cfg(unix)]"
+        )
+
+
+def check_cfg_unix_imports(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag un-gated private `use` imports only referenced inside `#[cfg(unix)]` blocks."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+
+        # 1. Production scope (outside #[cfg(test)] items).
+        prod = strip_cfg_test_items(masked)
+        _check_scope_unix_imports(rel, prod, 0, masked, out_errors)
+
+        # 2. Non-unix-gated #[cfg(test)] module scopes.
+        for s, e in find_cfg_item_spans(masked, CFG_TEST_RE):
+            chunk = masked[s:e]
+            mod_pos = chunk.find("mod ")
+            if mod_pos < 0:
+                continue
+            outer_attrs = _preceding_outer_attrs(masked, s)
+            if _has_unix_gate_attr(outer_attrs) or _has_unix_gate_attr(chunk[:mod_pos]):
+                continue
+            brace_open = chunk.find("{", mod_pos)
+            if brace_open < 0:
+                continue
+            brace_close = find_matching_delimiter(chunk, brace_open, "{", "}")
+            body_start = s + brace_open + 1
+            body = masked[body_start : s + brace_close - 1]
+            _check_scope_unix_imports(rel, body, body_start, masked, out_errors)
+
+
+def _has_unix_gate_attr(attrs: str) -> bool:
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(", attrs):
+        end = find_matching_delimiter(attrs, m.end() - 1, "(", ")")
+        inner = attrs[m.end() : end - 1]
+        if re.search(r"\bunix\b", inner) and not re.search(r"\bnot\s*\(\s*unix\s*\)", inner):
+            return True
+    return False
+
+
+def _collect_unix_helper_names(text: str, out: set[str]) -> None:
+    for m in ITEM_DEF_RE.finditer(text):
+        name = m.group(1)
+        if name == "main":
+            continue
+        attrs = _preceding_outer_attrs(text, m.start())
+        if TEST_ATTR_RE.search(attrs):
+            continue
+        out.add(name)
+
+
+def check_cfg_unix_test_helpers(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag un-gated test `use` re-exports or `#[test]` fns referencing `#[cfg(unix)]` test helpers."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+
+    file_masked: list[tuple[str, str]] = []
+    unix_test_helpers: set[str] = set()
+    ungated_defs: set[str] = set()
+
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        file_masked.append((rel, masked))
+
+        # Production non-unix defs satisfy cross-platform name lookups.
+        prod = strip_cfg_test_items(masked)
+        prod_non_unix = blank_spans(prod, find_cfg_item_spans(prod, CFG_UNIX_RE))
+        prod_non_unix = blank_spans(
+            prod_non_unix, find_cfg_item_spans(prod_non_unix, CFG_ALL_TEST_UNIX_RE)
+        )
+        for m in ITEM_DEF_RE.finditer(prod_non_unix):
+            ungated_defs.add(m.group(1))
+
+        # Collect helpers from top-level #[cfg(all(test, unix))] items.
+        for us, ue in find_cfg_item_spans(prod, CFG_ALL_TEST_UNIX_RE):
+            _collect_unix_helper_names(prod[us:ue], unix_test_helpers)
+
+        # Collect helpers (and non-unix defs) inside #[cfg(test)] regions.
+        for ts, te in find_cfg_item_spans(masked, CFG_TEST_RE, allow_field=True):
+            region = masked[ts:te]
+            if _has_unix_gate_attr(_preceding_outer_attrs(masked, ts)):
+                _collect_unix_helper_names(region, unix_test_helpers)
+                continue
+            unix_spans = find_cfg_item_spans(region, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
+            non_unix_region = blank_spans(region, unix_spans)
+            for m in ITEM_DEF_RE.finditer(non_unix_region):
+                ungated_defs.add(m.group(1))
+            for us, ue in unix_spans:
+                _collect_unix_helper_names(region[us:ue], unix_test_helpers)
+
+    gated_helpers = sorted(unix_test_helpers - ungated_defs)
+    if not gated_helpers:
+        return
+    helper_patterns = [
+        (name, re.compile(r"\b" + re.escape(name) + r"\b")) for name in gated_helpers
+    ]
+
+    for rel, masked in file_masked:
+        for ts, te in find_cfg_item_spans(masked, CFG_TEST_RE, allow_field=True):
+            if _has_unix_gate_attr(_preceding_outer_attrs(masked, ts)):
+                continue
+            region = masked[ts:te]
+            unix_spans = find_cfg_item_spans(region, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
+            non_unix_region = blank_spans(region, unix_spans)
+
+            # 1. Un-gated `use` imports / re-exports referencing Unix-only test helpers.
+            for um in USE_STMT_RE.finditer(non_unix_region):
+                semi = non_unix_region.find(";", um.end())
+                if semi < 0:
+                    continue
+                stmt = non_unix_region[um.start() : semi + 1]
+                for name, name_re in helper_patterns:
+                    if _has_ident_ref(stmt, name_re, ignore_methods=True):
+                        line_no = masked.count("\n", 0, ts + um.start()) + 1
+                        out_errors.append(
+                            f"{rel}:{line_no}: un-gated test 'use' references #[cfg(unix)] test "
+                            f"helper '{name}'; gate it with #[cfg(unix)] or #[cfg(all(test, unix))]"
+                        )
+
+            # 2. Un-gated `#[test]` functions referencing Unix-only test helpers.
+            for s, e in find_cfg_item_spans(region, TEST_ATTR_RE):
+                if is_in_spans(s, unix_spans):
+                    continue
+                fn_match = FN_DEF_RE.search(region, s, e)
+                if not fn_match:
+                    continue
+                fn_name = fn_match.group(1)
+                preceding = _preceding_outer_attrs(region, s)
+                between = region[s : fn_match.start()]
+                if _has_unix_gate_attr(preceding + "\n" + between):
+                    continue
+                test_text = region[s:e]
+                inner_unix = find_cfg_item_spans(test_text, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
+                ungated_test_text = blank_spans(test_text, inner_unix)
+                for name, name_re in helper_patterns:
+                    if _has_ident_ref(ungated_test_text, name_re, ignore_methods=True):
+                        line_no = masked.count("\n", 0, ts + fn_match.start(1)) + 1
+                        out_errors.append(
+                            f"{rel}:{line_no}: un-gated #[test] fn '{fn_name}' references "
+                            f"#[cfg(unix)] test helper '{name}'; gate it with #[cfg(unix)] or "
+                            f"#[cfg(all(test, unix))]"
+                        )
+
+
+def _arg_passes_handle(arg: str, handle: str) -> bool:
+    if handle not in arg:
+        return False
+    pattern = re.compile(
+        r"^(?:&\s*(?:mut\s+)?)?"
+        + re.escape(handle)
+        + r"(?:\s*\.\s*(?:clone|borrow|borrow_mut)\s*\(\s*\))?$"
+    )
+    return bool(pattern.match(arg))
+
+
+def _is_fn_def_header(src: str, name_start: int) -> bool:
+    return bool(FN_DEF_PREFIX_RE.search(src[max(0, name_start - 32) : name_start]))
+
+
+def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
+    scopes: list[list[_BorrowGuard]] = [[]]
+    active_count = 0
+    n = len(prod)
+    i = 0
+    while i < n:
+        sk = skip_rust_literal(prod, i)
+        if sk > i:
+            i = sk
+            continue
+        ch = prod[i]
+        if prod.startswith("#[", i) or prod.startswith("#![", i):
+            open_idx = i + (2 if prod[i + 1] == "!" else 1)
+            i = find_matching_delimiter(prod, open_idx, "[", "]")
+            continue
+        if ch == "{":
+            scopes.append([])
+            i += 1
+            continue
+        if ch == "}":
+            if len(scopes) > 1:
+                active_count -= len(scopes.pop())
+            i += 1
+            continue
+
+        at_boundary = i == 0 or not (prod[i - 1].isalnum() or prod[i - 1] == "_")
+        if at_boundary and prod.startswith("let", i):
+            m = LET_BORROW_RE.match(prod, i)
+            if m:
+                guard, handle, method = m.group(1), m.group(2), m.group(3)
+                line_no = prod.count("\n", 0, m.start()) + 1
+                scopes[-1].append(_BorrowGuard(guard, handle, method, line_no))
+                active_count += 1
+                i = m.end()
+                continue
+
+        if at_boundary and active_count and (
+            prod.startswith("drop", i)
+            or prod.startswith("std::mem::drop", i)
+            or prod.startswith("core::mem::drop", i)
+        ):
+            dm = DROP_CALL_RE.match(prod, i)
+            if dm and not prod[max(0, i - 16) : i].rstrip().endswith("."):
+                target = dm.group(1)
+                for scope in reversed(scopes):
+                    for idx in range(len(scope) - 1, -1, -1):
+                        if scope[idx].guard == target:
+                            scope.pop(idx)
+                            active_count -= 1
+                            break
+                    else:
+                        continue
+                    break
+                i = dm.end()
+                continue
+
+        if ch == "(" and active_count:
+            win_start = max(0, i - 128)
+            name_m = CALL_NAME_RE.search(prod, win_start, i)
+            if name_m:
+                call_name = name_m.group(1)
+                is_macro = prod[max(0, i - 32) : i].rstrip().endswith("!")
+                if (
+                    not is_macro
+                    and call_name not in NON_CALL_KEYWORDS
+                    and not _is_fn_def_header(prod, name_m.start(1))
+                    and not SAFE_CLONE_CALL_RE.search(prod, max(0, i - 64), i)
+                ):
+                    active_guards: list[_BorrowGuard] = [
+                        g for scope in scopes for g in scope
+                    ]
+                    args = parse_call_args(prod, i)
+                    for _arg_offset, arg_text in args:
+                        for guard in active_guards:
+                            if _arg_passes_handle(arg_text, guard.handle):
+                                call_line = prod.count("\n", 0, i) + 1
+                                out_errors.append(
+                                    f"{rel}:{call_line}: handle '{guard.handle}' passed to "
+                                    f"'{call_name}(...)' while '{guard.guard}' holds "
+                                    f"{guard.handle}.{guard.method}() from line {guard.line}; "
+                                    f"scope the borrow or drop({guard.guard}) before calling"
+                                )
+                                break
+        i += 1
+
+
+def check_ui_refcell_borrow_across_handle(
+    repo_root: pathlib.Path, out_errors: list[str]
+) -> None:
+    """Reject passing a borrowed RefCell handle into a call while its borrow guard is alive."""
+    ui_dir = repo_root / "src" / "ui"
+    if not ui_dir.is_dir():
+        return
+    for path in sorted(ui_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        prod = strip_cfg_test_items(masked)
+        _scan_ui_refcell_source(rel, prod, out_errors)
 
 def _update_delimiter_depths(
     ch: str, brace_depth: int, paren_depth: int, bracket_depth: int

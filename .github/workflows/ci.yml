@@ -40,6 +40,12 @@ jobs:
         run: ./scripts/check --shellcheck
       - name: Lint GitHub Actions workflows
         run: ./scripts/check --actionlint
+      - uses: astral-sh/setup-uv@v5
+      - name: Lint Python scripts
+        run: |
+          uv tool install ruff
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          PATH="$HOME/.local/bin:$PATH" ./scripts/check --ruff
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -59,6 +65,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
+          cache: true
           install: >-
             mingw-w64-ucrt-x86_64-toolchain
             mingw-w64-ucrt-x86_64-pkgconf

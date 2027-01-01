@@ -4,7 +4,6 @@
 //!
 //! Zero `gtk4`, `libc`, or subprocess dependencies (enforced by `scripts/check-guardrails`).
 
-use crate::lick_library::LickInstrument;
 use crate::util::atomic_write_json;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
@@ -56,13 +55,6 @@ impl DetectedInstrument {
             "bass" => Some(Self::Bass),
             "guitar" | "gtr" => Some(Self::Guitar),
             _ => None,
-        }
-    }
-
-    pub const fn to_lick_instrument(self) -> LickInstrument {
-        match self {
-            Self::Bass => LickInstrument::Bass,
-            Self::Guitar => LickInstrument::Guitar,
         }
     }
 }
@@ -922,13 +914,11 @@ pub fn resolve_detected_mix_mode(
     has_track(target).then_some(target)
 }
 
-/// Pure-domain summary of every session parameter to align when a physical instrument commits.
+/// Pure-domain summary of session parameters to align when a physical instrument commits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstrumentSwitchPlan {
-    pub instrument: DetectedInstrument,
     pub next_mix_mode: Option<&'static str>,
     pub next_tuning_midi: Vec<i32>,
-    pub default_lick_instrument: LickInstrument,
 }
 
 pub fn plan_instrument_switch(
@@ -944,10 +934,8 @@ pub fn plan_instrument_switch(
         DetectedInstrument::Guitar => guitar_tuning_midi.to_vec(),
     };
     InstrumentSwitchPlan {
-        instrument,
         next_mix_mode,
         next_tuning_midi,
-        default_lick_instrument: instrument.to_lick_instrument(),
     }
 }
 
@@ -1323,7 +1311,6 @@ mod tests {
         );
         assert_eq!(plan.next_mix_mode, Some("no_guitar"));
         assert_eq!(plan.next_tuning_midi, vec![64, 59, 55, 50, 45, 38]);
-        assert_eq!(plan.default_lick_instrument, LickInstrument::Guitar);
 
         // Full and missing mixes stay untouched.
         assert_eq!(

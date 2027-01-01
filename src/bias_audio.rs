@@ -13,13 +13,18 @@ use serde_json::json;
 
 #[cfg(unix)]
 use crate::audio_io::PipeWireAudioIo;
+#[cfg(windows)]
+use crate::audio_io::PlatformAudioIo;
 #[cfg(test)]
 use crate::audio_io::parse_pactl_sinks_json;
 use crate::audio_io::{
-    AudioSinkControl, InstrumentAudio, InstrumentAudioState, PipeWireGraph, PlatformAudioIo,
-    is_bias_in, is_bias_out1, is_bias_out2, is_reamp_port, resolve_di_input_port,
+    AudioSinkControl, InstrumentAudio, PipeWireGraph, is_bias_in, is_bias_out1, is_bias_out2,
+    is_reamp_port, resolve_di_input_port,
 };
-pub use crate::audio_io::{AudioSinkInfo, is_focusrite_name, short_sink_label};
+pub use crate::audio_io::{
+    AudioSinkInfo, InstrumentAudioState, MAX_INSTRUMENT_PCT, clamp_instrument_pct,
+    is_focusrite_name, short_sink_label,
+};
 #[cfg(unix)]
 use crate::util;
 
@@ -70,21 +75,6 @@ pub fn is_playback_port(port: &str) -> bool {
 
 pub fn sink_name_from_port(port: &str) -> &str {
     port.split_once(':').map(|(node, _)| node).unwrap_or(port)
-}
-
-#[cfg(unix)]
-pub fn query_default_sink() -> Option<String> {
-    PlatformAudioIo::new().query_default_sink()
-}
-
-#[cfg(unix)]
-pub fn list_available_sinks() -> Result<Vec<AudioSinkInfo>, String> {
-    PlatformAudioIo::new().list_sinks()
-}
-
-#[cfg(unix)]
-pub fn set_default_sink(sink_name: &str) -> Result<(), String> {
-    PlatformAudioIo::new().set_default_sink(sink_name)
 }
 
 fn find_sink_pair<'a>(in_ports: &[&'a str], sink_name: &str) -> Option<(&'a str, &'a str)> {
@@ -613,23 +603,6 @@ impl BiasRouteHealer {
     }
 }
 
-pub fn start_bias_audio_route_watcher(
-    override_di_port: Arc<Mutex<String>>,
-    preferred_output_sink: Arc<Mutex<String>>,
-    suppress_unmute: Arc<AtomicBool>,
-    on_status: impl Fn(BiasRouteStatus) + Send + 'static,
-    on_focusrite_hotplug: impl Fn() + Send + 'static,
-) {
-    start_bias_audio_route_watcher_with_adapter(
-        Arc::new(PlatformAudioIo::new()),
-        override_di_port,
-        preferred_output_sink,
-        suppress_unmute,
-        on_status,
-        on_focusrite_hotplug,
-    );
-}
-
 pub fn start_bias_audio_route_watcher_with_adapter(
     backend: Arc<dyn BiasRouteBackend>,
     override_di_port: Arc<Mutex<String>>,
@@ -694,17 +667,6 @@ pub struct BiasRouteWorker {
 }
 
 impl BiasRouteWorker {
-    pub fn new<F>(override_di_port: Arc<Mutex<String>>, on_snapshot: F) -> Self
-    where
-        F: Fn(BiasRouteSnapshot) + Send + 'static,
-    {
-        Self::with_adapter(
-            Arc::new(PlatformAudioIo::new()),
-            override_di_port,
-            on_snapshot,
-        )
-    }
-
     pub fn with_adapter<F>(
         backend: Arc<dyn BiasRouteBackend>,
         override_di_port: Arc<Mutex<String>>,
@@ -842,6 +804,109 @@ impl BiasRouteWorker {
     }
 }
 
+struct PendingInstrumentOps {
+    refresh: bool,
+    set_volume: Option<f64>,
+    set_mute: Option<bool>,
+    known_id: Option<u32>,
+}
+
+#[derive(Clone)]
+pub struct InstrumentAudioWorker {
+    inner: Arc<(Mutex<PendingInstrumentOps>, Condvar)>,
+}
+
+impl InstrumentAudioWorker {
+    pub fn with_adapter<F>(adapter: Arc<dyn InstrumentAudio>, on_state: F) -> Self
+    where
+        F: Fn(InstrumentAudioState) + Send + 'static,
+    {
+        let inner = Arc::new((
+            Mutex::new(PendingInstrumentOps {
+                refresh: false,
+                set_volume: None,
+                set_mute: None,
+                known_id: None,
+            }),
+            Condvar::new(),
+        ));
+        let worker_inner = inner.clone();
+        thread::spawn(move || {
+            let (lock, cvar) = &*worker_inner;
+            loop {
+                let (mut refresh, set_vol, set_mute, mut known_id) = {
+                    let mut p = lock.lock().unwrap();
+                    while !p.refresh && p.set_volume.is_none() && p.set_mute.is_none() {
+                        p = cvar.wait(p).unwrap();
+                    }
+                    let taken = (
+                        p.refresh,
+                        p.set_volume.take(),
+                        p.set_mute.take(),
+                        p.known_id,
+                    );
+                    p.refresh = false;
+                    taken
+                };
+
+                if set_vol.is_some() || set_mute.is_some() {
+                    if known_id.is_none() {
+                        if let InstrumentAudioState::Available { id, .. } =
+                            adapter.query_bias_audio()
+                        {
+                            known_id = Some(id);
+                            lock.lock().unwrap().known_id = Some(id);
+                        } else {
+                            refresh = true;
+                        }
+                    }
+                    if let Some(id) = known_id {
+                        if let Some(muted) = set_mute
+                            && adapter.set_stream_mute(id, muted).is_err()
+                        {
+                            refresh = true;
+                        }
+                        if let Some(pct) = set_vol
+                            && adapter.set_stream_volume(id, pct).is_err()
+                        {
+                            refresh = true;
+                        }
+                    }
+                }
+
+                if refresh {
+                    let st = adapter.query_bias_audio();
+                    let next_id = match st {
+                        InstrumentAudioState::Available { id, .. } => Some(id),
+                        InstrumentAudioState::Unavailable => None,
+                    };
+                    lock.lock().unwrap().known_id = next_id;
+                    on_state(st);
+                }
+            }
+        });
+        Self { inner }
+    }
+
+    pub fn request_refresh(&self) {
+        let (lock, cvar) = &*self.inner;
+        lock.lock().unwrap().refresh = true;
+        cvar.notify_one();
+    }
+
+    pub fn request_set_volume(&self, pct: f64) {
+        let (lock, cvar) = &*self.inner;
+        lock.lock().unwrap().set_volume = Some(clamp_instrument_pct(pct));
+        cvar.notify_one();
+    }
+
+    pub fn request_set_mute(&self, muted: bool) {
+        let (lock, cvar) = &*self.inner;
+        lock.lock().unwrap().set_mute = Some(muted);
+        cvar.notify_one();
+    }
+}
+
 #[cfg(unix)]
 pub fn forward_bias_output_change(sink: &str) -> bool {
     let sock_path = util::ctl_sock_path();
@@ -961,7 +1026,7 @@ pub fn cmd_audio(args: &[String]) -> i32 {
             0
         }
         "list" => {
-            let sinks = match list_available_sinks() {
+            let sinks = match graph.list_sinks() {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -1006,13 +1071,13 @@ pub fn cmd_audio(args: &[String]) -> i32 {
             }
         },
         "focusrite" | "restore" => {
-            let sinks = list_available_sinks().unwrap_or_default();
+            let sinks = graph.list_sinks().unwrap_or_default();
             let focusrite_sink = sinks
                 .iter()
                 .find(|s| s.is_focusrite)
                 .map(|s| s.name.clone());
             let prefs = crate::prefs::load_prefs(&util::state_file_path());
-            let default_sink = query_default_sink();
+            let default_sink = graph.query_default_sink();
             let status = match query_bias_route_status(&graph) {
                 Ok(s) => s,
                 Err(e) => {
@@ -1022,7 +1087,7 @@ pub fn cmd_audio(args: &[String]) -> i32 {
             };
             if !status.bias_running {
                 if !bias_only && let Some(ref fsink) = focusrite_sink {
-                    let _ = set_default_sink(fsink);
+                    let _ = graph.set_default_sink(fsink);
                 }
                 let _ = forward_bias_output_change("");
                 if !quiet {
@@ -1071,7 +1136,7 @@ pub fn cmd_audio(args: &[String]) -> i32 {
                 eprintln!("error: usage: maple audio switch <sink-query> [--bias-only]");
                 return 2;
             }
-            let sinks = match list_available_sinks() {
+            let sinks = match graph.list_sinks() {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -1088,7 +1153,7 @@ pub fn cmd_audio(args: &[String]) -> i32 {
                 return 1;
             };
             let prefs = crate::prefs::load_prefs(&util::state_file_path());
-            let default_sink = query_default_sink();
+            let default_sink = graph.query_default_sink();
             let target_pref = if matched.is_focusrite {
                 ""
             } else {
@@ -1587,5 +1652,177 @@ mod tests {
         // Subsequent poll stays false (edge-triggered).
         let o3 = healer.poll_once(&graph, "", "", None);
         assert!(!o3.focusrite_hotplugged);
+    }
+
+    struct GatedInstrumentAudio {
+        inner: FakeAudioIo,
+        gate_next_query: AtomicBool,
+        entered_tx: std::sync::mpsc::Sender<()>,
+        release_rx: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl InstrumentAudio for GatedInstrumentAudio {
+        fn query_bias_audio(&self) -> InstrumentAudioState {
+            if self.gate_next_query.swap(false, Ordering::AcqRel) {
+                let _ = self.entered_tx.send(());
+                let _ = self.release_rx.lock().unwrap().recv();
+            }
+            self.inner.query_bias_audio()
+        }
+
+        fn set_stream_volume(&self, id: u32, pct: f64) -> Result<(), String> {
+            self.inner.set_stream_volume(id, pct)
+        }
+
+        fn set_stream_mute(&self, id: u32, muted: bool) -> Result<(), String> {
+            self.inner.set_stream_mute(id, muted)
+        }
+    }
+
+    fn wait_until(mut cond: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if cond() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for condition");
+    }
+
+    #[test]
+    fn worker_discovers_stream_id_and_applies_mute_and_volume() {
+        let fake = FakeAudioIo::ready_bias();
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 77,
+            volume: crate::audio_io::InstrumentVolume {
+                percent: 100.0,
+                muted: false,
+            },
+        });
+        let worker = InstrumentAudioWorker::with_adapter(Arc::new(fake.clone()), |_| {});
+
+        worker.request_set_mute(true);
+        worker.request_set_volume(120.0);
+
+        wait_until(|| {
+            fake.mute_calls() == vec![(77, true)] && fake.volume_calls() == vec![(77, 120.0)]
+        });
+        assert_eq!(fake.query_bias_audio_calls(), 1);
+    }
+
+    #[test]
+    fn worker_coalesces_rapid_volume_and_mute_requests_to_latest_value() {
+        let fake = FakeAudioIo::ready_bias();
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 42,
+            volume: crate::audio_io::InstrumentVolume {
+                percent: 80.0,
+                muted: false,
+            },
+        });
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let gated = Arc::new(GatedInstrumentAudio {
+            inner: fake.clone(),
+            gate_next_query: AtomicBool::new(true),
+            entered_tx,
+            release_rx: Mutex::new(release_rx),
+        });
+        let (state_tx, state_rx) = std::sync::mpsc::channel();
+        let worker = InstrumentAudioWorker::with_adapter(gated, move |st| {
+            let _ = state_tx.send(st);
+        });
+
+        // Hold worker inside an initial refresh so subsequent requests coalesce in PendingInstrumentOps.
+        worker.request_refresh();
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker entered gated refresh");
+
+        worker.request_set_volume(25.0);
+        worker.request_set_volume(60.0);
+        worker.request_set_volume(175.0); // clamped to MAX_INSTRUMENT_PCT (150.0)
+        worker.request_set_mute(true);
+        worker.request_set_mute(false);
+
+        release_tx.send(()).unwrap();
+        let _ = state_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("initial refresh state");
+
+        wait_until(|| fake.volume_calls().len() == 1 && fake.mute_calls().len() == 1);
+        assert_eq!(fake.volume_calls(), vec![(42, 150.0)]);
+        assert_eq!(fake.mute_calls(), vec![(42, false)]);
+    }
+
+    #[test]
+    fn worker_refreshes_on_error_and_retries_against_new_stream_id() {
+        let fake = FakeAudioIo::ready_bias();
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 10,
+            volume: crate::audio_io::InstrumentVolume {
+                percent: 90.0,
+                muted: false,
+            },
+        });
+        let (state_tx, state_rx) = std::sync::mpsc::channel();
+        let worker = InstrumentAudioWorker::with_adapter(Arc::new(fake.clone()), move |st| {
+            let _ = state_tx.send(st);
+        });
+
+        worker.request_refresh();
+        assert_eq!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstrumentAudioState::Available {
+                id: 10,
+                volume: crate::audio_io::InstrumentVolume {
+                    percent: 90.0,
+                    muted: false
+                }
+            }
+        );
+
+        // Simulate BIAS FX 2 restarting with stream id 99 while worker still caches 10.
+        fake.set_bias_audio_state(InstrumentAudioState::Available {
+            id: 99,
+            volume: crate::audio_io::InstrumentVolume {
+                percent: 100.0,
+                muted: false,
+            },
+        });
+        fake.fail_next_set_volume("stream 10 stale");
+        worker.request_set_volume(75.0);
+
+        assert_eq!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstrumentAudioState::Available {
+                id: 99,
+                volume: crate::audio_io::InstrumentVolume {
+                    percent: 100.0,
+                    muted: false
+                }
+            }
+        );
+
+        // Next volume change uses refreshed id 99 and succeeds.
+        worker.request_set_volume(75.0);
+        wait_until(|| fake.volume_calls() == vec![(10, 75.0), (99, 75.0)]);
+    }
+
+    #[test]
+    fn worker_reports_unavailable_when_bias_missing_on_mute() {
+        let fake = FakeAudioIo::new(BiasPortStatus::Unavailable);
+        let (state_tx, state_rx) = std::sync::mpsc::channel();
+        let worker = InstrumentAudioWorker::with_adapter(Arc::new(fake.clone()), move |st| {
+            let _ = state_tx.send(st);
+        });
+
+        worker.request_set_mute(true);
+        assert_eq!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstrumentAudioState::Unavailable
+        );
+        assert!(fake.mute_calls().is_empty());
     }
 }

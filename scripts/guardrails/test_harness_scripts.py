@@ -1,9 +1,10 @@
-"""Subprocess tests for scripts/check, scripts/capture-ui, and .githooks/pre-commit."""
+"""Subprocess tests for scripts/check, scripts/capture-ui, and .githooks/."""
 
 from __future__ import annotations
 
 import os
 import pathlib
+import shlex
 import shutil
 import unittest
 
@@ -44,6 +45,7 @@ exit 0
         )
         write_file(self.cargo_stub_bin / "shellcheck", "#!/usr/bin/env bash\nexit 0\n", executable=True)
         write_file(self.cargo_stub_bin / "actionlint", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(self.cargo_stub_bin / "ruff", "#!/usr/bin/env bash\nexit 0\n", executable=True)
         self.no_venv_home = self.tmpdir / "no-venv-home"
         self.no_venv_home.mkdir()
 
@@ -305,12 +307,15 @@ exit 0
             sc_args_file.read_text(encoding="utf-8").splitlines(),
             [
                 "-x",
+                "-S",
+                "warning",
                 "scripts/check",
                 "scripts/capture-ui",
                 "scripts/cargo-env.sh",
                 "scripts/check-guardrails",
                 "scripts/test-guardrails",
                 ".githooks/pre-commit",
+                ".githooks/pre-push",
             ],
         )
 
@@ -421,8 +426,11 @@ exit 0
             write_file(
                 target,
                 f"""#!/usr/bin/env bash
-if [[ "${{1:-}}" == "-c" ]]; then
+if [[ "${{1:-}}" == "-c" && $# -eq 2 ]]; then
   exit 0
+fi
+if [[ "${{1:-}}" == "-c" && $# -gt 2 ]]; then
+  shift 2
 fi
 printf '%s|%s|%s\\n' '{tag}' "${{PYTHONPATH:-}}" "$*" >>"$STEMS_LOG"
 if [[ "${{STEMS_FAIL_DISCOVER:-0}}" == "1" && "${{*}}" == *"discover"* ]]; then
@@ -442,21 +450,21 @@ exit 0
             run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(stems_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|discover -s stems -p test_*.py -v")
 
         stems_log.write_text("", encoding="utf-8")
         self.assertEqual(
             run_cmd([CHECK_SCRIPT, "--stems-test", "test_dsp.TestResampleArray"], env=base_env(HOME=str(stems_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest -v test_dsp.TestResampleArray")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-v test_dsp.TestResampleArray")
 
         stems_log.write_text("", encoding="utf-8")
         self.assertEqual(
             run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(self.no_venv_home), STEMS_LOG=str(stems_log), PATH=f"{stems_py_bin}:{self.empty_bin}")).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|discover -s stems -p test_*.py -v")
 
         miss_py = run_cmd([CHECK_SCRIPT, "--stems-test"], env=base_env(HOME=str(self.no_venv_home), PATH=str(self.empty_bin)))
         self.assertNotEqual(miss_py.returncode, 0)
@@ -480,14 +488,14 @@ exit 0
             run_cmd([check_repo / "scripts/check"], env={**common_env, "HOME": str(stems_home), "PATH": f"{self.cargo_stub_bin}:{stems_py_bin}:{self.empty_bin}"}).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "venv|stems|discover -s stems -p test_*.py -v")
 
         stems_log.write_text("", encoding="utf-8")
         self.assertEqual(
             run_cmd([check_repo / "scripts/check"], env={**common_env, "HOME": str(self.no_venv_home), "PATH": f"{self.cargo_stub_bin}:{stems_py_bin}:{self.empty_bin}"}).returncode,
             0,
         )
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest discover -s stems -p test_*.py -v")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|discover -s stems -p test_*.py -v")
 
         fail_disc = run_cmd(
             [check_repo / "scripts/check"],
@@ -502,9 +510,12 @@ exit 0
         write_file(
             missing_deps_bin / "python3",
             """#!/usr/bin/env bash
-if [[ "${1:-}" == "-c" ]]; then
+if [[ "${1:-}" == "-c" && $# -eq 2 ]]; then
   printf 'scipy, soundfile\\n'
   exit 1
+fi
+if [[ "${1:-}" == "-c" && $# -gt 2 ]]; then
+  shift 2
 fi
 printf 'sys|%s|%s\\n' "${PYTHONPATH:-}" "$*" >>"$STEMS_LOG"
 if [[ "${STEMS_FAIL_STDLIB:-0}" == "1" ]]; then
@@ -525,7 +536,7 @@ exit 0
         self.assertEqual(local_warn.returncode, 0, local_warn.stdout + local_warn.stderr)
         self.assertIn("warning:", local_warn.stdout + local_warn.stderr)
         self.assertIn("scipy, soundfile", local_warn.stdout + local_warn.stderr)
-        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-m unittest -v test_separate_song")
+        self.assertEqual(stems_log.read_text(encoding="utf-8").strip(), "sys|stems|-v test_separate_song")
         self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8"))
 
         stdlib_fail = run_cmd(
@@ -584,6 +595,104 @@ exit 0
         self.assertNotEqual(ci_no_py.returncode, 0)
         self.assertIn("python3", ci_no_py.stderr + ci_no_py.stdout)
         self.assertIn("CI", ci_no_py.stderr + ci_no_py.stdout)
+
+    def test_stems_zero_torch_blocker(self) -> None:
+        real_py = shutil.which("python3")
+        self.assertIsNotNone(real_py)
+        real_py_bin = self.tmpdir / "zero-torch-py-bin"
+        write_file(real_py_bin / "python3", '#!/usr/bin/env bash\nexec "$REAL_PY" "$@"\n', executable=True)
+
+        fake_deps = self.tmpdir / "zero-torch-deps"
+        for mod in ("numpy", "scipy", "soundfile"):
+            write_file(fake_deps / f"{mod}.py", "OK = True\n")
+        write_file(fake_deps / "torch" / "__init__.py", "INSTALLED = True\n")
+        write_file(fake_deps / "torch" / "nn.py", "SUBMODULE = True\n")
+
+        check_repo = self._make_stub_check_repo("check-zero-torch-run")
+        write_file(
+            check_repo / "stems" / "test_unmocked_torch.py",
+            """import unittest
+import torch
+
+class TestUnmockedTorch(unittest.TestCase):
+    def test_import_torch(self):
+        self.assertTrue(torch.INSTALLED)
+""",
+        )
+        write_file(
+            check_repo / "stems" / "test_unmocked_torch_sub.py",
+            """import unittest
+import torch.nn
+
+class TestUnmockedTorchSub(unittest.TestCase):
+    def test_import_torch_sub(self):
+        self.assertTrue(torch.nn.SUBMODULE)
+""",
+        )
+        write_file(
+            check_repo / "stems" / "test_safe_torch.py",
+            """import sys
+import types
+import unittest
+from unittest import mock
+
+class TestSafeTorch(unittest.TestCase):
+    def test_torch_import_raises_module_not_found(self):
+        with self.assertRaises(ModuleNotFoundError):
+            import torch  # noqa: F401
+        with self.assertRaises(ModuleNotFoundError):
+            import torch.nn  # noqa: F401
+
+    def test_mocked_torch_in_sys_modules_works(self):
+        fake = types.SimpleNamespace(marker="mocked")
+        with mock.patch.dict(sys.modules, {"torch": fake}):
+            import torch
+            self.assertEqual(torch.marker, "mocked")
+
+    def test_scipy_style_sys_modules_check_does_not_crash(self):
+        # scipy's array_api_compat inspects sys.modules["torch"] and breaks if None is stored there.
+        if "torch" in sys.modules:
+            self.assertIsNotNone(sys.modules["torch"])
+        mod = sys.modules.get("torch")
+        self.assertIsNone(mod)
+""",
+        )
+
+        env = base_env(
+            "CI",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            HOME=str(self.no_venv_home),
+            DISPLAY=":0",
+            REAL_PY=str(real_py),
+            PYTHONPATH=str(fake_deps),
+            PATH=f"{self.cargo_stub_bin}:{real_py_bin}:{self.empty_bin}",
+        )
+
+        # --stems-test blocks import torch and import torch.nn
+        for target in ("test_unmocked_torch", "test_unmocked_torch_sub"):
+            with self.subTest(mode="--stems-test", target=target):
+                proc = run_cmd([check_repo / "scripts/check", "--stems-test", target], env=env)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("ModuleNotFoundError", proc.stdout + proc.stderr)
+
+        # --stems-test passes when torch is caught, mocked, or inspected via sys.modules.get
+        safe_proc = run_cmd([check_repo / "scripts/check", "--stems-test", "test_safe_torch"], env=env)
+        self.assertEqual(safe_proc.returncode, 0, safe_proc.stdout + safe_proc.stderr)
+
+        # Full default scripts/check run also blocks unmocked torch imports
+        full_fail = run_cmd([check_repo / "scripts/check"], env=env)
+        self.assertNotEqual(full_fail.returncode, 0, full_fail.stdout + full_fail.stderr)
+        self.assertIn("ModuleNotFoundError", full_fail.stdout + full_fail.stderr)
+
+        # Removing unmocked torch tests lets full default scripts/check pass with safe test
+        (check_repo / "stems" / "test_unmocked_torch.py").unlink()
+        (check_repo / "stems" / "test_unmocked_torch_sub.py").unlink()
+        full_ok = run_cmd([check_repo / "scripts/check"], env=env)
+        self.assertEqual(full_ok.returncode, 0, full_ok.stdout + full_ok.stderr)
 
     def test_pre_commit_hook(self) -> None:
         precommit_src = REPO_ROOT / ".githooks/pre-commit"
@@ -725,6 +834,217 @@ exit 0
                 fail = run_cmd([fast_repo / "scripts/check", "--fast"], env={**env, flag: "1"})
                 self.assertNotEqual(fail.returncode, 0)
                 self.assertIn(needle, fail.stderr + fail.stdout)
+
+    def _init_pre_push_repo(self, name: str) -> tuple[pathlib.Path, pathlib.Path, dict[str, str]]:
+        repo = self.tmpdir / name
+        (repo / "scripts").mkdir(parents=True)
+        (repo / ".githooks").mkdir(parents=True)
+        shutil.copy2(CHECK_SCRIPT, repo / "scripts/check")
+        shutil.copy2(CARGO_ENV_SCRIPT, repo / "scripts/cargo-env.sh")
+        shutil.copy2(REPO_ROOT / ".githooks/pre-push", repo / ".githooks/pre-push")
+        (repo / "scripts/check").chmod(0o755)
+        (repo / ".githooks/pre-push").chmod(0o755)
+        write_file(repo / "scripts/check-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(repo / "scripts/test-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(repo / "README.md", "initial\n")
+
+        run_cmd(["git", "-C", repo, "init", "-q", "-b", "main"])
+        run_cmd(["git", "-C", repo, "config", "user.email", "test@example.com"])
+        run_cmd(["git", "-C", repo, "config", "user.name", "Test"])
+        run_cmd(["git", "-C", repo, "add", "."])
+        run_cmd(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        py_ok_bin = self.tmpdir / f"{name}-py-ok-bin"
+        write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        git_path = shutil.which("git")
+        self.assertIsNotNone(git_path)
+        (py_ok_bin / "git").symlink_to(git_path)
+        cargo_log = self.tmpdir / f"{name}-cargo.log"
+        cargo_log.write_text("", encoding="utf-8")
+        env = base_env(
+            "CI",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            HOME=str(self.no_venv_home),
+            DISPLAY=":0",
+            CARGO_LOG=str(cargo_log),
+            PATH=f"{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}",
+        )
+        return repo, cargo_log, env
+
+    def _stamp_path(self, repo: pathlib.Path) -> pathlib.Path:
+        raw = run_cmd(["git", "-C", repo, "rev-parse", "--git-path", "maple-verified-tree"]).stdout.strip()
+        p = pathlib.Path(raw)
+        return p if p.is_absolute() else repo / p
+
+    def _rev(self, repo: pathlib.Path, spec: str) -> str:
+        return run_cmd(["git", "-C", repo, "rev-parse", spec]).stdout.strip()
+
+    def test_pre_push_verified_tree_cache_and_isolation(self) -> None:
+        pre_push_src = REPO_ROOT / ".githooks/pre-push"
+        self.assertTrue(os.access(pre_push_src, os.X_OK), ".githooks/pre-push must be executable")
+
+        repo, cargo_log, env = self._init_pre_push_repo("prepush-cache")
+        stamp = self._stamp_path(repo)
+        head_a = self._rev(repo, "HEAD")
+        tree_a = self._rev(repo, "HEAD^{tree}")
+
+        # 1. Partial modes must NOT write the stamp.
+        for args in (["--check"], ["--fast"], ["--test", "foo"], ["--stems-test"], ["--shellcheck"]):
+            with self.subTest(partial_args=args):
+                proc = run_cmd([repo / "scripts/check", *args], env=env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertFalse(stamp.exists(), f"{args} must not write verified-tree stamp")
+
+        # 2. Full clean check writes the tree stamp.
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / "scripts/check"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertTrue(stamp.exists(), "full clean check must write verified-tree stamp")
+        self.assertEqual(stamp.read_text(encoding="utf-8").strip(), tree_a)
+
+        # 3. Pre-push of that exact verified clean ref skips running scripts/check.
+        cargo_log.write_text("", encoding="utf-8")
+        push_line = f"refs/heads/main {head_a} refs/heads/main {'0' * 40}\n"
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_line)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8"), "")
+
+        # 4. Pre-push with empty stdin checks HEAD^{tree} and skips when matching stamp.
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input="")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8"), "")
+
+        # 5. Multi-ref push containing a delete ref (all-zero local SHA) alongside verified ref still skips.
+        cargo_log.write_text("", encoding="utf-8")
+        multi_delete = (
+            f"refs/heads/main {head_a} refs/heads/main {'0' * 40}\n"
+            f"(delete) {'0' * 40} refs/heads/old {head_a}\n"
+        )
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=multi_delete)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8"), "")
+
+        # 6. Dirty working tree forces pre-push to run full check, and full check on dirty tree does not overwrite stamp.
+        stamp.unlink()
+        write_file(repo / "README.md", "dirty\n")
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_line)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertFalse(stamp.exists(), "dirty check run must not write verified-tree stamp")
+
+        # Re-establish stamp on clean tree_a, then make working tree dirty again and confirm pre-push still runs.
+        write_file(repo / "README.md", "initial\n")
+        proc = run_cmd([repo / "scripts/check"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(stamp.exists())
+        write_file(repo / "README.md", "dirty-again\n")
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_line)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+
+        # 7. New commit with a different tree forces pre-push to run full check.
+        write_file(repo / "README.md", "second\n")
+        run_cmd(["git", "-C", repo, "add", "README.md"])
+        run_cmd(["git", "-C", repo, "commit", "-q", "-m", "second"])
+        head_b = self._rev(repo, "HEAD")
+        tree_b = self._rev(repo, "HEAD^{tree}")
+        self.assertNotEqual(tree_a, tree_b)
+
+        cargo_log.write_text("", encoding="utf-8")
+        push_b = f"refs/heads/main {head_b} refs/heads/main {head_a}\n"
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_b)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(stamp.read_text(encoding="utf-8").strip(), tree_b)
+
+        # 8. Multi-ref push where one ref is verified (tree_b) and another is unverified (tree_a) must run full check.
+        cargo_log.write_text("", encoding="utf-8")
+        mixed_push = (
+            f"refs/heads/main {head_b} refs/heads/main {head_a}\n"
+            f"refs/heads/other {head_a} refs/heads/other {'0' * 40}\n"
+        )
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=mixed_push)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+
+        # 9. Linked-worktree isolation: stamp in main worktree never skips pre-push in sibling worktree.
+        linked = self.tmpdir / "prepush-cache-linked"
+        run_cmd(["git", "-C", repo, "worktree", "add", "-q", "-b", "sibling", linked, head_b])
+        linked_stamp = self._stamp_path(linked)
+        self.assertNotEqual(stamp, linked_stamp)
+        self.assertFalse(linked_stamp.exists())
+
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([linked / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=linked, env=env, input=push_b)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(linked_stamp.read_text(encoding="utf-8").strip(), tree_b)
+
+    def test_test_guardrails_filter_args(self) -> None:
+        script = REPO_ROOT / "scripts/test-guardrails"
+
+        # Short module name auto-prefixed with guardrails.
+        proc = run_cmd([script, "test_repo_checks.TestRepoChecks.test_list_pure_domain_modules_is_deterministic"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 1 test", proc.stderr)
+
+        # Fully qualified guardrails.* name works directly.
+        proc = run_cmd([script, "guardrails.test_repo_checks.TestRepoChecks.test_list_pure_domain_modules_is_deterministic"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 1 test", proc.stderr)
+
+        # -k flag passes through to unittest discover.
+        proc = run_cmd([script, "-k", "test_list_pure_domain_modules_is_deterministic"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 1 test", proc.stderr)
+
+    def test_ruff_flag_and_missing_behavior(self) -> None:
+        ruff_log = self.tmpdir / "ruff.log"
+        ruff_bin = self.tmpdir / "ruff-stub"
+        ruff_stub = ruff_bin / "ruff"
+        write_file(
+            ruff_stub,
+            f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> {shlex.quote(str(ruff_log))}
+exit 0
+""",
+            executable=True,
+        )
+        # 1. --ruff invokes ruff with scripts/guardrails stems.
+        ruff_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--ruff"],
+            env=base_env("CI", PATH=f"{ruff_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        logged = ruff_log.read_text(encoding="utf-8").strip()
+        self.assertIn("check", logged)
+        self.assertIn("scripts/guardrails", logged)
+        self.assertIn("stems", logged)
+
+        # 2. Missing ruff warns locally and exits 0.
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--ruff"],
+            env=base_env("CI", PATH=str(self.empty_bin)),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("warning: ruff not installed", proc.stderr)
+
+        # 3. Missing ruff fails in CI.
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--ruff"],
+            env=base_env(CI="true", PATH=str(self.empty_bin)),
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("error: ruff is required in CI", proc.stderr)
 
 
 if __name__ == "__main__":

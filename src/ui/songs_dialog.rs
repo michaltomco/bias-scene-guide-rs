@@ -60,7 +60,7 @@ pub(super) fn refresh_songs_dialog_tabs(a: &App) {
     sync_songs_dialog_tab_visibility(a);
 }
 
-fn sync_songs_sheet_bounds(a: &App) {
+pub(super) fn sync_songs_sheet_bounds(a: &App) {
     let Some(sheet) = a.shell.as_ref().map(|_s| &_s.drawers.songs.sheet) else {
         return;
     };
@@ -99,7 +99,7 @@ pub(super) fn pop_songs_sheet_view(app: &Rc<RefCell<App>>) -> bool {
     popped
 }
 
-fn clear_songs_sheet_views(a: &App) {
+pub(super) fn clear_songs_sheet_views(a: &App) {
     if let Some(sheet) = a.shell.as_ref().map(|_s| &_s.drawers.songs.sheet) {
         while sheet.pop_view() {}
         sheet.set_footer_visible(true);
@@ -107,12 +107,10 @@ fn clear_songs_sheet_views(a: &App) {
 }
 
 pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
-    if open && app.borrow().rec_running() {
-        return;
-    }
     if open {
-        close_other_toolbar_dropdowns(app, None);
-        close_tab_popups(app);
+        if app.borrow().rec_running() {
+            return;
+        }
         let tab = app.borrow().songs_tab;
         sync_songs_dialog_tab_visibility(&app.borrow());
         match tab {
@@ -120,11 +118,6 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
             SongsDialogTab::Parts => rebuild_parts_rows(app),
             SongsDialogTab::Playlists => rebuild_playlists_tab(app),
         }
-    } else {
-        let mut a = app.borrow_mut();
-        clear_songs_sheet_views(&a);
-        a.songs_expand = None;
-        a.repertoire.on_overlay_closed();
     }
     let plan = {
         let mut a = app.borrow_mut();
@@ -135,21 +128,7 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
             a.dropdowns.close_overlay(OverlayId::Songs)
         }
     };
-    let a = app.borrow();
-    if let Some(host) = a.shell.as_ref().map(|_s| &_s.header.sheet_host) {
-        host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
-    }
-    if open {
-        refresh_songs_add_btn(&a);
-        reposition_songs_drawer(&a);
-        sync_songs_sheet_bounds(&a);
-    }
-    if let Some(drawer) = a.shell.as_ref().map(|_s| _s.drawers.songs.drawer.clone()) {
-        drawer.set_visible(open);
-    }
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
-        kit::set_state(btn, kit::UiState::Open, open);
-    }
+    execute_dropdown_plan(app, plan);
 }
 
 pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
@@ -1126,21 +1105,20 @@ pub(super) fn open_preset_set_dialog(
     open_copy_picker: bool,
 ) {
     // Ensure Songs Drawer is open on Catalog with this Song expanded so popping returns straight to it.
-    {
+    let open_plan = {
         let mut a = app.borrow_mut();
         a.songs_tab = SongsDialogTab::Catalog;
         a.songs_expand = Some(slug.to_string());
         sync_songs_dialog_tab_visibility(&a);
         if !a.dropdowns.is_open(OverlayId::Songs) {
             let ctx = dropdown_context(&a);
-            let _ = a.dropdowns.open_overlay(OverlayId::Songs, ctx);
-            if let Some(drawer) = a.shell.as_ref().map(|_s| &_s.drawers.songs.drawer) {
-                drawer.set_visible(true);
-            }
-            if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
-                kit::set_state(btn, kit::UiState::Open, true);
-            }
+            Some(a.dropdowns.open_overlay(OverlayId::Songs, ctx))
+        } else {
+            None
         }
+    };
+    if let Some(plan) = open_plan {
+        execute_dropdown_plan(app, plan);
     }
 
     let (sheet_opt, proj, all_presets, ctx) = {

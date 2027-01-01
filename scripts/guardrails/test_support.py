@@ -64,11 +64,13 @@ def run_cmd(
     *,
     env: dict[str, str] | None = None,
     cwd: pathlib.Path | None = None,
+    input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(a) for a in args],
         env=env,
         cwd=str(cwd) if cwd is not None else None,
+        input=input,
         text=True,
         capture_output=True,
         check=False,
@@ -112,7 +114,7 @@ class TempRepoTestCase(unittest.TestCase):
 
     def assert_checks_pass(self, repo_root: pathlib.Path) -> None:
         errors = run_all_checks(repo_root)
-        self.assertEqual(errors, [], f"expected zero guardrail errors, got:\n" + "\n".join(errors))
+        self.assertEqual(errors, [], "expected zero guardrail errors, got:\n" + "\n".join(errors))
 
     def assert_checks_fail(self, repo_root: pathlib.Path, *needles: str) -> str:
         errors = run_all_checks(repo_root)

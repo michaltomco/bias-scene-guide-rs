@@ -144,8 +144,6 @@ class TestMsstRunnerHardening(unittest.TestCase):
             device=lambda s: types.SimpleNamespace(type="cpu"),
         )
 
-        audio = np.zeros((480, 2), dtype=np.float32)
-
         with (
             mock.patch.object(msst_runner, "torch", fake_torch),
             mock.patch.dict(
@@ -165,6 +163,7 @@ class TestMsstRunnerHardening(unittest.TestCase):
                     instruments=list(orig_instruments),
                 )
             )
+            audio = np.zeros((480, 2), dtype=np.float32)
             out = runner.separate_array(audio, keep_stems={"guitar"})
 
         self.assertIsInstance(captured["model"], msst_runner._SelectStemsWrapper)

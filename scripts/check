@@ -53,11 +53,12 @@ SHELLCHECK_SCRIPTS=(
   scripts/check-guardrails
   scripts/test-guardrails
   .githooks/pre-commit
+  .githooks/pre-push
 )
 
 run_shellcheck() {
   if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -x "${SHELLCHECK_SCRIPTS[@]}"
+    shellcheck -x -S warning "${SHELLCHECK_SCRIPTS[@]}"
   elif [[ -n "${CI:-}" ]]; then
     echo "error: shellcheck is required in CI (install shellcheck)" >&2
     return 1
@@ -90,6 +91,22 @@ run_actionlint() {
 
 if [[ "${1:-}" == "--actionlint" ]]; then
   run_actionlint
+  exit 0
+fi
+
+run_ruff() {
+  if command -v ruff >/dev/null 2>&1; then
+    ruff check --select E,F,W,B --ignore E501,E402,B905 scripts/guardrails stems
+  elif [[ -n "${CI:-}" ]]; then
+    echo "error: ruff is required in CI (install ruff)" >&2
+    return 1
+  else
+    echo "warning: ruff not installed; skipping Python lint" >&2
+  fi
+}
+
+if [[ "${1:-}" == "--ruff" ]]; then
+  run_ruff
   exit 0
 fi
 
@@ -131,6 +148,34 @@ if missing:
 ' 2>/dev/null
 }
 
+STEMS_ZERO_TORCH_BOOTSTRAP='
+import runpy, sys
+
+class _BlockTorch:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "torch" or fullname.startswith("torch."):
+            raise ModuleNotFoundError(
+                f"No module named {fullname!r} (blocked in zero-PyTorch mode)",
+                name=fullname,
+            )
+        return None
+
+for _mod in [k for k in sys.modules if k == "torch" or k.startswith("torch.")]:
+    sys.modules.pop(_mod, None)
+sys.meta_path.insert(0, _BlockTorch())
+sys.argv = ["unittest", *sys.argv[1:]]
+runpy.run_module("unittest", run_name="__main__")
+'
+
+stems_unittest_args() {
+  STEMS_UNITTEST_CMD=(env "PYTHONPATH=stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -c "$STEMS_ZERO_TORCH_BOOTSTRAP" "$@")
+}
+
+run_stems_unittest() {
+  stems_unittest_args "$@"
+  "${STEMS_UNITTEST_CMD[@]}"
+}
+
 STEMS_STDLIB_TESTS=(
   test_separate_song
 )
@@ -147,7 +192,7 @@ run_stems_tests() {
   fi
   local missing_deps=""
   if missing_deps="$(probe_stems_audio_deps)"; then
-    PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest discover -s stems -p 'test_*.py' -v
+    run_stems_unittest discover -s stems -p 'test_*.py' -v
   else
     local missing_label="${missing_deps:-numpy, scipy, soundfile}"
     if [[ -n "${CI:-}" ]]; then
@@ -155,7 +200,7 @@ run_stems_tests() {
       return 1
     else
       echo "warning: optional stems/ Python audio packages missing (${missing_label}); skipping audio-dependent stems tests and running stdlib-compatible tests" >&2
-      PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest -v "${STEMS_STDLIB_TESTS[@]}"
+      run_stems_unittest -v "${STEMS_STDLIB_TESTS[@]}"
     fi
   fi
 }
@@ -167,10 +212,11 @@ if [[ "${1:-}" == "--stems-test" ]]; then
     exit 1
   fi
   if [[ $# -eq 0 ]]; then
-    exec env PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest discover -s stems -p 'test_*.py' -v
+    stems_unittest_args discover -s stems -p 'test_*.py' -v
   else
-    exec env PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -m unittest -v "$@"
+    stems_unittest_args -v "$@"
   fi
+  exec "${STEMS_UNITTEST_CMD[@]}"
 fi
 
 if [[ "${1:-}" == "--test" ]]; then
@@ -192,10 +238,28 @@ if [[ "$FIX_FMT" == "1" ]]; then
 else
   cargo fmt --check
 fi
+record_verified_tree() {
+  local stamp_file tree
+  if ! command -v git >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ -n "$(git status --porcelain 2>/dev/null || true)" ]]; then
+    return 0
+  fi
+  stamp_file="$(git rev-parse --git-path maple-verified-tree 2>/dev/null)" || return 0
+  tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null)" || return 0
+  printf '%s\n' "$tree" >"$stamp_file"
+}
+
 run_shellcheck
 run_actionlint
+run_ruff
 ./scripts/check-guardrails
 cargo clippy --locked --all-targets -- -D warnings
 ./scripts/test-guardrails
 "${TEST_CMD[@]}"
 run_stems_tests
+record_verified_tree

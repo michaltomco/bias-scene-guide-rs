@@ -1598,6 +1598,7 @@ mod tests {
     #[cfg(unix)]
     use crate::gp_parser;
     use crate::gp_parser::{TabMeasure, TabPart};
+    use crate::util::wait_until;
 
     #[test]
     fn test_fallback_bpm_schedule() {
@@ -2282,17 +2283,6 @@ mod tests {
             assert!(((e1 - s1) - chunk_s * speed).abs() < 1e-6);
             assert!((rate - speed).abs() < 1e-4);
         }
-    }
-
-    fn wait_until(timeout: std::time::Duration, mut cond: impl FnMut() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
-        while std::time::Instant::now() < deadline {
-            if cond() {
-                return true;
-            }
-            thread::sleep(std::time::Duration::from_millis(5));
-        }
-        cond()
     }
 
     fn peak_abs_range(stereo: &[f32], start_frame: usize, end_frame: usize) -> f32 {

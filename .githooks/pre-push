@@ -1,3 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec "$(git rev-parse --show-toplevel)/scripts/check"
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+stamp_file="$(git rev-parse --git-path maple-verified-tree)"
+
+can_skip_check() {
+  local stamp tree local_ref local_sha
+  local saw_ref=0
+
+  if [[ -n "$(git status --porcelain)" ]]; then
+    return 1
+  fi
+  if [[ ! -f "$stamp_file" ]]; then
+    return 1
+  fi
+  stamp="$(<"$stamp_file")"
+  if [[ -z "$stamp" ]]; then
+    return 1
+  fi
+
+  while read -r local_ref local_sha _ || [[ -n "${local_ref:-}" ]]; do
+    [[ -z "${local_ref:-}" && -z "${local_sha:-}" ]] && continue
+    saw_ref=1
+    # Delete refs carry an all-zero local SHA (SHA-1 or SHA-256).
+    if [[ "$local_sha" =~ ^0+$ ]]; then
+      continue
+    fi
+    tree="$(git rev-parse "${local_sha}^{tree}" 2>/dev/null)" || return 1
+    if [[ "$tree" != "$stamp" ]]; then
+      return 1
+    fi
+  done
+
+  if [[ "$saw_ref" -eq 0 ]]; then
+    tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null)" || return 1
+    if [[ "$tree" != "$stamp" ]]; then
+      return 1
+    fi
+  fi
+
+  return 0
+}
+
+if can_skip_check; then
+  echo "pre-push: clean tree matches verified stamp; skipping full check"
+  exit 0
+fi
+
+exec "$repo_root/scripts/check"

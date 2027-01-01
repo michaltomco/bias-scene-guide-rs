@@ -64,11 +64,13 @@ def check_doc_pointers(repo_root: pathlib.Path, out_errors: list[str]) -> None:
             out_errors.append(f"AGENTS.md: missing doc pointer '{pointer}'")
 
 
-def check_stems_python_syntax(repo_root: pathlib.Path, out_errors: list[str]) -> None:
-    stems_dir = repo_root / "stems"
-    if not stems_dir.is_dir():
+def _check_python_dir_syntax(
+    repo_root: pathlib.Path, rel_dir: str, out_errors: list[str]
+) -> None:
+    target_dir = repo_root / rel_dir
+    if not target_dir.is_dir():
         return
-    for path in sorted(stems_dir.rglob("*.py")):
+    for path in sorted(target_dir.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
         rel = path.relative_to(repo_root).as_posix()
@@ -76,6 +78,16 @@ def check_stems_python_syntax(repo_root: pathlib.Path, out_errors: list[str]) ->
             ast.parse(path.read_text(encoding="utf-8"), filename=rel)
         except SyntaxError as exc:
             out_errors.append(f"{rel}:{exc.lineno or 1}: Python syntax error: {exc.msg}")
+
+
+def check_stems_python_syntax(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    _check_python_dir_syntax(repo_root, "stems", out_errors)
+
+
+def check_guardrails_python_syntax(
+    repo_root: pathlib.Path, out_errors: list[str]
+) -> None:
+    _check_python_dir_syntax(repo_root, "scripts/guardrails", out_errors)
 
 
 def check_stems_dsp_zero_torch(repo_root: pathlib.Path, out_errors: list[str]) -> None:
