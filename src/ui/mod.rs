@@ -1181,6 +1181,10 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
         a.core.setup_session.select_scene_manual(scene_num)
     };
     if plan.refresh_scene_buttons {
+        let suppress_midi = {
+            let a = app.borrow();
+            a.rec_open() && a.core.setup_session.is_rec_dry_monitor_active()
+        };
         let midi_switch = plan.midi_switch.clone();
         execute_setup_plan(
             app,
@@ -1189,7 +1193,9 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
                 ..plan
             },
         );
-        dispatch_scene_midi(scene_num, midi_switch);
+        if !suppress_midi {
+            dispatch_scene_midi(scene_num, midi_switch);
+        }
     }
 }
 
@@ -1434,7 +1440,9 @@ fn preset_connected_for_auto(a: &App) -> bool {
 fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
     let plan = {
         let mut a = app.borrow_mut();
-        if a.licks.in_lick_mode() {
+        if a.licks.in_lick_mode()
+            || (a.rec_open() && a.core.setup_session.is_rec_dry_monitor_active())
+        {
             return;
         }
         let pos = a.pb().position_s;

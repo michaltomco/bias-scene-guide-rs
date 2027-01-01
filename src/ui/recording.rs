@@ -1840,10 +1840,14 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
     }
 }
 
-fn load_live_bias_presets_and_pc_map() -> (
+type BiasLibSnapshot = (
     Vec<crate::bias_library::PresetInfo>,
     std::collections::HashMap<String, u8>,
-) {
+);
+
+const PLAIN_DRY_MISSING_STATUS: &str = "Plain Dry DI Preset not found or unmapped in BIAS FX 2";
+
+fn load_live_bias_presets_and_pc_map() -> BiasLibSnapshot {
     let lib = BiasLibrary::global();
     (lib.list_presets(), lib.load_preset_pc_map())
 }
@@ -1851,10 +1855,7 @@ fn load_live_bias_presets_and_pc_map() -> (
 fn apply_rec_dry_monitor_toggle_with(
     app: &Rc<RefCell<App>>,
     active: bool,
-    load_library: impl FnOnce() -> (
-        Vec<crate::bias_library::PresetInfo>,
-        std::collections::HashMap<String, u8>,
-    ),
+    load_library: impl FnOnce() -> BiasLibSnapshot,
     dispatch_midi: impl FnOnce(SwitchTarget),
 ) {
     let (skip, is_open) = {
@@ -1880,7 +1881,7 @@ fn apply_rec_dry_monitor_toggle_with(
         if let Some(t) = target {
             dispatch_midi(t);
         } else {
-            set_rec_status_app("Plain Dry DI preset not found or unmapped in BIAS FX 2");
+            set_rec_status_app(PLAIN_DRY_MISSING_STATUS);
         }
     } else {
         let (target_opt, refresh_scenes) = {
@@ -1910,10 +1911,7 @@ fn apply_rec_dry_monitor_toggle_with(
 
 fn enter_rec_open_midi_with(
     app: &Rc<RefCell<App>>,
-    load_library: impl FnOnce() -> (
-        Vec<crate::bias_library::PresetInfo>,
-        std::collections::HashMap<String, u8>,
-    ),
+    load_library: impl FnOnce() -> BiasLibSnapshot,
     dispatch_target: impl FnOnce(SwitchTarget),
     dispatch_scene: impl FnOnce(i32, Option<SwitchTarget>),
 ) {
@@ -1927,6 +1925,9 @@ fn enter_rec_open_midi_with(
     } else {
         None
     };
+    if want_dry && dry_target.is_none() {
+        set_rec_status_app(PLAIN_DRY_MISSING_STATUS);
+    }
     let (send_sc, refresh_scenes) = {
         let mut a = app.borrow_mut();
         if dry_target.is_none()
@@ -2796,7 +2797,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
             title: "Plain DI Monitor",
             shortcut: None,
             body: Some(
-                "Switches BIAS FX 2 to the Plain Dry DI preset while recording and restores your Song preset on close.",
+                "Switches BIAS FX 2 to the Plain Dry DI Preset while the Recording Session is open and restores your Song Preset on close.",
             ),
         }),
         &ctx,
@@ -3695,10 +3696,7 @@ mod tests {
                 .status_lbl
                 .text()
                 .to_string();
-            assert_eq!(
-                status_txt,
-                "Plain Dry DI preset not found or unmapped in BIAS FX 2"
-            );
+            assert_eq!(status_txt, PLAIN_DRY_MISSING_STATUS);
 
             let _ = std::fs::remove_dir_all(&tmp);
         });

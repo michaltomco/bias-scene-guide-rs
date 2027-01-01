@@ -582,16 +582,12 @@ pub fn run(
     let rt_cl = ui_runtime.clone();
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
-        let close_plan = {
+        let (close_plan, restore_target) = {
             let mut a = app_cl.borrow_mut();
             let restore_target = a.core.setup_session.exit_rec_dry_monitor(None);
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
             a.core.tuner.shutdown();
-            if let Some(target) = restore_target {
-                send_target(target);
-                crate::midi::MidiSwitcher::global().flush();
-            }
             a.stem_runner.cancel();
             if let Some(sw) = shell::ui_widgets()
                 && let Some(ref dw) = *sw.stem_dialog.borrow()
@@ -602,8 +598,12 @@ pub fn run(
             if let Some(h) = a.inst_detect.cal_handle.take() {
                 h.cancel();
             }
-            a.core.dropdowns.force_close_all()
+            (a.core.dropdowns.force_close_all(), restore_target)
         };
+        if let Some(target) = restore_target {
+            send_target(target);
+            crate::midi::MidiSwitcher::global().flush();
+        }
         execute_dropdown_plan(&app_cl, close_plan);
         {
             let mut a = app_cl.borrow_mut();
