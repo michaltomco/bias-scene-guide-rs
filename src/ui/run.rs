@@ -181,7 +181,6 @@ pub fn run(
         bias_state: init_bias_state,
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
-        mix_inst: "bass".to_string(),
         drag_preview_pos: None,
         hover_x: None,
         dragging: false,

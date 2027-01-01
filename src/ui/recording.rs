@@ -3222,7 +3222,6 @@ mod tests {
             bias_state: BiasWinState::Stopped,
             bias_launching: false,
             launch_bias_on_start: false,
-            mix_inst: "bass".to_string(),
             drag_preview_pos: None,
             hover_x: None,
             dragging: false,

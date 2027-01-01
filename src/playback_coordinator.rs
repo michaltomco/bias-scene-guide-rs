@@ -561,6 +561,18 @@ pub struct SpeedRampState {
 }
 
 /// Adapter for the Play-mode audio player (`mpv`).
+/// Player-reported runtime state used to seed [`PlaybackState`] right after a
+/// **Song** is loaded (`PlaybackIntent::SyncPlayerInit`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerRuntimeSnapshot {
+    pub pos_s: f64,
+    pub playing: bool,
+    pub mix_mode: String,
+    pub volume: f64,
+    pub muted: bool,
+    pub transpose: i32,
+}
+
 pub trait PlayModePlayerAdapter {
     fn play(&mut self) -> Result<Option<f64>, String>;
     fn pause(&mut self);
@@ -580,6 +592,9 @@ pub trait PlayModePlayerAdapter {
         tracks: std::collections::BTreeMap<String, String>,
         fallback_duration_s: f64,
     );
+    /// Current player position, play state, **Audio Mix**, volume, mute and
+    /// **Transpose**.
+    fn runtime_snapshot(&self) -> PlayerRuntimeSnapshot;
 }
 
 /// Bundle of the Play-mode player adapter and all five local-substitutable audio
@@ -2274,6 +2289,14 @@ mod tests {
             _fallback_duration_s: f64,
         ) {
             self.log.borrow_mut().push(format!("player.load({slug})"));
+        }
+        fn runtime_snapshot(&self) -> PlayerRuntimeSnapshot {
+            PlayerRuntimeSnapshot {
+                pos_s: self.pos_s,
+                mix_mode: "full".to_string(),
+                volume: 100.0,
+                ..PlayerRuntimeSnapshot::default()
+            }
         }
         fn play(&mut self) -> Result<Option<f64>, String> {
             self.log.borrow_mut().push("player.play".to_string());

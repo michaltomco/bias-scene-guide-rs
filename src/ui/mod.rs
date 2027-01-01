@@ -85,10 +85,7 @@ use crate::song_catalog::{
 };
 use crate::stems::{self, StemEvent, StemJobSpec, StemQuality, StemRunner, StemSource};
 use crate::tab_view::{BeatPick, TabCanvas};
-use crate::tabs_session::{
-    TabsLoadRequest, TabsScoreKey, TabsSession, TabsUpdatePlan, clamp_playhead_pos,
-    map_record_playhead,
-};
+use crate::tabs_session::{TabsSession, TabsUpdatePlan, clamp_playhead_pos, map_record_playhead};
 use crate::toolbar_dropdowns::{
     DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, EscapeAction, EscapeContext,
     HOVER_CLOSE_DELAY_MS, OverlayId, OverlayTier, compute_floating_dropdown_pos,
@@ -311,7 +308,6 @@ pub struct App {
     bias_state: BiasWinState,
     bias_launching: bool,
     launch_bias_on_start: bool,
-    mix_inst: String,
 
     drag_preview_pos: Option<f64>,
     hover_x: Option<f64>,
@@ -1827,52 +1823,30 @@ fn render_song_info(
         return;
     }
 
+    // Real Song switch: `AppState::activate_loaded_song` already performed the
+    // domain teardown; only UI-only transient state and widgets are reset here.
     stop_nudge_repeat();
     flush_prefs_save(app);
-    let close_plan = {
+    {
         let mut a = app.borrow_mut();
         a.editing_loop_id = None;
         if let Some(sw) = shell::ui_widgets() {
             *sw.editing_loop_entry.borrow_mut() = None;
         }
-        a.core.dropdowns.force_close_all()
-    };
-    execute_dropdown_plan(app, close_plan);
+    }
+    if let Some(close_plan) = activation.dropdown_plan {
+        execute_dropdown_plan(app, close_plan);
+    }
     {
         let mut a = app.borrow_mut();
         set_edit_error(&a, None);
         a.anim_active = false;
-        a.mix_inst = song_catalog::pick_default_mix_instrument(&song.default_inst, &song.tracks);
         a.edit_picker_row = None;
-        a.core.setup_session.replace_active_song(song.clone());
-        let snap = a.player().snapshot();
-        let vol = a.player().volume();
-        let muted = a.player().muted();
-        let transpose = a.player().transpose();
-        // Pure state sync; SyncPlayerInit never emits dirty flags or errors.
-        let _ = a.core.playback.handle(PlaybackIntent::SyncPlayerInit {
-            pos_s: snap.pos,
-            duration_s: song.duration,
-            playing: snap.playing,
-            mix_mode: snap.mode,
-            volume: vol,
-            muted,
-            transpose,
-        });
         refresh_edit_set_bar(&a);
         a.songs_expand = None;
-        let transpose_outcome = a.core.playback.handle(PlaybackIntent::SetTranspose {
-            semitones: crate::mpv::DEFAULT_TRANSPOSE,
-        });
-        // Apply DirtyUi::TRANSPORT | TAB_TRANSPOSE so transpose_entry Active state clears too.
-        let _ = apply_dirty_ui_borrowed(&mut a, &transpose_outcome);
-        a.core.dropdowns.set_tabs_open(false);
-        clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
-        a.rec_controller().close_session();
         a.rec_explicit_dir = None;
-        a.play_metro_mut().stop();
-        if a.core.tuner.stop_and_restore_bias_mute() {
+        if activation.tuner_restored_bias_mute {
             a.inst_vol_muted = false;
             refresh_instrument_vol_widgets(&mut a);
             refresh_bias_btn(&a);
@@ -1883,7 +1857,9 @@ fn render_song_info(
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
         a.dragging = false;
-        load_song_tabs_state(&mut a, false);
+        if let Some(tabs_plan) = activation.tabs_plan {
+            execute_tabs_plan(&mut a, tabs_plan);
+        }
         refresh_player_widgets(&a);
         refresh_bias_btn(&a);
         refresh_recall_ui(&a);
