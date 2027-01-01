@@ -503,17 +503,21 @@ impl BundleAudioTranscoder for FfmpegBundleTranscoder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use tests::with_fake_ffmpeg;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::practice_rec::{BackingTracks, LockedPlaybackSettings};
+    #[cfg(unix)]
     use std::collections::BTreeMap;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -532,9 +536,6 @@ mod tests {
         fs::create_dir_all(&d).expect("mkdir");
         d
     }
-
-    #[cfg(unix)]
-    use std::path::PathBuf;
 
     #[cfg(unix)]
     struct FakeFfmpegGuard {
@@ -590,6 +591,7 @@ mod tests {
         f()
     }
 
+    #[cfg(unix)]
     fn write_test_flac(path: &Path, frames: usize) {
         use flacenc::component::BitRepr;
         let mut samples = Vec::with_capacity(frames * 2);
@@ -750,6 +752,7 @@ exit 7
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_backing_factory_routes_unity_non_flac_to_ffmpeg_without_rubberband() {
         let dir = tmp_dir("unity-non-flac");
@@ -787,6 +790,7 @@ sys.stdout.buffer.flush()
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_backing_factory_keeps_unity_flac_on_native_stream() {
         let dir = tmp_dir("unity-flac");
@@ -810,6 +814,7 @@ exit 99
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn decode_audio_window_uses_native_flac_and_wav_without_ffmpeg() {
         let dir = tmp_dir("window-native");
@@ -857,6 +862,7 @@ exit 99
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn decode_audio_window_falls_back_to_ffmpeg_and_propagates_errors() {
         let dir = tmp_dir("window-ffmpeg");

@@ -239,13 +239,6 @@ pub struct FocusriteWorker {
 }
 
 impl FocusriteWorker {
-    pub fn new<F>(on_snapshot: F) -> Self
-    where
-        F: Fn(FocusriteSnapshot) + Send + 'static,
-    {
-        Self::with_adapter(Arc::new(SystemFocusriteControl::new()), on_snapshot)
-    }
-
     pub fn with_adapter<F>(adapter: Arc<dyn FocusriteControl>, on_snapshot: F) -> Self
     where
         F: Fn(FocusriteSnapshot) + Send + 'static,

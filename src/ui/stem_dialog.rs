@@ -29,7 +29,7 @@ impl AutoTitleState {
         self.last_video_id = None;
     }
 
-    fn cancel_pending_fetch(&mut self) {
+    pub(super) fn cancel_pending_fetch(&mut self) {
         if self.in_flight_gen.is_some() {
             self.invalidate_fetch();
         }
@@ -287,7 +287,7 @@ fn restore_title_placeholder(d: &StemDialogWidgets) {
         .set_placeholder_text(Some(TITLE_PLACEHOLDER_DEFAULT));
 }
 
-fn cancel_title_fetch_timer(d: &StemDialogWidgets) {
+pub(super) fn cancel_title_fetch_timer(d: &StemDialogWidgets) {
     clear_title_fetch_timer(d);
     restore_title_placeholder(d);
 }
@@ -345,21 +345,11 @@ fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
 }
 
 pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
-    let (host_opt, dw_opt) = {
-        let mut a = app.borrow_mut();
-        let _ = a.dropdowns.close_overlay(OverlayId::SeparateAudioMixes);
-        (
-            a.shell.as_ref().map(|s| s.header.sheet_host.clone()),
-            a.stem_dialog.clone(),
-        )
-    };
-    if let Some(ref dw) = dw_opt {
-        cancel_title_fetch_timer(dw);
-        dw.auto_title.borrow_mut().cancel_pending_fetch();
-    }
-    if let Some(host) = host_opt {
-        host.dismiss();
-    }
+    let plan = app
+        .borrow_mut()
+        .dropdowns
+        .close_overlay(OverlayId::SeparateAudioMixes);
+    execute_dropdown_plan(app, plan);
 }
 
 pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
@@ -983,15 +973,8 @@ pub(super) fn open_stem_dialog(
     app: &Rc<RefCell<App>>,
     reseparate_target: Option<(String, String)>,
 ) {
-    close_other_toolbar_dropdowns(app, None);
     let dw = ensure_stem_dialog(app);
-    let (running, host_opt) = {
-        let a = app.borrow();
-        (
-            a.stem_runner.is_running(),
-            a.shell.as_ref().map(|_s| _s.header.sheet_host.clone()),
-        )
-    };
+    let running = app.borrow().stem_runner.is_running();
     if !running {
         cancel_title_fetch_timer(&dw);
         dw.auto_title
@@ -1040,15 +1023,12 @@ pub(super) fn open_stem_dialog(
         a.stem_log_lines.clear();
         a.stem_last_finished = None;
     }
-    if let Some(host) = host_opt {
-        let plan = {
-            let mut a = app.borrow_mut();
-            let ctx = dropdown_context(&a);
-            a.dropdowns.open_overlay(OverlayId::SeparateAudioMixes, ctx)
-        };
-        execute_dropdown_plan(app, plan);
-        host.present_widget(&dw.root, 480, 48, true, true);
-    }
+    let plan = {
+        let mut a = app.borrow_mut();
+        let ctx = dropdown_context(&a);
+        a.dropdowns.open_overlay(OverlayId::SeparateAudioMixes, ctx)
+    };
+    execute_dropdown_plan(app, plan);
 }
 
 pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {

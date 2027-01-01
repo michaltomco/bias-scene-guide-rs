@@ -41,22 +41,22 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
         ..DeferredUiActions::default()
     };
 
-    if let Some(pos_s) = a.playback.engines_mut().player.take_snap_pos() {
+    if let Some(pos_s) = outcome.snap_pos {
         snap_tab_clock(a, Some(pos_s));
     }
-    if a.playback.engines_mut().metronome.take_cancel_count_in() {
+    if outcome.cancel_count_in {
         cancel_loop_count_in(a);
     }
-    if a.playback.engines_mut().practice.take_clear_passes() {
+    if outcome.cleared_practice_passes {
         a.practice_count_in_text = None;
         a.practice_error_msg = None;
         deferred.rebuild_practice_pills = true;
     }
-    if a.playback.engines_mut().practice.take_bias_banner() {
+    if outcome.bias_banner {
         a.practice_banner_override = Some(crate::practice_rec::BIAS_UNAVAILABLE_BANNER.to_string());
     }
-    deferred.start_count_in_at = a.playback.engines_mut().metronome.take_count_in_at();
-    deferred.rec_mix_decode = a.playback.engines_mut().recording.take_live_mix_decode();
+    deferred.start_count_in_at = outcome.start_count_in_at;
+    deferred.rec_mix_decode = outcome.rec_mix_decode.clone();
 
     if dirty.contains(DirtyUi::WAVEFORM) {
         let mix_mode = a.pb().mix_mode.clone();
@@ -77,9 +77,6 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
         }
     }
     if dirty.contains(DirtyUi::TRANSPORT) {
-        a.audio_settings
-            .set_master_volume((a.pb().volume / 100.0) as f32);
-        a.audio_settings.set_master_muted(a.pb().muted);
         super::instrument_detection::sync_detector_session_busy(a);
     }
     if dirty.contains(DirtyUi::TAB_ANIM) && !a.pb().playing {
@@ -93,9 +90,6 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
     }
     if dirty.contains(DirtyUi::PRACTICE) {
         refresh_practice_ui(a);
-    }
-    if dirty.contains(DirtyUi::RECORDING) {
-        refresh_rec_controls(a);
     }
     if dirty.contains(DirtyUi::TRANSPORT) {
         refresh_count_in_badge(a);
@@ -115,25 +109,27 @@ pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: Deferred
     if dirty.contains(DirtyUi::LICKS) {
         rebuild_lick_rows(app);
     }
+    if dirty.contains(DirtyUi::RECORDING) {
+        refresh_rec_controls_app(app);
+    }
     if dirty.contains(DirtyUi::RECALL) {
         refresh_recall_ui(&app.borrow());
     }
     if dirty.contains(DirtyUi::REC_DRAWER_CLOSE) {
-        let mut a = app.borrow_mut();
-        a.rec_anim_active = false;
-        let _ = a.dropdowns.close_overlay(OverlayId::RecTabParts);
-        let _ = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
-        if let Some(d) = a.shell.as_ref().map(|_s| &_s.recording.drawer) {
+        let (drawer, close_plans) = {
+            let mut a = app.borrow_mut();
+            a.rec_anim_active = false;
+            let p1 = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+            let p2 = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
+            let drawer = a.shell.as_ref().map(|_s| _s.recording.drawer.clone());
+            (drawer, (p1, p2))
+        };
+        execute_dropdown_plan(app, close_plans.0);
+        execute_dropdown_plan(app, close_plans.1);
+        if let Some(d) = drawer {
             d.set_visible(false);
         }
-        if let Some(pb) = a.shell.as_ref().map(|_s| &_s.recording.tab_parts_box) {
-            pb.set_visible(false);
-        }
-        if let Some(spb) = a.shell.as_ref().map(|_s| &_s.recording.scene_picker_box) {
-            spb.set_visible(false);
-        }
-        refresh_rec_btn(&a);
-        drop(a);
+        refresh_rec_btn_app(app);
         update_window_geometry(app);
     }
     if let Some(mix_mode) = deferred.rec_mix_decode {
@@ -141,15 +137,16 @@ pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: Deferred
     }
     if let Some(la) = deferred.start_count_in_at {
         start_loop_count_in(app, la);
-        return;
-    }
-    if dirty.contains(DirtyUi::AUTO_SCENE_FORCE) {
-        maybe_auto_switch(app, true);
-    } else if dirty.contains(DirtyUi::AUTO_SCENE) {
-        maybe_auto_switch(app, false);
-    }
-    if dirty.contains(DirtyUi::TAB_ANIM) && !deferred.skip_tab_anim && app.borrow().pb().playing {
-        ensure_tab_anim(app);
+    } else {
+        if dirty.contains(DirtyUi::AUTO_SCENE_FORCE) {
+            maybe_auto_switch(app, true);
+        } else if dirty.contains(DirtyUi::AUTO_SCENE) {
+            maybe_auto_switch(app, false);
+        }
+        if dirty.contains(DirtyUi::TAB_ANIM) && !deferred.skip_tab_anim && app.borrow().pb().playing
+        {
+            ensure_tab_anim(app);
+        }
     }
 }
 
@@ -179,9 +176,6 @@ pub(super) fn dispatch_playback(app: &Rc<RefCell<App>>, intent: PlaybackIntent) 
 pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: bool) {
     let deferred = {
         let mut a = app.borrow_mut();
-        if !a.rec_running() {
-            a.rec_controller().stop_preview();
-        }
         let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
         if reset_tab_follow && let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
             tc.set_auto_follow(true);
@@ -860,7 +854,7 @@ mod tests {
             None,
         );
         let play_metro =
-            metronome::PlayMetronome::with_audio_io(MpvPlayer::new(), settings, fake_io);
+            metronome::PlayMetronome::with_audio_io(MpvPlayer::new(), settings.clone(), fake_io);
         let mut rt = new_app_playback_runtime(
             MpvPlayer::new(),
             play_metro,
@@ -868,6 +862,7 @@ mod tests {
             rec_controller,
             lick_preview,
             recall_audition,
+            settings,
         );
 
         let _ = rt.handle(PlaybackIntent::SwitchSong {
@@ -889,94 +884,78 @@ mod tests {
             Arc::new(|_| {});
 
         // 1. Active Lick preview -> StartRecallAudition tears it down and sets DirtyUi::LICKS.
-        rt.engines_mut()
-            .lick_preview
-            .stage_preview(PendingLickPreview {
+        let o = rt.handle(PlaybackIntent::StartLickPreview(
+            crate::playback_coordinator::LickPreviewRequest {
                 lick_id: "lick-1".to_string(),
                 path: PathBuf::from("dummy.wav"),
                 emit: noop_lick.clone(),
-            });
-        let o = rt.handle(PlaybackIntent::StartLickPreview);
+            },
+        ));
         assert!(o.error.is_none());
-        assert_eq!(
-            rt.engines().lick_preview.inner().active_lick_id(),
-            Some("lick-1")
-        );
+        assert_eq!(rt.engines().lick_preview.active_lick_id(), Some("lick-1"));
 
-        rt.engines_mut()
-            .recall_audition
-            .stage_audition(PendingRecallAudition {
+        let o_recall = rt.handle(PlaybackIntent::StartRecallAudition(
+            crate::playback_coordinator::RecallAuditionRequest {
                 samples: sample_buf.clone(),
                 cursor_frame: 0,
                 loop_flag: loop_flag.clone(),
                 bounds: bounds.clone(),
                 emit: noop_recall.clone(),
-            });
-        let o_recall = rt.handle(PlaybackIntent::StartRecallAudition);
+            },
+        ));
         assert!(o_recall.error.is_none());
-        assert_eq!(rt.engines().lick_preview.inner().active_lick_id(), None);
-        assert!(rt.engines().recall_audition.inner().is_playing());
+        assert!(o_recall.recall_seq.is_some());
+        assert_eq!(rt.engines().lick_preview.active_lick_id(), None);
+        assert!(rt.engines().recall_audition.is_playing());
         assert!(o_recall.dirty.contains(DirtyUi::LICKS | DirtyUi::RECALL));
 
         // 2. Active Recall audition -> StartLickPreview tears it down and sets DirtyUi::RECALL.
-        rt.engines_mut()
-            .lick_preview
-            .stage_preview(PendingLickPreview {
+        let o_lick = rt.handle(PlaybackIntent::StartLickPreview(
+            crate::playback_coordinator::LickPreviewRequest {
                 lick_id: "lick-2".to_string(),
                 path: PathBuf::from("dummy.wav"),
                 emit: noop_lick.clone(),
-            });
-        let o_lick = rt.handle(PlaybackIntent::StartLickPreview);
+            },
+        ));
         assert!(o_lick.error.is_none());
-        assert!(!rt.engines().recall_audition.inner().is_playing());
-        assert_eq!(
-            rt.engines().lick_preview.inner().active_lick_id(),
-            Some("lick-2")
-        );
+        assert!(!rt.engines().recall_audition.is_playing());
+        assert_eq!(rt.engines().lick_preview.active_lick_id(), Some("lick-2"));
         assert!(o_lick.dirty.contains(DirtyUi::LICKS | DirtyUi::RECALL));
 
         // 3. Active Lick preview -> StartRecallAudition -> EnterLickMode tears it down.
-        rt.engines_mut()
-            .recall_audition
-            .stage_audition(PendingRecallAudition {
+        let _ = rt.handle(PlaybackIntent::StartRecallAudition(
+            crate::playback_coordinator::RecallAuditionRequest {
                 samples: sample_buf,
                 cursor_frame: 0,
                 loop_flag,
                 bounds,
                 emit: noop_recall,
-            });
-        let _ = rt.handle(PlaybackIntent::StartRecallAudition);
-        assert!(rt.engines().recall_audition.inner().is_playing());
+            },
+        ));
+        assert!(rt.engines().recall_audition.is_playing());
         let o_enter = rt.handle(PlaybackIntent::EnterLickMode {
             lick_id: "lick-2".to_string(),
             duration_s: 10.0,
         });
-        assert!(!rt.engines().recall_audition.inner().is_playing());
+        assert!(!rt.engines().recall_audition.is_playing());
         assert!(o_enter.dirty.contains(DirtyUi::RECALL));
 
         // 4. Active Lick preview -> TogglePlay (Song playback) tears it down.
-        rt.engines_mut()
-            .lick_preview
-            .stage_preview(PendingLickPreview {
+        let _ = rt.handle(PlaybackIntent::StartLickPreview(
+            crate::playback_coordinator::LickPreviewRequest {
                 lick_id: "lick-3".to_string(),
                 path: PathBuf::from("dummy.wav"),
                 emit: noop_lick,
-            });
-        let _ = rt.handle(PlaybackIntent::StartLickPreview);
-        assert_eq!(
-            rt.engines().lick_preview.inner().active_lick_id(),
-            Some("lick-3")
-        );
+            },
+        ));
+        assert_eq!(rt.engines().lick_preview.active_lick_id(), Some("lick-3"));
         let o_play = rt.handle(PlaybackIntent::TogglePlay {
             practice_popover_open: false,
         });
-        assert_eq!(rt.engines().lick_preview.inner().active_lick_id(), None);
+        assert_eq!(rt.engines().lick_preview.active_lick_id(), None);
         assert!(o_play.dirty.contains(DirtyUi::LICKS));
 
-        rt.engines_mut()
-            .metronome
-            .inner_mut()
-            .sync_playback(false, false);
-        rt.engines().recording.inner().shutdown();
+        rt.engines_mut().metronome.sync_playback(false, false);
+        rt.engines().recording.shutdown();
     }
 }
