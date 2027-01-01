@@ -418,37 +418,33 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
     if let Some(ref pane) = a.repertoire_ui.parts_pane {
         pane.set_visible(is_parts);
     }
-    if let Some(ref pane) = a.playlists_tab.root {
+    if let Some(s) = shell::try_ui_shell()
+        && let Some(ref pane) = s.playlists_tab.borrow().root
+    {
         pane.set_visible(is_pl);
     }
 }
 
 pub(super) fn reposition_songs_drawer(a: &App) {
-    let (Some(drawer), Some(btn)) = (
-        a.shell.as_ref().map(|_s| &_s.drawers.songs.drawer),
-        a.shell.as_ref().map(|_s| &_s.header.songs_btn),
-    ) else {
+    let Some(s) = shell::try_ui_shell() else {
         return;
     };
+    let drawer = &s.views.songs.drawer;
+    let btn = &s.views.header.songs_btn;
     let target_w = songs_drawer_width_for_card(a.size.0.max(520));
     drawer.set_size_request(target_w, -1);
     match a.songs_tab {
         SongsDialogTab::Catalog => {
-            if let Some(scroll) = a.shell.as_ref().map(|_s| &_s.drawers.songs.scroll) {
-                let extra_h = (if a
-                    .shell
-                    .as_ref()
-                    .is_some_and(|_s| _s.drawers.songs.link_box.is_visible())
-                {
-                    38
-                } else {
-                    0
-                }) + 68;
-                position_card_popup(a, drawer, scroll, btn, extra_h);
-            }
+            let scroll = &s.views.songs.scroll;
+            let extra_h = (if s.views.songs.link_box.is_visible() {
+                38
+            } else {
+                0
+            }) + 68;
+            position_card_popup(a, drawer, scroll, btn, extra_h);
         }
         SongsDialogTab::Playlists => {
-            if let Some(ref scroll) = a.playlists_tab.playlists_scroll {
+            if let Some(ref scroll) = s.playlists_tab.borrow().playlists_scroll {
                 position_card_popup(a, drawer, scroll, btn, 76);
             }
         }
@@ -769,8 +765,8 @@ fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &s
                 let is_active = a.setup_session.song().is_some_and(|s| s.slug == slug);
                 if is_active {
                     a.refresh_active_song_loops();
-                    if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
-                        tl.queue_draw();
+                    if let Some(s) = shell::try_ui_shell() {
+                        s.views.transport.timeline.queue_draw();
                     }
                 }
                 is_active

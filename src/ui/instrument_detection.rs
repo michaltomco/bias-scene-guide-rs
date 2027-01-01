@@ -1,7 +1,7 @@
 use super::{
     App, click_toggle_toolbar_dropdown, execute_dropdown_plan, execute_setup_plan,
     execute_tabs_plan, kit, refresh_player_widgets, refresh_tabs_widgets, save_current_prefs,
-    schedule_prefs_save, set_app_settings_open, set_toolbar_dropdown_open,
+    schedule_prefs_save, set_app_settings_open, set_toolbar_dropdown_open, shell,
     wire_toolbar_dropdown_motion,
 };
 use crate::bias_library::BiasLibrary;
@@ -22,22 +22,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub(super) struct InstrumentDetectionUi {
-    pub(super) detector: InstrumentDetector,
-    /// Capture-mode only display override (used exclusively by `--capture-surface`).
-    pub(super) capture_snapshot: Option<InstrumentDetectionSnapshot>,
-    pub(super) cal_step: ProfileClass,
-    pub(super) cal_running: bool,
-    pub(super) cal_handle: Option<CalibrationHandle>,
-    pub(super) cal_clear_confirm: bool,
-    pub(super) cal_message: Option<String>,
-    pub(super) cal_warning: Option<String>,
-    pub(super) cal_progress: f32,
-    pub(super) cal_peak_dbfs: Option<f64>,
-    pub(super) cal_emit: Option<Arc<dyn Fn(CalibrationEvent) + Send + Sync>>,
-    // Live GTK widgets (populated in build_shell)
+/// GTK widget handles for Instrument Detection, stored on [`UiShell::widgets`]
+/// outside `RefCell<App>`.
+#[derive(Default)]
+pub(super) struct InstrumentDetectionWidgets {
     pub(super) pill_btn: Option<Button>,
-    pub(super) popover: Option<gtk4::Box>,
     pub(super) status_title_lbl: Option<Label>,
     pub(super) status_detail_lbl: Option<Label>,
     pub(super) popover_sw: Option<kit::SwitchRow>,
@@ -49,7 +38,6 @@ pub(super) struct InstrumentDetectionUi {
     pub(super) mismatch_banner: Option<Label>,
     pub(super) calibrate_btn: Option<Button>,
     // Calibration modal widgets
-    pub(super) cal_sheet: Option<kit::SheetFrame>,
     pub(super) cal_step_btns: Vec<(ProfileClass, Button)>,
     pub(super) cal_instruction_lbl: Option<Label>,
     pub(super) cal_counts_lbl: Option<Label>,
@@ -65,6 +53,25 @@ pub(super) struct InstrumentDetectionUi {
     pub(super) cal_back_btn: Option<Button>,
     pub(super) cal_next_btn: Option<Button>,
     pub(super) cal_done_btn: Option<Button>,
+}
+
+pub(super) struct InstrumentDetectionUi {
+    pub(super) detector: InstrumentDetector,
+    /// Capture-mode only display override (used exclusively by `--capture-surface`).
+    pub(super) capture_snapshot: Option<InstrumentDetectionSnapshot>,
+    pub(super) cal_step: ProfileClass,
+    pub(super) cal_running: bool,
+    pub(super) cal_handle: Option<CalibrationHandle>,
+    pub(super) cal_clear_confirm: bool,
+    pub(super) cal_message: Option<String>,
+    pub(super) cal_warning: Option<String>,
+    pub(super) cal_progress: f32,
+    pub(super) cal_peak_dbfs: Option<f64>,
+    pub(super) cal_emit: Option<Arc<dyn Fn(CalibrationEvent) + Send + Sync>>,
+    // Expand-phase bridge fields read by Batch 1 (`dropdowns.rs`); removed in #254.
+    pub(super) pill_btn: Option<Button>,
+    pub(super) popover: Option<gtk4::Box>,
+    pub(super) cal_sheet: Option<kit::SheetFrame>,
 }
 
 impl InstrumentDetectionUi {
@@ -83,32 +90,7 @@ impl InstrumentDetectionUi {
             cal_emit: None,
             pill_btn: None,
             popover: None,
-            status_title_lbl: None,
-            status_detail_lbl: None,
-            popover_sw: None,
-            settings_sw: None,
-            focusrite_auto_sw: None,
-            switch_now_btn: None,
-            resume_auto_btn: None,
-            focusrite_lbl: None,
-            mismatch_banner: None,
-            calibrate_btn: None,
             cal_sheet: None,
-            cal_step_btns: Vec::new(),
-            cal_instruction_lbl: None,
-            cal_counts_lbl: None,
-            cal_progress_bar: None,
-            cal_peak_lbl: None,
-            cal_msg_lbl: None,
-            cal_warn_banner: None,
-            cal_focusrite_lbl: None,
-            cal_mismatch_banner: None,
-            cal_record_btn: None,
-            cal_cancel_btn: None,
-            cal_clear_btn: None,
-            cal_back_btn: None,
-            cal_next_btn: None,
-            cal_done_btn: None,
         }
     }
 
@@ -266,6 +248,9 @@ pub(super) fn build_instrument_detection_pill(
         click_toggle_toolbar_dropdown(&app_c, OverlayId::InstrumentDetection);
     });
     app.borrow_mut().inst_detect.pill_btn = Some(btn.clone());
+    if let Some(sw) = shell::ui_widgets() {
+        sw.inst_detect.borrow_mut().pill_btn = Some(btn.clone());
+    }
     btn
 }
 
@@ -355,16 +340,18 @@ pub(super) fn build_instrument_detection_popover(
     frame.zone_3.append(&calibrate_btn);
 
     {
-        let mut a = app.borrow_mut();
-        a.inst_detect.popover = Some(frame.root.clone());
-        a.inst_detect.status_title_lbl = Some(status_title_lbl);
-        a.inst_detect.status_detail_lbl = Some(status_detail_lbl);
-        a.inst_detect.popover_sw = Some(popover_sw);
-        a.inst_detect.switch_now_btn = Some(switch_now_btn);
-        a.inst_detect.resume_auto_btn = Some(resume_auto_btn);
-        a.inst_detect.focusrite_lbl = Some(focusrite_lbl);
-        a.inst_detect.mismatch_banner = Some(mismatch_banner);
-        a.inst_detect.calibrate_btn = Some(calibrate_btn);
+        app.borrow_mut().inst_detect.popover = Some(frame.root.clone());
+        if let Some(sw) = shell::ui_widgets() {
+            let mut w = sw.inst_detect.borrow_mut();
+            w.status_title_lbl = Some(status_title_lbl);
+            w.status_detail_lbl = Some(status_detail_lbl);
+            w.popover_sw = Some(popover_sw);
+            w.switch_now_btn = Some(switch_now_btn);
+            w.resume_auto_btn = Some(resume_auto_btn);
+            w.focusrite_lbl = Some(focusrite_lbl);
+            w.mismatch_banner = Some(mismatch_banner);
+            w.calibrate_btn = Some(calibrate_btn);
+        }
     }
 
     wire_toolbar_dropdown_motion(app, OverlayId::InstrumentDetection, anchor_btn, &frame.root);
@@ -450,9 +437,11 @@ pub(super) fn append_settings_section(
     }
     settings_body.append(&cal_btn);
 
-    let mut a = app.borrow_mut();
-    a.inst_detect.settings_sw = Some(settings_sw);
-    a.inst_detect.focusrite_auto_sw = Some(focusrite_auto_sw);
+    if let Some(sw) = shell::ui_widgets() {
+        let mut w = sw.inst_detect.borrow_mut();
+        w.settings_sw = Some(settings_sw);
+        w.focusrite_auto_sw = Some(focusrite_auto_sw);
+    }
 }
 
 pub(super) fn build_calibration_modal(
@@ -640,44 +629,42 @@ pub(super) fn build_calibration_modal(
     sheet.set_footer_visible(true);
 
     {
-        let mut a = app.borrow_mut();
-        a.inst_detect.cal_sheet = Some(sheet.clone());
-        a.inst_detect.cal_step_btns = step_btns;
-        a.inst_detect.cal_instruction_lbl = Some(cal_instruction_lbl);
-        a.inst_detect.cal_counts_lbl = Some(cal_counts_lbl);
-        a.inst_detect.cal_progress_bar = Some(cal_progress_bar);
-        a.inst_detect.cal_peak_lbl = Some(cal_peak_lbl);
-        a.inst_detect.cal_msg_lbl = Some(cal_msg_lbl);
-        a.inst_detect.cal_warn_banner = Some(cal_warn_banner);
-        a.inst_detect.cal_focusrite_lbl = Some(cal_focusrite_lbl);
-        a.inst_detect.cal_mismatch_banner = Some(cal_mismatch_banner);
-        a.inst_detect.cal_record_btn = Some(cal_record_btn);
-        a.inst_detect.cal_cancel_btn = Some(cal_cancel_btn);
-        a.inst_detect.cal_clear_btn = Some(cal_clear_btn);
-        a.inst_detect.cal_back_btn = Some(cal_back_btn);
-        a.inst_detect.cal_next_btn = Some(cal_next_btn);
-        a.inst_detect.cal_done_btn = Some(cal_done_btn);
+        app.borrow_mut().inst_detect.cal_sheet = Some(sheet.clone());
+        if let Some(sw) = shell::ui_widgets() {
+            let mut w = sw.inst_detect.borrow_mut();
+            w.cal_step_btns = step_btns;
+            w.cal_instruction_lbl = Some(cal_instruction_lbl);
+            w.cal_counts_lbl = Some(cal_counts_lbl);
+            w.cal_progress_bar = Some(cal_progress_bar);
+            w.cal_peak_lbl = Some(cal_peak_lbl);
+            w.cal_msg_lbl = Some(cal_msg_lbl);
+            w.cal_warn_banner = Some(cal_warn_banner);
+            w.cal_focusrite_lbl = Some(cal_focusrite_lbl);
+            w.cal_mismatch_banner = Some(cal_mismatch_banner);
+            w.cal_record_btn = Some(cal_record_btn);
+            w.cal_cancel_btn = Some(cal_cancel_btn);
+            w.cal_clear_btn = Some(cal_clear_btn);
+            w.cal_back_btn = Some(cal_back_btn);
+            w.cal_next_btn = Some(cal_next_btn);
+            w.cal_done_btn = Some(cal_done_btn);
+        }
     }
 
     sheet
 }
 
 pub(super) fn set_instrument_detection_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
-    let open_calibration = {
-        let a = app.borrow();
-        if !a.inst_detect.detector.set_enabled(enabled) {
-            if let Some(ref sw) = a.inst_detect.popover_sw {
-                sw.set_active(false);
-            }
-            if let Some(ref sw) = a.inst_detect.settings_sw {
-                sw.set_active(false);
-            }
-            true
-        } else {
-            false
-        }
-    };
+    let open_calibration = !app.borrow().inst_detect.detector.set_enabled(enabled);
     if open_calibration {
+        if let Some(sw) = shell::ui_widgets() {
+            let w = sw.inst_detect.borrow();
+            if let Some(ref s) = w.popover_sw {
+                s.set_active(false);
+            }
+            if let Some(ref s) = w.settings_sw {
+                s.set_active(false);
+            }
+        }
         set_calibration_open(app, true);
         return;
     }
@@ -944,54 +931,58 @@ pub(super) fn refresh_instrument_detection_ui(app: &Rc<RefCell<App>>) {
             None => "Peak: --.- dBFS".to_string(),
         };
         let step_has_takes = snap.has_takes(d.cal_step);
+        let Some(sw) = shell::ui_widgets() else {
+            return;
+        };
+        let w = sw.inst_detect.borrow();
         (
-            d.pill_btn.clone(),
+            w.pill_btn.clone(),
             pl,
             pt,
             pm,
-            d.status_title_lbl.clone(),
-            d.status_detail_lbl.clone(),
+            w.status_title_lbl.clone(),
+            w.status_detail_lbl.clone(),
             tt,
             dt,
-            d.popover_sw.clone(),
-            d.settings_sw.clone(),
-            d.focusrite_auto_sw.clone(),
+            w.popover_sw.clone(),
+            w.settings_sw.clone(),
+            w.focusrite_auto_sw.clone(),
             snap.enabled,
             snap.focusrite_auto_inst_air,
-            d.switch_now_btn.clone(),
+            w.switch_now_btn.clone(),
             show_sn,
-            d.resume_auto_btn.clone(),
+            w.resume_auto_btn.clone(),
             show_ra,
-            d.focusrite_lbl.clone(),
-            d.cal_focusrite_lbl.clone(),
+            w.focusrite_lbl.clone(),
+            w.cal_focusrite_lbl.clone(),
             fr_text,
-            d.mismatch_banner.clone(),
-            d.cal_mismatch_banner.clone(),
+            w.mismatch_banner.clone(),
+            w.cal_mismatch_banner.clone(),
             mismatch,
-            d.calibrate_btn.clone(),
+            w.calibrate_btn.clone(),
             snap.is_calibrated,
-            d.cal_step_btns.clone(),
+            w.cal_step_btns.clone(),
             d.cal_step,
             d.cal_running,
-            d.cal_instruction_lbl.clone(),
-            d.cal_counts_lbl.clone(),
+            w.cal_instruction_lbl.clone(),
+            w.cal_counts_lbl.clone(),
             counts_text,
-            d.cal_progress_bar.clone(),
+            w.cal_progress_bar.clone(),
             d.cal_progress,
-            d.cal_peak_lbl.clone(),
+            w.cal_peak_lbl.clone(),
             peak_text,
-            d.cal_warn_banner.clone(),
+            w.cal_warn_banner.clone(),
             d.cal_warning.clone(),
-            d.cal_msg_lbl.clone(),
+            w.cal_msg_lbl.clone(),
             d.cal_message.clone(),
-            d.cal_record_btn.clone(),
-            d.cal_cancel_btn.clone(),
-            d.cal_clear_btn.clone(),
+            w.cal_record_btn.clone(),
+            w.cal_cancel_btn.clone(),
+            w.cal_clear_btn.clone(),
             d.cal_clear_confirm,
             step_has_takes,
-            d.cal_back_btn.clone(),
-            d.cal_next_btn.clone(),
-            d.cal_done_btn.clone(),
+            w.cal_back_btn.clone(),
+            w.cal_next_btn.clone(),
+            w.cal_done_btn.clone(),
         )
     };
 

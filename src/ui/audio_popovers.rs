@@ -184,10 +184,8 @@ pub(super) fn build_mix_popover(
             let a = app_i.borrow();
             let pal = a.theme_registry.palette();
             let active = a.pb().mix_mode == mk_s;
-            let en = a
-                .shell
-                .as_ref()
-                .and_then(|s| s.transport.mix.mode_btns.get(&mk_s))
+            let en = super::shell::try_ui_shell()
+                .and_then(|s| s.views.transport.mix_mode_btns.get(&mk_s).cloned())
                 .map(|bt| bt.is_sensitive())
                 .unwrap_or(true);
             draw_ui_icon(

@@ -1,35 +1,33 @@
 use super::*;
 
 pub(super) fn refresh_edit_btn(a: &App) {
-    if let Some(b) = a.shell.as_ref().map(|_s| &_s.transport.edit_btn) {
+    if let Some(s) = shell::try_ui_shell() {
         kit::set_state(
-            b,
+            &s.views.transport.edit_btn,
             kit::UiState::Active,
             a.dropdowns.is_pinned(OverlayId::Edit),
         );
-    }
-    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.transport.edit_icon) {
-        ic.queue_draw();
+        s.views.transport.edit_icon.queue_draw();
     }
 }
 
 pub(super) fn refresh_edit_set_bar(a: &App) {
     let (has_set, has_override, diverged) = a.setup_session.edit_set_actions_visibility();
     let (show_reset, show_promote) = edit_set_actions_visibility(has_set, diverged);
-    if let Some(bar) = a.shell.as_ref().map(|_s| &_s.drawers.edit.set_bar) {
-        bar.set_visible(show_reset);
-    }
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.edit.reset_btn) {
-        btn.set_visible(show_reset);
-        btn.set_sensitive(has_override || diverged);
-    }
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.drawers.edit.promote_btn) {
-        btn.set_visible(show_promote);
+    if let Some(s) = shell::try_ui_shell() {
+        s.views.edit.set_bar.set_visible(show_reset);
+        s.views.edit.reset_btn.set_visible(show_reset);
+        s.views
+            .edit
+            .reset_btn
+            .set_sensitive(has_override || diverged);
+        s.views.edit.promote_btn.set_visible(show_promote);
     }
 }
 
-pub(super) fn set_edit_error(a: &App, msg: Option<&str>) {
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.drawers.edit.err_lbl) {
+pub(super) fn set_edit_error(_a: &App, msg: Option<&str>) {
+    if let Some(s) = shell::try_ui_shell() {
+        let lbl = &s.views.edit.err_lbl;
         match msg {
             Some(m) if !m.is_empty() => {
                 lbl.set_label(m);
@@ -85,12 +83,10 @@ pub(super) fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, re
 pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
     let (rows_box, sgs, markers, dur, cap, picker_row, song_slug, ctx) = {
         let mut a = app.borrow_mut();
-        let (Some(rb), Some(sgs)) = (
-            a.shell.as_ref().map(|_s| _s.drawers.edit.rows_box.clone()),
-            a.shell.as_ref().map(|_s| _s.drawers.edit.sgs.clone()),
-        ) else {
+        let Some(s) = shell::try_ui_shell() else {
             return;
         };
+        let (rb, sgs) = (s.views.edit.rows_box.clone(), s.views.edit.sgs.clone());
         let d = if a.pb().duration_s > 0.0 {
             a.pb().duration_s
         } else {

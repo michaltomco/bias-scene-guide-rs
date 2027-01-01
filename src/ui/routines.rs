@@ -208,26 +208,10 @@ pub(super) fn format_summary_stats(summary: &RoutineSummary) -> String {
     )
 }
 
-pub(super) struct RoutinesUiState {
-    pub(super) routines_path: PathBuf,
-    pub(super) playlists_path: PathBuf,
-    pub(super) routine_store: RoutineStore,
-    pub(super) playlist_store: PlaylistStore,
-    pub(super) session_mgr: PracticeSessionManager,
-    pub(super) last_routine_id: String,
-    pub(super) routine_cue_chime: bool,
-    pub(super) expanded_routine_id: Option<String>,
-    pub(super) adder_open_for_id: Option<String>,
-    pub(super) adder_tab: RoutineAdderTab,
-    pub(super) adder_query: String,
-    pub(super) new_routine_draft: String,
-    pub(super) error_msg: Option<String>,
-    pub(super) notice_msg: Option<String>,
-    pub(super) last_eof_seq: u64,
-    pub(super) last_tick_instant: Option<Instant>,
-    pub(super) summary: Option<RoutineSummary>,
-    pub(super) adhoc_to_save: Option<PracticeRoutine>,
-    pub(super) suppress_oob_depth: u32,
+/// GTK widget handles for Practice Routines, Top Dock, Playlist Queue popover,
+/// and Session Summary overlay — stored on [`UiShell::widgets`] outside `RefCell<App>`.
+#[derive(Default)]
+pub(super) struct RoutinesWidgets {
     // Routines pane widgets
     pub(super) pane: Option<gtk4::Box>,
     pub(super) error_lbl: Option<Label>,
@@ -261,6 +245,33 @@ pub(super) struct RoutinesUiState {
     pub(super) summary_loops_box: Option<gtk4::Box>,
     pub(super) summary_error_lbl: Option<Label>,
     pub(super) summary_save_btn: Option<Button>,
+}
+
+pub(super) struct RoutinesUiState {
+    pub(super) routines_path: PathBuf,
+    pub(super) playlists_path: PathBuf,
+    pub(super) routine_store: RoutineStore,
+    pub(super) playlist_store: PlaylistStore,
+    pub(super) session_mgr: PracticeSessionManager,
+    pub(super) last_routine_id: String,
+    pub(super) routine_cue_chime: bool,
+    pub(super) expanded_routine_id: Option<String>,
+    pub(super) adder_open_for_id: Option<String>,
+    pub(super) adder_tab: RoutineAdderTab,
+    pub(super) adder_query: String,
+    pub(super) new_routine_draft: String,
+    pub(super) error_msg: Option<String>,
+    pub(super) notice_msg: Option<String>,
+    pub(super) last_eof_seq: u64,
+    pub(super) last_tick_instant: Option<Instant>,
+    pub(super) summary: Option<RoutineSummary>,
+    pub(super) adhoc_to_save: Option<PracticeRoutine>,
+    pub(super) suppress_oob_depth: u32,
+    // Expand-phase bridge fields read by Batch 1 (`dropdowns.rs`); removed in #254.
+    pub(super) dock_center_btn: Option<Button>,
+    pub(super) queue_popover: Option<gtk4::Box>,
+    pub(super) summary_overlay: Option<gtk4::Box>,
+    pub(super) summary_error_lbl: Option<Label>,
 }
 
 impl RoutinesUiState {
@@ -308,35 +319,10 @@ impl RoutinesUiState {
             summary: None,
             adhoc_to_save: None,
             suppress_oob_depth: 0,
-            pane: None,
-            error_lbl: None,
-            rows_box: None,
-            new_name_entry: None,
-            adder_list_box: None,
-            dock_box: None,
-            dock_prev_btn: None,
             dock_center_btn: None,
-            dock_pos_lbl: None,
-            dock_title_lbl: None,
-            dock_secondary_lbl: None,
-            dock_timer_lbl: None,
-            dock_missing_rm_btn: None,
-            dock_save_btn: None,
-            dock_pause_btn: None,
-            dock_pause_icon: None,
-            dock_auto_next_btn: None,
-            dock_loop_all_btn: None,
-            dock_next_btn: None,
-            dock_stop_btn: None,
             queue_popover: None,
-            queue_title_lbl: None,
-            queue_rows_box: None,
             summary_overlay: None,
-            summary_title_lbl: None,
-            summary_stats_lbl: None,
-            summary_loops_box: None,
             summary_error_lbl: None,
-            summary_save_btn: None,
         }
     }
 
@@ -781,7 +767,9 @@ pub(super) fn apply_playlist_effects(app: &Rc<RefCell<App>>, effects: Vec<Playli
                     .borrow_mut()
                     .dropdowns
                     .close_overlay(OverlayId::PlaylistQueue);
-                if let Some(ref qp) = app.borrow().routines.queue_popover {
+                if let Some(sw) = shell::ui_widgets()
+                    && let Some(ref qp) = sw.routines.borrow().queue_popover
+                {
                     qp.set_visible(false);
                 }
             }
@@ -1091,17 +1079,22 @@ pub(super) fn dock_stop(app: &Rc<RefCell<App>>) {
     refresh_practice_hub_btn(&a);
 }
 
-pub(super) fn position_playlist_queue_popover(a: &App) {
-    let Some(ref qp) = a.routines.queue_popover else {
+pub(super) fn position_playlist_queue_popover(_a: &App) {
+    let Some(sw) = shell::ui_widgets() else {
         return;
     };
-    let top_y = match a.shell.as_ref() {
-        Some(s) if s.header.top_dock.is_visible() => s
+    let qp_opt = sw.routines.borrow().queue_popover.clone();
+    let Some(qp) = qp_opt else {
+        return;
+    };
+    let top_y = match shell::try_ui_shell() {
+        Some(s) if s.views.header.top_dock.is_visible() => s
+            .views
             .header
             .top_dock
             .compute_point(
-                &s.header.card_overlay,
-                &Point::new(0.0, s.header.top_dock.height() as f32),
+                &s.views.header.card_overlay,
+                &Point::new(0.0, s.views.header.top_dock.height() as f32),
             )
             .map(|pt| (pt.y() as f64 + 6.0).round() as i32)
             .unwrap_or(44)
@@ -1166,15 +1159,18 @@ fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
     };
     execute_dropdown_plan(app, plan);
     let (ov, title_lbl, stats_lbl, loops_box, err_lbl, save_btn) = {
-        let mut a = app.borrow_mut();
-        a.routines.summary = Some(summary.clone());
+        app.borrow_mut().routines.summary = Some(summary.clone());
+        let Some(sw) = shell::ui_widgets() else {
+            return;
+        };
+        let w = sw.routines.borrow();
         (
-            a.routines.summary_overlay.clone(),
-            a.routines.summary_title_lbl.clone(),
-            a.routines.summary_stats_lbl.clone(),
-            a.routines.summary_loops_box.clone(),
-            a.routines.summary_error_lbl.clone(),
-            a.routines.summary_save_btn.clone(),
+            w.summary_overlay.clone(),
+            w.summary_title_lbl.clone(),
+            w.summary_stats_lbl.clone(),
+            w.summary_loops_box.clone(),
+            w.summary_error_lbl.clone(),
+            w.summary_save_btn.clone(),
         )
     };
     if let Some(lbl) = title_lbl {
@@ -1520,28 +1516,35 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     dock.append(&stop_ib.button);
 
     {
-        let mut a = app.borrow_mut();
-        a.routines.dock_box = Some(dock.clone());
-        a.routines.dock_prev_btn = Some(prev_ib.button);
-        a.routines.dock_center_btn = Some(center_btn);
-        a.routines.dock_pos_lbl = Some(pos_lbl);
-        a.routines.dock_title_lbl = Some(title_lbl);
-        a.routines.dock_secondary_lbl = Some(secondary_lbl);
-        a.routines.dock_timer_lbl = Some(timer_lbl);
-        a.routines.dock_missing_rm_btn = Some(missing_rm_btn);
-        a.routines.dock_save_btn = Some(save_btn);
-        a.routines.dock_pause_btn = Some(pause_ib.button);
-        a.routines.dock_pause_icon = Some(pause_ib.icon);
-        a.routines.dock_auto_next_btn = Some(auto_next_btn);
-        a.routines.dock_loop_all_btn = Some(loop_all_btn);
-        a.routines.dock_next_btn = Some(next_ib.button);
-        a.routines.dock_stop_btn = Some(stop_ib.button);
+        app.borrow_mut().routines.dock_center_btn = Some(center_btn.clone());
+        if let Some(sw) = shell::ui_widgets() {
+            let mut w = sw.routines.borrow_mut();
+            w.dock_box = Some(dock.clone());
+            w.dock_prev_btn = Some(prev_ib.button);
+            w.dock_center_btn = Some(center_btn);
+            w.dock_pos_lbl = Some(pos_lbl);
+            w.dock_title_lbl = Some(title_lbl);
+            w.dock_secondary_lbl = Some(secondary_lbl);
+            w.dock_timer_lbl = Some(timer_lbl);
+            w.dock_missing_rm_btn = Some(missing_rm_btn);
+            w.dock_save_btn = Some(save_btn);
+            w.dock_pause_btn = Some(pause_ib.button);
+            w.dock_pause_icon = Some(pause_ib.icon);
+            w.dock_auto_next_btn = Some(auto_next_btn);
+            w.dock_loop_all_btn = Some(loop_all_btn);
+            w.dock_next_btn = Some(next_ib.button);
+            w.dock_stop_btn = Some(stop_ib.button);
+        }
     }
     dock
 }
 
 pub(super) fn refresh_top_dock(a: &App) {
-    let Some(ref dock) = a.routines.dock_box else {
+    let Some(sw) = shell::ui_widgets() else {
+        return;
+    };
+    let w = sw.routines.borrow();
+    let Some(ref dock) = w.dock_box else {
         return;
     };
     let show_sec = dock_show_secondary_text(a.card_width);
@@ -1559,16 +1562,16 @@ pub(super) fn refresh_top_dock(a: &App) {
             let total = r.items().len();
             let idx = r.current_idx();
             let cur = r.current_item();
-            if let Some(ref lbl) = a.routines.dock_pos_lbl {
+            if let Some(ref lbl) = w.dock_pos_lbl {
                 lbl.set_label(&format!("{}/{}", idx + 1, total.max(1)));
             }
-            if let Some(ref lbl) = a.routines.dock_title_lbl {
+            if let Some(ref lbl) = w.dock_title_lbl {
                 let t = cur
                     .map(|i| target_display_title(a, &i.target, i.fallback_title.as_deref()))
                     .unwrap_or_default();
                 lbl.set_label(&t);
             }
-            if let Some(ref lbl) = a.routines.dock_secondary_lbl {
+            if let Some(ref lbl) = w.dock_secondary_lbl {
                 let note = cur.map(|i| i.note.trim()).unwrap_or("");
                 let visible = show_sec && !note.is_empty();
                 lbl.set_visible(visible);
@@ -1576,7 +1579,7 @@ pub(super) fn refresh_top_dock(a: &App) {
                     lbl.set_label(&format!("— {note}"));
                 }
             }
-            if let Some(ref lbl) = a.routines.dock_timer_lbl {
+            if let Some(ref lbl) = w.dock_timer_lbl {
                 lbl.set_visible(true);
                 kit::set_tone(
                     lbl,
@@ -1598,27 +1601,27 @@ pub(super) fn refresh_top_dock(a: &App) {
                     ));
                 }
             }
-            if let Some(ref btn) = a.routines.dock_missing_rm_btn {
+            if let Some(ref btn) = w.dock_missing_rm_btn {
                 btn.set_visible(r.current_missing());
             }
-            if let Some(ref btn) = a.routines.dock_save_btn {
+            if let Some(ref btn) = w.dock_save_btn {
                 btn.set_visible(r.is_adhoc());
             }
-            if let Some(ref btn) = a.routines.dock_pause_btn {
+            if let Some(ref btn) = w.dock_pause_btn {
                 btn.set_visible(!r.current_missing());
             }
-            if let Some(ref ic) = a.routines.dock_pause_icon {
+            if let Some(ref ic) = w.dock_pause_icon {
                 ic.set_icon(crate::icons::UiIcon::Play {
                     playing: !r.is_timer_paused(),
                 });
             }
-            if let Some(ref btn) = a.routines.dock_auto_next_btn {
+            if let Some(ref btn) = w.dock_auto_next_btn {
                 btn.set_visible(false);
             }
-            if let Some(ref btn) = a.routines.dock_loop_all_btn {
+            if let Some(ref btn) = w.dock_loop_all_btn {
                 btn.set_visible(false);
             }
-            if let Some(ref btn) = a.routines.dock_next_btn {
+            if let Some(ref btn) = w.dock_next_btn {
                 kit::set_state(btn, kit::UiState::Active, r.current_due());
             }
         }
@@ -1640,13 +1643,13 @@ pub(super) fn refresh_top_dock(a: &App) {
                     .cloned()
                     .unwrap_or_else(|| slug.to_string())
             };
-            if let Some(ref lbl) = a.routines.dock_pos_lbl {
+            if let Some(ref lbl) = w.dock_pos_lbl {
                 lbl.set_label(&format!("{}/{}", idx + 1, total.max(1)));
             }
-            if let Some(ref lbl) = a.routines.dock_title_lbl {
+            if let Some(ref lbl) = w.dock_title_lbl {
                 lbl.set_label(&title_of(p.current_song_slug().unwrap_or("")));
             }
-            if let Some(ref lbl) = a.routines.dock_secondary_lbl {
+            if let Some(ref lbl) = w.dock_secondary_lbl {
                 let next_t = playlist_next_title(slugs, idx, p.loop_all, title_of);
                 let visible = show_sec && next_t.is_some();
                 lbl.set_visible(visible);
@@ -1654,27 +1657,27 @@ pub(super) fn refresh_top_dock(a: &App) {
                     lbl.set_label(&format!("Next: {nt}"));
                 }
             }
-            if let Some(ref lbl) = a.routines.dock_timer_lbl {
+            if let Some(ref lbl) = w.dock_timer_lbl {
                 lbl.set_visible(false);
             }
-            if let Some(ref btn) = a.routines.dock_missing_rm_btn {
+            if let Some(ref btn) = w.dock_missing_rm_btn {
                 btn.set_visible(false);
             }
-            if let Some(ref btn) = a.routines.dock_save_btn {
+            if let Some(ref btn) = w.dock_save_btn {
                 btn.set_visible(false);
             }
-            if let Some(ref btn) = a.routines.dock_pause_btn {
+            if let Some(ref btn) = w.dock_pause_btn {
                 btn.set_visible(false);
             }
-            if let Some(ref btn) = a.routines.dock_auto_next_btn {
+            if let Some(ref btn) = w.dock_auto_next_btn {
                 btn.set_visible(true);
                 kit::set_state(btn, kit::UiState::Active, p.auto_next);
             }
-            if let Some(ref btn) = a.routines.dock_loop_all_btn {
+            if let Some(ref btn) = w.dock_loop_all_btn {
                 btn.set_visible(true);
                 kit::set_state(btn, kit::UiState::Active, p.loop_all);
             }
-            if let Some(ref btn) = a.routines.dock_next_btn {
+            if let Some(ref btn) = w.dock_next_btn {
                 kit::set_state(btn, kit::UiState::Active, false);
             }
         }
@@ -1709,24 +1712,30 @@ pub(super) fn build_playlist_queue_popover(app: &Rc<RefCell<App>>) -> gtk4::Box 
     let pop = sheet.root;
     let title_lbl = sheet.title_label;
     {
-        let mut a = app.borrow_mut();
-        a.routines.queue_popover = Some(pop.clone());
-        a.routines.queue_title_lbl = Some(title_lbl);
-        a.routines.queue_rows_box = Some(rows_box);
+        app.borrow_mut().routines.queue_popover = Some(pop.clone());
+        if let Some(sw) = shell::ui_widgets() {
+            let mut w = sw.routines.borrow_mut();
+            w.queue_popover = Some(pop.clone());
+            w.queue_title_lbl = Some(title_lbl);
+            w.queue_rows_box = Some(rows_box);
+        }
     }
     pop
 }
 
 pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
-    let ctx = app.borrow().kit_ctx();
-    let (title_lbl, rows_box, info) = {
-        let a = app.borrow();
-        let (Some(tl), Some(rb)) = (
-            a.routines.queue_title_lbl.clone(),
-            a.routines.queue_rows_box.clone(),
-        ) else {
+    let Some(sw) = shell::ui_widgets() else {
+        return;
+    };
+    let (title_lbl, rows_box) = {
+        let w = sw.routines.borrow();
+        let (Some(tl), Some(rb)) = (w.queue_title_lbl.clone(), w.queue_rows_box.clone()) else {
             return;
         };
+        (tl, rb)
+    };
+    let (ctx, info) = {
+        let a = app.borrow();
         let info = match a.routines.session_mgr.active() {
             ActiveSession::Playlist(p) if !p.is_stopped() => Some((
                 p.playlist_name().to_string(),
@@ -1735,7 +1744,7 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
             )),
             _ => None,
         };
-        (tl, rb, info)
+        (a.kit_ctx(), info)
     };
     clear_box(&rows_box);
     let Some((name, cur_idx, slugs)) = info else {
@@ -1843,25 +1852,28 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
         match res {
             Ok(()) => {
                 schedule_prefs_save(&app_sv, false);
-                let a = app_sv.borrow();
-                if let Some(ref lbl) = a.routines.summary_error_lbl {
-                    lbl.set_text("");
-                    lbl.set_visible(false);
+                if let Some(sw) = shell::ui_widgets() {
+                    let w = sw.routines.borrow();
+                    if let Some(ref lbl) = w.summary_error_lbl {
+                        lbl.set_text("");
+                        lbl.set_visible(false);
+                    }
+                    if let Some(ref btn) = w.summary_save_btn {
+                        btn.set_visible(false);
+                    }
                 }
-                if let Some(ref btn) = a.routines.summary_save_btn {
-                    btn.set_visible(false);
-                }
-                drop(a);
                 rebuild_routines_pane(&app_sv);
             }
             Err(msg) => {
-                let a = app_sv.borrow();
-                if let Some(ref lbl) = a.routines.summary_error_lbl {
-                    lbl.set_text(&msg);
-                    lbl.set_visible(true);
-                }
-                if let Some(ref btn) = a.routines.summary_save_btn {
-                    btn.set_visible(true);
+                if let Some(sw) = shell::ui_widgets() {
+                    let w = sw.routines.borrow();
+                    if let Some(ref lbl) = w.summary_error_lbl {
+                        lbl.set_text(&msg);
+                        lbl.set_visible(true);
+                    }
+                    if let Some(ref btn) = w.summary_save_btn {
+                        btn.set_visible(true);
+                    }
                 }
             }
         }
@@ -1883,13 +1895,20 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
     ov.append(&footer);
 
     {
-        let mut a = app.borrow_mut();
-        a.routines.summary_overlay = Some(ov.clone());
-        a.routines.summary_title_lbl = Some(title_lbl);
-        a.routines.summary_stats_lbl = Some(stats_lbl);
-        a.routines.summary_loops_box = Some(loops_box);
-        a.routines.summary_error_lbl = Some(error_lbl);
-        a.routines.summary_save_btn = Some(save_btn);
+        {
+            let mut a = app.borrow_mut();
+            a.routines.summary_overlay = Some(ov.clone());
+            a.routines.summary_error_lbl = Some(error_lbl.clone());
+        }
+        if let Some(sw) = shell::ui_widgets() {
+            let mut w = sw.routines.borrow_mut();
+            w.summary_overlay = Some(ov.clone());
+            w.summary_title_lbl = Some(title_lbl);
+            w.summary_stats_lbl = Some(stats_lbl);
+            w.summary_loops_box = Some(loops_box);
+            w.summary_error_lbl = Some(error_lbl);
+            w.summary_save_btn = Some(save_btn);
+        }
     }
     ov
 }
@@ -1949,12 +1968,12 @@ pub(super) fn build_routines_pane(app: &Rc<RefCell<App>>) -> gtk4::Box {
     let rows_box = gtk4::Box::new(Orientation::Vertical, 6);
     pane.append(&rows_box);
 
-    {
-        let mut a = app.borrow_mut();
-        a.routines.pane = Some(pane.clone());
-        a.routines.error_lbl = Some(error_lbl);
-        a.routines.rows_box = Some(rows_box);
-        a.routines.new_name_entry = Some(name_entry);
+    if let Some(sw) = shell::ui_widgets() {
+        let mut w = sw.routines.borrow_mut();
+        w.pane = Some(pane.clone());
+        w.error_lbl = Some(error_lbl);
+        w.rows_box = Some(rows_box);
+        w.new_name_entry = Some(name_entry);
     }
     pane
 }
@@ -1970,10 +1989,12 @@ fn create_routine_from_draft(app: &Rc<RefCell<App>>) {
         a.routines.expanded_routine_id = Some(id.clone());
         a.routines.last_routine_id = id;
         a.routines.new_routine_draft.clear();
-        if let Some(ref ent) = a.routines.new_name_entry {
-            ent.set_text("");
-        }
         persist_routines(&mut a.routines);
+    }
+    if let Some(sw) = shell::ui_widgets()
+        && let Some(ref ent) = sw.routines.borrow().new_name_entry
+    {
+        ent.set_text("");
     }
     schedule_prefs_save(app, false);
     rebuild_routines_pane(app);
@@ -2049,15 +2070,20 @@ fn commit_item_duration(
 }
 
 pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
-    let ctx = app.borrow().kit_ctx();
-    let (rows_box, error_lbl, routines, expanded_id, err_msg) = {
-        let a = app.borrow();
-        let Some(rb) = a.routines.rows_box.clone() else {
+    let (rows_box, error_lbl) = {
+        let Some(sw) = shell::ui_widgets() else {
             return;
         };
+        let w = sw.routines.borrow();
+        let Some(rb) = w.rows_box.clone() else {
+            return;
+        };
+        (rb, w.error_lbl.clone())
+    };
+    let (ctx, routines, expanded_id, err_msg) = {
+        let a = app.borrow();
         (
-            rb,
-            a.routines.error_lbl.clone(),
+            a.kit_ctx(),
             a.routines.routine_store.all().to_vec(),
             a.routines.expanded_routine_id.clone(),
             a.routines.error_msg.clone(),
@@ -2565,11 +2591,12 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn pop_practice_hub_push_views(app: &Rc<RefCell<App>>) {
+    if let Some(sw) = shell::ui_widgets() {
+        sw.routines.borrow_mut().adder_list_box = None;
+    }
     let sheet = {
-        let mut a = app.borrow_mut();
-        a.routines.adder_open_for_id = None;
-        a.routines.adder_list_box = None;
-        a.licks.hub_sheet.clone()
+        app.borrow_mut().routines.adder_open_for_id = None;
+        shell::ui_widgets().and_then(|sw| sw.licks.borrow().hub_sheet.clone())
     };
     if let Some(sh) = sheet {
         while sh.pop_view() {}
@@ -2581,11 +2608,8 @@ fn open_routine_item_adder(app: &Rc<RefCell<App>>, routine_id: &str, routine_nam
         let mut a = app.borrow_mut();
         a.routines.adder_open_for_id = Some(routine_id.to_string());
         a.routines.adder_query.clear();
-        (
-            a.routines.adder_tab,
-            a.routines.adder_query.clone(),
-            a.licks.hub_sheet.clone(),
-        )
+        let sheet = shell::ui_widgets().and_then(|sw| sw.licks.borrow().hub_sheet.clone());
+        (a.routines.adder_tab, a.routines.adder_query.clone(), sheet)
     };
     let Some(sheet) = sheet else {
         return;
@@ -2649,7 +2673,9 @@ fn build_routine_item_adder(
     // Flat list inside SheetFrame scroll — zero nested scrollbars.
     box_.append(&list_box);
 
-    app.borrow_mut().routines.adder_list_box = Some(list_box);
+    if let Some(sw) = shell::ui_widgets() {
+        sw.routines.borrow_mut().adder_list_box = Some(list_box);
+    }
     box_
 }
 
