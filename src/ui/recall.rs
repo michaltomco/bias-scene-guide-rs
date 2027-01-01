@@ -224,7 +224,6 @@ pub(super) struct RecallUiState {
     pub(super) lick_ctx_song: Option<(String, String)>,
     pub(super) lick_attach_song: bool,
     pub(super) toast: Option<RecallToast>,
-    pub(super) toast_timer: Option<SourceId>,
     pub(super) ui_emit: Option<RecallUiEmit>,
     pub(super) drag_mode: RecallDragMode,
     pub(super) drag_moved: bool,
@@ -269,7 +268,6 @@ impl RecallUiState {
             lick_ctx_song: None,
             lick_attach_song: false,
             toast: None,
-            toast_timer: None,
             ui_emit: Some(ui_emit),
             drag_mode: RecallDragMode::None,
             drag_moved: false,
@@ -293,7 +291,9 @@ impl RecallUiState {
     }
 
     pub(super) fn cancel_toast_timer(&mut self) {
-        if let Some(tid) = self.toast_timer.take() {
+        if let Some(rt) = shell::try_ui_runtime()
+            && let Some(tid) = rt.borrow_mut().recall_toast_timer.take()
+        {
             tid.remove();
         }
     }
@@ -949,7 +949,10 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
     let app_br = app.clone();
     let dir_entry_br = dir_entry.clone();
     browse_btn.button.connect_clicked(move |_| {
-        let win = app_br.borrow().win.clone();
+        let win = shell::try_ui_shell()
+            .expect("UiShell installed")
+            .win
+            .clone();
         let dialog = FileDialog::builder()
             .title("Choose Recall Export Folder")
             .build();
@@ -1567,15 +1570,19 @@ fn set_recall_toast_state(app: &Rc<RefCell<App>>, toast: RecallToast, timeout_ms
         let app_t = app.clone();
         let tid = glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
             {
+                if let Some(rt) = shell::try_ui_runtime() {
+                    rt.borrow_mut().recall_toast_timer = None;
+                }
                 let mut a = app_t.borrow_mut();
-                a.recall.toast_timer = None;
                 if a.recall.toast.as_ref().is_some_and(|t| !t.is_error) {
                     a.recall.toast = None;
                 }
             }
             refresh_recall_ui(&app_t.borrow());
         });
-        app.borrow_mut().recall.toast_timer = Some(tid);
+        if let Some(rt) = shell::try_ui_runtime() {
+            rt.borrow_mut().recall_toast_timer = Some(tid);
+        }
     }
     refresh_recall_ui(&app.borrow());
 }

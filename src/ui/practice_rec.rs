@@ -712,7 +712,9 @@ fn selected_pass_viewport(a: &App) -> Option<(PassSummary, GrooveViewport, f64)>
 }
 
 fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
-    let pal = a.theme_registry.palette();
+    let pal = shell::try_ui_shell()
+        .map(|s| s.theme_registry.palette())
+        .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
     kit::cairo_set_rgb(cr, pal.wave_bg);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
@@ -793,7 +795,9 @@ fn draw_practice_waveform(a: &App, cr: &Context, w: f64, h: f64) {
 }
 
 fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
-    let pal = a.theme_registry.palette();
+    let pal = shell::try_ui_shell()
+        .map(|s| s.theme_registry.palette())
+        .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
     kit::cairo_set_rgb(cr, pal.wave_bg);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
@@ -855,7 +859,9 @@ fn draw_practice_lollipop(a: &App, cr: &Context, w: f64, h: f64) {
 }
 
 fn draw_practice_overview(a: &App, cr: &Context, w: f64, h: f64) {
-    let pal = a.theme_registry.palette();
+    let pal = shell::try_ui_shell()
+        .map(|s| s.theme_registry.palette())
+        .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
     kit::cairo_set_rgb(cr, pal.wave_bg);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
@@ -986,7 +992,7 @@ fn pin_practice_preview_on_click(app: &Rc<RefCell<App>>) {
         }
         a.dropdowns.click_inside_overlay(OverlayId::Practice);
         let (vis, dismiss) = a.dropdowns.scrim_state();
-        shell::current_views().map(|v| (v.header.sheet_host.clone(), vis, dismiss))
+        shell::try_ui_shell().map(|v| (v.header.sheet_host.clone(), vis, dismiss))
     };
     if let Some((host, vis, dismiss)) = scrim_update {
         host.set_scrim(vis, dismiss);
@@ -1357,7 +1363,7 @@ pub(super) fn build_practice_drawer(
 }
 
 pub(super) fn refresh_practice_toolbar_btn(a: &App) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let btn = &views.practice.btn;
@@ -1377,7 +1383,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
     let has_passes = snap.as_ref().is_some_and(|s| s.has_passes());
     let selected_pass = snap.as_ref().and_then(|s| s.selected_pass());
 
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let pr = &views.practice;
@@ -1497,7 +1503,7 @@ pub(super) fn refresh_practice_ui(a: &App) {
 
 pub(super) fn rebuild_practice_pass_pills(app: &Rc<RefCell<App>>) {
     let (pills_box_opt, passes, selected_id, ctx) = {
-        let Some(views) = shell::current_views() else {
+        let Some(views) = shell::try_ui_shell() else {
             return;
         };
         let box_w = &views.practice.pass_pills_box;

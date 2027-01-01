@@ -264,7 +264,9 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         )
     };
     set_playlist_tab_error(&app.borrow(), err_msg.as_deref());
-    if let Some(ref btn) = app.borrow().repertoire_ui.tab_playlists_btn {
+    if let Some(sw) = shell::ui_widgets()
+        && let Some(ref btn) = sw.repertoire_ui.borrow().tab_playlists_btn
+    {
         kit::set_button_label(btn, &format!("Playlists ({})", playlists.len()));
     }
     clear_box(&rows_box);
@@ -561,7 +563,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
 fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
     let (sheet, pl, catalog_songs, initial_query, ctx) = {
         let mut a = app.borrow_mut();
-        let Some(sheet) = shell::try_ui_shell().map(|s| s.views.songs.sheet.clone()) else {
+        let Some(sheet) = shell::try_ui_shell().map(|s| s.songs.sheet.clone()) else {
             return;
         };
         let Some(pl) = a.routines.playlist_store.get(playlist_id).cloned() else {

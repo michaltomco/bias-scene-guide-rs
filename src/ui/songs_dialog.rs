@@ -64,8 +64,8 @@ pub(super) fn sync_songs_sheet_bounds(a: &App) {
     let Some(s) = shell::try_ui_shell() else {
         return;
     };
-    let sheet = &s.views.songs.sheet;
-    let ov_h = Some(s.views.header.card_overlay.height())
+    let sheet = &s.songs.sheet;
+    let ov_h = Some(s.header.card_overlay.height())
         .filter(|&h| h > 0)
         .unwrap_or_else(|| a.size.1.max(260));
     let top_y = sheet.root.margin_top().max(40);
@@ -79,7 +79,7 @@ pub(super) fn pop_songs_sheet_view(app: &Rc<RefCell<App>>) -> bool {
         let Some(s) = shell::try_ui_shell() else {
             return false;
         };
-        let sheet = &s.views.songs.sheet;
+        let sheet = &s.songs.sheet;
         let p = sheet.pop_view();
         let d = sheet.push_depth();
         if p && d == 0 {
@@ -99,7 +99,7 @@ pub(super) fn pop_songs_sheet_view(app: &Rc<RefCell<App>>) -> bool {
 
 pub(super) fn clear_songs_sheet_views(_a: &App) {
     if let Some(s) = shell::try_ui_shell() {
-        let sheet = &s.views.songs.sheet;
+        let sheet = &s.songs.sheet;
         while sheet.pop_view() {}
         sheet.set_footer_visible(true);
     }
@@ -136,10 +136,7 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         let Some(s) = shell::try_ui_shell() else {
             return;
         };
-        let (rb, lb) = (
-            s.views.songs.rows_box.clone(),
-            s.views.songs.link_box.clone(),
-        );
+        let (rb, lb) = (s.songs.rows_box.clone(), s.songs.link_box.clone());
         let all_p = BiasLibrary::global().list_presets();
         let pc_m = BiasLibrary::global().load_preset_pc_map();
         let cur_slug = a
@@ -540,7 +537,7 @@ fn collapse_bias_presets_dropdown(app: &Rc<RefCell<App>>) {
 pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
     let (container, proj, cur_uuid, cur_set_id, ctx) = {
         let a = app.borrow();
-        let Some(box_w) = shell::try_ui_shell().map(|s| s.views.transport.bias_presets_box.clone())
+        let Some(box_w) = shell::try_ui_shell().map(|s| s.transport.bias.presets_box.clone())
         else {
             return;
         };
@@ -907,9 +904,9 @@ pub(super) fn refresh_songs_add_btn(a: &App) {
     let running = a.stem_running_slug.is_some();
     let label = format_songs_add_label(a.stem_running_slug.as_deref(), a.stem_progress);
     if let Some(s) = shell::try_ui_shell() {
-        s.views.songs.add_lbl.set_label(&label);
-        kit::set_state(&s.views.songs.add_btn, kit::UiState::Active, running);
-        s.views.songs.add_icon.set_active(running);
+        s.songs.add_lbl.set_label(&label);
+        kit::set_state(&s.songs.add_btn, kit::UiState::Active, running);
+        s.songs.add_icon.set_active(running);
     }
 }
 
@@ -993,7 +990,7 @@ pub(super) fn open_preset_set_dialog(
             &pc_map,
         );
         (
-            shell::try_ui_shell().map(|s| s.views.songs.sheet.clone()),
+            shell::try_ui_shell().map(|s| s.songs.sheet.clone()),
             proj,
             all_presets,
             a.kit_ctx(),
@@ -1792,11 +1789,14 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
         let dest =
             crate::song_bundle::resolve_export_output_path(&opts, &crate::util::exports_dir_path());
         (
-            shell::try_ui_shell().map(|s| s.views.songs.sheet.clone()),
+            shell::try_ui_shell().map(|s| s.songs.sheet.clone()),
             avail,
             has_tabs,
             dest,
-            a.win.clone(),
+            shell::try_ui_shell()
+                .expect("UiShell installed")
+                .win
+                .clone(),
             a.kit_ctx(),
         )
     };
@@ -2162,8 +2162,11 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
     let (sheet_opt, parent_win, ctx) = {
         let a = app.borrow();
         (
-            shell::try_ui_shell().map(|s| s.views.songs.sheet.clone()),
-            a.win.clone(),
+            shell::try_ui_shell().map(|s| s.songs.sheet.clone()),
+            shell::try_ui_shell()
+                .expect("UiShell installed")
+                .win
+                .clone(),
             a.kit_ctx(),
         )
     };

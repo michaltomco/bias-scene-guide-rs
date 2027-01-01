@@ -72,7 +72,7 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
         let tr = a.pb().transpose;
         let plan = a.tabs_session.set_transpose(tr);
         execute_tabs_plan(a, plan);
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.tabs.canvas.set_transpose(tr);
         }
     }
@@ -121,7 +121,7 @@ pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: Deferred
             a.rec_anim_active = false;
             let p1 = a.dropdowns.close_overlay(OverlayId::RecTabParts);
             let p2 = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
-            let drawer = shell::current_views().map(|v| v.recording.drawer.clone());
+            let drawer = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
             (drawer, (p1, p2))
         };
         execute_dropdown_plan(app, close_plans.0);
@@ -177,7 +177,7 @@ pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: b
     let deferred = {
         let mut a = app.borrow_mut();
         let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
-        if reset_tab_follow && let Some(views) = shell::current_views() {
+        if reset_tab_follow && let Some(views) = shell::try_ui_shell() {
             views.tabs.canvas.set_auto_follow(true);
         }
         apply_dirty_ui_borrowed(&mut a, &outcome)
@@ -206,7 +206,7 @@ pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
     let deferred = {
         let mut a = app.borrow_mut();
         let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekBy { delta_s: delta });
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.tabs.canvas.set_auto_follow(true);
         }
         apply_dirty_ui_borrowed(&mut a, &outcome)
@@ -218,7 +218,7 @@ pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
     let deferred = {
         let mut a = app.borrow_mut();
         let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::JumpSceneMarker { delta });
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.tabs.canvas.set_auto_follow(true);
         }
         apply_dirty_ui_borrowed(&mut a, &outcome)
@@ -227,7 +227,7 @@ pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
 }
 
 pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
-    let scale_opt = shell::current_views().map(|v| v.transport.sound.vol_scale.clone());
+    let scale_opt = shell::try_ui_shell().map(|v| v.transport.sound.vol_scale.clone());
     let new_v = (app.borrow().player().volume() + delta)
         .round()
         .clamp(0.0, 100.0);
@@ -239,7 +239,7 @@ pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
 }
 
 pub(super) fn refresh_playback_vol_widgets(a: &App) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let snd = &views.transport.sound;
@@ -253,7 +253,7 @@ pub(super) fn refresh_playback_vol_widgets(a: &App) {
 }
 
 pub(super) fn refresh_instrument_vol_widgets(a: &mut App) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let bias = &views.transport.bias;
@@ -398,7 +398,7 @@ pub(super) fn parse_transpose_input(s: &str) -> Option<i32> {
 
 pub(super) fn refresh_transpose_widgets(a: &App) {
     let s = a.player().transpose();
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         let snd = &views.transport.sound;
         let formatted = format_transpose_semitones(s);
         if snd.transpose_entry.text() != formatted {
@@ -449,7 +449,7 @@ pub(super) fn commit_transpose_entry(app: &Rc<RefCell<App>>, raw: &str) {
 }
 
 pub(super) fn refresh_sound_btn_style(a: &App) {
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         let snd = &views.transport.sound;
         kit::set_state(
             &snd.vol_btn,
@@ -486,7 +486,7 @@ pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
-    if app.borrow().tick_id.is_some() {
+    if shell::try_ui_runtime().is_some_and(|rt| rt.borrow().tick_id.is_some()) {
         return;
     }
     let app_c = app.clone();
@@ -494,7 +494,9 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
         let (deferred, eof_seq) = {
             let mut a = app_c.borrow_mut();
             if a.setup_session.song().is_none() {
-                a.tick_id = None;
+                if let Some(rt) = shell::try_ui_runtime() {
+                    rt.borrow_mut().tick_id = None;
+                }
                 return ControlFlow::Break;
             }
             if a.dragging {
@@ -531,7 +533,9 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
         poll_routines_and_playlists(&app_c, eof_seq);
         ControlFlow::Continue
     });
-    app.borrow_mut().tick_id = Some(tid);
+    if let Some(rt) = shell::try_ui_runtime() {
+        rt.borrow_mut().tick_id = Some(tid);
+    }
 }
 
 pub(super) fn resolve_fallback_bpm(a: &App) -> f64 {
@@ -584,7 +588,7 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
 
 pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
     let on = a.pb().metronome_enabled;
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         let m = &views.transport.metro;
         kit::set_state(&m.btn, kit::UiState::Active, on);
         kit::set_state(
@@ -605,10 +609,11 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
             kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
             icon.queue_draw();
         }
-        if RootExt::focus(&a.win)
-            .as_ref()
-            .map(|w| !is_descendant(Some(w), Some(m.offset_entry.upcast_ref())))
-            .unwrap_or(true)
+        if let Some(sh) = shell::try_ui_shell()
+            && RootExt::focus(&sh.win)
+                .as_ref()
+                .map(|w| !is_descendant(Some(w), Some(m.offset_entry.upcast_ref())))
+                .unwrap_or(true)
         {
             m.offset_entry
                 .set_text(&fmt_offset(a.metronome_offset_ms as f64 / 1000.0));
@@ -626,7 +631,7 @@ pub(super) fn set_metronome_offset_ms(app: &Rc<RefCell<App>>, ms: i32) {
         a.metronome_offset_ms = clamped;
         a.audio_settings.set_metronome_offset_ms(clamped);
     }
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         views
             .transport
             .metro
@@ -644,7 +649,7 @@ pub(super) fn nudge_metronome_offset(app: &Rc<RefCell<App>>, delta_ms: i32) {
 pub(super) fn commit_metronome_offset(app: &Rc<RefCell<App>>, raw: &str) {
     if let Some(sec) = parse_offset(raw) {
         set_metronome_offset_ms(app, (sec * 1000.0).round() as i32);
-    } else if let Some(views) = shell::current_views() {
+    } else if let Some(views) = shell::try_ui_shell() {
         let ms = app.borrow().metronome_offset_ms;
         views
             .transport
@@ -694,7 +699,7 @@ pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
             load_song_tabs_state(&mut a, false);
         }
         refresh_play_metronome_beats(&a);
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             let snap = a.rec_controller().snapshot();
             views
                 .recording

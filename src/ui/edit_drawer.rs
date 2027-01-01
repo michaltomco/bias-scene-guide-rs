@@ -3,11 +3,11 @@ use super::*;
 pub(super) fn refresh_edit_btn(a: &App) {
     if let Some(s) = shell::try_ui_shell() {
         kit::set_state(
-            &s.views.transport.edit_btn,
+            &s.transport.edit_btn,
             kit::UiState::Active,
             a.dropdowns.is_pinned(OverlayId::Edit),
         );
-        s.views.transport.edit_icon.queue_draw();
+        s.transport.edit_icon.queue_draw();
     }
 }
 
@@ -15,19 +15,16 @@ pub(super) fn refresh_edit_set_bar(a: &App) {
     let (has_set, has_override, diverged) = a.setup_session.edit_set_actions_visibility();
     let (show_reset, show_promote) = edit_set_actions_visibility(has_set, diverged);
     if let Some(s) = shell::try_ui_shell() {
-        s.views.edit.set_bar.set_visible(show_reset);
-        s.views.edit.reset_btn.set_visible(show_reset);
-        s.views
-            .edit
-            .reset_btn
-            .set_sensitive(has_override || diverged);
-        s.views.edit.promote_btn.set_visible(show_promote);
+        s.edit.set_bar.set_visible(show_reset);
+        s.edit.reset_btn.set_visible(show_reset);
+        s.edit.reset_btn.set_sensitive(has_override || diverged);
+        s.edit.promote_btn.set_visible(show_promote);
     }
 }
 
 pub(super) fn set_edit_error(_a: &App, msg: Option<&str>) {
     if let Some(s) = shell::try_ui_shell() {
-        let lbl = &s.views.edit.err_lbl;
+        let lbl = &s.edit.err_lbl;
         match msg {
             Some(m) if !m.is_empty() => {
                 lbl.set_label(m);
@@ -86,7 +83,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         let Some(s) = shell::try_ui_shell() else {
             return;
         };
-        let (rb, sgs) = (s.views.edit.rows_box.clone(), s.views.edit.sgs.clone());
+        let (rb, sgs) = (s.edit.rows_box.clone(), s.edit.sgs.clone());
         let d = if a.pb().duration_s > 0.0 {
             a.pb().duration_s
         } else {
@@ -161,7 +158,11 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     dot.set_valign(Align::Center);
                     let app_dot = app.clone();
                     dot.set_draw_func(move |_da, cr, w, h| {
-                        let pal = app_dot.borrow().theme_registry.palette();
+                        let pal = shell::try_ui_shell()
+                            .map(|s| s.theme_registry.palette())
+                            .unwrap_or_else(|| {
+                                crate::theme::resolve_palette(app_dot.borrow().theme_mode).0
+                            });
                         let sidx = (sc_num as usize)
                             .saturating_sub(1)
                             .min(pal.scenes.len().saturating_sub(1));
@@ -209,7 +210,11 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 dot.set_valign(Align::Center);
                 let app_dot = app.clone();
                 dot.set_draw_func(move |_da, cr, w, h| {
-                    let pal = app_dot.borrow().theme_registry.palette();
+                    let pal = shell::try_ui_shell()
+                        .map(|s| s.theme_registry.palette())
+                        .unwrap_or_else(|| {
+                            crate::theme::resolve_palette(app_dot.borrow().theme_mode).0
+                        });
                     icons::draw_numbered_scene_dot(
                         cr,
                         w as f64,
@@ -340,7 +345,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     apply_markers(&app_e, ms, true);
                 }
             }
-            let win = app_e.borrow().win.clone();
+            let win = shell::try_ui_shell()
+                .expect("UiShell installed")
+                .win
+                .clone();
             RootExt::set_focus(&win, None::<&Widget>);
             notify_dropdown_focus_leave(&app_e, OverlayId::Edit);
         });
@@ -433,7 +441,11 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 gdot.set_valign(Align::Center);
                 let app_gdot = app.clone();
                 gdot.set_draw_func(move |_da, cr, w, h| {
-                    let pal = app_gdot.borrow().theme_registry.palette();
+                    let pal = shell::try_ui_shell()
+                        .map(|s| s.theme_registry.palette())
+                        .unwrap_or_else(|| {
+                            crate::theme::resolve_palette(app_gdot.borrow().theme_mode).0
+                        });
                     icons::draw_numbered_scene_dot(
                         cr,
                         w as f64,

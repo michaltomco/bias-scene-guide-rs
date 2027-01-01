@@ -312,7 +312,9 @@ pub(super) fn build_parts_pane(
             a.repertoire.set_sort(next);
             next
         };
-        if let Some(ref btn) = app_s.borrow().repertoire_ui.sort_btn {
+        if let Some(sw) = shell::ui_widgets()
+            && let Some(ref btn) = sw.repertoire_ui.borrow().sort_btn
+        {
             kit::set_button_label(btn, repertoire_sort_label(next));
         }
         schedule_prefs_save(&app_s, true);
@@ -402,21 +404,24 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
     let is_parts = a.songs_tab == SongsDialogTab::Parts;
     let is_pl = a.songs_tab == SongsDialogTab::Playlists;
     let pl_count = a.routines.playlist_store.all().len();
-    if let Some(ref btn) = a.repertoire_ui.tab_catalog_btn {
-        kit::set_state(btn, kit::UiState::Active, is_cat);
-    }
-    if let Some(ref btn) = a.repertoire_ui.tab_parts_btn {
-        kit::set_state(btn, kit::UiState::Active, is_parts);
-    }
-    if let Some(ref btn) = a.repertoire_ui.tab_playlists_btn {
-        kit::set_button_label(btn, &format!("Playlists ({pl_count})"));
-        kit::set_state(btn, kit::UiState::Active, is_pl);
-    }
-    if let Some(ref pane) = a.repertoire_ui.catalog_pane {
-        pane.set_visible(is_cat);
-    }
-    if let Some(ref pane) = a.repertoire_ui.parts_pane {
-        pane.set_visible(is_parts);
+    if let Some(sw) = shell::ui_widgets() {
+        let rep_ui = sw.repertoire_ui.borrow();
+        if let Some(ref btn) = rep_ui.tab_catalog_btn {
+            kit::set_state(btn, kit::UiState::Active, is_cat);
+        }
+        if let Some(ref btn) = rep_ui.tab_parts_btn {
+            kit::set_state(btn, kit::UiState::Active, is_parts);
+        }
+        if let Some(ref btn) = rep_ui.tab_playlists_btn {
+            kit::set_button_label(btn, &format!("Playlists ({pl_count})"));
+            kit::set_state(btn, kit::UiState::Active, is_pl);
+        }
+        if let Some(ref pane) = rep_ui.catalog_pane {
+            pane.set_visible(is_cat);
+        }
+        if let Some(ref pane) = rep_ui.parts_pane {
+            pane.set_visible(is_parts);
+        }
     }
     if let Some(s) = shell::try_ui_shell()
         && let Some(ref pane) = s.playlists_tab.borrow().root
@@ -429,18 +434,14 @@ pub(super) fn reposition_songs_drawer(a: &App) {
     let Some(s) = shell::try_ui_shell() else {
         return;
     };
-    let drawer = &s.views.songs.drawer;
-    let btn = &s.views.header.songs_btn;
+    let drawer = &s.songs.drawer;
+    let btn = &s.header.songs_btn;
     let target_w = songs_drawer_width_for_card(a.size.0.max(520));
     drawer.set_size_request(target_w, -1);
     match a.songs_tab {
         SongsDialogTab::Catalog => {
-            let scroll = &s.views.songs.scroll;
-            let extra_h = (if s.views.songs.link_box.is_visible() {
-                38
-            } else {
-                0
-            }) + 68;
+            let scroll = &s.songs.scroll;
+            let extra_h = (if s.songs.link_box.is_visible() { 38 } else { 0 }) + 68;
             position_card_popup(a, drawer, scroll, btn, extra_h);
         }
         SongsDialogTab::Playlists => {
@@ -449,9 +450,9 @@ pub(super) fn reposition_songs_drawer(a: &App) {
             }
         }
         SongsDialogTab::Parts => {
-            if let Some(ref scroll) = a.repertoire_ui.parts_scroll {
-                let err_h = if a
-                    .repertoire_ui
+            let rep_ui = s.widgets.repertoire_ui.borrow();
+            if let Some(ref scroll) = rep_ui.parts_scroll {
+                let err_h = if rep_ui
                     .error_lbl
                     .as_ref()
                     .map(|l| l.is_visible())
@@ -467,8 +468,10 @@ pub(super) fn reposition_songs_drawer(a: &App) {
     }
 }
 
-fn set_parts_error(a: &App, msg: Option<&str>) {
-    if let Some(ref lbl) = a.repertoire_ui.error_lbl {
+fn set_parts_error(_a: &App, msg: Option<&str>) {
+    if let Some(sw) = shell::ui_widgets()
+        && let Some(ref lbl) = sw.repertoire_ui.borrow().error_lbl
+    {
         match msg {
             Some(text) if !text.is_empty() => {
                 lbl.set_label(text);
@@ -484,10 +487,22 @@ fn set_parts_error(a: &App, msg: Option<&str>) {
 
 pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
     let (rows_box, rows, filter, sort, expanded_slug, filter_btns, sort_btn, quick_queue_btn, ctx) = {
-        let a = app.borrow();
-        let Some(rb) = a.repertoire_ui.parts_rows_box.clone() else {
+        let Some(sw) = shell::ui_widgets() else {
             return;
         };
+        let (rb, filter_btns, sort_btn, quick_queue_btn) = {
+            let rep_ui = sw.repertoire_ui.borrow();
+            let Some(rb) = rep_ui.parts_rows_box.clone() else {
+                return;
+            };
+            (
+                rb,
+                rep_ui.filter_btns.clone(),
+                rep_ui.sort_btn.clone(),
+                rep_ui.quick_queue_btn.clone(),
+            )
+        };
+        let a = app.borrow();
         let sources = a.catalog.list_repertoire_songs();
         let rows = project_repertoire(&sources, &a.repertoire);
         (
@@ -496,9 +511,9 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
             a.repertoire.filter,
             a.repertoire.sort,
             a.repertoire.expanded_slug.clone(),
-            a.repertoire_ui.filter_btns.clone(),
-            a.repertoire_ui.sort_btn.clone(),
-            a.repertoire_ui.quick_queue_btn.clone(),
+            filter_btns,
+            sort_btn,
+            quick_queue_btn,
             a.kit_ctx(),
         )
     };
@@ -766,7 +781,7 @@ fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &s
                 if is_active {
                     a.refresh_active_song_loops();
                     if let Some(s) = shell::try_ui_shell() {
-                        s.views.transport.timeline.queue_draw();
+                        s.transport.timeline.queue_draw();
                     }
                 }
                 is_active

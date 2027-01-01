@@ -213,7 +213,7 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
             a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
             a.timeline_wf.surf_cache.borrow_mut().take();
             a.timeline_wf.worker.set_prefetch(Vec::new());
-            if let Some(views) = shell::current_views() {
+            if let Some(views) = shell::try_ui_shell() {
                 views.transport.timeline.queue_draw();
             }
         }
@@ -235,7 +235,7 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
         {
             a.timeline_wf.worker.set_prefetch(jobs);
         }
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.transport.timeline.queue_draw();
         }
         return;
@@ -246,7 +246,7 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
         a.timeline_wf.peaks = None;
         a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
         a.timeline_wf.surf_cache.borrow_mut().take();
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.transport.timeline.queue_draw();
         }
     }
@@ -269,7 +269,7 @@ pub(super) fn apply_timeline_waveform_result(a: &mut App, res: TimelineWaveformR
         a.timeline_wf.peaks = Some(res.peaks);
         a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
         a.timeline_wf.surf_cache.borrow_mut().take();
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.transport.timeline.queue_draw();
         }
     }
@@ -355,7 +355,7 @@ pub(super) fn draw_timeline_waveform_overlay(
     let my = (m.xy() * m.xy() + m.yy() * m.yy()).sqrt();
     let target_scale = (ds_x * mx).max(ds_y * my);
     let area_scale =
-        shell::with_views(|v| v.transport.timeline.scale_factor() as f64).unwrap_or(1.0);
+        shell::with_ui_shell(|v| v.transport.timeline.scale_factor() as f64).unwrap_or(1.0);
     let scale = if target.type_() == SurfaceType::Recording {
         target_scale.max(area_scale)
     } else {
@@ -443,7 +443,9 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let Some(song) = a.setup_session.song() else {
         return;
     };
-    let pal = a.theme_registry.palette();
+    let pal = shell::try_ui_shell()
+        .map(|s| s.theme_registry.palette())
+        .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
     let dur = (if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {

@@ -31,7 +31,7 @@ pub(super) fn position_floating_dropdown(
     align: DropdownAlign,
     scroll: Option<(&ScrolledWindow, i32, i32, i32)>,
 ) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let ov = &views.header.card_overlay;
@@ -98,7 +98,7 @@ pub(super) fn toolbar_dropdown_widgets(
     _a: &App,
     which: OverlayId,
 ) -> (Option<Button>, Option<gtk4::Box>) {
-    let views = shell::current_views();
+    let views = shell::try_ui_shell();
     let v = views.as_deref();
     match which {
         OverlayId::Metronome => (
@@ -226,7 +226,7 @@ pub(super) fn floating_submenu_widgets(
     i32,
 ) {
     let max_h = which.spec().scroll_bounds.map(|(_, mx)| mx).unwrap_or(200);
-    let views = shell::current_views();
+    let views = shell::try_ui_shell();
     let v = views.as_deref();
     match which {
         OverlayId::BiasPresets => (
@@ -269,7 +269,7 @@ pub(super) fn find_focused_or_editing_dropdown(
 }
 
 pub(super) fn dropdown_context(a: &App) -> DropdownContext {
-    let focused = RootExt::focus(&a.win);
+    let focused = shell::try_ui_shell().and_then(|s| RootExt::focus(&s.win));
     let focused_ref = focused.as_ref();
     let focused_or_editing_dropdown =
         find_focused_or_editing_dropdown(a.editing_loop_id.is_some(), |id| {
@@ -281,7 +281,7 @@ pub(super) fn dropdown_context(a: &App) -> DropdownContext {
         external_modal_open: a.dropdowns.is_open(OverlayId::Songs),
         rec_open: a.rec_open(),
         rec_running: a.rec_running(),
-        help_mode_active: a.help_ctrl.is_help_mode(),
+        help_mode_active: shell::try_ui_shell().is_some_and(|s| s.help_ctrl.is_help_mode()),
         hover_dropdowns_disabled: !a.hover_dropdowns,
         focused_or_editing_dropdown,
     }
@@ -313,7 +313,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
         }
         OverlayId::TabSettings => refresh_tab_settings_btn(a),
         OverlayId::Songs => {
-            if let Some(views) = shell::current_views() {
+            if let Some(views) = shell::try_ui_shell() {
                 kit::set_state(
                     &views.header.songs_btn,
                     kit::UiState::Open,
@@ -323,7 +323,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
         }
         OverlayId::CompactOverflow => {
             let open = a.dropdowns.is_open(OverlayId::CompactOverflow);
-            if let Some(views) = shell::current_views() {
+            if let Some(views) = shell::try_ui_shell() {
                 kit::set_state(&views.header.overflow.btn, kit::UiState::Active, open);
                 views.header.overflow.icon.set_active(open);
             }
@@ -355,18 +355,22 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             stop_nudge_repeat(app);
             let pending_rename = {
                 let mut a = app.borrow_mut();
-                a.editing_loop_entry.take().and_then(|ent| {
-                    a.editing_loop_id
-                        .take()
-                        .map(|id| (id, ent.text().to_string()))
-                })
+                shell::ui_widgets()
+                    .and_then(|sw| sw.editing_loop_entry.borrow_mut().take())
+                    .and_then(|ent| {
+                        a.editing_loop_id
+                            .take()
+                            .map(|id| (id, ent.text().to_string()))
+                    })
             };
             if let Some((id, txt)) = pending_rename {
                 rename_saved_loop(app, &id, &txt);
             } else {
                 let mut a = app.borrow_mut();
                 a.editing_loop_id = None;
-                a.editing_loop_entry = None;
+                if let Some(sw) = shell::ui_widgets() {
+                    *sw.editing_loop_entry.borrow_mut() = None;
+                }
             }
             apply_overlay_visible(app, which, false);
         }
@@ -379,7 +383,7 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
                     refresh_bias_btn(&a);
                     refresh_bias_route_widgets(&a);
                 }
-                if let Some(views) = shell::current_views() {
+                if let Some(views) = shell::try_ui_shell() {
                     views.tuner.canvas.queue_draw();
                 }
             }
@@ -427,13 +431,10 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             apply_overlay_visible(app, which, false);
         }
         OverlayId::SeparateAudioMixes => {
-            let (host_opt, dw_opt) = {
-                let a = app.borrow();
-                (
-                    shell::current_views().map(|s| s.header.sheet_host.clone()),
-                    a.stem_dialog.clone(),
-                )
-            };
+            let (host_opt, dw_opt) = (
+                shell::try_ui_shell().map(|s| s.header.sheet_host.clone()),
+                shell::ui_widgets().and_then(|sw| sw.stem_dialog.borrow().clone()),
+            );
             if let Some(ref dw) = dw_opt {
                 cancel_title_fetch_timer(dw);
                 dw.auto_title.borrow_mut().cancel_pending_fetch();
@@ -515,7 +516,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 let mut a = app.borrow_mut();
                 let port = a.rec_input_port.clone();
                 a.tuner.open(port);
-                if let Some(views) = shell::current_views() {
+                if let Some(views) = shell::try_ui_shell() {
                     views.tuner.canvas.queue_draw();
                 }
             }
@@ -551,9 +552,9 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 let a = app.borrow();
                 refresh_compact_overflow_widgets(&a);
                 (
-                    shell::current_views().map(|v| v.header.overflow.drawer.clone()),
-                    shell::current_views().map(|v| v.header.overflow.stack.clone()),
-                    shell::current_views().map(|v| v.header.overflow.btn.clone()),
+                    shell::try_ui_shell().map(|v| v.header.overflow.drawer.clone()),
+                    shell::try_ui_shell().map(|v| v.header.overflow.stack.clone()),
+                    shell::try_ui_shell().map(|v| v.header.overflow.btn.clone()),
                 )
             };
             if let Some(d) = drawer {
@@ -596,20 +597,17 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 refresh_songs_add_btn(&a);
                 reposition_songs_drawer(&a);
                 sync_songs_sheet_bounds(&a);
-                shell::current_views().map(|v| v.songs.drawer.clone())
+                shell::try_ui_shell().map(|v| v.songs.drawer.clone())
             };
             if let Some(d) = drawer {
                 d.set_visible(true);
             }
         }
         OverlayId::SeparateAudioMixes => {
-            let (host_opt, dw_opt) = {
-                let a = app.borrow();
-                (
-                    shell::current_views().map(|v| v.header.sheet_host.clone()),
-                    a.stem_dialog.clone(),
-                )
-            };
+            let (host_opt, dw_opt) = (
+                shell::try_ui_shell().map(|v| v.header.sheet_host.clone()),
+                shell::ui_widgets().and_then(|sw| sw.stem_dialog.borrow().clone()),
+            );
             if let (Some(host), Some(dw)) = (host_opt, dw_opt) {
                 host.present_widget(&dw.root, 480, 48, true, true);
             }
@@ -655,10 +653,12 @@ fn apply_overlay_visible(app: &Rc<RefCell<App>>, id: OverlayId, visible: bool) {
 
 pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) {
     // 1. Cancel timers.
-    if !plan.timers_to_cancel.is_empty() {
-        let mut a = app.borrow_mut();
+    if !plan.timers_to_cancel.is_empty()
+        && let Some(rt) = shell::try_ui_runtime()
+    {
+        let mut rt = rt.borrow_mut();
         for id in &plan.timers_to_cancel {
-            cancel_hover_timer(&mut a.dropdown_hover_timers[id.index()]);
+            cancel_hover_timer(&mut rt.dropdown_hover_timers[id.index()]);
         }
     }
 
@@ -681,7 +681,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
     }
 
     // 5. Sync scrim AFTER any host.dismiss() performed by closed modals.
-    let host_opt = shell::current_views().map(|v| v.header.sheet_host.clone());
+    let host_opt = shell::try_ui_shell().map(|v| v.header.sheet_host.clone());
     if let Some(host) = host_opt {
         host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
     }
@@ -739,17 +739,17 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
             move || {
                 let fire_plan = {
                     let mut a = app_t.borrow_mut();
-                    a.dropdown_hover_timers[id.index()] = None;
+                    if let Some(rt) = shell::try_ui_runtime() {
+                        rt.borrow_mut().dropdown_hover_timers[id.index()] = None;
+                    }
                     let ctx = dropdown_context(&a);
                     a.dropdowns.on_hover_timer_fire(id, ctx)
                 };
                 execute_dropdown_plan(&app_t, fire_plan);
             },
         );
-        let prev = {
-            let mut a = app.borrow_mut();
-            a.dropdown_hover_timers[id.index()].replace(tid)
-        };
+        let prev = shell::try_ui_runtime()
+            .and_then(|rt| rt.borrow_mut().dropdown_hover_timers[id.index()].replace(tid));
         if let Some(old_tid) = prev {
             old_tid.remove();
         }
@@ -760,11 +760,15 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
         let win_to_clear = {
             let a = app.borrow();
             let drawer = toolbar_dropdown_widgets(&a, id).1;
-            if is_descendant(
-                RootExt::focus(&a.win).as_ref(),
-                drawer.as_ref().map(|w| w.upcast_ref()),
-            ) {
-                Some(a.win.clone())
+            let sh = shell::try_ui_shell();
+            let focus_ok = sh.as_ref().is_some_and(|s| {
+                is_descendant(
+                    RootExt::focus(&s.win).as_ref(),
+                    drawer.as_ref().map(|w| w.upcast_ref()),
+                )
+            });
+            if focus_ok {
+                sh.map(|s| s.win.clone())
             } else {
                 None
             }
@@ -776,7 +780,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
 }
 
 pub(super) fn refresh_compact_overflow_widgets(a: &App) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let ov = &views.header.overflow;
@@ -974,7 +978,7 @@ pub(super) fn position_floating_submenu(
     anchor: &Button,
     scroll: Option<(&ScrolledWindow, i32)>,
 ) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let ov = &views.header.card_overlay;
@@ -1074,7 +1078,7 @@ pub(super) fn position_toolbar_dropdown(a: &App, which: OverlayId) {
         return;
     };
     let spec = which.spec();
-    let views = shell::current_views();
+    let views = shell::try_ui_shell();
     let scroll = match (which, spec.scroll_bounds) {
         (OverlayId::Edit, Some((min_h, max_h))) => {
             let show_set_bar = a.active_preset_set_for_timeline().is_some();

@@ -1079,13 +1079,12 @@ pub(super) fn position_playlist_queue_popover(_a: &App) {
         return;
     };
     let top_y = match shell::try_ui_shell() {
-        Some(s) if s.views.header.top_dock.is_visible() => s
-            .views
+        Some(s) if s.header.top_dock.is_visible() => s
             .header
             .top_dock
             .compute_point(
-                &s.views.header.card_overlay,
-                &Point::new(0.0, s.views.header.top_dock.height() as f32),
+                &s.header.card_overlay,
+                &Point::new(0.0, s.header.top_dock.height() as f32),
             )
             .map(|pt| (pt.y() as f64 + 6.0).round() as i32)
             .unwrap_or(44)

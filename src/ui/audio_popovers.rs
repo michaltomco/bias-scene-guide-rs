@@ -1,3 +1,4 @@
+use super::shell;
 use super::{
     App, METRO_OFFSET_STEP_MS, VOL_STEP, adjust_instrument_volume, adjust_transpose, adjust_volume,
     anchor_metronome_offset_at_playhead, apply_dirty_ui_borrowed, attach_hold_repeat,
@@ -136,7 +137,9 @@ pub(super) fn make_themed_icon_btn(
     let app_i = app.clone();
     ic.set_draw_func(move |_da, cr, w, h| {
         let a = app_i.borrow();
-        let pal = a.theme_registry.palette();
+        let pal = shell::try_ui_shell()
+            .map(|s| s.theme_registry.palette())
+            .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
         let (icon, active) = icon_fn(&a);
         draw_ui_icon(cr, w as f64, h as f64, icon, &pal, active);
     });
@@ -182,10 +185,12 @@ pub(super) fn build_mix_popover(
         let mk_s = mk.to_string();
         icon.set_draw_func(move |_da, cr, w, h| {
             let a = app_i.borrow();
-            let pal = a.theme_registry.palette();
+            let pal = shell::try_ui_shell()
+                .map(|s| s.theme_registry.palette())
+                .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
             let active = a.pb().mix_mode == mk_s;
             let en = super::shell::try_ui_shell()
-                .and_then(|s| s.views.transport.mix_mode_btns.get(&mk_s).cloned())
+                .and_then(|s| s.transport.mix.mode_btns.get(&mk_s).cloned())
                 .map(|bt| bt.is_sensitive())
                 .unwrap_or(true);
             draw_ui_icon(
@@ -456,7 +461,10 @@ pub(super) fn build_sound_popover(
     transpose_entry.connect_activate(move |e| {
         let txt = e.text().to_string();
         commit_transpose_entry(&app_ta, &txt);
-        let win = app_ta.borrow().win.clone();
+        let win = shell::try_ui_shell()
+            .expect("UiShell installed")
+            .win
+            .clone();
         RootExt::set_focus(&win, None::<&Widget>);
     });
     let transpose_focus_slug: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -993,7 +1001,9 @@ pub(super) fn build_metronome_popover(
         let app_i = app.clone();
         si.set_draw_func(move |_da, cr, w, h| {
             let a = app_i.borrow();
-            let pal = a.theme_registry.palette();
+            let pal = shell::try_ui_shell()
+                .map(|s| s.theme_registry.palette())
+                .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
             draw_ui_icon(
                 cr,
                 w as f64,
@@ -1062,7 +1072,9 @@ pub(super) fn build_metronome_popover(
     let app_moe = app.clone();
     offset_entry.connect_activate(move |e| {
         commit_metronome_offset(&app_moe, &e.text());
-        RootExt::set_focus(&app_moe.borrow().win, None::<&Widget>);
+        if let Some(sh) = shell::try_ui_shell() {
+            RootExt::set_focus(&sh.win, None::<&Widget>);
+        }
     });
     connect_dropdown_entry_focus_leave(&offset_entry, app, OverlayId::Metronome, |app_c, txt| {
         commit_metronome_offset(app_c, txt);

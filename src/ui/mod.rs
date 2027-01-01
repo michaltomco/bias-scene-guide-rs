@@ -330,9 +330,6 @@ fn should_switch_song(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool
 }
 
 pub struct App {
-    win: Window,
-    main_loop: glib::MainLoop,
-    channel_drains: Vec<MainThreadDrain>,
     catalog: SongCatalog,
     setup_session: SetupSession,
     loaded_song: Option<LoadedSongState>,
@@ -351,42 +348,28 @@ pub struct App {
     songs_tab: SongsDialogTab,
     songs_expand: Option<String>,
     repertoire: crate::repertoire::RepertoireViewState,
-    repertoire_ui: RepertoireUiWidgets,
-    nudge_timer: Option<SourceId>,
     card_width: i32,
     card_height: i32,
-    width_save_timer: Option<SourceId>,
     capture_mode: bool,
     #[allow(dead_code)] // Consumed by Phase 2 App Settings theme picker.
     theme_mode: crate::theme::ThemeMode,
-    theme_registry: kit::ThemeRegistry,
-    help_ctrl: kit::HelpController,
-    #[allow(dead_code)] // Kept alive for live Omarchy file monitoring.
-    omarchy_monitor: Option<gtk4::gio::FileMonitor>,
-    #[cfg(not(windows))]
-    omarchy_debounce: Option<SourceId>,
     last_omarchy_gen: String,
     live_theme_slug: String,
-    css_provider: Option<CssProvider>,
     dropdowns: ToolbarDropdownManager,
-    dropdown_hover_timers: [Option<SourceId>; OverlayId::COUNT],
     syncing_loop_speed: Cell<bool>,
     editing_loop_id: Option<String>,
-    editing_loop_entry: Option<Entry>,
-    count_in_timer: Option<SourceId>,
 
     tabs_session: TabsSession,
     anim_active: bool,
-    tick_id: Option<SourceId>,
 
-    // Persistent shell views live in immutable `Rc<UiShellViews>` (outside `RefCell<App>`).
+    // Persistent shell views & GLib/GIO runtime handles live outside `RefCell<App>`
+    // in `Rc<UiShell>` and `Rc<RefCell<UiRuntime>>` (see `src/ui/shell.rs`).
     bias_output_sink: String,
     bias_output_sink_shared: Arc<Mutex<String>>,
     midi_output_port: String,
     bias_route_worker: BiasRouteWorker,
     bias_route_status: BiasRouteStatus,
     bias_sinks: Vec<AudioSinkInfo>,
-    scene_btns: Vec<(i32, Button, DrawingArea)>,
     playlists_tab: PlaylistsTabState,
     routines: RoutinesUiState,
     stem_runner: StemRunner,
@@ -396,7 +379,6 @@ pub struct App {
     stem_stage: String,
     stem_log_lines: Vec<String>,
     stem_last_finished: Option<(String, String, bool)>,
-    stem_dialog: Option<StemDialogWidgets>,
     timeline_wf: TimelineWaveformState,
     inst_audio: InstrumentAudioWorker,
     inst_available: bool,
@@ -409,7 +391,6 @@ pub struct App {
     tab_archive_syncing: bool,
     tab_convert_gen: u64,
     tab_convert_emit: Option<Arc<dyn Fn(TabConvertDone) + Send + Sync>>,
-    tab_sourcing_ui: TabSourcingWidgets,
     hover_dropdowns: bool,
     inst_detect: InstrumentDetectionUi,
 
@@ -542,19 +523,24 @@ fn attach_hold_repeat(
         let gest_s = g.clone();
         let btn_s = btn_p.clone();
         let tid = glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
+            let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
             let alive = held_s.get() && gest_s.is_active() && btn_s.is_mapped() && {
                 let a = app_s.borrow();
-                a.setup_session.song().is_some() && a.win.is_visible() && ac_s(&a)
+                a.setup_session.song().is_some() && win_vis && ac_s(&a)
             };
             if !alive {
                 held_s.set(false);
-                app_s.borrow_mut().nudge_timer = None;
+                if let Some(rt) = shell::try_ui_runtime() {
+                    rt.borrow_mut().nudge_timer = None;
+                }
                 return;
             }
             cb_s();
             if !held_s.get() || !gest_s.is_active() {
                 held_s.set(false);
-                app_s.borrow_mut().nudge_timer = None;
+                if let Some(rt) = shell::try_ui_runtime() {
+                    rt.borrow_mut().nudge_timer = None;
+                }
                 return;
             }
             let app_r = app_s.clone();
@@ -564,26 +550,35 @@ fn attach_hold_repeat(
             let gest_r = gest_s.clone();
             let btn_r = btn_s.clone();
             let rt = glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
                 let alive = held_r.get() && gest_r.is_active() && btn_r.is_mapped() && {
                     let a = app_r.borrow();
-                    a.setup_session.song().is_some() && a.win.is_visible() && ac_r(&a)
+                    a.setup_session.song().is_some() && win_vis && ac_r(&a)
                 };
                 if !alive {
                     held_r.set(false);
-                    app_r.borrow_mut().nudge_timer = None;
+                    if let Some(rt) = shell::try_ui_runtime() {
+                        rt.borrow_mut().nudge_timer = None;
+                    }
                     return ControlFlow::Break;
                 }
                 cb_r();
                 if !held_r.get() || !gest_r.is_active() {
                     held_r.set(false);
-                    app_r.borrow_mut().nudge_timer = None;
+                    if let Some(rt) = shell::try_ui_runtime() {
+                        rt.borrow_mut().nudge_timer = None;
+                    }
                     return ControlFlow::Break;
                 }
                 ControlFlow::Continue
             });
-            app_s.borrow_mut().nudge_timer = Some(rt);
+            if let Some(rt_h) = shell::try_ui_runtime() {
+                rt_h.borrow_mut().nudge_timer = Some(rt);
+            }
         });
-        app_p.borrow_mut().nudge_timer = Some(tid);
+        if let Some(rt_h) = shell::try_ui_runtime() {
+            rt_h.borrow_mut().nudge_timer = Some(tid);
+        }
     });
     let (app_rel, held_rel) = (app.clone(), held.clone());
     gest.connect_released(move |_g, _n, _x, _y| {
@@ -618,8 +613,10 @@ fn attach_hold_repeat(
     btn.add_controller(mot);
 }
 
-fn stop_nudge_repeat(app: &Rc<RefCell<App>>) {
-    if let Some(tid) = app.borrow_mut().nudge_timer.take() {
+fn stop_nudge_repeat(_app: &Rc<RefCell<App>>) {
+    if let Some(rt) = shell::try_ui_runtime()
+        && let Some(tid) = rt.borrow_mut().nudge_timer.take()
+    {
         tid.remove();
     }
 }
@@ -668,7 +665,7 @@ fn active_preset_display_label(a: &App) -> Option<String> {
 fn refresh_bias_btn(a: &App) {
     let alert = bias_has_alert(a);
     let running = a.bias_state != BiasWinState::Stopped;
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         let bias = &views.transport.bias;
         kit::set_state(
             &bias.btn,
@@ -693,7 +690,7 @@ fn refresh_bias_btn(a: &App) {
 }
 
 fn update_bias_sink_toggle_label(a: &App) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let lbl = &views.transport.bias.sink_toggle_lbl;
@@ -749,7 +746,7 @@ fn refresh_bias_route_widgets(a: &App) {
 }
 
 fn refresh_bias_route_labels(a: &App, status_txt: &str, status_tone: kit::Tone) {
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         let lbl = &views.transport.bias.route_status_lbl;
         lbl.set_text(status_txt);
         kit::set_tone(lbl, status_tone);
@@ -780,7 +777,7 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
     let (sinks_box, sinks, active_sink, ctx) = {
         let a = app.borrow();
         (
-            shell::current_views().map(|v| v.transport.bias.sinks_box.clone()),
+            shell::try_ui_shell().map(|v| v.transport.bias.sinks_box.clone()),
             a.bias_sinks.clone(),
             a.bias_route_status.output_sink.clone(),
             a.kit_ctx(),
@@ -821,7 +818,7 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                 if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
                     *shared = target_pref.clone();
                 }
-                if let Some(views) = shell::current_views() {
+                if let Some(views) = shell::try_ui_shell() {
                     views.transport.bias.sink_toggle_lbl.set_text(&chosen_label);
                 }
                 a.bias_route_worker
@@ -859,20 +856,25 @@ fn apply_bias_route_snapshot(app: &Rc<RefCell<App>>, snap: BiasRouteSnapshot) {
 
 fn refresh_scene_btns(a: &App) {
     let running = a.bias_state != BiasWinState::Stopped;
-    for (_, btn, dot) in &a.scene_btns {
-        btn.set_sensitive(running);
-        dot.queue_draw();
-    }
-    if let Some(views) = shell::current_views() {
-        views.transport.edit_icon.queue_draw();
+    if let Some(sh) = shell::try_ui_shell() {
+        for (_, btn, dot) in sh.widgets.scene_btns.borrow().iter() {
+            btn.set_sensitive(running);
+            dot.queue_draw();
+        }
+        sh.transport.edit_icon.queue_draw();
     }
 }
 
 impl App {
     pub(super) fn kit_ctx(&self) -> kit::UiKitContext {
-        let ctx = kit::UiKitContext::new(self.theme_registry.clone());
-        ctx.set_help_hook(self.help_ctrl.as_hook());
-        ctx
+        if let Some(sh) = shell::try_ui_shell() {
+            return sh.kit_ctx();
+        }
+        shell::try_ui_runtime()
+            .and_then(|rt| rt.borrow().init_ctx.clone())
+            .expect(
+                "UiShell or build_shell init_ctx must be installed before calling App::kit_ctx()",
+            )
     }
 
     pub(super) fn pb(&self) -> &PlaybackState {
@@ -1010,7 +1012,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             if plan.rebuild_edit_rows {
                 a.edit_picker_row = None;
             }
-            if let Some(views) = shell::current_views() {
+            if let Some(views) = shell::try_ui_shell() {
                 views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
             }
             if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
@@ -1056,7 +1058,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     if let Some(info) = reload_song_opt {
         render_song_info(app, info, true, true);
         let a = app.borrow();
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.edit.auto_btn.set_sensitive(auto_btn_sensitive);
         }
         refresh_edit_set_bar(&a);
@@ -1096,7 +1098,7 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
     let (sem_box_opt, cap, edit_open, ctx) = {
         let a = app.borrow();
         (
-            shell::current_views().map(|v| v.transport.scene_semaphore_box.clone()),
+            shell::try_ui_shell().map(|v| v.transport.scene_semaphore_box.clone()),
             a.active_scene_capacity(),
             a.dropdowns.is_open(OverlayId::Edit),
             a.kit_ctx(),
@@ -1134,7 +1136,9 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
                 let a = app_di.borrow();
                 let r = a.bias_state != BiasWinState::Stopped;
                 (
-                    a.theme_registry.palette(),
+                    shell::try_ui_shell()
+                        .map(|s| s.theme_registry.palette())
+                        .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0),
                     r,
                     r && a.setup_session.active_scene() == Some(sc),
                 )
@@ -1158,9 +1162,11 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
         sem_box.append(&sb);
         scene_btns.push((sc, sb, dot));
     }
+    if let Some(sw) = shell::ui_widgets() {
+        *sw.scene_btns.borrow_mut() = scene_btns;
+    }
     let should_reposition = {
-        let mut a = app.borrow_mut();
-        a.scene_btns = scene_btns;
+        let a = app.borrow();
         refresh_scene_btns(&a);
         edit_open && a.dropdowns.is_open(OverlayId::Edit)
     };
@@ -1210,9 +1216,12 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         let card_w = a.card_width.clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W);
         let card_h = a.card_height.clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
         a.size = (card_w, card_h);
-        let v = shell::current_views();
+        let v = shell::try_ui_shell();
         (
-            a.win.clone(),
+            v.as_ref()
+                .expect("UiShell installed before apply_window_card_size")
+                .win
+                .clone(),
             v.as_ref().map(|s| s.tabs.scroll.clone()),
             v.as_ref().map(|s| s.tabs.drawer.clone()),
             v.as_ref().map(|s| s.tabs.loaded_box.clone()),
@@ -1251,7 +1260,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
     let mut close_overflow = false;
     {
         let a = app.borrow_mut();
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             shell::set_compact_mode(is_compact);
             for btn in views.transport.mix.mode_btns.values() {
                 kit::set_state(btn, kit::UiState::Compact, is_compact);
@@ -1266,7 +1275,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         }
         refresh_tab_toolbar_btn_visibility(&a);
         refresh_rec_layout(&a);
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             let card = &views.header.player_card;
             let expanded = tabs_open || rec_open;
             kit::set_state(card, kit::UiState::TabsCollapsed, !expanded);
@@ -1282,7 +1291,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             }
         }
         position_playlist_queue_popover(&a);
-        if let Some(views) = shell::current_views() {
+        if let Some(views) = shell::try_ui_shell() {
             views.header.sheet_host.recompute_bounds(card_w, card_h);
         }
     }
@@ -1303,8 +1312,10 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
     }
 }
 
-fn cancel_width_save_timer(app: &Rc<RefCell<App>>) {
-    if let Some(tid) = app.borrow_mut().width_save_timer.take() {
+fn cancel_width_save_timer(_app: &Rc<RefCell<App>>) {
+    if let Some(rt) = shell::try_ui_runtime()
+        && let Some(tid) = rt.borrow_mut().width_save_timer.take()
+    {
         tid.remove();
     }
 }
@@ -1324,7 +1335,7 @@ where
 }
 
 fn flush_prefs_save(app: &Rc<RefCell<App>>) {
-    let mut had = app.borrow_mut().width_save_timer.take();
+    let mut had = shell::try_ui_runtime().and_then(|rt| rt.borrow_mut().width_save_timer.take());
     flush_pending_save(
         &mut had,
         |tid| tid.remove(),
@@ -1366,7 +1377,9 @@ fn save_current_prefs(a: &App) {
             recall_export_dir: a.recall.export_dir.clone(),
             tab_archive_dir: a.tab_archive_dir.clone(),
             theme_mode: a.theme_mode,
-            hover_help_delay: a.help_ctrl.delay(),
+            hover_help_delay: shell::try_ui_shell()
+                .map(|s| s.help_ctrl.delay())
+                .unwrap_or_default(),
             practice_hub_tab: a.licks.tab,
             custom_tunings: a.tuner.custom_tunings().to_vec(),
             tuner_tuning_midi: a.tuner.tuning_midi().to_vec(),
@@ -1391,17 +1404,20 @@ fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
     } else {
         let app_t = app.clone();
         let tid = glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
-            let mut a = app_t.borrow_mut();
-            a.width_save_timer = None;
-            save_current_prefs(&a);
+            if let Some(rt) = shell::try_ui_runtime() {
+                rt.borrow_mut().width_save_timer = None;
+            }
+            save_current_prefs(&app_t.borrow());
         });
-        app.borrow_mut().width_save_timer = Some(tid);
+        if let Some(rt) = shell::try_ui_runtime() {
+            rt.borrow_mut().width_save_timer = Some(tid);
+        }
     }
 }
 
 fn refresh_app_settings_btn(a: &App) {
     let pinned = a.dropdowns.is_pinned(OverlayId::AppSettings);
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         kit::set_state(&views.header.app_settings_btn, kit::UiState::Open, pinned);
         views.header.app_settings_icon.queue_draw();
     }
@@ -1438,7 +1454,7 @@ fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
 }
 
 fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let tc = &views.tabs.canvas;
@@ -1463,26 +1479,28 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
 
 fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
     let tc_opt = {
+        let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
         let mut a = app.borrow_mut();
         if a.anim_active
             || !a.dropdowns.is_tabs_open()
             || !a.pb().playing
-            || !a.win.is_visible()
+            || !win_vis
             || !a.tabs_session.has_score()
         {
             return;
         }
         a.anim_active = true;
-        shell::current_views().map(|v| v.tabs.canvas.widget())
+        shell::try_ui_shell().map(|v| v.tabs.canvas.widget())
     };
     if let Some(widget) = tc_opt {
         let app_c = app.clone();
         widget.add_tick_callback(move |_w, fc| {
+            let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
             let mut a = app_c.borrow_mut();
             if !a.anim_active
                 || !a.dropdowns.is_tabs_open()
                 || !a.pb().playing
-                || !a.win.is_visible()
+                || !win_vis
                 || !a.tabs_session.has_score()
             {
                 a.anim_active = false;
@@ -1509,7 +1527,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
             };
             let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
-            if let Some(views) = shell::current_views() {
+            if let Some(views) = shell::try_ui_shell() {
                 views.tabs.canvas.set_state(pos);
             }
             ControlFlow::Continue
@@ -1518,7 +1536,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
 }
 
 fn update_hover_pill(a: &App) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let lbl = &views.transport.tl_hover_lbl;
@@ -1583,7 +1601,7 @@ fn update_hover_pill(a: &App) {
 
 fn refresh_mix_btn(a: &App) {
     let active = a.dropdowns.is_pinned(OverlayId::AudioMix);
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         kit::set_state(&views.transport.mix.btn, kit::UiState::Active, active);
         views.transport.mix.icon.queue_draw();
     }
@@ -1598,7 +1616,7 @@ fn refresh_player_widgets(a: &App) {
     } else {
         song.duration
     };
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         kit::set_state(
             &views.transport.play_btn,
             kit::UiState::Active,
@@ -1615,7 +1633,7 @@ fn refresh_player_widgets(a: &App) {
     }
     refresh_mix_btn(a);
     let auto_on = a.setup_session.auto_switch();
-    if let Some(views) = shell::current_views() {
+    if let Some(views) = shell::try_ui_shell() {
         let ab = &views.edit.auto_btn;
         ab.set_sensitive(!a.setup_session.markers().is_empty());
         kit::set_state(ab, kit::UiState::Muted, !preset_connected_for_auto(a));
@@ -1644,7 +1662,7 @@ fn position_card_popup(
     anchor: &Button,
     extra_h: i32,
 ) {
-    let Some(views) = shell::current_views() else {
+    let Some(views) = shell::try_ui_shell() else {
         return;
     };
     let ov = &views.header.card_overlay;
@@ -1727,7 +1745,7 @@ fn render_song_info(
             }
             a.setup_session.replace_active_song(song);
             refresh_edit_set_bar(&a);
-            if let Some(views) = shell::current_views() {
+            if let Some(views) = shell::try_ui_shell() {
                 views
                     .edit
                     .auto_btn
@@ -1805,7 +1823,9 @@ fn render_song_info(
     let close_plan = {
         let mut a = app.borrow_mut();
         a.editing_loop_id = None;
-        a.editing_loop_entry = None;
+        if let Some(sw) = shell::ui_widgets() {
+            *sw.editing_loop_entry.borrow_mut() = None;
+        }
         a.dropdowns.force_close_all()
     };
     execute_dropdown_plan(app, close_plan);
@@ -1870,8 +1890,15 @@ fn render_song_info(
 
 /// Constructs the persistent GTK window shell, header, player strip, drawers,
 /// overlays, and Hover Help card exactly once at startup.
-pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
-    let shell_widgets = shell::begin_shell_widgets();
+pub(super) fn build_shell(
+    app: &Rc<RefCell<App>>,
+    win: Window,
+    theme_registry: kit::ThemeRegistry,
+    help_ctrl: kit::HelpController,
+    css_provider: Option<CssProvider>,
+) {
+    let shell_widgets =
+        shell::ui_widgets().expect("UiRuntime must be installed before build_shell");
     let init_card_w = app
         .borrow()
         .card_width
@@ -1880,7 +1907,11 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
         .borrow()
         .card_height
         .clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
-    let ctx = app.borrow().kit_ctx();
+    let ctx = kit::UiKitContext::new(theme_registry.clone());
+    ctx.set_help_hook(help_ctrl.as_hook());
+    if let Some(rt) = shell::try_ui_runtime() {
+        rt.borrow_mut().init_ctx = Some(ctx.clone());
+    }
     let root_box = gtk4::Box::new(Orientation::Vertical, 0);
     kit::add_class(&root_box, kit::UiClass::Win);
     root_box.set_size_request(480, -1);
@@ -1927,7 +1958,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     let inst_detect_pill = build_instrument_detection_pill(app, &ctx);
     build_instrument_detection_popover(app, &inst_detect_pill, &ctx);
     let (header_row, app_settings_btn, app_settings_icon) =
-        header::build_header_row(app, &header_center, &inst_detect_pill, &ctx);
+        header::build_header_row(app, &header_center, &inst_detect_pill, &ctx, &help_ctrl);
 
     let (recall_pill, recall_icon) = build_recall_pill(app);
     let (recall_drawer, recall_widgets) = build_recall_drawer(app);
@@ -1939,7 +1970,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     root_box.append(&top_dock);
 
     let app_settings_drawer =
-        header::build_app_settings_drawer(app, &app_settings_btn, init_card_h, &ctx);
+        header::build_app_settings_drawer(app, &app_settings_btn, init_card_h, &ctx, &help_ctrl);
 
     let songs_body_box = gtk4::Box::new(Orientation::Vertical, 6);
     let (songs_tab_strip, rep_tab_catalog_btn, rep_tab_parts_btn, rep_tab_playlists_btn) =
@@ -2048,7 +2079,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     root_box.append(&player_out.player_overlay);
 
     // 26px bottom Help Mode Info Strip (hidden during normal play)
-    let info_strip = app.borrow().help_ctrl.info_strip.clone();
+    let info_strip = help_ctrl.info_strip.clone();
     if let Some(parent) = info_strip.parent()
         && let Ok(bx) = parent.downcast::<gtk4::Box>()
     {
@@ -2081,9 +2112,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     // `inst_detect.popover` is mounted automatically via the `OverlayId::TOOLBAR_POPOVERS` loop below.
 
     // Mount reusable HelpCard + F1 / Ctrl+? / Esc key handling
-    app.borrow()
-        .help_ctrl
-        .attach_window(&card_overlay, &root_box);
+    help_ctrl.attach_window(&card_overlay, &root_box);
 
     // Mount CompactOverflow popover onto card_overlay
     configure_floating_dropdown(
@@ -2134,7 +2163,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
         }
         a.recall
             .attach_header_widgets(recall_pill, recall_icon, recall_drawer, recall_widgets);
-        a.repertoire_ui = RepertoireUiWidgets {
+        *shell_widgets.repertoire_ui.borrow_mut() = RepertoireUiWidgets {
             tab_catalog_btn: Some(rep_tab_catalog_btn),
             tab_parts_btn: Some(rep_tab_parts_btn),
             tab_playlists_btn: Some(rep_tab_playlists_btn),
@@ -2147,17 +2176,19 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
             quick_queue_btn: Some(parts_quick_queue_btn),
             error_lbl: Some(parts_error_lbl),
         };
-        shell::register_views(&views);
-        let ui_shell = Rc::new(shell::UiShell {
-            win: a.win.clone(),
-            views: shell::ShellHandles::from_shell_views(&views),
-            theme_registry: a.theme_registry.clone(),
-            help_ctrl: a.help_ctrl.clone(),
-            css_provider: a.css_provider.clone(),
-            playlists_tab: RefCell::new(playlists_tab_widgets),
-            widgets: shell_widgets,
-        });
+        let ui_shell = Rc::new(shell::UiShell::from_parts(
+            win.clone(),
+            theme_registry,
+            help_ctrl,
+            css_provider,
+            &views,
+            playlists_tab_widgets,
+            shell_widgets,
+        ));
         shell::install_ui_shell(ui_shell);
+        if let Some(rt) = shell::try_ui_runtime() {
+            rt.borrow_mut().init_ctx = None;
+        }
     }
 
     for &dd in OverlayId::TOOLBAR_POPOVERS {
@@ -2207,7 +2238,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
         sync_songs_dialog_tab_visibility(&a);
         refresh_songs_add_btn(&a);
         refresh_recall_ui(&a);
-        a.win.set_child(Some(&card_overlay));
+        win.set_child(Some(&card_overlay));
     }
     ensure_timer(app);
     rebuild_bias_presets(app);

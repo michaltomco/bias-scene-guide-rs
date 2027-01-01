@@ -504,7 +504,10 @@ pub(super) fn handle_lick_preview_event(app: &Rc<RefCell<App>>, ev: LickPreviewE
 }
 
 fn open_import_lick_dialog(app: &Rc<RefCell<App>>) {
-    let win = app.borrow().win.clone();
+    let win = shell::try_ui_shell()
+        .expect("UiShell installed")
+        .win
+        .clone();
     let filter = gtk4::FileFilter::new();
     filter.set_name(Some("Audio files (flac, wav, mp3, ogg, m4a, opus)"));
     for ext in SUPPORTED_AUDIO_EXTENSIONS {
@@ -1543,7 +1546,9 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
             .player
             .load_song(&song.slug, song.tracks.clone(), song.duration);
         a.editing_loop_id = None;
-        a.editing_loop_entry = None;
+        if let Some(sw) = shell::ui_widgets() {
+            *sw.editing_loop_entry.borrow_mut() = None;
+        }
 
         let outcome = a.playback.handle(PlaybackIntent::ExitLickMode {
             song: snapshot,
@@ -1553,7 +1558,7 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         let follow = apply_dirty_ui_borrowed(&mut a, &outcome);
         sync_timeline_waveform_borrowed(&mut a);
         if let Some(s) = shell::try_ui_shell() {
-            s.views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
+            s.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
         }
         refresh_edit_set_bar(&a);
         refresh_play_metronome_beats(&a);
@@ -1598,7 +1603,7 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     let ui_shell = shell::try_ui_shell();
     // Header center: swap [Song Title ▾] with [LICK badge + title + ← <Song>]
     if let Some(ref s) = ui_shell {
-        s.views.header.songs_btn.set_visible(!in_lick);
+        s.header.songs_btn.set_visible(!in_lick);
     }
     if let Some(sw) = shell::ui_widgets() {
         let w = sw.licks.borrow();
@@ -1622,8 +1627,8 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
 
     // Audio Mix button & Scene Picker <-> single-track Lick info strip (preserving A-B quick controls sibling box)
     if let Some(ref s) = ui_shell {
-        s.views.transport.mix_btn.set_visible(!in_lick);
-        s.views.transport.scene_semaphore_box.set_visible(!in_lick);
+        s.transport.mix.btn.set_visible(!in_lick);
+        s.transport.scene_semaphore_box.set_visible(!in_lick);
     }
     let ctx = a.kit_ctx();
     if let Some(sw) = shell::ui_widgets() {
@@ -1660,10 +1665,10 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     // Song-only actions gated while in Lick Mode (help registered via kit::HelpSpec)
     if let Some(ref s) = ui_shell {
         for btn in [
-            &s.views.transport.edit_btn,
-            &s.views.transport.rec_btn,
-            &s.views.practice.rec_btn,
-            &s.views.practice.btn,
+            &s.transport.edit_btn,
+            &s.transport.rec_btn,
+            &s.practice.rec_btn,
+            &s.practice.btn,
         ] {
             btn.set_sensitive(gate.enabled);
             if let Some(tip) = gate.tooltip {
@@ -1676,7 +1681,9 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
 }
 
 pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
-    let pal = a.theme_registry.palette();
+    let pal = shell::try_ui_shell()
+        .map(|s| s.theme_registry.palette())
+        .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
     let dur = a.pb().duration_s.max(0.1);
     let pos = a.display_pos().clamp(0.0, dur);
     let track_w = (width - 2.0 * TIMELINE_PAD).max(1.0);

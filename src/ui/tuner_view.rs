@@ -397,12 +397,11 @@ pub(super) fn rebuild_tuner_presets_menu(app: &Rc<RefCell<App>>) {
             .tuner
             .tuning_tab()
             .unwrap_or_else(|| InstrumentTab::from_string_count(eff_tuning.len()));
-        let kit_ctx = kit::UiKitContext::new(a.theme_registry.clone());
-        kit_ctx.set_help_hook(a.help_ctrl.as_hook());
+        let kit_ctx = shell::try_ui_shell().expect("UiShell installed").kit_ctx();
         let sh = shell::try_ui_shell();
         (
-            sh.as_ref().map(|s| s.views.tuner.presets_tabs.clone()),
-            sh.as_ref().map(|s| s.views.tuner.presets_list.clone()),
+            sh.as_ref().map(|s| s.tuner.presets_tabs.clone()),
+            sh.as_ref().map(|s| s.tuner.presets_list.clone()),
             eff_tuning,
             a.tuner.fold_octaves(),
             a.tabs_session
@@ -596,18 +595,17 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         let a = app.borrow();
         let eff_tuning = a.tuner.tuning_midi().to_vec();
         let inferred_tuning = a.tuner.infer_detected_tuning();
-        let kit_ctx = kit::UiKitContext::new(a.theme_registry.clone());
-        kit_ctx.set_help_hook(a.help_ctrl.as_hook());
+        let kit_ctx = shell::try_ui_shell().expect("UiShell installed").kit_ctx();
         (
             shell::try_ui_shell().map(|s| {
                 (
-                    s.views.tuner.detected_row.clone(),
-                    s.views.tuner.detected_lbl.clone(),
-                    s.views.tuner.hdr_actions.clone(),
-                    s.views.tuner.preset_name_lbl.clone(),
-                    s.views.tuner.preset_notes_lbl.clone(),
-                    s.views.tuner.apply_detected_btn.clone(),
-                    s.views.tuner.tuning_body.clone(),
+                    s.tuner.detected_row.clone(),
+                    s.tuner.detected_lbl.clone(),
+                    s.tuner.hdr_actions.clone(),
+                    s.tuner.preset_name_lbl.clone(),
+                    s.tuner.preset_notes_lbl.clone(),
+                    s.tuner.apply_detected_btn.clone(),
+                    s.tuner.tuning_body.clone(),
                 )
             }),
             eff_tuning,
@@ -945,27 +943,26 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
 pub(super) fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
     let clamped = app.borrow_mut().tuner.set_a4_hz(hz);
     if let Some(s) = shell::try_ui_shell() {
-        s.views
-            .tuner
-            .ref_lbl
-            .set_text(&format!("A4 {}", clamped as i32));
-        s.views.tuner.canvas.queue_draw();
+        s.tuner.ref_lbl.set_text(&format!("A4 {}", clamped as i32));
+        s.tuner.canvas.queue_draw();
     }
 }
 
 pub(super) fn refresh_tuner_btn(a: &App) {
     if let Some(s) = shell::try_ui_shell() {
         kit::set_state(
-            &s.views.tuner.btn,
+            &s.tuner.btn,
             kit::UiState::Active,
             a.dropdowns.is_pinned(OverlayId::Tuner),
         );
-        s.views.tuner.icon.queue_draw();
+        s.tuner.icon.queue_draw();
     }
 }
 
 pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
-    let pal = a.theme_registry.palette();
+    let pal = shell::try_ui_shell()
+        .map(|s| s.theme_registry.palette())
+        .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
 
     // Card background
     icons::rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 7.0);

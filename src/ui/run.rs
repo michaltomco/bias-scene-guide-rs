@@ -29,6 +29,8 @@ pub fn run(
     }
 
     let main_loop = glib::MainLoop::new(None, false);
+    let ui_runtime = Rc::new(RefCell::new(shell::UiRuntime::new(main_loop.clone())));
+    shell::install_ui_runtime(ui_runtime.clone());
     let auto_switch = prefs.auto_switch;
     let (init_card_w, init_card_h) = capture
         .size
@@ -120,9 +122,6 @@ pub fn run(
     );
 
     let app = Rc::new(RefCell::new(App {
-        win: win.clone(),
-        main_loop: main_loop.clone(),
-        channel_drains: Vec::new(),
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
         setup_session: {
             let mut ss = SetupSession::new(auto_switch);
@@ -151,27 +150,15 @@ pub fn run(
             sort: prefs.repertoire_sort,
             ..Default::default()
         },
-        repertoire_ui: RepertoireUiWidgets::default(),
-        nudge_timer: None,
         card_width: init_card_w,
         card_height: init_card_h,
-        width_save_timer: None,
         capture_mode,
         theme_mode: active_theme_mode,
-        theme_registry,
-        help_ctrl,
-        omarchy_monitor: None,
-        #[cfg(not(windows))]
-        omarchy_debounce: None,
         last_omarchy_gen: init_omarchy_gen,
         live_theme_slug: init_live_slug,
-        css_provider: Some(css),
         dropdowns: ToolbarDropdownManager::default(),
-        dropdown_hover_timers: std::array::from_fn(|_| None),
         syncing_loop_speed: Cell::new(false),
         editing_loop_id: None,
-        editing_loop_entry: None,
-        count_in_timer: None,
         tabs_session: {
             let mut ts = TabsSession::new();
             let _ = ts.set_instrument_tuning(Some(crate::retune::PartRetuneCfg {
@@ -181,14 +168,12 @@ pub fn run(
             ts
         },
         anim_active: false,
-        tick_id: None,
         bias_output_sink: prefs.bias_output_sink.clone(),
         bias_output_sink_shared: bias_output_sink_shared.clone(),
         midi_output_port: prefs.midi_output_port.clone(),
         bias_route_worker: init_bias_route_worker,
         bias_route_status: BiasRouteStatus::default(),
         bias_sinks: Vec::new(),
-        scene_btns: Vec::new(),
         playlists_tab: PlaylistsTabState::new(),
         routines: RoutinesUiState::new(prefs.last_routine_id.clone(), prefs.routine_cue_chime),
         stem_runner: StemRunner::new(),
@@ -198,7 +183,6 @@ pub fn run(
         stem_stage: String::new(),
         stem_log_lines: Vec::new(),
         stem_last_finished: None,
-        stem_dialog: None,
         timeline_wf: TimelineWaveformState::new(init_tl_wf_worker),
         inst_audio: init_inst_audio,
         inst_available: false,
@@ -211,7 +195,6 @@ pub fn run(
         tab_archive_syncing: false,
         tab_convert_gen: 0,
         tab_convert_emit: None,
-        tab_sourcing_ui: TabSourcingWidgets::default(),
         hover_dropdowns: prefs.hover_dropdowns,
         inst_detect: {
             let mut ui = InstrumentDetectionUi::new(init_detector);
@@ -272,12 +255,13 @@ pub fn run(
     let wc = GestureClick::new();
     wc.set_propagation_phase(PropagationPhase::Capture);
     let app_wc = app.clone();
+    let win_wc = win.clone();
     wc.connect_pressed(move |_g, _n, x, y| {
         let (click_plan, unfocus) = {
             let p_ref;
             let (picked, sub_hit, active_hit, ctx, uf) = {
                 let a = app_wc.borrow();
-                let picked = a.win.pick(x, y, gtk4::PickFlags::DEFAULT);
+                let picked = win_wc.pick(x, y, gtk4::PickFlags::DEFAULT);
                 p_ref = picked.as_ref();
                 let is_hit = |id: OverlayId| {
                     let (btn, drawer) = toolbar_dropdown_widgets(&a, id);
@@ -287,7 +271,7 @@ pub fn run(
                 let sh = a.dropdowns.open_submenu().map(|id| (id, is_hit(id)));
                 let ah = a.dropdowns.active_overlay().map(|id| (id, is_hit(id)));
                 let mut uf = false;
-                if let Some(fw) = RootExt::focus(&a.win)
+                if let Some(fw) = RootExt::focus(&win_wc)
                     && (fw.is::<Text>() || fw.is::<Entry>())
                 {
                     let fe = if fw.is::<Text>() {
@@ -313,7 +297,7 @@ pub fn run(
         };
         execute_dropdown_plan(&app_wc, click_plan);
         if unfocus {
-            RootExt::set_focus(&app_wc.borrow().win, None::<&Widget>);
+            RootExt::set_focus(&win_wc, None::<&Widget>);
         }
     });
     let app_wcr = app.clone();
@@ -328,10 +312,11 @@ pub fn run(
     let kc = EventControllerKey::new();
     kc.set_propagation_phase(PropagationPhase::Capture);
     let app_k = app.clone();
+    let win_k = win.clone();
     kc.connect_key_pressed(move |_c, keyval, _code, state| {
         let (has_song, is_editable_focus) = {
             let a = app_k.borrow();
-            let ed = RootExt::focus(&a.win)
+            let ed = RootExt::focus(&win_k)
                 .map(|fw| fw.is_mapped() && (fw.is::<Text>() || fw.is::<Entry>()))
                 .unwrap_or(false);
             (a.setup_session.song().is_some(), ed)
@@ -350,12 +335,12 @@ pub fn run(
                 let mut a = app_k.borrow_mut();
                 let transpose_entry_focused = shell::try_ui_shell().is_some_and(|s| {
                     is_descendant(
-                        RootExt::focus(&a.win).as_ref(),
-                        Some(s.views.transport.transpose_entry.upcast_ref()),
+                        RootExt::focus(&win_k).as_ref(),
+                        Some(s.transport.sound.transpose_entry.upcast_ref()),
                     )
                 });
                 let songs_has_nested_view =
-                    shell::try_ui_shell().is_some_and(|s| s.views.songs.sheet.push_depth() > 0);
+                    shell::try_ui_shell().is_some_and(|s| s.songs.sheet.push_depth() > 0);
                 let esc_ctx = EscapeContext {
                     lick_preview_active: a.lick_preview().active_lick_id().is_some(),
                     tab_loop_pick_active: a.tabs_session.loop_pick()
@@ -383,22 +368,17 @@ pub fn run(
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::CancelLoopRename => {
-                    {
-                        let mut a = app_k.borrow_mut();
-                        a.editing_loop_id = None;
-                        a.editing_loop_entry = None;
+                    app_k.borrow_mut().editing_loop_id = None;
+                    if let Some(sw) = shell::ui_widgets() {
+                        *sw.editing_loop_entry.borrow_mut() = None;
                     }
                     rebuild_loop_rows(&app_k);
                     notify_dropdown_focus_leave(&app_k, OverlayId::Looper);
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::UnfocusTransposeEntry => {
-                    let win = {
-                        let a = app_k.borrow();
-                        refresh_transpose_widgets(&a);
-                        a.win.clone()
-                    };
-                    RootExt::set_focus(&win, None::<&Widget>);
+                    refresh_transpose_widgets(&app_k.borrow());
+                    RootExt::set_focus(&win_k, None::<&Widget>);
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::CloseRecording => {
@@ -588,6 +568,7 @@ pub fn run(
     });
 
     let app_cl = app.clone();
+    let rt_cl = ui_runtime.clone();
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
         let close_plan = {
@@ -596,7 +577,9 @@ pub fn run(
             a.recall.shutdown();
             a.tuner.shutdown();
             a.stem_runner.cancel();
-            if let Some(ref dw) = a.stem_dialog {
+            if let Some(sw) = shell::ui_widgets()
+                && let Some(ref dw) = *sw.stem_dialog.borrow()
+            {
                 cancel_title_fetch_timer(dw);
                 dw.auto_title.borrow_mut().cancel_pending_fetch();
             }
@@ -609,11 +592,11 @@ pub fn run(
         {
             let mut a = app_cl.borrow_mut();
             if let Some(s) = shell::try_ui_shell() {
-                s.views.header.sheet_host.dismiss();
+                s.header.sheet_host.dismiss();
             }
             stop_count_in_ui_timer(&mut a);
             a.playback.engines_mut().player.stop_and_close();
-            a.main_loop.quit();
+            rt_cl.borrow().main_loop.quit();
         }
         glib::Propagation::Proceed
     });
@@ -678,7 +661,7 @@ pub fn run(
                 }
             }
             if let Some(s) = shell::try_ui_shell() {
-                s.views.tuner.canvas.queue_draw();
+                s.tuner.canvas.queue_draw();
             }
             changed
         };
@@ -840,7 +823,7 @@ pub fn run(
         }
     });
 
-    app.borrow_mut().channel_drains.extend([
+    ui_runtime.borrow_mut().channel_drains.extend([
         rec_drain,
         lick_drain,
         stem_drain,
@@ -892,6 +875,7 @@ pub fn run(
             ) {
                 Ok(monitor) => {
                     let app_m = app.clone();
+                    let rt_m = ui_runtime.clone();
                     monitor.connect_changed(move |_mon, file, _other, _ev| {
                         let fname = file
                             .basename()
@@ -901,14 +885,15 @@ pub fn run(
                         {
                             return;
                         }
-                        if let Some(old) = app_m.borrow_mut().omarchy_debounce.take() {
+                        if let Some(old) = rt_m.borrow_mut().omarchy_debounce.take() {
                             old.remove();
                         }
                         let app_d = app_m.clone();
+                        let rt_d = rt_m.clone();
                         let src = glib::timeout_add_local_once(
                             std::time::Duration::from_millis(80),
                             move || {
-                                app_d.borrow_mut().omarchy_debounce = None;
+                                rt_d.borrow_mut().omarchy_debounce = None;
                                 let is_sys =
                                     app_d.borrow().theme_mode == crate::theme::ThemeMode::System;
                                 let (slug, omarchy_gen, maybe_pal) =
@@ -930,9 +915,9 @@ pub fn run(
                                 }
                             },
                         );
-                        app_m.borrow_mut().omarchy_debounce = Some(src);
+                        rt_m.borrow_mut().omarchy_debounce = Some(src);
                     });
-                    app.borrow_mut().omarchy_monitor = Some(monitor);
+                    ui_runtime.borrow_mut().omarchy_monitor = Some(monitor);
                 }
                 Err(err) => {
                     if !err.matches(gtk4::gio::IOErrorEnum::NotFound) {
@@ -947,18 +932,7 @@ pub fn run(
     }
 
     // Construct the persistent GTK window shell and player widgets once at startup.
-    build_shell(&app);
-
-    // Reuse the immutable UiShell installed by `build_shell` (outside RefCell) and
-    // construct the GLib runtime handle.
-    let _ui_shell = shell::try_ui_shell();
-    let _ui_runtime = {
-        let a = app.borrow();
-        shell::UiRuntime {
-            main_loop: a.main_loop.clone(),
-            capture_mode: a.capture_mode,
-        }
-    };
+    build_shell(&app, win.clone(), theme_registry, help_ctrl, Some(css));
 
     // Immediately load last played song (or first playable song) and show window.
     let startup_plan = {
@@ -1177,19 +1151,18 @@ pub fn run(
 /// Applies a new [`crate::theme::ThemePalette`] to the live `CssProvider` and notifies
 /// all registered theme-reactive Cairo widgets.
 pub(super) fn apply_live_theme_palette(
-    app: &Rc<RefCell<App>>,
+    _app: &Rc<RefCell<App>>,
     palette: crate::theme::ThemePalette,
 ) {
     let combined_css = crate::theme::build_app_css(&palette);
     let (provider, registry, tab_canvas, rec_tab_canvas, rec_waveform) = {
-        let a = app.borrow();
         let sh = shell::try_ui_shell();
         (
-            a.css_provider.clone(),
-            a.theme_registry.clone(),
-            sh.as_ref().map(|s| s.views.tabs.canvas.clone()),
-            sh.as_ref().map(|s| s.views.recording.tab_canvas.clone()),
-            sh.as_ref().map(|s| s.views.recording.waveform.clone()),
+            sh.as_ref().and_then(|s| s.css_provider.borrow().clone()),
+            sh.as_ref().map(|s| s.theme_registry.clone()),
+            sh.as_ref().map(|s| s.tabs.canvas.clone()),
+            sh.as_ref().map(|s| s.recording.tab_canvas.clone()),
+            sh.as_ref().map(|s| s.recording.waveform.clone()),
         )
     };
     if let Some(css) = provider {
@@ -1205,7 +1178,9 @@ pub(super) fn apply_live_theme_palette(
     if let Some(rw) = rec_waveform {
         rw.set_palette(palette.clone());
     }
-    registry.set_palette(palette);
+    if let Some(reg) = registry {
+        reg.set_palette(palette);
+    }
 }
 
 /// Switches the active [`crate::theme::ThemeMode`] and immediately updates CSS + Cairo widgets.
