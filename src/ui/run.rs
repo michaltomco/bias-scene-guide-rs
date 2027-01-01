@@ -953,6 +953,24 @@ pub fn run(
     // Construct the persistent GTK window shell and player widgets once at startup.
     build_shell(&app);
 
+    // Expand-phase immutable shell handle (outside RefCell) and GLib runtime handle
+    // alongside the legacy `App.shell: Option<ShellViews>` bridge for #252/#253.
+    let (_ui_shell, _ui_runtime) = {
+        let a = app.borrow();
+        (
+            Rc::new(shell::UiShell {
+                win: a.win.clone(),
+                theme_registry: a.theme_registry.clone(),
+                help_ctrl: a.help_ctrl.clone(),
+                css_provider: a.css_provider.clone(),
+            }),
+            shell::UiRuntime {
+                main_loop: a.main_loop.clone(),
+                capture_mode: a.capture_mode,
+            },
+        )
+    };
+
     // Immediately load last played song (or first playable song) and show window.
     let startup_plan = {
         let mut a = app.borrow_mut();

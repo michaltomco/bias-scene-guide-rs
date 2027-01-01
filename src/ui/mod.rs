@@ -18,6 +18,7 @@ mod recording;
 mod repertoire_tab;
 mod routines;
 mod run;
+mod shell;
 mod songs_dialog;
 mod stem_dialog;
 mod tabs_drawer;
