@@ -230,6 +230,7 @@ pub fn run(
         },
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared,
+        rec_dry_monitor: prefs.rec_dry_monitor,
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         metronome_offset_ms: prefs.metronome_offset_ms,
@@ -577,9 +578,14 @@ pub fn run(
         flush_prefs_save(&app_cl);
         let close_plan = {
             let mut a = app_cl.borrow_mut();
+            let restore_target = a.core.setup_session.exit_rec_dry_monitor(None);
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
             a.core.tuner.shutdown();
+            if let Some(target) = restore_target {
+                send_target(target);
+                crate::midi::MidiSwitcher::global().flush();
+            }
             a.stem_runner.cancel();
             if let Some(sw) = shell::ui_widgets()
                 && let Some(ref dw) = *sw.stem_dialog.borrow()

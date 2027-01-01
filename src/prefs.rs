@@ -132,6 +132,7 @@ pub struct UserPrefs {
     pub last_preset_uuid: String,
     pub last_preset_set_id: String,
     pub rec_input_port: String,
+    pub rec_dry_monitor: bool,
     pub bias_output_sink: String,
     pub midi_output_port: String,
     pub metronome_volume: i32,
@@ -231,6 +232,7 @@ impl Default for UserPrefs {
             last_preset_uuid: String::new(),
             last_preset_set_id: String::new(),
             rec_input_port: String::new(),
+            rec_dry_monitor: true,
             bias_output_sink: String::new(),
             midi_output_port: String::new(),
             metronome_volume: DEFAULT_METRO_VOL,
@@ -468,6 +470,10 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         .get("focusrite_auto_inst_air")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    let rec_dry_monitor = raw
+        .get("rec_dry_monitor")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let last_preset_by_inst = raw.get("last_preset_by_instrument");
     let last_preset_bass_uuid = last_preset_by_inst
         .and_then(|m| m.get("bass"))
@@ -487,6 +493,7 @@ pub fn load_prefs(state_file: &Path) -> UserPrefs {
         last_preset_uuid,
         last_preset_set_id,
         rec_input_port,
+        rec_dry_monitor,
         bias_output_sink,
         midi_output_port,
         metronome_volume,
@@ -535,6 +542,7 @@ pub fn save_prefs(state_file: &Path, prefs: &UserPrefs) -> io::Result<()> {
             "last_preset_uuid": prefs.last_preset_uuid,
             "last_preset_set_id": prefs.last_preset_set_id,
             "rec_input_port": prefs.rec_input_port,
+            "rec_dry_monitor": prefs.rec_dry_monitor,
             "bias_output_sink": prefs.bias_output_sink,
             "midi_output_port": prefs.midi_output_port,
             "metronome_volume": mv,
@@ -1301,6 +1309,32 @@ mod tests {
         );
         assert_eq!(reloaded.last_preset_bass_uuid, "uuid-bass");
         assert_eq!(reloaded.last_preset_guitar_uuid, "uuid-gtr");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rec_dry_monitor_pref_default_and_roundtrip() {
+        let dir = mk_temp_dir("rec_dry_monitor");
+        let state_file = dir.join("state.json");
+        assert!(UserPrefs::default().rec_dry_monitor);
+
+        fs::write(&state_file, "{}").unwrap();
+        assert!(load_prefs(&state_file).rec_dry_monitor);
+
+        let prefs_off = UserPrefs {
+            rec_dry_monitor: false,
+            ..Default::default()
+        };
+        save_prefs(&state_file, &prefs_off).unwrap();
+        assert!(!load_prefs(&state_file).rec_dry_monitor);
+
+        let prefs_on = UserPrefs {
+            rec_dry_monitor: true,
+            ..Default::default()
+        };
+        save_prefs(&state_file, &prefs_on).unwrap();
+        assert!(load_prefs(&state_file).rec_dry_monitor);
 
         let _ = fs::remove_dir_all(&dir);
     }

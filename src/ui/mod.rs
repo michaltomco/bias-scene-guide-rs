@@ -376,6 +376,7 @@ pub struct App {
     // Recording state
     rec_input_port: String,
     rec_input_port_shared: Arc<Mutex<String>>,
+    rec_dry_monitor: bool,
     metronome_volume: i32,
     metronome_sound: click_audio::MetronomeSound,
     metronome_offset_ms: i32,
@@ -979,10 +980,14 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             save_current_prefs(&a);
         }
         let reload_song_opt = if plan.reload_song_audio_ui {
+            a.core.setup_session.clear_rec_dry_monitor();
             plan.song_loaded.clone()
         } else {
             None
         };
+        let suppress_midi = !plan.reload_song_audio_ui
+            && a.rec_open()
+            && a.core.setup_session.is_rec_dry_monitor_active();
         if reload_song_opt.is_none() {
             let marker_times = a
                 .core
@@ -1036,7 +1041,11 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             plan.rebuild_scene_semaphore,
             plan.refresh_scene_buttons,
             plan.refresh_player_widgets,
-            plan.midi_switch,
+            if suppress_midi {
+                None
+            } else {
+                plan.midi_switch
+            },
             plan.edit_error,
             plan.refresh_edit_set_bar,
             plan.auto_btn_sensitive,
@@ -1347,6 +1356,7 @@ fn save_current_prefs(a: &App) {
             last_preset_uuid,
             last_preset_set_id,
             rec_input_port: a.rec_input_port.clone(),
+            rec_dry_monitor: a.rec_dry_monitor,
             bias_output_sink: a.bias_output_sink.clone(),
             midi_output_port: a.midi_output_port.clone(),
             metronome_volume: a.metronome_volume,
