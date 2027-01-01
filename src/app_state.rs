@@ -701,7 +701,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         if snap.slug.is_some() && snap.fallback_bpm > 0.0 {
             return snap.fallback_bpm;
         }
-        120.0
+        crate::tab_timing::DEFAULT_TEMPO
     }
 
     /// Loads the active **Song**'s **Tabs** (or a synthetic empty score) into
@@ -1227,7 +1227,7 @@ mod tests {
                     slug: song.slug.clone(),
                     duration_s: song.duration,
                     markers: Vec::new(),
-                    tab_slots: Vec::new(),
+                    tab_timing: Default::default(),
                     loop_range: None,
                     max_scenes: Some(4),
                     explicit_dir: Some(rec_dir.to_path_buf()),

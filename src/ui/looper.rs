@@ -20,7 +20,7 @@ pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
     let beats = a.play_metro().current_beats();
     let grid = metronome::build_beat_grid_from_beats(&beats, dur);
     if grid.is_empty() {
-        let fb = metronome::build_beat_schedule(None, &[], 0, resolve_fallback_bpm(a), dur);
+        let fb = crate::tab_timing::fallback_schedule(resolve_fallback_bpm(a), dur);
         metronome::build_beat_grid_from_beats(&fb, dur)
     } else {
         grid
@@ -1192,13 +1192,7 @@ mod tests {
     #[test]
     fn test_compute_nudged_loop_preserves_coords_on_tabs_grid() {
         // Mixed-meter grid shifted by +1.0s offset (e.g. after a Sync Anchor or offset update)
-        let grid = mk_test_tabs_grid(
-            &[
-                (1, 4, 4, 1.0, 3.0),  // 4 beats @ 0.5s
-                (2, 5, 8, 3.0, 4.25), // 5 beats @ 0.25s
-            ],
-            5.0,
-        );
+        let grid = crate::tab_timing::test_timing(1.0, &[(1, 4, 4), (2, 5, 8)]).beat_grid(5.0);
         // Saved loop has stale unshifted start_s/end_s, but valid bar/beat coords for Bar 1 beat 1 – Bar 2 beat 2
         let cur = SavedLoop {
             id: "l1".to_string(),
@@ -1274,7 +1268,7 @@ mod tests {
         );
 
         // Fallback drum-onset/default grid continues to work without coords
-        let fallback_beats = metronome::build_beat_schedule(None, &[], 0, 120.0, 4.0);
+        let fallback_beats = crate::tab_timing::fallback_schedule(120.0, 4.0);
         let fallback_grid = metronome::build_beat_grid_from_beats(&fallback_beats, 4.0);
         let fb_loop = SavedLoop {
             id: "fb1".to_string(),

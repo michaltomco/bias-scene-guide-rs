@@ -5,10 +5,10 @@
 //! Zero `gtk4`, `libc`, or subprocess dependencies (enforced by `scripts/check-guardrails`).
 
 use crate::gp_parser::{self, TabPart, TabScore};
-use crate::metronome::{self, BeatGrid};
 use crate::retune::{PartRetuneCfg, RetuneReport, RetuneRequest, is_valid_tuning, retune_part};
 use crate::song_catalog::TabsCfg;
-use crate::tab_timing::{PlaybackSlot, TabTimingMap, normalize_tempo};
+use crate::tab_timing::BeatGrid;
+use crate::tab_timing::{TabTimingMap, normalize_tempo};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -504,10 +504,6 @@ impl TabsSession {
         &self.timing
     }
 
-    pub fn timed_slots(&self) -> &[PlaybackSlot] {
-        self.timing.slots()
-    }
-
     pub fn view_sig(&self) -> Option<&str> {
         self.view_sig.as_deref()
     }
@@ -545,7 +541,6 @@ impl TabsSession {
     }
 
     pub fn beat_grid(&mut self, duration_s: f64) -> Option<&BeatGrid> {
-        let score = self.score.as_ref()?;
         if self.timing.slots().is_empty() {
             return None;
         }
@@ -556,12 +551,7 @@ impl TabsSession {
             .as_ref()
             .is_some_and(|(s, d, _)| s == sig && *d == dur_bits);
         if !cache_hit {
-            let grid = metronome::build_beat_grid_from_tabs(
-                score,
-                self.timing.slots(),
-                self.part_idx,
-                duration_s,
-            );
+            let grid = self.timing.beat_grid(duration_s);
             self.cached_beat_grid = Some((sig.to_string(), dur_bits, grid));
         }
         self.cached_beat_grid.as_ref().map(|(_, _, g)| g)
@@ -1132,7 +1122,7 @@ mod tests {
         assert!(p3.refresh_record_canvas);
         assert!(p3.refresh_metronome_beats);
         assert!(p3.sync_loop_bounds_to_playback);
-        let shifted_start = sess.timed_slots()[0].start_time;
+        let shifted_start = sess.timing().slots()[0].start_time;
         assert!((shifted_start - 1.5).abs() < 1e-4);
         assert!((shifted_start - orig_start).abs() > 0.5);
 
@@ -1198,7 +1188,7 @@ mod tests {
         assert_eq!(sess.score().unwrap().parts.len(), 1);
         assert_eq!(sess.score().unwrap().parts[0].string_count, 4);
         assert_eq!(sess.score().unwrap().bar_count, 8);
-        assert!(!sess.timed_slots().is_empty());
+        assert!(!sess.timing().slots().is_empty());
 
         let _ = sess.toggle_loop_pick();
         let beat = BeatPick {

@@ -3144,18 +3144,9 @@ pub(crate) mod tests {
     }
 
     fn run_two_click_loop_picking_and_hover_preview() {
-        use crate::gp_parser::TabScore;
-        use crate::metronome::{build_beat_grid_from_tabs, format_default_loop_label};
-
+        use crate::metronome::format_default_loop_label;
         let (part, timing) = make_mixed_meter_fixture();
-        let score = TabScore {
-            title: "Test".to_string(),
-            artist: "Test".to_string(),
-            parts: vec![part.clone()],
-            bar_count: 4,
-            source_path: String::new(),
-        };
-        let grid = build_beat_grid_from_tabs(&score, timing.slots(), 0, 8.0);
+        let grid = timing.beat_grid(8.0);
         let tc = TabCanvas::new(|_| {}, |_| {});
         tc.set_data(Some(part), timing, false);
         tc.inner.borrow_mut().ensure_layout(1200);

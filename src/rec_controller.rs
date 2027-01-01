@@ -14,10 +14,10 @@ use crate::audio_settings::AudioMixSettings;
 use crate::click_audio::{
     ACCENT_BEAT_GAIN, ClickMixer, MetronomeSound, REGULAR_BEAT_GAIN, SOFT_CLAMP_LIMIT,
 };
-use crate::gp_parser::PlaybackSlot;
 use crate::rec_store::{
     LoopTakesSummary, RecordingLoop, RecordingSeedInput, RecordingSession, TakeRecord,
 };
+use crate::tab_timing::{DEFAULT_TEMPO, TabTimingMap, normalize_tempo};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -162,7 +162,7 @@ pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
     let hop = 240usize; // 5 ms
     let n_hops = n_frames / hop;
     if n_hops < 200 {
-        return (0.0, 110.0);
+        return (0.0, DEFAULT_TEMPO);
     }
     let mut mono = Vec::with_capacity(n_hops * hop);
     for i in 0..(n_hops * hop) {
@@ -209,12 +209,12 @@ pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
     let start_h = start_h.min(da.len().saturating_sub(1));
     let seg = &da[start_h..];
     if seg.len() < ((2.0 * SR as f64) / hop as f64) as usize {
-        return (((entry_s * 1000.0).round() / 1000.0), 110.0);
+        return (((entry_s * 1000.0).round() / 1000.0), DEFAULT_TEMPO);
     }
     let lo = ((0.35 * SR as f64) / hop as f64) as usize;
     let hi = (((0.85 * SR as f64) / hop as f64) as usize).min(seg.len().saturating_sub(1));
     if hi <= lo {
-        return (((entry_s * 1000.0).round() / 1000.0), 110.0);
+        return (((entry_s * 1000.0).round() / 1000.0), DEFAULT_TEMPO);
     }
     let mut best_lag = lo;
     let mut best_ac = f32::NEG_INFINITY;
@@ -230,10 +230,7 @@ pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
         }
     }
     let bpm = (60.0 / ((best_lag * hop) as f64 / SR as f64) * 10.0).round() / 10.0;
-    (
-        ((entry_s * 1000.0).round() / 1000.0),
-        bpm.clamp(50.0, 220.0),
-    )
+    (((entry_s * 1000.0).round() / 1000.0), normalize_tempo(bpm))
 }
 
 fn prepare_slot_timing(
@@ -243,7 +240,7 @@ fn prepare_slot_timing(
     count_in_beats: usize,
     sound: MetronomeSound,
 ) -> PreparedSlotLayout {
-    let bpm = bpm.clamp(30.0, 260.0);
+    let bpm = normalize_tempo(bpm);
     let beat_s = 60.0 / bpm;
     let orig_entry_s = orig_entry_s.max(0.0);
     let need_lead_s = count_in_beats as f64 * beat_s + 0.04;
@@ -998,7 +995,7 @@ impl Default for RecordingSnapshot {
             count_in_enabled: true,
             riff_click_enabled: false,
             status_text: "Ready".to_string(),
-            fallback_bpm: 120.0,
+            fallback_bpm: DEFAULT_TEMPO,
         }
     }
 }
@@ -1112,7 +1109,7 @@ enum RecCommand {
     AddLoop {
         start_s: f64,
         song_dur_s: f64,
-        tab_slots: Vec<PlaybackSlot>,
+        tab_timing: TabTimingMap,
         reply: mpsc::Sender<Result<RecordingLoop, String>>,
     },
     GroupLoops {
@@ -1460,7 +1457,7 @@ impl ControllerWorker {
                 match RecordingSession::open(req.seed) {
                     Ok(session) => {
                         let has_loops = !session.loops().is_empty();
-                        self.fallback_bpm = session.fallback_bpm().unwrap_or(120.0);
+                        self.fallback_bpm = session.fallback_bpm().unwrap_or(DEFAULT_TEMPO);
                         self.session = Some(session);
                         if !has_loops {
                             self.status_text = "Ready".to_string();
@@ -1473,7 +1470,7 @@ impl ControllerWorker {
                     }
                     Err(e) => {
                         self.session = None;
-                        self.fallback_bpm = 120.0;
+                        self.fallback_bpm = DEFAULT_TEMPO;
                         self.is_decoding = false;
                         self.record_error("Failed to open Recording Session", &e);
                         let _ = reply.send(Err(e));
@@ -1830,7 +1827,7 @@ impl ControllerWorker {
             RecCommand::AddLoop {
                 start_s,
                 song_dur_s,
-                tab_slots,
+                tab_timing,
                 reply,
             } => {
                 if self.recorder.is_running() {
@@ -1841,7 +1838,7 @@ impl ControllerWorker {
                     let _ = reply.send(Err("No active Recording Session".to_string()));
                     return true;
                 };
-                match session.add_loop(start_s, song_dur_s, &tab_slots) {
+                match session.add_loop(start_s, song_dur_s, &tab_timing) {
                     Ok(added) => {
                         let new_idx = session
                             .loops()
@@ -2210,7 +2207,7 @@ impl RecordingController {
             status_text: "Ready".to_string(),
             failed_saves: 0,
             last_save_error: None,
-            fallback_bpm: 120.0,
+            fallback_bpm: DEFAULT_TEMPO,
         };
 
         let join = thread::Builder::new()
@@ -2409,14 +2406,14 @@ impl RecordingController {
         &self,
         start_s: f64,
         song_dur_s: f64,
-        tab_slots: Vec<PlaybackSlot>,
+        tab_timing: TabTimingMap,
     ) -> Result<RecordingLoop, String> {
         let (reply, rx) = mpsc::channel();
         self.cmd_tx
             .send(RecCommand::AddLoop {
                 start_s,
                 song_dur_s,
-                tab_slots,
+                tab_timing,
                 reply,
             })
             .map_err(|_| "Recording controller stopped".to_string())?;
@@ -2575,7 +2572,7 @@ mod tests {
                     label: "Verse".to_string(),
                 },
             ],
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(4),
             explicit_dir: Some(dir.to_path_buf()),
@@ -2611,7 +2608,7 @@ mod tests {
                 slug: slug.to_string(),
                 duration_s,
                 markers,
-                tab_slots: Vec::new(),
+                tab_timing: Default::default(),
                 loop_range: None,
                 max_scenes: Some(4),
                 explicit_dir: Some(dir.to_path_buf()),
@@ -2899,7 +2896,9 @@ mod tests {
         let reset = ctrl.reset_defaults().expect("reset defaults");
         assert!(reset.recording_start_s >= 0.0);
 
-        let added = ctrl.add_loop(10.0, 20.0, Vec::new()).expect("add loop");
+        let added = ctrl
+            .add_loop(10.0, 20.0, TabTimingMap::default())
+            .expect("add loop");
         assert_eq!(ctrl.snapshot().loops.len(), 3);
         assert_eq!(ctrl.snapshot().selected_loop.unwrap().key, added.key);
 

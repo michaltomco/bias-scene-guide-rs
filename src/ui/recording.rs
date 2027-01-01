@@ -1,4 +1,5 @@
 use super::*;
+use crate::tab_timing::{DEFAULT_TEMPO, MAX_TEMPO, MIN_TEMPO};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecLayoutMode {
@@ -874,8 +875,8 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
             .song()
             .map(|s| s.duration)
             .unwrap_or(start + 20.0);
-        let slots = a.core.tabs_session.timed_slots().to_vec();
-        a.rec_controller().add_loop(start, dur, slots).is_ok()
+        let timing = a.core.tabs_session.timing().clone();
+        a.rec_controller().add_loop(start, dur, timing).is_ok()
     };
     if added {
         let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
@@ -1161,7 +1162,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
             a.active_scene_capacity(),
         );
         let Some(seed) = a.core.setup_session.build_recording_seed_input(
-            a.core.tabs_session.timed_slots(),
+            a.core.tabs_session.timing(),
             a.pb().loop_range,
             max_sc,
             a.rec_explicit_dir.clone(),
@@ -2799,7 +2800,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
     band3_bpm_reset_box.set_valign(Align::Center);
     let bpm_lbl = Label::new(Some("BPM"));
     kit::add_class(&bpm_lbl, kit::UiClass::TextMicro);
-    let bpm_adj = Adjustment::new(110.0, 50.0, 220.0, 1.0, 5.0, 0.0);
+    let bpm_adj = Adjustment::new(DEFAULT_TEMPO, MIN_TEMPO, MAX_TEMPO, 1.0, 5.0, 0.0);
     let rec_bpm_spin = SpinButton::new(Some(&bpm_adj), 1.0, 0);
     kit::add_class(&rec_bpm_spin, kit::UiClass::Input);
     rec_bpm_spin.set_width_chars(3);
@@ -2811,8 +2812,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
             if a.syncing_rec_controls || a.rec_running() {
                 false
             } else {
-                let bpm = sp.value().clamp(50.0, 220.0);
-                a.rec_controller().set_bpm(bpm).is_err()
+                a.rec_controller().set_bpm(sp.value()).is_err()
             }
         };
         if failed {
@@ -3316,7 +3316,7 @@ mod tests {
             ],
             loop_range: None,
             max_scenes: Some(4),
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             explicit_dir: Some(rec_dir.clone()),
         };
         let store = rec_store::RecordingSession::open(seed.clone()).expect("open rec store");
