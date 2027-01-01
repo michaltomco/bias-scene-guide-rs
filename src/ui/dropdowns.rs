@@ -390,13 +390,15 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
         OverlayId::Tuner => {
             {
                 let mut a = app.borrow_mut();
-                a.tuner_tuning_tab = None;
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-                a.tuner_detector.reset_pending();
-                clear_tuner_readout(&mut a);
-                a.tuner_engine.stop();
-                restore_bias_mute_after_tuner(&mut a);
+                if a.tuner.close() {
+                    a.inst_vol_muted = false;
+                    refresh_instrument_vol_widgets(&mut a);
+                    refresh_bias_btn(&a);
+                    refresh_bias_route_widgets(&a);
+                }
+                if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
+                    cv.queue_draw();
+                }
             }
             apply_overlay_visible(app, which, false);
         }
@@ -522,19 +524,13 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             show_toolbar_dropdown(app, which, true);
         }
         OverlayId::Tuner => {
-            let start_args = {
+            {
                 let mut a = app.borrow_mut();
-                a.tuner_suppress_unmute.store(true, Ordering::Release);
-                clear_tuner_readout(&mut a);
-                a.inst_audio.request_refresh();
-                (
-                    a.tuner_engine.clone(),
-                    a.rec_input_port.clone(),
-                    a.tuner_emit.clone(),
-                )
-            };
-            if let (engine, port, Some(emit)) = start_args {
-                engine.start(port, move |u| emit(u));
+                let port = a.rec_input_port.clone();
+                a.tuner.open(port);
+                if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
+                    cv.queue_draw();
+                }
             }
             rebuild_tuner_tuning_ui(app);
             show_toolbar_dropdown(app, which, true);

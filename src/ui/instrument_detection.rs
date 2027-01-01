@@ -827,8 +827,8 @@ pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: Det
                     .song()
                     .is_some_and(|s| s.tracks.contains_key(k))
             },
-            &a.tuner_tuning_bass_midi,
-            &a.tuner_tuning_guitar_midi,
+            a.tuner.tuning_bass_midi(),
+            a.tuner.tuning_guitar_midi(),
         );
         // Align Tabs Part respecting any per-Preset preference.
         if let Some(song) = a.setup_session.song().cloned() {
@@ -865,7 +865,7 @@ pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: Det
     }
 
     if crate::retune::is_valid_tuning(&next_tuning) {
-        let fold = app.borrow().tuner_fold_octaves;
+        let fold = app.borrow().tuner.fold_octaves();
         super::tuner_view::apply_tuner_tuning(app, next_tuning, fold);
     }
 

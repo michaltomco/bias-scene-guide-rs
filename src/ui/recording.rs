@@ -3086,6 +3086,12 @@ mod tests {
             String::new(),
             recall_emit,
         );
+        let tuner = TunerSession::new(
+            TunerSessionConfig::default(),
+            dry_hub,
+            practice_audio_io.clone(),
+            inst_audio.clone(),
+        );
         let app = Rc::new(RefCell::new(App {
             win,
             main_loop,
@@ -3133,7 +3139,6 @@ mod tests {
             bias_output_sink: String::new(),
             bias_output_sink_shared: Arc::new(Mutex::new(String::new())),
             midi_output_port: String::new(),
-            tuner_suppress_unmute: Arc::new(AtomicBool::new(false)),
             bias_route_worker: route_worker,
             bias_route_status: BiasRouteStatus::default(),
             bias_sinks: Vec::new(),
@@ -3161,14 +3166,6 @@ mod tests {
             tab_convert_gen: 0,
             tab_convert_emit: None,
             tab_sourcing_ui: TabSourcingWidgets::default(),
-            custom_tunings: Vec::new(),
-            tuner_tuning_midi: Vec::new(),
-            tuner_tuning_bass_midi: Vec::new(),
-            tuner_tuning_guitar_midi: Vec::new(),
-            tuner_fold_octaves: false,
-            tuner_tuning_tab: None,
-            tuner_save_open: false,
-            tuner_draft_name: String::new(),
             hover_dropdowns: false,
             last_preset_bass_uuid: String::new(),
             last_preset_guitar_uuid: String::new(),
@@ -3187,15 +3184,7 @@ mod tests {
             rec_play_mode: WaveformPlayMode::Idle,
             rec_anim_active: false,
             syncing_rec_controls: false,
-            tuner_muted_bias: false,
-            tuner_a4_hz: DEFAULT_A4_HZ,
-            tuner_engine: TunerEngine::with_dry_hub(DEFAULT_A4_HZ, dry_hub),
-            tuner_emit: None,
-            tuner_pitch: None,
-            tuner_active: false,
-            tuner_level: 0.0,
-            tuner_error: None,
-            tuner_detector: crate::retune::TuningDetector::default(),
+            tuner,
             playback: new_app_playback_runtime(
                 MpvPlayer::new(),
                 PlayMetronome::with_audio_io(

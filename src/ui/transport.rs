@@ -301,13 +301,8 @@ pub(super) fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState
             a.inst_available = true;
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
-            if plan_tuner_open_async_mute(
-                a.dropdowns.is_open(OverlayId::Tuner),
-                volume.muted,
-                &mut a.tuner_muted_bias,
-            ) {
+            if a.tuner.on_bias_audio_state(&st) {
                 a.inst_vol_muted = true;
-                a.inst_audio.request_set_mute(true);
             }
         }
     }

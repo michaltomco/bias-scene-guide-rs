@@ -219,17 +219,6 @@ impl UserPrefs {
             false
         }
     }
-    /// Adds or updates a named custom tuning after validation. Returns `false` if invalid.
-    #[cfg(test)]
-    pub fn upsert_custom_tuning(&mut self, tuning: CustomTuning) -> bool {
-        upsert_custom_tuning_in(&mut self.custom_tunings, tuning)
-    }
-
-    /// Removes a named custom tuning case-insensitively. Returns `true` if removed.
-    #[cfg(test)]
-    pub fn remove_custom_tuning(&mut self, name: &str) -> bool {
-        remove_custom_tuning_in(&mut self.custom_tunings, name)
-    }
 }
 
 impl Default for UserPrefs {
@@ -1193,21 +1182,33 @@ mod tests {
         assert_eq!(loaded.custom_tunings[0].tuning_midi, vec![43, 38, 33, 25]);
         assert_eq!(loaded.custom_tunings[1].name, "Baritone B");
 
-        assert!(loaded.upsert_custom_tuning(CustomTuning {
-            name: " Open C ".to_string(),
-            tuning_midi: vec![64, 60, 55, 48, 43, 36],
-        }));
-        assert!(!loaded.upsert_custom_tuning(CustomTuning {
-            name: "Bad".to_string(),
-            tuning_midi: vec![10, 20, 30, 40],
-        }));
+        assert!(upsert_custom_tuning_in(
+            &mut loaded.custom_tunings,
+            CustomTuning {
+                name: " Open C ".to_string(),
+                tuning_midi: vec![64, 60, 55, 48, 43, 36],
+            }
+        ));
+        assert!(!upsert_custom_tuning_in(
+            &mut loaded.custom_tunings,
+            CustomTuning {
+                name: "Bad".to_string(),
+                tuning_midi: vec![10, 20, 30, 40],
+            }
+        ));
         save_prefs(&state_file, &loaded).unwrap();
         let reloaded = load_prefs(&state_file);
         assert_eq!(reloaded.custom_tunings.len(), 3);
 
         let mut removed = reloaded;
-        assert!(removed.remove_custom_tuning("open c"));
-        assert!(!removed.remove_custom_tuning("missing"));
+        assert!(remove_custom_tuning_in(
+            &mut removed.custom_tunings,
+            "open c"
+        ));
+        assert!(!remove_custom_tuning_in(
+            &mut removed.custom_tunings,
+            "missing"
+        ));
         assert_eq!(removed.custom_tunings.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
