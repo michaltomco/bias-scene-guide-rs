@@ -272,14 +272,18 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
     maybe_auto_switch(app, true);
 }
 
+pub(super) fn loop_btn_visual_state(loop_enabled: bool, pinned: bool) -> (bool, bool, bool) {
+    (loop_enabled, pinned, loop_enabled || pinned)
+}
+
 pub(super) fn refresh_loop_btn(a: &App) {
-    let active = a.pb().loop_enabled;
+    let (is_active, is_open, _) = loop_btn_visual_state(
+        a.pb().loop_enabled,
+        a.core.dropdowns.is_pinned(OverlayId::Looper),
+    );
     if let Some(views) = shell::try_ui_shell() {
-        kit::set_state(
-            &views.transport.loop_btn,
-            kit::UiState::Active,
-            active || a.core.dropdowns.is_pinned(OverlayId::Looper),
-        );
+        kit::set_state(&views.transport.loop_btn, kit::UiState::Active, is_active);
+        kit::set_state(&views.transport.loop_btn, kit::UiState::Open, is_open);
         views.transport.loop_icon.queue_draw();
     }
 }
@@ -608,12 +612,6 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
         .core
         .tabs_session
         .loop_pick_ui_state(a.pb().loop_range.is_some());
-    if let Some(views) = shell::try_ui_shell() {
-        let b = &views.transport.loop_btn;
-        kit::set_button_label(b, &ui.label);
-        b.set_visible(ui.pick_mode);
-        kit::set_state(b, kit::UiState::Active, ui.active);
-    }
     sync_tab_loops(a);
     if let Some(views) = shell::try_ui_shell() {
         let tc = &views.tabs.canvas;
@@ -1310,5 +1308,13 @@ mod tests {
             loop_mastery_display(crate::song_catalog::MasteryState::Learned, Some(100)),
             (kit::Tone::Ok, Some("100%".to_string()))
         );
+    }
+
+    #[test]
+    fn test_loop_btn_visual_state_matches_toolbar_active_and_open() {
+        assert_eq!(loop_btn_visual_state(false, false), (false, false, false));
+        assert_eq!(loop_btn_visual_state(false, true), (false, true, true));
+        assert_eq!(loop_btn_visual_state(true, false), (true, false, true));
+        assert_eq!(loop_btn_visual_state(true, true), (true, true, true));
     }
 }

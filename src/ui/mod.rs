@@ -2238,6 +2238,7 @@ pub(super) fn build_shell(
         refresh_transpose_widgets(&a);
         refresh_instrument_vol_widgets(&mut a);
         refresh_loop_speed_widgets(&a);
+        refresh_loop_btn(&a);
         refresh_bias_btn(&a);
         refresh_bias_route_widgets(&a);
         refresh_practice_ui(&a);
