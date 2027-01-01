@@ -1847,14 +1847,32 @@ fn print_report_human_to(out: &mut dyn Write, label: &str, report: &SyncReport) 
     }
 }
 
-fn should_apply_calibration(apply: bool, force: bool, verdict: SyncVerdict) -> (bool, bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ApplyDecision {
+    apply: bool,
+    forced: bool,
+}
+
+fn should_apply_calibration(apply: bool, force: bool, verdict: SyncVerdict) -> ApplyDecision {
     if !apply {
-        return (false, false);
+        return ApplyDecision {
+            apply: false,
+            forced: false,
+        };
     }
     match verdict {
-        SyncVerdict::Pass => (true, false),
-        SyncVerdict::Fail(FailReason::StructuralMismatch) if force => (true, true),
-        SyncVerdict::Fail(_) => (false, false),
+        SyncVerdict::Pass => ApplyDecision {
+            apply: true,
+            forced: false,
+        },
+        SyncVerdict::Fail(FailReason::StructuralMismatch) if force => ApplyDecision {
+            apply: true,
+            forced: true,
+        },
+        SyncVerdict::Fail(_) => ApplyDecision {
+            apply: false,
+            forced: false,
+        },
     }
 }
 
@@ -1969,7 +1987,7 @@ struct CalibrationTarget<'a> {
     tab_path: &'a Path,
     score: &'a TabScore,
     resolved_part: Option<usize>,
-    all_presets: &'a [PresetInfo],
+    load_presets: &'a dyn Fn() -> Vec<PresetInfo>,
 }
 
 fn finalize_calibration(
@@ -1980,8 +1998,9 @@ fn finalize_calibration(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
-    let (should_apply, forced) =
-        should_apply_calibration(opts.apply, opts.force, cal.calibrated_report.verdict);
+    let decision = should_apply_calibration(opts.apply, opts.force, cal.calibrated_report.verdict);
+    let should_apply = decision.apply;
+    let forced = decision.forced;
 
     if should_apply {
         if let Some(ref src_tab) = opts.tab_path
@@ -1990,18 +2009,21 @@ fn finalize_calibration(
             let _ = writeln!(stderr, "error: failed to import tab file: {e}");
             return 2;
         }
-        let preset_parts = target
+        let instrument = target
             .resolved_part
             .and_then(|idx| target.score.parts.get(idx))
             .and_then(|part| match classify_part_role(part) {
                 PartRole::Bass => Some("bass"),
                 PartRole::Guitar => Some("guitar"),
                 PartRole::Percussion => None,
-            })
-            .map(|instrument| PresetPartSync {
-                instrument,
-                all_presets: target.all_presets,
             });
+        let loaded_presets = instrument
+            .map(|_| (target.load_presets)())
+            .unwrap_or_default();
+        let preset_parts = instrument.map(|inst| PresetPartSync {
+            instrument: inst,
+            all_presets: &loaded_presets,
+        });
         if let Err(e) = catalog.apply_tabs_calibration(
             &opts.slug,
             cal.calibrated_offset,
@@ -2094,7 +2116,7 @@ fn finalize_calibration(
 fn run_tab_sync_with_deps(
     args: &[String],
     codec: &dyn AudioCodec,
-    all_presets: &[PresetInfo],
+    load_presets: &dyn Fn() -> Vec<PresetInfo>,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
@@ -2179,7 +2201,7 @@ fn run_tab_sync_with_deps(
             tab_path: &tab_path,
             score: &score,
             resolved_part,
-            all_presets,
+            load_presets,
         };
         return finalize_calibration(&opts, &mut catalog, &target, &cal, stdout, stderr);
     }
@@ -2204,11 +2226,6 @@ fn run_tab_sync_with_deps(
 
 /// CLI entrypoint for `maple tab-sync`. Returns exit code (`0` pass, `1` fail, `2` error).
 pub fn cmd_tab_sync(args: &[String]) -> i32 {
-    let all_presets = if args.iter().any(|a| a == "--apply") {
-        BiasLibrary::global().list_presets()
-    } else {
-        Vec::new()
-    };
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
     let mut out_lock = stdout.lock();
@@ -2216,7 +2233,7 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
     run_tab_sync_with_deps(
         args,
         &crate::ffmpeg_decoder::SystemAudioCodec,
-        &all_presets,
+        &|| BiasLibrary::global().list_presets(),
         &mut out_lock,
         &mut err_lock,
     )
@@ -2665,7 +2682,7 @@ mod tests {
             let rc = run_tab_sync_with_deps(
                 &s(&bad_args),
                 &crate::audio_codec::FakeAudioCodec::new(),
-                &[],
+                &Vec::new,
                 &mut out,
                 &mut err_buf,
             );
@@ -2964,11 +2981,12 @@ mod tests {
                 }],
                 calibrated_report: make_stub_report(verdict),
             };
+            let load_presets = || presets.clone();
             let target = CalibrationTarget {
                 tab_path: &src_tab,
                 score: &score,
                 resolved_part: Some(0),
-                all_presets: &presets,
+                load_presets: &load_presets,
             };
             let mut out = Vec::new();
             let mut err = Vec::new();
@@ -3079,11 +3097,12 @@ mod tests {
             calibrated_sync_anchors: vec![],
             calibrated_report: make_stub_report(SyncVerdict::Pass),
         };
+        let load_presets_p = || presets_p.clone();
         let target_p = CalibrationTarget {
             tab_path: &src_tab_p,
             score: &score_p,
             resolved_part: Some(1),
-            all_presets: &presets_p,
+            load_presets: &load_presets_p,
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -3133,7 +3152,7 @@ mod tests {
             tab_path: &src_tab_f,
             score: &score_f,
             resolved_part: Some(0),
-            all_presets: &[],
+            load_presets: &Vec::new,
         };
         let mut out_f = Vec::new();
         let mut err_f = Vec::new();

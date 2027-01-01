@@ -591,6 +591,22 @@ fn matching_preset_tab_part_keys(
     keys
 }
 
+fn song_tab_parts_mut<'a>(
+    preset_tab_parts: &'a mut BTreeMap<String, PresetTabPartEntry>,
+    slug: &str,
+) -> &'a mut BTreeMap<String, Value> {
+    let song_entry = preset_tab_parts
+        .entry(slug.to_string())
+        .or_insert_with(|| PresetTabPartEntry::BySong(BTreeMap::new()));
+    if !matches!(song_entry, PresetTabPartEntry::BySong(_)) {
+        *song_entry = PresetTabPartEntry::BySong(BTreeMap::new());
+    }
+    let PresetTabPartEntry::BySong(song_parts) = song_entry else {
+        unreachable!("normalized to BySong above");
+    };
+    song_parts
+}
+
 impl SongCatalog {
     pub fn new(songs_file: PathBuf, songs_dir: PathBuf) -> Self {
         Self {
@@ -1385,16 +1401,7 @@ impl SongCatalog {
             }
             self.mutate(false, |catalog| {
                 let _ = find_song_entry(catalog, slug)?;
-                let song_entry = catalog
-                    .preset_tab_parts
-                    .entry(slug.to_string())
-                    .or_insert_with(|| PresetTabPartEntry::BySong(BTreeMap::new()));
-                if !matches!(song_entry, PresetTabPartEntry::BySong(_)) {
-                    *song_entry = PresetTabPartEntry::BySong(BTreeMap::new());
-                }
-                let PresetTabPartEntry::BySong(song_parts) = song_entry else {
-                    unreachable!("normalized to BySong above");
-                };
+                let song_parts = song_tab_parts_mut(&mut catalog.preset_tab_parts, slug);
                 let dirty =
                     song_parts.get(trimmed).and_then(|v| v.as_u64()) != Some(part_idx as u64);
                 if dirty {
@@ -1670,16 +1677,7 @@ impl SongCatalog {
             if let Some(part_idx) = default_part
                 && !target_keys.is_empty()
             {
-                let song_entry = catalog
-                    .preset_tab_parts
-                    .entry(slug.to_string())
-                    .or_insert_with(|| PresetTabPartEntry::BySong(BTreeMap::new()));
-                if !matches!(song_entry, PresetTabPartEntry::BySong(_)) {
-                    *song_entry = PresetTabPartEntry::BySong(BTreeMap::new());
-                }
-                let PresetTabPartEntry::BySong(song_parts) = song_entry else {
-                    unreachable!("normalized to BySong above");
-                };
+                let song_parts = song_tab_parts_mut(&mut catalog.preset_tab_parts, slug);
                 for key in target_keys {
                     if song_parts.get(&key).and_then(|v| v.as_u64()) != Some(part_idx as u64) {
                         song_parts.insert(key, json!(part_idx));
