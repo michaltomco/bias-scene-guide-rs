@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+from collections.abc import Callable
 from typing import NamedTuple
 
 from .rust_scan import (
@@ -197,6 +198,40 @@ NON_CALL_KEYWORDS = frozenset(
     }
 )
 SAFE_CLONE_CALL_RE = re.compile(r"(?:(?:std|alloc)::rc::)?Rc::clone\s*$")
+
+RECORDING_UI_REBUILD_HELPERS: frozenset[str] = frozenset(
+    {
+        "rebuild_rec_takes",
+        "rebuild_rec_takes_inner",
+        "rebuild_rec_slot_pills",
+        "rebuild_rec_slot_pills_inner",
+        "sync_rec_slot_entries",
+        "sync_rec_slot_entries_inner",
+        "refresh_rec_tabs",
+        "refresh_rec_tabs_inner",
+        "refresh_rec_tabs_borrowed",
+        "select_rec_slot",
+        "select_rec_slot_inner",
+        "refresh_rec_controls_app",
+        "refresh_rec_layout_app",
+        "refresh_rec_layout",
+        "refresh_rec_btn_app",
+        "set_rec_scene_picker_open",
+        "set_rec_status_app",
+        "load_rec_slots_for_song",
+        "clear_box",
+    }
+)
+RECORDING_UI_BOX_CLEAR_METHODS: frozenset[str] = frozenset({"remove_all"})
+DEFERRED_CALLBACK_FREE_CALLS: frozenset[str] = frozenset(
+    {
+        "idle_add_local",
+        "idle_add_local_once",
+        "timeout_add_local",
+        "timeout_add_local_once",
+    }
+)
+DEFERRED_CALLBACK_METHODS: frozenset[str] = frozenset({"add_tick_callback"})
 
 
 def check_pure_domain_modules(
@@ -695,20 +730,27 @@ def _is_fn_def_header(src: str, name_start: int) -> bool:
     return bool(FN_DEF_PREFIX_RE.search(src[max(0, name_start - 32) : name_start]))
 
 
-def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
+def _scan_scoped_borrow_calls(
+    prod: str,
+    start: int,
+    end: int,
+    *,
+    methods: frozenset[str],
+    defer_callbacks: bool,
+    on_call: Callable[[str, int, bool, list[_BorrowGuard]], None],
+) -> None:
     scopes: list[list[_BorrowGuard]] = [[]]
     active_count = 0
-    n = len(prod)
-    i = 0
-    while i < n:
+    i = start
+    while i < end:
         sk = skip_rust_literal(prod, i)
         if sk > i:
-            i = sk
+            i = min(sk, end)
             continue
         ch = prod[i]
         if prod.startswith("#[", i) or prod.startswith("#![", i):
-            open_idx = i + (2 if prod[i + 1] == "!" else 1)
-            i = find_matching_delimiter(prod, open_idx, "[", "]")
+            open_idx = i + (2 if i + 1 < end and prod[i + 1] == "!" else 1)
+            i = min(find_matching_delimiter(prod, open_idx, "[", "]"), end)
             continue
         if ch == "{":
             scopes.append([])
@@ -722,12 +764,13 @@ def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
 
         at_boundary = i == 0 or not (prod[i - 1].isalnum() or prod[i - 1] == "_")
         if at_boundary and prod.startswith("let", i):
-            m = LET_BORROW_RE.match(prod, i)
+            m = LET_BORROW_RE.match(prod, i, end)
             if m:
                 guard, handle, method = m.group(1), m.group(2), m.group(3)
-                line_no = prod.count("\n", 0, m.start()) + 1
-                scopes[-1].append(_BorrowGuard(guard, handle, method, line_no))
-                active_count += 1
+                if method in methods and guard != "_":
+                    line_no = prod.count("\n", 0, m.start()) + 1
+                    scopes[-1].append(_BorrowGuard(guard, handle, method, line_no))
+                    active_count += 1
                 i = m.end()
                 continue
 
@@ -736,7 +779,7 @@ def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
             or prod.startswith("std::mem::drop", i)
             or prod.startswith("core::mem::drop", i)
         ):
-            dm = DROP_CALL_RE.match(prod, i)
+            dm = DROP_CALL_RE.match(prod, i, end)
             if dm and not prod[max(0, i - 16) : i].rstrip().endswith("."):
                 target = dm.group(1)
                 for scope in reversed(scopes):
@@ -752,33 +795,84 @@ def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
                 continue
 
         if ch == "(" and active_count:
-            win_start = max(0, i - 128)
+            win_start = max(start, i - 128)
             name_m = CALL_NAME_RE.search(prod, win_start, i)
             if name_m:
                 call_name = name_m.group(1)
-                is_macro = prod[max(0, i - 32) : i].rstrip().endswith("!")
+                is_macro = prod[max(start, i - 32) : i].rstrip().endswith("!")
                 if (
                     not is_macro
                     and call_name not in NON_CALL_KEYWORDS
                     and not _is_fn_def_header(prod, name_m.start(1))
-                    and not SAFE_CLONE_CALL_RE.search(prod, max(0, i - 64), i)
                 ):
+                    prev_j = name_m.start(1) - 1
+                    while prev_j >= start and prod[prev_j].isspace():
+                        prev_j -= 1
+                    is_method = prev_j >= start and prod[prev_j] == "."
+                    is_deferred = defer_callbacks and (
+                        (not is_method and call_name in DEFERRED_CALLBACK_FREE_CALLS)
+                        or (
+                            is_method
+                            and (
+                                call_name in DEFERRED_CALLBACK_METHODS
+                                or call_name.startswith("connect_")
+                            )
+                        )
+                    )
+                    if is_deferred:
+                        close_paren = find_matching_delimiter(prod, i, "(", ")")
+                        inner_end = (
+                            min(close_paren - 1, end)
+                            if close_paren > i + 1 and prod[close_paren - 1] == ")"
+                            else min(close_paren, end)
+                        )
+                        _scan_scoped_borrow_calls(
+                            prod,
+                            i + 1,
+                            inner_end,
+                            methods=methods,
+                            defer_callbacks=defer_callbacks,
+                            on_call=on_call,
+                        )
+                        i = min(close_paren, end)
+                        continue
                     active_guards: list[_BorrowGuard] = [
                         g for scope in scopes for g in scope
                     ]
-                    args = parse_call_args(prod, i)
-                    for _arg_offset, arg_text in args:
-                        for guard in active_guards:
-                            if _arg_passes_handle(arg_text, guard.handle):
-                                call_line = prod.count("\n", 0, i) + 1
-                                out_errors.append(
-                                    f"{rel}:{call_line}: handle '{guard.handle}' passed to "
-                                    f"'{call_name}(...)' while '{guard.guard}' holds "
-                                    f"{guard.handle}.{guard.method}() from line {guard.line}; "
-                                    f"scope the borrow or drop({guard.guard}) before calling"
-                                )
-                                break
+                    on_call(call_name, i, is_method, active_guards)
         i += 1
+
+
+def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
+    def _on_call(
+        call_name: str,
+        open_paren_idx: int,
+        _is_method: bool,
+        active_guards: list[_BorrowGuard],
+    ) -> None:
+        if SAFE_CLONE_CALL_RE.search(prod, max(0, open_paren_idx - 64), open_paren_idx):
+            return
+        args = parse_call_args(prod, open_paren_idx)
+        for _arg_offset, arg_text in args:
+            for guard in active_guards:
+                if _arg_passes_handle(arg_text, guard.handle):
+                    call_line = prod.count("\n", 0, open_paren_idx) + 1
+                    out_errors.append(
+                        f"{rel}:{call_line}: handle '{guard.handle}' passed to "
+                        f"'{call_name}(...)' while '{guard.guard}' holds "
+                        f"{guard.handle}.{guard.method}() from line {guard.line}; "
+                        f"scope the borrow or drop({guard.guard}) before calling"
+                    )
+                    break
+
+    _scan_scoped_borrow_calls(
+        prod,
+        0,
+        len(prod),
+        methods=frozenset({"borrow", "borrow_mut"}),
+        defer_callbacks=False,
+        on_call=_on_call,
+    )
 
 
 def check_ui_refcell_borrow_across_handle(
@@ -794,6 +888,45 @@ def check_ui_refcell_borrow_across_handle(
         masked = strip_rust_comments(raw, mask_literals=True)
         prod = strip_cfg_test_items(masked)
         _scan_ui_refcell_source(rel, prod, out_errors)
+
+
+def check_recording_ui_borrow_mut_rebuilds(
+    repo_root: pathlib.Path, out_errors: list[str]
+) -> None:
+    """Reject Recording Mode UI rebuild or box-clearing calls while a borrow_mut guard is live."""
+    path = repo_root / "src" / "ui" / "recording.rs"
+    if not path.is_file():
+        return
+    rel = path.relative_to(repo_root).as_posix()
+    raw = path.read_text(encoding="utf-8")
+    masked = strip_rust_comments(raw, mask_literals=True)
+    prod = strip_cfg_test_items(masked)
+
+    def _on_call(
+        call_name: str,
+        open_paren_idx: int,
+        is_method: bool,
+        active_guards: list[_BorrowGuard],
+    ) -> None:
+        if (not is_method and call_name in RECORDING_UI_REBUILD_HELPERS) or (
+            is_method and call_name in RECORDING_UI_BOX_CLEAR_METHODS
+        ):
+            call_line = prod.count("\n", 0, open_paren_idx) + 1
+            guard = active_guards[-1]
+            out_errors.append(
+                f"{rel}:{call_line}: Recording Mode helper '{call_name}(...)' called while "
+                f"'{guard.guard}' holds {guard.handle}.{guard.method}() from line {guard.line}; "
+                f"scope/drop '{guard.guard}' or defer the rebuild"
+            )
+
+    _scan_scoped_borrow_calls(
+        prod,
+        0,
+        len(prod),
+        methods=frozenset({"borrow_mut"}),
+        defer_callbacks=True,
+        on_call=_on_call,
+    )
 
 def _update_delimiter_depths(
     ch: str, brace_depth: int, paren_depth: int, bracket_depth: int
