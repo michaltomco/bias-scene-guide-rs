@@ -591,6 +591,7 @@ mod tests {
         f()
     }
 
+    #[cfg(unix)]
     fn write_test_flac(path: &Path, frames: usize) {
         use flacenc::component::BitRepr;
         let mut samples = Vec::with_capacity(frames * 2);
