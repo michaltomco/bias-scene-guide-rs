@@ -68,7 +68,7 @@ use crate::click_audio;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::metronome::{self, PlayMetronome};
-use crate::midi::{SwitchTarget, send_scene_midi, send_target};
+use crate::midi::{SwitchTarget, send_target};
 use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
     DirtyUi, LoopSpec, PlaybackIntent, PlaybackState, RuntimeOutcome, SongSnapshot,
@@ -238,11 +238,9 @@ fn scene_hotkey_label(scene: i32) -> Option<&'static str> {
     }
 }
 
-fn dispatch_scene_midi(sc: i32, target_opt: Option<SwitchTarget>) {
-    if let Some(target) = target_opt {
-        send_target(target);
-    } else if (1..=4).contains(&sc) {
-        send_scene_midi(sc);
+fn dispatch_midi(midi_switch: Option<SwitchTarget>, send: impl FnOnce(SwitchTarget)) {
+    if let Some(target) = midi_switch {
+        send(target);
     }
 }
 
@@ -1079,9 +1077,7 @@ pub(super) fn execute_activated_setup_plan(
     if rebuild_semaphore {
         rebuild_scene_semaphore(app);
     }
-    if let Some(target) = midi_switch {
-        send_target(target);
-    }
+    dispatch_midi(midi_switch, send_target);
     if refresh_scenes {
         refresh_scene_btns(&app.borrow());
     }
@@ -1189,11 +1185,17 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
 }
 
 fn execute_scene_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
+    execute_scene_plan_with(app, plan, send_target);
+}
+
+fn execute_scene_plan_with(
+    app: &Rc<RefCell<App>>,
+    plan: SetupPlan,
+    send: impl FnOnce(SwitchTarget),
+) {
+    dispatch_midi(plan.midi_switch, send);
     if plan.refresh_scene_buttons {
         refresh_scene_btns(&app.borrow());
-    }
-    if let Some(target) = plan.midi_switch {
-        send_target(target);
     }
 }
 

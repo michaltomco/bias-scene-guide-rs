@@ -158,6 +158,7 @@ pub struct SetupPlan {
     pub reload_song_audio_ui: bool,
     pub song_loaded: Option<SongInfo>,
     pub midi_switch: Option<SwitchTarget>,
+    pub plain_dry_unavailable: bool,
     pub preferred_tab_part: Option<usize>,
     pub clear_tab_part_to_default: bool,
     pub rebuild_scene_semaphore: bool,
@@ -180,6 +181,15 @@ struct LickModeState {
     preset_tracker: LickPresetTracker,
 }
 
+pub type RecordingMidiLibrary = (Vec<PresetInfo>, std::collections::HashMap<String, u8>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordingMonitor {
+    Closed,
+    Song,
+    PlainDryDi,
+}
+
 /// Pure, GTK-free state machine owning the active Song, algebraic setup state,
 /// active Scene Change Timestamps, Lick Mode context/tracking, and Auto-Switch MIDI deduplication.
 #[derive(Clone, Debug)]
@@ -197,8 +207,7 @@ pub struct SetupSession {
     last_preset_bass_uuid: String,
     last_preset_guitar_uuid: String,
     lick_mode: LickModeState,
-    rec_drawer_open: bool,
-    rec_dry_monitor_active: bool,
+    recording_monitor: RecordingMonitor,
 }
 
 impl Default for SetupSession {
@@ -264,8 +273,7 @@ impl SetupSession {
             last_preset_bass_uuid: String::new(),
             last_preset_guitar_uuid: String::new(),
             lick_mode: LickModeState::default(),
-            rec_drawer_open: false,
-            rec_dry_monitor_active: false,
+            recording_monitor: RecordingMonitor::Closed,
         }
     }
 
@@ -279,13 +287,8 @@ impl SetupSession {
         self.last_preset_guitar_uuid = guitar_uuid.into();
     }
 
-    pub fn set_rec_drawer_open(&mut self, open: bool) {
-        self.rec_drawer_open = open;
-    }
-
     fn scene_midi_suppressed(&self) -> bool {
-        matches!(self.active_setup, ActiveSetup::NoPreset)
-            || (self.rec_drawer_open && self.rec_dry_monitor_active)
+        matches!(self.active_setup, ActiveSetup::NoPreset) || self.is_rec_dry_monitor_active()
     }
 
     fn scene_midi_target(&self, scene: i32) -> Option<SwitchTarget> {
@@ -296,47 +299,75 @@ impl SetupSession {
     }
 
     pub fn is_rec_dry_monitor_active(&self) -> bool {
-        self.rec_dry_monitor_active
+        self.recording_monitor == RecordingMonitor::PlainDryDi
     }
 
-    /// Temporarily switch BIAS FX 2 to the Plain Dry DI preset for Recording Session
-    /// monitoring without mutating `active_setup` or `active_scene`.
-    pub fn enter_rec_dry_monitor(
+    /// Establish monitoring before the drawer loads its Recording Loops.
+    pub fn open_rec_drawer(
         &mut self,
-        all_presets: &[PresetInfo],
-        has_pc: impl Fn(&str) -> bool,
-    ) -> Option<SwitchTarget> {
-        let preset = crate::bias_library::find_plain_dry_preset(all_presets)?;
-        if !has_pc(&preset.uuid) {
-            self.rec_dry_monitor_active = false;
-            return None;
-        }
-        self.rec_dry_monitor_active = true;
-        Some(SwitchTarget {
-            preset_uuid: preset.uuid.clone(),
-            local_scene: Some(1),
-        })
+        dry: bool,
+        load_library: impl FnOnce() -> RecordingMidiLibrary,
+    ) -> SetupPlan {
+        self.recording_monitor = RecordingMonitor::Song;
+        self.set_rec_dry_monitor(dry, None, load_library)
     }
 
-    /// Restore the active Song's Preset & Scene when leaving Plain Dry DI monitoring.
-    pub fn exit_rec_dry_monitor(
+    pub fn set_rec_dry_monitor(
         &mut self,
-        restore_scene_override: Option<i32>,
-    ) -> Option<SwitchTarget> {
-        if !self.rec_dry_monitor_active {
-            return None;
+        enabled: bool,
+        loop_scene: Option<i32>,
+        load_library: impl FnOnce() -> RecordingMidiLibrary,
+    ) -> SetupPlan {
+        if self.recording_monitor == RecordingMonitor::Closed {
+            return SetupPlan::default();
         }
-        self.rec_dry_monitor_active = false;
-        if matches!(self.active_setup, ActiveSetup::NoPreset) {
-            return None;
+        if !enabled {
+            return self.restore_song_monitor(loop_scene);
         }
-        let sc = restore_scene_override.unwrap_or_else(|| self.active_scene.unwrap_or(1));
-        self.resolve_scene_target(sc)
+        let (presets, pc_map) = load_library();
+        let Some(preset) = crate::bias_library::find_plain_dry_preset(&presets)
+            .filter(|p| pc_map.contains_key(&p.uuid))
+        else {
+            self.recording_monitor = RecordingMonitor::Song;
+            return SetupPlan {
+                plain_dry_unavailable: true,
+                ..SetupPlan::default()
+            };
+        };
+        // This is an explicit Preset switch, independent of the Song's setup.
+        self.recording_monitor = RecordingMonitor::PlainDryDi;
+        SetupPlan {
+            midi_switch: Some(SwitchTarget {
+                preset_uuid: preset.uuid.clone(),
+                local_scene: Some(1),
+            }),
+            ..SetupPlan::default()
+        }
     }
 
-    fn reset_recording_on_song_reload(&mut self) {
-        self.rec_drawer_open = false;
-        self.rec_dry_monitor_active = false;
+    fn restore_song_monitor(&mut self, loop_scene: Option<i32>) -> SetupPlan {
+        if !self.is_rec_dry_monitor_active() {
+            return SetupPlan::default();
+        }
+        self.recording_monitor = RecordingMonitor::Song;
+        let mut plan = loop_scene
+            .map(|scene| self.follow_recording_loop(scene))
+            .unwrap_or_default();
+        // AUTO off, no selected loop, or a stale target outside the current setup.
+        if plan.midi_switch.is_none() {
+            plan.midi_switch = self.scene_midi_target(self.active_scene.unwrap_or(1));
+        }
+        plan
+    }
+
+    pub fn close_rec_drawer(&mut self) -> SetupPlan {
+        let plan = self.restore_song_monitor(None);
+        self.recording_monitor = RecordingMonitor::Closed;
+        plan
+    }
+
+    pub fn reset_recording_on_song_reload(&mut self) {
+        self.recording_monitor = RecordingMonitor::Closed;
     }
 
     pub fn last_preset_bass_uuid(&self) -> &str {
@@ -770,6 +801,7 @@ impl SetupSession {
             will_auto_switch: will_auto,
             prefs_patch,
             edit_error: None,
+            ..SetupPlan::default()
         }
     }
 
@@ -1321,6 +1353,7 @@ impl SetupSession {
             will_auto_switch: will_auto,
             prefs_patch: None,
             edit_error: None,
+            ..SetupPlan::default()
         }
     }
 
@@ -1510,6 +1543,7 @@ impl SetupSession {
             will_auto_switch: will_auto,
             prefs_patch,
             edit_error: None,
+            ..SetupPlan::default()
         }
     }
 
@@ -1719,6 +1753,15 @@ impl SetupSession {
         self.playhead_pos = pos;
         self.playing = playing;
         self.auto_switch_plan(catalog, force)
+    }
+
+    /// Recording Loop targets follow AUTO independently of the Song timeline.
+    pub fn follow_recording_loop(&mut self, target_scene: i32) -> SetupPlan {
+        if self.auto_switch {
+            self.select_scene_manual(target_scene)
+        } else {
+            SetupPlan::default()
+        }
     }
 
     /// Manual Scene semaphore button click. Preserves the active Preset Set's
@@ -3176,6 +3219,24 @@ mod tests {
         fx
     }
 
+    fn dry_library(fx: &TempFixture) -> RecordingMidiLibrary {
+        (
+            fx.presets.clone(),
+            std::collections::HashMap::from([(
+                crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                14,
+            )]),
+        )
+    }
+
+    fn configure_recording(session: &mut SetupSession, fx: &TempFixture, open: bool, dry: bool) {
+        if open {
+            session.open_rec_drawer(dry, || dry_library(fx));
+        } else {
+            session.set_rec_dry_monitor(dry, None, || panic!("drawer closed"));
+        }
+    }
+
     #[test]
     fn manual_scene_selection_updates_the_semaphore_even_when_midi_is_suppressed() {
         let fx = recording_fixture("manual_scene_midi");
@@ -3190,12 +3251,7 @@ mod tests {
             let mut session = SetupSession::new(auto);
             session.on_bias_state_changed(true, |_| 1);
             activate_preset(&mut session, &fx, "schism", fx.presets[3].clone(), |_| 1);
-            session.set_rec_drawer_open(open);
-            if dry {
-                session
-                    .enter_rec_dry_monitor(&fx.presets, |_| true)
-                    .unwrap();
-            }
+            configure_recording(&mut session, &fx, open, dry);
             let plan = session.select_scene_manual(3);
             assert_eq!(session.active_scene(), Some(3));
             assert!(plan.refresh_scene_buttons);
@@ -3243,12 +3299,7 @@ mod tests {
                 "AI Bass".into(),
                 |_| 1,
             );
-            session.set_rec_drawer_open(open);
-            if dry {
-                session
-                    .enter_rec_dry_monitor(&fx.presets, |_| true)
-                    .unwrap();
-            }
+            configure_recording(&mut session, &fx, open, dry);
             let plan = session.select_scene_manual(7);
             assert_eq!(session.active_scene(), Some(7));
             assert!(plan.refresh_scene_buttons);
@@ -3269,6 +3320,48 @@ mod tests {
     }
 
     #[test]
+    fn recording_loop_follows_its_target_only_with_auto_switching() {
+        let fx = recording_fixture("recording_loop_follow");
+        let set = fx
+            .catalog
+            .song_preset_sets("pneuma", &fx.presets)
+            .into_iter()
+            .find(|set| set.origin == PresetSetOrigin::AutoGrouped)
+            .unwrap();
+        for (running, open, dry, auto, highlighted, midi) in [
+            (true, true, true, true, 7, None),
+            (false, true, true, true, 7, None),
+            (true, true, true, false, 2, None),
+            (true, true, false, false, 2, None),
+            (true, true, false, true, 7, Some("u_bass_2")),
+            (true, false, true, true, 7, Some("u_bass_2")),
+        ] {
+            let mut session = SetupSession::new(auto);
+            session.on_bias_state_changed(running, |_| 1);
+            activate_set(
+                &mut session,
+                &fx,
+                "pneuma",
+                set.clone(),
+                "AI Bass".into(),
+                |_| 1,
+            );
+            session.select_scene_manual(2);
+            configure_recording(&mut session, &fx, open, dry);
+            let plan = session.follow_recording_loop(7);
+            assert_eq!(session.active_scene(), Some(highlighted));
+            assert_eq!(plan.refresh_scene_buttons, auto);
+            assert_eq!(
+                plan.midi_switch,
+                midi.map(|uuid| SwitchTarget {
+                    preset_uuid: uuid.into(),
+                    local_scene: Some(3),
+                })
+            );
+        }
+    }
+
+    #[test]
     fn no_preset_still_highlights_manual_and_timeline_scenes_without_midi() {
         let fx = TempFixture::new("no_preset_scene_midi");
         let mut session = SetupSession::new(true);
@@ -3284,6 +3377,82 @@ mod tests {
         assert_eq!(session.active_scene(), Some(2));
         assert!(tick.refresh_scene_buttons);
         assert_eq!(tick.midi_switch, None);
+
+        let follow = session.follow_recording_loop(3);
+        assert_eq!(session.active_scene(), Some(3));
+        assert!(follow.refresh_scene_buttons);
+        assert_eq!(follow.midi_switch, None);
+    }
+
+    #[test]
+    fn plain_di_toggle_restores_a_valid_auto_loop_or_the_current_scene() {
+        let fx = recording_fixture("plain_di_restore");
+        for (auto, target, restored) in [
+            (true, Some(4), 4),
+            (true, Some(16), 2),
+            (true, None, 2),
+            (false, Some(4), 3),
+        ] {
+            let mut session = SetupSession::new(auto);
+            activate_preset(&mut session, &fx, "schism", fx.presets[3].clone(), |_| 1);
+            session.open_rec_drawer(true, || dry_library(&fx));
+            session.select_scene_manual(3);
+            let tick = session.on_playhead_tick(&fx.catalog, 25.0, true, false);
+            assert_eq!(tick.midi_switch, None);
+            assert_eq!(
+                session
+                    .set_rec_dry_monitor(false, target, || unreachable!())
+                    .midi_switch,
+                Some(SwitchTarget {
+                    preset_uuid: "u_schism_bass".into(),
+                    local_scene: Some(restored),
+                })
+            );
+            assert_eq!(session.active_scene(), Some(restored));
+        }
+    }
+
+    #[test]
+    fn closing_recording_restores_the_selected_member_then_resumes_the_timeline() {
+        let fx = recording_fixture("recording_close");
+        let mut session = SetupSession::new(true);
+        let mut set = fx
+            .catalog
+            .song_preset_sets("pneuma", &fx.presets)
+            .into_iter()
+            .find(|set| set.origin == PresetSetOrigin::AutoGrouped)
+            .unwrap();
+        set.member_uuids
+            .extend(["u_bass_3".into(), "u_bass_4".into()]);
+        activate_set(&mut session, &fx, "pneuma", set, "AI Bass".into(), |_| 1);
+        let opened = session.open_rec_drawer(true, || dry_library(&fx));
+        assert_eq!(
+            opened.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                local_scene: Some(1),
+            })
+        );
+        let tick = session.on_playhead_tick(&fx.catalog, 65.0, true, false);
+        assert_eq!(tick.midi_switch, None);
+        assert_eq!(session.follow_recording_loop(16).midi_switch, None);
+        assert_eq!(session.active_scene(), Some(16));
+        assert_eq!(
+            session.close_rec_drawer().midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_bass_4".into(),
+                local_scene: Some(4),
+            })
+        );
+        assert_eq!(session.close_rec_drawer().midi_switch, None);
+        let resumed = session.on_playhead_tick(&fx.catalog, 66.0, true, false);
+        assert_eq!(
+            resumed.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_bass_2".into(),
+                local_scene: Some(2),
+            })
+        );
     }
 
     #[test]
@@ -3291,10 +3460,7 @@ mod tests {
         let fx = recording_fixture("plain_di_song_reload");
         let mut session = SetupSession::new(true);
         activate_preset(&mut session, &fx, "pneuma", fx.presets[0].clone(), |_| 1);
-        session.set_rec_drawer_open(true);
-        session
-            .enter_rec_dry_monitor(&fx.presets, |_| true)
-            .unwrap();
+        session.open_rec_drawer(true, || dry_library(&fx));
 
         let same = activate_preset(&mut session, &fx, "pneuma", fx.presets[2].clone(), |_| 1);
         assert_eq!(session.active_scene(), Some(2));
@@ -3310,6 +3476,25 @@ mod tests {
         );
         assert!(!session.is_rec_dry_monitor_active());
         assert!(session.select_scene_manual(2).midi_switch.is_some());
+    }
+
+    #[test]
+    fn missing_plain_di_on_reopen_allows_the_selected_recording_loop_to_sound() {
+        let fx = recording_fixture("plain_di_missing");
+        let mut session = SetupSession::new(true);
+        activate_preset(&mut session, &fx, "schism", fx.presets[3].clone(), |_| 1);
+        session.open_rec_drawer(true, || dry_library(&fx));
+        let missing = session.open_rec_drawer(true, RecordingMidiLibrary::default);
+        assert!(missing.plain_dry_unavailable);
+        assert_eq!(missing.midi_switch, None);
+        assert_eq!(
+            session.follow_recording_loop(4).midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_schism_bass".into(),
+                local_scene: Some(4),
+            })
+        );
+        assert_eq!(session.close_rec_drawer().midi_switch, None);
     }
 
     #[test]
@@ -3332,72 +3517,42 @@ mod tests {
         let before_setup = session.active_setup().clone();
         let before_scene = session.active_scene();
 
-        // Missing PC mapping leaves monitor inactive.
-        assert!(
-            session
-                .enter_rec_dry_monitor(&fx.presets, |_| false)
-                .is_none()
-        );
+        let unmapped = session.open_rec_drawer(true, || (fx.presets.clone(), Default::default()));
+        assert!(unmapped.plain_dry_unavailable);
+        assert!(unmapped.midi_switch.is_none());
         assert!(!session.is_rec_dry_monitor_active());
 
-        // Entering with mapped Plain Dry DI switches to Scene 1 without mutating setup/scene.
-        let enter_target = session.enter_rec_dry_monitor(&fx.presets, |_| true);
+        let enter = session.set_rec_dry_monitor(true, None, || dry_library(&fx));
         assert_eq!(
-            enter_target,
+            enter.midi_switch,
             Some(SwitchTarget {
                 preset_uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
                 local_scene: Some(1),
             })
         );
-        assert!(session.is_rec_dry_monitor_active());
         assert_eq!(*session.active_setup(), before_setup);
         assert_eq!(session.active_scene(), before_scene);
 
-        // Exiting restores original preset & scene.
-        let exit_target = session.exit_rec_dry_monitor(None);
+        let exit = session.set_rec_dry_monitor(false, None, || unreachable!());
         assert_eq!(
-            exit_target
-                .as_ref()
-                .map(|t| (t.preset_uuid.as_str(), t.local_scene)),
-            Some(("u_schism_bass", Some(3)))
+            exit.midi_switch,
+            Some(SwitchTarget {
+                preset_uuid: "u_schism_bass".into(),
+                local_scene: Some(3),
+            })
         );
         assert!(!session.is_rec_dry_monitor_active());
+        assert_eq!(session.close_rec_drawer().midi_switch, None);
 
-        // Second exit is a no-op.
-        assert!(session.exit_rec_dry_monitor(None).is_none());
-
-        // Override scene works when exiting.
+        // NoPreset still allows an explicit Plain Dry DI switch, but no Song MIDI.
+        activate_none(&mut session, &fx, "schism");
         assert!(
             session
-                .enter_rec_dry_monitor(&fx.presets, |_| true)
+                .open_rec_drawer(true, || dry_library(&fx))
+                .midi_switch
                 .is_some()
         );
-        let exit_override = session.exit_rec_dry_monitor(Some(2));
-        assert_eq!(
-            exit_override
-                .as_ref()
-                .map(|t| (t.preset_uuid.as_str(), t.local_scene)),
-            Some(("u_schism_bass", Some(2)))
-        );
-
-        // Missing preset returns None.
-        let no_dry: Vec<PresetInfo> = fx
-            .presets
-            .iter()
-            .filter(|p| p.uuid != crate::bias_library::PLAIN_DRY_PRESET_UUID)
-            .cloned()
-            .collect();
-        assert!(session.enter_rec_dry_monitor(&no_dry, |_| true).is_none());
-        assert!(!session.is_rec_dry_monitor_active());
-
-        // NoPreset still enters Plain Dry DI, and exits with None.
-        let _ = activate_none(&mut session, &fx, "schism");
-        assert!(
-            session
-                .enter_rec_dry_monitor(&fx.presets, |_| true)
-                .is_some()
-        );
-        assert!(session.exit_rec_dry_monitor(None).is_none());
+        assert!(session.close_rec_drawer().midi_switch.is_none());
         assert!(!session.is_rec_dry_monitor_active());
     }
 }
