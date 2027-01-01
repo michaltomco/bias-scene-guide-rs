@@ -64,11 +64,13 @@ def run_cmd(
     *,
     env: dict[str, str] | None = None,
     cwd: pathlib.Path | None = None,
+    input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(a) for a in args],
         env=env,
         cwd=str(cwd) if cwd is not None else None,
+        input=input,
         text=True,
         capture_output=True,
         check=False,

@@ -1,4 +1,4 @@
-"""Subprocess tests for scripts/check, scripts/capture-ui, and .githooks/pre-commit."""
+"""Subprocess tests for scripts/check, scripts/capture-ui, and .githooks/."""
 
 from __future__ import annotations
 
@@ -304,12 +304,15 @@ exit 0
             sc_args_file.read_text(encoding="utf-8").splitlines(),
             [
                 "-x",
+                "-S",
+                "warning",
                 "scripts/check",
                 "scripts/capture-ui",
                 "scripts/cargo-env.sh",
                 "scripts/check-guardrails",
                 "scripts/test-guardrails",
                 ".githooks/pre-commit",
+                ".githooks/pre-push",
             ],
         )
 
@@ -645,6 +648,159 @@ exit 0
                 fail = run_cmd([fast_repo / "scripts/check", "--fast"], env={**env, flag: "1"})
                 self.assertNotEqual(fail.returncode, 0)
                 self.assertIn(needle, fail.stderr + fail.stdout)
+
+    def _init_pre_push_repo(self, name: str) -> tuple[pathlib.Path, pathlib.Path, dict[str, str]]:
+        repo = self.tmpdir / name
+        (repo / "scripts").mkdir(parents=True)
+        (repo / ".githooks").mkdir(parents=True)
+        shutil.copy2(CHECK_SCRIPT, repo / "scripts/check")
+        shutil.copy2(CARGO_ENV_SCRIPT, repo / "scripts/cargo-env.sh")
+        shutil.copy2(REPO_ROOT / ".githooks/pre-push", repo / ".githooks/pre-push")
+        (repo / "scripts/check").chmod(0o755)
+        (repo / ".githooks/pre-push").chmod(0o755)
+        write_file(repo / "scripts/check-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(repo / "scripts/test-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(repo / "README.md", "initial\n")
+
+        run_cmd(["git", "-C", repo, "init", "-q", "-b", "main"])
+        run_cmd(["git", "-C", repo, "config", "user.email", "test@example.com"])
+        run_cmd(["git", "-C", repo, "config", "user.name", "Test"])
+        run_cmd(["git", "-C", repo, "add", "."])
+        run_cmd(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        py_ok_bin = self.tmpdir / f"{name}-py-ok-bin"
+        write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        git_path = shutil.which("git")
+        self.assertIsNotNone(git_path)
+        (py_ok_bin / "git").symlink_to(git_path)
+        cargo_log = self.tmpdir / f"{name}-cargo.log"
+        cargo_log.write_text("", encoding="utf-8")
+        env = base_env(
+            "CI",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            HOME=str(self.no_venv_home),
+            DISPLAY=":0",
+            CARGO_LOG=str(cargo_log),
+            PATH=f"{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}",
+        )
+        return repo, cargo_log, env
+
+    def _stamp_path(self, repo: pathlib.Path) -> pathlib.Path:
+        raw = run_cmd(["git", "-C", repo, "rev-parse", "--git-path", "maple-verified-tree"]).stdout.strip()
+        p = pathlib.Path(raw)
+        return p if p.is_absolute() else repo / p
+
+    def _rev(self, repo: pathlib.Path, spec: str) -> str:
+        return run_cmd(["git", "-C", repo, "rev-parse", spec]).stdout.strip()
+
+    def test_pre_push_verified_tree_cache_and_isolation(self) -> None:
+        pre_push_src = REPO_ROOT / ".githooks/pre-push"
+        self.assertTrue(os.access(pre_push_src, os.X_OK), ".githooks/pre-push must be executable")
+
+        repo, cargo_log, env = self._init_pre_push_repo("prepush-cache")
+        stamp = self._stamp_path(repo)
+        head_a = self._rev(repo, "HEAD")
+        tree_a = self._rev(repo, "HEAD^{tree}")
+
+        # 1. Partial modes must NOT write the stamp.
+        for args in (["--check"], ["--fast"], ["--test", "foo"], ["--stems-test"], ["--shellcheck"]):
+            with self.subTest(partial_args=args):
+                proc = run_cmd([repo / "scripts/check", *args], env=env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertFalse(stamp.exists(), f"{args} must not write verified-tree stamp")
+
+        # 2. Full clean check writes the tree stamp.
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / "scripts/check"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertTrue(stamp.exists(), "full clean check must write verified-tree stamp")
+        self.assertEqual(stamp.read_text(encoding="utf-8").strip(), tree_a)
+
+        # 3. Pre-push of that exact verified clean ref skips running scripts/check.
+        cargo_log.write_text("", encoding="utf-8")
+        push_line = f"refs/heads/main {head_a} refs/heads/main {'0' * 40}\n"
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_line)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8"), "")
+
+        # 4. Pre-push with empty stdin checks HEAD^{tree} and skips when matching stamp.
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input="")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8"), "")
+
+        # 5. Multi-ref push containing a delete ref (all-zero local SHA) alongside verified ref still skips.
+        cargo_log.write_text("", encoding="utf-8")
+        multi_delete = (
+            f"refs/heads/main {head_a} refs/heads/main {'0' * 40}\n"
+            f"(delete) {'0' * 40} refs/heads/old {head_a}\n"
+        )
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=multi_delete)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8"), "")
+
+        # 6. Dirty working tree forces pre-push to run full check, and full check on dirty tree does not overwrite stamp.
+        stamp.unlink()
+        write_file(repo / "README.md", "dirty\n")
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_line)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertFalse(stamp.exists(), "dirty check run must not write verified-tree stamp")
+
+        # Re-establish stamp on clean tree_a, then make working tree dirty again and confirm pre-push still runs.
+        write_file(repo / "README.md", "initial\n")
+        proc = run_cmd([repo / "scripts/check"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(stamp.exists())
+        write_file(repo / "README.md", "dirty-again\n")
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_line)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+
+        # 7. New commit with a different tree forces pre-push to run full check.
+        write_file(repo / "README.md", "second\n")
+        run_cmd(["git", "-C", repo, "add", "README.md"])
+        run_cmd(["git", "-C", repo, "commit", "-q", "-m", "second"])
+        head_b = self._rev(repo, "HEAD")
+        tree_b = self._rev(repo, "HEAD^{tree}")
+        self.assertNotEqual(tree_a, tree_b)
+
+        cargo_log.write_text("", encoding="utf-8")
+        push_b = f"refs/heads/main {head_b} refs/heads/main {head_a}\n"
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_b)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(stamp.read_text(encoding="utf-8").strip(), tree_b)
+
+        # 8. Multi-ref push where one ref is verified (tree_b) and another is unverified (tree_a) must run full check.
+        cargo_log.write_text("", encoding="utf-8")
+        mixed_push = (
+            f"refs/heads/main {head_b} refs/heads/main {head_a}\n"
+            f"refs/heads/other {head_a} refs/heads/other {'0' * 40}\n"
+        )
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=mixed_push)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+
+        # 9. Linked-worktree isolation: stamp in main worktree never skips pre-push in sibling worktree.
+        linked = self.tmpdir / "prepush-cache-linked"
+        run_cmd(["git", "-C", repo, "worktree", "add", "-q", "-b", "sibling", linked, head_b])
+        linked_stamp = self._stamp_path(linked)
+        self.assertNotEqual(stamp, linked_stamp)
+        self.assertFalse(linked_stamp.exists())
+
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([linked / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=linked, env=env, input=push_b)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(linked_stamp.read_text(encoding="utf-8").strip(), tree_b)
 
 
 if __name__ == "__main__":
