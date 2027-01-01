@@ -2078,7 +2078,8 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
         }
     };
     if let Some(song) = switch_info {
-        render_song_info(app, song, true, false);
+        let activation = app.borrow_mut().core.activate_loaded_song(&song);
+        render_song_info(app, song, activation, true, false);
     }
     // Default Audio Mix to no_<instrument> when launched via --record
     let deferred = {

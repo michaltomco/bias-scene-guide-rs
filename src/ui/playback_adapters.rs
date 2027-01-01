@@ -21,21 +21,21 @@ impl MpvPlayerAdapter {
         &self.player
     }
 
-    pub(crate) fn load_song(
-        &mut self,
-        slug: &str,
-        tracks: std::collections::BTreeMap<String, String>,
-        duration_s: f64,
-    ) {
-        self.player.load_song(slug, tracks, duration_s);
-    }
-
     pub(crate) fn stop_and_close(&mut self) {
         self.player.stop_and_close();
     }
 }
 
 impl PlayModePlayerAdapter for MpvPlayerAdapter {
+    fn load_song(
+        &mut self,
+        slug: &str,
+        tracks: std::collections::BTreeMap<String, String>,
+        fallback_duration_s: f64,
+    ) {
+        self.player.load_song(slug, tracks, fallback_duration_s);
+    }
+
     fn play(&mut self) -> Result<Option<f64>, String> {
         self.player.resume();
         Ok(Some(self.player.snapshot().pos))

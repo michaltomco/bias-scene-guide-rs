@@ -12,6 +12,7 @@ use crate::lick_library::{
     import_unindexed_files, load_lick_catalog, parse_tags_csv, reconcile_licks_dir,
     toggle_lick_favorite, update_lick_metadata,
 };
+use crate::playback_coordinator::PlayModePlayerAdapter;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;

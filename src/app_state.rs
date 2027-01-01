@@ -15,7 +15,7 @@ use crate::instrument_detection::{DetectedInstrument, plan_instrument_switch};
 use crate::instrument_detector::InstrumentDetector;
 use crate::lick_library::LickCatalog;
 use crate::playback_coordinator::{
-    PlayModePlayerAdapter, PlaybackIntent, PlaybackRuntime, RuntimeOutcome,
+    LoopSpec, PlayModePlayerAdapter, PlaybackIntent, PlaybackRuntime, RuntimeOutcome, SongSnapshot,
 };
 use crate::practice_routine::{
     ActiveSession, AutoPauseReason, PlaylistEffect, PracticeSessionManager, ResolvedTarget,
@@ -23,7 +23,7 @@ use crate::practice_routine::{
 };
 use crate::retune::is_valid_tuning;
 use crate::setup_session::{ActivationRequest, ActivationTarget, SetupPlan, SetupSession};
-use crate::song_catalog::{SongCatalog, SongInfo};
+use crate::song_catalog::{ALL_TRACK_MODES, SongCatalog, SongInfo};
 use crate::tabs_session::{TabsSession, TabsUpdatePlan};
 use crate::toolbar_dropdowns::{DropdownPlan, ToolbarDropdownManager};
 use crate::tuner_session::TunerSession;
@@ -76,6 +76,43 @@ impl LoadedSongState {
             tracks: song.tracks.clone(),
         }
     }
+}
+
+/// Returns `true` when `next` is a different **Song** (or a re-resolved Song whose
+/// title, duration, or **Audio Mix** set changed) than the loaded one, i.e. when
+/// the player must be reloaded. Must run *before* `loaded_song` is overwritten.
+fn is_song_switch(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool {
+    loaded.is_none_or(|cur| {
+        cur.slug != next.slug
+            || cur.title != next.title
+            || (cur.duration - next.duration).abs() > f64::EPSILON
+            || cur.tracks != next.tracks
+    })
+}
+
+/// What a **Song** activation did, so the UI knows what to render.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SongActivationKind {
+    /// A different Song was activated: the player was loaded with it.
+    Switch,
+    /// The loaded Song was re-resolved (e.g. **Preset** change or metadata edit):
+    /// no player reload.
+    Refresh,
+    /// Activation did not run (e.g. skip-if-same on the already loaded Song).
+    #[default]
+    NotRun,
+}
+
+/// Single outcome of a **Song** activation for the GTK renderer.
+///
+/// Later transitions extend this struct (teardown flags, rows/drawers to rebuild,
+/// ...) rather than adding side channels.
+#[derive(Clone, Debug, Default)]
+pub struct SongActivationOutcome {
+    pub kind: SongActivationKind,
+    /// Playback runtime outcome of the Song switch (dirty flags to apply); `Some`
+    /// only for [`SongActivationKind::Switch`].
+    pub playback: Option<RuntimeOutcome>,
 }
 
 /// Origin of a **Song** / **Preset** / **Preset Set** activation.
@@ -143,6 +180,7 @@ pub struct SongSwitchPlan {
     pub oob_close_queue: bool,
     pub setup_plan: SetupPlan,
     pub dropdown_plan: Option<DropdownPlan>,
+    pub activation: SongActivationOutcome,
     #[cfg(test)]
     pub loaded_song: Option<LoadedSongState>,
 }
@@ -383,17 +421,18 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                 oob_close_queue,
                 setup_plan,
                 dropdown_plan: None,
+                activation: SongActivationOutcome::default(),
                 #[cfg(test)]
                 loaded_song: None,
             };
         }
-        let loaded_song = setup_plan
-            .song_loaded
-            .as_ref()
-            .map(LoadedSongState::from_song);
-        if let Some(ref loaded) = loaded_song {
-            self.loaded_song = Some(loaded.clone());
-        }
+        let activation = match setup_plan.song_loaded.as_ref() {
+            Some(song) => self.activate_loaded_song(song),
+            None => SongActivationOutcome {
+                kind: SongActivationKind::Refresh,
+                playback: None,
+            },
+        };
         let dropdown_plan = Some(self.dropdowns.force_close_all());
         SongSwitchPlan {
             ran: true,
@@ -402,8 +441,59 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             oob_close_queue,
             setup_plan,
             dropdown_plan,
+            activation,
             #[cfg(test)]
-            loaded_song,
+            loaded_song: self.loaded_song.clone(),
+        }
+    }
+
+    /// Activates an already resolved **Song**: decides real Song switch vs
+    /// same-Song refresh against the previously loaded Song, and on a switch
+    /// switches the playback runtime, loads the Song into the player, and
+    /// records it as loaded.
+    pub fn activate_loaded_song(&mut self, song: &SongInfo) -> SongActivationOutcome {
+        if !is_song_switch(self.loaded_song.as_ref(), song) {
+            return SongActivationOutcome {
+                kind: SongActivationKind::Refresh,
+                playback: None,
+            };
+        }
+        let snapshot = SongSnapshot {
+            slug: song.slug.clone(),
+            duration_s: song.duration,
+            available_mixes: ALL_TRACK_MODES
+                .iter()
+                .filter(|m| song.tracks.contains_key(**m))
+                .map(|m| (*m).to_string())
+                .collect(),
+            scene_marker_times: self
+                .setup_session
+                .markers()
+                .iter()
+                .map(|m| m.time)
+                .collect(),
+            loops: song
+                .loops
+                .iter()
+                .map(|l| LoopSpec {
+                    id: l.id.clone(),
+                    start_s: l.start_s,
+                    end_s: l.end_s,
+                })
+                .collect(),
+        };
+        let playback = self
+            .playback
+            .handle(PlaybackIntent::SwitchSong { song: snapshot });
+        self.playback.engines_mut().player.load_song(
+            &song.slug,
+            song.tracks.clone(),
+            song.duration,
+        );
+        self.loaded_song = Some(LoadedSongState::from_song(song));
+        SongActivationOutcome {
+            kind: SongActivationKind::Switch,
+            playback: Some(playback),
         }
     }
 
@@ -566,6 +656,14 @@ mod tests {
     }
 
     impl PlayModePlayerAdapter for FakePlayer {
+        fn load_song(
+            &mut self,
+            slug: &str,
+            _tracks: BTreeMap<String, String>,
+            _fallback_duration_s: f64,
+        ) {
+            self.log.borrow_mut().push(format!("load({slug})"));
+        }
         fn play(&mut self) -> Result<Option<f64>, String> {
             self.log.borrow_mut().push("play".to_string());
             Ok(Some(self.pos_s))
@@ -732,6 +830,106 @@ mod tests {
         );
         assert!(plan.dropdown_plan.is_some());
         assert!(!state.dropdowns.is_open(OverlayId::AudioMix));
+    }
+
+    fn activate_song_default(state: &mut AppState<FakePlayer>, slug: &str) -> SongSwitchPlan {
+        state.switch_song(
+            slug,
+            ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: false,
+            },
+            NavigationOrigin::UserNavigation,
+            false,
+            false,
+        )
+    }
+
+    fn player_log(state: &AppState<FakePlayer>) -> Vec<String> {
+        state.playback.engines().player.log.borrow().clone()
+    }
+
+    #[test]
+    fn headless_switching_from_song_a_to_song_b_loads_song_b_into_player() {
+        let root = TempDir::new("switch-a-b");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+
+        let _ = activate_song_default(&mut state, "song-a");
+        let plan = activate_song_default(&mut state, "song-b");
+
+        assert_eq!(plan.activation.kind, SongActivationKind::Switch);
+        assert!(
+            player_log(&state).iter().any(|c| c == "load(song-b)"),
+            "player must receive a load of Song B, got {:?}",
+            player_log(&state)
+        );
+        assert_eq!(
+            state.loaded_song.as_ref().map(|s| s.slug.as_str()),
+            Some("song-b")
+        );
+    }
+
+    #[test]
+    fn headless_reselecting_loaded_song_with_skip_if_same_is_noop() {
+        let root = TempDir::new("reselect-skip");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        let _ = activate_song_default(&mut state, "song-a");
+        let loads_before = player_log(&state)
+            .iter()
+            .filter(|c| c.starts_with("load("))
+            .count();
+
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: true,
+            },
+            NavigationOrigin::UserNavigation,
+            true,
+            false,
+        );
+
+        assert!(!plan.ran);
+        assert_eq!(plan.activation.kind, SongActivationKind::NotRun);
+        let loads_after = player_log(&state)
+            .iter()
+            .filter(|c| c.starts_with("load("))
+            .count();
+        assert_eq!(loads_before, 1);
+        assert_eq!(
+            loads_after, 1,
+            "re-selecting the loaded Song must not reload"
+        );
+    }
+
+    #[test]
+    fn headless_activating_loaded_song_decides_switch_vs_refresh() {
+        let root = TempDir::new("switch-vs-refresh");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        let _ = activate_song_default(&mut state, "song-a");
+        let song_a = state.setup_session.song().cloned().expect("song-a active");
+
+        let mut meta_only = song_a.clone();
+        meta_only.default_inst = "guitar".to_string();
+        let refresh = state.activate_loaded_song(&meta_only);
+        assert_eq!(refresh.kind, SongActivationKind::Refresh);
+        assert!(refresh.playback.is_none());
+
+        let mut renamed = song_a.clone();
+        renamed.title = "Song A (Remastered)".to_string();
+        let mut longer = song_a.clone();
+        longer.duration = 185.0;
+        let mut fewer_mixes = song_a;
+        fewer_mixes.tracks.remove("no_bass");
+        for changed in [renamed, longer, fewer_mixes] {
+            let outcome = state.activate_loaded_song(&changed);
+            assert_eq!(outcome.kind, SongActivationKind::Switch);
+            assert!(outcome.playback.is_some());
+        }
+        let loads = player_log(&state)
+            .iter()
+            .filter(|c| c.as_str() == "load(song-a)")
+            .count();
+        assert_eq!(loads, 4, "initial load plus one per identity change");
     }
 
     #[test]

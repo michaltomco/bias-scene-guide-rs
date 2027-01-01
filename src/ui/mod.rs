@@ -53,7 +53,8 @@ pub use run::run;
 
 use crate::RecordLaunchRequest;
 use crate::app_state::{
-    AppState, AppStateParts, BiasLibrarySnapshot, LoadedSongState, NavigationOrigin,
+    AppState, AppStateParts, BiasLibrarySnapshot, NavigationOrigin, SongActivationKind,
+    SongActivationOutcome,
 };
 use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
@@ -301,15 +302,6 @@ fn has_coord_saved_loops(loops: &[SavedLoop]) -> bool {
     loops
         .iter()
         .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
-}
-
-fn should_switch_song(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool {
-    loaded.is_none_or(|cur| {
-        cur.slug != next.slug
-            || cur.title != next.title
-            || (cur.duration - next.duration).abs() > f64::EPSILON
-            || cur.tracks != next.tracks
-    })
 }
 
 pub struct App {
@@ -951,6 +943,16 @@ impl App {
 }
 
 pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
+    execute_activated_setup_plan(app, plan, None);
+}
+
+/// Executes `plan`; when it reloads a Song, renders `activation` (or activates the
+/// resolved Song on `AppState` first when the caller did not).
+pub(super) fn execute_activated_setup_plan(
+    app: &Rc<RefCell<App>>,
+    plan: SetupPlan,
+    activation: Option<SongActivationOutcome>,
+) {
     let (
         reload_song_opt,
         rebuild_edit,
@@ -1053,7 +1055,9 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     };
 
     if let Some(info) = reload_song_opt {
-        render_song_info(app, info, true, true);
+        let activation =
+            activation.unwrap_or_else(|| app.borrow_mut().core.activate_loaded_song(&info));
+        render_song_info(app, info, activation, true, true);
         let a = app.borrow();
         if let Some(views) = shell::try_ui_shell() {
             views.edit.auto_btn.set_sensitive(auto_btn_sensitive);
@@ -1704,40 +1708,18 @@ fn position_card_popup(
 fn render_song_info(
     app: &Rc<RefCell<App>>,
     song: SongInfo,
+    activation: SongActivationOutcome,
     bank_changed: bool,
     preset_changed: bool,
 ) {
-    let is_song_switch = should_switch_song(app.borrow().core.loaded_song.as_ref(), &song);
-    if is_song_switch {
-        let outcome = {
+    let is_song_switch = match activation.kind {
+        SongActivationKind::NotRun => return,
+        SongActivationKind::Refresh => false,
+        SongActivationKind::Switch => true,
+    };
+    if let Some(outcome) = activation.playback.as_ref() {
+        {
             let mut a = app.borrow_mut();
-            let snapshot = SongSnapshot {
-                slug: song.slug.clone(),
-                duration_s: song.duration,
-                available_mixes: ALL_TRACK_MODES
-                    .iter()
-                    .filter(|m| song.tracks.contains_key(**m))
-                    .map(|m| (*m).to_string())
-                    .collect(),
-                scene_marker_times: a
-                    .core
-                    .setup_session
-                    .markers()
-                    .iter()
-                    .map(|m| m.time)
-                    .collect(),
-                loops: song
-                    .loops
-                    .iter()
-                    .map(|l| LoopSpec {
-                        id: l.id.clone(),
-                        start_s: l.start_s,
-                        end_s: l.end_s,
-                    })
-                    .collect(),
-            };
-            let outcome =
-                dispatch_playback_borrowed(&mut a, PlaybackIntent::SwitchSong { song: snapshot });
             let slug_changed = a.practice_engine_slug != song.slug;
             if let Some(eng) = a.practice_engine() {
                 let tracks_map: BTreeMap<String, PathBuf> = song
@@ -1755,9 +1737,8 @@ fn render_song_info(
                 a.practice_count_in_text = None;
                 a.practice_error_msg = None;
             }
-            outcome
-        };
-        apply_dirty_ui(app, &outcome);
+        }
+        apply_dirty_ui(app, outcome);
     }
     if !is_song_switch {
         let (songs_op, edit_op, loop_op, tabs_op, sync_outcome) = {
@@ -1864,11 +1845,6 @@ fn render_song_info(
         a.mix_inst = song_catalog::pick_default_mix_instrument(&song.default_inst, &song.tracks);
         a.edit_picker_row = None;
         a.core.setup_session.replace_active_song(song.clone());
-        a.core.playback.engines_mut().player.load_song(
-            &song.slug,
-            song.tracks.clone(),
-            song.duration,
-        );
         let snap = a.player().snapshot();
         let vol = a.player().volume();
         let muted = a.player().muted();
@@ -1907,7 +1883,6 @@ fn render_song_info(
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
         a.dragging = false;
-        a.core.loaded_song = Some(LoadedSongState::from_song(&song));
         load_song_tabs_state(&mut a, false);
         refresh_player_widgets(&a);
         refresh_bias_btn(&a);
@@ -2327,58 +2302,6 @@ fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metron
 mod tests {
     use super::*;
     use crate::song_catalog::LoopCoord;
-
-    #[test]
-    fn test_should_switch_song_distinguishes_switch_from_metadata_refresh() {
-        let mut tracks = BTreeMap::new();
-        tracks.insert("full".to_string(), "/tmp/full.mp3".to_string());
-        let song_a = SongInfo {
-            slug: "song-a".to_string(),
-            title: "Song A".to_string(),
-            duration: 180.0,
-            tracks,
-            timelines: song_catalog::Timelines::default(),
-            default_inst: "bass".to_string(),
-            linked: song_catalog::LinkedPresets::default(),
-            preset_sets: Vec::new(),
-            loops: Vec::new(),
-            tabs: song_catalog::TabsCfg::default(),
-        };
-        assert!(
-            should_switch_song(None, &song_a),
-            "initial load into persistent shell must switch"
-        );
-        let loaded = LoadedSongState::from_song(&song_a);
-        assert!(
-            !should_switch_song(Some(&loaded), &song_a),
-            "identical song shell state must refresh in place"
-        );
-
-        let mut song_a_meta = song_a.clone();
-        song_a_meta.default_inst = "guitar".to_string();
-        assert!(
-            !should_switch_song(Some(&loaded), &song_a_meta),
-            "metadata-only change must not trigger song switch reset"
-        );
-
-        let mut song_b = song_a.clone();
-        song_b.slug = "song-b".to_string();
-        assert!(should_switch_song(Some(&loaded), &song_b));
-
-        let mut song_a_renamed = song_a.clone();
-        song_a_renamed.title = "Song A (Remastered)".to_string();
-        assert!(should_switch_song(Some(&loaded), &song_a_renamed));
-
-        let mut song_a_dur = song_a.clone();
-        song_a_dur.duration = 185.0;
-        assert!(should_switch_song(Some(&loaded), &song_a_dur));
-
-        let mut song_a_tracks = song_a;
-        song_a_tracks
-            .tracks
-            .insert("no_bass".to_string(), "/tmp/no_bass.mp3".to_string());
-        assert!(should_switch_song(Some(&loaded), &song_a_tracks));
-    }
 
     #[test]
     fn test_resolve_timeline_loop_brackets() {

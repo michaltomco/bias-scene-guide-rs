@@ -573,6 +573,13 @@ pub trait PlayModePlayerAdapter {
     fn set_mute(&mut self, muted: bool);
     fn set_speed(&mut self, speed: f64);
     fn set_transpose(&mut self, semitones: i32);
+    /// Loads a **Song**'s **Audio Mixes** (`mix mode -> path`) into the player.
+    fn load_song(
+        &mut self,
+        slug: &str,
+        tracks: std::collections::BTreeMap<String, String>,
+        fallback_duration_s: f64,
+    );
 }
 
 /// Bundle of the Play-mode player adapter and all five local-substitutable audio
@@ -2260,6 +2267,14 @@ mod tests {
     }
 
     impl PlayModePlayerAdapter for FakePlayer {
+        fn load_song(
+            &mut self,
+            slug: &str,
+            _tracks: std::collections::BTreeMap<String, String>,
+            _fallback_duration_s: f64,
+        ) {
+            self.log.borrow_mut().push(format!("player.load({slug})"));
+        }
         fn play(&mut self) -> Result<Option<f64>, String> {
             self.log.borrow_mut().push("player.play".to_string());
             if let Some(err) = self.fail_next_play.take() {
