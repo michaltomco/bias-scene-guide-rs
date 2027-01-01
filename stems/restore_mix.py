@@ -552,8 +552,11 @@ def detect_spectral_holes(
     crest_score = _ramp(crest_full_db - crest_no_db, 2.5, 10.0)
     flatness_crest = np.maximum(sfm_score, crest_score) * non_solo_weight
 
-    # Composite score: catches either phase cancellation OR multi-indicator spectral holes.
-    hole_score = 0.50 * deficit + 0.35 * mask_collapse + 0.15 * flatness_crest
+    # Composite score: catches phase cancellation, single-band deficits, or multi-indicator holes.
+    hole_score = np.maximum(
+        0.75 * deficit,
+        0.55 * deficit + 0.30 * mask_collapse + 0.15 * flatness_crest,
+    )
     composite = np.clip(np.maximum(phase_excess, hole_score), 0.0, 1.0)
     composite = np.where(active_mask, composite, 0.0)
 
