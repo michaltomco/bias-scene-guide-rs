@@ -737,7 +737,7 @@ def _scan_scoped_borrow_calls(
     *,
     methods: frozenset[str],
     defer_callbacks: bool,
-    on_call: Callable[[str, int, int, bool, list[_BorrowGuard]], None],
+    on_call: Callable[[str, int, bool, list[_BorrowGuard]], None],
 ) -> None:
     scopes: list[list[_BorrowGuard]] = [[]]
     active_count = 0
@@ -806,9 +806,9 @@ def _scan_scoped_borrow_calls(
                     and not _is_fn_def_header(prod, name_m.start(1))
                 ):
                     prev_j = name_m.start(1) - 1
-                    while prev_j >= 0 and prod[prev_j].isspace():
+                    while prev_j >= start and prod[prev_j].isspace():
                         prev_j -= 1
-                    is_method = prev_j >= 0 and prod[prev_j] == "."
+                    is_method = prev_j >= start and prod[prev_j] == "."
                     is_deferred = defer_callbacks and (
                         (not is_method and call_name in DEFERRED_CALLBACK_FREE_CALLS)
                         or (
@@ -839,14 +839,13 @@ def _scan_scoped_borrow_calls(
                     active_guards: list[_BorrowGuard] = [
                         g for scope in scopes for g in scope
                     ]
-                    on_call(call_name, name_m.start(1), i, is_method, active_guards)
+                    on_call(call_name, i, is_method, active_guards)
         i += 1
 
 
 def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
     def _on_call(
         call_name: str,
-        _name_start: int,
         open_paren_idx: int,
         _is_method: bool,
         active_guards: list[_BorrowGuard],
@@ -905,7 +904,6 @@ def check_recording_ui_borrow_mut_rebuilds(
 
     def _on_call(
         call_name: str,
-        _name_start: int,
         open_paren_idx: int,
         is_method: bool,
         active_guards: list[_BorrowGuard],
