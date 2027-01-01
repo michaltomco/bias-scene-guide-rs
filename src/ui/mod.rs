@@ -420,8 +420,6 @@ pub struct App {
     tuner_save_open: bool,
     tuner_draft_name: String,
     hover_dropdowns: bool,
-    last_preset_bass_uuid: String,
-    last_preset_guitar_uuid: String,
     inst_detect: InstrumentDetectionUi,
 
     // Recording state
@@ -983,6 +981,14 @@ impl App {
         self.setup_session.scene_capacity()
     }
 
+    fn refresh_active_song_loops(&mut self) {
+        self.setup_session.refresh_active_song_loops(&self.catalog);
+    }
+
+    fn refresh_active_song_tabs(&mut self) {
+        self.setup_session.refresh_active_song_tabs(&self.catalog);
+    }
+
     fn active_preset_set_for_timeline(&self) -> Option<&song_catalog::PresetSet> {
         self.setup_session.active_preset_set_for_timeline()
     }
@@ -1016,22 +1022,6 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         auto_btn_sensitive,
     ) = {
         let mut a = app.borrow_mut();
-        // Record last-used Preset UUID per Instrument for Instrument Detection fallback.
-        let mut last_preset_changed = false;
-        if let Some(uuid) = a.setup_session.active_setup().primary_preset_uuid() {
-            let uuid_s = uuid.to_string();
-            match a.setup_session.active_setup().instrument() {
-                Some("bass") if a.last_preset_bass_uuid != uuid_s => {
-                    a.last_preset_bass_uuid = uuid_s;
-                    last_preset_changed = true;
-                }
-                Some("guitar") if a.last_preset_guitar_uuid != uuid_s => {
-                    a.last_preset_guitar_uuid = uuid_s;
-                    last_preset_changed = true;
-                }
-                _ => {}
-            }
-        }
         // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
         if !plan.reload_song_audio_ui
             && plan.midi_switch.is_some()
@@ -1043,7 +1033,7 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
                 },
             );
         }
-        if plan.prefs_patch.is_some() || last_preset_changed {
+        if plan.prefs_patch.is_some() {
             save_current_prefs(&a);
         }
         let reload_song_opt = if plan.reload_song_audio_ui {
@@ -1440,8 +1430,8 @@ fn save_current_prefs(a: &App) {
             hover_dropdowns: a.hover_dropdowns,
             instrument_detection_enabled: a.inst_detect.detector.snapshot().enabled,
             focusrite_auto_inst_air: a.inst_detect.detector.snapshot().focusrite_auto_inst_air,
-            last_preset_bass_uuid: a.last_preset_bass_uuid.clone(),
-            last_preset_guitar_uuid: a.last_preset_guitar_uuid.clone(),
+            last_preset_bass_uuid: a.setup_session.last_preset_bass_uuid().to_string(),
+            last_preset_guitar_uuid: a.setup_session.last_preset_guitar_uuid().to_string(),
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -1808,9 +1798,7 @@ fn render_song_info(
                 let def_inst = song.default_inst.clone();
                 let _ = a.run_setup_transition(|ss, cat| ss.set_timeline_inst(cat, &def_inst));
             }
-            if let Some(sm) = a.setup_session.song_mut() {
-                *sm = song;
-            }
+            a.setup_session.replace_active_song(song);
             refresh_edit_set_bar(&a);
             if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
                 ab.set_sensitive(!a.setup_session.markers().is_empty());
@@ -1897,9 +1885,7 @@ fn render_song_info(
         a.anim_active = false;
         a.mix_inst = song_catalog::pick_default_mix_instrument(&song.default_inst, &song.tracks);
         a.edit_picker_row = None;
-        if let Some(sm) = a.setup_session.song_mut() {
-            *sm = song.clone();
-        }
+        a.setup_session.replace_active_song(song.clone());
         a.playback
             .engines_mut()
             .player

@@ -113,6 +113,10 @@ pub fn run(
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
         setup_session: {
             let mut ss = SetupSession::new(auto_switch);
+            ss.set_last_preset_fallbacks(
+                prefs.last_preset_bass_uuid.clone(),
+                prefs.last_preset_guitar_uuid.clone(),
+            );
             let _ = ss.on_bias_state_changed(init_bias_state != BiasWinState::Stopped, |uuid| {
                 BiasLibrary::global().resolve_bias_scene(uuid)
             });
@@ -206,8 +210,6 @@ pub fn run(
         tuner_save_open: false,
         tuner_draft_name: String::new(),
         hover_dropdowns: prefs.hover_dropdowns,
-        last_preset_bass_uuid: prefs.last_preset_bass_uuid.clone(),
-        last_preset_guitar_uuid: prefs.last_preset_guitar_uuid.clone(),
         inst_detect: {
             let mut ui = InstrumentDetectionUi::new(init_detector);
             ui.cal_emit = Some(cal_emit);

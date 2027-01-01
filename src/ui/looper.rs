@@ -367,9 +367,7 @@ pub(super) fn add_loop_from_range(
             };
             match a.catalog.add_song_loop(&slug, item) {
                 Ok(saved) => {
-                    if let Some(sm) = a.setup_session.song_mut() {
-                        sm.loops = saved.clone();
-                    }
+                    a.refresh_active_song_loops();
                     let added_spec = saved.last().map(|l| LoopSpec {
                         id: l.id.clone(),
                         start_s: l.start_s,
@@ -459,9 +457,8 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
         let new_end_s = next.end_s;
         match a.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
-                if let Some(sm) = a.setup_session.song_mut() {
-                    sm.loops = saved;
-                }
+                let _ = saved;
+                a.refresh_active_song_loops();
                 let outcome = dispatch_playback_borrowed(
                     &mut a,
                     PlaybackIntent::NudgeSelectedLoop {
@@ -503,10 +500,9 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
                 item.label = trimmed.to_string();
                 match a.catalog.update_song_loop(&slug, item) {
                     Ok(saved) => {
+                        let _ = saved;
                         clear_edit = true;
-                        if let Some(sm) = a.setup_session.song_mut() {
-                            sm.loops = saved;
-                        }
+                        a.refresh_active_song_loops();
                         true
                     }
                     Err(e) => {
@@ -539,9 +535,8 @@ pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
         };
         match a.catalog.delete_song_loop(&slug, loop_id) {
             Ok(saved) => {
-                if let Some(sm) = a.setup_session.song_mut() {
-                    sm.loops = saved;
-                }
+                let _ = saved;
+                a.refresh_active_song_loops();
                 if a.editing_loop_id.as_deref() == Some(loop_id) {
                     a.editing_loop_id = None;
                     a.editing_loop_entry = None;

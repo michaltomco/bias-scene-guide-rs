@@ -173,11 +173,9 @@ pub(super) fn open_external_url(app: &Rc<RefCell<App>>, raw_url: &str) {
 
 fn apply_native_tab_import(a: &mut App, slug: &str, path: &Path) -> Result<(), String> {
     match a.catalog.import_song_tab_file(slug, path) {
-        Ok(updated) => {
-            if let Some(sm) = a.setup_session.song_mut()
-                && sm.slug == slug
-            {
-                sm.tabs = updated;
+        Ok(_updated) => {
+            if a.setup_session.song().is_some_and(|s| s.slug == slug) {
+                a.refresh_active_song_tabs();
             }
             set_tab_status(a, "");
             load_song_tabs_state(a, true);
@@ -700,10 +698,8 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
     {
         Ok(()) => {
             set_tab_status(a, "");
-            if tk_opt.is_none()
-                && let Some(sm) = a.setup_session.song_mut()
-            {
-                sm.tabs.default_part = Some(part_idx);
+            if tk_opt.is_none() {
+                a.refresh_active_song_tabs();
             }
             let tcfg = a.catalog.song_tabs_cfg(&slug);
             let dur = if a.pb().duration_s > 0.0 {
@@ -1057,10 +1053,8 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
             return;
         }
         match a.catalog.update_tabs_offset(&slug, off) {
-            Ok(updated) => {
-                if let Some(sm) = a.setup_session.song_mut() {
-                    sm.tabs = updated;
-                }
+            Ok(_updated) => {
+                a.refresh_active_song_tabs();
                 set_tab_status(&a, "");
                 recompute_tab_slots(&mut a);
             }
@@ -1101,9 +1095,7 @@ pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
         let off = snap_tab_offset_for_slot(cur.offset, a.display_pos(), sl.start_time, sl.end_time);
         match a.catalog.update_tabs_offset(&slug, off) {
             Ok(updated) => {
-                if let Some(sm) = a.setup_session.song_mut() {
-                    sm.tabs = updated.clone();
-                }
+                a.refresh_active_song_tabs();
                 set_tab_status(&a, "");
                 recompute_tab_slots(&mut a);
                 updated.offset
@@ -1130,9 +1122,7 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
         let off = ((cur.offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0;
         match a.catalog.update_tabs_offset(&slug, off) {
             Ok(updated) => {
-                if let Some(sm) = a.setup_session.song_mut() {
-                    sm.tabs = updated.clone();
-                }
+                a.refresh_active_song_tabs();
                 set_tab_status(&a, "");
                 recompute_tab_slots(&mut a);
                 updated.offset
@@ -1421,10 +1411,8 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
                 let mut a = app_rm.borrow_mut();
                 if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
                     match a.catalog.remove_song_tab_file(&slug) {
-                        Ok(updated) => {
-                            if let Some(sm) = a.setup_session.song_mut() {
-                                sm.tabs = updated;
-                            }
+                        Ok(_updated) => {
+                            a.refresh_active_song_tabs();
                             set_tab_status(&a, "");
                             load_song_tabs_state(&mut a, true);
                         }

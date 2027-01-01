@@ -833,7 +833,6 @@ impl SongCatalog {
         })
     }
 
-    #[cfg(test)]
     pub fn song_loops(&self, slug: &str) -> Vec<SavedLoop> {
         self.with_catalog(|catalog| {
             find_song_entry(catalog, slug)
