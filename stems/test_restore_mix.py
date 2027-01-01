@@ -1005,7 +1005,7 @@ class TestEndToEndRestoreMode(unittest.TestCase):
             self.assertFalse(sidecar.exists())
             self.assertEqual(list(root.glob("*.tmp*")), [])
 
-    def test_restore_mode_requires_restorer_when_anomalies_present(self) -> None:
+    def test_restore_mode_lazy_loads_apollo_when_anomalies_present(self) -> None:
         import restore_mix
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1014,7 +1014,7 @@ class TestEndToEndRestoreMode(unittest.TestCase):
             s0, s1 = int(2.0 * 48000), int(3.5 * 48000)
             mixes["no_guitar"][s0:s1] *= 0.05
             song_dir = _write_song_dir(root / "song", mixes)
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ImportError):
                 restore_mix.run_restoration(
                     song_dir=song_dir,
                     instruments=["guitar"],
