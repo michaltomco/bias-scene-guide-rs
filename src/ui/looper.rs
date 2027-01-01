@@ -63,7 +63,9 @@ pub(super) fn update_loop_controls(a: &App) {
         lp.add_btn.set_sensitive(a.tabs_session.has_score());
         lp.ab_bar.set_visible(in_lick);
     }
-    if let Some(ref w) = a.licks.looper_hint_lbl {
+    if let Some(sw) = shell::ui_widgets()
+        && let Some(ref w) = sw.licks.borrow().looper_hint_lbl
+    {
         w.set_visible(in_lick);
     }
 
@@ -1127,7 +1129,9 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> 
 
     frame.zone_2.append(&ab_bar);
 
-    app.borrow_mut().licks.looper_hint_lbl = Some(looper_lick_hint_lbl);
+    if let Some(sw) = shell::ui_widgets() {
+        sw.licks.borrow_mut().looper_hint_lbl = Some(looper_lick_hint_lbl);
+    }
     LooperView {
         drawer: loop_drawer,
         scroll: loop_scroll,

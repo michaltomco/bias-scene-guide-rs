@@ -3026,7 +3026,6 @@ mod tests {
             songs_expand: None,
             repertoire: crate::repertoire::RepertoireViewState::default(),
             repertoire_ui: RepertoireUiWidgets::default(),
-            shell: None,
             nudge_timer: None,
             card_width: 900,
             card_height: 700,

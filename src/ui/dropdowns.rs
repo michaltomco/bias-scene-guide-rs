@@ -95,7 +95,7 @@ pub(super) fn position_floating_dropdown(
 }
 
 pub(super) fn toolbar_dropdown_widgets(
-    a: &App,
+    _a: &App,
     which: OverlayId,
 ) -> (Option<Button>, Option<gtk4::Box>) {
     let views = shell::current_views();
@@ -134,19 +134,40 @@ pub(super) fn toolbar_dropdown_widgets(
                 .or_else(|| v.map(|s| s.practice.btn.clone())),
             v.map(|s| s.practice.drawer.clone()),
         ),
-        OverlayId::PracticeHub => (a.licks.hub_btn.clone(), a.licks.hub_drawer.clone()),
-        OverlayId::Recall => (a.recall.pill_btn.clone(), a.recall.drawer.clone()),
+        OverlayId::PracticeHub => {
+            let lw = shell::ui_widgets().map(|sw| {
+                let l = sw.licks.borrow();
+                (l.hub_btn.clone(), l.hub_drawer.clone())
+            });
+            lw.unwrap_or((None, None))
+        }
+        OverlayId::Recall => {
+            let rw = shell::ui_widgets().map(|sw| {
+                let r = sw.recall.borrow();
+                (r.pill_btn.clone(), r.drawer.clone())
+            });
+            rw.unwrap_or((None, None))
+        }
         OverlayId::AppSettings => (
             v.map(|s| s.header.app_settings_btn.clone()),
             v.map(|s| s.header.app_settings_drawer.clone()),
         ),
-        OverlayId::InstrumentDetection => (
-            a.inst_detect.pill_btn.clone(),
-            a.inst_detect.popover.clone(),
-        ),
+        OverlayId::InstrumentDetection => {
+            let iw = shell::ui_widgets().map(|sw| {
+                let i = sw.inst_detect.borrow();
+                (i.pill_btn.clone(), i.popover.clone())
+            });
+            iw.unwrap_or((None, None))
+        }
         OverlayId::InstrumentCalibration => (
             None,
-            a.inst_detect.cal_sheet.as_ref().map(|s| s.root.clone()),
+            shell::ui_widgets().and_then(|sw| {
+                sw.inst_detect
+                    .borrow()
+                    .cal_sheet
+                    .as_ref()
+                    .map(|s| s.root.clone())
+            }),
         ),
         OverlayId::TabSettings => (
             v.map(|s| s.tabs.settings_btn.clone()),
@@ -156,10 +177,13 @@ pub(super) fn toolbar_dropdown_widgets(
             v.map(|s| s.header.overflow.btn.clone()),
             v.map(|s| s.header.overflow.drawer.clone()),
         ),
-        OverlayId::PlaylistQueue => (
-            a.routines.dock_center_btn.clone(),
-            a.routines.queue_popover.clone(),
-        ),
+        OverlayId::PlaylistQueue => {
+            let rw = shell::ui_widgets().map(|sw| {
+                let r = sw.routines.borrow();
+                (r.dock_center_btn.clone(), r.queue_popover.clone())
+            });
+            rw.unwrap_or((None, None))
+        }
         OverlayId::RecScenePicker => (
             v.map(|s| s.recording.scene_picker_btn.clone()),
             v.map(|s| s.recording.scene_picker_box.clone()),
@@ -277,7 +301,9 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
         OverlayId::Recall => refresh_recall_btn(a),
         OverlayId::AppSettings => refresh_app_settings_btn(a),
         OverlayId::InstrumentDetection => {
-            if let Some(btn) = a.inst_detect.pill_btn.as_ref() {
+            if let Some(sw) = shell::ui_widgets()
+                && let Some(btn) = sw.inst_detect.borrow().pill_btn.as_ref()
+            {
                 kit::set_state(
                     btn,
                     kit::UiState::Open,
@@ -417,30 +443,34 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             }
         }
         OverlayId::SessionSummary => {
-            let ov_opt = {
+            {
                 let mut a = app.borrow_mut();
                 a.routines.summary = None;
                 a.routines.adhoc_to_save = None;
-                if let Some(ref lbl) = a.routines.summary_error_lbl {
+            }
+            let ov_opt = shell::ui_widgets().and_then(|sw| {
+                let rw = sw.routines.borrow();
+                if let Some(ref lbl) = rw.summary_error_lbl {
                     lbl.set_text("");
                     lbl.set_visible(false);
                 }
-                a.routines.summary_overlay.clone()
-            };
+                rw.summary_overlay.clone()
+            });
             if let Some(ov) = ov_opt {
                 ov.set_visible(false);
             }
         }
         OverlayId::InstrumentCalibration => {
-            let sheet_opt = {
+            {
                 let mut a = app.borrow_mut();
                 if let Some(h) = a.inst_detect.cal_handle.take() {
                     h.cancel();
                 }
                 a.inst_detect.cal_running = false;
                 a.inst_detect.cal_clear_confirm = false;
-                a.inst_detect.cal_sheet.clone()
-            };
+            }
+            let sheet_opt =
+                shell::ui_widgets().and_then(|sw| sw.inst_detect.borrow().cal_sheet.clone());
             if let Some(sheet) = sheet_opt {
                 sheet.root.set_visible(false);
             }
@@ -544,11 +574,12 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
         }
         OverlayId::PlaylistQueue => {
             rebuild_playlist_queue_popover(app);
-            let qp_opt = {
+            {
                 let a = app.borrow();
                 position_playlist_queue_popover(&a);
-                a.routines.queue_popover.clone()
-            };
+            }
+            let qp_opt =
+                shell::ui_widgets().and_then(|sw| sw.routines.borrow().queue_popover.clone());
             if let Some(qp) = qp_opt {
                 qp.set_visible(true);
             }
@@ -584,16 +615,16 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             }
         }
         OverlayId::SessionSummary => {
-            let ov_opt = app.borrow().routines.summary_overlay.clone();
+            let ov_opt =
+                shell::ui_widgets().and_then(|sw| sw.routines.borrow().summary_overlay.clone());
             if let Some(ov) = ov_opt {
                 ov.set_visible(true);
             }
         }
         OverlayId::InstrumentCalibration => {
-            let (sheet_opt, should_enforce) = {
-                let a = app.borrow();
-                (a.inst_detect.cal_sheet.clone(), !a.capture_mode)
-            };
+            let should_enforce = !app.borrow().capture_mode;
+            let sheet_opt =
+                shell::ui_widgets().and_then(|sw| sw.inst_detect.borrow().cal_sheet.clone());
             if let Some(sheet) = sheet_opt {
                 sheet.root.set_visible(true);
             }

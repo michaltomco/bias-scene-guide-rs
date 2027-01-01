@@ -81,6 +81,12 @@ pub(super) struct LickWidgets {
     pub(super) header_lick_box: Option<gtk4::Box>,
     pub(super) header_lick_title: Option<Label>,
     pub(super) header_return_btn: Option<Button>,
+    pub(super) info_strip: Option<gtk4::Box>,
+    pub(super) info_meta_box: Option<gtk4::Box>,
+    pub(super) strip_set_a_btn: Option<Button>,
+    pub(super) strip_set_b_btn: Option<Button>,
+    pub(super) strip_clear_ab_btn: Option<Button>,
+    pub(super) looper_hint_lbl: Option<Label>,
 }
 
 pub(super) struct LickModeState {
@@ -98,15 +104,6 @@ pub(super) struct LickModeState {
     pub(super) active_lick: Option<Lick>,
     pub(super) saved_song_mode_before_lick: Option<String>,
     pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
-    // Expand-phase bridge fields read/written by Batch 1 (`dropdowns.rs`, `looper.rs`, `build_player.rs`); removed in #254.
-    pub(super) hub_btn: Option<Button>,
-    pub(super) hub_drawer: Option<gtk4::Box>,
-    pub(super) info_strip: Option<gtk4::Box>,
-    pub(super) info_meta_box: Option<gtk4::Box>,
-    pub(super) strip_set_a_btn: Option<Button>,
-    pub(super) strip_set_b_btn: Option<Button>,
-    pub(super) strip_clear_ab_btn: Option<Button>,
-    pub(super) looper_hint_lbl: Option<Label>,
 }
 
 impl LickModeState {
@@ -137,14 +134,6 @@ impl LickModeState {
             active_lick: None,
             saved_song_mode_before_lick: None,
             ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
-            hub_btn: None,
-            hub_drawer: None,
-            info_strip: None,
-            info_meta_box: None,
-            strip_set_a_btn: None,
-            strip_set_b_btn: None,
-            strip_clear_ab_btn: None,
-            looper_hint_lbl: None,
         }
     }
 
@@ -1345,32 +1334,35 @@ pub(super) fn refresh_lick_ab_controls(a: &App) {
     let has_mark_a = a.licks.ephemeral_loop_draft.mark_a.is_some();
     let clear_enabled = has_loop || has_mark_a;
 
-    for btn in [&a.licks.strip_set_a_btn].into_iter().flatten() {
-        btn.set_sensitive(in_lick);
-        kit::set_state(btn, kit::UiState::Active, has_mark_a);
-    }
-    for btn in [&a.licks.strip_set_b_btn].into_iter().flatten() {
-        btn.set_sensitive(in_lick);
-        kit::set_state(btn, kit::UiState::Active, has_loop);
-    }
-    for btn in [&a.licks.strip_clear_ab_btn].into_iter().flatten() {
-        btn.set_sensitive(in_lick && clear_enabled);
-    }
+    if let Some(sw) = shell::ui_widgets() {
+        let lw = sw.licks.borrow();
+        for btn in lw.strip_set_a_btn.iter() {
+            btn.set_sensitive(in_lick);
+            kit::set_state(btn, kit::UiState::Active, has_mark_a);
+        }
+        for btn in lw.strip_set_b_btn.iter() {
+            btn.set_sensitive(in_lick);
+            kit::set_state(btn, kit::UiState::Active, has_loop);
+        }
+        for btn in lw.strip_clear_ab_btn.iter() {
+            btn.set_sensitive(in_lick && clear_enabled);
+        }
 
-    if let Some(ref lbl) = a.licks.looper_hint_lbl {
-        let text = if let Some((la, lb)) = a.pb().loop_range {
-            format!(
-                "Session-only A–B: {} – {} ({:.2}s)",
-                fmt_time_cs(la),
-                fmt_time_cs(lb),
-                lb - la
-            )
-        } else if let Some(ma) = a.licks.ephemeral_loop_draft.mark_a {
-            format!("A set at {} — move playhead & click Set B", fmt_time_cs(ma))
-        } else {
-            "Full-Lick repeat (session-only A–B)".to_string()
-        };
-        lbl.set_text(&text);
+        if let Some(ref lbl) = lw.looper_hint_lbl {
+            let text = if let Some((la, lb)) = a.pb().loop_range {
+                format!(
+                    "Session-only A–B: {} – {} ({:.2}s)",
+                    fmt_time_cs(la),
+                    fmt_time_cs(lb),
+                    lb - la
+                )
+            } else if let Some(ma) = a.licks.ephemeral_loop_draft.mark_a {
+                format!("A set at {} — move playhead & click Set B", fmt_time_cs(ma))
+            } else {
+                "Full-Lick repeat (session-only A–B)".to_string()
+            };
+            lbl.set_text(&text);
+        }
     }
 }
 
@@ -1634,31 +1626,34 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
         s.views.transport.scene_semaphore_box.set_visible(!in_lick);
     }
     let ctx = a.kit_ctx();
-    if let Some(ref meta) = a.licks.info_meta_box {
-        clear_box(meta);
-        if let Some(ref lick) = a.licks.active_lick {
-            if let Some(ref pn) = lick.preset_name {
-                let p = kit::pill_label(pn, kit::Tone::Accent, None, &ctx);
-                meta.append(&p);
-            }
-            let dur = Label::builder()
-                .label(format!("{:.1}s", lick.duration_s))
-                .build();
-            kit::add_class(&dur, kit::UiClass::TextMono);
-            kit::add_class(&dur, kit::UiClass::TextMuted);
-            meta.append(&dur);
-            if let Some(ref k) = lick.key {
-                let l = kit::pill_label(k, kit::Tone::Neutral, None, &ctx);
-                meta.append(&l);
-            }
-            if let Some(bpm) = lick.bpm {
-                let l = kit::pill_label(&format!("{bpm} BPM"), kit::Tone::Neutral, None, &ctx);
-                meta.append(&l);
+    if let Some(sw) = shell::ui_widgets() {
+        let lw = sw.licks.borrow();
+        if let Some(ref meta) = lw.info_meta_box {
+            clear_box(meta);
+            if let Some(ref lick) = a.licks.active_lick {
+                if let Some(ref pn) = lick.preset_name {
+                    let p = kit::pill_label(pn, kit::Tone::Accent, None, &ctx);
+                    meta.append(&p);
+                }
+                let dur = Label::builder()
+                    .label(format!("{:.1}s", lick.duration_s))
+                    .build();
+                kit::add_class(&dur, kit::UiClass::TextMono);
+                kit::add_class(&dur, kit::UiClass::TextMuted);
+                meta.append(&dur);
+                if let Some(ref k) = lick.key {
+                    let l = kit::pill_label(k, kit::Tone::Neutral, None, &ctx);
+                    meta.append(&l);
+                }
+                if let Some(bpm) = lick.bpm {
+                    let l = kit::pill_label(&format!("{bpm} BPM"), kit::Tone::Neutral, None, &ctx);
+                    meta.append(&l);
+                }
             }
         }
-    }
-    if let Some(ref strip) = a.licks.info_strip {
-        strip.set_visible(in_lick);
+        if let Some(ref strip) = lw.info_strip {
+            strip.set_visible(in_lick);
+        }
     }
     refresh_lick_ab_controls(a);
 

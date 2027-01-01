@@ -27,6 +27,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct InstrumentDetectionWidgets {
     pub(super) pill_btn: Option<Button>,
+    pub(super) popover: Option<gtk4::Box>,
     pub(super) status_title_lbl: Option<Label>,
     pub(super) status_detail_lbl: Option<Label>,
     pub(super) popover_sw: Option<kit::SwitchRow>,
@@ -53,6 +54,7 @@ pub(super) struct InstrumentDetectionWidgets {
     pub(super) cal_back_btn: Option<Button>,
     pub(super) cal_next_btn: Option<Button>,
     pub(super) cal_done_btn: Option<Button>,
+    pub(super) cal_sheet: Option<kit::SheetFrame>,
 }
 
 pub(super) struct InstrumentDetectionUi {
@@ -68,10 +70,6 @@ pub(super) struct InstrumentDetectionUi {
     pub(super) cal_progress: f32,
     pub(super) cal_peak_dbfs: Option<f64>,
     pub(super) cal_emit: Option<Arc<dyn Fn(CalibrationEvent) + Send + Sync>>,
-    // Expand-phase bridge fields read by Batch 1 (`dropdowns.rs`); removed in #254.
-    pub(super) pill_btn: Option<Button>,
-    pub(super) popover: Option<gtk4::Box>,
-    pub(super) cal_sheet: Option<kit::SheetFrame>,
 }
 
 impl InstrumentDetectionUi {
@@ -88,9 +86,6 @@ impl InstrumentDetectionUi {
             cal_progress: 0.0,
             cal_peak_dbfs: None,
             cal_emit: None,
-            pill_btn: None,
-            popover: None,
-            cal_sheet: None,
         }
     }
 
@@ -247,7 +242,6 @@ pub(super) fn build_instrument_detection_pill(
     btn.connect_clicked(move |_| {
         click_toggle_toolbar_dropdown(&app_c, OverlayId::InstrumentDetection);
     });
-    app.borrow_mut().inst_detect.pill_btn = Some(btn.clone());
     if let Some(sw) = shell::ui_widgets() {
         sw.inst_detect.borrow_mut().pill_btn = Some(btn.clone());
     }
@@ -340,9 +334,9 @@ pub(super) fn build_instrument_detection_popover(
     frame.zone_3.append(&calibrate_btn);
 
     {
-        app.borrow_mut().inst_detect.popover = Some(frame.root.clone());
         if let Some(sw) = shell::ui_widgets() {
             let mut w = sw.inst_detect.borrow_mut();
+            w.popover = Some(frame.root.clone());
             w.status_title_lbl = Some(status_title_lbl);
             w.status_detail_lbl = Some(status_detail_lbl);
             w.popover_sw = Some(popover_sw);
@@ -629,9 +623,9 @@ pub(super) fn build_calibration_modal(
     sheet.set_footer_visible(true);
 
     {
-        app.borrow_mut().inst_detect.cal_sheet = Some(sheet.clone());
         if let Some(sw) = shell::ui_widgets() {
             let mut w = sw.inst_detect.borrow_mut();
+            w.cal_sheet = Some(sheet.clone());
             w.cal_step_btns = step_btns;
             w.cal_instruction_lbl = Some(cal_instruction_lbl);
             w.cal_counts_lbl = Some(cal_counts_lbl);

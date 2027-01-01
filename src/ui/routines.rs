@@ -267,11 +267,6 @@ pub(super) struct RoutinesUiState {
     pub(super) summary: Option<RoutineSummary>,
     pub(super) adhoc_to_save: Option<PracticeRoutine>,
     pub(super) suppress_oob_depth: u32,
-    // Expand-phase bridge fields read by Batch 1 (`dropdowns.rs`); removed in #254.
-    pub(super) dock_center_btn: Option<Button>,
-    pub(super) queue_popover: Option<gtk4::Box>,
-    pub(super) summary_overlay: Option<gtk4::Box>,
-    pub(super) summary_error_lbl: Option<Label>,
 }
 
 impl RoutinesUiState {
@@ -319,10 +314,6 @@ impl RoutinesUiState {
             summary: None,
             adhoc_to_save: None,
             suppress_oob_depth: 0,
-            dock_center_btn: None,
-            queue_popover: None,
-            summary_overlay: None,
-            summary_error_lbl: None,
         }
     }
 
@@ -1516,7 +1507,6 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     dock.append(&stop_ib.button);
 
     {
-        app.borrow_mut().routines.dock_center_btn = Some(center_btn.clone());
         if let Some(sw) = shell::ui_widgets() {
             let mut w = sw.routines.borrow_mut();
             w.dock_box = Some(dock.clone());
@@ -1712,7 +1702,6 @@ pub(super) fn build_playlist_queue_popover(app: &Rc<RefCell<App>>) -> gtk4::Box 
     let pop = sheet.root;
     let title_lbl = sheet.title_label;
     {
-        app.borrow_mut().routines.queue_popover = Some(pop.clone());
         if let Some(sw) = shell::ui_widgets() {
             let mut w = sw.routines.borrow_mut();
             w.queue_popover = Some(pop.clone());
@@ -1895,11 +1884,6 @@ pub(super) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gtk4::Box
     ov.append(&footer);
 
     {
-        {
-            let mut a = app.borrow_mut();
-            a.routines.summary_overlay = Some(ov.clone());
-            a.routines.summary_error_lbl = Some(error_lbl.clone());
-        }
         if let Some(sw) = shell::ui_widgets() {
             let mut w = sw.routines.borrow_mut();
             w.summary_overlay = Some(ov.clone());

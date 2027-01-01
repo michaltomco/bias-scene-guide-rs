@@ -9,6 +9,7 @@ use super::practice_rec::{
     PracticeRecView, build_practice_drawer, build_practice_rec_btn, build_practice_toolbar_btn,
 };
 use super::recording::{RecordingView, build_rec_drawer};
+use super::shell;
 use super::tabs_drawer::{TabsView, build_tabs_drawer};
 use super::transport::TransportView;
 use super::tuner_view::{TunerView, build_tuner_popover};
@@ -79,13 +80,13 @@ pub(super) fn build_player(
     lick_strip_ab_box.append(&strip_clear_ab_btn);
     lick_info_strip.append(&lick_strip_ab_box);
     panel.append(&lick_info_strip);
-    {
-        let mut a = app.borrow_mut();
-        a.licks.info_strip = Some(lick_info_strip);
-        a.licks.info_meta_box = Some(lick_info_meta_box);
-        a.licks.strip_set_a_btn = Some(strip_set_a_btn);
-        a.licks.strip_set_b_btn = Some(strip_set_b_btn);
-        a.licks.strip_clear_ab_btn = Some(strip_clear_ab_btn);
+    if let Some(sw) = shell::ui_widgets() {
+        let mut lw = sw.licks.borrow_mut();
+        lw.info_strip = Some(lick_info_strip);
+        lw.info_meta_box = Some(lick_info_meta_box);
+        lw.strip_set_a_btn = Some(strip_set_a_btn);
+        lw.strip_set_b_btn = Some(strip_set_b_btn);
+        lw.strip_clear_ab_btn = Some(strip_clear_ab_btn);
     }
 
     // Row 2: Interactive Cairo timeline

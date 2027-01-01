@@ -352,7 +352,6 @@ pub struct App {
     songs_expand: Option<String>,
     repertoire: crate::repertoire::RepertoireViewState,
     repertoire_ui: RepertoireUiWidgets,
-    shell: Option<ShellViews>,
     nudge_timer: Option<SourceId>,
     card_width: i32,
     card_height: i32,
@@ -380,7 +379,7 @@ pub struct App {
     anim_active: bool,
     tick_id: Option<SourceId>,
 
-    // Persistent shell views are stored in `self.shell: Option<ShellViews>` (non-optional fields).
+    // Persistent shell views live in immutable `Rc<UiShellViews>` (outside `RefCell<App>`).
     bias_output_sink: String,
     bias_output_sink_shared: Arc<Mutex<String>>,
     midi_output_port: String,
@@ -668,49 +667,36 @@ fn active_preset_display_label(a: &App) -> Option<String> {
 
 fn refresh_bias_btn(a: &App) {
     let alert = bias_has_alert(a);
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.transport.bias.btn) {
+    let running = a.bias_state != BiasWinState::Stopped;
+    if let Some(views) = shell::current_views() {
+        let bias = &views.transport.bias;
         kit::set_state(
-            btn,
+            &bias.btn,
             kit::UiState::Open,
             a.dropdowns.is_pinned(OverlayId::BiasSound),
         );
-        kit::set_state(btn, kit::UiState::Warn, alert);
-    }
-    let running = a.bias_state != BiasWinState::Stopped;
-    if let Some(pb) = a.shell.as_ref().map(|_s| &_s.transport.bias.power_btn) {
-        kit::set_state(pb, kit::UiState::Active, running);
-    }
-    if let Some(pi) = a.shell.as_ref().map(|_s| &_s.transport.bias.power_icon) {
-        pi.queue_draw();
-    }
-    if let Some(wb) = a.shell.as_ref().map(|_s| &_s.transport.bias.win_btn) {
-        wb.set_sensitive(running);
+        kit::set_state(&bias.btn, kit::UiState::Warn, alert);
+        kit::set_state(&bias.power_btn, kit::UiState::Active, running);
+        bias.power_icon.queue_draw();
+        bias.win_btn.set_sensitive(running);
         kit::set_state(
-            wb,
+            &bias.win_btn,
             kit::UiState::Active,
             a.bias_state == BiasWinState::Visible,
         );
-    }
-    if let Some(chip) = a.shell.as_ref().map(|_s| &_s.transport.bias.preset_chip) {
         let name = active_preset_display_label(a);
-        chip.set_text(name.as_deref().unwrap_or("No preset"));
-    }
-    if let Some(wi) = a.shell.as_ref().map(|_s| &_s.transport.bias.win_icon) {
-        wi.queue_draw();
-    }
-    if let Some(icon) = a.shell.as_ref().map(|_s| &_s.transport.bias.icon) {
-        icon.queue_draw();
+        bias.preset_chip
+            .set_text(name.as_deref().unwrap_or("No preset"));
+        bias.win_icon.queue_draw();
+        bias.icon.queue_draw();
     }
 }
 
 fn update_bias_sink_toggle_label(a: &App) {
-    let Some(lbl) = a
-        .shell
-        .as_ref()
-        .map(|_s| &_s.transport.bias.sink_toggle_lbl)
-    else {
+    let Some(views) = shell::current_views() else {
         return;
     };
+    let lbl = &views.transport.bias.sink_toggle_lbl;
     let text = a
         .bias_route_status
         .output_sink
@@ -763,15 +749,11 @@ fn refresh_bias_route_widgets(a: &App) {
 }
 
 fn refresh_bias_route_labels(a: &App, status_txt: &str, status_tone: kit::Tone) {
-    if let Some(lbl) = a
-        .shell
-        .as_ref()
-        .map(|_s| &_s.transport.bias.route_status_lbl)
-    {
+    if let Some(views) = shell::current_views() {
+        let lbl = &views.transport.bias.route_status_lbl;
         lbl.set_text(status_txt);
         kit::set_tone(lbl, status_tone);
-    }
-    if let Some(fix_btn) = a.shell.as_ref().map(|_s| &_s.transport.bias.fix_btn) {
+        let fix_btn = &views.transport.bias.fix_btn;
         let st = &a.bias_route_status;
         let muted = a.inst_available && a.inst_vol_muted;
         let needs_route = st.bias_running
@@ -798,9 +780,7 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
     let (sinks_box, sinks, active_sink, ctx) = {
         let a = app.borrow();
         (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.sinks_box.clone()),
+            shell::current_views().map(|v| v.transport.bias.sinks_box.clone()),
             a.bias_sinks.clone(),
             a.bias_route_status.output_sink.clone(),
             a.kit_ctx(),
@@ -841,12 +821,8 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                 if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
                     *shared = target_pref.clone();
                 }
-                if let Some(lbl) = a
-                    .shell
-                    .as_ref()
-                    .map(|_s| &_s.transport.bias.sink_toggle_lbl)
-                {
-                    lbl.set_text(&chosen_label);
+                if let Some(views) = shell::current_views() {
+                    views.transport.bias.sink_toggle_lbl.set_text(&chosen_label);
                 }
                 a.bias_route_worker
                     .request_switch_output(target_sink.clone(), true, true);
@@ -887,8 +863,8 @@ fn refresh_scene_btns(a: &App) {
         btn.set_sensitive(running);
         dot.queue_draw();
     }
-    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.transport.edit_icon) {
-        ic.queue_draw();
+    if let Some(views) = shell::current_views() {
+        views.transport.edit_icon.queue_draw();
     }
 }
 
@@ -1034,8 +1010,8 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             if plan.rebuild_edit_rows {
                 a.edit_picker_row = None;
             }
-            if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
-                ab.set_sensitive(plan.auto_btn_sensitive);
+            if let Some(views) = shell::current_views() {
+                views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
             }
             if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
                 && let Some(song) = a.setup_session.song().cloned()
@@ -1080,8 +1056,8 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
     if let Some(info) = reload_song_opt {
         render_song_info(app, info, true, true);
         let a = app.borrow();
-        if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
-            ab.set_sensitive(auto_btn_sensitive);
+        if let Some(views) = shell::current_views() {
+            views.edit.auto_btn.set_sensitive(auto_btn_sensitive);
         }
         refresh_edit_set_bar(&a);
     }
@@ -1120,9 +1096,7 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
     let (sem_box_opt, cap, edit_open, ctx) = {
         let a = app.borrow();
         (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.scene_semaphore_box.clone()),
+            shell::current_views().map(|v| v.transport.scene_semaphore_box.clone()),
             a.active_scene_capacity(),
             a.dropdowns.is_open(OverlayId::Edit),
             a.kit_ctx(),
@@ -1236,26 +1210,21 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
         let card_w = a.card_width.clamp(prefs::MIN_CARD_W, prefs::MAX_CARD_W);
         let card_h = a.card_height.clamp(prefs::MIN_CARD_H, prefs::MAX_CARD_H);
         a.size = (card_w, card_h);
+        let v = shell::current_views();
         (
             a.win.clone(),
-            a.shell.as_ref().map(|_s| _s.tabs.scroll.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.drawer.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.loaded_box.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.drawer.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.takes_scroll.clone()),
+            v.as_ref().map(|s| s.tabs.scroll.clone()),
+            v.as_ref().map(|s| s.tabs.drawer.clone()),
+            v.as_ref().map(|s| s.tabs.loaded_box.clone()),
+            v.as_ref().map(|s| s.recording.drawer.clone()),
+            v.as_ref().map(|s| s.recording.takes_scroll.clone()),
             card_w,
             card_h,
             a.dropdowns.is_tabs_open(),
             a.rec_open(),
-            a.shell.as_ref().map(|_s| _s.transport.timeline.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| &_s.tabs.canvas)
-                .map(|t| t.widget()),
-            a.shell
-                .as_ref()
-                .map(|_s| &_s.recording.tab_canvas)
-                .map(|t| t.widget()),
+            v.as_ref().map(|s| s.transport.timeline.clone()),
+            v.as_ref().map(|s| s.tabs.canvas.widget()),
+            v.as_ref().map(|s| s.recording.tab_canvas.widget()),
         )
     };
     if let Some(rd) = rd_opt {
@@ -1281,32 +1250,24 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
     let is_compact = card_w < COMPACT_WIDTH_THRESHOLD;
     let mut close_overflow = false;
     {
-        let mut a = app.borrow_mut();
-        if let Some(ref mut _s) = a.shell {
-            _s.header.compact_mode = is_compact;
+        let a = app.borrow_mut();
+        if let Some(views) = shell::current_views() {
             shell::set_compact_mode(is_compact);
-            for btn in _s.transport.mix.mode_btns.values() {
+            for btn in views.transport.mix.mode_btns.values() {
                 kit::set_state(btn, kit::UiState::Compact, is_compact);
             }
-        }
-        if let Some(b) = a.shell.as_ref().map(|_s| &_s.transport.metro.btn) {
-            b.set_visible(!is_compact);
-        }
-        if let Some(b) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.btn) {
-            b.set_visible(!is_compact);
-        }
-        if let Some(b) = a.shell.as_ref().map(|_s| &_s.transport.edit_btn) {
-            b.set_visible(!is_compact);
-        }
-        if let Some(b) = a.shell.as_ref().map(|_s| &_s.header.overflow.btn) {
-            b.set_visible(is_compact);
+            views.transport.metro.btn.set_visible(!is_compact);
+            views.tuner.btn.set_visible(!is_compact);
+            views.transport.edit_btn.set_visible(!is_compact);
+            views.header.overflow.btn.set_visible(is_compact);
         }
         if !is_compact && a.dropdowns.is_open(OverlayId::CompactOverflow) {
             close_overflow = true;
         }
         refresh_tab_toolbar_btn_visibility(&a);
         refresh_rec_layout(&a);
-        if let Some(card) = a.shell.as_ref().map(|_s| &_s.header.player_card) {
+        if let Some(views) = shell::current_views() {
+            let card = &views.header.player_card;
             let expanded = tabs_open || rec_open;
             kit::set_state(card, kit::UiState::TabsCollapsed, !expanded);
             card.set_vexpand(expanded);
@@ -1321,8 +1282,8 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             }
         }
         position_playlist_queue_popover(&a);
-        if let Some(host) = a.shell.as_ref().map(|_s| &_s.header.sheet_host) {
-            host.recompute_bounds(card_w, card_h);
+        if let Some(views) = shell::current_views() {
+            views.header.sheet_host.recompute_bounds(card_w, card_h);
         }
     }
     if close_overflow {
@@ -1440,11 +1401,9 @@ fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
 
 fn refresh_app_settings_btn(a: &App) {
     let pinned = a.dropdowns.is_pinned(OverlayId::AppSettings);
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.app_settings_btn) {
-        kit::set_state(btn, kit::UiState::Open, pinned);
-    }
-    if let Some(icon) = a.shell.as_ref().map(|_s| &_s.header.app_settings_icon) {
-        icon.queue_draw();
+    if let Some(views) = shell::current_views() {
+        kit::set_state(&views.header.app_settings_btn, kit::UiState::Open, pinned);
+        views.header.app_settings_icon.queue_draw();
     }
 }
 
@@ -1479,9 +1438,10 @@ fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
 }
 
 fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
-    let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) else {
+    let Some(views) = shell::current_views() else {
         return;
     };
+    let tc = &views.tabs.canvas;
     if !a.dropdowns.is_tabs_open() || !a.tabs_session.has_score() {
         return;
     }
@@ -1513,10 +1473,7 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             return;
         }
         a.anim_active = true;
-        a.shell
-            .as_ref()
-            .map(|_s| &_s.tabs.canvas)
-            .map(|tc| tc.widget())
+        shell::current_views().map(|v| v.tabs.canvas.widget())
     };
     if let Some(widget) = tc_opt {
         let app_c = app.clone();
@@ -1552,8 +1509,8 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
             };
             let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
-            if let Some(tc) = a.shell.as_ref().map(|_s| &_s.tabs.canvas) {
-                tc.set_state(pos);
+            if let Some(views) = shell::current_views() {
+                views.tabs.canvas.set_state(pos);
             }
             ControlFlow::Continue
         });
@@ -1561,12 +1518,12 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
 }
 
 fn update_hover_pill(a: &App) {
-    let Some(ref s) = a.shell else {
+    let Some(views) = shell::current_views() else {
         return;
     };
-    let lbl = &s.transport.tl_hover_lbl;
-    let tl = &s.transport.timeline;
-    let ov = &s.header.player_overlay;
+    let lbl = &views.transport.tl_hover_lbl;
+    let tl = &views.transport.timeline;
+    let ov = &views.header.player_overlay;
     let tl_w = tl.width() as f64;
     let Some(hx) = a.hover_x else {
         if lbl.is_visible() {
@@ -1626,11 +1583,9 @@ fn update_hover_pill(a: &App) {
 
 fn refresh_mix_btn(a: &App) {
     let active = a.dropdowns.is_pinned(OverlayId::AudioMix);
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.transport.mix.btn) {
-        kit::set_state(btn, kit::UiState::Active, active);
-    }
-    if let Some(ic) = a.shell.as_ref().map(|_s| &_s.transport.mix.icon) {
-        ic.queue_draw();
+    if let Some(views) = shell::current_views() {
+        kit::set_state(&views.transport.mix.btn, kit::UiState::Active, active);
+        views.transport.mix.icon.queue_draw();
     }
 }
 
@@ -1643,50 +1598,36 @@ fn refresh_player_widgets(a: &App) {
     } else {
         song.duration
     };
-    if let Some(pb) = a.shell.as_ref().map(|_s| &_s.transport.play_btn) {
-        kit::set_state(pb, kit::UiState::Active, a.pb().playing);
-    }
-    if let Some(pi) = a.shell.as_ref().map(|_s| &_s.transport.play_icon) {
-        pi.queue_draw();
-    }
-    for (mk, btn) in a
-        .shell
-        .as_ref()
-        .into_iter()
-        .flat_map(|_s| _s.transport.mix.mode_btns.iter())
-    {
-        btn.set_sensitive(song.tracks.contains_key(mk));
-        kit::set_state(btn, kit::UiState::Active, &a.pb().mix_mode == mk);
-    }
-    for ic in a
-        .shell
-        .as_ref()
-        .into_iter()
-        .flat_map(|_s| _s.transport.mix.mode_icons.values())
-    {
-        ic.queue_draw();
+    if let Some(views) = shell::current_views() {
+        kit::set_state(
+            &views.transport.play_btn,
+            kit::UiState::Active,
+            a.pb().playing,
+        );
+        views.transport.play_icon.queue_draw();
+        for (mk, btn) in &views.transport.mix.mode_btns {
+            btn.set_sensitive(song.tracks.contains_key(mk));
+            kit::set_state(btn, kit::UiState::Active, &a.pb().mix_mode == mk);
+        }
+        for ic in views.transport.mix.mode_icons.values() {
+            ic.queue_draw();
+        }
     }
     refresh_mix_btn(a);
     let auto_on = a.setup_session.auto_switch();
-    if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
+    if let Some(views) = shell::current_views() {
+        let ab = &views.edit.auto_btn;
         ab.set_sensitive(!a.setup_session.markers().is_empty());
         kit::set_state(ab, kit::UiState::Muted, !preset_connected_for_auto(a));
         kit::set_state(ab, kit::UiState::Active, auto_on);
-    }
-    if let Some(ai) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_icon) {
-        ai.set_active(auto_on);
-    }
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
-        kit::set_button_label(btn, &song.title);
-    }
-    if let Some(tc) = a.shell.as_ref().map(|_s| &_s.transport.time_cur) {
-        tc.set_text(&fmt_time(a.display_pos()));
-    }
-    if let Some(tt) = a.shell.as_ref().map(|_s| &_s.transport.time_tot) {
-        tt.set_text(&fmt_time(dur));
-    }
-    if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
-        tl.queue_draw();
+        views.edit.auto_icon.set_active(auto_on);
+        kit::set_button_label(&views.header.songs_btn, &song.title);
+        views
+            .transport
+            .time_cur
+            .set_text(&fmt_time(a.display_pos()));
+        views.transport.time_tot.set_text(&fmt_time(dur));
+        views.transport.timeline.queue_draw();
     }
     update_hover_pill(a);
     if !(a.pb().playing && a.anim_active) {
@@ -1703,9 +1644,10 @@ fn position_card_popup(
     anchor: &Button,
     extra_h: i32,
 ) {
-    let Some(ov) = a.shell.as_ref().map(|_s| &_s.header.card_overlay) else {
+    let Some(views) = shell::current_views() else {
         return;
     };
+    let ov = &views.header.card_overlay;
     let top_y = anchor
         .compute_point(ov, &Point::new(0.0, anchor.height() as f32))
         .map(|pt| (pt.y() as f64 + 4.0).round() as i32)
@@ -1785,8 +1727,11 @@ fn render_song_info(
             }
             a.setup_session.replace_active_song(song);
             refresh_edit_set_bar(&a);
-            if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
-                ab.set_sensitive(!a.setup_session.markers().is_empty());
+            if let Some(views) = shell::current_views() {
+                views
+                    .edit
+                    .auto_btn
+                    .set_sensitive(!a.setup_session.markers().is_empty());
             }
             let prev_tab_sig = a.tabs_session.view_sig().map(|s| s.to_string());
             let had_tab_score = a.tabs_session.has_score();
@@ -2178,8 +2123,6 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
 
     {
         let mut a = app.borrow_mut();
-        a.licks.hub_btn = Some(practice_hub_btn.clone());
-        a.licks.hub_drawer = Some(practice_hub_drawer.clone());
         {
             let mut lw = shell_widgets.licks.borrow_mut();
             lw.hub_btn = Some(practice_hub_btn);
@@ -2215,7 +2158,6 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
             widgets: shell_widgets,
         });
         shell::install_ui_shell(ui_shell);
-        a.shell = Some(views);
     }
 
     for &dd in OverlayId::TOOLBAR_POPOVERS {
