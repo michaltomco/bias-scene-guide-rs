@@ -2865,7 +2865,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn mk_loop(num: i32, target_scene: i32, name: &str) -> rec_store::RecordingLoop {
@@ -3234,14 +3234,15 @@ mod tests {
         }
     }
 
-    fn pump_gtk() {
+    pub(in crate::ui) fn pump_gtk() {
         let ctx = glib::MainContext::default();
         while ctx.iteration(false) {}
     }
 
-    #[test]
-    fn test_recording_mode_reentrancy_and_ui_boundary() {
-        crate::tab_view::tests::with_gtk_thread(|| {
+    pub(in crate::ui) fn with_test_rec_app(
+        f: impl FnOnce(Rc<RefCell<App>>, &std::path::Path) + Send + 'static,
+    ) {
+        crate::tab_view::tests::with_gtk_thread(move || {
             let tmp = std::env::temp_dir().join(format!(
                 "maple-rec-ui-test-{}-{}",
                 std::process::id(),
@@ -3252,7 +3253,15 @@ mod tests {
             ));
             std::fs::create_dir_all(&tmp).expect("mkdir tmp");
             let app = build_test_rec_app(&tmp);
-            let (_rec_dir, t1_id, t2_id) = seed_test_rec_song(&app, &tmp);
+            f(app, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+        });
+    }
+
+    #[test]
+    fn test_recording_mode_reentrancy_and_ui_boundary() {
+        with_test_rec_app(|app, tmp| {
+            let (_rec_dir, t1_id, t2_id) = seed_test_rec_song(&app, tmp);
 
             let reentrant_hits = Rc::new(Cell::new(0usize));
             {
@@ -3379,8 +3388,6 @@ mod tests {
             set_rec_open(&app, false);
             pump_gtk();
             assert!(!app.borrow().rec_open());
-
-            let _ = std::fs::remove_dir_all(&tmp);
         });
     }
 }

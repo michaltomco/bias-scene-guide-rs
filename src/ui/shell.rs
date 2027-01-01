@@ -424,6 +424,7 @@ pub(super) struct UiRuntime {
     pub(super) omarchy_debounce: Option<SourceId>,
     pub(super) dropdown_hover_timers: [Option<SourceId>; OverlayId::COUNT],
     pub(super) count_in_timer: Option<SourceId>,
+    pub(super) playback: super::PlaybackQueue,
     pub(super) tick_id: Option<SourceId>,
     pub(super) recall_toast_timer: Option<SourceId>,
     /// Shared widget slots initialized before `build_shell` finishes and moved onto `UiShell`.
@@ -445,6 +446,7 @@ impl UiRuntime {
             omarchy_debounce: None,
             dropdown_hover_timers: std::array::from_fn(|_| None),
             count_in_timer: None,
+            playback: super::PlaybackQueue::default(),
             tick_id: None,
             recall_toast_timer: None,
             widgets: Rc::new(ShellWidgets::default()),
