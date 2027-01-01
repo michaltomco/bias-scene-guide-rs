@@ -18,6 +18,7 @@ from .rust_checks import (
     check_outer_clippy_allows,
     check_pure_domain_modules,
     check_spawn_parent_death,
+    check_ui_refcell_borrow_across_handle,
 )
 from .ui_checks import (
     check_banned_unicode_ui_glyphs,
@@ -42,6 +43,7 @@ def run_all_checks(repo_root: pathlib.Path) -> list[str]:
     check_spawn_parent_death(root, errors)
     check_cfg_unix_dead_code(root, errors)
     check_cfg_unix_test_helpers(root, errors)
+    check_ui_refcell_borrow_across_handle(root, errors)
     check_doc_pointers(root, errors)
     check_css_color_purity(root, errors)
     check_banned_unicode_ui_glyphs(root, errors)
