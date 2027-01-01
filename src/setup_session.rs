@@ -197,6 +197,7 @@ pub struct SetupSession {
     last_preset_bass_uuid: String,
     last_preset_guitar_uuid: String,
     lick_mode: LickModeState,
+    rec_dry_monitor_active: bool,
 }
 
 impl Default for SetupSession {
@@ -262,6 +263,7 @@ impl SetupSession {
             last_preset_bass_uuid: String::new(),
             last_preset_guitar_uuid: String::new(),
             lick_mode: LickModeState::default(),
+            rec_dry_monitor_active: false,
         }
     }
 
@@ -273,6 +275,49 @@ impl SetupSession {
     ) {
         self.last_preset_bass_uuid = bass_uuid.into();
         self.last_preset_guitar_uuid = guitar_uuid.into();
+    }
+
+    pub fn is_rec_dry_monitor_active(&self) -> bool {
+        self.rec_dry_monitor_active
+    }
+
+    /// Temporarily switch BIAS FX 2 to the Plain Dry DI preset for Recording Session
+    /// monitoring without mutating `active_setup` or `active_scene`.
+    pub fn enter_rec_dry_monitor(
+        &mut self,
+        all_presets: &[PresetInfo],
+        has_pc: impl Fn(&str) -> bool,
+    ) -> Option<SwitchTarget> {
+        let preset = crate::bias_library::find_plain_dry_preset(all_presets)?;
+        if !has_pc(&preset.uuid) {
+            self.rec_dry_monitor_active = false;
+            return None;
+        }
+        self.rec_dry_monitor_active = true;
+        Some(SwitchTarget {
+            preset_uuid: preset.uuid.clone(),
+            local_scene: Some(1),
+        })
+    }
+
+    /// Restore the active Song's Preset & Scene when leaving Plain Dry DI monitoring.
+    pub fn exit_rec_dry_monitor(
+        &mut self,
+        restore_scene_override: Option<i32>,
+    ) -> Option<SwitchTarget> {
+        if !self.rec_dry_monitor_active {
+            return None;
+        }
+        self.rec_dry_monitor_active = false;
+        if matches!(self.active_setup, ActiveSetup::NoPreset) {
+            return None;
+        }
+        let sc = restore_scene_override.unwrap_or_else(|| self.active_scene.unwrap_or(1));
+        self.resolve_scene_target(sc)
+    }
+
+    pub fn clear_rec_dry_monitor(&mut self) {
+        self.rec_dry_monitor_active = false;
     }
 
     pub fn last_preset_bass_uuid(&self) -> &str {
@@ -325,7 +370,6 @@ impl SetupSession {
         }
     }
 
-    #[cfg(test)]
     pub fn in_lick_mode(&self) -> bool {
         self.lick_mode.active
     }
@@ -3121,5 +3165,99 @@ mod tests {
         let _ = fx.catalog.update_tabs_offset("pneuma", 1.25).unwrap();
         assert!(session.refresh_active_song_tabs(&fx.catalog));
         assert!((session.song().unwrap().tabs.offset - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rec_dry_monitor_enter_exit_preserves_setup_and_handles_missing() {
+        let mut fx = TempFixture::new("rec_dry_mon");
+        fx.presets.push(PresetInfo {
+            name: "Plain Dry DI".into(),
+            uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+            bank: "AI Bass".into(),
+        });
+
+        let mut session = SetupSession::new(true);
+        let _ = session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug: "schism",
+                target: ActivationTarget::StandalonePresetByUuid("u_schism_bass".into()),
+                skip_if_same_song: false,
+                persist_prefs: false,
+            },
+            |_| 1,
+        );
+        let _ = session.select_scene_manual(3);
+        let before_setup = session.active_setup().clone();
+        let before_scene = session.active_scene();
+
+        // Missing PC mapping leaves monitor inactive.
+        assert!(
+            session
+                .enter_rec_dry_monitor(&fx.presets, |_| false)
+                .is_none()
+        );
+        assert!(!session.is_rec_dry_monitor_active());
+
+        // Entering with mapped Plain Dry DI switches to Scene 1 without mutating setup/scene.
+        let enter_target = session.enter_rec_dry_monitor(&fx.presets, |_| true);
+        assert_eq!(
+            enter_target,
+            Some(SwitchTarget {
+                preset_uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                local_scene: Some(1),
+            })
+        );
+        assert!(session.is_rec_dry_monitor_active());
+        assert_eq!(*session.active_setup(), before_setup);
+        assert_eq!(session.active_scene(), before_scene);
+
+        // Exiting restores original preset & scene.
+        let exit_target = session.exit_rec_dry_monitor(None);
+        assert_eq!(
+            exit_target
+                .as_ref()
+                .map(|t| (t.preset_uuid.as_str(), t.local_scene)),
+            Some(("u_schism_bass", Some(3)))
+        );
+        assert!(!session.is_rec_dry_monitor_active());
+
+        // Second exit is a no-op.
+        assert!(session.exit_rec_dry_monitor(None).is_none());
+
+        // Override scene works when exiting.
+        assert!(
+            session
+                .enter_rec_dry_monitor(&fx.presets, |_| true)
+                .is_some()
+        );
+        let exit_override = session.exit_rec_dry_monitor(Some(2));
+        assert_eq!(
+            exit_override
+                .as_ref()
+                .map(|t| (t.preset_uuid.as_str(), t.local_scene)),
+            Some(("u_schism_bass", Some(2)))
+        );
+
+        // Missing preset returns None.
+        let no_dry: Vec<PresetInfo> = fx
+            .presets
+            .iter()
+            .filter(|p| p.uuid != crate::bias_library::PLAIN_DRY_PRESET_UUID)
+            .cloned()
+            .collect();
+        assert!(session.enter_rec_dry_monitor(&no_dry, |_| true).is_none());
+        assert!(!session.is_rec_dry_monitor_active());
+
+        // NoPreset still enters Plain Dry DI, and exits with None.
+        let _ = activate_none(&mut session, &fx, "schism");
+        assert!(
+            session
+                .enter_rec_dry_monitor(&fx.presets, |_| true)
+                .is_some()
+        );
+        assert!(session.exit_rec_dry_monitor(None).is_none());
+        assert!(!session.is_rec_dry_monitor_active());
     }
 }

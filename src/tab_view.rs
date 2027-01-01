@@ -31,8 +31,83 @@ const STRING_SPACING: f64 = 15.0;
 const PERC_LINES: usize = 3;
 const PERC_SPACING: f64 = 18.0;
 const MIN_MEASURE_W: f64 = 148.0;
+const MIN_NOTE_GAP_PX: f64 = 1.5;
 const LOOP_TOL: f64 = 0.02;
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+
+#[derive(Clone, Debug, PartialEq)]
+struct BeatSpan {
+    nx: f64,
+    half_box: f64,
+    string_mask: u64,
+}
+
+fn group_overlapping_beats(spans: &[BeatSpan]) -> Vec<std::ops::Range<usize>> {
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, sp) in spans.iter().enumerate() {
+        if let Some(last) = groups.last_mut() {
+            let prev = &spans[last.end - 1];
+            let shares_string = (prev.string_mask & sp.string_mask) != 0;
+            let collides = sp.nx - sp.half_box < prev.nx + prev.half_box + MIN_NOTE_GAP_PX;
+            if shares_string && collides {
+                last.end = i + 1;
+                continue;
+            }
+        }
+        groups.push(i..i + 1);
+    }
+    groups
+}
+
+/// Safe left-to-right HOPO slur endpoints guaranteeing `sx < ex` so close notes
+/// never invert into a backward Bezier loop.
+fn hopo_arc_endpoints(
+    prev_x: f64,
+    prev_half_w: f64,
+    curr_x: f64,
+    curr_half_w: f64,
+) -> Option<(f64, f64)> {
+    if curr_x <= prev_x + 1.0 {
+        return None;
+    }
+    let sx = prev_x + (prev_half_w * 0.7).min(4.5);
+    let ex = curr_x - (curr_half_w * 0.7).min(4.5);
+    if ex - sx >= 3.0 {
+        Some((sx, ex))
+    } else {
+        let mid = (prev_x + curr_x) * 0.5;
+        let half = ((curr_x - prev_x) * 0.35).max(1.5);
+        Some((mid - half, mid + half))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CalloutTokenColor {
+    Normal,
+    Dim,
+    OutOfRange,
+    OctaveFolded,
+    DegradedBend,
+}
+
+#[derive(Clone, Debug)]
+struct CalloutToken {
+    label: String,
+    color_kind: CalloutTokenColor,
+    hopo_from_prev: bool,
+    start_frac: f64,
+    end_frac: f64,
+    tx: f64,
+    tw: f64,
+}
+
+#[derive(Clone, Debug)]
+struct RowCallout {
+    visual_idx: usize,
+    pill_y: f64,
+    pill_h: f64,
+    tokens: Vec<CalloutToken>,
+}
 
 pub use crate::tabs_session::BeatPick;
 
@@ -122,6 +197,7 @@ struct CachedRow {
     sig: RowSig,
     bg: ImageSurface,
     notes: ImageSurface,
+    callouts: Vec<RowCallout>,
 }
 
 struct TabCanvasInner {
@@ -582,7 +658,8 @@ fn draw_row_static(
     loops: RowLoopView<'_>,
     transpose: i32,
     retune_active: bool,
-) {
+    row_canvas_w: f64,
+) -> Vec<RowCallout> {
     let first = &row[0];
     if is_fretted {
         let labels = if retune_active {
@@ -651,6 +728,9 @@ fn draw_row_static(
             );
         }
     }
+
+    let mut callouts: Vec<RowCallout> = Vec::new();
+    let mut row_pill_right_x = PAD_X + TUNING_GUTTER;
 
     for (idx_in_row, cell) in row.iter().enumerate() {
         let m = &part.measures[cell.measure_idx];
@@ -929,14 +1009,26 @@ fn draw_row_static(
             } else {
                 3.0
             };
-        let mut prev_note_pos: HashMap<usize, f64> = HashMap::new();
+        let mut prev_note_pos: HashMap<usize, (f64, f64)> = HashMap::new();
+        let fg_cr = notes_cr.unwrap_or(cr);
+        let fg_layout = notes_layout.unwrap_or(layout);
 
+        struct PreparedBeat<'a> {
+            start_frac: f64,
+            bx: f64,
+            nx: f64,
+            notes: Vec<(usize, f64, String, &'a crate::gp_parser::TabNote)>,
+        }
+
+        let mut prepared_beats: Vec<PreparedBeat<'_>> = Vec::new();
+        let mut spans: Vec<BeatSpan> = Vec::new();
         for bt in &m.beats {
             if bt.rest || bt.notes.is_empty() {
                 continue;
             }
             let bx = beat_x(unroll, cell, bt.start_frac, nxt);
             let mut prepared = Vec::with_capacity(bt.notes.len());
+            let mut string_mask = 0u64;
             for n in &bt.notes {
                 let (s_idx, txt) = if is_fretted {
                     let si = n.string.min(line_count.saturating_sub(1));
@@ -963,6 +1055,9 @@ fn draw_row_static(
                     };
                     (si, t)
                 };
+                if s_idx < 64 {
+                    string_mask |= 1u64 << s_idx;
+                }
                 let ny = cell.staff_y + s_idx as f64 * spacing;
                 prepared.push((s_idx, ny, txt, n));
             }
@@ -980,164 +1075,399 @@ fn draw_row_static(
             } else {
                 bx.clamp(inner_l + half_box, inner_r - half_box)
             };
-            let fg_cr = notes_cr.unwrap_or(cr);
-            let fg_layout = notes_layout.unwrap_or(layout);
-            for (s_idx, ny, txt, n) in prepared {
-                let col = if n.tied || n.ghost {
-                    pal.tab_note_dim
-                } else {
-                    pal.tab_fret_fg
-                };
-                let (tw_n, th_n) = draw_fret_note(
-                    cr,
-                    fg_cr,
-                    fg_layout,
-                    &txt,
-                    &fonts.fret,
-                    nx,
-                    ny,
-                    col,
-                    note_bg,
-                    pal.tab_bg,
-                    1.5,
-                );
-                let half_n = tw_n as f64 / 2.0;
-                if is_fretted {
-                    match n.retune_status {
-                        RetuneNoteStatus::Normal => {}
-                        RetuneNoteStatus::OutOfRange => {
-                            let pw = (tw_n as f64 + 6.0).max(14.0);
-                            let ph = (th_n as f64 + 1.0).max(13.0);
-                            let px0 = nx - pw * 0.5;
-                            let py0 = ny - ph * 0.5;
-                            draw_rounded_rect(fg_cr, px0, py0, pw, ph, 4.0);
-                            cairo_set_color(fg_cr, pal.sem_red, 0.18);
-                            let _ = fg_cr.fill_preserve();
-                            cairo_set_color(fg_cr, pal.sem_red, 0.95);
+            spans.push(BeatSpan {
+                nx,
+                half_box,
+                string_mask,
+            });
+            prepared_beats.push(PreparedBeat {
+                start_frac: bt.start_frac,
+                bx,
+                nx,
+                notes: prepared,
+            });
+        }
+
+        let groups = group_overlapping_beats(&spans);
+        for grp in groups {
+            if grp.len() == 1 {
+                let pb = &prepared_beats[grp.start];
+                let nx = pb.nx;
+                for (s_idx, ny, txt, n) in &pb.notes {
+                    let s_idx = *s_idx;
+                    let ny = *ny;
+                    let col = if n.tied || n.ghost {
+                        pal.tab_note_dim
+                    } else {
+                        pal.tab_fret_fg
+                    };
+                    let (tw_n, th_n) = draw_fret_note(
+                        cr,
+                        fg_cr,
+                        fg_layout,
+                        txt,
+                        &fonts.fret,
+                        nx,
+                        ny,
+                        col,
+                        note_bg,
+                        pal.tab_bg,
+                        1.5,
+                    );
+                    let half_n = tw_n as f64 / 2.0;
+                    if is_fretted {
+                        match n.retune_status {
+                            RetuneNoteStatus::Normal => {}
+                            RetuneNoteStatus::OutOfRange => {
+                                let pw = (tw_n as f64 + 6.0).max(14.0);
+                                let ph = (th_n as f64 + 1.0).max(13.0);
+                                let px0 = nx - pw * 0.5;
+                                let py0 = ny - ph * 0.5;
+                                draw_rounded_rect(fg_cr, px0, py0, pw, ph, 4.0);
+                                cairo_set_color(fg_cr, pal.sem_red, 0.18);
+                                let _ = fg_cr.fill_preserve();
+                                cairo_set_color(fg_cr, pal.sem_red, 0.95);
+                                fg_cr.set_line_width(1.1);
+                                let _ = fg_cr.stroke();
+                                draw_text(
+                                    fg_cr,
+                                    fg_layout,
+                                    "!",
+                                    &fonts.tech,
+                                    nx + pw * 0.5 + 1.0,
+                                    ny - 4.0,
+                                    pal.sem_red,
+                                    1.0,
+                                    0,
+                                    None,
+                                    0.0,
+                                );
+                            }
+                            RetuneNoteStatus::OctaveFolded(oct) => {
+                                let lav = pal.scenes[6];
+                                let pw = (tw_n as f64 + 6.0).max(14.0);
+                                let ph = (th_n as f64 + 1.0).max(13.0);
+                                let px0 = nx - pw * 0.5;
+                                let py0 = ny - ph * 0.5;
+                                draw_rounded_rect(fg_cr, px0, py0, pw, ph, 4.0);
+                                cairo_set_color(fg_cr, lav, 0.16);
+                                let _ = fg_cr.fill_preserve();
+                                cairo_set_color(fg_cr, lav, 0.95);
+                                fg_cr.set_line_width(1.1);
+                                let _ = fg_cr.stroke();
+                                let tag = if oct >= 0 {
+                                    format!("+{}", oct * 8)
+                                } else {
+                                    format!("{}", oct * 8)
+                                };
+                                draw_text(
+                                    fg_cr,
+                                    fg_layout,
+                                    &tag,
+                                    &fonts.tech,
+                                    nx + pw * 0.5 + 1.0,
+                                    ny - 4.5,
+                                    lav,
+                                    1.0,
+                                    0,
+                                    None,
+                                    0.0,
+                                );
+                            }
+                            RetuneNoteStatus::DegradedBend => {
+                                let coral = pal.scenes[1];
+                                let uy = ny + th_n as f64 * 0.42;
+                                cairo_set_color(fg_cr, coral, 0.95);
+                                fg_cr.set_line_width(1.4);
+                                fg_cr.set_dash(&[2.5, 2.0], 0.0);
+                                fg_cr.move_to(nx - half_n - 2.0, uy);
+                                fg_cr.line_to(nx + half_n + 2.0, uy);
+                                let _ = fg_cr.stroke();
+                                fg_cr.set_dash(&[], 0.0);
+                                draw_text(
+                                    fg_cr,
+                                    fg_layout,
+                                    "b!",
+                                    &fonts.tech,
+                                    nx + half_n + 2.0,
+                                    ny - 4.5,
+                                    coral,
+                                    1.0,
+                                    0,
+                                    None,
+                                    0.0,
+                                );
+                            }
+                        }
+                        if !n.hopo.is_empty()
+                            && let Some(&(px, phw)) = prev_note_pos.get(&s_idx)
+                            && let Some((sx, ex)) = hopo_arc_endpoints(px, phw, nx, half_n)
+                        {
+                            let mid_x = (sx + ex) * 0.5;
+                            cairo_set_color(fg_cr, pal.accent, 0.8);
                             fg_cr.set_line_width(1.1);
+                            fg_cr.move_to(sx, ny - 6.0);
+                            fg_cr.curve_to(mid_x, ny - 11.5, mid_x, ny - 11.5, ex, ny - 6.0);
                             let _ = fg_cr.stroke();
-                            draw_text(
-                                fg_cr,
-                                fg_layout,
-                                "!",
-                                &fonts.tech,
-                                nx + pw * 0.5 + 1.0,
-                                ny - 4.0,
-                                pal.sem_red,
-                                1.0,
-                                0,
-                                None,
-                                0.0,
-                            );
                         }
-                        RetuneNoteStatus::OctaveFolded(oct) => {
-                            let lav = pal.scenes[6];
-                            let pw = (tw_n as f64 + 6.0).max(14.0);
-                            let ph = (th_n as f64 + 1.0).max(13.0);
-                            let px0 = nx - pw * 0.5;
-                            let py0 = ny - ph * 0.5;
-                            draw_rounded_rect(fg_cr, px0, py0, pw, ph, 4.0);
-                            cairo_set_color(fg_cr, lav, 0.16);
-                            let _ = fg_cr.fill_preserve();
-                            cairo_set_color(fg_cr, lav, 0.95);
+                        if n.slide && nx + half_n + 2.5 < inner_r {
+                            cairo_set_color(fg_cr, pal.tab_tech, 1.0);
                             fg_cr.set_line_width(1.1);
+                            fg_cr.move_to(nx + half_n + 1.5, ny + 3.0);
+                            fg_cr.line_to((nx + half_n + 7.0).min(inner_r - 1.0), ny - 3.0);
                             let _ = fg_cr.stroke();
-                            let tag = if oct >= 0 {
-                                format!("+{}", oct * 8)
-                            } else {
-                                format!("{}", oct * 8)
-                            };
+                        }
+                        if n.vibrato && nx + half_n + 4.5 < inner_r {
                             draw_text(
                                 fg_cr,
                                 fg_layout,
-                                &tag,
+                                "~",
                                 &fonts.tech,
-                                nx + pw * 0.5 + 1.0,
-                                ny - 4.5,
-                                lav,
+                                nx + half_n + 1.5,
+                                ny - 5.0,
+                                pal.tab_tech,
                                 1.0,
                                 0,
                                 None,
                                 0.0,
                             );
                         }
-                        RetuneNoteStatus::DegradedBend => {
-                            let coral = pal.scenes[1];
-                            let uy = ny + th_n as f64 * 0.42;
-                            cairo_set_color(fg_cr, coral, 0.95);
-                            fg_cr.set_line_width(1.4);
-                            fg_cr.set_dash(&[2.5, 2.0], 0.0);
-                            fg_cr.move_to(nx - half_n - 2.0, uy);
-                            fg_cr.line_to(nx + half_n + 2.0, uy);
-                            let _ = fg_cr.stroke();
-                            fg_cr.set_dash(&[], 0.0);
+                        if n.bend
+                            && n.retune_status != RetuneNoteStatus::DegradedBend
+                            && nx + half_n + 4.5 < inner_r
+                        {
                             draw_text(
                                 fg_cr,
                                 fg_layout,
-                                "b!",
+                                "b",
                                 &fonts.tech,
-                                nx + half_n + 2.0,
+                                nx + half_n + 1.5,
                                 ny - 4.5,
-                                coral,
+                                pal.accent,
                                 1.0,
                                 0,
                                 None,
                                 0.0,
                             );
                         }
+                        prev_note_pos.insert(s_idx, (nx, half_n));
                     }
-                    if !n.hopo.is_empty()
-                        && let Some(&px) = prev_note_pos.get(&s_idx)
-                    {
-                        let mid_x = (px + nx) / 2.0;
-                        cairo_set_color(fg_cr, pal.accent, 0.8);
-                        fg_cr.set_line_width(1.1);
-                        fg_cr.move_to(px + 4.5, ny - 6.0);
-                        fg_cr.curve_to(mid_x, ny - 11.5, mid_x, ny - 11.5, nx - 4.5, ny - 6.0);
-                        let _ = fg_cr.stroke();
-                    }
-                    if n.slide && nx + half_n + 2.5 < inner_r {
-                        cairo_set_color(fg_cr, pal.tab_tech, 1.0);
-                        fg_cr.set_line_width(1.1);
-                        fg_cr.move_to(nx + half_n + 1.5, ny + 3.0);
-                        fg_cr.line_to((nx + half_n + 7.0).min(inner_r - 1.0), ny - 3.0);
-                        let _ = fg_cr.stroke();
-                    }
-                    if n.vibrato && nx + half_n + 4.5 < inner_r {
-                        draw_text(
-                            fg_cr,
-                            fg_layout,
-                            "~",
-                            &fonts.tech,
-                            nx + half_n + 1.5,
-                            ny - 5.0,
-                            pal.tab_tech,
-                            1.0,
-                            0,
-                            None,
-                            0.0,
-                        );
-                    }
-                    if n.bend
-                        && n.retune_status != RetuneNoteStatus::DegradedBend
-                        && nx + half_n + 4.5 < inner_r
-                    {
-                        draw_text(
-                            fg_cr,
-                            fg_layout,
-                            "b",
-                            &fonts.tech,
-                            nx + half_n + 1.5,
-                            ny - 4.5,
-                            pal.accent,
-                            1.0,
-                            0,
-                            None,
-                            0.0,
-                        );
-                    }
-                    prev_note_pos.insert(s_idx, nx);
                 }
+            } else {
+                // Variant C: Strict time grid on-string anchor ticks + elevated inline breakout pill.
+                let cluster = &prepared_beats[grp.clone()];
+                let clamp_lo = inner_l + 2.0;
+                let clamp_hi = (inner_r - 2.0).max(clamp_lo);
+                let mut x_min = f64::INFINITY;
+                let mut x_max = f64::NEG_INFINITY;
+                let mut cluster_strings: Vec<usize> = Vec::new();
+                for pb in cluster {
+                    let tx = pb.bx.clamp(clamp_lo, clamp_hi);
+                    x_min = x_min.min(tx);
+                    x_max = x_max.max(tx);
+                    for &(s_idx, _, _, _) in &pb.notes {
+                        if !cluster_strings.contains(&s_idx) {
+                            cluster_strings.push(s_idx);
+                        }
+                    }
+                }
+                cluster_strings.sort_unstable();
+                let x_mid = (x_min + x_max) * 0.5;
+                let span_w = (x_max - x_min + 4.0).max(8.0);
+                for &s_idx in &cluster_strings {
+                    let sy = cell.staff_y + s_idx as f64 * spacing;
+                    cairo_set_color(cr, pal.accent, 0.22);
+                    cr.rectangle(x_min - 2.0, sy - 4.0, span_w, 8.0);
+                    let _ = cr.fill();
+                }
+                cairo_set_color(fg_cr, pal.accent, 0.90);
+                fg_cr.set_line_width(1.2);
+                for pb in cluster {
+                    let tx = pb.bx.clamp(clamp_lo, clamp_hi);
+                    for &(s_idx, _, _, _) in &pb.notes {
+                        let sy = cell.staff_y + s_idx as f64 * spacing;
+                        fg_cr.move_to(tx, sy - 4.0);
+                        fg_cr.line_to(tx, sy + 4.0);
+                    }
+                }
+                let _ = fg_cr.stroke();
+
+                if is_fretted {
+                    for (s_idx, ny, _, n) in &cluster[0].notes {
+                        let ny = *ny;
+                        if !n.hopo.is_empty()
+                            && let Some(&(px, phw)) = prev_note_pos.get(s_idx)
+                            && let Some((sx, ex)) = hopo_arc_endpoints(px, phw, x_min, 2.0)
+                        {
+                            let mid_x = (sx + ex) * 0.5;
+                            cairo_set_color(fg_cr, pal.accent, 0.8);
+                            fg_cr.set_line_width(1.1);
+                            fg_cr.move_to(sx, ny - 6.0);
+                            fg_cr.curve_to(mid_x, ny - 11.5, mid_x, ny - 11.5, ex, ny - 6.0);
+                            let _ = fg_cr.stroke();
+                        }
+                    }
+                    for &s_idx in &cluster_strings {
+                        prev_note_pos.insert(s_idx, (x_max, 2.0));
+                    }
+                }
+
+                // Build callout tokens.
+                let mut tokens: Vec<CalloutToken> = Vec::with_capacity(cluster.len());
+                for (ci, pb) in cluster.iter().enumerate() {
+                    let label = if pb.notes.len() == 1 {
+                        let (_, _, ref txt, n) = pb.notes[0];
+                        let mut s = txt.clone();
+                        if is_fretted {
+                            if n.slide {
+                                s.push('/');
+                            }
+                            if n.bend && n.retune_status != RetuneNoteStatus::DegradedBend {
+                                s.push('b');
+                            }
+                            if n.vibrato {
+                                s.push('~');
+                            }
+                        }
+                        s
+                    } else {
+                        let mut ordered: Vec<(usize, &str)> = pb
+                            .notes
+                            .iter()
+                            .map(|(si, _, t, _)| (*si, t.as_str()))
+                            .collect();
+                        ordered.sort_by_key(|(si, _)| *si);
+                        ordered
+                            .into_iter()
+                            .map(|(_, t)| t)
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    };
+                    let color_kind = pb
+                        .notes
+                        .iter()
+                        .find_map(|(_, _, _, n)| match n.retune_status {
+                            RetuneNoteStatus::OutOfRange => Some(CalloutTokenColor::OutOfRange),
+                            RetuneNoteStatus::OctaveFolded(_) => {
+                                Some(CalloutTokenColor::OctaveFolded)
+                            }
+                            RetuneNoteStatus::DegradedBend => Some(CalloutTokenColor::DegradedBend),
+                            RetuneNoteStatus::Normal => None,
+                        })
+                        .unwrap_or_else(|| {
+                            if pb.notes.iter().all(|(_, _, _, n)| n.tied || n.ghost) {
+                                CalloutTokenColor::Dim
+                            } else {
+                                CalloutTokenColor::Normal
+                            }
+                        });
+                    let hopo_from_prev =
+                        ci > 0 && pb.notes.iter().any(|(_, _, _, n)| !n.hopo.is_empty());
+                    let end_frac = prepared_beats
+                        .get(grp.start + ci + 1)
+                        .map(|nb| nb.start_frac)
+                        .unwrap_or(1.0);
+                    let tw = measure_text(fg_layout, &label, &fonts.tuning).0 as f64;
+                    tokens.push(CalloutToken {
+                        label,
+                        color_kind,
+                        hopo_from_prev,
+                        start_frac: pb.start_frac,
+                        end_frac,
+                        tx: 0.0,
+                        tw,
+                    });
+                }
+
+                let mut content_w = 0.0;
+                for (ti, tk) in tokens.iter().enumerate() {
+                    if ti > 0 {
+                        content_w += if tk.hopo_from_prev { 10.0 } else { 7.0 };
+                    }
+                    content_w += tk.tw;
+                }
+                let pad_h = 6.0;
+                let pill_h = 16.0;
+                let pill_w = content_w + pad_h * 2.0;
+                let pill_y = cell.staff_y - 23.0;
+                let min_x = PAD_X + TUNING_GUTTER;
+                let max_x = (row_canvas_w - pill_w - 6.0).max(min_x);
+                let pill_x = (x_mid - pill_w * 0.5)
+                    .max(row_pill_right_x)
+                    .clamp(min_x, max_x);
+                row_pill_right_x = pill_x + pill_w + 4.0;
+
+                // Dashed hairline pointer from pill down to top string in cluster.
+                let anchor_x = x_mid.clamp(pill_x + 5.0, (pill_x + pill_w - 5.0).max(pill_x + 5.0));
+                let top_str_y =
+                    cell.staff_y + cluster_strings.first().copied().unwrap_or(0) as f64 * spacing;
+                cairo_set_color(fg_cr, pal.accent, 0.65);
+                fg_cr.set_line_width(1.0);
+                fg_cr.set_dash(&[2.0, 2.0], 0.0);
+                fg_cr.move_to(anchor_x, pill_y + pill_h);
+                fg_cr.line_to(x_mid, (top_str_y - 5.0).max(pill_y + pill_h));
+                let _ = fg_cr.stroke();
+                fg_cr.set_dash(&[], 0.0);
+
+                // Pill body.
+                draw_rounded_rect(fg_cr, pill_x, pill_y, pill_w, pill_h, 5.0);
+                cairo_set_color(fg_cr, pal.surface_raised, 0.96);
+                let _ = fg_cr.fill_preserve();
+                cairo_set_color(fg_cr, pal.accent, 0.85);
+                fg_cr.set_line_width(1.0);
+                let _ = fg_cr.stroke();
+
+                // Tokens and separators.
+                let cy = pill_y + pill_h * 0.5;
+                let mut cur_tx = pill_x + pad_h;
+                for (ti, tk) in tokens.iter_mut().enumerate() {
+                    if ti > 0 {
+                        let sep_w = if tk.hopo_from_prev { 10.0 } else { 7.0 };
+                        let gap_l = cur_tx + 1.0;
+                        let gap_r = cur_tx + sep_w - 1.0;
+                        let gap_mid = (gap_l + gap_r) * 0.5;
+                        if tk.hopo_from_prev {
+                            cairo_set_color(fg_cr, pal.accent, 0.9);
+                            fg_cr.set_line_width(1.1);
+                            fg_cr.move_to(gap_l, cy - 1.0);
+                            fg_cr.curve_to(gap_mid, cy - 5.5, gap_mid, cy - 5.5, gap_r, cy - 1.0);
+                            let _ = fg_cr.stroke();
+                        } else {
+                            cairo_set_color(fg_cr, pal.tab_note_dim, 0.75);
+                            fg_cr.arc(gap_mid, cy, 1.0, 0.0, 2.0 * PI);
+                            let _ = fg_cr.fill();
+                        }
+                        cur_tx += sep_w;
+                    }
+                    tk.tx = cur_tx;
+                    let col = match tk.color_kind {
+                        CalloutTokenColor::Normal => pal.tab_fret_fg,
+                        CalloutTokenColor::Dim => pal.tab_note_dim,
+                        CalloutTokenColor::OutOfRange => pal.sem_red,
+                        CalloutTokenColor::OctaveFolded => pal.scenes[6],
+                        CalloutTokenColor::DegradedBend => pal.scenes[1],
+                    };
+                    draw_text(
+                        fg_cr,
+                        fg_layout,
+                        &tk.label,
+                        &fonts.tuning,
+                        cur_tx,
+                        cy,
+                        col,
+                        1.0,
+                        0,
+                        None,
+                        0.0,
+                    );
+                    cur_tx += tk.tw;
+                }
+                callouts.push(RowCallout {
+                    visual_idx: cell.visual_idx,
+                    pill_y,
+                    pill_h,
+                    tokens,
+                });
             }
         }
     }
@@ -1179,6 +1509,7 @@ fn draw_row_static(
             },
         );
     }
+    callouts
 }
 
 impl TabCanvasInner {
@@ -1745,7 +2076,7 @@ impl TabCanvasInner {
                 rsurf.set_device_scale(scale, scale);
                 let nsurf = ImageSurface::create(Format::ARgb32, phys_w, phys_h).unwrap();
                 nsurf.set_device_scale(scale, scale);
-                {
+                let callouts = {
                     let rcr = Context::new(&rsurf).unwrap();
                     Self::apply_crisp_font_options(&rcr);
                     cairo_set_color(&rcr, pal.tab_bg, 1.0);
@@ -1782,8 +2113,9 @@ impl TabCanvasInner {
                         },
                         transpose,
                         retune_active,
-                    );
-                }
+                        width as f64,
+                    )
+                };
                 rsurf.flush();
                 nsurf.flush();
                 row_cache.insert(
@@ -1792,6 +2124,7 @@ impl TabCanvasInner {
                         sig: row_sig,
                         bg: rsurf,
                         notes: nsurf,
+                        callouts,
                     },
                 );
             }
@@ -1806,6 +2139,46 @@ impl TabCanvasInner {
                 }
                 let _ = cr.set_source_surface(&cached.notes, 0.0, row_origin_y);
                 let _ = cr.paint();
+                if let Some((a_cell, _)) = row_playhead
+                    && !cached.callouts.is_empty()
+                {
+                    let mut dyn_layout: Option<Layout> = None;
+                    for callout in &cached.callouts {
+                        if callout.visual_idx != a_cell.visual_idx {
+                            continue;
+                        }
+                        if let Some(tok) = callout
+                            .tokens
+                            .iter()
+                            .find(|t| active_frac >= t.start_frac && active_frac < t.end_frac)
+                        {
+                            let lo = dyn_layout.get_or_insert_with(|| create_layout(cr));
+                            draw_rounded_rect(
+                                cr,
+                                tok.tx - 2.0,
+                                callout.pill_y + 2.0,
+                                tok.tw + 4.0,
+                                callout.pill_h - 4.0,
+                                3.0,
+                            );
+                            cairo_set_color(cr, pal.accent, 0.22);
+                            let _ = cr.fill();
+                            draw_text(
+                                cr,
+                                lo,
+                                &tok.label,
+                                &fonts.tuning,
+                                tok.tx,
+                                callout.pill_y + callout.pill_h * 0.5,
+                                pal.accent,
+                                1.0,
+                                0,
+                                None,
+                                0.0,
+                            );
+                        }
+                    }
+                }
             }
         }
 
@@ -3508,6 +3881,209 @@ pub(crate) mod tests {
             let _ = render_tc(&tc, w, h);
             let sig_rec1 = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
             assert_eq!(sig_rec1, sig_rec0);
+        });
+    }
+
+    #[test]
+    fn test_group_overlapping_beats_and_hopo_endpoints() {
+        // Separated beats remain singletons; tight same-string cluster groups together.
+        let spans = vec![
+            BeatSpan {
+                nx: 40.0,
+                half_box: 6.0,
+                string_mask: 1 << 1,
+            },
+            BeatSpan {
+                nx: 110.0,
+                half_box: 11.0,
+                string_mask: 1 << 1,
+            },
+            BeatSpan {
+                nx: 190.0,
+                half_box: 6.0,
+                string_mask: 1 << 1,
+            },
+            BeatSpan {
+                nx: 196.0,
+                half_box: 9.0,
+                string_mask: 1 << 1,
+            },
+            BeatSpan {
+                nx: 199.0,
+                half_box: 9.0,
+                string_mask: 1 << 1,
+            },
+        ];
+        assert_eq!(group_overlapping_beats(&spans), vec![0..1, 1..2, 2..5]);
+
+        // Close beats on different strings stay separate.
+        let diff_str = vec![
+            BeatSpan {
+                nx: 100.0,
+                half_box: 8.0,
+                string_mask: 1 << 0,
+            },
+            BeatSpan {
+                nx: 104.0,
+                half_box: 8.0,
+                string_mask: 1 << 2,
+            },
+        ];
+        assert_eq!(group_overlapping_beats(&diff_str), vec![0..1, 1..2]);
+
+        // Beats clamped to the exact same right-edge pixel group cleanly.
+        let clamped = vec![
+            BeatSpan {
+                nx: 220.0,
+                half_box: 8.0,
+                string_mask: 1 << 1,
+            },
+            BeatSpan {
+                nx: 220.0,
+                half_box: 8.0,
+                string_mask: 1 << 1,
+            },
+        ];
+        assert_eq!(group_overlapping_beats(&clamped), vec![0..2]);
+
+        // HOPO endpoints never cross left-to-right.
+        let (sx, ex) = hopo_arc_endpoints(100.0, 4.0, 140.0, 7.0).unwrap();
+        assert!(sx < ex);
+        assert!(sx > 100.0 && ex < 140.0);
+        let (sx_tight, ex_tight) = hopo_arc_endpoints(100.0, 8.0, 105.0, 8.0).unwrap();
+        assert!(sx_tight < ex_tight);
+        assert_eq!(hopo_arc_endpoints(100.0, 8.0, 100.5, 8.0), None);
+    }
+
+    #[test]
+    fn test_callout_pill_cached_without_invalidating_rowsig_on_playhead_ticks() {
+        with_gtk_thread(|| {
+            let note = |s: usize, fret: i32, hopo: &str, tied: bool| crate::gp_parser::TabNote {
+                string: s,
+                fret: Some(fret),
+                midi: Some(50 + fret),
+                label: String::new(),
+                tied,
+                dead: false,
+                ghost: false,
+                hopo: hopo.to_string(),
+                slide: false,
+                vibrato: false,
+                bend: false,
+                palm_mute: false,
+                retune_status: RetuneNoteStatus::Normal,
+            };
+            let part = TabPart {
+                index: 0,
+                name: "Bass".to_string(),
+                is_percussion: false,
+                is_fretted: true,
+                string_count: 4,
+                tuning_midi: vec![43, 38, 33, 26],
+                tuning_labels: vec![
+                    "G".to_string(),
+                    "D".to_string(),
+                    "A".to_string(),
+                    "D".to_string(),
+                ],
+                measures: vec![crate::gp_parser::TabMeasure {
+                    index: 0,
+                    bar_number: 3,
+                    time_num: 6,
+                    time_den: 4,
+                    tempo_bpm: 67.0,
+                    tempo_changes: Vec::new(),
+                    repeat_start: false,
+                    repeat_end: 0,
+                    alt_endings: Vec::new(),
+                    section: String::new(),
+                    beats: vec![
+                        crate::gp_parser::TabBeat {
+                            start_frac: 0.0,
+                            dur_quarters: 2.5,
+                            rest: false,
+                            notes: vec![note(1, 0, "", false)],
+                            palm_mute: false,
+                            text: String::new(),
+                        },
+                        crate::gp_parser::TabBeat {
+                            start_frac: 0.42,
+                            dur_quarters: 2.0,
+                            rest: false,
+                            notes: vec![note(1, 0, "", true)],
+                            palm_mute: false,
+                            text: String::new(),
+                        },
+                        crate::gp_parser::TabBeat {
+                            start_frac: 0.88,
+                            dur_quarters: 0.25,
+                            rest: false,
+                            notes: vec![note(1, 0, "", false)],
+                            palm_mute: false,
+                            text: String::new(),
+                        },
+                        crate::gp_parser::TabBeat {
+                            start_frac: 0.92,
+                            dur_quarters: 0.25,
+                            rest: false,
+                            notes: vec![note(1, 10, "h", false)],
+                            palm_mute: false,
+                            text: String::new(),
+                        },
+                        crate::gp_parser::TabBeat {
+                            start_frac: 0.96,
+                            dur_quarters: 0.25,
+                            rest: false,
+                            notes: vec![note(1, 12, "h", false)],
+                            palm_mute: false,
+                            text: String::new(),
+                        },
+                    ],
+                }],
+            };
+            let slots = vec![PlaybackSlot {
+                slot_idx: 0,
+                measure_idx: 0,
+                bar_number: 3,
+                pass_num: 1,
+                beat_quarters: 6.0,
+                nominal_duration: 5.38,
+                start_time: 0.0,
+                end_time: 5.38,
+            }];
+
+            let tc = TabCanvas::new(|_| {}, |_| {});
+            tc.set_data(Some(part), slots, true);
+            tc.set_state(4.95);
+            let _ = render_tc(&tc, 520, 140);
+            let (sig_a, callout_len, token_labels) = {
+                let st = tc.inner.borrow();
+                let cached = st.row_cache.get(&0).expect("row 0 cached");
+                let labels: Vec<String> = cached.callouts[0]
+                    .tokens
+                    .iter()
+                    .map(|t| t.label.clone())
+                    .collect();
+                (cached.sig, cached.callouts.len(), labels)
+            };
+            assert_eq!(callout_len, 1);
+            assert_eq!(token_labels, vec!["0", "10", "12"]);
+
+            // Advancing the playhead through the cluster must highlight dynamically without invalidating RowSig.
+            tc.set_state(5.20);
+            let _ = render_tc(&tc, 520, 140);
+            let sig_b = tc.inner.borrow().row_cache.get(&0).unwrap().sig;
+            assert_eq!(sig_b, sig_a);
+
+            // Light palette also renders cleanly and invalidates cache via theme_gen.
+            let mut light_pal = ThemePalette::light();
+            light_pal.generation = sig_a.theme_gen + 1;
+            tc.set_palette(light_pal);
+            let _ = render_tc(&tc, 520, 140);
+            let st = tc.inner.borrow();
+            let cached_light = st.row_cache.get(&0).expect("light row cached");
+            assert_ne!(cached_light.sig.theme_gen, sig_a.theme_gen);
+            assert_eq!(cached_light.callouts.len(), 1);
         });
     }
 }

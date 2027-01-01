@@ -416,7 +416,7 @@ impl OverlayId {
                 compact_only: false,
                 focus_protected: true,
                 closes_rec_on_click: false,
-                blocks_hover_when_rec_open: true,
+                blocks_hover_when_rec_open: false,
                 blocked_while_recording: true,
             },
             // CompactOverflow (< 680px swap-in-place)
@@ -1943,5 +1943,44 @@ mod tests {
                 assert!(!mgr.is_open(id));
             }
         }
+    }
+
+    #[test]
+    fn tab_settings_usable_in_idle_recording_session_but_blocked_while_running() {
+        let mut mgr = ToolbarDropdownManager::default();
+        let rec_idle = DropdownContext {
+            rec_open: true,
+            rec_running: false,
+            ..Default::default()
+        };
+        let rec_busy = DropdownContext {
+            rec_open: true,
+            rec_running: true,
+            ..Default::default()
+        };
+
+        let hover_plan = mgr.on_hover_enter_btn(OverlayId::TabSettings, rec_idle);
+        assert_eq!(hover_plan.to_open, Some(OverlayId::TabSettings));
+        assert!(!hover_plan.close_recording);
+        assert!(mgr.is_open(OverlayId::TabSettings));
+
+        let pin_plan = mgr.on_click_toggle_pin(OverlayId::TabSettings, rec_idle);
+        assert!(!pin_plan.close_recording);
+        assert!(mgr.is_pinned(OverlayId::TabSettings));
+
+        let rec_plan = mgr.on_recording_started();
+        assert_eq!(rec_plan.to_close, vec![OverlayId::TabSettings]);
+        assert!(!mgr.is_open(OverlayId::TabSettings));
+
+        assert_eq!(
+            mgr.on_hover_enter_btn(OverlayId::TabSettings, rec_busy)
+                .to_open,
+            None
+        );
+        assert_eq!(
+            mgr.on_click_toggle_pin(OverlayId::TabSettings, rec_busy)
+                .to_open,
+            None
+        );
     }
 }

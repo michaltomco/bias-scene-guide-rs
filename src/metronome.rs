@@ -1154,6 +1154,11 @@ impl PlayMetronome {
         });
     }
 
+    #[cfg(test)]
+    pub fn is_running(&self) -> bool {
+        self.state.lock().unwrap().active_running
+    }
+
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
         if st.count_in.take().is_some() {

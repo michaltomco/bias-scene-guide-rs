@@ -2600,7 +2600,7 @@ pub(super) fn activate_song_setup(
         refresh_practice_hub_btn(&a);
     }
     if plan.ran {
-        execute_setup_plan(app, plan.setup_plan);
+        execute_activated_setup_plan(app, plan.setup_plan, Some(plan.activation));
     }
     plan.ran
 }

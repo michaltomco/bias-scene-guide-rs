@@ -272,7 +272,6 @@ impl MidiSwitcher {
         self.shared.cvar.notify_all();
     }
 
-    #[cfg(test)]
     pub fn flush(&self) {
         let mut st = self.shared.lock.lock().unwrap();
         while st.pending.is_some() || st.busy {
