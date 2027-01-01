@@ -969,6 +969,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             list.append(&ib);
         }
     }
+    if app.borrow().rec_open() {
+        refresh_rec_tabs(app);
+    }
 }
 
 pub(super) fn open_tab_file_dialog(app: &Rc<RefCell<App>>) {
@@ -1162,7 +1165,7 @@ pub(super) fn refresh_tab_settings_btn(a: &App) {
 }
 
 pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
-    let show = a.core.tabs_session.has_score() && !a.rec_open();
+    let show = a.core.tabs_session.has_score();
     if let Some(s) = shell::try_ui_shell() {
         let show_secondary = show && !s.header.compact_mode.get();
         s.tabs.settings_btn.set_visible(show_secondary);
@@ -1520,14 +1523,14 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
         &off_minus,
         Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)),
         app.clone(),
-        |a| a.core.dropdowns.is_tabs_open() && a.core.dropdowns.is_open(OverlayId::TabSettings),
+        |a| a.core.dropdowns.is_open(OverlayId::TabSettings),
     );
     let app_op = app.clone();
     attach_hold_repeat(
         &off_plus,
         Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)),
         app.clone(),
-        |a| a.core.dropdowns.is_tabs_open() && a.core.dropdowns.is_open(OverlayId::TabSettings),
+        |a| a.core.dropdowns.is_open(OverlayId::TabSettings),
     );
     let off_anchor = kit::icon_btn(
         UiIcon::Follow,
