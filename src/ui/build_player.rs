@@ -9,6 +9,7 @@ use super::practice_rec::{
     PracticeRecView, build_practice_drawer, build_practice_rec_btn, build_practice_toolbar_btn,
 };
 use super::recording::{RecordingView, build_rec_drawer};
+use super::shell;
 use super::tabs_drawer::{TabsView, build_tabs_drawer};
 use super::transport::TransportView;
 use super::tuner_view::{TunerView, build_tuner_popover};
@@ -53,7 +54,7 @@ pub(super) fn build_player(
     kit::add_class(&panel, kit::UiClass::PlayerStrip);
     kit::add_class(&panel, kit::UiClass::PlayerCard);
     panel.set_hexpand(true);
-    panel.set_vexpand(app.borrow().dropdowns.is_tabs_open() || app.borrow().rec_open());
+    panel.set_vexpand(app.borrow().core.dropdowns.is_tabs_open() || app.borrow().rec_open());
 
     // Row 1: Scene Picker MixBar centered above the timeline bar
     let scene_semaphore_box = gtk4::Box::new(Orientation::Horizontal, 2);
@@ -79,13 +80,13 @@ pub(super) fn build_player(
     lick_strip_ab_box.append(&strip_clear_ab_btn);
     lick_info_strip.append(&lick_strip_ab_box);
     panel.append(&lick_info_strip);
-    {
-        let mut a = app.borrow_mut();
-        a.licks.info_strip = Some(lick_info_strip);
-        a.licks.info_meta_box = Some(lick_info_meta_box);
-        a.licks.strip_set_a_btn = Some(strip_set_a_btn);
-        a.licks.strip_set_b_btn = Some(strip_set_b_btn);
-        a.licks.strip_clear_ab_btn = Some(strip_clear_ab_btn);
+    if let Some(sw) = shell::ui_widgets() {
+        let mut lw = sw.licks.borrow_mut();
+        lw.info_strip = Some(lick_info_strip);
+        lw.info_meta_box = Some(lick_info_meta_box);
+        lw.strip_set_a_btn = Some(strip_set_a_btn);
+        lw.strip_set_b_btn = Some(strip_set_b_btn);
+        lw.strip_clear_ab_btn = Some(strip_clear_ab_btn);
     }
 
     // Row 2: Interactive Cairo timeline
@@ -200,14 +201,15 @@ pub(super) fn build_player(
         |a| {
             let scene = if a.bias_state != crate::hypr::BiasWinState::Stopped {
                 let cap = a.active_scene_capacity();
-                a.setup_session
+                a.core
+                    .setup_session
                     .active_scene()
                     .filter(|&sc| (1..=cap).contains(&sc))
                     .map(|sc| sc as u8)
             } else {
                 None
             };
-            let pinned = a.dropdowns.is_pinned(OverlayId::Edit);
+            let pinned = a.core.dropdowns.is_pinned(OverlayId::Edit);
             (UiIcon::EditScene { scene, pinned }, pinned)
         },
         {
@@ -327,7 +329,7 @@ pub(super) fn build_player(
         18,
         16,
         |a| {
-            let active = a.pb().loop_enabled || a.dropdowns.is_pinned(OverlayId::Looper);
+            let active = a.pb().loop_enabled || a.core.dropdowns.is_pinned(OverlayId::Looper);
             (UiIcon::Loop, active)
         },
         {

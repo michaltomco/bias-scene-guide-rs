@@ -1,4 +1,5 @@
 use super::audio_popovers::{make_themed_icon_btn, metronome_sound_label};
+use super::shell;
 use super::{
     App, adjust_transpose, append_recall_settings_section, click_toggle_toolbar_dropdown,
     connect_dropdown_entry_focus_leave, format_transpose_semitones, kit,
@@ -267,7 +268,7 @@ pub(super) fn build_compact_overflow_popover(
         {
             let mut a = app_ms.borrow_mut();
             a.metronome_volume = v as i32;
-            a.audio_settings.set_click_volume_pct(v as f32);
+            a.core.audio_settings.set_click_volume_pct(v as f32);
             refresh_metro_dropdown_widgets(&a);
         }
         schedule_prefs_save(&app_ms, false);
@@ -295,7 +296,9 @@ pub(super) fn build_compact_overflow_popover(
         let app_si = app.clone();
         si.set_draw_func(move |_da, cr, w, h| {
             let a = app_si.borrow();
-            let pal = a.theme_registry.palette();
+            let pal = shell::try_ui_shell()
+                .map(|s| s.theme_registry.palette())
+                .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
             draw_ui_icon(
                 cr,
                 w as f64,
@@ -379,6 +382,7 @@ pub(super) fn build_compact_overflow_popover(
     btn.connect_clicked(move |_| {
         let next_open = !app_ob
             .borrow()
+            .core
             .dropdowns
             .is_open(OverlayId::CompactOverflow);
         set_compact_overflow_open(&app_ob, next_open);
@@ -402,6 +406,7 @@ pub(super) fn build_app_settings_drawer(
     app_settings_btn: &Button,
     init_card_h: i32,
     ctx: &kit::UiKitContext,
+    help_ctrl: &kit::HelpController,
 ) -> gtk4::Box {
     let settings_body = gtk4::Box::new(Orientation::Vertical, 8);
 
@@ -428,7 +433,7 @@ pub(super) fn build_app_settings_drawer(
     });
     settings_body.append(&theme_seg.widget);
 
-    let init_delay = app.borrow().help_ctrl.delay();
+    let init_delay = help_ctrl.delay();
     let delay_seg = kit::segmented_group(
         &[
             (prefs::HoverHelpDelay::FiveSeconds, "5s", None),
@@ -440,7 +445,9 @@ pub(super) fn build_app_settings_drawer(
         {
             let app_dl = app.clone();
             move |delay| {
-                app_dl.borrow().help_ctrl.set_delay(delay);
+                if let Some(sh) = shell::try_ui_shell() {
+                    sh.help_ctrl.set_delay(delay);
+                }
                 schedule_prefs_save(&app_dl, true);
             }
         },
@@ -476,25 +483,21 @@ pub(super) fn build_app_settings_drawer(
     );
     settings_body.append(&hover_dd_sw.row);
 
-    let help_mode_sw = kit::switch_row(
-        "Help Mode (F1)",
-        app.borrow().help_ctrl.is_help_mode(),
-        None,
-        ctx,
-        {
-            let app_hm = app.clone();
-            move |on| {
-                app_hm.borrow().help_ctrl.set_help_mode(on);
-                if on {
-                    set_app_settings_open(&app_hm, false);
-                }
+    let help_mode_sw = kit::switch_row("Help Mode (F1)", help_ctrl.is_help_mode(), None, ctx, {
+        let app_hm = app.clone();
+        move |on| {
+            if let Some(sh) = shell::try_ui_shell() {
+                sh.help_ctrl.set_help_mode(on);
             }
-        },
-    );
+            if on {
+                set_app_settings_open(&app_hm, false);
+            }
+        }
+    });
     settings_body.append(&help_mode_sw.row);
     {
         let sw_sync = help_mode_sw.clone();
-        app.borrow().help_ctrl.set_on_mode_change(move |on| {
+        help_ctrl.set_on_mode_change(move |on| {
             sw_sync.set_active(on);
         });
     }
@@ -523,7 +526,7 @@ pub(super) fn build_app_settings_drawer(
                 *shared = txt.clone();
             }
             if !a.capture_mode {
-                a.inst_detect.detector.on_di_port_changed(txt);
+                a.core.inst_detect.on_di_port_changed(txt);
             }
             drop(a);
             schedule_prefs_save(&app_rpe, false);
@@ -678,7 +681,7 @@ pub(super) fn build_app_settings_drawer(
                     }
                     a.routines.routine_cue_chime = on;
                     if let crate::practice_routine::ActiveSession::Routine(r) =
-                        a.routines.session_mgr.active_mut()
+                        a.core.session_mgr.active_mut()
                     {
                         r.set_cue_chime_enabled(on);
                     }
@@ -766,7 +769,10 @@ pub(super) fn build_app_settings_drawer(
         let entry_br = tab_arch_entry.clone();
         let clear_br = tab_arch_clear_btn.clone();
         tab_arch_browse_btn.connect_clicked(move |_| {
-            let win = app_br.borrow().win.clone();
+            let win = shell::try_ui_shell()
+                .expect("UiShell installed")
+                .win
+                .clone();
             let dialog = FileDialog::builder()
                 .title("Choose Local Tab Archive Folder")
                 .build();
@@ -836,6 +842,7 @@ pub(super) fn build_header_row(
     header_center: &gtk4::Box,
     inst_detect_pill: &Button,
     ctx: &kit::UiKitContext,
+    help_ctrl: &kit::HelpController,
 ) -> (CenterBox, Button, DrawingArea) {
     let app_settings_btn = Button::new();
     kit::add_class(&app_settings_btn, kit::UiClass::BtnFlatIcon);
@@ -851,14 +858,16 @@ pub(super) fn build_header_row(
     let app_asi = app.clone();
     app_settings_icon.set_draw_func(move |_da, cr, w, h| {
         let a = app_asi.borrow();
-        let pal = a.theme_registry.palette();
+        let pal = shell::try_ui_shell()
+            .map(|s| s.theme_registry.palette())
+            .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
         icons::draw_ui_icon(
             cr,
             w as f64,
             h as f64,
             icons::UiIcon::Gear,
             &pal,
-            a.dropdowns.is_pinned(OverlayId::AppSettings),
+            a.core.dropdowns.is_pinned(OverlayId::AppSettings),
         );
     });
     ctx.registry.register_area(&app_settings_icon);
@@ -876,7 +885,7 @@ pub(super) fn build_header_row(
         click_toggle_toolbar_dropdown(&app_asb, OverlayId::AppSettings);
     });
 
-    let help_pill = app.borrow().help_ctrl.help_pill.clone();
+    let help_pill = help_ctrl.help_pill.clone();
     if let Some(parent) = help_pill.parent()
         && let Ok(bx) = parent.downcast::<gtk4::Box>()
     {
@@ -921,7 +930,7 @@ pub(super) fn build_songs_header_btn(app: &Rc<RefCell<App>>, ctx: &kit::UiKitCon
     );
     let app_sb = app.clone();
     songs_btn.connect_clicked(move |_| {
-        let op = !app_sb.borrow().dropdowns.is_open(OverlayId::Songs);
+        let op = !app_sb.borrow().core.dropdowns.is_open(OverlayId::Songs);
         set_songs_open(&app_sb, op);
     });
     songs_btn

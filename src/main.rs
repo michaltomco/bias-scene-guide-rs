@@ -1,3 +1,4 @@
+mod app_state;
 mod audio_codec;
 mod audio_io;
 mod audio_settings;
@@ -41,6 +42,7 @@ mod tabs_sourcing;
 mod theme;
 mod toolbar_dropdowns;
 mod tuner;
+mod tuner_session;
 mod ui;
 mod util;
 mod waveform;

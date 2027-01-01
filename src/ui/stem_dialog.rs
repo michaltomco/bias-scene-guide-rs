@@ -192,12 +192,12 @@ fn sync_stem_resep_lossy_guard(app: &Rc<RefCell<App>>, d: &StemDialogWidgets) {
         let has_full = if slug.is_empty() {
             false
         } else {
-            a.catalog.song_track_paths(&slug).contains_key("full")
+            a.core.catalog.song_track_paths(&slug).contains_key("full")
         };
         let has_lossless = if slug.is_empty() {
             false
         } else {
-            a.catalog.song_has_lossless_full(&slug)
+            a.core.catalog.song_has_lossless_full(&slug)
         };
         (has_full, has_lossless, a.stem_runner.is_running())
     };
@@ -347,13 +347,14 @@ fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
 pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
     let plan = app
         .borrow_mut()
+        .core
         .dropdowns
         .close_overlay(OverlayId::SeparateAudioMixes);
     execute_dropdown_plan(app, plan);
 }
 
 pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
-    if let Some(existing) = app.borrow().stem_dialog.clone() {
+    if let Some(existing) = shell::ui_widgets().and_then(|sw| sw.stem_dialog.borrow().clone()) {
         return existing;
     }
     let ctx = app.borrow().kit_ctx();
@@ -812,10 +813,12 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
     }
     // Browse audio file
     {
-        let app_c = app.clone();
         let dw_c = dw.clone();
         dw.browse_btn.connect_clicked(move |_| {
-            let parent_win = app_c.borrow().win.clone();
+            let parent_win = shell::try_ui_shell()
+                .expect("UiShell installed")
+                .win
+                .clone();
             let dialog = FileDialog::builder().title("Choose Audio File").build();
             let filter = FileFilter::new();
             filter.set_name(Some(
@@ -859,7 +862,9 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         dw.cancel_btn.connect_clicked(move |_| {
             let runner = app_c.borrow().stem_runner.clone();
             runner.cancel();
-            if let Some(ref d) = app_c.borrow().stem_dialog {
+            if let Some(sw) = shell::ui_widgets()
+                && let Some(ref d) = *sw.stem_dialog.borrow()
+            {
                 set_stem_status(d, "Cancelling…", kit::Tone::Neutral);
             }
         });
@@ -965,7 +970,9 @@ pub(super) fn ensure_stem_dialog(app: &Rc<RefCell<App>>) -> StemDialogWidgets {
         });
     }
 
-    app.borrow_mut().stem_dialog = Some(dw.clone());
+    if let Some(sw) = shell::ui_widgets() {
+        *sw.stem_dialog.borrow_mut() = Some(dw.clone());
+    }
     dw
 }
 
@@ -1026,7 +1033,9 @@ pub(super) fn open_stem_dialog(
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
-        a.dropdowns.open_overlay(OverlayId::SeparateAudioMixes, ctx)
+        a.core
+            .dropdowns
+            .open_overlay(OverlayId::SeparateAudioMixes, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -1037,7 +1046,9 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
             let mut a = app.borrow_mut();
             a.stem_progress = fraction;
             a.stem_stage = stage.clone();
-            if let Some(ref d) = a.stem_dialog {
+            if let Some(sw) = shell::ui_widgets()
+                && let Some(ref d) = *sw.stem_dialog.borrow()
+            {
                 d.progress_bar.set_fraction(fraction);
                 set_stem_status(
                     d,
@@ -1055,7 +1066,9 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                     let drop_n = a.stem_log_lines.len() - 120;
                     a.stem_log_lines.drain(0..drop_n);
                 }
-                if let Some(ref d) = a.stem_dialog {
+                if let Some(sw) = shell::ui_widgets()
+                    && let Some(ref d) = *sw.stem_dialog.borrow()
+                {
                     d.log_lbl.set_label(&a.stem_log_lines.join("\n"));
                     Some(d.log_scroll.clone())
                 } else {
@@ -1087,7 +1100,9 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                     a.stem_progress = 1.0;
                     a.stem_stage = "Complete".to_string();
                 }
-                if let Some(ref d) = a.stem_dialog {
+                if let Some(sw) = shell::ui_widgets()
+                    && let Some(ref d) = *sw.stem_dialog.borrow()
+                {
                     let allowed =
                         stem_start_allowed(d.lossy_blocked.get(), d.allow_lossy_switch.is_active());
                     d.start_btn.set_sensitive(allowed);
@@ -1115,7 +1130,7 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 }
                 refresh_songs_add_btn(&a);
                 let reload = ok && !a.rec_running() && !a.pb().playing;
-                (a.dropdowns.is_open(OverlayId::Songs) && ok, reload)
+                (a.core.dropdowns.is_open(OverlayId::Songs) && ok, reload)
             };
             if songs_op {
                 rebuild_songs_rows(app);
@@ -1131,7 +1146,10 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
         } => {
             let (dw_opt, running) = {
                 let a = app.borrow();
-                (a.stem_dialog.clone(), a.stem_runner.is_running())
+                (
+                    shell::ui_widgets().and_then(|sw| sw.stem_dialog.borrow().clone()),
+                    a.stem_runner.is_running(),
+                )
             };
             let Some(dw) = dw_opt else {
                 return;

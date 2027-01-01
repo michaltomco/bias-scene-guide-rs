@@ -57,15 +57,19 @@ const ADD_SONG_PLAYLIST_HELP: kit::HelpSpec = kit::HelpSpec {
     body: Some("Open the searchable Song picker inside this drawer."),
 };
 
-pub(super) struct PlaylistsTabState {
-    pub(super) expanded_playlist_id: Option<String>,
-    pub(super) picker_query: String,
-    pub(super) new_playlist_draft: String,
+#[derive(Default)]
+pub(super) struct PlaylistsTabWidgets {
     pub(super) root: Option<gtk4::Box>,
     pub(super) rows_box: Option<gtk4::Box>,
     pub(super) error_lbl: Option<Label>,
     pub(super) new_name_entry: Option<Entry>,
     pub(super) playlists_scroll: Option<ScrolledWindow>,
+}
+
+pub(super) struct PlaylistsTabState {
+    pub(super) expanded_playlist_id: Option<String>,
+    pub(super) picker_query: String,
+    pub(super) new_playlist_draft: String,
 }
 
 impl PlaylistsTabState {
@@ -74,11 +78,6 @@ impl PlaylistsTabState {
             expanded_playlist_id: None,
             picker_query: String::new(),
             new_playlist_draft: String::new(),
-            root: None,
-            rows_box: None,
-            error_lbl: None,
-            new_name_entry: None,
-            playlists_scroll: None,
         }
     }
 }
@@ -128,7 +127,7 @@ pub(super) fn count_slug_in_playlist(playlist: &Playlist, slug: &str) -> usize {
         .count()
 }
 
-pub(super) fn build_playlists_tab(app: &Rc<RefCell<App>>) -> gtk4::Box {
+pub(super) fn build_playlists_tab(app: &Rc<RefCell<App>>) -> (gtk4::Box, PlaylistsTabWidgets) {
     let ctx = app.borrow().kit_ctx();
     let root = gtk4::Box::new(Orientation::Vertical, 6);
     root.set_visible(false);
@@ -182,15 +181,14 @@ pub(super) fn build_playlists_tab(app: &Rc<RefCell<App>>) -> gtk4::Box {
     scroll.set_child(Some(&rows_box));
     root.append(&scroll);
 
-    {
-        let mut a = app.borrow_mut();
-        a.playlists_tab.root = Some(root.clone());
-        a.playlists_tab.rows_box = Some(rows_box);
-        a.playlists_tab.error_lbl = Some(error_lbl);
-        a.playlists_tab.new_name_entry = Some(name_entry);
-        a.playlists_tab.playlists_scroll = Some(scroll);
-    }
-    root
+    let widgets = PlaylistsTabWidgets {
+        root: Some(root.clone()),
+        rows_box: Some(rows_box),
+        error_lbl: Some(error_lbl),
+        new_name_entry: Some(name_entry),
+        playlists_scroll: Some(scroll),
+    };
+    (root, widgets)
 }
 
 fn create_playlist_from_draft(app: &Rc<RefCell<App>>) {
@@ -206,17 +204,21 @@ fn create_playlist_from_draft(app: &Rc<RefCell<App>>) {
         let created_id = a.routines.playlist_store.create(&name).id.clone();
         a.playlists_tab.expanded_playlist_id = Some(created_id);
         a.playlists_tab.new_playlist_draft.clear();
-        if let Some(ref ent) = a.playlists_tab.new_name_entry {
-            ent.set_text("");
-        }
         persist_playlists(&mut a.routines);
+    }
+    if let Some(s) = shell::try_ui_shell()
+        && let Some(ref ent) = s.playlists_tab.borrow().new_name_entry
+    {
+        ent.set_text("");
     }
     refresh_songs_dialog_tabs(&app.borrow());
     rebuild_playlists_tab(app);
 }
 
-fn set_playlist_tab_error(a: &App, msg: Option<&str>) {
-    if let Some(ref lbl) = a.playlists_tab.error_lbl {
+fn set_playlist_tab_error(_a: &App, msg: Option<&str>) {
+    if let Some(s) = shell::try_ui_shell()
+        && let Some(ref lbl) = s.playlists_tab.borrow().error_lbl
+    {
         if let Some(m) = msg {
             lbl.set_text(m);
             lbl.set_visible(true);
@@ -239,10 +241,12 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         ctx,
     ) = {
         let a = app.borrow();
-        let Some(rb) = a.playlists_tab.rows_box.clone() else {
+        let Some(rb) =
+            shell::try_ui_shell().and_then(|s| s.playlists_tab.borrow().rows_box.clone())
+        else {
             return;
         };
-        let (apl_id, apl_idx) = match a.routines.session_mgr.active() {
+        let (apl_id, apl_idx) = match a.core.session_mgr.active() {
             crate::practice_routine::ActiveSession::Playlist(p) if !p.is_stopped() => {
                 (Some(p.playlist_id().to_string()), Some(p.current_idx()))
             }
@@ -251,7 +255,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         (
             rb,
             a.routines.playlist_store.all().to_vec(),
-            a.catalog.list_repertoire_songs(),
+            a.core.catalog.list_repertoire_songs(),
             a.playlists_tab.expanded_playlist_id.clone(),
             apl_id,
             apl_idx,
@@ -260,7 +264,9 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         )
     };
     set_playlist_tab_error(&app.borrow(), err_msg.as_deref());
-    if let Some(ref btn) = app.borrow().repertoire_ui.tab_playlists_btn {
+    if let Some(sw) = shell::ui_widgets()
+        && let Some(ref btn) = sw.repertoire_ui.borrow().tab_playlists_btn
+    {
         kit::set_button_label(btn, &format!("Playlists ({})", playlists.len()));
     }
     clear_box(&rows_box);
@@ -379,7 +385,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
                 let was_active = {
                     let mut a = app_dl.borrow_mut();
                     let active = matches!(
-                        a.routines.session_mgr.active(),
+                        a.core.session_mgr.active(),
                         crate::practice_routine::ActiveSession::Playlist(p)
                             if p.playlist_id() == pid_dl
                     );
@@ -557,7 +563,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
 fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
     let (sheet, pl, catalog_songs, initial_query, ctx) = {
         let mut a = app.borrow_mut();
-        let Some(sheet) = a.shell.as_ref().map(|_s| _s.drawers.songs.sheet.clone()) else {
+        let Some(sheet) = shell::try_ui_shell().map(|s| s.songs.sheet.clone()) else {
             return;
         };
         let Some(pl) = a.routines.playlist_store.get(playlist_id).cloned() else {
@@ -567,7 +573,7 @@ fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
         (
             sheet,
             pl,
-            a.catalog.list_repertoire_songs(),
+            a.core.catalog.list_repertoire_songs(),
             String::new(),
             a.kit_ctx(),
         )
@@ -608,7 +614,7 @@ fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
             let a = app_ps.borrow();
             (
                 a.routines.playlist_store.get(&pid_ps).cloned(),
-                a.catalog.list_repertoire_songs(),
+                a.core.catalog.list_repertoire_songs(),
             )
         };
         if let Some(p) = cur_pl {
@@ -696,7 +702,7 @@ fn populate_picker_rows(
                 let a = app_ap.borrow();
                 (
                     a.routines.playlist_store.get(&pid_ap).cloned(),
-                    a.catalog.list_repertoire_songs(),
+                    a.core.catalog.list_repertoire_songs(),
                     a.playlists_tab.picker_query.clone(),
                 )
             };
@@ -722,12 +728,11 @@ fn mutate_playlist_and_sync(
             BiasLibrary::global().list_presets(),
         );
         if let Some(pl) = updated {
-            let App {
-                catalog, routines, ..
-            } = &mut *a;
-            let resolver = crate::practice_routine::SongCatalogResolver::new(catalog, &all_presets);
+            let App { core, .. } = &mut *a;
+            let resolver =
+                crate::practice_routine::SongCatalogResolver::new(&core.catalog, &all_presets);
             if let crate::practice_routine::ActiveSession::Playlist(session) =
-                routines.session_mgr.active_mut()
+                core.session_mgr.active_mut()
                 && session.playlist_id() == playlist_id
             {
                 session.sync_from_playlist(&pl, &resolver)

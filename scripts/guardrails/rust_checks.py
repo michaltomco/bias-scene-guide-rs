@@ -26,6 +26,7 @@ from .rust_scan import (
 # Explicit, extensible list of pure-domain modules forbidden from depending on
 # GTK4, raw libc, or direct OS command spawning.
 PURE_DOMAIN_MODULES: tuple[str, ...] = (
+    "src/app_state.rs",
     "src/audio_codec.rs",
     "src/audio_settings.rs",
     "src/instrument_detection.rs",
@@ -47,6 +48,7 @@ PURE_DOMAIN_MODULES: tuple[str, ...] = (
     "src/tabs_sourcing.rs",
     "src/theme.rs",
     "src/toolbar_dropdowns.rs",
+    "src/tuner_session.rs",
 )
 
 FORBIDDEN_PATTERNS = [

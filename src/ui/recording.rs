@@ -146,156 +146,100 @@ fn apply_rec_layout(
     }
 }
 
-pub(super) fn refresh_rec_layout_app(app: &Rc<RefCell<App>>) {
-    let (is_compact, b1, b3) = {
-        let a = app.borrow();
-        let is_compact = matches!(
-            rec_layout_mode(a.shell.as_ref().is_some_and(|_s| _s.header.compact_mode)),
-            RecLayoutMode::Compact
-        );
-        if a.shell.as_ref().and_then(|_s| _s.recording.compact_applied) == Some(is_compact) {
-            return;
-        }
-        let b1 = a.shell.as_ref().map(|_s| {
-            (
-                _s.recording.band1_row1.clone(),
-                _s.recording.band1_row2.clone(),
-                _s.recording.band1_window_box.clone(),
-                _s.recording.tabs_toggle_btn.clone(),
-            )
-        });
-        let b3 = a.shell.as_ref().map(|_s| {
-            (
-                _s.recording.band3_row1.clone(),
-                _s.recording.band3_row2.clone(),
-                _s.recording.band3_status_row.clone(),
-                _s.recording.band3_bpm_reset_box.clone(),
-                _s.recording.band3_di_box.clone(),
-            )
-        });
-        (is_compact, b1, b3)
+pub(super) fn refresh_rec_layout_app() {
+    let Some(views) = shell::try_ui_shell() else {
+        return;
     };
-    apply_rec_layout(
-        is_compact,
-        b1.as_ref().map(|(r1, r2, w, t)| (r1, r2, w, t)),
-        b3.as_ref().map(|(r1, r2, s, b, d)| (r1, r2, s, b, d)),
-    );
-}
-
-pub(super) fn refresh_rec_layout(a: &App) {
     let is_compact = matches!(
-        rec_layout_mode(a.shell.as_ref().is_some_and(|_s| _s.header.compact_mode)),
+        rec_layout_mode(views.header.compact_mode.get()),
         RecLayoutMode::Compact
     );
-    if a.shell.as_ref().and_then(|_s| _s.recording.compact_applied) == Some(is_compact) {
+    if views.recording_compact_applied.get() == Some(is_compact) {
         return;
     }
-    let b1 = a.shell.as_ref().map(|_s| {
-        (
-            &_s.recording.band1_row1,
-            &_s.recording.band1_row2,
-            &_s.recording.band1_window_box,
-            &_s.recording.tabs_toggle_btn,
-        )
-    });
-    let b3 = a.shell.as_ref().map(|_s| {
-        (
-            &_s.recording.band3_row1,
-            &_s.recording.band3_row2,
-            &_s.recording.band3_status_row,
-            &_s.recording.band3_bpm_reset_box,
-            &_s.recording.band3_di_box,
-        )
-    });
-    apply_rec_layout(is_compact, b1, b3);
-    // `compact_applied` is cached only by value through callers that hold `&mut App`;
-    // here we check the current parent container so repeated calls remain cheap and exact.
+    let r = &views.recording;
+    apply_rec_layout(
+        is_compact,
+        Some((
+            &r.band1_row1,
+            &r.band1_row2,
+            &r.band1_window_box,
+            &r.tabs_toggle_btn,
+        )),
+        Some((
+            &r.band3_row1,
+            &r.band3_row2,
+            &r.band3_status_row,
+            &r.band3_bpm_reset_box,
+            &r.band3_di_box,
+        )),
+    );
+    views.recording_compact_applied.set(Some(is_compact));
 }
 
-pub(super) fn set_rec_status_app(app: &Rc<RefCell<App>>, msg: impl Into<String>) {
+pub(super) fn refresh_rec_layout(_a: &App) {
+    let Some(views) = shell::try_ui_shell() else {
+        return;
+    };
+    let is_compact = matches!(
+        rec_layout_mode(views.header.compact_mode.get()),
+        RecLayoutMode::Compact
+    );
+    if views.recording_compact_applied.get() == Some(is_compact) {
+        return;
+    }
+    let r = &views.recording;
+    apply_rec_layout(
+        is_compact,
+        Some((
+            &r.band1_row1,
+            &r.band1_row2,
+            &r.band1_window_box,
+            &r.tabs_toggle_btn,
+        )),
+        Some((
+            &r.band3_row1,
+            &r.band3_row2,
+            &r.band3_status_row,
+            &r.band3_bpm_reset_box,
+            &r.band3_di_box,
+        )),
+    );
+    views.recording_compact_applied.set(Some(is_compact));
+}
+
+pub(super) fn set_rec_status_app(msg: impl Into<String>) {
     let s = msg.into();
-    let lbl = app
-        .borrow()
-        .shell
-        .as_ref()
-        .map(|_s| _s.recording.status_lbl.clone());
-    if let Some(lbl) = lbl {
-        lbl.set_text(&s);
+    if let Some(views) = shell::try_ui_shell() {
+        views.recording.status_lbl.set_text(&s);
     }
 }
 
-pub(super) fn set_rec_status(a: &mut App, msg: impl Into<String>) {
+pub(super) fn set_rec_status(_a: &mut App, msg: impl Into<String>) {
     let s = msg.into();
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.recording.status_lbl) {
-        lbl.set_text(&s);
+    if let Some(views) = shell::try_ui_shell() {
+        views.recording.status_lbl.set_text(&s);
     }
 }
 
 pub(super) fn refresh_rec_btn_app(app: &Rc<RefCell<App>>) {
-    let (is_live, is_open, btn, icon) = {
+    let (is_live, is_open) = {
         let a = app.borrow();
-        (
-            a.rec_running(),
-            a.rec_open(),
-            a.shell.as_ref().map(|_s| _s.transport.rec_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.transport.rec_icon.clone()),
-        )
+        (a.rec_running(), a.rec_open())
     };
-    if let Some(b) = btn {
-        kit::set_state(&b, kit::UiState::RecLive, is_live);
-        kit::set_state(&b, kit::UiState::Active, !is_live && is_open);
-    }
-    if let Some(ic) = icon {
-        ic.queue_draw();
+    if let Some(views) = shell::try_ui_shell() {
+        let b = &views.transport.rec_btn;
+        kit::set_state(b, kit::UiState::RecLive, is_live);
+        kit::set_state(b, kit::UiState::Active, !is_live && is_open);
+        views.transport.rec_icon.queue_draw();
     }
 }
 
 pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
-    struct RecControlsWidgets {
-        record_btn: Button,
-        record_lbl: Label,
-        record_icon: kit::IconView,
-        backing_btn: Button,
-        backing_lbl: Label,
-        backing_icon: kit::IconView,
-        countin_switch: kit::SwitchRow,
-        bpm_spin: SpinButton,
-        reset_btn: Button,
-        start_entry: Entry,
-        end_entry: Entry,
-        nudge_btns: Vec<Button>,
-        scene_picker_btn: Button,
-        scene_picker_lbl: Label,
-        scene_picker_dot: DrawingArea,
-        waveform: WaveformWidget,
-        status_lbl: Label,
-        songs_btn: Button,
-    }
-    let (snap, widgets) = {
+    let snap = {
         let a = app.borrow();
         super::instrument_detection::sync_detector_session_busy(&a);
-        let snap = a.rec_controller().snapshot();
-        let widgets = a.shell.as_ref().map(|s| RecControlsWidgets {
-            record_btn: s.recording.record_btn.clone(),
-            record_lbl: s.recording.record_lbl.clone(),
-            record_icon: s.recording.record_icon.clone(),
-            backing_btn: s.recording.backing_btn.clone(),
-            backing_lbl: s.recording.backing_lbl.clone(),
-            backing_icon: s.recording.backing_icon.clone(),
-            countin_switch: s.recording.countin_switch.clone(),
-            bpm_spin: s.recording.bpm_spin.clone(),
-            reset_btn: s.recording.reset_btn.clone(),
-            start_entry: s.recording.start_entry.clone(),
-            end_entry: s.recording.end_entry.clone(),
-            nudge_btns: s.recording.nudge_btns.clone(),
-            scene_picker_btn: s.recording.scene_picker_btn.clone(),
-            scene_picker_lbl: s.recording.scene_picker_lbl.clone(),
-            scene_picker_dot: s.recording.scene_picker_dot.clone(),
-            waveform: s.recording.waveform.clone(),
-            status_lbl: s.recording.status_lbl.clone(),
-            songs_btn: s.header.songs_btn.clone(),
-        });
-        (snap, widgets)
+        a.rec_controller().snapshot()
     };
     let is_live = snap.is_capturing;
     let is_backing_prev = snap.playing_preview_id.as_deref() == Some("__backing__");
@@ -303,7 +247,8 @@ pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
     let has_slot = snap.selected_loop.is_some();
     let has_layout = snap.layout.is_some();
 
-    if let Some(w) = widgets {
+    if let Some(views) = shell::try_ui_shell() {
+        let w = &views.recording;
         w.record_btn.set_sensitive(has_slot && has_layout);
         kit::set_class(&w.record_btn, kit::UiClass::BtnDanger, is_live);
         kit::set_state(&w.record_btn, kit::UiState::Confirming, is_live);
@@ -345,24 +290,18 @@ pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
         w.scene_picker_dot.queue_draw();
         w.waveform
             .set_flags(snap.riff_click_enabled, snap.count_in_enabled, is_live);
-        w.songs_btn.set_sensitive(!is_live);
+        views.header.songs_btn.set_sensitive(!is_live);
         w.status_lbl.set_text(&snap.status_text);
     }
     refresh_recall_btn(&app.borrow());
     refresh_rec_btn_app(app);
 }
 
-pub(super) fn update_rec_meter_app(app: &Rc<RefCell<App>>, peak_dbfs: f64) {
+pub(super) fn update_rec_meter_app(peak_dbfs: f64) {
     let (frac, _zone) = rec_meter_level(peak_dbfs);
-    let meter = app.borrow().shell.as_ref().map(|s| {
-        (
-            s.recording.meter_state.clone(),
-            s.recording.meter_da.clone(),
-        )
-    });
-    if let Some((state, da)) = meter {
-        *state.borrow_mut() = (frac, peak_dbfs);
-        da.queue_draw();
+    if let Some(views) = shell::try_ui_shell() {
+        *views.recording.meter_state.borrow_mut() = (frac, peak_dbfs);
+        views.recording.meter_da.queue_draw();
     }
 }
 
@@ -443,9 +382,12 @@ pub(super) fn build_rec_pill_meta(
     }
 }
 
-fn set_reset_btn_label(a: &App, secs: f64) {
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.recording.reset_lbl) {
-        lbl.set_text(&format!("Start {secs:.2}s"));
+fn set_reset_btn_label(_a: &App, secs: f64) {
+    if let Some(views) = shell::try_ui_shell() {
+        views
+            .recording
+            .reset_lbl
+            .set_text(&format!("Start {secs:.2}s"));
     }
 }
 
@@ -453,19 +395,14 @@ fn apply_snapshot_waveform_app(
     app: &Rc<RefCell<App>>,
     snap: &crate::rec_controller::RecordingSnapshot,
 ) {
-    let (wf_opt, reset_lbl_opt) = {
-        let mut a = app.borrow_mut();
-        if let Some(layout) = snap.layout.as_ref() {
-            a.rec_play_total_s = layout.total_s;
-        }
-        (
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.reset_lbl.clone()),
-        )
+    if let Some(layout) = snap.layout.as_ref() {
+        app.borrow_mut().rec_play_total_s = layout.total_s;
+    }
+    let Some(views) = shell::try_ui_shell() else {
+        return;
     };
-    if let (Some(wf), Some(layout), Some(peaks)) =
-        (wf_opt, snap.layout.as_ref(), snap.padded_peaks.as_ref())
-    {
+    let wf = &views.recording.waveform;
+    if let (Some(layout), Some(peaks)) = (snap.layout.as_ref(), snap.padded_peaks.as_ref()) {
         wf.set_scene(
             snap.selected_loop
                 .as_ref()
@@ -486,8 +423,11 @@ fn apply_snapshot_waveform_app(
             layout.riff_beat_times.clone(),
         );
     }
-    if let (Some(lp), Some(lbl)) = (snap.selected_loop.as_ref(), reset_lbl_opt) {
-        lbl.set_text(&format!("Start {:.2}s", lp.recording_start_s));
+    if let Some(lp) = snap.selected_loop.as_ref() {
+        views
+            .recording
+            .reset_lbl
+            .set_text(&format!("Start {:.2}s", lp.recording_start_s));
     }
 }
 
@@ -503,15 +443,15 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         let plan = if open {
             let ctx = dropdown_context(&a);
-            a.dropdowns.open_overlay(OverlayId::RecScenePicker, ctx)
+            a.core
+                .dropdowns
+                .open_overlay(OverlayId::RecScenePicker, ctx)
         } else {
-            a.dropdowns.close_overlay(OverlayId::RecScenePicker)
+            a.core.dropdowns.close_overlay(OverlayId::RecScenePicker)
         };
         (
             Some(plan),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.scene_picker_list.clone()),
+            shell::try_ui_shell().map(|v| v.recording.scene_picker_list.clone()),
             snap,
             a.kit_ctx(),
         )
@@ -564,7 +504,9 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
             let sc = target.scene.clamp(1, song_catalog::MAX_SCENES);
             let app_d = app.clone();
             dot.set_draw_func(move |_da, cr, w, h| {
-                let pal = app_d.borrow().theme_registry.palette();
+                let pal = shell::try_ui_shell()
+                    .map(|s| s.theme_registry.palette())
+                    .unwrap_or_else(|| crate::theme::resolve_palette(app_d.borrow().theme_mode).0);
                 let idx = (sc as usize)
                     .saturating_sub(1)
                     .min(pal.scenes.len().saturating_sub(1));
@@ -616,20 +558,18 @@ pub(super) fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target
         if !changed {
             (false, None, None, None, false)
         } else {
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
+            let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
             let snap = a.rec_controller().snapshot();
-            let wf_scene = a
-                .shell
-                .as_ref()
-                .map(|_s| _s.recording.waveform.clone())
+            let wf_scene = shell::try_ui_shell()
+                .map(|v| v.recording.waveform.clone())
                 .zip(snap.selected_loop.as_ref().map(|lp| lp.target_scene));
             let (send_sc, refresh_scenes) = if snap.selected_loop_idx == dragged_idx
-                && a.setup_session.auto_switch()
-                && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
+                && a.core.setup_session.auto_switch()
+                && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
             {
                 if let Some(lp) = snap.loops.get(dragged_idx) {
                     let target_sc = lp.target_scene;
-                    let plan = a.setup_session.select_scene_manual(target_sc);
+                    let plan = a.core.setup_session.select_scene_manual(target_sc);
                     (Some((target_sc, plan.midi_switch)), true)
                 } else {
                     (None, false)
@@ -674,20 +614,18 @@ pub(super) fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
         if !changed {
             (false, None, None, None, false)
         } else {
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
+            let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
             let snap = a.rec_controller().snapshot();
-            let wf_scene = a
-                .shell
-                .as_ref()
-                .map(|_s| _s.recording.waveform.clone())
+            let wf_scene = shell::try_ui_shell()
+                .map(|v| v.recording.waveform.clone())
                 .zip(snap.selected_loop.as_ref().map(|lp| lp.target_scene));
             let (send_sc, refresh_scenes) = if snap.selected_loop_idx == dragged_idx
-                && a.setup_session.auto_switch()
-                && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
+                && a.core.setup_session.auto_switch()
+                && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
             {
                 if let Some(lp) = snap.loops.get(dragged_idx) {
                     let target_sc = lp.target_scene;
-                    let plan = a.setup_session.select_scene_manual(target_sc);
+                    let plan = a.core.setup_session.select_scene_manual(target_sc);
                     (Some((target_sc, plan.midi_switch)), true)
                 } else {
                     (None, false)
@@ -730,14 +668,10 @@ fn rebuild_rec_slot_pills_inner(app: &Rc<RefCell<App>>) {
         let snap = a.rec_controller().snapshot();
         let can_add = snap.slug.is_some()
             && snap.loops.len() < (song_catalog::MAX_SCENES as usize)
-            && a.setup_session.song().is_some();
+            && a.core.setup_session.song().is_some();
         (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.slot_pills_box.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.slot_drop_zone.clone()),
+            shell::try_ui_shell().map(|v| v.recording.slot_pills_box.clone()),
+            shell::try_ui_shell().map(|v| v.recording.slot_drop_zone.clone()),
             snap,
             can_add,
             a.kit_ctx(),
@@ -793,7 +727,9 @@ fn rebuild_rec_slot_pills_inner(app: &Rc<RefCell<App>>) {
             icons::RecSceneDotState::Empty
         };
         dot.set_draw_func(move |_da, cr, w, h| {
-            let pal = app_di.borrow().theme_registry.palette();
+            let pal = shell::try_ui_shell()
+                .map(|s| s.theme_registry.palette())
+                .unwrap_or_else(|| crate::theme::resolve_palette(app_di.borrow().theme_mode).0);
             let idx = (target_sc as usize)
                 .saturating_sub(1)
                 .min(pal.scenes.len().saturating_sub(1));
@@ -927,19 +863,16 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
         }
         let start = a.pb().position_s.max(0.0);
         let dur = a
+            .core
             .setup_session
             .song()
             .map(|s| s.duration)
             .unwrap_or(start + 20.0);
-        let slots = a.tabs_session.timed_slots().to_vec();
+        let slots = a.core.tabs_session.timed_slots().to_vec();
         a.rec_controller().add_loop(start, dur, slots).is_ok()
     };
     if added {
-        let tl_opt = app
-            .borrow()
-            .shell
-            .as_ref()
-            .map(|_s| _s.transport.timeline.clone());
+        let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
         if let Some(tl) = tl_opt {
             tl.queue_draw();
         }
@@ -969,13 +902,11 @@ fn sync_rec_slot_entries_inner(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         a.syncing_rec_controls = true;
         (
-            a.shell.as_ref().map(|_s| _s.recording.start_entry.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.end_entry.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.bpm_spin.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.countin_switch.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.reset_lbl.clone()),
+            shell::try_ui_shell().map(|v| v.recording.start_entry.clone()),
+            shell::try_ui_shell().map(|v| v.recording.end_entry.clone()),
+            shell::try_ui_shell().map(|v| v.recording.bpm_spin.clone()),
+            shell::try_ui_shell().map(|v| v.recording.countin_switch.clone()),
+            shell::try_ui_shell().map(|v| v.recording.reset_lbl.clone()),
             a.active_rec_loop(),
         )
     };
@@ -1030,7 +961,7 @@ fn sync_rec_slot_entries_inner(app: &Rc<RefCell<App>>) {
 }
 
 fn rec_retune_visual_state(a: &App) -> crate::tab_view::TabRetuneVisualState {
-    match a.tabs_session.active_retune_cfg() {
+    match a.core.tabs_session.active_retune_cfg() {
         Some(cfg) => crate::tab_view::TabRetuneVisualState {
             active: true,
             target_tuning_midi: cfg.tuning_midi.clone(),
@@ -1048,17 +979,18 @@ fn rec_retune_visual_state(a: &App) -> crate::tab_view::TabRetuneVisualState {
 
 pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
     let lp_opt = a.active_rec_loop();
-    let has_tab = a.tabs_session.has_score();
+    let has_tab = a.core.tabs_session.has_score();
     let win_opt = lp_opt.and_then(|s| s.song_start_s.map(|ss| (ss, ss + s.duration_s)));
     let show_strip = a.rec_open() && a.rec_tabs_visible && has_tab && win_opt.is_some();
-    let slice_opt = win_opt.and_then(|(ss, se)| a.tabs_session.record_window_slice(ss, se));
+    let slice_opt = win_opt.and_then(|(ss, se)| a.core.tabs_session.record_window_slice(ss, se));
     let part_opt = slice_opt
         .as_ref()
         .map(|sl| sl.part.clone())
-        .or_else(|| a.tabs_session.active_part().cloned());
+        .or_else(|| a.core.tabs_session.active_part().cloned());
     let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
     let retune_state = rec_retune_visual_state(a);
-    if let Some(rtc) = a.shell.as_ref().map(|_s| &_s.recording.tab_canvas) {
+    if let Some(views) = shell::try_ui_shell() {
+        let rtc = &views.recording.tab_canvas;
         rtc.set_transpose(0);
         rtc.set_retune_state(retune_state);
         if show_strip {
@@ -1098,21 +1030,23 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
     ) = {
         let a = app.borrow();
         let lp_opt = a.active_rec_loop();
-        let has_tab = a.tabs_session.has_score();
+        let has_tab = a.core.tabs_session.has_score();
         let win_opt = lp_opt.and_then(|s| s.song_start_s.map(|ss| (ss, ss + s.duration_s)));
         let has_window = win_opt.is_some();
         let show_strip = a.rec_open() && a.rec_tabs_visible && has_tab && has_window;
-        let slice_opt = win_opt.and_then(|(ss, se)| a.tabs_session.record_window_slice(ss, se));
+        let slice_opt =
+            win_opt.and_then(|(ss, se)| a.core.tabs_session.record_window_slice(ss, se));
         let part_opt = slice_opt
             .as_ref()
             .map(|sl| sl.part.clone())
-            .or_else(|| a.tabs_session.active_part().cloned());
+            .or_else(|| a.core.tabs_session.active_part().cloned());
         let part_name = part_opt
             .as_ref()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "Part".to_string());
         let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
         let all_parts: Vec<(usize, String)> = a
+            .core
             .tabs_session
             .score()
             .map(|sc| sc.parts.iter().map(|p| (p.index, p.name.clone())).collect())
@@ -1125,23 +1059,15 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
             part_name,
             part_opt,
             sliced_slots,
-            a.dropdowns.is_open(OverlayId::RecTabParts),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tab_parts_list.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tab_parts_box.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tabs_toggle_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tabs_toggle_icon.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.tabs_box.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.tab_part_lbl.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.tab_canvas.clone()),
-            a.tabs_session.part_idx(),
+            a.core.dropdowns.is_open(OverlayId::RecTabParts),
+            shell::try_ui_shell().map(|v| v.recording.tab_parts_list.clone()),
+            shell::try_ui_shell().map(|v| v.recording.tab_parts_box.clone()),
+            shell::try_ui_shell().map(|v| v.recording.tabs_toggle_btn.clone()),
+            shell::try_ui_shell().map(|v| v.recording.tabs_toggle_icon.clone()),
+            shell::try_ui_shell().map(|v| v.recording.tabs_box.clone()),
+            shell::try_ui_shell().map(|v| v.recording.tab_part_lbl.clone()),
+            shell::try_ui_shell().map(|v| v.recording.tab_canvas.clone()),
+            a.core.tabs_session.part_idx(),
             all_parts,
             retune_state,
             a.kit_ctx(),
@@ -1188,7 +1114,7 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
                 let close_plan = {
                     let mut a = app_p.borrow_mut();
                     select_active_tabs_part(&mut a, idx);
-                    a.dropdowns.close_overlay(OverlayId::RecTabParts)
+                    a.core.dropdowns.close_overlay(OverlayId::RecTabParts)
                 };
                 execute_dropdown_plan(&app_p, close_plan);
                 refresh_rec_tabs(&app_p);
@@ -1213,22 +1139,23 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
         if explicit_dir.is_some() {
             a.rec_explicit_dir = explicit_dir;
         }
-        if a.setup_session.song().is_none() {
+        if a.core.setup_session.song().is_none() {
             return;
         }
-        if !a.tabs_session.has_score() {
+        if !a.core.tabs_session.has_score() {
             load_song_tabs_state(&mut a, false);
         }
         let max_sc = rec_seed_max_scenes(
-            a.setup_session.active_setup().is_preset_set(),
-            a.setup_session
+            a.core.setup_session.active_setup().is_preset_set(),
+            a.core
+                .setup_session
                 .active_setup()
                 .primary_preset_uuid()
                 .unwrap_or(""),
             a.active_scene_capacity(),
         );
-        let Some(seed) = a.setup_session.build_recording_seed_input(
-            a.tabs_session.timed_slots(),
+        let Some(seed) = a.core.setup_session.build_recording_seed_input(
+            a.core.tabs_session.timed_slots(),
             a.pb().loop_range,
             max_sc,
             a.rec_explicit_dir.clone(),
@@ -1236,6 +1163,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
             return;
         };
         let mix_paths = a
+            .core
             .setup_session
             .song()
             .map(|s| {
@@ -1254,7 +1182,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
             mix_mode,
         });
         if res.is_err() {
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+            shell::try_ui_shell().map(|v| v.recording.waveform.clone())
         } else {
             None
         }
@@ -1290,7 +1218,7 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         if a.rec_running() {
             return;
         }
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecordingPreview);
+        let outcome = a.core.stop_take_preview();
         let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
         let Ok(snap) = a.rec_controller().select_loop(idx, preserve_status) else {
             drop(a);
@@ -1299,12 +1227,12 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         };
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
-        let (send_sc, refresh_scenes) = if a.setup_session.auto_switch()
-            && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
+        let (send_sc, refresh_scenes) = if a.core.setup_session.auto_switch()
+            && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
         {
             if let Some(lp) = snap.selected_loop.as_ref() {
                 let sc_num = lp.target_scene;
-                let plan = a.setup_session.select_scene_manual(sc_num);
+                let plan = a.core.setup_session.select_scene_manual(sc_num);
                 (Some((sc_num, plan.midi_switch)), true)
             } else {
                 (None, false)
@@ -1312,8 +1240,8 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         } else {
             (None, false)
         };
-        let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
-        let wf_opt = a.shell.as_ref().map(|_s| _s.recording.waveform.clone());
+        let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
+        let wf_opt = shell::try_ui_shell().map(|v| v.recording.waveform.clone());
         let wf_scene = snap.selected_loop.as_ref().map(|lp| lp.target_scene);
         (deferred, send_sc, refresh_scenes, tl_opt, wf_opt, wf_scene)
     };
@@ -1347,14 +1275,19 @@ pub(super) fn apply_rec_slot_window(app: &Rc<RefCell<App>>, new_start: f64, new_
         if a.rec_running() {
             return;
         }
-        let max_dur = a.setup_session.song().map(|s| s.duration).unwrap_or(0.0);
+        let max_dur = a
+            .core
+            .setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(0.0);
         let ok = matches!(
             a.rec_controller()
                 .update_window(new_start, new_end, max_dur),
             Ok(true)
         );
         let tl_opt = if ok {
-            a.shell.as_ref().map(|_s| _s.transport.timeline.clone())
+            shell::try_ui_shell().map(|v| v.transport.timeline.clone())
         } else {
             None
         };
@@ -1381,7 +1314,7 @@ fn rebuild_rec_takes_inner(app: &Rc<RefCell<App>>) {
     let (box_opt, snap, ctx) = {
         let a = app.borrow();
         (
-            a.shell.as_ref().map(|_s| _s.recording.takes_box.clone()),
+            shell::try_ui_shell().map(|v| v.recording.takes_box.clone()),
             a.rec_controller().snapshot(),
             a.kit_ctx(),
         )
@@ -1548,7 +1481,7 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
         }
         let already = snap.playing_preview_id.as_deref() == Some(take.id.as_str());
         if already {
-            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecordingPreview);
+            let outcome = a.core.stop_take_preview();
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             (true, deferred)
         } else {
@@ -1585,7 +1518,7 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
             a.rec_anim_active = false;
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+            shell::try_ui_shell().map(|v| v.recording.waveform.clone())
         };
         if let Some(wf) = wf_opt {
             wf.set_playhead(None, WaveformPlayMode::Idle);
@@ -1642,7 +1575,7 @@ pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
         let already = snap.playing_preview_id.as_deref() == Some("__backing__");
         let has_layout = snap.layout.is_some();
         if already {
-            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecordingPreview);
+            let outcome = a.core.stop_take_preview();
             (
                 true,
                 has_layout,
@@ -1661,7 +1594,7 @@ pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
             a.rec_anim_active = false;
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+            shell::try_ui_shell().map(|v| v.recording.waveform.clone())
         };
         if let Some(wf) = wf_opt {
             wf.set_playhead(None, WaveformPlayMode::Idle);
@@ -1711,7 +1644,7 @@ pub(super) fn start_rec_capture_live(app: &Rc<RefCell<App>>) {
     run_deferred_ui_actions(app, deferred);
     if started {
         refresh_rec_controls_app(app);
-        let close_plan = app.borrow_mut().dropdowns.on_recording_started();
+        let close_plan = app.borrow_mut().core.dropdowns.on_recording_started();
         execute_dropdown_plan(app, close_plan);
         ensure_rec_anim(app);
     }
@@ -1721,7 +1654,7 @@ pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
     let running = app.borrow().rec_running();
     if running {
         let _ = dispatch_playback(app, PlaybackIntent::StopRecordingCapture);
-        set_rec_status_app(app, "Stopping… (discarding partial loop)");
+        set_rec_status_app("Stopping… (discarding partial loop)");
         return;
     }
     start_rec_capture_live(app);
@@ -1734,10 +1667,7 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
             return;
         }
         a.rec_anim_active = true;
-        a.shell
-            .as_ref()
-            .map(|_s| &_s.recording.waveform)
-            .map(|w| w.widget())
+        shell::try_ui_shell().map(|v| v.recording.waveform.widget())
     };
     if let Some(widget) = widget_opt {
         let app_c = app.clone();
@@ -1747,7 +1677,7 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                 let snap = a.rec_controller().snapshot();
                 let active = a.rec_open()
                     && (snap.is_capturing || snap.playing_preview_id.is_some())
-                    && a.win.is_visible();
+                    && shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
                 if !active {
                     a.rec_anim_active = false;
                     (false, None, None)
@@ -1757,19 +1687,17 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                         pos = pos.clamp(0.0, a.rec_play_total_s);
                     }
                     let mode = a.rec_play_mode;
-                    let wf_update = a
-                        .shell
-                        .as_ref()
-                        .map(|_s| (_s.recording.waveform.clone(), pos, mode));
+                    let wf_update =
+                        shell::try_ui_shell().map(|v| (v.recording.waveform.clone(), pos, mode));
                     // Drive compact Recording Tabs playhead if loop has a song_start_s
-                    let tab_update = if let (Some(lp), Some(layout), Some(rtc)) = (
+                    let tab_update = if let (Some(lp), Some(layout), Some(views)) = (
                         snap.selected_loop.as_ref(),
                         snap.layout.as_ref(),
-                        a.shell.as_ref().map(|_s| &_s.recording.tab_canvas),
+                        shell::try_ui_shell(),
                     ) && let Some(ss) = lp.song_start_s
                     {
                         let song_pos = map_record_playhead(ss, pos, layout.prefix_s);
-                        Some((rtc.clone(), song_pos))
+                        Some((views.recording.tab_canvas.clone(), song_pos))
                     } else {
                         None
                     };
@@ -1833,7 +1761,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                 };
             }
             if let Some(pk) = peak_dbfs {
-                update_rec_meter_app(app, pk);
+                update_rec_meter_app(pk);
                 if let Some(ln) = loop_num {
                     let msg = if pos_s < entry_s {
                         format!(
@@ -1847,7 +1775,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                             (total_s - entry_s).max(0.0),
                         )
                     };
-                    set_rec_status_app(app, msg);
+                    set_rec_status_app(msg);
                 }
             }
         }
@@ -1865,13 +1793,13 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                 a.rec_play_pos_s = None;
                 a.rec_play_mode = WaveformPlayMode::Idle;
                 a.rec_anim_active = false;
-                let wf_opt = a.shell.as_ref().map(|_s| _s.recording.waveform.clone());
+                let wf_opt = shell::try_ui_shell().map(|v| v.recording.waveform.clone());
                 let outcome =
                     dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingCaptureEnded);
                 let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
                 (wf_opt, deferred)
             };
-            update_rec_meter_app(app, -99.0);
+            update_rec_meter_app(-99.0);
             if let Some(wf) = wf_opt {
                 wf.set_playhead(None, WaveformPlayMode::Idle);
             }
@@ -1887,7 +1815,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                     a.rec_play_pos_s = None;
                     a.rec_play_mode = WaveformPlayMode::Idle;
                     a.rec_anim_active = false;
-                    a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+                    shell::try_ui_shell().map(|v| v.recording.waveform.clone())
                 } else {
                     None
                 };
@@ -1915,17 +1843,17 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         open,
     );
     if open {
-        if app.borrow().dropdowns.is_open(OverlayId::Songs) {
+        if app.borrow().core.dropdowns.is_open(OverlayId::Songs) {
             set_songs_open(app, false);
         }
         close_other_toolbar_dropdowns(app, None);
-        if app.borrow().dropdowns.is_tabs_open() {
+        if app.borrow().core.dropdowns.is_tabs_open() {
             set_tabs_open(app, false);
         }
         let (drawer_opt, deferred) = {
             let mut a = app.borrow_mut();
             let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
-            let drawer_opt = a.shell.as_ref().map(|_s| _s.recording.drawer.clone());
+            let drawer_opt = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             (drawer_opt, deferred)
         };
@@ -1934,17 +1862,17 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
-        refresh_rec_layout_app(app);
+        refresh_rec_layout_app();
         run_deferred_ui_actions(app, deferred);
         load_rec_slots_for_song(app, None);
         let (tl_opt, send_sc, refresh_scenes) = {
             let mut a = app.borrow_mut();
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
-            let (send_sc, refresh_scenes) = if a.setup_session.auto_switch()
-                && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
+            let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
+            let (send_sc, refresh_scenes) = if a.core.setup_session.auto_switch()
+                && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
             {
                 if let Some(sc) = a.active_rec_loop().map(|l| l.target_scene) {
-                    let plan = a.setup_session.select_scene_manual(sc);
+                    let plan = a.core.setup_session.select_scene_manual(sc);
                     (Some((sc, plan.midi_switch)), true)
                 } else {
                     (None, false)
@@ -1965,18 +1893,18 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         }
         update_window_geometry(app);
     } else {
-        stop_nudge_repeat(app);
+        stop_nudge_repeat();
         set_rec_scene_picker_open(app, false);
         let (drawer_opt, tl_opt, deferred, close_plan) = {
             let mut a = app.borrow_mut();
             let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
             a.rec_anim_active = false;
-            let close_plan = a.dropdowns.close_overlay(OverlayId::RecTabParts);
+            let close_plan = a.core.dropdowns.close_overlay(OverlayId::RecTabParts);
             a.rec_explicit_dir = None;
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
-            let drawer_opt = a.shell.as_ref().map(|_s| _s.recording.drawer.clone());
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
+            let drawer_opt = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
+            let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             (drawer_opt, tl_opt, deferred, close_plan)
         };
@@ -1990,7 +1918,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
         run_deferred_ui_actions(app, deferred);
-        if !app.borrow().dropdowns.is_tabs_open() {
+        if !app.borrow().core.dropdowns.is_tabs_open() {
             set_tabs_open(app, true);
         } else {
             update_window_geometry(app);
@@ -2006,13 +1934,15 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
         let a = app.borrow();
         if let Some(ref slug) = req.slug {
             let same = a
+                .core
                 .setup_session
                 .song()
                 .map(|s| s.slug == *slug)
                 .unwrap_or(false);
             if !same {
-                let ti = a.setup_session.timeline_inst().to_string();
-                a.catalog
+                let ti = a.core.setup_session.timeline_inst().to_string();
+                a.core
+                    .catalog
                     .load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
             } else {
                 None
@@ -2027,8 +1957,8 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
     // Default Audio Mix to no_<instrument> when launched via --record
     let deferred = {
         let mut a = app.borrow_mut();
-        if let Some(s) = a.setup_session.song() {
-            let no_inst = format!("no_{}", a.setup_session.timeline_inst());
+        if let Some(s) = a.core.setup_session.song() {
+            let no_inst = format!("no_{}", a.core.setup_session.timeline_inst());
             if s.tracks.contains_key(&no_inst) {
                 let outcome = dispatch_playback_borrowed(
                     &mut a,
@@ -2047,7 +1977,9 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
     }
     app.borrow_mut().rec_explicit_dir = req.explicit_dir.clone();
     set_rec_open(app, true);
-    app.borrow().win.present();
+    if let Some(sh) = shell::try_ui_shell() {
+        sh.win.present();
+    }
 }
 
 pub(super) enum CtlIpcCommand {
@@ -2206,6 +2138,7 @@ fn build_icon_label_btn(
     (button, iv, lbl)
 }
 
+#[derive(Clone)]
 pub(super) struct RecordingView {
     pub(super) drawer: gtk4::Box,
     pub(super) slot_pills_box: gtk4::Box,
@@ -2348,7 +2281,9 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
     let app_spd = app.clone();
     sp_dot.set_draw_func(move |_da, cr, w, h| {
         let a = app_spd.borrow();
-        let pal = a.theme_registry.palette();
+        let pal = shell::try_ui_shell()
+            .map(|s| s.theme_registry.palette())
+            .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0);
         let sc = a
             .active_rec_loop()
             .map(|lp| lp.target_scene)
@@ -2376,7 +2311,11 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
     scene_picker_btn.set_child(Some(&sp_inner));
     let app_sp = app.clone();
     scene_picker_btn.connect_clicked(move |_| {
-        let open = !app_sp.borrow().dropdowns.is_open(OverlayId::RecScenePicker);
+        let open = !app_sp
+            .borrow()
+            .core
+            .dropdowns
+            .is_open(OverlayId::RecScenePicker);
         set_rec_scene_picker_open(&app_sp, open);
     });
     band1_row1.append(&scene_picker_btn);
@@ -2488,6 +2427,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
         }
         let max_d = app_rse
             .borrow()
+            .core
             .setup_session
             .song()
             .as_ref()
@@ -2510,6 +2450,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
         }
         let max_d = app_ree
             .borrow()
+            .core
             .setup_session
             .song()
             .as_ref()
@@ -2553,7 +2494,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
             let mut a = app_rtt.borrow_mut();
             a.rec_tabs_visible = !a.rec_tabs_visible;
             if !a.rec_tabs_visible {
-                Some(a.dropdowns.close_overlay(OverlayId::RecTabParts))
+                Some(a.core.dropdowns.close_overlay(OverlayId::RecTabParts))
             } else {
                 None
             }
@@ -2605,11 +2546,11 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
     rec_tab_part_btn.connect_clicked(move |_| {
         let plan = {
             let mut a = app_rtpb.borrow_mut();
-            if a.dropdowns.is_open(OverlayId::RecTabParts) {
-                a.dropdowns.close_overlay(OverlayId::RecTabParts)
+            if a.core.dropdowns.is_open(OverlayId::RecTabParts) {
+                a.core.dropdowns.close_overlay(OverlayId::RecTabParts)
             } else {
                 let ctx = dropdown_context(&a);
-                a.dropdowns.open_overlay(OverlayId::RecTabParts, ctx)
+                a.core.dropdowns.open_overlay(OverlayId::RecTabParts, ctx)
             }
         };
         execute_dropdown_plan(&app_rtpb, plan);
@@ -2669,7 +2610,11 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
             }
         },
     );
-    rec_waveform.set_palette(app.borrow().theme_registry.palette());
+    rec_waveform.set_palette(
+        shell::try_ui_shell()
+            .map(|s| s.theme_registry.palette())
+            .unwrap_or_else(|| crate::theme::resolve_palette(app.borrow().theme_mode).0),
+    );
     rec_drawer.append(&rec_waveform.widget());
 
     let band3_row1 = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -3086,116 +3031,22 @@ mod tests {
             String::new(),
             recall_emit,
         );
-        let app = Rc::new(RefCell::new(App {
-            win,
-            main_loop,
-            channel_drains: Vec::new(),
+        let tuner = TunerSession::new(
+            TunerSessionConfig::default(),
+            dry_hub,
+            practice_audio_io.clone(),
+            inst_audio.clone(),
+        );
+        shell::install_ui_runtime(Rc::new(RefCell::new(shell::UiRuntime::new(main_loop))));
+        let (licks, lick_catalog) =
+            LickModeState::new(Arc::new(crate::audio_io::FakeAudioIo::ready_bias()));
+        let core = AppState::from_parts(AppStateParts {
             catalog: SongCatalog::new(tmp_dir.join("songs.json"), tmp_dir.join("songs")),
+            bias_library: BiasLibrarySnapshot::default(),
             setup_session: SetupSession::new(false),
-            loaded_song: None,
-            size: (900, 700),
-            bias_state: BiasWinState::Stopped,
-            bias_launching: false,
-            launch_bias_on_start: false,
-            mix_inst: "bass".to_string(),
-            drag_preview_pos: None,
-            hover_x: None,
-            dragging: false,
-            drag_start_x: 0.0,
-            songs_tab: SongsDialogTab::default(),
-            songs_expand: None,
-            repertoire: crate::repertoire::RepertoireViewState::default(),
-            repertoire_ui: RepertoireUiWidgets::default(),
-            shell: None,
-            nudge_timer: None,
-            card_width: 900,
-            card_height: 700,
-            width_save_timer: None,
-            capture_mode: true,
-            theme_mode: crate::theme::ThemeMode::Dark,
-            theme_registry,
-            help_ctrl,
-            omarchy_monitor: None,
-            #[cfg(not(windows))]
-            omarchy_debounce: None,
-            last_omarchy_gen: String::new(),
-            live_theme_slug: String::new(),
-            css_provider: None,
-            dropdowns: ToolbarDropdownManager::default(),
-            dropdown_hover_timers: std::array::from_fn(|_| None),
-            syncing_loop_speed: Cell::new(false),
-            editing_loop_id: None,
-            editing_loop_entry: None,
-            count_in_timer: None,
             tabs_session: TabsSession::new(),
-            anim_active: false,
-            tick_id: None,
-            bias_output_sink: String::new(),
-            bias_output_sink_shared: Arc::new(Mutex::new(String::new())),
-            midi_output_port: String::new(),
-            tuner_suppress_unmute: Arc::new(AtomicBool::new(false)),
-            bias_route_worker: route_worker,
-            bias_route_status: BiasRouteStatus::default(),
-            bias_sinks: Vec::new(),
-            scene_btns: Vec::new(),
-            playlists_tab: PlaylistsTabState::new(),
-            routines: RoutinesUiState::new(String::new(), false),
-            stem_runner: StemRunner::new(),
-            stem_emit: None,
-            stem_running_slug: None,
-            stem_progress: 0.0,
-            stem_stage: String::new(),
-            stem_log_lines: Vec::new(),
-            stem_last_finished: None,
-            stem_dialog: None,
-            timeline_wf: TimelineWaveformState::new(tl_wf_worker),
-            inst_audio,
-            inst_available: false,
-            inst_vol_pct: 100.0,
-            inst_vol_muted: false,
-            syncing_inst_vol: false,
-            edit_picker_row: None,
-            tab_archive_dir: String::new(),
-            tab_archive_filter: String::new(),
-            tab_archive_syncing: false,
-            tab_convert_gen: 0,
-            tab_convert_emit: None,
-            tab_sourcing_ui: TabSourcingWidgets::default(),
-            custom_tunings: Vec::new(),
-            tuner_tuning_midi: Vec::new(),
-            tuner_tuning_bass_midi: Vec::new(),
-            tuner_tuning_guitar_midi: Vec::new(),
-            tuner_fold_octaves: false,
-            tuner_tuning_tab: None,
-            tuner_save_open: false,
-            tuner_draft_name: String::new(),
-            hover_dropdowns: false,
-            last_preset_bass_uuid: String::new(),
-            last_preset_guitar_uuid: String::new(),
-            inst_detect: InstrumentDetectionUi::new(detector),
-            rec_input_port: String::new(),
-            rec_input_port_shared,
-            metronome_volume: 50,
-            metronome_sound: click_audio::MetronomeSound::Woodblock,
-            metronome_offset_ms: 0,
-            audio_settings: audio_settings.clone(),
-            rec_explicit_dir: Some(tmp_dir.join("rec")),
-            rec_tabs_visible: true,
-            rec_play_pos_s: None,
-            rec_play_pos_mono: None,
-            rec_play_total_s: 1.0,
-            rec_play_mode: WaveformPlayMode::Idle,
-            rec_anim_active: false,
-            syncing_rec_controls: false,
-            tuner_muted_bias: false,
-            tuner_a4_hz: DEFAULT_A4_HZ,
-            tuner_engine: TunerEngine::with_dry_hub(DEFAULT_A4_HZ, dry_hub),
-            tuner_emit: None,
-            tuner_pitch: None,
-            tuner_active: false,
-            tuner_level: 0.0,
-            tuner_error: None,
-            tuner_detector: crate::retune::TuningDetector::default(),
+            tuner,
+            inst_detect: detector,
             playback: new_app_playback_runtime(
                 MpvPlayer::new(),
                 PlayMetronome::with_audio_io(
@@ -3210,8 +3061,77 @@ mod tests {
                     fake_io.clone(),
                 ),
                 crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
-                audio_settings,
+                audio_settings.clone(),
             ),
+            lick_catalog,
+            session_mgr: crate::practice_routine::PracticeSessionManager::new(),
+            audio_settings,
+        });
+        let app = Rc::new(RefCell::new(App {
+            core,
+            size: (900, 700),
+            bias_state: BiasWinState::Stopped,
+            bias_launching: false,
+            launch_bias_on_start: false,
+            mix_inst: "bass".to_string(),
+            drag_preview_pos: None,
+            hover_x: None,
+            dragging: false,
+            drag_start_x: 0.0,
+            songs_tab: SongsDialogTab::default(),
+            songs_expand: None,
+            repertoire: crate::repertoire::RepertoireViewState::default(),
+            card_width: 900,
+            card_height: 700,
+            capture_mode: true,
+            theme_mode: crate::theme::ThemeMode::Dark,
+            last_omarchy_gen: String::new(),
+            live_theme_slug: String::new(),
+            syncing_loop_speed: Cell::new(false),
+            editing_loop_id: None,
+            anim_active: false,
+            bias_output_sink: String::new(),
+            bias_output_sink_shared: Arc::new(Mutex::new(String::new())),
+            midi_output_port: String::new(),
+            bias_route_worker: route_worker,
+            bias_route_status: BiasRouteStatus::default(),
+            bias_sinks: Vec::new(),
+            playlists_tab: PlaylistsTabState::new(),
+            routines: RoutinesUiState::new(String::new(), false),
+            stem_runner: StemRunner::new(),
+            stem_emit: None,
+            stem_running_slug: None,
+            stem_progress: 0.0,
+            stem_stage: String::new(),
+            stem_log_lines: Vec::new(),
+            stem_last_finished: None,
+            timeline_wf: TimelineWaveformState::new(tl_wf_worker),
+            inst_audio,
+            inst_available: false,
+            inst_vol_pct: 100.0,
+            inst_vol_muted: false,
+            syncing_inst_vol: false,
+            edit_picker_row: None,
+            tab_archive_dir: String::new(),
+            tab_archive_filter: String::new(),
+            tab_archive_syncing: false,
+            tab_convert_gen: 0,
+            tab_convert_emit: None,
+            hover_dropdowns: false,
+            inst_detect: InstrumentDetectionUi::new(),
+            rec_input_port: String::new(),
+            rec_input_port_shared,
+            metronome_volume: 50,
+            metronome_sound: click_audio::MetronomeSound::Woodblock,
+            metronome_offset_ms: 0,
+            rec_explicit_dir: Some(tmp_dir.join("rec")),
+            rec_tabs_visible: true,
+            rec_play_pos_s: None,
+            rec_play_pos_mono: None,
+            rec_play_total_s: 1.0,
+            rec_play_mode: WaveformPlayMode::Idle,
+            rec_anim_active: false,
+            syncing_rec_controls: false,
             practice_latency_ms: 0,
             practice_audio_io,
             practice_wet_hub,
@@ -3221,10 +3141,10 @@ mod tests {
             practice_count_in_text: None,
             practice_error_msg: None,
             syncing_practice_ui: Rc::new(Cell::new(false)),
-            licks: LickModeState::new(Arc::new(crate::audio_io::FakeAudioIo::ready_bias())),
+            licks,
             recall,
         }));
-        build_shell(&app);
+        build_shell(&app, win, theme_registry, help_ctrl, None);
         app
     }
 
@@ -3336,8 +3256,8 @@ mod tests {
 
             let reentrant_hits = Rc::new(Cell::new(0usize));
             {
-                let a = app.borrow();
-                let rec = &a.shell.as_ref().expect("shell").recording;
+                let views = shell::try_ui_shell().expect("shell");
+                let rec = &views.recording;
 
                 // Attach synchronous GTK signal handlers that mutably borrow `App` and trigger
                 // Recording Mode UI rebuilds whenever visibility / sensitivity / text changes.
@@ -3389,10 +3309,7 @@ mod tests {
             );
 
             // 3. Mark a non-main Take as Main Take via the rendered "Use" button.
-            let takes_box = app
-                .borrow()
-                .shell
-                .as_ref()
+            let takes_box = shell::try_ui_shell()
                 .expect("shell")
                 .recording
                 .takes_box

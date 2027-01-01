@@ -1,14 +1,13 @@
 use super::{
     App, click_toggle_toolbar_dropdown, execute_dropdown_plan, execute_setup_plan,
     execute_tabs_plan, kit, refresh_player_widgets, refresh_tabs_widgets, save_current_prefs,
-    schedule_prefs_save, set_app_settings_open, set_toolbar_dropdown_open,
+    schedule_prefs_save, set_app_settings_open, set_toolbar_dropdown_open, shell,
     wire_toolbar_dropdown_motion,
 };
-use crate::bias_library::BiasLibrary;
+use crate::app_state::BiasLibrarySnapshot;
 use crate::icons::UiIcon;
 use crate::instrument_detection::{
     DetectedInstrument, DetectionState, FocusriteAlsaState, PhysicalState, ProfileClass,
-    plan_instrument_switch,
 };
 use crate::instrument_detector::{
     CalibrationEvent, CalibrationHandle, DetectorEvent, InstrumentDetectionSnapshot,
@@ -22,20 +21,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub(super) struct InstrumentDetectionUi {
-    pub(super) detector: InstrumentDetector,
-    /// Capture-mode only display override (used exclusively by `--capture-surface`).
-    pub(super) capture_snapshot: Option<InstrumentDetectionSnapshot>,
-    pub(super) cal_step: ProfileClass,
-    pub(super) cal_running: bool,
-    pub(super) cal_handle: Option<CalibrationHandle>,
-    pub(super) cal_clear_confirm: bool,
-    pub(super) cal_message: Option<String>,
-    pub(super) cal_warning: Option<String>,
-    pub(super) cal_progress: f32,
-    pub(super) cal_peak_dbfs: Option<f64>,
-    pub(super) cal_emit: Option<Arc<dyn Fn(CalibrationEvent) + Send + Sync>>,
-    // Live GTK widgets (populated in build_shell)
+/// GTK widget handles for Instrument Detection, stored on [`UiShell::widgets`]
+/// outside `RefCell<App>`.
+#[derive(Default)]
+pub(super) struct InstrumentDetectionWidgets {
     pub(super) pill_btn: Option<Button>,
     pub(super) popover: Option<gtk4::Box>,
     pub(super) status_title_lbl: Option<Label>,
@@ -49,7 +38,6 @@ pub(super) struct InstrumentDetectionUi {
     pub(super) mismatch_banner: Option<Label>,
     pub(super) calibrate_btn: Option<Button>,
     // Calibration modal widgets
-    pub(super) cal_sheet: Option<kit::SheetFrame>,
     pub(super) cal_step_btns: Vec<(ProfileClass, Button)>,
     pub(super) cal_instruction_lbl: Option<Label>,
     pub(super) cal_counts_lbl: Option<Label>,
@@ -65,12 +53,26 @@ pub(super) struct InstrumentDetectionUi {
     pub(super) cal_back_btn: Option<Button>,
     pub(super) cal_next_btn: Option<Button>,
     pub(super) cal_done_btn: Option<Button>,
+    pub(super) cal_sheet: Option<kit::SheetFrame>,
+}
+
+pub(super) struct InstrumentDetectionUi {
+    /// Capture-mode only display override (used exclusively by `--capture-surface`).
+    pub(super) capture_snapshot: Option<InstrumentDetectionSnapshot>,
+    pub(super) cal_step: ProfileClass,
+    pub(super) cal_running: bool,
+    pub(super) cal_handle: Option<CalibrationHandle>,
+    pub(super) cal_clear_confirm: bool,
+    pub(super) cal_message: Option<String>,
+    pub(super) cal_warning: Option<String>,
+    pub(super) cal_progress: f32,
+    pub(super) cal_peak_dbfs: Option<f64>,
+    pub(super) cal_emit: Option<Arc<dyn Fn(CalibrationEvent) + Send + Sync>>,
 }
 
 impl InstrumentDetectionUi {
-    pub(super) fn new(detector: InstrumentDetector) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            detector,
             capture_snapshot: None,
             cal_step: ProfileClass::Unplugged,
             cal_running: false,
@@ -81,41 +83,13 @@ impl InstrumentDetectionUi {
             cal_progress: 0.0,
             cal_peak_dbfs: None,
             cal_emit: None,
-            pill_btn: None,
-            popover: None,
-            status_title_lbl: None,
-            status_detail_lbl: None,
-            popover_sw: None,
-            settings_sw: None,
-            focusrite_auto_sw: None,
-            switch_now_btn: None,
-            resume_auto_btn: None,
-            focusrite_lbl: None,
-            mismatch_banner: None,
-            calibrate_btn: None,
-            cal_sheet: None,
-            cal_step_btns: Vec::new(),
-            cal_instruction_lbl: None,
-            cal_counts_lbl: None,
-            cal_progress_bar: None,
-            cal_peak_lbl: None,
-            cal_msg_lbl: None,
-            cal_warn_banner: None,
-            cal_focusrite_lbl: None,
-            cal_mismatch_banner: None,
-            cal_record_btn: None,
-            cal_cancel_btn: None,
-            cal_clear_btn: None,
-            cal_back_btn: None,
-            cal_next_btn: None,
-            cal_done_btn: None,
         }
     }
 
-    pub(super) fn snapshot(&self) -> InstrumentDetectionSnapshot {
+    pub(super) fn snapshot(&self, detector: &InstrumentDetector) -> InstrumentDetectionSnapshot {
         self.capture_snapshot
             .clone()
-            .unwrap_or_else(|| self.detector.snapshot())
+            .unwrap_or_else(|| detector.snapshot())
     }
 }
 
@@ -265,7 +239,9 @@ pub(super) fn build_instrument_detection_pill(
     btn.connect_clicked(move |_| {
         click_toggle_toolbar_dropdown(&app_c, OverlayId::InstrumentDetection);
     });
-    app.borrow_mut().inst_detect.pill_btn = Some(btn.clone());
+    if let Some(sw) = shell::ui_widgets() {
+        sw.inst_detect.borrow_mut().pill_btn = Some(btn.clone());
+    }
     btn
 }
 
@@ -283,7 +259,10 @@ pub(super) fn build_instrument_detection_popover(
     let status_detail_lbl = Label::builder().xalign(0.0).wrap(true).build();
     kit::add_class(&status_detail_lbl, kit::UiClass::TextMuted);
 
-    let init_enabled = app.borrow().inst_detect.snapshot().enabled;
+    let init_enabled = {
+        let a = app.borrow();
+        a.inst_detect.snapshot(&a.core.inst_detect).enabled
+    };
     let popover_sw = kit::switch_row("Instrument Detection", init_enabled, None, ctx, {
         let app_c = app.clone();
         move |on| set_instrument_detection_enabled(&app_c, on)
@@ -295,7 +274,7 @@ pub(super) fn build_instrument_detection_popover(
     {
         let app_c = app.clone();
         switch_now_btn.connect_clicked(move |_| {
-            app_c.borrow().inst_detect.detector.confirm_pending_switch();
+            app_c.borrow().core.inst_detect.confirm_pending_switch();
         });
     }
 
@@ -314,7 +293,7 @@ pub(super) fn build_instrument_detection_popover(
     {
         let app_c = app.clone();
         resume_auto_btn.connect_clicked(move |_| {
-            app_c.borrow().inst_detect.detector.resume_auto();
+            app_c.borrow().core.inst_detect.resume_auto();
         });
     }
 
@@ -355,16 +334,18 @@ pub(super) fn build_instrument_detection_popover(
     frame.zone_3.append(&calibrate_btn);
 
     {
-        let mut a = app.borrow_mut();
-        a.inst_detect.popover = Some(frame.root.clone());
-        a.inst_detect.status_title_lbl = Some(status_title_lbl);
-        a.inst_detect.status_detail_lbl = Some(status_detail_lbl);
-        a.inst_detect.popover_sw = Some(popover_sw);
-        a.inst_detect.switch_now_btn = Some(switch_now_btn);
-        a.inst_detect.resume_auto_btn = Some(resume_auto_btn);
-        a.inst_detect.focusrite_lbl = Some(focusrite_lbl);
-        a.inst_detect.mismatch_banner = Some(mismatch_banner);
-        a.inst_detect.calibrate_btn = Some(calibrate_btn);
+        if let Some(sw) = shell::ui_widgets() {
+            let mut w = sw.inst_detect.borrow_mut();
+            w.popover = Some(frame.root.clone());
+            w.status_title_lbl = Some(status_title_lbl);
+            w.status_detail_lbl = Some(status_detail_lbl);
+            w.popover_sw = Some(popover_sw);
+            w.switch_now_btn = Some(switch_now_btn);
+            w.resume_auto_btn = Some(resume_auto_btn);
+            w.focusrite_lbl = Some(focusrite_lbl);
+            w.mismatch_banner = Some(mismatch_banner);
+            w.calibrate_btn = Some(calibrate_btn);
+        }
     }
 
     wire_toolbar_dropdown_motion(app, OverlayId::InstrumentDetection, anchor_btn, &frame.root);
@@ -381,7 +362,10 @@ pub(super) fn append_settings_section(
     settings_body.append(&kit::section_header("INSTRUMENT DETECTION"));
 
     let (init_enabled, init_fr) = {
-        let snap = app.borrow().inst_detect.snapshot();
+        let snap = {
+            let a = app.borrow();
+            a.inst_detect.snapshot(&a.core.inst_detect)
+        };
         (snap.enabled, snap.focusrite_auto_inst_air)
     };
 
@@ -415,10 +399,10 @@ pub(super) fn append_settings_section(
             move |on| {
                 let changed = {
                     let a = app_c.borrow();
-                    if a.inst_detect.detector.snapshot().focusrite_auto_inst_air == on {
+                    if a.core.inst_detect.snapshot().focusrite_auto_inst_air == on {
                         false
                     } else {
-                        a.inst_detect.detector.set_focusrite_auto(on);
+                        a.core.inst_detect.set_focusrite_auto(on);
                         true
                     }
                 };
@@ -450,9 +434,11 @@ pub(super) fn append_settings_section(
     }
     settings_body.append(&cal_btn);
 
-    let mut a = app.borrow_mut();
-    a.inst_detect.settings_sw = Some(settings_sw);
-    a.inst_detect.focusrite_auto_sw = Some(focusrite_auto_sw);
+    if let Some(sw) = shell::ui_widgets() {
+        let mut w = sw.inst_detect.borrow_mut();
+        w.settings_sw = Some(settings_sw);
+        w.focusrite_auto_sw = Some(focusrite_auto_sw);
+    }
 }
 
 pub(super) fn build_calibration_modal(
@@ -565,7 +551,7 @@ pub(super) fn build_calibration_modal(
                 } else {
                     let step = a.inst_detect.cal_step;
                     a.inst_detect.cal_clear_confirm = false;
-                    match a.inst_detect.detector.clear_calibration_step(step) {
+                    match a.core.inst_detect.clear_calibration_step(step) {
                         Ok(()) => {
                             a.inst_detect.cal_warning = None;
                             a.inst_detect.cal_message =
@@ -640,44 +626,42 @@ pub(super) fn build_calibration_modal(
     sheet.set_footer_visible(true);
 
     {
-        let mut a = app.borrow_mut();
-        a.inst_detect.cal_sheet = Some(sheet.clone());
-        a.inst_detect.cal_step_btns = step_btns;
-        a.inst_detect.cal_instruction_lbl = Some(cal_instruction_lbl);
-        a.inst_detect.cal_counts_lbl = Some(cal_counts_lbl);
-        a.inst_detect.cal_progress_bar = Some(cal_progress_bar);
-        a.inst_detect.cal_peak_lbl = Some(cal_peak_lbl);
-        a.inst_detect.cal_msg_lbl = Some(cal_msg_lbl);
-        a.inst_detect.cal_warn_banner = Some(cal_warn_banner);
-        a.inst_detect.cal_focusrite_lbl = Some(cal_focusrite_lbl);
-        a.inst_detect.cal_mismatch_banner = Some(cal_mismatch_banner);
-        a.inst_detect.cal_record_btn = Some(cal_record_btn);
-        a.inst_detect.cal_cancel_btn = Some(cal_cancel_btn);
-        a.inst_detect.cal_clear_btn = Some(cal_clear_btn);
-        a.inst_detect.cal_back_btn = Some(cal_back_btn);
-        a.inst_detect.cal_next_btn = Some(cal_next_btn);
-        a.inst_detect.cal_done_btn = Some(cal_done_btn);
+        if let Some(sw) = shell::ui_widgets() {
+            let mut w = sw.inst_detect.borrow_mut();
+            w.cal_sheet = Some(sheet.clone());
+            w.cal_step_btns = step_btns;
+            w.cal_instruction_lbl = Some(cal_instruction_lbl);
+            w.cal_counts_lbl = Some(cal_counts_lbl);
+            w.cal_progress_bar = Some(cal_progress_bar);
+            w.cal_peak_lbl = Some(cal_peak_lbl);
+            w.cal_msg_lbl = Some(cal_msg_lbl);
+            w.cal_warn_banner = Some(cal_warn_banner);
+            w.cal_focusrite_lbl = Some(cal_focusrite_lbl);
+            w.cal_mismatch_banner = Some(cal_mismatch_banner);
+            w.cal_record_btn = Some(cal_record_btn);
+            w.cal_cancel_btn = Some(cal_cancel_btn);
+            w.cal_clear_btn = Some(cal_clear_btn);
+            w.cal_back_btn = Some(cal_back_btn);
+            w.cal_next_btn = Some(cal_next_btn);
+            w.cal_done_btn = Some(cal_done_btn);
+        }
     }
 
     sheet
 }
 
 pub(super) fn set_instrument_detection_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
-    let open_calibration = {
-        let a = app.borrow();
-        if !a.inst_detect.detector.set_enabled(enabled) {
-            if let Some(ref sw) = a.inst_detect.popover_sw {
-                sw.set_active(false);
-            }
-            if let Some(ref sw) = a.inst_detect.settings_sw {
-                sw.set_active(false);
-            }
-            true
-        } else {
-            false
-        }
-    };
+    let open_calibration = !app.borrow().core.inst_detect.set_enabled(enabled);
     if open_calibration {
+        if let Some(sw) = shell::ui_widgets() {
+            let w = sw.inst_detect.borrow();
+            if let Some(ref s) = w.popover_sw {
+                s.set_active(false);
+            }
+            if let Some(ref s) = w.settings_sw {
+                s.set_active(false);
+            }
+        }
         set_calibration_open(app, true);
         return;
     }
@@ -690,10 +674,13 @@ pub(super) fn set_calibration_open(app: &Rc<RefCell<App>>, open: bool) {
         let mut a = app.borrow_mut();
         if open {
             let ctx = super::dropdown_context(&a);
-            a.dropdowns
+            a.core
+                .dropdowns
                 .open_overlay(OverlayId::InstrumentCalibration, ctx)
         } else {
-            a.dropdowns.close_overlay(OverlayId::InstrumentCalibration)
+            a.core
+                .dropdowns
+                .close_overlay(OverlayId::InstrumentCalibration)
         }
     };
     execute_dropdown_plan(app, plan);
@@ -715,12 +702,9 @@ fn start_calibration_take_ui(app: &Rc<RefCell<App>>) {
         a.inst_detect.cal_peak_dbfs = None;
         a.inst_detect.cal_warning = None;
         a.inst_detect.cal_message = Some(format!("Recording {} silence (3s)...", step.label()));
-        let h = a
-            .inst_detect
-            .detector
-            .start_calibration_take(step, move |ev| {
-                emit(ev);
-            });
+        let h = a.core.inst_detect.start_calibration_take(step, move |ev| {
+            emit(ev);
+        });
         a.inst_detect.cal_handle = Some(h);
     }
     refresh_instrument_detection_ui(app);
@@ -774,8 +758,8 @@ pub(super) fn handle_calibration_event(app: &Rc<RefCell<App>>, ev: CalibrationEv
 }
 
 pub(super) fn sync_detector_session_busy(a: &App) {
-    a.inst_detect
-        .detector
+    a.core
+        .inst_detect
         .set_session_busy(a.pb().playing || a.rec_running());
 }
 
@@ -797,80 +781,37 @@ pub(super) fn handle_detector_event(app: &Rc<RefCell<App>>, ev: DetectorEvent) {
 /// Apply a committed physical `Bass` <-> `Guitar` change across Preset/Preset Set,
 /// Audio Mix (`no_bass` <-> `no_guitar`), Tabs Part, Re-Tuning, and default Lick instrument.
 pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: DetectedInstrument) {
-    let _apply_guard = app.borrow().inst_detect.detector.enter_apply_switch();
-    let (setup_plan, mix_to_set, next_tuning) = {
+    let _apply_guard = app.borrow().core.inst_detect.enter_apply_switch();
+    let switch_plan = {
         let mut a = app.borrow_mut();
-        let all_p = BiasLibrary::global().list_presets();
-        let fallback_uuid = match inst {
-            DetectedInstrument::Bass => a.last_preset_bass_uuid.clone(),
-            DetectedInstrument::Guitar => a.last_preset_guitar_uuid.clone(),
-        };
-        let setup_plan = a.run_setup_transition(|session, catalog| {
-            session.switch_for_detected_instrument(
-                catalog,
-                &all_p,
-                inst.as_str(),
-                if fallback_uuid.is_empty() {
-                    None
-                } else {
-                    Some(fallback_uuid.as_str())
-                },
-                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
-            )
-        });
-        let cur_mix = a.pb().mix_mode.clone();
-        let plan = plan_instrument_switch(
-            inst,
-            &cur_mix,
-            |k| {
-                a.setup_session
-                    .song()
-                    .is_some_and(|s| s.tracks.contains_key(k))
-            },
-            &a.tuner_tuning_bass_midi,
-            &a.tuner_tuning_guitar_midi,
-        );
-        // Align Tabs Part respecting any per-Preset preference.
-        if let Some(song) = a.setup_session.song().cloned() {
-            let tcfg = a.catalog.song_tabs_cfg(&song.slug);
-            let preset_pref = a
-                .active_tab_part_key()
-                .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k));
-            let dur = if a.pb().duration_s > 0.0 {
-                a.pb().duration_s
-            } else {
-                song.duration
-            };
-            let tabs_plan = a.tabs_session.apply_instrument_part_preference(
-                preset_pref,
-                inst.as_str(),
-                song.tabs.default_part,
-                &tcfg,
-                dur,
-            );
+        a.core.bias_library = BiasLibrarySnapshot::from_global();
+        let switch_plan = a.core.apply_detected_instrument_switch(inst);
+        if let Some(tabs_plan) = switch_plan.tabs_plan.clone() {
             execute_tabs_plan(&mut a, tabs_plan);
         }
-        (setup_plan, plan.next_mix_mode, plan.next_tuning_midi)
+        switch_plan
     };
 
-    execute_setup_plan(app, setup_plan);
+    execute_setup_plan(app, switch_plan.setup_plan);
 
-    if let Some(mode) = mix_to_set {
-        let _ = super::dispatch_playback(
+    if let Some(mode) = switch_plan.next_mix_mode {
+        let _ = super::dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode: mode });
+    }
+
+    if let Some(next_tuning) = switch_plan.next_tuning_midi {
+        super::tuner_view::apply_tuner_tuning(
             app,
-            PlaybackIntent::SetAudioMix {
-                mix_mode: mode.to_string(),
-            },
+            next_tuning,
+            switch_plan.next_tuning_fold_octaves,
         );
     }
 
-    if crate::retune::is_valid_tuning(&next_tuning) {
-        let fold = app.borrow().tuner_fold_octaves;
-        super::tuner_view::apply_tuner_tuning(app, next_tuning, fold);
+    if switch_plan.refresh_tabs_widgets {
+        refresh_tabs_widgets(app);
     }
-
-    refresh_tabs_widgets(app);
-    refresh_player_widgets(&app.borrow());
+    if switch_plan.refresh_player_widgets {
+        refresh_player_widgets(&app.borrow());
+    }
 }
 
 pub(super) fn refresh_instrument_detection_ui(app: &Rc<RefCell<App>>) {
@@ -925,7 +866,7 @@ pub(super) fn refresh_instrument_detection_ui(app: &Rc<RefCell<App>>) {
     ) = {
         let a = app.borrow();
         let d = &a.inst_detect;
-        let snap = d.snapshot();
+        let snap = d.snapshot(&a.core.inst_detect);
         let (pl, pt, pm) = pill_presentation(&snap.state);
         let (tt, dt) = popover_status_text(&snap.state);
         let (show_sn, show_ra, mismatch) = match &snap.state {
@@ -956,54 +897,58 @@ pub(super) fn refresh_instrument_detection_ui(app: &Rc<RefCell<App>>) {
             None => "Peak: --.- dBFS".to_string(),
         };
         let step_has_takes = snap.has_takes(d.cal_step);
+        let Some(sw) = shell::ui_widgets() else {
+            return;
+        };
+        let w = sw.inst_detect.borrow();
         (
-            d.pill_btn.clone(),
+            w.pill_btn.clone(),
             pl,
             pt,
             pm,
-            d.status_title_lbl.clone(),
-            d.status_detail_lbl.clone(),
+            w.status_title_lbl.clone(),
+            w.status_detail_lbl.clone(),
             tt,
             dt,
-            d.popover_sw.clone(),
-            d.settings_sw.clone(),
-            d.focusrite_auto_sw.clone(),
+            w.popover_sw.clone(),
+            w.settings_sw.clone(),
+            w.focusrite_auto_sw.clone(),
             snap.enabled,
             snap.focusrite_auto_inst_air,
-            d.switch_now_btn.clone(),
+            w.switch_now_btn.clone(),
             show_sn,
-            d.resume_auto_btn.clone(),
+            w.resume_auto_btn.clone(),
             show_ra,
-            d.focusrite_lbl.clone(),
-            d.cal_focusrite_lbl.clone(),
+            w.focusrite_lbl.clone(),
+            w.cal_focusrite_lbl.clone(),
             fr_text,
-            d.mismatch_banner.clone(),
-            d.cal_mismatch_banner.clone(),
+            w.mismatch_banner.clone(),
+            w.cal_mismatch_banner.clone(),
             mismatch,
-            d.calibrate_btn.clone(),
+            w.calibrate_btn.clone(),
             snap.is_calibrated,
-            d.cal_step_btns.clone(),
+            w.cal_step_btns.clone(),
             d.cal_step,
             d.cal_running,
-            d.cal_instruction_lbl.clone(),
-            d.cal_counts_lbl.clone(),
+            w.cal_instruction_lbl.clone(),
+            w.cal_counts_lbl.clone(),
             counts_text,
-            d.cal_progress_bar.clone(),
+            w.cal_progress_bar.clone(),
             d.cal_progress,
-            d.cal_peak_lbl.clone(),
+            w.cal_peak_lbl.clone(),
             peak_text,
-            d.cal_warn_banner.clone(),
+            w.cal_warn_banner.clone(),
             d.cal_warning.clone(),
-            d.cal_msg_lbl.clone(),
+            w.cal_msg_lbl.clone(),
             d.cal_message.clone(),
-            d.cal_record_btn.clone(),
-            d.cal_cancel_btn.clone(),
-            d.cal_clear_btn.clone(),
+            w.cal_record_btn.clone(),
+            w.cal_cancel_btn.clone(),
+            w.cal_clear_btn.clone(),
             d.cal_clear_confirm,
             step_has_takes,
-            d.cal_back_btn.clone(),
-            d.cal_next_btn.clone(),
-            d.cal_done_btn.clone(),
+            w.cal_back_btn.clone(),
+            w.cal_next_btn.clone(),
+            w.cal_done_btn.clone(),
         )
     };
 

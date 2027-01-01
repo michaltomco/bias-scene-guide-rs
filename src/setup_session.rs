@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Phase 1 headless module; wired into UI in #92/#98
 //! Headless state machine for the active **Song**, algebraic setup selection
 //! (**NoPreset** | **StandalonePreset** | **PresetSet**), active **Scene Change
 //! Timestamps**, preferred **Tabs** **Part** resolution, and serialized MIDI
@@ -147,16 +146,9 @@ pub struct PrefsPatch {
     pub last_song: String,
     pub last_preset_uuid: String,
     pub last_preset_set_id: String,
+    pub last_preset_bass_uuid: String,
+    pub last_preset_guitar_uuid: String,
     pub auto_switch: bool,
-}
-
-impl PrefsPatch {
-    pub fn apply_to(&self, prefs: &mut UserPrefs) {
-        prefs.last_song = self.last_song.clone();
-        prefs.last_preset_uuid = self.last_preset_uuid.clone();
-        prefs.last_preset_set_id = self.last_preset_set_id.clone();
-        prefs.auto_switch = self.auto_switch;
-    }
 }
 
 /// Ordered action plan returned by every `SetupSession` transition for a thin
@@ -176,9 +168,7 @@ pub struct SetupPlan {
     pub refresh_edit_set_bar: bool,
     pub refresh_tabs_widgets: bool,
     pub auto_btn_sensitive: bool,
-    pub auto_btn_connected: bool,
     pub will_auto_switch: bool,
-    pub reset_auto_last_key: bool,
     pub prefs_patch: Option<PrefsPatch>,
     pub edit_error: Option<String>,
 }
@@ -204,6 +194,8 @@ pub struct SetupSession {
     bias_running: bool,
     playhead_pos: f64,
     playing: bool,
+    last_preset_bass_uuid: String,
+    last_preset_guitar_uuid: String,
     lick_mode: LickModeState,
 }
 
@@ -267,10 +259,73 @@ impl SetupSession {
             bias_running: false,
             playhead_pos: 0.0,
             playing: false,
+            last_preset_bass_uuid: String::new(),
+            last_preset_guitar_uuid: String::new(),
             lick_mode: LickModeState::default(),
         }
     }
 
+    /// Seed per-**Instrument** fallback **Preset** UUIDs from persisted prefs.
+    pub fn set_last_preset_fallbacks(
+        &mut self,
+        bass_uuid: impl Into<String>,
+        guitar_uuid: impl Into<String>,
+    ) {
+        self.last_preset_bass_uuid = bass_uuid.into();
+        self.last_preset_guitar_uuid = guitar_uuid.into();
+    }
+
+    pub fn last_preset_bass_uuid(&self) -> &str {
+        &self.last_preset_bass_uuid
+    }
+
+    pub fn last_preset_guitar_uuid(&self) -> &str {
+        &self.last_preset_guitar_uuid
+    }
+
+    pub fn last_preset_uuid_for(&self, inst: &str) -> &str {
+        if inst == "guitar" {
+            &self.last_preset_guitar_uuid
+        } else {
+            &self.last_preset_bass_uuid
+        }
+    }
+
+    fn record_active_preset_fallback(&mut self) -> bool {
+        let Some(uuid) = self.active_setup.primary_preset_uuid() else {
+            return false;
+        };
+        let uuid_s = uuid.to_string();
+        match self.active_setup.instrument() {
+            Some("bass") if self.last_preset_bass_uuid != uuid_s => {
+                self.last_preset_bass_uuid = uuid_s;
+                true
+            }
+            Some("guitar") if self.last_preset_guitar_uuid != uuid_s => {
+                self.last_preset_guitar_uuid = uuid_s;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn current_prefs_patch(&self, last_song: String) -> PrefsPatch {
+        let (last_preset_uuid, last_preset_set_id) = match &self.active_setup {
+            ActiveSetup::NoPreset => (String::new(), String::new()),
+            ActiveSetup::StandalonePreset { uuid, .. } => (uuid.clone(), String::new()),
+            ActiveSetup::PresetSet { set, .. } => (String::new(), set.id.clone()),
+        };
+        PrefsPatch {
+            last_song,
+            last_preset_uuid,
+            last_preset_set_id,
+            last_preset_bass_uuid: self.last_preset_bass_uuid.clone(),
+            last_preset_guitar_uuid: self.last_preset_guitar_uuid.clone(),
+            auto_switch: self.auto_switch,
+        }
+    }
+
+    #[cfg(test)]
     pub fn in_lick_mode(&self) -> bool {
         self.lick_mode.active
     }
@@ -279,6 +334,7 @@ impl SetupSession {
         self.lick_mode.return_context.as_ref()
     }
 
+    #[cfg(test)]
     pub fn lick_preset_diverged(&self) -> bool {
         self.lick_mode.preset_tracker.diverged_from_song()
     }
@@ -287,8 +343,29 @@ impl SetupSession {
         self.song.as_ref()
     }
 
-    pub fn song_mut(&mut self) -> Option<&mut SongInfo> {
-        self.song.as_mut()
+    /// Replaces the cached active **Song** with a freshly loaded snapshot from `SongCatalog`.
+    pub fn replace_active_song(&mut self, song: SongInfo) {
+        self.song = Some(song);
+    }
+
+    /// Refreshes the cached active **Song**'s **Loops** from `SongCatalog`
+    /// without touching BIAS FX 2 or emitting MIDI.
+    pub fn refresh_active_song_loops(&mut self, catalog: &SongCatalog) -> bool {
+        let Some(song) = self.song.as_mut() else {
+            return false;
+        };
+        song.loops = catalog.song_loops(&song.slug);
+        true
+    }
+
+    /// Refreshes the cached active **Song**'s **Tabs** config from `SongCatalog`
+    /// without touching BIAS FX 2 or emitting MIDI.
+    pub fn refresh_active_song_tabs(&mut self, catalog: &SongCatalog) -> bool {
+        let Some(song) = self.song.as_mut() else {
+            return false;
+        };
+        song.tabs = catalog.song_tabs_cfg(&song.slug);
+        true
     }
 
     pub fn active_setup(&self) -> &ActiveSetup {
@@ -311,18 +388,22 @@ impl SetupSession {
         self.auto_switch
     }
 
+    #[cfg(test)]
     pub fn auto_last_key(&self) -> Option<&AutoSwitchKey> {
         self.auto_last_key.as_ref()
     }
 
+    #[cfg(test)]
     pub fn bias_running(&self) -> bool {
         self.bias_running
     }
 
+    #[cfg(test)]
     pub fn playhead_pos(&self) -> f64 {
         self.playhead_pos
     }
 
+    #[cfg(test)]
     pub fn playing(&self) -> bool {
         self.playing
     }
@@ -532,6 +613,7 @@ impl SetupSession {
         };
 
         self.active_setup = next_setup;
+        let _ = self.record_active_preset_fallback();
         self.timeline_inst = target_inst;
         self.markers = self
             .song
@@ -600,17 +682,7 @@ impl SetupSession {
         };
 
         let prefs_patch = if persist_prefs {
-            let (last_preset_uuid, last_preset_set_id) = match &self.active_setup {
-                ActiveSetup::NoPreset => (String::new(), String::new()),
-                ActiveSetup::StandalonePreset { uuid, .. } => (uuid.clone(), String::new()),
-                ActiveSetup::PresetSet { set, .. } => (String::new(), set.id.clone()),
-            };
-            Some(PrefsPatch {
-                last_song: song_slug.to_string(),
-                last_preset_uuid,
-                last_preset_set_id,
-                auto_switch: self.auto_switch,
-            })
+            Some(self.current_prefs_patch(song_slug.to_string()))
         } else {
             None
         };
@@ -629,9 +701,7 @@ impl SetupSession {
             refresh_edit_set_bar: true,
             refresh_tabs_widgets: true,
             auto_btn_sensitive: !self.markers.is_empty(),
-            auto_btn_connected: connected,
             will_auto_switch: will_auto,
-            reset_auto_last_key: true,
             prefs_patch,
             edit_error: None,
         }
@@ -747,15 +817,14 @@ impl SetupSession {
     ///    **Preset Set** matching `inst`.
     /// 2. Keep active linked standalone **Preset** if already matching `inst`, else pick
     ///    the Song's first linked standalone **Preset** matching `inst`.
-    /// 3. If the Song has no linked setup for `inst`, fall back to `fallback_preset_uuid`
-    ///    as an unlinked standalone preset (without mutating `songs.json`), or leave
-    ///    BIAS FX 2 untouched if no valid fallback exists.
+    /// 3. If the Song has no linked setup for `inst`, fall back to `SetupSession`'s
+    ///    persisted last-used **Preset** for `inst` as an unlinked standalone preset
+    ///    (without mutating `songs.json`), or leave BIAS FX 2 untouched if no valid fallback exists.
     pub fn switch_for_detected_instrument(
         &mut self,
         catalog: &SongCatalog,
         all_presets: &[PresetInfo],
         inst: &str,
-        fallback_preset_uuid: Option<&str>,
         resolve_bias_scene: impl Fn(&str) -> i32,
     ) -> SetupPlan {
         let Some(song) = self.song.clone() else {
@@ -815,7 +884,8 @@ impl SetupSession {
         }
 
         // 3. Fallback to last-used Preset for target_inst (unlinked; never mutates songs.json)
-        if let Some(fb_uuid) = fallback_preset_uuid.filter(|u| !u.is_empty())
+        let fb_uuid = self.last_preset_uuid_for(target_inst).to_string();
+        if !fb_uuid.is_empty()
             && let Some(preset) = all_presets.iter().find(|p| p.uuid == fb_uuid).cloned()
         {
             return self.activate_setup(
@@ -924,68 +994,6 @@ impl SetupSession {
         }
 
         (ActiveSetup::NoPreset, self.timeline_inst.clone())
-    }
-
-    pub fn select_preset_set(
-        &mut self,
-        catalog: &SongCatalog,
-        all_presets: &[PresetInfo],
-        song_slug: &str,
-        set: PresetSet,
-        member0_bank: String,
-        resolve_bias_scene: impl Fn(&str) -> i32,
-    ) -> SetupPlan {
-        self.activate(
-            catalog,
-            all_presets,
-            ActivationRequest {
-                song_slug,
-                target: ActivationTarget::PresetSet { set, member0_bank },
-                skip_if_same_song: false,
-                persist_prefs: true,
-            },
-            resolve_bias_scene,
-        )
-    }
-
-    pub fn select_standalone_preset(
-        &mut self,
-        catalog: &SongCatalog,
-        all_presets: &[PresetInfo],
-        song_slug: &str,
-        preset: PresetInfo,
-        resolve_bias_scene: impl Fn(&str) -> i32,
-    ) -> SetupPlan {
-        self.activate(
-            catalog,
-            all_presets,
-            ActivationRequest {
-                song_slug,
-                target: ActivationTarget::StandalonePreset(preset),
-                skip_if_same_song: false,
-                persist_prefs: true,
-            },
-            resolve_bias_scene,
-        )
-    }
-
-    pub fn select_no_preset(
-        &mut self,
-        catalog: &SongCatalog,
-        all_presets: &[PresetInfo],
-        song_slug: &str,
-    ) -> SetupPlan {
-        self.activate(
-            catalog,
-            all_presets,
-            ActivationRequest {
-                song_slug,
-                target: ActivationTarget::NoPreset,
-                skip_if_same_song: false,
-                persist_prefs: true,
-            },
-            |_| 1,
-        )
     }
 
     /// Enter (or switch within) Lick Mode. Captures the active Song return context
@@ -1147,6 +1155,7 @@ impl SetupSession {
 
         self.song = Some(info.clone());
         self.active_setup = next_setup;
+        let _ = self.record_active_preset_fallback();
         self.timeline_inst = target_inst;
         self.markers = resolve_active_timeline_markers(
             &info,
@@ -1242,9 +1251,7 @@ impl SetupSession {
             refresh_edit_set_bar: true,
             refresh_tabs_widgets: true,
             auto_btn_sensitive: !self.markers.is_empty(),
-            auto_btn_connected: connected,
             will_auto_switch: will_auto,
-            reset_auto_last_key: true,
             prefs_patch: None,
             edit_error: None,
         }
@@ -1393,6 +1400,8 @@ impl SetupSession {
                         last_song: slug.clone(),
                         last_preset_uuid: String::new(),
                         last_preset_set_id: String::new(),
+                        last_preset_bass_uuid: self.last_preset_bass_uuid.clone(),
+                        last_preset_guitar_uuid: self.last_preset_guitar_uuid.clone(),
                         auto_switch: self.auto_switch,
                     });
                 }
@@ -1415,7 +1424,6 @@ impl SetupSession {
             self.active_scene = None;
         }
 
-        let connected = self.preset_connected_for_auto(catalog);
         let will_auto = self.will_auto_switch();
 
         SetupPlan {
@@ -1432,24 +1440,16 @@ impl SetupSession {
             refresh_edit_set_bar: true,
             refresh_tabs_widgets: false,
             auto_btn_sensitive: !self.markers.is_empty(),
-            auto_btn_connected: connected,
             will_auto_switch: will_auto,
-            reset_auto_last_key: true,
             prefs_patch,
             edit_error: None,
         }
     }
 
-    pub fn set_auto_switch(&mut self, catalog: &SongCatalog, enabled: bool) -> SetupPlan {
+    pub fn set_auto_switch(&mut self, enabled: bool) -> SetupPlan {
         self.auto_switch = enabled;
         self.auto_last_key = None;
-        let connected = self.preset_connected_for_auto(catalog);
         let will_auto = self.will_auto_switch();
-        let (last_preset_uuid, last_preset_set_id) = match &self.active_setup {
-            ActiveSetup::NoPreset => (String::new(), String::new()),
-            ActiveSetup::StandalonePreset { uuid, .. } => (uuid.clone(), String::new()),
-            ActiveSetup::PresetSet { set, .. } => (String::new(), set.id.clone()),
-        };
         let last_song = self
             .song
             .as_ref()
@@ -1458,15 +1458,8 @@ impl SetupSession {
         SetupPlan {
             refresh_player_widgets: true,
             auto_btn_sensitive: !self.markers.is_empty(),
-            auto_btn_connected: connected,
             will_auto_switch: will_auto,
-            reset_auto_last_key: true,
-            prefs_patch: Some(PrefsPatch {
-                last_song,
-                last_preset_uuid,
-                last_preset_set_id,
-                auto_switch: self.auto_switch,
-            }),
+            prefs_patch: Some(self.current_prefs_patch(last_song)),
             ..SetupPlan::default()
         }
     }
@@ -1479,7 +1472,6 @@ impl SetupSession {
             return SetupPlan {
                 refresh_player_widgets: true,
                 auto_btn_sensitive: !self.markers.is_empty(),
-                auto_btn_connected: self.preset_connected_for_auto(catalog),
                 will_auto_switch: self.will_auto_switch(),
                 ..SetupPlan::default()
             };
@@ -1490,7 +1482,6 @@ impl SetupSession {
                 resolve_active_timeline_markers(song, self.active_setup.preset_set(), inst);
         }
         self.auto_last_key = None;
-        let connected = self.preset_connected_for_auto(catalog);
         let will_auto = self.will_auto_switch();
         let midi_switch = self.evaluate_auto_switch(catalog, true);
         let refresh_scene_buttons = midi_switch.is_some();
@@ -1502,9 +1493,7 @@ impl SetupSession {
             refresh_scene_buttons,
             refresh_edit_set_bar: true,
             auto_btn_sensitive: !self.markers.is_empty(),
-            auto_btn_connected: connected,
             will_auto_switch: will_auto,
-            reset_auto_last_key: true,
             ..SetupPlan::default()
         }
     }
@@ -1549,7 +1538,6 @@ impl SetupSession {
                 }
                 self.markers = saved;
                 self.auto_last_key = None;
-                let connected = self.preset_connected_for_auto(catalog);
                 let will_auto = self.will_auto_switch();
                 let midi_switch = self.evaluate_auto_switch(catalog, true);
                 let refresh_scene_buttons = midi_switch.is_some();
@@ -1561,9 +1549,7 @@ impl SetupSession {
                     refresh_scene_buttons,
                     refresh_edit_set_bar: true,
                     auto_btn_sensitive: !self.markers.is_empty(),
-                    auto_btn_connected: connected,
                     will_auto_switch: will_auto,
-                    reset_auto_last_key: true,
                     edit_error: None,
                     ..SetupPlan::default()
                 }
@@ -1588,7 +1574,6 @@ impl SetupSession {
                 self.sync_active_set_override(&set.id, None);
                 self.markers = default_markers;
                 self.auto_last_key = None;
-                let connected = self.preset_connected_for_auto(catalog);
                 let will_auto = self.will_auto_switch();
                 let midi_switch = self.evaluate_auto_switch(catalog, true);
                 let refresh_scene_buttons = midi_switch.is_some();
@@ -1600,9 +1585,7 @@ impl SetupSession {
                     refresh_scene_buttons,
                     refresh_edit_set_bar: true,
                     auto_btn_sensitive: !self.markers.is_empty(),
-                    auto_btn_connected: connected,
                     will_auto_switch: will_auto,
-                    reset_auto_last_key: true,
                     edit_error: None,
                     ..SetupPlan::default()
                 }
@@ -1631,7 +1614,6 @@ impl SetupSession {
                 self.sync_active_set_override(&set.id, None);
                 self.markers = promoted;
                 self.auto_last_key = None;
-                let connected = self.preset_connected_for_auto(catalog);
                 let will_auto = self.will_auto_switch();
                 let midi_switch = self.evaluate_auto_switch(catalog, true);
                 let refresh_scene_buttons = midi_switch.is_some();
@@ -1643,9 +1625,7 @@ impl SetupSession {
                     refresh_scene_buttons,
                     refresh_edit_set_bar: true,
                     auto_btn_sensitive: !self.markers.is_empty(),
-                    auto_btn_connected: connected,
                     will_auto_switch: will_auto,
-                    reset_auto_last_key: true,
                     edit_error: None,
                     ..SetupPlan::default()
                 }
@@ -1693,7 +1673,6 @@ impl SetupSession {
             midi_switch,
             refresh_scene_buttons,
             auto_btn_sensitive: !self.markers.is_empty(),
-            auto_btn_connected: self.preset_connected_for_auto(catalog),
             will_auto_switch: self.will_auto_switch(),
             ..SetupPlan::default()
         }
@@ -1711,7 +1690,6 @@ impl SetupSession {
         SetupPlan {
             midi_switch: self.resolve_scene_target(global_scene),
             refresh_scene_buttons: true,
-            reset_auto_last_key: true,
             ..SetupPlan::default()
         }
     }
@@ -1749,41 +1727,6 @@ impl SetupSession {
         SetupPlan {
             refresh_scene_buttons: true,
             ..SetupPlan::default()
-        }
-    }
-
-    /// BIAS FX 2 live active-Scene watcher notification. Never clobbers an
-    /// active Preset Set's identity or preferred Tabs Part across member switches.
-    pub fn on_bias_active_scene(&mut self, local_scene: i32) -> SetupPlan {
-        if !self.bias_running || !(1..=4).contains(&local_scene) {
-            return SetupPlan::default();
-        }
-        match &self.active_setup {
-            ActiveSetup::NoPreset => SetupPlan::default(),
-            ActiveSetup::StandalonePreset { .. } => {
-                self.active_scene = Some(local_scene);
-                SetupPlan {
-                    refresh_scene_buttons: true,
-                    ..SetupPlan::default()
-                }
-            }
-            ActiveSetup::PresetSet { set, .. } => {
-                // Keep PresetSet identity and map local scene into the currently
-                // active member Preset's continuous 1..N range.
-                let member_idx = self
-                    .active_scene
-                    .filter(|&s| (1..=set.scene_count()).contains(&s))
-                    .map(|s| ((s - 1) / 4) as usize)
-                    .unwrap_or(0);
-                let global = (member_idx as i32) * 4 + local_scene;
-                if (1..=set.scene_count()).contains(&global) {
-                    self.active_scene = Some(global);
-                }
-                SetupPlan {
-                    refresh_scene_buttons: true,
-                    ..SetupPlan::default()
-                }
-            }
         }
     }
 }
@@ -1908,6 +1851,61 @@ mod tests {
         }
     }
 
+    fn activate_preset(
+        session: &mut SetupSession,
+        fx: &TempFixture,
+        song_slug: &str,
+        preset: PresetInfo,
+        resolve_bias_scene: impl Fn(&str) -> i32,
+    ) -> SetupPlan {
+        session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug,
+                target: ActivationTarget::StandalonePreset(preset),
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            resolve_bias_scene,
+        )
+    }
+
+    fn activate_set(
+        session: &mut SetupSession,
+        fx: &TempFixture,
+        song_slug: &str,
+        set: PresetSet,
+        member0_bank: String,
+        resolve_bias_scene: impl Fn(&str) -> i32,
+    ) -> SetupPlan {
+        session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug,
+                target: ActivationTarget::PresetSet { set, member0_bank },
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            resolve_bias_scene,
+        )
+    }
+
+    fn activate_none(session: &mut SetupSession, fx: &TempFixture, song_slug: &str) -> SetupPlan {
+        session.activate(
+            &fx.catalog,
+            &fx.presets,
+            ActivationRequest {
+                song_slug,
+                target: ActivationTarget::NoPreset,
+                skip_if_same_song: false,
+                persist_prefs: true,
+            },
+            |_| 1,
+        )
+    }
+
     #[test]
     fn standalone_preset_selection_on_same_song_resolves_tabs_part_and_suppresses_double_midi() {
         let fx = TempFixture::new("standalone_drift");
@@ -1915,7 +1913,7 @@ mod tests {
 
         // Initial load of Pneuma with Bass preset.
         let bass = fx.presets[0].clone();
-        let p1 = session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", bass, |_| 1);
+        let p1 = activate_preset(&mut session, &fx, "pneuma", bass, |_| 1);
         assert!(p1.reload_song_audio_ui);
         assert_eq!(p1.preferred_tab_part, Some(2));
         assert!(p1.will_auto_switch);
@@ -1932,13 +1930,11 @@ mod tests {
 
         // Select Guitar standalone preset on the same Song.
         let gtr = fx.presets[2].clone();
-        let p2 = session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", gtr, |_| 1);
+        let p2 = activate_preset(&mut session, &fx, "pneuma", gtr, |_| 1);
         assert!(!p2.reload_song_audio_ui);
         assert_eq!(p2.preferred_tab_part, Some(4));
         assert!(!p2.clear_tab_part_to_default);
         assert!(p2.will_auto_switch);
-        assert!(p2.auto_btn_connected);
-        assert!(p2.reset_auto_last_key);
         // Single combined MIDI target (no standalone PC racing with Auto-Switch CC).
         assert_eq!(
             p2.midi_switch,
@@ -1954,6 +1950,8 @@ mod tests {
                 last_song: "pneuma".into(),
                 last_preset_uuid: "u_gtr_1".into(),
                 last_preset_set_id: String::new(),
+                last_preset_bass_uuid: "u_bass_1".into(),
+                last_preset_guitar_uuid: "u_gtr_1".into(),
                 auto_switch: true,
             })
         );
@@ -1969,17 +1967,16 @@ mod tests {
         let mut session = SetupSession::new(true);
 
         let bass = fx.presets[0].clone();
-        let _ = session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", bass, |_| 2);
+        let _ = activate_preset(&mut session, &fx, "pneuma", bass, |_| 2);
         assert_eq!(session.active_scene(), Some(1));
 
-        let plan = session.select_no_preset(&fx.catalog, &fx.presets, "pneuma");
+        let plan = activate_none(&mut session, &fx, "pneuma");
         assert!(!plan.reload_song_audio_ui);
         assert_eq!(*session.active_setup(), ActiveSetup::NoPreset);
         assert_eq!(session.active_scene(), None);
         assert_eq!(plan.midi_switch, None);
         assert_eq!(plan.preferred_tab_part, None);
         assert!(plan.clear_tab_part_to_default);
-        assert!(!plan.auto_btn_connected);
         assert!(plan.rebuild_scene_semaphore);
         assert_eq!(
             plan.prefs_patch,
@@ -1987,6 +1984,8 @@ mod tests {
                 last_song: "pneuma".into(),
                 last_preset_uuid: String::new(),
                 last_preset_set_id: String::new(),
+                last_preset_bass_uuid: "u_bass_1".into(),
+                last_preset_guitar_uuid: String::new(),
                 auto_switch: true,
             })
         );
@@ -2008,9 +2007,9 @@ mod tests {
 
         // Move playhead to 65.0s -> scene 6 -> member 2 (u_bass_2), local scene 2.
         let _ = session.on_playhead_tick(&fx.catalog, 65.0, true, false);
-        let p_auto = session.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
+        let p_auto = activate_set(
+            &mut session,
+            &fx,
             "pneuma",
             auto_set.clone(),
             "AI Bass".into(),
@@ -2032,6 +2031,8 @@ mod tests {
                 last_song: "pneuma".into(),
                 last_preset_uuid: String::new(),
                 last_preset_set_id: auto_set.id.clone(),
+                last_preset_bass_uuid: "u_bass_1".into(),
+                last_preset_guitar_uuid: String::new(),
                 auto_switch: true,
             })
         );
@@ -2076,9 +2077,9 @@ mod tests {
             .unwrap();
 
         let _ = session.on_playhead_tick(&fx.catalog, 12.0, false, false);
-        let p_manual = session.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
+        let p_manual = activate_set(
+            &mut session,
+            &fx,
             "pneuma",
             refreshed_manual,
             "AI Bass".into(),
@@ -2114,9 +2115,9 @@ mod tests {
         let p_restore = s_restore.restore_from_prefs(&fx.catalog, &fx.presets, &prefs_set, |_| 1);
 
         let mut s_interactive = SetupSession::new(true);
-        let p_interactive = s_interactive.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
+        let p_interactive = activate_set(
+            &mut s_interactive,
+            &fx,
             "pneuma",
             auto_set,
             "AI Bass".into(),
@@ -2187,9 +2188,9 @@ mod tests {
             .into_iter()
             .find(|s| s.id == manual_rec.id)
             .unwrap();
-        let _ = session.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
+        let _ = activate_set(
+            &mut session,
+            &fx,
             "pneuma",
             manual.clone(),
             "AI Bass".into(),
@@ -2209,7 +2210,6 @@ mod tests {
             .unwrap();
         let p_reorder = session.reconcile_after_catalog_change(&fx.catalog, &fx.presets);
         assert!(p_reorder.rebuild_scene_semaphore);
-        assert!(p_reorder.reset_auto_last_key);
         match session.active_setup() {
             ActiveSetup::PresetSet { set, .. } => {
                 assert_eq!(set.member_uuids, vec!["u_bass_2", "u_bass_1"]);
@@ -2228,17 +2228,27 @@ mod tests {
         assert!(p_del.rebuild_scene_semaphore);
         assert_eq!(p_del.prefs_patch.as_ref().unwrap().last_preset_set_id, "");
 
-        // Activate standalone Preset and unlink it -> auto_btn_connected becomes false.
+        // Activate standalone Preset and unlink it -> reconcile clears linked_song_slug.
         let gtr = fx.presets[2].clone();
-        let p_gtr =
-            session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", gtr, |_| 1);
-        assert!(p_gtr.auto_btn_connected);
+        let _ = activate_preset(&mut session, &fx, "pneuma", gtr, |_| 1);
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::StandalonePreset {
+                linked_song_slug: Some(_),
+                ..
+            }
+        ));
         fx.catalog
             .unlink_preset_from_song("u_gtr_1", "pneuma")
             .unwrap();
-        let p_unlink = session.reconcile_after_catalog_change(&fx.catalog, &fx.presets);
-        assert!(!p_unlink.auto_btn_connected);
-        assert!(p_unlink.reset_auto_last_key);
+        let _ = session.reconcile_after_catalog_change(&fx.catalog, &fx.presets);
+        assert!(matches!(
+            session.active_setup(),
+            ActiveSetup::StandalonePreset {
+                linked_song_slug: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -2262,22 +2272,13 @@ mod tests {
             .into_iter()
             .find(|s| s.id == manual_rec.id)
             .unwrap();
-        let _ = session.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
-            "pneuma",
-            manual,
-            "AI Bass".into(),
-            |_| 1,
-        );
+        let _ = activate_set(&mut session, &fx, "pneuma", manual, "AI Bass".into(), |_| 1);
         assert!(session.auto_last_key().is_some());
 
         // Toggle to Guitar (no markers -> wait, Pneuma guitar has 2 markers; Schism guitar is empty).
-        let p_gtr = session.set_timeline_inst(&fx.catalog, "guitar");
+        let _ = session.set_timeline_inst(&fx.catalog, "guitar");
         assert_eq!(session.timeline_inst(), "guitar");
         assert_eq!(session.markers().len(), 2);
-        assert!(!p_gtr.auto_btn_connected); // Bass PresetSet vs Guitar timeline
-        assert!(p_gtr.reset_auto_last_key);
 
         // Toggle back to Bass.
         let _ = session.set_timeline_inst(&fx.catalog, "bass");
@@ -2299,14 +2300,12 @@ mod tests {
         let p_edit = session.edit_markers(&mut fx.catalog, edited.clone());
         assert_eq!(session.markers(), edited.as_slice());
         assert!(p_edit.edit_error.is_none());
-        assert!(p_edit.reset_auto_last_key);
         assert!(session.edit_set_actions_visibility().2);
 
         // Reset back to Song default.
         let p_reset = session.reset_active_set_timeline(&mut fx.catalog);
         assert_eq!(session.markers().len(), 3);
         assert!(p_reset.edit_error.is_none());
-        assert!(p_reset.reset_auto_last_key);
         assert!(!session.edit_set_actions_visibility().1);
 
         // Edit again and promote to Song default.
@@ -2325,7 +2324,6 @@ mod tests {
         let _ = session.edit_markers(&mut fx.catalog, promoted_markers.clone());
         let p_promote = session.promote_active_set_timeline(&mut fx.catalog);
         assert!(p_promote.edit_error.is_none());
-        assert!(p_promote.reset_auto_last_key);
         assert_eq!(session.markers(), promoted_markers.as_slice());
         assert_eq!(
             fx.catalog.song_timelines("pneuma").unwrap().get("bass"),
@@ -2340,9 +2338,9 @@ mod tests {
         let mut session = SetupSession::new(true);
 
         let auto_set = fx.catalog.song_preset_sets("pneuma", &fx.presets)[0].clone();
-        let _ = session.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
+        let _ = activate_set(
+            &mut session,
+            &fx,
             "pneuma",
             auto_set.clone(),
             "AI Bass".into(),
@@ -2364,7 +2362,6 @@ mod tests {
                 local_scene: Some(3),
             })
         );
-        assert!(p_man.reset_auto_last_key);
         assert_eq!(session.active_tab_part_key(), Some(auto_set.id.as_str()));
 
         // Physical footswitch is ignored while a Preset Set is active (ADR 0005).
@@ -2372,13 +2369,6 @@ mod tests {
         assert!(!p_fs_ignored.refresh_scene_buttons);
         assert_eq!(p_fs_ignored.midi_switch, None);
         assert_eq!(session.active_scene(), Some(7));
-
-        // Live BIAS FX 2 active-scene notification updates local scene within active member without clobbering Preset Set.
-        let p_watch = session.on_bias_active_scene(4);
-        assert!(p_watch.refresh_scene_buttons);
-        assert_eq!(session.active_scene(), Some(8));
-        assert!(session.active_setup().is_preset_set());
-        assert_eq!(session.active_tab_part_key(), Some(auto_set.id.as_str()));
 
         // BIAS stops -> clears active_scene.
         let _ = session.on_bias_state_changed(false, |_| 1);
@@ -2388,7 +2378,7 @@ mod tests {
 
         // On a standalone Preset while BIAS is running, footswitch updates active_scene.
         let gtr = fx.presets[2].clone();
-        let _ = session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", gtr, |_| 1);
+        let _ = activate_preset(&mut session, &fx, "pneuma", gtr, |_| 1);
         let _ = session.on_bias_state_changed(true, |_| 1);
         let p_fs = session.on_footswitch_scene(3);
         assert!(p_fs.refresh_scene_buttons);
@@ -2401,19 +2391,12 @@ mod tests {
         let mut session = SetupSession::new(false);
 
         let schism_bass = fx.presets[3].clone();
-        let p_off = session.select_standalone_preset(
-            &fx.catalog,
-            &fx.presets,
-            "schism",
-            schism_bass,
-            |_| 1,
-        );
+        let p_off = activate_preset(&mut session, &fx, "schism", schism_bass, |_| 1);
         assert!(!p_off.will_auto_switch);
 
         // Turn Auto-Switch on -> post-transition will_auto_switch becomes true.
-        let p_on = session.set_auto_switch(&fx.catalog, true);
+        let p_on = session.set_auto_switch(true);
         assert!(p_on.will_auto_switch);
-        assert!(p_on.auto_btn_connected);
         assert!(p_on.prefs_patch.unwrap().auto_switch);
 
         // Paused playhead tick without force does not dispatch MIDI.
@@ -2498,9 +2481,9 @@ mod tests {
             .find(|s| s.id == manual.id)
             .unwrap();
 
-        let _ = session.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
+        let _ = activate_set(
+            &mut session,
+            &fx,
             "pneuma",
             refreshed,
             "AI Bass".into(),
@@ -2524,7 +2507,7 @@ mod tests {
     fn playhead_tick_and_bias_state_feed_standalone_preset_selection_and_deduplicate_midi() {
         let fx = TempFixture::new("playhead_bias_standalone");
         let mut session = SetupSession::new(true);
-        let p_none = session.select_no_preset(&fx.catalog, &fx.presets, "pneuma");
+        let p_none = activate_none(&mut session, &fx, "pneuma");
         assert!(p_none.clear_tab_part_to_default);
         assert_eq!(p_none.midi_switch, None);
 
@@ -2535,8 +2518,7 @@ mod tests {
         assert!(session.bias_running());
 
         let preset = fx.presets[0].clone(); // u_bass_1 (preferred_tab_part = 2 in TempFixture)
-        let plan =
-            session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", preset, |_| 4);
+        let plan = activate_preset(&mut session, &fx, "pneuma", preset, |_| 4);
 
         // Single deduplicated MIDI switch targeting the Auto-Switch Scene at 35.0s.
         assert_eq!(
@@ -2563,7 +2545,7 @@ mod tests {
         let mut session = SetupSession::new(true);
         let _ = session.on_bias_state_changed(true, |_| 1);
         let preset = fx.presets[0].clone(); // u_bass_1
-        let _ = session.select_standalone_preset(&fx.catalog, &fx.presets, "pneuma", preset, |_| 1);
+        let _ = activate_preset(&mut session, &fx, "pneuma", preset, |_| 1);
 
         // Diverged = false: reloads same Song audio/UI, skips redundant MIDI.
         let plan_same = session.return_from_lick_mode(
@@ -2638,9 +2620,9 @@ mod tests {
 
         let mut session = SetupSession::new(false);
         let _ = session.on_bias_state_changed(true, |_| 1);
-        let _ = session.select_preset_set(
-            &fx.catalog,
-            &fx.presets,
+        let _ = activate_set(
+            &mut session,
+            &fx,
             "pneuma",
             pset.clone(),
             "AI Bass".into(),
@@ -3053,10 +3035,11 @@ mod tests {
         );
         assert_eq!(session.active_setup().instrument(), Some("bass"));
 
-        // Linked guitar preset on same Song switches directly.
+        // Linked guitar preset on same Song switches directly and updates fallback.
         let p_gtr =
-            session.switch_for_detected_instrument(&fx.catalog, &fx.presets, "guitar", None, |_| 1);
+            session.switch_for_detected_instrument(&fx.catalog, &fx.presets, "guitar", |_| 1);
         assert_eq!(session.active_setup().instrument(), Some("guitar"));
+        assert_eq!(session.last_preset_guitar_uuid(), "u_gtr_1");
         assert_eq!(
             p_gtr.midi_switch.as_ref().map(|t| t.preset_uuid.as_str()),
             Some("u_gtr_1")
@@ -3064,8 +3047,9 @@ mod tests {
 
         // Song `schism` has a linked bass preset (`u_schism_bass`) -> picks it.
         // Switching to `guitar` (no linked guitar preset on `schism`) falls back to
-        // `fallback_preset_uuid` without mutating songs.json.
+        // SetupSession's persisted `last_preset_guitar_uuid` without mutating songs.json.
         let mut session2 = SetupSession::new(false);
+        session2.set_last_preset_fallbacks("u_bass_1", "u_gtr_1");
         let _ = session2.activate(
             &fx.catalog,
             &fx.presets,
@@ -3077,13 +3061,8 @@ mod tests {
             },
             |_| 1,
         );
-        let p_linked = session2.switch_for_detected_instrument(
-            &fx.catalog,
-            &fx.presets,
-            "bass",
-            Some("u_bass_1"),
-            |_| 1,
-        );
+        let p_linked =
+            session2.switch_for_detected_instrument(&fx.catalog, &fx.presets, "bass", |_| 1);
         assert_eq!(
             p_linked
                 .midi_switch
@@ -3091,6 +3070,7 @@ mod tests {
                 .map(|t| t.preset_uuid.as_str()),
             Some("u_schism_bass")
         );
+        assert_eq!(session2.last_preset_bass_uuid(), "u_schism_bass");
         assert!(matches!(
             session2.active_setup(),
             ActiveSetup::StandalonePreset {
@@ -3099,13 +3079,8 @@ mod tests {
             } if slug == "schism"
         ));
 
-        let p_fb = session2.switch_for_detected_instrument(
-            &fx.catalog,
-            &fx.presets,
-            "guitar",
-            Some("u_gtr_1"),
-            |_| 1,
-        );
+        let p_fb =
+            session2.switch_for_detected_instrument(&fx.catalog, &fx.presets, "guitar", |_| 1);
         assert_eq!(
             p_fb.midi_switch.as_ref().map(|t| t.preset_uuid.as_str()),
             Some("u_gtr_1")
@@ -3117,5 +3092,34 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn refresh_active_song_loops_and_tabs_reflect_catalog_edits() {
+        let mut fx = TempFixture::new("refresh_loops_tabs");
+        let mut session = SetupSession::new(false);
+        let _ = activate_none(&mut session, &fx, "pneuma");
+        assert!(session.song().unwrap().loops.is_empty());
+
+        let new_loop = crate::song_catalog::SavedLoop {
+            id: "l1".into(),
+            label: "Intro Riff".into(),
+            start_s: 0.0,
+            end_s: 12.0,
+            start_coord: None,
+            end_coord: None,
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
+        };
+        let _ = fx.catalog.add_song_loop("pneuma", new_loop).unwrap();
+        assert!(session.refresh_active_song_loops(&fx.catalog));
+        assert_eq!(session.song().unwrap().loops.len(), 1);
+        assert_eq!(session.song().unwrap().loops[0].label, "Intro Riff");
+
+        let _ = fx.catalog.update_tabs_offset("pneuma", 1.25).unwrap();
+        assert!(session.refresh_active_song_tabs(&fx.catalog));
+        assert!((session.song().unwrap().tabs.offset - 1.25).abs() < 1e-6);
     }
 }

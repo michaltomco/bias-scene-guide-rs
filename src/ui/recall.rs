@@ -162,35 +162,10 @@ pub(super) fn classify_waveform_drag_target(
     }
 }
 
-pub(super) struct RecallUiState {
-    pub(super) enabled: bool,
-    pub(super) duration_mins: u16,
-    pub(super) export_format: RecallExportFormat,
-    pub(super) export_dir: String,
-    pub(super) engine: RecallEngine,
-    pub(super) audition_loop: bool,
-    pub(super) audition_loop_flag: Arc<AtomicBool>,
-    pub(super) audition_bounds: Arc<Mutex<(usize, usize)>>,
-    pub(super) audition_active_seq: Option<u64>,
-    pub(super) snapshot: Option<RecallSnapshot>,
-    pub(super) mode: RecallPopoverMode,
-    pub(super) exporting: bool,
-    pub(super) saving_lick: bool,
-    pub(super) lick_instrument: LickInstrument,
-    pub(super) lick_ctx_preset: Option<(String, String)>,
-    pub(super) lick_attach_preset: bool,
-    pub(super) lick_ctx_song: Option<(String, String)>,
-    pub(super) lick_attach_song: bool,
-    pub(super) toast: Option<RecallToast>,
-    pub(super) toast_timer: Option<SourceId>,
-    pub(super) ui_emit: Option<RecallUiEmit>,
-    pub(super) drag_mode: RecallDragMode,
-    pub(super) drag_moved: bool,
-    pub(super) drag_start_x: f64,
-    pub(super) drag_orig_start: f64,
-    pub(super) drag_orig_end: f64,
-    pub(super) syncing_settings: bool,
-    // Header & popover widget handles (replaced on song layout rebuilds)
+/// GTK widget handles for Recall Buffer header pill, popover, and settings section,
+/// stored on [`UiShell::widgets`] outside `RefCell<App>`.
+#[derive(Default)]
+pub(super) struct RecallWidgets {
     pub(super) pill_btn: Option<Button>,
     pub(super) pill_icon: Option<kit::IconView>,
     pub(super) drawer: Option<gtk4::Box>,
@@ -229,6 +204,35 @@ pub(super) struct RecallUiState {
     pub(super) settings_dir_entry: Option<Entry>,
 }
 
+pub(super) struct RecallUiState {
+    pub(super) enabled: bool,
+    pub(super) duration_mins: u16,
+    pub(super) export_format: RecallExportFormat,
+    pub(super) export_dir: String,
+    pub(super) engine: RecallEngine,
+    pub(super) audition_loop: bool,
+    pub(super) audition_loop_flag: Arc<AtomicBool>,
+    pub(super) audition_bounds: Arc<Mutex<(usize, usize)>>,
+    pub(super) audition_active_seq: Option<u64>,
+    pub(super) snapshot: Option<RecallSnapshot>,
+    pub(super) mode: RecallPopoverMode,
+    pub(super) exporting: bool,
+    pub(super) saving_lick: bool,
+    pub(super) lick_instrument: LickInstrument,
+    pub(super) lick_ctx_preset: Option<(String, String)>,
+    pub(super) lick_attach_preset: bool,
+    pub(super) lick_ctx_song: Option<(String, String)>,
+    pub(super) lick_attach_song: bool,
+    pub(super) toast: Option<RecallToast>,
+    pub(super) ui_emit: Option<RecallUiEmit>,
+    pub(super) drag_mode: RecallDragMode,
+    pub(super) drag_moved: bool,
+    pub(super) drag_start_x: f64,
+    pub(super) drag_orig_start: f64,
+    pub(super) drag_orig_end: f64,
+    pub(super) syncing_settings: bool,
+}
+
 impl RecallUiState {
     pub(super) fn new(
         hub: WetAudioHub,
@@ -264,7 +268,6 @@ impl RecallUiState {
             lick_ctx_song: None,
             lick_attach_song: false,
             toast: None,
-            toast_timer: None,
             ui_emit: Some(ui_emit),
             drag_mode: RecallDragMode::None,
             drag_moved: false,
@@ -272,41 +275,6 @@ impl RecallUiState {
             drag_orig_start: 0.0,
             drag_orig_end: 0.0,
             syncing_settings: false,
-            pill_btn: None,
-            pill_icon: None,
-            drawer: None,
-            refresh_badge_lbl: None,
-            pause_lbl: None,
-            clear_confirm: None,
-            bias_banner: None,
-            reamp_banner: None,
-            empty_state: None,
-            wave_da: None,
-            mode_seg: None,
-            action_row: None,
-            rail_stack: None,
-            audition_btn: None,
-            loop_btn: None,
-            filename_entry: None,
-            fmt_seg: None,
-            export_btn: None,
-            export_lbl: None,
-            lick_title_entry: None,
-            lick_inst_seg: None,
-            lick_tags_entry: None,
-            lick_chips_row: None,
-            lick_preset_chip_btn: None,
-            lick_preset_chip_lbl: None,
-            lick_song_chip_btn: None,
-            lick_song_chip_lbl: None,
-            lick_save_btn: None,
-            lick_save_lbl: None,
-            toast_box: None,
-            toast_lbl: None,
-            toast_undo_btn: None,
-            settings_enable_sw: None,
-            settings_dur_seg: None,
-            settings_dir_entry: None,
         }
     }
 
@@ -315,13 +283,17 @@ impl RecallUiState {
     }
 
     pub(super) fn cancel_clear_confirm(&mut self) {
-        if let Some(ref confirm) = self.clear_confirm {
+        if let Some(sw) = shell::ui_widgets()
+            && let Some(ref confirm) = sw.recall.borrow().clear_confirm
+        {
             confirm.cancel();
         }
     }
 
     pub(super) fn cancel_toast_timer(&mut self) {
-        if let Some(tid) = self.toast_timer.take() {
+        if let Some(rt) = shell::try_ui_runtime()
+            && let Some(tid) = rt.borrow_mut().recall_toast_timer.take()
+        {
             tid.remove();
         }
     }
@@ -831,38 +803,41 @@ impl RecallUiState {
         drawer: gtk4::Box,
         w: RecallDrawerWidgets,
     ) {
-        self.pill_btn = Some(pill_btn);
-        self.pill_icon = Some(pill_icon);
-        self.drawer = Some(drawer);
-        self.refresh_badge_lbl = Some(w.refresh_badge_lbl);
-        self.pause_lbl = Some(w.pause_lbl);
-        self.clear_confirm = Some(w.clear_confirm);
-        self.bias_banner = Some(w.bias_banner);
-        self.reamp_banner = Some(w.reamp_banner);
-        self.empty_state = Some(w.empty_state);
-        self.wave_da = Some(w.wave_da);
-        self.mode_seg = Some(w.mode_seg);
-        self.action_row = Some(w.action_row);
-        self.rail_stack = Some(w.rail_stack);
-        self.audition_btn = Some(w.audition_btn);
-        self.loop_btn = Some(w.loop_btn);
-        self.filename_entry = Some(w.filename_entry);
-        self.fmt_seg = Some(w.fmt_seg);
-        self.export_btn = Some(w.export_btn);
-        self.export_lbl = Some(w.export_lbl);
-        self.lick_title_entry = Some(w.lick_title_entry);
-        self.lick_inst_seg = Some(w.lick_inst_seg);
-        self.lick_tags_entry = Some(w.lick_tags_entry);
-        self.lick_chips_row = Some(w.lick_chips_row);
-        self.lick_preset_chip_btn = Some(w.lick_preset_chip_btn);
-        self.lick_preset_chip_lbl = Some(w.lick_preset_chip_lbl);
-        self.lick_song_chip_btn = Some(w.lick_song_chip_btn);
-        self.lick_song_chip_lbl = Some(w.lick_song_chip_lbl);
-        self.lick_save_btn = Some(w.lick_save_btn);
-        self.lick_save_lbl = Some(w.lick_save_lbl);
-        self.toast_box = Some(w.toast_box);
-        self.toast_lbl = Some(w.toast_lbl);
-        self.toast_undo_btn = Some(w.toast_undo_btn);
+        if let Some(sw) = shell::ui_widgets() {
+            let mut rw = sw.recall.borrow_mut();
+            rw.pill_btn = Some(pill_btn);
+            rw.pill_icon = Some(pill_icon);
+            rw.drawer = Some(drawer);
+            rw.refresh_badge_lbl = Some(w.refresh_badge_lbl);
+            rw.pause_lbl = Some(w.pause_lbl);
+            rw.clear_confirm = Some(w.clear_confirm);
+            rw.bias_banner = Some(w.bias_banner);
+            rw.reamp_banner = Some(w.reamp_banner);
+            rw.empty_state = Some(w.empty_state);
+            rw.wave_da = Some(w.wave_da);
+            rw.mode_seg = Some(w.mode_seg);
+            rw.action_row = Some(w.action_row);
+            rw.rail_stack = Some(w.rail_stack);
+            rw.audition_btn = Some(w.audition_btn);
+            rw.loop_btn = Some(w.loop_btn);
+            rw.filename_entry = Some(w.filename_entry);
+            rw.fmt_seg = Some(w.fmt_seg);
+            rw.export_btn = Some(w.export_btn);
+            rw.export_lbl = Some(w.export_lbl);
+            rw.lick_title_entry = Some(w.lick_title_entry);
+            rw.lick_inst_seg = Some(w.lick_inst_seg);
+            rw.lick_tags_entry = Some(w.lick_tags_entry);
+            rw.lick_chips_row = Some(w.lick_chips_row);
+            rw.lick_preset_chip_btn = Some(w.lick_preset_chip_btn);
+            rw.lick_preset_chip_lbl = Some(w.lick_preset_chip_lbl);
+            rw.lick_song_chip_btn = Some(w.lick_song_chip_btn);
+            rw.lick_song_chip_lbl = Some(w.lick_song_chip_lbl);
+            rw.lick_save_btn = Some(w.lick_save_btn);
+            rw.lick_save_lbl = Some(w.lick_save_lbl);
+            rw.toast_box = Some(w.toast_box);
+            rw.toast_lbl = Some(w.toast_lbl);
+            rw.toast_undo_btn = Some(w.toast_undo_btn);
+        }
     }
 }
 
@@ -901,7 +876,7 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
                 } else {
                     DeferredUiActions::default()
                 };
-                (!on && a.dropdowns.is_open(OverlayId::Recall), deferred)
+                (!on && a.core.dropdowns.is_open(OverlayId::Recall), deferred)
             };
             run_deferred_ui_actions(&app_ec, follow);
             if should_close {
@@ -974,7 +949,10 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
     let app_br = app.clone();
     let dir_entry_br = dir_entry.clone();
     browse_btn.button.connect_clicked(move |_| {
-        let win = app_br.borrow().win.clone();
+        let win = shell::try_ui_shell()
+            .expect("UiShell installed")
+            .win
+            .clone();
         let dialog = FileDialog::builder()
             .title("Choose Recall Export Folder")
             .build();
@@ -995,14 +973,20 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
     dir_row.append(&browse_btn.button);
     container.append(&dir_row);
 
-    let mut a = app.borrow_mut();
-    a.recall.settings_enable_sw = Some(enable_sw);
-    a.recall.settings_dur_seg = Some(dur_seg);
-    a.recall.settings_dir_entry = Some(dir_entry);
+    if let Some(sw) = shell::ui_widgets() {
+        let mut rw = sw.recall.borrow_mut();
+        rw.settings_enable_sw = Some(enable_sw);
+        rw.settings_dur_seg = Some(dur_seg);
+        rw.settings_dir_entry = Some(dir_entry);
+    }
 }
 
 pub(super) fn refresh_recall_btn(a: &App) {
-    let Some(ref btn) = a.recall.pill_btn else {
+    let Some(sw) = shell::ui_widgets() else {
+        return;
+    };
+    let rw = sw.recall.borrow();
+    let Some(ref btn) = rw.pill_btn else {
         return;
     };
     btn.set_visible(a.recall.enabled);
@@ -1010,18 +994,22 @@ pub(super) fn refresh_recall_btn(a: &App) {
         return;
     }
     btn.set_sensitive(!a.rec_running());
-    let pinned = a.dropdowns.is_pinned(OverlayId::Recall);
+    let pinned = a.core.dropdowns.is_pinned(OverlayId::Recall);
     kit::set_state(btn, kit::UiState::Open, pinned);
-    if let Some(ref ic) = a.recall.pill_icon {
+    if let Some(ref ic) = rw.pill_icon {
         ic.set_active(pinned);
     }
 }
 
 pub(super) fn refresh_recall_ui(a: &App) {
     refresh_recall_btn(a);
+    let Some(sw) = shell::ui_widgets() else {
+        return;
+    };
+    let rw = sw.recall.borrow();
     let eng_snap = a.recall.engine.ui_snapshot();
 
-    if let Some(ref badge_lbl) = a.recall.refresh_badge_lbl {
+    if let Some(ref badge_lbl) = rw.refresh_badge_lbl {
         let snap_dur = a
             .recall
             .snapshot
@@ -1031,7 +1019,7 @@ pub(super) fn refresh_recall_ui(a: &App) {
         let live_added_s = eng_snap.live_added_frames / SAMPLE_RATE as u64;
         badge_lbl.set_text(&format_frozen_badge_label(snap_dur, live_added_s));
     }
-    if let Some(ref pl) = a.recall.pause_lbl {
+    if let Some(ref pl) = rw.pause_lbl {
         pl.set_text(if eng_snap.manual_paused {
             "Resume"
         } else {
@@ -1043,34 +1031,34 @@ pub(super) fn refresh_recall_ui(a: &App) {
         .snapshot
         .as_ref()
         .is_some_and(|s| s.frame_count() > 0 && s.duration_s() > 0.001);
-    if let Some(ref cc) = a.recall.clear_confirm {
+    if let Some(ref cc) = rw.clear_confirm {
         let has_audio = eng_snap.filled_frames > 0 || has_snap;
         cc.button.set_sensitive(has_audio);
         if !has_audio {
             cc.cancel();
         }
     }
-    if let Some(ref b) = a.recall.bias_banner {
+    if let Some(ref b) = rw.bias_banner {
         b.set_visible(eng_snap.status == RecallStatus::NoBias);
     }
-    if let Some(ref rb) = a.recall.reamp_banner {
+    if let Some(ref rb) = rw.reamp_banner {
         rb.set_visible(eng_snap.status == RecallStatus::SuppressedReamp);
     }
-    if let Some(ref es) = a.recall.empty_state {
+    if let Some(ref es) = rw.empty_state {
         es.set_visible(!has_snap);
     }
-    if let Some(ref da) = a.recall.wave_da {
+    if let Some(ref da) = rw.wave_da {
         da.set_visible(has_snap);
     }
-    if let Some(ref ms) = a.recall.mode_seg {
+    if let Some(ref ms) = rw.mode_seg {
         ms.set_active(a.recall.mode);
         ms.widget.set_visible(has_snap);
     }
-    if let Some(ref ar) = a.recall.action_row {
+    if let Some(ref ar) = rw.action_row {
         ar.set_visible(has_snap);
     }
     let is_playing = a.recall_audition().is_playing();
-    if let Some(ref st) = a.recall.rail_stack {
+    if let Some(ref st) = rw.rail_stack {
         let target = match a.recall.mode {
             RecallPopoverMode::ExportFile => "export",
             RecallPopoverMode::SaveAsLick => "lick",
@@ -1079,62 +1067,62 @@ pub(super) fn refresh_recall_ui(a: &App) {
             st.set_visible_child_name(target);
         }
     }
-    if let Some(ref ab) = a.recall.audition_btn {
+    if let Some(ref ab) = rw.audition_btn {
         ab.button.set_sensitive(has_snap);
         ab.set_icon(icons::UiIcon::Play {
             playing: is_playing,
         });
         ab.set_active(is_playing);
     }
-    if let Some(ref lb) = a.recall.loop_btn {
+    if let Some(ref lb) = rw.loop_btn {
         lb.set_active(a.recall.audition_loop);
     }
-    if let Some(ref fs) = a.recall.fmt_seg {
+    if let Some(ref fs) = rw.fmt_seg {
         fs.set_active(a.recall.export_format);
     }
-    if let Some(ref el) = a.recall.export_lbl {
+    if let Some(ref el) = rw.export_lbl {
         el.set_text(if a.recall.exporting {
             "Exporting..."
         } else {
             "Export"
         });
     }
-    if let Some(ref eb) = a.recall.export_btn {
+    if let Some(ref eb) = rw.export_btn {
         eb.set_sensitive(has_snap && !a.recall.exporting);
     }
-    if let Some(ref iseg) = a.recall.lick_inst_seg {
+    if let Some(ref iseg) = rw.lick_inst_seg {
         iseg.set_active(a.recall.lick_instrument);
     }
     refresh_ctx_chip(
-        a.recall.lick_preset_chip_btn.as_ref(),
-        a.recall.lick_preset_chip_lbl.as_ref(),
+        rw.lick_preset_chip_btn.as_ref(),
+        rw.lick_preset_chip_lbl.as_ref(),
         "Preset",
         a.recall.lick_ctx_preset.as_ref(),
         a.recall.lick_attach_preset,
     );
     refresh_ctx_chip(
-        a.recall.lick_song_chip_btn.as_ref(),
-        a.recall.lick_song_chip_lbl.as_ref(),
+        rw.lick_song_chip_btn.as_ref(),
+        rw.lick_song_chip_lbl.as_ref(),
         "Song",
         a.recall.lick_ctx_song.as_ref(),
         a.recall.lick_attach_song,
     );
-    if let Some(ref cr) = a.recall.lick_chips_row {
+    if let Some(ref cr) = rw.lick_chips_row {
         cr.set_visible(a.recall.lick_ctx_preset.is_some() || a.recall.lick_ctx_song.is_some());
     }
-    if let Some(ref sl) = a.recall.lick_save_lbl {
+    if let Some(ref sl) = rw.lick_save_lbl {
         sl.set_text(if a.recall.saving_lick {
             "Saving..."
         } else {
             "Save"
         });
     }
-    if let Some(ref sb) = a.recall.lick_save_btn {
+    if let Some(ref sb) = rw.lick_save_btn {
         sb.set_sensitive(has_snap && !a.recall.saving_lick);
     }
-    if let Some(ref tb) = a.recall.toast_box {
+    if let Some(ref tb) = rw.toast_box {
         if let Some(ref toast) = a.recall.toast {
-            if let Some(ref tl) = a.recall.toast_lbl {
+            if let Some(ref tl) = rw.toast_lbl {
                 tl.set_text(&toast.message);
             }
             kit::set_tone(
@@ -1145,21 +1133,21 @@ pub(super) fn refresh_recall_ui(a: &App) {
                     kit::Tone::Ok
                 },
             );
-            if let Some(ref ub) = a.recall.toast_undo_btn {
+            if let Some(ref ub) = rw.toast_undo_btn {
                 ub.set_visible(toast.undo_lick_id.is_some());
             }
             tb.set_visible(true);
         } else {
-            if let Some(ref tl) = a.recall.toast_lbl {
+            if let Some(ref tl) = rw.toast_lbl {
                 tl.set_text("");
             }
-            if let Some(ref ub) = a.recall.toast_undo_btn {
+            if let Some(ref ub) = rw.toast_undo_btn {
                 ub.set_visible(false);
             }
             tb.set_visible(false);
         }
     }
-    if let Some(ref da) = a.recall.wave_da
+    if let Some(ref da) = rw.wave_da
         && has_snap
     {
         da.queue_draw();
@@ -1181,7 +1169,7 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
     } else {
         None
     }
-    .or_else(|| match a.setup_session.active_setup() {
+    .or_else(|| match a.core.setup_session.active_setup() {
         ActiveSetup::StandalonePreset { uuid, name, .. } if !uuid.is_empty() => {
             Some((uuid.clone(), name.clone()))
         }
@@ -1194,7 +1182,8 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
     });
 
     let song = if !in_lick {
-        a.setup_session
+        a.core
+            .setup_session
             .song()
             .map(|s| (s.slug.clone(), s.title.clone()))
     } else {
@@ -1207,16 +1196,16 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
             .as_ref()
             .and_then(|l| l.instrument.map(|i| i.as_str()))
     } else {
-        a.setup_session.active_setup().instrument()
+        a.core.setup_session.active_setup().instrument()
     };
     let song_inst = if !in_lick {
-        Some(a.setup_session.timeline_inst())
+        Some(a.core.setup_session.timeline_inst())
     } else {
         None
     };
     let detected_inst = a
+        .core
         .inst_detect
-        .detector
         .snapshot()
         .effective_instrument()
         .map(|i| i.as_str());
@@ -1241,7 +1230,7 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
         a.recall.snapshot = Some(snap);
         a.recall.sync_audition_bounds();
         let ts = local_timestamp_ymd_hm();
-        let slug = a.setup_session.song().map(|s| s.slug.as_str());
+        let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         let stem = default_export_stem(slug, &ts);
         let ctx = resolve_active_recall_context(&a);
         let default_title = default_recall_lick_title(
@@ -1254,12 +1243,14 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
         a.recall.lick_ctx_preset = ctx.preset;
         a.recall.lick_attach_song = ctx.song.is_some();
         a.recall.lick_ctx_song = ctx.song;
+        let rw_opt = shell::ui_widgets();
+        let rw = rw_opt.as_ref().map(|sw| sw.recall.borrow());
         (
-            a.recall.filename_entry.clone(),
+            rw.as_ref().and_then(|r| r.filename_entry.clone()),
             stem,
-            a.recall.lick_title_entry.clone(),
+            rw.as_ref().and_then(|r| r.lick_title_entry.clone()),
             default_title,
-            a.recall.lick_tags_entry.clone(),
+            rw.as_ref().and_then(|r| r.lick_tags_entry.clone()),
         )
     };
     if let Some(entry) = file_entry {
@@ -1406,13 +1397,16 @@ fn start_recall_export(app: &Rc<RefCell<App>>) {
         }
         let format = a.recall.export_format;
         let dir = expand_export_dir(&a.recall.export_dir, &home_dir(), &recall_dir_path());
-        let slug = a.setup_session.song().map(|s| s.slug.as_str());
+        let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         let fallback = default_export_stem(slug, &local_timestamp_ymd_hm());
-        let user_input = a
-            .recall
-            .filename_entry
-            .as_ref()
-            .map(|e| e.text().to_string())
+        let user_input = shell::ui_widgets()
+            .and_then(|sw| {
+                sw.recall
+                    .borrow()
+                    .filename_entry
+                    .as_ref()
+                    .map(|e| e.text().to_string())
+            })
             .unwrap_or_default();
         let target = resolve_export_path(&dir, &user_input, &fallback, format);
         let emit = a.recall.ui_emit.clone();
@@ -1450,17 +1444,20 @@ fn start_recall_save_lick(app: &Rc<RefCell<App>>) {
         if slice.is_empty() {
             return;
         }
-        let title = a
-            .recall
-            .lick_title_entry
-            .as_ref()
-            .map(|e| e.text().to_string())
-            .unwrap_or_default();
-        let tags_raw = a
-            .recall
-            .lick_tags_entry
-            .as_ref()
-            .map(|e| e.text().to_string())
+        let (title, tags_raw) = shell::ui_widgets()
+            .map(|sw| {
+                let rw = sw.recall.borrow();
+                (
+                    rw.lick_title_entry
+                        .as_ref()
+                        .map(|e| e.text().to_string())
+                        .unwrap_or_default(),
+                    rw.lick_tags_entry
+                        .as_ref()
+                        .map(|e| e.text().to_string())
+                        .unwrap_or_default(),
+                )
+            })
             .unwrap_or_default();
         let (preset_uuid, preset_name) = if a.recall.lick_attach_preset {
             match a.recall.lick_ctx_preset.clone() {
@@ -1541,9 +1538,9 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
         };
         let dir = a.licks.licks_dir.clone();
         let json = a.licks.licks_json_path.clone();
-        let r = undo_saved_lick(&dir, &json, &mut a.licks.catalog, &id);
+        let r = undo_saved_lick(&dir, &json, &mut a.core.lick_catalog, &id);
         if r.is_ok() {
-            a.licks.reconcile = reconcile_licks_dir(&dir, &a.licks.catalog);
+            a.licks.reconcile = reconcile_licks_dir(&dir, &a.core.lick_catalog);
             if a.licks.expanded_edit_id.as_deref() == Some(id.as_str()) {
                 a.licks.expanded_edit_id = None;
             }
@@ -1574,15 +1571,19 @@ fn set_recall_toast_state(app: &Rc<RefCell<App>>, toast: RecallToast, timeout_ms
         let app_t = app.clone();
         let tid = glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
             {
+                if let Some(rt) = shell::try_ui_runtime() {
+                    rt.borrow_mut().recall_toast_timer = None;
+                }
                 let mut a = app_t.borrow_mut();
-                a.recall.toast_timer = None;
                 if a.recall.toast.as_ref().is_some_and(|t| !t.is_error) {
                     a.recall.toast = None;
                 }
             }
             refresh_recall_ui(&app_t.borrow());
         });
-        app.borrow_mut().recall.toast_timer = Some(tid);
+        if let Some(rt) = shell::try_ui_runtime() {
+            rt.borrow_mut().recall_toast_timer = Some(tid);
+        }
     }
     refresh_recall_ui(&app.borrow());
 }
@@ -1616,7 +1617,9 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                     && let Some(ref mut snap) = a.recall.snapshot
                 {
                     snap.playhead_s = pos_s.clamp(snap.trim_start_s, snap.trim_end_s);
-                    if let Some(ref da) = a.recall.wave_da {
+                    if let Some(sw) = shell::ui_widgets()
+                        && let Some(ref da) = sw.recall.borrow().wave_da
+                    {
                         da.queue_draw();
                     }
                 }
@@ -1624,7 +1627,8 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
             RecallAuditionEvent::Finished { seq } => {
                 let deferred = {
                     let mut a = app.borrow_mut();
-                    a.playback
+                    a.core
+                        .playback
                         .engines_mut()
                         .recall_audition
                         .clear_if_finished(seq);
@@ -1645,7 +1649,8 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                 eprintln!("recall audition error: {message}");
                 let deferred = {
                     let mut a = app.borrow_mut();
-                    a.playback
+                    a.core
+                        .playback
                         .engines_mut()
                         .recall_audition
                         .clear_if_finished(seq);
@@ -1676,7 +1681,11 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
             app.borrow_mut().recall.saving_lick = false;
             match res {
                 Ok(lick) => {
-                    app.borrow_mut().licks.reload_from_disk();
+                    {
+                        let mut a = app.borrow_mut();
+                        let App { core, licks, .. } = &mut *a;
+                        licks.reload_from_disk(&mut core.lick_catalog);
+                    }
                     rebuild_lick_rows(app);
                     set_recall_toast_state(
                         app,
@@ -1762,7 +1771,9 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
             RecallDragMode::None => return,
         }
         a.recall.sync_audition_bounds();
-        if let Some(ref da) = a.recall.wave_da {
+        if let Some(sw) = shell::ui_widgets()
+            && let Some(ref da) = sw.recall.borrow().wave_da
+        {
             da.queue_draw();
         }
     });
@@ -1785,7 +1796,9 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
                         let t = ((start_x / w).clamp(0.0, 1.0) * dur)
                             .clamp(snap.trim_start_s, snap.trim_end_s);
                         snap.playhead_s = t;
-                        if let Some(ref da) = a.recall.wave_da {
+                        if let Some(sw) = shell::ui_widgets()
+                            && let Some(ref da) = sw.recall.borrow().wave_da
+                        {
                             da.queue_draw();
                         }
                         playing
