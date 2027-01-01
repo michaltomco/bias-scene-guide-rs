@@ -1,9 +1,8 @@
 use super::*;
 use crate::icons::UiIcon;
 use crate::retune::{
-    CustomTuning, InstrumentTab, MAX_OPEN_MIDI, MIN_OPEN_MIDI, PartRetuneCfg, clamp_open_midi,
-    format_note_with_octave, format_tuning_low_to_high, is_valid_tuning, match_tuning_name,
-    presets_for_instrument,
+    InstrumentTab, MAX_OPEN_MIDI, MIN_OPEN_MIDI, clamp_open_midi, format_note_with_octave,
+    format_tuning_low_to_high, match_tuning_name, presets_for_instrument,
 };
 use crate::ui::kit::{self, ButtonVariant, HelpSpec, Tone, UiClass, UiState};
 
@@ -89,10 +88,10 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
     kit::set_state(&tuner_ref_minus_ib.button, kit::UiState::Compact, true);
     let app_trm = app.clone();
     tuner_ref_minus_ib.button.connect_clicked(move |_| {
-        let hz = app_trm.borrow().tuner_a4_hz - 1.0;
+        let hz = app_trm.borrow().tuner.a4_hz() - 1.0;
         set_tuner_a4(&app_trm, hz);
     });
-    let init_a4 = app.borrow().tuner_a4_hz;
+    let init_a4 = app.borrow().tuner.a4_hz();
     let ref_lbl = Label::builder()
         .label(format!("A4 {}", init_a4 as i32))
         .build();
@@ -101,7 +100,7 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
     let app_trs = app.clone();
     ref_scroll.connect_scroll(move |_c, _dx, dy| {
         let delta = if dy > 0.0 { -1.0 } else { 1.0 };
-        let hz = app_trs.borrow().tuner_a4_hz + delta;
+        let hz = app_trs.borrow().tuner.a4_hz() + delta;
         set_tuner_a4(&app_trs, hz);
         glib::Propagation::Stop
     });
@@ -127,7 +126,7 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
     kit::set_state(&tuner_ref_plus_ib.button, kit::UiState::Compact, true);
     let app_trp = app.clone();
     tuner_ref_plus_ib.button.connect_clicked(move |_| {
-        let hz = app_trp.borrow().tuner_a4_hz + 1.0;
+        let hz = app_trp.borrow().tuner.a4_hz() + 1.0;
         set_tuner_a4(&app_trp, hz);
     });
     tuner_footer.append(&tuner_ref_minus_ib.button);
@@ -161,7 +160,7 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
     {
         let app_cl = app.clone();
         clear_ib.button.connect_clicked(move |_| {
-            app_cl.borrow_mut().tuner_detector.clear();
+            app_cl.borrow_mut().tuner.clear_detected_tuning();
             rebuild_tuner_tuning_ui(&app_cl);
             reposition_open_toolbar_dropdowns(&app_cl.borrow());
         });
@@ -218,7 +217,7 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
         preset_btn.connect_clicked(move |_| {
             let opening = !app_tp.borrow().dropdowns.is_open(OverlayId::TunerPresets);
             if opening {
-                app_tp.borrow_mut().tuner_tuning_tab = None;
+                app_tp.borrow_mut().tuner.set_tuning_tab(None);
                 rebuild_tuner_presets_menu(&app_tp);
             }
             toggle_floating_submenu(&app_tp, OverlayId::TunerPresets);
@@ -246,19 +245,10 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
         apply_detected_btn.connect_clicked(move |_| {
             let target = {
                 let a = app_ad.borrow();
-                (
-                    a.tuner_detector
-                        .infer_tuning_high_to_low(&a.tuner_tuning_midi),
-                    a.tuner_fold_octaves,
-                )
+                (a.tuner.infer_detected_tuning(), a.tuner.fold_octaves())
             };
             if let (Some(midi), fold) = target {
-                {
-                    let mut a = app_ad.borrow_mut();
-                    a.tuner_tuning_tab = None;
-                    a.tuner_save_open = false;
-                    a.tuner_draft_name.clear();
-                }
+                app_ad.borrow_mut().tuner.reset_tuning_ui_transient();
                 set_floating_submenu_open(&app_ad, OverlayId::TunerPresets, false);
                 apply_tuner_tuning(&app_ad, midi, fold);
             }
@@ -271,7 +261,7 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
     presets_menu.set_visible(false);
     wire_floating_submenu_motion(app, OverlayId::Tuner, &presets_menu);
 
-    let init_tab = InstrumentTab::from_string_count(app.borrow().tuner_tuning_midi.len());
+    let init_tab = InstrumentTab::from_string_count(app.borrow().tuner.tuning_midi().len());
     let tab_items: Vec<(InstrumentTab, &str, Option<HelpSpec>)> = InstrumentTab::ALL
         .iter()
         .copied()
@@ -279,7 +269,7 @@ pub(super) fn build_tuner_popover(app: &Rc<RefCell<App>>, ctx: &kit::UiKitContex
         .collect();
     let app_tab = app.clone();
     let presets_tabs = kit::segmented_group(&tab_items, init_tab, ctx, move |tab_kind| {
-        app_tab.borrow_mut().tuner_tuning_tab = Some(tab_kind);
+        app_tab.borrow_mut().tuner.set_tuning_tab(Some(tab_kind));
         rebuild_tuner_presets_menu(&app_tab);
         reposition_open_toolbar_dropdowns(&app_tab.borrow());
     });
@@ -336,28 +326,18 @@ pub(super) fn apply_tuner_tuning(
     tuning_midi: Vec<i32>,
     fold_octaves: bool,
 ) {
-    if !is_valid_tuning(&tuning_midi) {
-        return;
-    }
     {
         let mut a = app.borrow_mut();
-        a.tuner_tuning_midi = tuning_midi.clone();
-        a.tuner_fold_octaves = fold_octaves;
-        if crate::retune::tuning_instrument_class(&tuning_midi) == "bass" {
-            a.tuner_tuning_bass_midi = tuning_midi.clone();
-        } else {
-            a.tuner_tuning_guitar_midi = tuning_midi.clone();
-        }
-        let chosen = crate::retune::tuning_instrument_class(&tuning_midi);
+        let Some(cfg) = a.tuner.apply_tuning(tuning_midi, fold_octaves) else {
+            return;
+        };
+        let chosen = crate::retune::tuning_instrument_class(&cfg.tuning_midi);
         a.inst_detect.detector.notify_user_override_if_opposing(
             crate::instrument_detector::UserOverrideKind::Retuning {
                 instrument: chosen.to_string(),
             },
         );
-        let plan = a.tabs_session.set_instrument_tuning(Some(PartRetuneCfg {
-            tuning_midi,
-            fold_octaves,
-        }));
+        let plan = a.tabs_session.set_instrument_tuning(Some(cfg));
         execute_tabs_plan(&mut a, plan);
         save_current_prefs(&a);
     }
@@ -369,18 +349,9 @@ pub(super) fn apply_tuner_tuning(
 fn save_custom_tuning_from_draft(app: &Rc<RefCell<App>>, name: &str) {
     let saved_ok = {
         let mut a = app.borrow_mut();
-        let tuning_midi = a.tuner_tuning_midi.clone();
-        if !crate::prefs::upsert_custom_tuning_in(
-            &mut a.custom_tunings,
-            CustomTuning {
-                name: name.to_string(),
-                tuning_midi,
-            },
-        ) {
+        if !a.tuner.upsert_custom_tuning(name) {
             return;
         }
-        a.tuner_save_open = false;
-        a.tuner_draft_name.clear();
         save_current_prefs(&a);
         true
     };
@@ -393,7 +364,7 @@ fn save_custom_tuning_from_draft(app: &Rc<RefCell<App>>, name: &str) {
 fn delete_custom_tuning_by_name(app: &Rc<RefCell<App>>, name: &str) {
     {
         let mut a = app.borrow_mut();
-        if crate::prefs::remove_custom_tuning_in(&mut a.custom_tunings, name) {
+        if a.tuner.remove_custom_tuning(name) {
             save_current_prefs(&a);
         }
     }
@@ -421,9 +392,10 @@ pub(super) fn rebuild_tuner_presets_menu(app: &Rc<RefCell<App>>) {
         kit_ctx,
     ) = {
         let a = app.borrow();
-        let eff_tuning = a.tuner_tuning_midi.clone();
+        let eff_tuning = a.tuner.tuning_midi().to_vec();
         let tab = a
-            .tuner_tuning_tab
+            .tuner
+            .tuning_tab()
             .unwrap_or_else(|| InstrumentTab::from_string_count(eff_tuning.len()));
         let kit_ctx = kit::UiKitContext::new(a.theme_registry.clone());
         kit_ctx.set_help_hook(a.help_ctrl.as_hook());
@@ -435,12 +407,12 @@ pub(super) fn rebuild_tuner_presets_menu(app: &Rc<RefCell<App>>) {
                 .as_ref()
                 .map(|s| s.drawers.tuner.presets_list.clone()),
             eff_tuning,
-            a.tuner_fold_octaves,
+            a.tuner.fold_octaves(),
             a.tabs_session
                 .original_fretted_tuning_midi()
                 .map(|t| t.to_vec()),
             tab,
-            a.custom_tunings.clone(),
+            a.tuner.custom_tunings().to_vec(),
             kit_ctx,
         )
     };
@@ -491,12 +463,7 @@ pub(super) fn rebuild_tuner_presets_menu(app: &Rc<RefCell<App>>) {
         let app_p = app.clone();
         let target_midi = preset.tuning_midi.to_vec();
         btn.connect_clicked(move |_| {
-            {
-                let mut a = app_p.borrow_mut();
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-                a.tuner_tuning_tab = None;
-            }
+            app_p.borrow_mut().tuner.reset_tuning_ui_transient();
             set_floating_submenu_open(&app_p, OverlayId::TunerPresets, false);
             apply_tuner_tuning(&app_p, target_midi.clone(), fold_octaves);
         });
@@ -547,12 +514,7 @@ pub(super) fn rebuild_tuner_presets_menu(app: &Rc<RefCell<App>>) {
         let app_cp = app.clone();
         let target_midi = ct.tuning_midi.clone();
         sel_btn.connect_clicked(move |_| {
-            {
-                let mut a = app_cp.borrow_mut();
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-                a.tuner_tuning_tab = None;
-            }
+            app_cp.borrow_mut().tuner.reset_tuning_ui_transient();
             set_floating_submenu_open(&app_cp, OverlayId::TunerPresets, false);
             apply_tuner_tuning(&app_cp, target_midi.clone(), fold_octaves);
         });
@@ -610,12 +572,7 @@ pub(super) fn rebuild_tuner_presets_menu(app: &Rc<RefCell<App>>) {
         let app_o = app.clone();
         let orig_midi = orig.clone();
         orig_btn.connect_clicked(move |_| {
-            {
-                let mut a = app_o.borrow_mut();
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-                a.tuner_tuning_tab = None;
-            }
+            app_o.borrow_mut().tuner.reset_tuning_ui_transient();
             set_floating_submenu_open(&app_o, OverlayId::TunerPresets, false);
             apply_tuner_tuning(&app_o, orig_midi.clone(), fold_octaves);
         });
@@ -640,8 +597,8 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         kit_ctx,
     ) = {
         let a = app.borrow();
-        let eff_tuning = a.tuner_tuning_midi.clone();
-        let inferred_tuning = a.tuner_detector.infer_tuning_high_to_low(&eff_tuning);
+        let eff_tuning = a.tuner.tuning_midi().to_vec();
+        let inferred_tuning = a.tuner.infer_detected_tuning();
         let kit_ctx = kit::UiKitContext::new(a.theme_registry.clone());
         kit_ctx.set_help_hook(a.help_ctrl.as_hook());
         (
@@ -657,17 +614,17 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
                 )
             }),
             eff_tuning,
-            a.tuner_fold_octaves,
+            a.tuner.fold_octaves(),
             a.tabs_session
                 .original_fretted_tuning_midi()
                 .map(|t| t.to_vec()),
             a.tabs_session.is_retune_active(),
             a.player().transpose(),
             a.tabs_session.active_retune_report(),
-            a.custom_tunings.clone(),
-            a.tuner_save_open,
-            a.tuner_draft_name.clone(),
-            a.tuner_detector.captured_low_to_high().to_vec(),
+            a.tuner.custom_tunings().to_vec(),
+            a.tuner.save_open(),
+            a.tuner.draft_name().to_string(),
+            a.tuner.captured_detected_low_to_high().to_vec(),
             inferred_tuning,
             kit_ctx,
         )
@@ -741,12 +698,7 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
             let app_m = app.clone();
             let orig_m = orig.clone();
             match_btn.connect_clicked(move |_| {
-                {
-                    let mut a = app_m.borrow_mut();
-                    a.tuner_tuning_tab = None;
-                    a.tuner_save_open = false;
-                    a.tuner_draft_name.clear();
-                }
+                app_m.borrow_mut().tuner.reset_tuning_ui_transient();
                 set_floating_submenu_open(&app_m, OverlayId::TunerPresets, false);
                 apply_tuner_tuning(&app_m, orig_m.clone(), fold_octaves);
             });
@@ -775,7 +727,7 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         let app_sv = app.clone();
         save_toggle.connect_clicked(move |_| {
             set_floating_submenu_open(&app_sv, OverlayId::TunerPresets, false);
-            app_sv.borrow_mut().tuner_save_open = true;
+            app_sv.borrow_mut().tuner.set_save_open(true);
             rebuild_tuner_tuning_ui(&app_sv);
             reposition_open_toolbar_dropdowns(&app_sv.borrow());
         });
@@ -806,7 +758,10 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         kit::add_class(&entry, UiClass::Input);
         let app_ch = app.clone();
         entry.connect_changed(move |e| {
-            app_ch.borrow_mut().tuner_draft_name = e.text().to_string();
+            app_ch
+                .borrow_mut()
+                .tuner
+                .set_draft_name(e.text().to_string());
         });
         let app_ent = app.clone();
         entry.connect_activate(move |e| {
@@ -837,11 +792,7 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
         cancel_ib.button.set_focus_on_click(false);
         let app_cn = app.clone();
         cancel_ib.button.connect_clicked(move |_| {
-            {
-                let mut a = app_cn.borrow_mut();
-                a.tuner_save_open = false;
-                a.tuner_draft_name.clear();
-            }
+            app_cn.borrow_mut().tuner.set_save_open(false);
             rebuild_tuner_tuning_ui(&app_cn);
         });
         save_row.append(&entry);
@@ -994,53 +945,9 @@ pub(super) fn rebuild_tuner_tuning_ui(app: &Rc<RefCell<App>>) {
     rebuild_tuner_presets_menu(app);
 }
 
-pub(super) fn plan_tuner_open_mute(avail: bool, was_muted: bool) -> (bool, bool) {
-    if avail && !was_muted {
-        (true, true)
-    } else {
-        (false, false)
-    }
-}
-
-pub(super) fn plan_tuner_close_unmute(tuner_muted_bias: &mut bool) -> bool {
-    let should_unmute = *tuner_muted_bias;
-    *tuner_muted_bias = false;
-    should_unmute
-}
-
-pub(super) fn restore_bias_mute_after_tuner(a: &mut App) {
-    a.tuner_suppress_unmute.store(false, Ordering::Release);
-    if plan_tuner_close_unmute(&mut a.tuner_muted_bias) {
-        a.inst_vol_muted = false;
-        a.inst_audio.request_set_mute(false);
-        refresh_instrument_vol_widgets(a);
-        refresh_bias_btn(a);
-        refresh_bias_route_widgets(a);
-    }
-}
-
-pub(super) fn plan_tuner_open_async_mute(
-    tuner_open: bool,
-    live_muted: bool,
-    tuner_muted_bias: &mut bool,
-) -> bool {
-    if !tuner_open {
-        return false;
-    }
-    let (remember_unmute, send_mute) = plan_tuner_open_mute(true, live_muted);
-    if send_mute {
-        *tuner_muted_bias = remember_unmute;
-        true
-    } else {
-        false
-    }
-}
-
 pub(super) fn set_tuner_a4(app: &Rc<RefCell<App>>, hz: f64) {
-    let clamped = hz.round().clamp(MIN_A4_HZ, MAX_A4_HZ);
     let mut a = app.borrow_mut();
-    a.tuner_a4_hz = clamped;
-    a.tuner_engine.set_a4_hz(clamped);
+    let clamped = a.tuner.set_a4_hz(hz);
     if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.ref_lbl) {
         lbl.set_text(&format!("A4 {}", clamped as i32));
     }
@@ -1062,16 +969,6 @@ pub(super) fn refresh_tuner_btn(a: &App) {
     }
 }
 
-pub(super) fn clear_tuner_readout(a: &mut App) {
-    a.tuner_pitch = None;
-    a.tuner_active = false;
-    a.tuner_level = 0.0;
-    a.tuner_error = None;
-    if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
-        cv.queue_draw();
-    }
-}
-
 pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     let pal = a.theme_registry.palette();
 
@@ -1083,7 +980,7 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     cr.set_line_width(1.0);
     let _ = cr.stroke();
 
-    if let Some(ref err) = a.tuner_error {
+    if let Some(err) = a.tuner.error() {
         kit::cairo_set_color(cr, pal.sem_red, 0.95);
         cr.select_font_face(
             "sans-serif",
@@ -1103,7 +1000,7 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
             gtk4::cairo::FontWeight::Normal,
         );
         cr.set_font_size(10.0);
-        let first_line = err.lines().next().unwrap_or(err.as_str());
+        let first_line = err.lines().next().unwrap_or(err);
         let clipped: String = if first_line.chars().count() > 36 {
             format!("{}…", first_line.chars().take(35).collect::<String>())
         } else {
@@ -1117,7 +1014,7 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     }
 
     // Quiet indicator while BIAS FX 2 output is muted for tuning.
-    if a.tuner_muted_bias || a.inst_vol_muted {
+    if a.tuner.muted_bias() || a.inst_vol_muted {
         cr.select_font_face(
             "monospace",
             gtk4::cairo::FontSlant::Normal,
@@ -1138,8 +1035,8 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     let dim_hold = pal.fg_muted;
     let idle_col = pal.border_strong;
 
-    let pitch = a.tuner_pitch;
-    let active = a.tuner_active;
+    let pitch = a.tuner.pitch();
+    let active = a.tuner.active();
     let status_col = match pitch {
         None => idle_col,
         Some(_) if !active => dim_hold,
@@ -1305,7 +1202,7 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
     }
 
     // 4. Thin DI input level bar along bottom
-    let lvl = a.tuner_level.clamp(0.0, 1.0) as f64;
+    let lvl = a.tuner.level().clamp(0.0, 1.0) as f64;
     let bar_x = 12.0;
     let bar_w = w - 24.0;
     let bar_y = h - 9.0;
@@ -1318,56 +1215,5 @@ pub(super) fn draw_tuner_gauge(cr: &Context, w: f64, h: f64, a: &App) {
         icons::rounded_rect(cr, bar_x, bar_y, (bar_w * lvl).max(3.0), bar_h, 1.5);
         kit::cairo_set_color(cr, lc, 0.9);
         let _ = cr.fill();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn test_tuner_auto_mute_preserves_prior_state() {
-        // BIAS available & unmuted before tuning -> mutes on open, unmutes once on close
-        let (mut remember, send_mute) = plan_tuner_open_mute(true, false);
-        assert!(remember);
-        assert!(send_mute);
-        assert!(plan_tuner_close_unmute(&mut remember));
-        assert!(!remember);
-        assert!(!plan_tuner_close_unmute(&mut remember));
-
-        // BIAS available & already muted before tuning -> stays muted on close
-        let (mut remember, send_mute) = plan_tuner_open_mute(true, true);
-        assert!(!remember);
-        assert!(!send_mute);
-        assert!(!plan_tuner_close_unmute(&mut remember));
-
-        // BIAS unavailable -> neither mutes nor unmutes
-        let (mut remember, send_mute) = plan_tuner_open_mute(false, false);
-        assert!(!remember);
-        assert!(!send_mute);
-        assert!(!plan_tuner_close_unmute(&mut remember));
-    }
-
-    #[test]
-    fn test_tuner_async_mute_respects_open_state_and_preserves_prior_mute() {
-        // Refresh arrives after tuner already closed -> never mutes or sets remember flag.
-        let mut remember = false;
-        assert!(!plan_tuner_open_async_mute(false, false, &mut remember));
-        assert!(!remember);
-
-        // Open, BIAS available and unmuted -> mutes and remembers to unmute on close.
-        let mut remember = false;
-        assert!(plan_tuner_open_async_mute(true, false, &mut remember));
-        assert!(remember);
-
-        // Follow-up refresh arrives while tuner is open and stream is now muted -> keeps remember=true.
-        assert!(!plan_tuner_open_async_mute(true, true, &mut remember));
-        assert!(remember);
-        assert!(plan_tuner_close_unmute(&mut remember));
-        assert!(!remember);
-
-        // Open, BIAS was already muted externally -> neither mutes nor sets remember=true.
-        let mut remember = false;
-        assert!(!plan_tuner_open_async_mute(true, true, &mut remember));
-        assert!(!remember);
     }
 }

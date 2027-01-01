@@ -89,7 +89,8 @@ use crate::toolbar_dropdowns::{
     HOVER_CLOSE_DELAY_MS, OverlayId, OverlayTier, ToolbarDropdownManager,
     compute_floating_dropdown_pos,
 };
-use crate::tuner::{DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ, NotePitch, TunerEngine, TunerUpdate};
+use crate::tuner::{DEFAULT_A4_HZ, TunerUpdate};
+use crate::tuner_session::{TunerSession, TunerSessionConfig};
 #[cfg(unix)]
 use crate::util::ctl_sock_path;
 use crate::util::{
@@ -122,7 +123,6 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -383,7 +383,6 @@ pub struct App {
     bias_output_sink: String,
     bias_output_sink_shared: Arc<Mutex<String>>,
     midi_output_port: String,
-    tuner_suppress_unmute: Arc<AtomicBool>,
     bias_route_worker: BiasRouteWorker,
     bias_route_status: BiasRouteStatus,
     bias_sinks: Vec<AudioSinkInfo>,
@@ -411,14 +410,6 @@ pub struct App {
     tab_convert_gen: u64,
     tab_convert_emit: Option<Arc<dyn Fn(TabConvertDone) + Send + Sync>>,
     tab_sourcing_ui: TabSourcingWidgets,
-    custom_tunings: Vec<crate::retune::CustomTuning>,
-    tuner_tuning_midi: Vec<i32>,
-    tuner_tuning_bass_midi: Vec<i32>,
-    tuner_tuning_guitar_midi: Vec<i32>,
-    tuner_fold_octaves: bool,
-    tuner_tuning_tab: Option<crate::retune::InstrumentTab>,
-    tuner_save_open: bool,
-    tuner_draft_name: String,
     hover_dropdowns: bool,
     inst_detect: InstrumentDetectionUi,
 
@@ -438,16 +429,8 @@ pub struct App {
     rec_anim_active: bool,
     syncing_rec_controls: bool,
 
-    // Tuner state
-    tuner_muted_bias: bool,
-    tuner_a4_hz: f64,
-    tuner_engine: TunerEngine,
-    tuner_emit: Option<Arc<dyn Fn(TunerUpdate) + Send + Sync>>,
-    tuner_pitch: Option<NotePitch>,
-    tuner_active: bool,
-    tuner_level: f32,
-    tuner_error: Option<String>,
-    tuner_detector: crate::retune::TuningDetector,
+    // Tuner and global Re-Tuning coordinator
+    tuner: TunerSession,
 
     // Unified playback runtime owning state, Speed Ramp, and all 6 audio engines.
     playback: AppPlaybackRuntime,
@@ -663,7 +646,7 @@ fn bias_has_alert(a: &App) -> bool {
         &a.bias_route_status,
         a.inst_available,
         a.inst_vol_muted,
-        a.tuner_muted_bias,
+        a.tuner.muted_bias(),
     )
 }
 
@@ -1422,11 +1405,11 @@ fn save_current_prefs(a: &App) {
             theme_mode: a.theme_mode,
             hover_help_delay: a.help_ctrl.delay(),
             practice_hub_tab: a.licks.tab,
-            custom_tunings: a.custom_tunings.clone(),
-            tuner_tuning_midi: a.tuner_tuning_midi.clone(),
-            tuner_tuning_bass_midi: a.tuner_tuning_bass_midi.clone(),
-            tuner_tuning_guitar_midi: a.tuner_tuning_guitar_midi.clone(),
-            tuner_fold_octaves: a.tuner_fold_octaves,
+            custom_tunings: a.tuner.custom_tunings().to_vec(),
+            tuner_tuning_midi: a.tuner.tuning_midi().to_vec(),
+            tuner_tuning_bass_midi: a.tuner.tuning_bass_midi().to_vec(),
+            tuner_tuning_guitar_midi: a.tuner.tuning_guitar_midi().to_vec(),
+            tuner_fold_octaves: a.tuner.fold_octaves(),
             hover_dropdowns: a.hover_dropdowns,
             instrument_detection_enabled: a.inst_detect.detector.snapshot().enabled,
             focusrite_auto_inst_air: a.inst_detect.detector.snapshot().focusrite_auto_inst_air,
@@ -1917,12 +1900,12 @@ fn render_song_info(
         a.rec_controller().close_session();
         a.rec_explicit_dir = None;
         a.play_metro_mut().stop();
-        a.tuner_engine.stop();
-        restore_bias_mute_after_tuner(&mut a);
-        a.tuner_pitch = None;
-        a.tuner_active = false;
-        a.tuner_level = 0.0;
-        a.tuner_error = None;
+        if a.tuner.stop_and_restore_bias_mute() {
+            a.inst_vol_muted = false;
+            refresh_instrument_vol_widgets(&mut a);
+            refresh_bias_btn(&a);
+            refresh_bias_route_widgets(&a);
+        }
         stop_count_in_ui_timer(&mut a);
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;

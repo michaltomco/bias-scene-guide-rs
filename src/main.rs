@@ -41,6 +41,7 @@ mod tabs_sourcing;
 mod theme;
 mod toolbar_dropdowns;
 mod tuner;
+mod tuner_session;
 mod ui;
 mod util;
 mod waveform;

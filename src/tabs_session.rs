@@ -931,7 +931,6 @@ pub fn slice_slots_for_window(
 mod tests {
     use super::*;
     use crate::gp_parser::SyncAnchor;
-    use std::collections::BTreeMap;
     use std::fs::{self, File};
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1082,7 +1081,6 @@ mod tests {
             unroll_repeats: false,
             sync_anchors: Vec::new(),
             songsterr_url: String::new(),
-            retunings: BTreeMap::new(),
         };
         let p1 = sess.load_for_song(
             TabsLoadRequest {
@@ -1478,7 +1476,6 @@ mod tests {
                 default_part: None,
                 sync_anchors: Vec::new(),
                 songsterr_url: String::new(),
-                retunings: BTreeMap::new(),
             },
             false,
             true,

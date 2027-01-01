@@ -85,7 +85,6 @@ pub fn run(
         prefs.rec_input_port.clone(),
         move |ev| det_tx.send(ev),
     );
-    let tuner_suppress_unmute = Arc::new(AtomicBool::new(false));
     let (route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
     let init_bias_route_worker = BiasRouteWorker::with_adapter(
         practice_audio_io.clone(),
@@ -105,6 +104,20 @@ pub fn run(
     let init_tl_wf_worker = TimelineWaveformWorker::new(move |res| {
         tl_wf_tx.send(res);
     });
+
+    let init_tuner = TunerSession::new(
+        TunerSessionConfig {
+            custom_tunings: prefs.custom_tunings.clone(),
+            tuning_midi: prefs.tuner_tuning_midi.clone(),
+            tuning_bass_midi: prefs.tuner_tuning_bass_midi.clone(),
+            tuning_guitar_midi: prefs.tuner_tuning_guitar_midi.clone(),
+            fold_octaves: prefs.tuner_fold_octaves,
+            a4_hz: DEFAULT_A4_HZ,
+        },
+        dry_di_hub.clone(),
+        practice_audio_io.clone(),
+        init_inst_audio.clone(),
+    );
 
     let app = Rc::new(RefCell::new(App {
         win: win.clone(),
@@ -173,7 +186,6 @@ pub fn run(
         bias_output_sink: prefs.bias_output_sink.clone(),
         bias_output_sink_shared: bias_output_sink_shared.clone(),
         midi_output_port: prefs.midi_output_port.clone(),
-        tuner_suppress_unmute: tuner_suppress_unmute.clone(),
         bias_route_worker: init_bias_route_worker,
         bias_route_status: BiasRouteStatus::default(),
         bias_sinks: Vec::new(),
@@ -201,14 +213,6 @@ pub fn run(
         tab_convert_gen: 0,
         tab_convert_emit: None,
         tab_sourcing_ui: TabSourcingWidgets::default(),
-        custom_tunings: prefs.custom_tunings.clone(),
-        tuner_tuning_midi: prefs.tuner_tuning_midi.clone(),
-        tuner_tuning_bass_midi: prefs.tuner_tuning_bass_midi.clone(),
-        tuner_tuning_guitar_midi: prefs.tuner_tuning_guitar_midi.clone(),
-        tuner_fold_octaves: prefs.tuner_fold_octaves,
-        tuner_tuning_tab: None,
-        tuner_save_open: false,
-        tuner_draft_name: String::new(),
         hover_dropdowns: prefs.hover_dropdowns,
         inst_detect: {
             let mut ui = InstrumentDetectionUi::new(init_detector);
@@ -229,15 +233,7 @@ pub fn run(
         rec_play_mode: WaveformPlayMode::Idle,
         rec_anim_active: false,
         syncing_rec_controls: false,
-        tuner_muted_bias: false,
-        tuner_a4_hz: DEFAULT_A4_HZ,
-        tuner_engine: TunerEngine::with_dry_hub(DEFAULT_A4_HZ, dry_di_hub.clone()),
-        tuner_emit: None,
-        tuner_pitch: None,
-        tuner_active: false,
-        tuner_level: 0.0,
-        tuner_error: None,
-        tuner_detector: crate::retune::TuningDetector::default(),
+        tuner: init_tuner,
         playback: new_app_playback_runtime(
             player,
             init_metro,
@@ -602,17 +598,7 @@ pub fn run(
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
-            a.tuner_engine.stop();
-            if plan_tuner_close_unmute(&mut a.tuner_muted_bias)
-                && let InstrumentAudioState::Available { id, .. } =
-                    crate::audio_io::InstrumentAudio::query_bias_audio(a.practice_audio_io.as_ref())
-            {
-                let _ = crate::audio_io::InstrumentAudio::set_stream_mute(
-                    a.practice_audio_io.as_ref(),
-                    id,
-                    false,
-                );
-            }
+            a.tuner.shutdown();
             a.stem_runner.cancel();
             if let Some(ref dw) = a.stem_dialog {
                 cancel_title_fetch_timer(dw);
@@ -691,29 +677,8 @@ pub fn run(
             }
             let mut changed = false;
             for u in batch {
-                match u {
-                    TunerUpdate::Reading {
-                        pitch,
-                        active,
-                        level,
-                    } => {
-                        if a.tuner_detector
-                            .observe(pitch.map(|p| (p.midi, p.cents)), active)
-                        {
-                            changed = true;
-                        }
-                        a.tuner_pitch = pitch;
-                        a.tuner_active = active;
-                        a.tuner_level = level;
-                        a.tuner_error = None;
-                    }
-                    TunerUpdate::Error(msg) => {
-                        a.tuner_detector.reset_pending();
-                        a.tuner_error = Some(msg);
-                        a.tuner_pitch = None;
-                        a.tuner_active = false;
-                        a.tuner_level = 0.0;
-                    }
+                if a.tuner.on_tuner_update(u) {
+                    changed = true;
                 }
             }
             if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
@@ -727,7 +692,7 @@ pub fn run(
         }
     });
     let tuner_emit: Arc<dyn Fn(TunerUpdate) + Send + Sync> = Arc::new(move |u| tuner_tx.send(u));
-    app.borrow_mut().tuner_emit = Some(tuner_emit);
+    app.borrow_mut().tuner.set_emit(tuner_emit);
 
     // Practice Recording engine event drain -> coalesced GTK main-thread wakeup via MainThreadChannel
     let (practice_ch, practice_tx) = MainThreadChannel::<crate::practice_rec::PracticeEvent>::new();
@@ -787,7 +752,7 @@ pub fn run(
 
     let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
     let bias_output_sink_shared = app.borrow().bias_output_sink_shared.clone();
-    let tuner_suppress_unmute = app.borrow().tuner_suppress_unmute.clone();
+    let tuner_suppress_unmute = app.borrow().tuner.bias_mute_suppressed_flag();
     let route_worker_for_watch = app.borrow().bias_route_worker.clone();
     let det_for_hotplug = app.borrow().inst_detect.detector.clone();
     let is_capture_mode = capture_mode;
@@ -1133,8 +1098,8 @@ pub fn run(
             }
             "tuner-detected" => {
                 app.borrow_mut()
-                    .tuner_detector
-                    .seed_captured_low_to_high(vec![26, 33, 38, 43]);
+                    .tuner
+                    .seed_detected_tuning(&[26, 33, 38, 43]);
                 set_toolbar_dropdown_open(&app, OverlayId::Tuner, true);
                 rebuild_tuner_tuning_ui(&app);
             }
