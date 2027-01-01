@@ -236,10 +236,10 @@ pub(super) fn refresh_rec_btn_app(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
-    let snap = {
+    let (snap, plain_di_active) = {
         let a = app.borrow();
         super::instrument_detection::sync_detector_session_busy(&a);
-        a.rec_controller().snapshot()
+        (a.rec_controller().snapshot(), a.rec_dry_monitor)
     };
     let is_live = snap.is_capturing;
     let is_backing_prev = snap.playing_preview_id.as_deref() == Some("__backing__");
@@ -273,6 +273,10 @@ pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
         w.backing_icon.set_active(is_backing_prev);
 
         w.countin_switch.row.set_sensitive(has_session);
+        w.plain_di_switch.row.set_sensitive(!is_live);
+        if w.plain_di_switch.is_active() != plain_di_active {
+            w.plain_di_switch.set_active(plain_di_active);
+        }
         w.bpm_spin.set_sensitive(!is_live && has_slot);
         w.reset_btn.set_sensitive(!is_live && has_slot);
         w.start_entry.set_sensitive(!is_live && has_slot);
@@ -565,6 +569,7 @@ pub(super) fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target
                 .zip(snap.selected_loop.as_ref().map(|lp| lp.target_scene));
             let (send_sc, refresh_scenes) = if snap.selected_loop_idx == dragged_idx
                 && a.core.setup_session.auto_switch()
+                && !a.core.setup_session.is_rec_dry_monitor_active()
                 && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
             {
                 if let Some(lp) = snap.loops.get(dragged_idx) {
@@ -621,6 +626,7 @@ pub(super) fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
                 .zip(snap.selected_loop.as_ref().map(|lp| lp.target_scene));
             let (send_sc, refresh_scenes) = if snap.selected_loop_idx == dragged_idx
                 && a.core.setup_session.auto_switch()
+                && !a.core.setup_session.is_rec_dry_monitor_active()
                 && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
             {
                 if let Some(lp) = snap.loops.get(dragged_idx) {
@@ -1228,6 +1234,7 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         let (send_sc, refresh_scenes) = if a.core.setup_session.auto_switch()
+            && !a.core.setup_session.is_rec_dry_monitor_active()
             && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
         {
             if let Some(lp) = snap.selected_loop.as_ref() {
@@ -1833,6 +1840,137 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
     }
 }
 
+type BiasLibSnapshot = (
+    Vec<crate::bias_library::PresetInfo>,
+    std::collections::HashMap<String, u8>,
+);
+
+const PLAIN_DRY_MISSING_STATUS: &str = "Plain Dry DI Preset not found or unmapped in BIAS FX 2";
+
+fn load_live_bias_presets_and_pc_map() -> BiasLibSnapshot {
+    let lib = BiasLibrary::global();
+    (lib.list_presets(), lib.load_preset_pc_map())
+}
+
+fn apply_rec_dry_monitor_toggle_with(
+    app: &Rc<RefCell<App>>,
+    active: bool,
+    load_library: impl FnOnce() -> BiasLibSnapshot,
+    dispatch_midi: impl FnOnce(SwitchTarget),
+) {
+    let (skip, is_open) = {
+        let mut a = app.borrow_mut();
+        if a.syncing_rec_controls || a.rec_running() {
+            (true, false)
+        } else {
+            a.rec_dry_monitor = active;
+            save_current_prefs(&a);
+            (false, a.rec_open())
+        }
+    };
+    if skip || !is_open {
+        return;
+    }
+    if active {
+        let (all_presets, pc_map) = load_library();
+        let target = app
+            .borrow_mut()
+            .core
+            .setup_session
+            .enter_rec_dry_monitor(&all_presets, |u| pc_map.contains_key(u));
+        if let Some(t) = target {
+            dispatch_midi(t);
+        } else {
+            set_rec_status_app(PLAIN_DRY_MISSING_STATUS);
+        }
+    } else {
+        let (target_opt, refresh_scenes) = {
+            let mut a = app.borrow_mut();
+            let scene_override = if a.core.setup_session.auto_switch()
+                && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
+            {
+                let sc = a.active_rec_loop().map(|l| l.target_scene);
+                if let Some(sc_num) = sc {
+                    let _ = a.core.setup_session.select_scene_manual(sc_num);
+                }
+                sc
+            } else {
+                None
+            };
+            let target = a.core.setup_session.exit_rec_dry_monitor(scene_override);
+            (target, scene_override.is_some())
+        };
+        if refresh_scenes {
+            refresh_scene_btns(&app.borrow());
+        }
+        if let Some(t) = target_opt {
+            dispatch_midi(t);
+        }
+    }
+}
+
+fn enter_rec_open_midi_with(
+    app: &Rc<RefCell<App>>,
+    load_library: impl FnOnce() -> BiasLibSnapshot,
+    dispatch_target: impl FnOnce(SwitchTarget),
+    dispatch_scene: impl FnOnce(i32, Option<SwitchTarget>),
+) {
+    let want_dry = app.borrow().rec_dry_monitor;
+    let dry_target = if want_dry {
+        let (all_presets, pc_map) = load_library();
+        app.borrow_mut()
+            .core
+            .setup_session
+            .enter_rec_dry_monitor(&all_presets, |u| pc_map.contains_key(u))
+    } else {
+        None
+    };
+    if want_dry && dry_target.is_none() {
+        set_rec_status_app(PLAIN_DRY_MISSING_STATUS);
+    }
+    let (send_sc, refresh_scenes) = {
+        let mut a = app.borrow_mut();
+        if dry_target.is_none()
+            && a.core.setup_session.auto_switch()
+            && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
+        {
+            if let Some(sc) = a.active_rec_loop().map(|l| l.target_scene) {
+                let plan = a.core.setup_session.select_scene_manual(sc);
+                (Some((sc, plan.midi_switch)), true)
+            } else {
+                (None, false)
+            }
+        } else {
+            (None, false)
+        }
+    };
+    if refresh_scenes {
+        refresh_scene_btns(&app.borrow());
+    }
+    if let Some(target) = dry_target {
+        dispatch_target(target);
+    } else if let Some((sc, target_opt)) = send_sc {
+        dispatch_scene(sc, target_opt);
+    }
+}
+
+fn exit_rec_close_midi_with(app: &Rc<RefCell<App>>, dispatch_target: impl FnOnce(SwitchTarget)) {
+    let restore_target = app
+        .borrow_mut()
+        .core
+        .setup_session
+        .exit_rec_dry_monitor(None);
+    if let Some(target) = restore_target {
+        dispatch_target(target);
+    }
+}
+
+pub(super) fn set_rec_dry_monitor_enabled(app: &Rc<RefCell<App>>, active: bool) {
+    apply_rec_dry_monitor_toggle_with(app, active, load_live_bias_presets_and_pc_map, |t| {
+        send_target(t);
+    });
+}
+
 pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
     if !open && app.borrow().rec_running() {
         return;
@@ -1865,32 +2003,17 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         refresh_rec_layout_app();
         run_deferred_ui_actions(app, deferred);
         load_rec_slots_for_song(app, None);
-        let (tl_opt, send_sc, refresh_scenes) = {
-            let mut a = app.borrow_mut();
-            let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
-            let (send_sc, refresh_scenes) = if a.core.setup_session.auto_switch()
-                && !matches!(a.core.setup_session.active_setup(), ActiveSetup::NoPreset)
-            {
-                if let Some(sc) = a.active_rec_loop().map(|l| l.target_scene) {
-                    let plan = a.core.setup_session.select_scene_manual(sc);
-                    (Some((sc, plan.midi_switch)), true)
-                } else {
-                    (None, false)
-                }
-            } else {
-                (None, false)
-            };
-            (tl_opt, send_sc, refresh_scenes)
-        };
-        if let Some(tl) = tl_opt {
+        if let Some(tl) = shell::try_ui_shell().map(|v| v.transport.timeline.clone()) {
             tl.queue_draw();
         }
-        if refresh_scenes {
-            refresh_scene_btns(&app.borrow());
-        }
-        if let Some((sc, target_opt)) = send_sc {
-            dispatch_scene_midi(sc, target_opt);
-        }
+        enter_rec_open_midi_with(
+            app,
+            load_live_bias_presets_and_pc_map,
+            |t| {
+                send_target(t);
+            },
+            dispatch_scene_midi,
+        );
         update_window_geometry(app);
     } else {
         stop_nudge_repeat();
@@ -1915,6 +2038,9 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         if let Some(tl) = tl_opt {
             tl.queue_draw();
         }
+        exit_rec_close_midi_with(app, |t| {
+            send_target(t);
+        });
         refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
         run_deferred_ui_actions(app, deferred);
@@ -1930,29 +2056,16 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
     if app.borrow().rec_running() {
         return;
     }
-    let switch_info = {
-        let a = app.borrow();
-        if let Some(ref slug) = req.slug {
-            let same = a
-                .core
-                .setup_session
-                .song()
-                .map(|s| s.slug == *slug)
-                .unwrap_or(false);
-            if !same {
-                let ti = a.core.setup_session.timeline_inst().to_string();
-                a.core
-                    .catalog
-                    .load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-    if let Some(song) = switch_info {
-        render_song_info(app, song, true, false);
+    if let Some(ref slug) = req.slug {
+        activate_song_setup(
+            app,
+            slug,
+            crate::setup_session::ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: true,
+            },
+            NavigationOrigin::UserNavigation,
+            true,
+        );
     }
     // Default Audio Mix to no_<instrument> when launched via --record
     let deferred = {
@@ -2157,6 +2270,7 @@ pub(super) struct RecordingView {
     pub(super) record_btn: Button,
     pub(super) backing_btn: Button,
     pub(super) countin_switch: kit::SwitchRow,
+    pub(super) plain_di_switch: kit::SwitchRow,
     pub(super) bpm_spin: SpinButton,
     pub(super) reset_btn: Button,
     pub(super) takes_scroll: ScrolledWindow,
@@ -2661,6 +2775,26 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
     compact_switch_row(&rec_countin_switch);
     band3_row1.append(&rec_countin_switch.row);
 
+    let init_rec_dry_monitor = app.borrow().rec_dry_monitor;
+    let app_rdi = app.clone();
+    let rec_plain_di_switch = kit::switch_row(
+        "Plain DI",
+        init_rec_dry_monitor,
+        Some(kit::HelpSpec {
+            title: "Plain DI Monitor",
+            shortcut: None,
+            body: Some(
+                "Switches BIAS FX 2 to the Plain Dry DI Preset while the Recording Session is open and restores your Song Preset on close.",
+            ),
+        }),
+        &ctx,
+        move |active| {
+            set_rec_dry_monitor_enabled(&app_rdi, active);
+        },
+    );
+    compact_switch_row(&rec_plain_di_switch);
+    band3_row1.append(&rec_plain_di_switch.row);
+
     let band3_bpm_reset_box = gtk4::Box::new(Orientation::Horizontal, 6);
     band3_bpm_reset_box.set_valign(Align::Center);
     let bpm_lbl = Label::new(Some("BPM"));
@@ -2834,6 +2968,7 @@ pub(super) fn build_rec_drawer(app: &Rc<RefCell<App>>) -> RecordingView {
         record_btn: rec_record_btn,
         backing_btn: rec_backing_btn,
         countin_switch: rec_countin_switch,
+        plain_di_switch: rec_plain_di_switch,
         bpm_spin: rec_bpm_spin,
         reset_btn: rec_reset_btn,
         takes_scroll: rec_takes_scroll,
@@ -3073,7 +3208,6 @@ mod tests {
             bias_state: BiasWinState::Stopped,
             bias_launching: false,
             launch_bias_on_start: false,
-            mix_inst: "bass".to_string(),
             drag_preview_pos: None,
             hover_x: None,
             dragging: false,
@@ -3121,6 +3255,7 @@ mod tests {
             inst_detect: InstrumentDetectionUi::new(),
             rec_input_port: String::new(),
             rec_input_port_shared,
+            rec_dry_monitor: true,
             metronome_volume: 50,
             metronome_sound: click_audio::MetronomeSound::Woodblock,
             metronome_offset_ms: 0,
@@ -3379,6 +3514,175 @@ mod tests {
             set_rec_open(&app, false);
             pump_gtk();
             assert!(!app.borrow().rec_open());
+            assert!(!app.borrow().core.setup_session.is_rec_dry_monitor_active());
+
+            let _ = std::fs::remove_dir_all(&tmp);
+        });
+    }
+
+    #[test]
+    fn recording_plain_di_toggle_and_open_close_dispatch_expected_midi() {
+        crate::tab_view::tests::with_gtk_thread(|| {
+            let tmp = std::env::temp_dir().join(format!(
+                "maple-plain-di-boundary-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+            let app = build_test_rec_app(&tmp);
+            let _ = seed_test_rec_song(&app, &tmp);
+
+            let song_preset = crate::bias_library::PresetInfo {
+                name: "Song Bass".into(),
+                uuid: "u_song_bass".into(),
+                bank: "AI Bass".into(),
+            };
+            let plain_preset = crate::bias_library::PresetInfo {
+                name: "Plain Dry DI".into(),
+                uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                bank: "AI Bass".into(),
+            };
+            let all_with_dry = vec![song_preset.clone(), plain_preset];
+            let pc_with_dry = std::collections::HashMap::from([
+                ("u_song_bass".to_string(), 0u8),
+                (crate::bias_library::PLAIN_DRY_PRESET_UUID.to_string(), 14u8),
+            ]);
+
+            // Activate a standalone Song preset with auto_switch enabled.
+            {
+                let mut a = app.borrow_mut();
+                let songs_dir = tmp.join("songs");
+                let _ = std::fs::create_dir_all(songs_dir.join("test-song"));
+                let _ = std::fs::write(songs_dir.join("test-song/full.flac"), b"");
+                let _ = std::fs::write(
+                    tmp.join("songs.json"),
+                    serde_json::json!({
+                        "songs": [{
+                            "slug": "test-song",
+                            "title": "Test Song",
+                            "duration": 120.0,
+                            "default_inst": "bass",
+                            "preset_uuids": ["u_song_bass"],
+                            "tracks": { "full": songs_dir.join("test-song/full.flac") },
+                            "timelines": { "bass": [{ "time": 0.0, "scene": 1 }], "guitar": [] }
+                        }],
+                        "preset_links": { "u_song_bass": "test-song" }
+                    })
+                    .to_string(),
+                );
+                let core = &mut a.core;
+                core.catalog = SongCatalog::new(tmp.join("songs.json"), songs_dir);
+                let _ = core.setup_session.set_auto_switch(true);
+                let _ = core.setup_session.activate(
+                    &core.catalog,
+                    &all_with_dry,
+                    crate::setup_session::ActivationRequest {
+                        song_slug: "test-song",
+                        target: crate::setup_session::ActivationTarget::StandalonePresetByUuid(
+                            "u_song_bass".into(),
+                        ),
+                        skip_if_same_song: false,
+                        persist_prefs: false,
+                    },
+                    |_| 1,
+                );
+                let _ = core.setup_session.select_scene_manual(2);
+            }
+
+            type SceneDispatchLog = Vec<(i32, Option<SwitchTarget>)>;
+            let emitted: Rc<RefCell<Vec<SwitchTarget>>> = Rc::new(RefCell::new(Vec::new()));
+            let scene_emitted: Rc<RefCell<SceneDispatchLog>> = Rc::new(RefCell::new(Vec::new()));
+            let rec_target = |t: SwitchTarget| emitted.borrow_mut().push(t);
+            let rec_scene = |sc: i32, t: Option<SwitchTarget>| {
+                scene_emitted.borrow_mut().push((sc, t));
+            };
+
+            // 1. Open Recording Session with Plain DI enabled -> emits Plain Dry DI Scene 1.
+            {
+                let mut a = app.borrow_mut();
+                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
+            }
+            enter_rec_open_midi_with(
+                &app,
+                || (all_with_dry.clone(), pc_with_dry.clone()),
+                rec_target,
+                rec_scene,
+            );
+            assert!(app.borrow().core.setup_session.is_rec_dry_monitor_active());
+            assert_eq!(
+                *emitted.borrow(),
+                vec![SwitchTarget {
+                    preset_uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                    local_scene: Some(1),
+                }]
+            );
+            assert!(scene_emitted.borrow().is_empty());
+
+            // 2. Switching Recording Loop leaves Plain Dry DI active.
+            select_rec_slot(&app, 1);
+            pump_gtk();
+            assert!(app.borrow().core.setup_session.is_rec_dry_monitor_active());
+
+            // 3. Toggle Plain DI OFF -> restores Song preset & disables dry monitor.
+            emitted.borrow_mut().clear();
+            apply_rec_dry_monitor_toggle_with(
+                &app,
+                false,
+                || (all_with_dry.clone(), pc_with_dry.clone()),
+                rec_target,
+            );
+            assert!(!app.borrow().rec_dry_monitor);
+            assert!(!app.borrow().core.setup_session.is_rec_dry_monitor_active());
+            assert_eq!(emitted.borrow().len(), 1);
+            assert_eq!(emitted.borrow()[0].preset_uuid, "u_song_bass");
+
+            // 4. Toggle Plain DI ON -> re-enters Plain Dry DI Scene 1.
+            emitted.borrow_mut().clear();
+            apply_rec_dry_monitor_toggle_with(
+                &app,
+                true,
+                || (all_with_dry.clone(), pc_with_dry.clone()),
+                rec_target,
+            );
+            assert!(app.borrow().rec_dry_monitor);
+            assert!(app.borrow().core.setup_session.is_rec_dry_monitor_active());
+            assert_eq!(
+                *emitted.borrow(),
+                vec![SwitchTarget {
+                    preset_uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                    local_scene: Some(1),
+                }]
+            );
+
+            // 5. Close Recording Session -> restores Song preset.
+            emitted.borrow_mut().clear();
+            exit_rec_close_midi_with(&app, rec_target);
+            assert!(!app.borrow().core.setup_session.is_rec_dry_monitor_active());
+            assert_eq!(emitted.borrow().len(), 1);
+            assert_eq!(emitted.borrow()[0].preset_uuid, "u_song_bass");
+
+            // 6. Missing Plain Dry DI preset -> inactive, no MIDI, status message updated.
+            emitted.borrow_mut().clear();
+            let only_song = vec![song_preset];
+            let pc_only_song = std::collections::HashMap::from([("u_song_bass".to_string(), 0u8)]);
+            apply_rec_dry_monitor_toggle_with(
+                &app,
+                true,
+                || (only_song.clone(), pc_only_song.clone()),
+                rec_target,
+            );
+            assert!(!app.borrow().core.setup_session.is_rec_dry_monitor_active());
+            assert!(emitted.borrow().is_empty());
+            let status_txt = shell::try_ui_shell()
+                .expect("shell")
+                .recording
+                .status_lbl
+                .text()
+                .to_string();
+            assert_eq!(status_txt, PLAIN_DRY_MISSING_STATUS);
 
             let _ = std::fs::remove_dir_all(&tmp);
         });

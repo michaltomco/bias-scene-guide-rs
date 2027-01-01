@@ -2,7 +2,9 @@ use crate::audio_settings::AudioMixSettings;
 use crate::lick_library::LickPreviewController;
 use crate::metronome::PlayMetronome;
 use crate::mpv::MpvPlayer;
-use crate::playback_coordinator::{PlayModePlayerAdapter, PlaybackEngines, PlaybackRuntime};
+use crate::playback_coordinator::{
+    PlayModePlayerAdapter, PlaybackEngines, PlaybackRuntime, PlayerRuntimeSnapshot,
+};
 use crate::practice_rec::PracticeRecEngine;
 use crate::rec_controller::RecordingController;
 use crate::recall_buffer::RecallAuditionPlayer;
@@ -21,21 +23,33 @@ impl MpvPlayerAdapter {
         &self.player
     }
 
-    pub(crate) fn load_song(
-        &mut self,
-        slug: &str,
-        tracks: std::collections::BTreeMap<String, String>,
-        duration_s: f64,
-    ) {
-        self.player.load_song(slug, tracks, duration_s);
-    }
-
     pub(crate) fn stop_and_close(&mut self) {
         self.player.stop_and_close();
     }
 }
 
 impl PlayModePlayerAdapter for MpvPlayerAdapter {
+    fn load_song(
+        &mut self,
+        slug: &str,
+        tracks: std::collections::BTreeMap<String, String>,
+        fallback_duration_s: f64,
+    ) {
+        self.player.load_song(slug, tracks, fallback_duration_s);
+    }
+
+    fn runtime_snapshot(&self) -> PlayerRuntimeSnapshot {
+        let snap = self.player.snapshot();
+        PlayerRuntimeSnapshot {
+            pos_s: snap.pos,
+            playing: snap.playing,
+            mix_mode: snap.mode,
+            volume: self.player.volume(),
+            muted: self.player.muted(),
+            transpose: self.player.transpose(),
+        }
+    }
+
     fn play(&mut self) -> Result<Option<f64>, String> {
         self.player.resume();
         Ok(Some(self.player.snapshot().pos))

@@ -1,10 +1,16 @@
 use super::*;
 
+fn configure_gtk_app_identity() {
+    glib::set_prgname(Some("maple"));
+    glib::set_application_name("Maple");
+}
+
 pub fn run(
     player: MpvPlayer,
     initial_record: Option<RecordLaunchRequest>,
     capture: crate::CaptureOptions,
 ) -> glib::MainLoop {
+    configure_gtk_app_identity();
     gtk4::init().expect("Failed to initialize GTK4");
     Window::set_default_icon_name("maple");
     let win = Window::new();
@@ -175,7 +181,6 @@ pub fn run(
         bias_state: init_bias_state,
         bias_launching: false,
         launch_bias_on_start: prefs.launch_bias_on_start,
-        mix_inst: "bass".to_string(),
         drag_preview_pos: None,
         hover_x: None,
         dragging: false,
@@ -230,6 +235,7 @@ pub fn run(
         },
         rec_input_port: prefs.rec_input_port.clone(),
         rec_input_port_shared,
+        rec_dry_monitor: prefs.rec_dry_monitor,
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         metronome_offset_ms: prefs.metronome_offset_ms,
@@ -575,8 +581,9 @@ pub fn run(
     let rt_cl = ui_runtime.clone();
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
-        let close_plan = {
+        let (close_plan, restore_target) = {
             let mut a = app_cl.borrow_mut();
+            let restore_target = a.core.setup_session.exit_rec_dry_monitor(None);
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
             a.core.tuner.shutdown();
@@ -590,8 +597,12 @@ pub fn run(
             if let Some(h) = a.inst_detect.cal_handle.take() {
                 h.cancel();
             }
-            a.core.dropdowns.force_close_all()
+            (a.core.dropdowns.force_close_all(), restore_target)
         };
+        if let Some(target) = restore_target {
+            send_target(target);
+            crate::midi::MidiSwitcher::global().flush();
+        }
         execute_dropdown_plan(&app_cl, close_plan);
         {
             let mut a = app_cl.borrow_mut();
@@ -1202,4 +1213,16 @@ pub(super) fn apply_theme_mode(app: &Rc<RefCell<App>>, mode: crate::theme::Theme
         }
     }
     apply_live_theme_palette(palette);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_configure_gtk_app_identity_sets_maple_prgname_and_app_name() {
+        configure_gtk_app_identity();
+        assert_eq!(glib::prgname().as_deref(), Some("maple"));
+        assert_eq!(glib::application_name().as_deref(), Some("Maple"));
+    }
 }

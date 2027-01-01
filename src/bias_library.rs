@@ -80,6 +80,22 @@ struct CachedLibrary {
     banks: Vec<BankInfo>,
 }
 
+pub const PLAIN_DRY_PRESET_UUID: &str = "E7A4C2B0-1D8F-4A92-9E3B-6C5F0D2A1B8E";
+
+pub fn find_plain_dry_preset(presets: &[PresetInfo]) -> Option<&PresetInfo> {
+    presets
+        .iter()
+        .find(|p| p.uuid.eq_ignore_ascii_case(PLAIN_DRY_PRESET_UUID))
+        .or_else(|| {
+            presets.iter().find(|p| {
+                matches!(
+                    p.name.trim().to_ascii_lowercase().as_str(),
+                    "plain dry di" | "plain dry" | "dry di"
+                )
+            })
+        })
+}
+
 pub fn ai_bank_instrument(bank_name: &str) -> Option<&'static str> {
     match bank_name.trim().to_ascii_lowercase().as_str() {
         "ai bass" => Some("bass"),
@@ -1608,5 +1624,46 @@ mod tests {
             &json!({ "scenes": { "latestEditedSceneSlot": 1 } }).to_string(),
         );
         assert_eq!(lib.read_preset_scene("u4"), Some(2));
+    }
+
+    #[test]
+    fn test_find_plain_dry_preset() {
+        let mk = |name: &str, uuid: &str| PresetInfo {
+            name: name.to_string(),
+            uuid: uuid.to_string(),
+            bank: "AI Bass".to_string(),
+        };
+        let empty: Vec<PresetInfo> = vec![];
+        assert!(find_plain_dry_preset(&empty).is_none());
+
+        let only_other = vec![mk(
+            "Justin Chancellor",
+            "09F278F7-0000-0000-0000-000000000000",
+        )];
+        assert!(find_plain_dry_preset(&only_other).is_none());
+
+        let by_uuid_lower = vec![mk(
+            "Custom Name",
+            &PLAIN_DRY_PRESET_UUID.to_ascii_lowercase(),
+        )];
+        assert_eq!(
+            find_plain_dry_preset(&by_uuid_lower).map(|p| p.uuid.as_str()),
+            Some(PLAIN_DRY_PRESET_UUID.to_ascii_lowercase().as_str())
+        );
+
+        let by_name = vec![mk("Dry DI", "11111111-1111-1111-1111-111111111111")];
+        assert_eq!(
+            find_plain_dry_preset(&by_name).map(|p| p.name.as_str()),
+            Some("Dry DI")
+        );
+
+        let both = vec![
+            mk("Plain Dry DI", "22222222-2222-2222-2222-222222222222"),
+            mk("Renamed Dry", PLAIN_DRY_PRESET_UUID),
+        ];
+        assert_eq!(
+            find_plain_dry_preset(&both).map(|p| p.uuid.as_str()),
+            Some(PLAIN_DRY_PRESET_UUID)
+        );
     }
 }
