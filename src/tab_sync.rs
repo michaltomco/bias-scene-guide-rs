@@ -611,7 +611,8 @@ fn collect_tab_features(score: &TabScore, timed_slots: &[PlaybackSlot]) -> TabFe
                     continue;
                 }
                 let t0 = slot.start_time + beat.start_frac * slot_dur;
-                let frac_dur = (beat.dur_quarters / beat_q).clamp(0.02, 1.0 - beat.start_frac);
+                let avail = (1.0 - beat.start_frac).max(0.001);
+                let frac_dur = (beat.dur_quarters / beat_q).clamp(0.02_f64.min(avail), avail);
                 let t1 = slot.start_time + (beat.start_frac + frac_dur) * slot_dur;
                 if t0 < out.first_active_s {
                     out.first_active_s = t0;
@@ -2306,6 +2307,43 @@ mod tests {
             38, 41, 43, 40, 38, 38, 45, 43, 36, 40, 43, 41, 35, 38, 43, 40,
         ];
         let score = make_synthetic_score(36, 120.0, &pitches);
+        let slots = gp_parser::build_playback_slots(&score);
+        let audio = synth_audio_for_score(&score, |t| t, 76.0);
+        let rep = verify_sync(&audio, &score, &slots, 0.0, &[]);
+        assert_eq!(rep.verdict, SyncVerdict::Pass, "report: {rep:?}");
+        assert!(rep.median_abs_lag_ms <= 20.0);
+    }
+
+    #[test]
+    fn verify_sync_handles_beats_near_end_of_measure() {
+        let pitches = [
+            38, 41, 43, 40, 38, 38, 45, 43, 36, 40, 43, 41, 35, 38, 43, 40,
+        ];
+        let mut score = make_synthetic_score(36, 120.0, &pitches);
+        for (bar_idx, start_frac) in [(0usize, 0.984375), (1, 0.999), (2, 1.0)] {
+            score.parts[1].measures[bar_idx].beats.push(TabBeat {
+                start_frac,
+                dur_quarters: 0.0625,
+                rest: false,
+                notes: vec![TabNote {
+                    string: 3,
+                    fret: Some(10),
+                    midi: Some(38),
+                    label: String::new(),
+                    tied: false,
+                    dead: false,
+                    ghost: false,
+                    hopo: String::new(),
+                    slide: false,
+                    vibrato: false,
+                    bend: false,
+                    palm_mute: false,
+                    retune_status: crate::gp_parser::RetuneNoteStatus::Normal,
+                }],
+                palm_mute: false,
+                text: String::new(),
+            });
+        }
         let slots = gp_parser::build_playback_slots(&score);
         let audio = synth_audio_for_score(&score, |t| t, 76.0);
         let rep = verify_sync(&audio, &score, &slots, 0.0, &[]);
