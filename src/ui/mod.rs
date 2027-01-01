@@ -10,6 +10,7 @@ mod instrument_detection;
 pub(crate) mod kit;
 mod licks;
 mod looper;
+mod playback;
 mod playback_adapters;
 mod playlists_tab;
 mod practice_rec;
@@ -35,6 +36,7 @@ use edit_drawer::*;
 use instrument_detection::*;
 use licks::*;
 use looper::*;
+use playback::*;
 use playback_adapters::{MpvPlayerAdapter, new_app_playback_runtime};
 use playlists_tab::*;
 use practice_rec::*;
@@ -1846,7 +1848,9 @@ pub(super) fn build_shell(
     let ctx = kit::UiKitContext::new(theme_registry.clone());
     ctx.set_help_hook(help_ctrl.as_hook());
     if let Some(rt) = shell::try_ui_runtime() {
-        rt.borrow_mut().init_ctx = Some(ctx.clone());
+        let mut runtime = rt.borrow_mut();
+        runtime.playback = PlaybackQueue::new(app);
+        runtime.init_ctx = Some(ctx.clone());
     }
     let root_box = gtk4::Box::new(Orientation::Vertical, 0);
     kit::add_class(&root_box, kit::UiClass::Win);

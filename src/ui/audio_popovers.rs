@@ -1,16 +1,15 @@
 use super::shell;
 use super::{
     App, METRO_OFFSET_STEP_MS, VOL_STEP, adjust_instrument_volume, adjust_transpose, adjust_volume,
-    anchor_metronome_offset_at_playhead, apply_dirty_ui_borrowed, attach_hold_repeat,
-    bias_has_alert, click_toggle_toolbar_dropdown, commit_metronome_offset, commit_transpose_entry,
-    connect_dropdown_entry_focus_leave, dispatch_playback, dispatch_playback_borrowed,
-    format_transpose_semitones, hover_enter_toolbar_dropdown, kit, nudge_metronome_offset,
-    rebuild_bias_presets, refresh_bias_btn, refresh_bias_route_widgets,
-    refresh_instrument_vol_widgets, refresh_metro_dropdown_widgets, run_deferred_ui_actions,
-    schedule_prefs_save, select_metronome_sound, should_commit_transpose_focus_leave,
-    toggle_bias_power, toggle_bias_window, toggle_floating_submenu, toggle_global_metronome,
-    toggle_instrument_mute, toggle_metronome_mute, toggle_mute, wire_floating_submenu_motion,
-    wire_toolbar_dropdown_motion,
+    anchor_metronome_offset_at_playhead, attach_hold_repeat, bias_has_alert,
+    click_toggle_toolbar_dropdown, commit_metronome_offset, commit_transpose_entry,
+    connect_dropdown_entry_focus_leave, dispatch_playback, format_transpose_semitones,
+    hover_enter_toolbar_dropdown, kit, nudge_metronome_offset, rebuild_bias_presets,
+    refresh_bias_btn, refresh_bias_route_widgets, refresh_instrument_vol_widgets,
+    refresh_metro_dropdown_widgets, schedule_prefs_save, select_metronome_sound,
+    should_commit_transpose_focus_leave, toggle_bias_power, toggle_bias_window,
+    toggle_floating_submenu, toggle_global_metronome, toggle_instrument_mute,
+    toggle_metronome_mute, toggle_mute, wire_floating_submenu_motion, wire_toolbar_dropdown_motion,
 };
 use crate::bias_audio::MAX_INSTRUMENT_PCT;
 use crate::click_audio;
@@ -238,7 +237,7 @@ pub(super) fn build_mix_popover(
                         mix_mode: mk_m.clone(),
                     },
                 );
-            let _ = dispatch_playback(
+            dispatch_playback(
                 &app_m,
                 PlaybackIntent::SetAudioMix {
                     mix_mode: mk_m.clone(),
@@ -391,17 +390,10 @@ pub(super) fn build_sound_popover(
     let (app_vv, vp_c) = (app.clone(), vol_pct.clone());
     vol_scale.connect_value_changed(move |sc| {
         let v = sc.value();
-        let (deferred, should_unmute) = {
-            let mut a = app_vv.borrow_mut();
-            let outcome =
-                dispatch_playback_borrowed(&mut a, PlaybackIntent::SetVolume { volume: v });
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            vp_c.set_text(&format!("{}%", v.round() as i32));
-            (deferred, a.player().muted() && v > 0.5)
-        };
-        run_deferred_ui_actions(&app_vv, deferred);
-        if should_unmute {
-            let _ = dispatch_playback(&app_vv, PlaybackIntent::ToggleMute);
+        dispatch_playback(&app_vv, PlaybackIntent::SetVolume { volume: v });
+        vp_c.set_text(&format!("{}%", v.round() as i32));
+        if app_vv.borrow().player().muted() && v > 0.5 {
+            dispatch_playback(&app_vv, PlaybackIntent::ToggleMute);
         }
     });
     vol_box.append(&sound_play_mute_btn);
