@@ -544,6 +544,69 @@ pub struct SongCatalog {
     read_count: std::sync::atomic::AtomicUsize,
 }
 
+pub struct PresetPartSync<'a> {
+    pub instrument: &'a str,
+    pub all_presets: &'a [PresetInfo],
+}
+
+fn matching_preset_tab_part_keys(
+    catalog: &CatalogFile,
+    entry: &SongEntry,
+    sync: &PresetPartSync<'_>,
+) -> Vec<String> {
+    let inst = sync.instrument.trim().to_ascii_lowercase();
+    if inst != "bass" && inst != "guitar" {
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    if !sync.all_presets.is_empty() {
+        let linked = song_linked_presets(catalog, entry, sync.all_presets);
+        let sets = resolve_song_preset_sets(entry, &linked);
+        let setups = partition_song_setups(&linked, &sets);
+        for set in &setups.sets {
+            if set.instrument == inst {
+                let key = set.tab_part_key();
+                if !key.is_empty() {
+                    keys.push(key.to_string());
+                }
+            }
+        }
+        let standalones = if inst == "guitar" {
+            &setups.standalone_guitar
+        } else {
+            &setups.standalone_bass
+        };
+        for p in standalones {
+            if !p.uuid.is_empty() {
+                keys.push(p.uuid.clone());
+            }
+        }
+    } else {
+        for rec in parse_song_preset_sets(entry) {
+            if !rec.id.is_empty() && rec.instrument == inst {
+                keys.push(rec.id);
+            }
+        }
+    }
+    keys
+}
+
+fn song_tab_parts_mut<'a>(
+    preset_tab_parts: &'a mut BTreeMap<String, PresetTabPartEntry>,
+    slug: &str,
+) -> &'a mut BTreeMap<String, Value> {
+    let song_entry = preset_tab_parts
+        .entry(slug.to_string())
+        .or_insert_with(|| PresetTabPartEntry::BySong(BTreeMap::new()));
+    if !matches!(song_entry, PresetTabPartEntry::BySong(_)) {
+        *song_entry = PresetTabPartEntry::BySong(BTreeMap::new());
+    }
+    let PresetTabPartEntry::BySong(song_parts) = song_entry else {
+        unreachable!("normalized to BySong above");
+    };
+    song_parts
+}
+
 impl SongCatalog {
     pub fn new(songs_file: PathBuf, songs_dir: PathBuf) -> Self {
         Self {
@@ -1338,16 +1401,7 @@ impl SongCatalog {
             }
             self.mutate(false, |catalog| {
                 let _ = find_song_entry(catalog, slug)?;
-                let song_entry = catalog
-                    .preset_tab_parts
-                    .entry(slug.to_string())
-                    .or_insert_with(|| PresetTabPartEntry::BySong(BTreeMap::new()));
-                if !matches!(song_entry, PresetTabPartEntry::BySong(_)) {
-                    *song_entry = PresetTabPartEntry::BySong(BTreeMap::new());
-                }
-                let PresetTabPartEntry::BySong(song_parts) = song_entry else {
-                    unreachable!("normalized to BySong above");
-                };
+                let song_parts = song_tab_parts_mut(&mut catalog.preset_tab_parts, slug);
                 let dirty =
                     song_parts.get(trimmed).and_then(|v| v.as_u64()) != Some(part_idx as u64);
                 if dirty {
@@ -1574,6 +1628,7 @@ impl SongCatalog {
         offset: f64,
         sync_anchors: Vec<SyncAnchor>,
         default_part: Option<usize>,
+        preset_parts: Option<PresetPartSync<'_>>,
     ) -> io::Result<TabsCfg> {
         let off = (offset * 100.0).round() / 100.0;
         let mut dedup: BTreeMap<(i32, i32), SyncAnchor> = BTreeMap::new();
@@ -1589,7 +1644,17 @@ impl SongCatalog {
             dedup.insert((norm_a.bar, norm_a.pass), norm_a);
         }
         let normalized: Vec<SyncAnchor> = dedup.into_values().collect();
-        self.mutate_tabs(slug, |tc| {
+        self.mutate(false, |catalog| {
+            let target_keys = match (default_part, preset_parts.as_ref()) {
+                (Some(_), Some(sync)) => {
+                    let entry = find_song_entry(catalog, slug)?;
+                    matching_preset_tab_part_keys(catalog, entry, sync)
+                }
+                _ => Vec::new(),
+            };
+
+            let entry = find_song_entry_mut(catalog, slug)?;
+            let mut tc = parse_tabs_from_entry(entry);
             let mut dirty = false;
             if (tc.offset - off).abs() >= 1e-4 {
                 tc.offset = off;
@@ -1605,7 +1670,23 @@ impl SongCatalog {
                 tc.default_part = Some(dp);
                 dirty = true;
             }
-            dirty
+            if dirty {
+                write_tabs_into_song_entry(entry, &tc);
+            }
+
+            if let Some(part_idx) = default_part
+                && !target_keys.is_empty()
+            {
+                let song_parts = song_tab_parts_mut(&mut catalog.preset_tab_parts, slug);
+                for key in target_keys {
+                    if song_parts.get(&key).and_then(|v| v.as_u64()) != Some(part_idx as u64) {
+                        song_parts.insert(key, json!(part_idx));
+                        dirty = true;
+                    }
+                }
+            }
+
+            Ok((tc, dirty))
         })
     }
 
@@ -5577,6 +5658,7 @@ mod tests {
                     },
                 ],
                 Some(2),
+                None,
             )
             .expect("apply calibration");
 
@@ -5601,13 +5683,231 @@ mod tests {
         );
 
         let cleared = catalog
-            .apply_tabs_calibration("schism", 0.78, vec![], None)
+            .apply_tabs_calibration("schism", 0.78, vec![], None, None)
             .expect("clear anchors");
         assert!((cleared.offset - 0.78).abs() < 1e-6);
         assert!(cleared.sync_anchors.is_empty());
         assert_eq!(cleared.default_part, Some(2));
         assert_eq!(cleared.file, before.file);
         assert_eq!(cleared.unroll_repeats, before.unroll_repeats);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_apply_tabs_calibration_syncs_matching_preset_tab_parts() {
+        let dir = mk_temp_dir("apply_tabs_calibration_preset_parts");
+        let songs_dir = dir.join("songs");
+        fs::create_dir_all(songs_dir.join("schism")).unwrap();
+        let songs_file = dir.join("songs.json");
+        fs::write(
+            &songs_file,
+            serde_json::to_string_pretty(&json!({
+                "preset_links": {
+                    "bass-standalone": ["schism"],
+                    "bass-m1": ["schism"],
+                    "bass-m2": ["schism"],
+                    "guitar-standalone": ["schism"],
+                    "guitar-m1": ["schism"],
+                    "guitar-m2": ["schism"],
+                    "other-song-bass": ["pneuma"]
+                },
+                "preset_tab_parts": {
+                    "legacy-top-level": 9,
+                    "pneuma": {
+                        "other-song-bass": 4
+                    },
+                    "schism": {
+                        "bass-standalone": 7,
+                        "bass-set": 8,
+                        "guitar-standalone": 5,
+                        "guitar-set": 6
+                    }
+                },
+                "songs": [
+                    {
+                        "slug": "schism",
+                        "title": "Schism",
+                        "match": ["schism"],
+                        "preset_sets": [
+                            {
+                                "id": "bass-set",
+                                "label": "Schism Bass Set",
+                                "instrument": "bass",
+                                "members": ["bass-m1", "bass-m2"],
+                                "origin": "manual"
+                            },
+                            {
+                                "id": "guitar-set",
+                                "label": "Schism Guitar Set",
+                                "instrument": "guitar",
+                                "members": ["guitar-m1", "guitar-m2"],
+                                "origin": "manual"
+                            }
+                        ],
+                        "tabs": { "file": "schism/tab.gp5" }
+                    },
+                    {
+                        "slug": "pneuma",
+                        "title": "Pneuma",
+                        "tabs": { "file": "pneuma/tab.gp5" }
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mk_preset = |uuid: &str, name: &str, bank: &str| PresetInfo {
+            uuid: uuid.to_string(),
+            name: name.to_string(),
+            bank: bank.to_string(),
+        };
+        let presets = vec![
+            mk_preset("bass-standalone", "Schism Bass Main", "My Bass"),
+            mk_preset("bass-m1", "Schism Bass A", "My Bass"),
+            mk_preset("bass-m2", "Schism Bass B", "My Bass"),
+            mk_preset("bass-ai", "Schism - SansAmp", "AI Bass"),
+            mk_preset("guitar-standalone", "Schism Guitar Main", "My Guitar"),
+            mk_preset("guitar-m1", "Schism Guitar A", "My Guitar"),
+            mk_preset("guitar-m2", "Schism Guitar B", "My Guitar"),
+            mk_preset("guitar-ai", "Schism - JCM800", "AI Guitar"),
+            mk_preset("other-song-bass", "Pneuma Bass", "My Bass"),
+        ];
+
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+        catalog
+            .apply_tabs_calibration(
+                "schism",
+                0.25,
+                vec![SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 0.25,
+                }],
+                Some(3),
+                Some(PresetPartSync {
+                    instrument: "bass",
+                    all_presets: &presets,
+                }),
+            )
+            .expect("apply bass calibration with preset parts");
+
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(disk["preset_tab_parts"]["legacy-top-level"], 9);
+        assert_eq!(disk["preset_tab_parts"]["pneuma"]["other-song-bass"], 4);
+        let schism_parts = &disk["preset_tab_parts"]["schism"];
+        // Matching bass setups updated (overwriting stale values, including auto-matched AI Bass).
+        assert_eq!(schism_parts["bass-standalone"], 3);
+        assert_eq!(schism_parts["bass-set"], 3);
+        assert_eq!(schism_parts["bass-ai"], 3);
+        // Member preset UUIDs inside a Preset Set are NOT written separately.
+        assert!(schism_parts.get("bass-m1").is_none());
+        assert!(schism_parts.get("bass-m2").is_none());
+        // Other instrument setups on the same Song are untouched.
+        assert_eq!(schism_parts["guitar-standalone"], 5);
+        assert_eq!(schism_parts["guitar-set"], 6);
+        assert!(schism_parts.get("guitar-ai").is_none());
+
+        // Percussion instrument leaves preset_tab_parts untouched.
+        catalog
+            .apply_tabs_calibration(
+                "schism",
+                0.25,
+                vec![SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 0.25,
+                }],
+                Some(1),
+                Some(PresetPartSync {
+                    instrument: "percussion",
+                    all_presets: &presets,
+                }),
+            )
+            .expect("apply percussion calibration");
+        let after_perc: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(
+            after_perc["preset_tab_parts"]["schism"]["bass-standalone"],
+            3
+        );
+        assert_eq!(after_perc["preset_tab_parts"]["schism"]["bass-set"], 3);
+
+        // Omitting default_part leaves preset_tab_parts untouched.
+        catalog
+            .apply_tabs_calibration(
+                "schism",
+                0.30,
+                vec![],
+                None,
+                Some(PresetPartSync {
+                    instrument: "guitar",
+                    all_presets: &presets,
+                }),
+            )
+            .expect("apply calibration without default_part");
+        let after_none: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(
+            after_none["preset_tab_parts"]["schism"]["guitar-standalone"],
+            5
+        );
+        assert_eq!(after_none["preset_tab_parts"]["schism"]["guitar-set"], 6);
+
+        // BIAS-absent fallback (`all_presets: &[]`) updates matching-instrument preset_sets only.
+        catalog
+            .apply_tabs_calibration(
+                "schism",
+                0.30,
+                vec![],
+                Some(0),
+                Some(PresetPartSync {
+                    instrument: "guitar",
+                    all_presets: &[],
+                }),
+            )
+            .expect("apply guitar calibration with empty preset list");
+        let after_fallback: Value =
+            serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert_eq!(
+            after_fallback["preset_tab_parts"]["schism"]["guitar-set"],
+            0
+        );
+        // Bass entries and standalone guitar UUID (unknown without BIAS Library) stay untouched.
+        assert_eq!(after_fallback["preset_tab_parts"]["schism"]["bass-set"], 3);
+        assert_eq!(
+            after_fallback["preset_tab_parts"]["schism"]["guitar-standalone"],
+            5
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_apply_tabs_calibration_no_matching_presets_skips_empty_song_map() {
+        let dir = mk_temp_dir("apply_tabs_calibration_no_matches");
+        let (songs_file, songs_dir) = crate::song_catalog::tests::seed_catalog(&dir);
+        let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+        catalog
+            .apply_tabs_calibration(
+                "schism",
+                0.1,
+                vec![],
+                Some(2),
+                Some(PresetPartSync {
+                    instrument: "bass",
+                    all_presets: &[],
+                }),
+            )
+            .expect("apply calibration with no matching setups");
+
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+        assert!(
+            disk["preset_tab_parts"].get("schism").is_none(),
+            "should not insert empty preset_tab_parts[slug] map: {disk}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
