@@ -349,17 +349,14 @@ pub fn run(
         if k == Key::Escape {
             let action = {
                 let mut a = app_k.borrow_mut();
-                let transpose_entry_focused = a
-                    .shell
-                    .as_ref()
-                    .map(|_s| &_s.transport.sound.transpose_entry)
-                    .is_some_and(|e| {
-                        is_descendant(RootExt::focus(&a.win).as_ref(), Some(e.upcast_ref()))
-                    });
-                let songs_has_nested_view = a
-                    .shell
-                    .as_ref()
-                    .is_some_and(|s| s.drawers.songs.sheet.push_depth() > 0);
+                let transpose_entry_focused = shell::try_ui_shell().is_some_and(|s| {
+                    is_descendant(
+                        RootExt::focus(&a.win).as_ref(),
+                        Some(s.views.transport.transpose_entry.upcast_ref()),
+                    )
+                });
+                let songs_has_nested_view =
+                    shell::try_ui_shell().is_some_and(|s| s.views.songs.sheet.push_depth() > 0);
                 let esc_ctx = EscapeContext {
                     lick_preview_active: a.lick_preview().active_lick_id().is_some(),
                     tab_loop_pick_active: a.tabs_session.loop_pick()
@@ -612,8 +609,8 @@ pub fn run(
         execute_dropdown_plan(&app_cl, close_plan);
         {
             let mut a = app_cl.borrow_mut();
-            if let Some(host) = a.shell.as_ref().map(|_s| &_s.header.sheet_host) {
-                host.dismiss();
+            if let Some(s) = shell::try_ui_shell() {
+                s.views.header.sheet_host.dismiss();
             }
             stop_count_in_ui_timer(&mut a);
             a.playback.engines_mut().player.stop_and_close();
@@ -681,8 +678,8 @@ pub fn run(
                     changed = true;
                 }
             }
-            if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
-                cv.queue_draw();
+            if let Some(s) = shell::try_ui_shell() {
+                s.views.tuner.canvas.queue_draw();
             }
             changed
         };
@@ -953,22 +950,15 @@ pub fn run(
     // Construct the persistent GTK window shell and player widgets once at startup.
     build_shell(&app);
 
-    // Expand-phase immutable shell handle (outside RefCell) and GLib runtime handle
-    // alongside the legacy `App.shell: Option<ShellViews>` bridge for #252/#253.
-    let (_ui_shell, _ui_runtime) = {
+    // Reuse the immutable UiShell installed by `build_shell` (outside RefCell) and
+    // construct the GLib runtime handle.
+    let _ui_shell = shell::try_ui_shell();
+    let _ui_runtime = {
         let a = app.borrow();
-        (
-            Rc::new(shell::UiShell {
-                win: a.win.clone(),
-                theme_registry: a.theme_registry.clone(),
-                help_ctrl: a.help_ctrl.clone(),
-                css_provider: a.css_provider.clone(),
-            }),
-            shell::UiRuntime {
-                main_loop: a.main_loop.clone(),
-                capture_mode: a.capture_mode,
-            },
-        )
+        shell::UiRuntime {
+            main_loop: a.main_loop.clone(),
+            capture_mode: a.capture_mode,
+        }
     };
 
     // Immediately load last played song (or first playable song) and show window.
@@ -1194,12 +1184,13 @@ pub(super) fn apply_live_theme_palette(
     let combined_css = crate::theme::build_app_css(&palette);
     let (provider, registry, tab_canvas, rec_tab_canvas, rec_waveform) = {
         let a = app.borrow();
+        let sh = shell::try_ui_shell();
         (
             a.css_provider.clone(),
             a.theme_registry.clone(),
-            a.shell.as_ref().map(|_s| _s.tabs.canvas.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.tab_canvas.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone()),
+            sh.as_ref().map(|s| s.views.tabs.canvas.clone()),
+            sh.as_ref().map(|s| s.views.recording.tab_canvas.clone()),
+            sh.as_ref().map(|s| s.views.recording.waveform.clone()),
         )
     };
     if let Some(css) = provider {

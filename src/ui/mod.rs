@@ -1925,6 +1925,7 @@ fn render_song_info(
 /// Constructs the persistent GTK window shell, header, player strip, drawers,
 /// overlays, and Hover Help card exactly once at startup.
 pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
+    let shell_widgets = shell::begin_shell_widgets();
     let init_card_w = app
         .borrow()
         .card_width
@@ -2027,7 +2028,7 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
     } = build_parts_pane(app, init_rep_sort);
     songs_body_box.append(&parts_pane);
 
-    let playlists_pane = build_playlists_tab(app);
+    let (playlists_pane, playlists_tab_widgets) = build_playlists_tab(app);
     songs_body_box.append(&playlists_pane);
 
     let songs_sheet = kit::SheetFrame::new("Songs", &songs_body_box, &ctx);
@@ -2176,12 +2177,17 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
 
     {
         let mut a = app.borrow_mut();
-        a.licks.hub_btn = Some(practice_hub_btn);
-        a.licks.hub_icon = Some(practice_hub_icon);
-        a.licks.hub_drawer = Some(practice_hub_drawer);
-        a.licks.header_lick_box = Some(header_lick_box);
-        a.licks.header_lick_title = Some(header_lick_title);
-        a.licks.header_return_btn = Some(header_return_btn);
+        a.licks.hub_btn = Some(practice_hub_btn.clone());
+        a.licks.hub_drawer = Some(practice_hub_drawer.clone());
+        {
+            let mut lw = shell_widgets.licks.borrow_mut();
+            lw.hub_btn = Some(practice_hub_btn);
+            lw.hub_icon = Some(practice_hub_icon);
+            lw.hub_drawer = Some(practice_hub_drawer);
+            lw.header_lick_box = Some(header_lick_box);
+            lw.header_lick_title = Some(header_lick_title);
+            lw.header_return_btn = Some(header_return_btn);
+        }
         a.recall
             .attach_header_widgets(recall_pill, recall_icon, recall_drawer, recall_widgets);
         a.repertoire_ui = RepertoireUiWidgets {
@@ -2197,6 +2203,16 @@ pub(super) fn build_shell(app: &Rc<RefCell<App>>) {
             quick_queue_btn: Some(parts_quick_queue_btn),
             error_lbl: Some(parts_error_lbl),
         };
+        let ui_shell = Rc::new(shell::UiShell {
+            win: a.win.clone(),
+            views: shell::ShellHandles::from_shell_views(&views),
+            theme_registry: a.theme_registry.clone(),
+            help_ctrl: a.help_ctrl.clone(),
+            css_provider: a.css_provider.clone(),
+            playlists_tab: RefCell::new(playlists_tab_widgets),
+            widgets: shell_widgets,
+        });
+        shell::install_ui_shell(ui_shell);
         a.shell = Some(views);
     }
 

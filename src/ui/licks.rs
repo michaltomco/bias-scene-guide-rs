@@ -54,21 +54,10 @@ pub(super) fn song_only_action_gate(in_lick_mode: bool) -> SongOnlyActionGate {
     }
 }
 
-pub(super) struct LickModeState {
-    pub(super) licks_dir: PathBuf,
-    pub(super) licks_json_path: PathBuf,
-    pub(super) catalog: LickCatalog,
-    pub(super) reconcile: ReconcileReport,
-    pub(super) filter: LickFilter,
-    pub(super) sort: LickSort,
-    pub(super) tab: prefs::PracticeHubTab,
-    pub(super) expanded_edit_id: Option<String>,
-    pub(super) error_msg: Option<String>,
-    pub(super) decoder: Arc<dyn AudioCodec>,
-    pub(super) preview_emit: Option<LickPreviewEmit>,
-    pub(super) active_lick: Option<Lick>,
-    pub(super) saved_song_mode_before_lick: Option<String>,
-    pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
+/// GTK widget handles for Lick Library & Lick Mode player chrome,
+/// stored on [`UiShell::widgets`] outside `RefCell<App>`.
+#[derive(Default)]
+pub(super) struct LickWidgets {
     // Header & popover widgets
     pub(super) hub_btn: Option<Button>,
     pub(super) hub_icon: Option<kit::IconView>,
@@ -87,10 +76,31 @@ pub(super) struct LickModeState {
     pub(super) unindexed_lbl: Option<Label>,
     pub(super) error_lbl: Option<Label>,
     pub(super) rows_box: Option<gtk4::Box>,
-    // Player chrome widgets swapped during Lick Mode
+    // Player chrome widgets swapped during Lick Mode (remaining strip/looper fields stay
+    // on LickModeState until Batch 1's `build_player.rs` and `looper.rs` migrate in #254).
     pub(super) header_lick_box: Option<gtk4::Box>,
     pub(super) header_lick_title: Option<Label>,
     pub(super) header_return_btn: Option<Button>,
+}
+
+pub(super) struct LickModeState {
+    pub(super) licks_dir: PathBuf,
+    pub(super) licks_json_path: PathBuf,
+    pub(super) catalog: LickCatalog,
+    pub(super) reconcile: ReconcileReport,
+    pub(super) filter: LickFilter,
+    pub(super) sort: LickSort,
+    pub(super) tab: prefs::PracticeHubTab,
+    pub(super) expanded_edit_id: Option<String>,
+    pub(super) error_msg: Option<String>,
+    pub(super) decoder: Arc<dyn AudioCodec>,
+    pub(super) preview_emit: Option<LickPreviewEmit>,
+    pub(super) active_lick: Option<Lick>,
+    pub(super) saved_song_mode_before_lick: Option<String>,
+    pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
+    // Expand-phase bridge fields read/written by Batch 1 (`dropdowns.rs`, `looper.rs`, `build_player.rs`); removed in #254.
+    pub(super) hub_btn: Option<Button>,
+    pub(super) hub_drawer: Option<gtk4::Box>,
     pub(super) info_strip: Option<gtk4::Box>,
     pub(super) info_meta_box: Option<gtk4::Box>,
     pub(super) strip_set_a_btn: Option<Button>,
@@ -128,25 +138,7 @@ impl LickModeState {
             saved_song_mode_before_lick: None,
             ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
             hub_btn: None,
-            hub_icon: None,
             hub_drawer: None,
-            hub_sheet: None,
-            tab_seg: None,
-            routines_pane: None,
-            licks_pane: None,
-            search_entry: None,
-            fav_chip_btn: None,
-            fav_chip_icon: None,
-            sort_btn: None,
-            inst_seg: None,
-            tag_chips_box: None,
-            unindexed_banner: None,
-            unindexed_lbl: None,
-            error_lbl: None,
-            rows_box: None,
-            header_lick_box: None,
-            header_lick_title: None,
-            header_return_btn: None,
             info_strip: None,
             info_meta_box: None,
             strip_set_a_btn: None,
@@ -179,7 +171,9 @@ impl LickModeState {
             eprintln!("lick_library: {m}");
         }
         self.error_msg = msg;
-        if let Some(ref lbl) = self.error_lbl {
+        if let Some(sw) = shell::ui_widgets()
+            && let Some(ref lbl) = sw.licks.borrow().error_lbl
+        {
             if let Some(ref m) = self.error_msg {
                 lbl.set_text(m);
                 lbl.set_visible(true);
@@ -192,13 +186,17 @@ impl LickModeState {
 }
 
 pub(super) fn refresh_practice_hub_btn(a: &App) {
-    let Some(ref btn) = a.licks.hub_btn else {
+    let Some(sw) = shell::ui_widgets() else {
+        return;
+    };
+    let w = sw.licks.borrow();
+    let Some(ref btn) = w.hub_btn else {
         return;
     };
     let active = a.dropdowns.is_pinned(OverlayId::PracticeHub)
         || a.routines.active_routine_progress().is_some();
     kit::set_state(btn, kit::UiState::Active, active);
-    if let Some(ref ic) = a.licks.hub_icon {
+    if let Some(ref ic) = w.hub_icon {
         ic.set_active(active);
     }
 }
@@ -435,22 +433,22 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
     });
 
     let drawer = sheet.root.clone();
-    {
-        let mut a = app.borrow_mut();
-        a.licks.hub_sheet = Some(sheet);
-        a.licks.tab_seg = Some(seg);
-        a.licks.routines_pane = Some(routines_pane);
-        a.licks.licks_pane = Some(licks_pane);
-        a.licks.search_entry = Some(search);
-        a.licks.fav_chip_btn = Some(fav_ib.button);
-        a.licks.fav_chip_icon = Some(fav_ib.icon);
-        a.licks.sort_btn = Some(sort_btn);
-        a.licks.inst_seg = Some(inst_seg);
-        a.licks.tag_chips_box = Some(tag_chips_box);
-        a.licks.unindexed_banner = Some(unindexed_banner);
-        a.licks.unindexed_lbl = Some(unindexed_lbl);
-        a.licks.error_lbl = Some(error_lbl);
-        a.licks.rows_box = Some(rows_box);
+    if let Some(sw) = shell::ui_widgets() {
+        let mut w = sw.licks.borrow_mut();
+        w.hub_sheet = Some(sheet);
+        w.tab_seg = Some(seg);
+        w.routines_pane = Some(routines_pane);
+        w.licks_pane = Some(licks_pane);
+        w.search_entry = Some(search);
+        w.fav_chip_btn = Some(fav_ib.button);
+        w.fav_chip_icon = Some(fav_ib.icon);
+        w.sort_btn = Some(sort_btn);
+        w.inst_seg = Some(inst_seg);
+        w.tag_chips_box = Some(tag_chips_box);
+        w.unindexed_banner = Some(unindexed_banner);
+        w.unindexed_lbl = Some(unindexed_lbl);
+        w.error_lbl = Some(error_lbl);
+        w.rows_box = Some(rows_box);
     }
 
     sync_practice_hub_tabs(&app.borrow());
@@ -461,16 +459,19 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
 fn sync_practice_hub_tabs(a: &App) {
     let tab = a.licks.tab;
     let is_licks = tab == prefs::PracticeHubTab::Licks;
-    if let Some(ref seg) = a.licks.tab_seg
-        && seg.active() != tab
-    {
-        seg.set_active(tab);
-    }
-    if let Some(ref p) = a.licks.routines_pane {
-        p.set_visible(!is_licks);
-    }
-    if let Some(ref p) = a.licks.licks_pane {
-        p.set_visible(is_licks);
+    if let Some(sw) = shell::ui_widgets() {
+        let w = sw.licks.borrow();
+        if let Some(ref seg) = w.tab_seg
+            && seg.active() != tab
+        {
+            seg.set_active(tab);
+        }
+        if let Some(ref p) = w.routines_pane {
+            p.set_visible(!is_licks);
+        }
+        if let Some(ref p) = w.licks_pane {
+            p.set_visible(is_licks);
+        }
     }
 }
 
@@ -675,23 +676,26 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
 
     // Refresh filter chips & banners
     let (rows_box, tag_chips_box) = {
-        let a = app.borrow();
-        if let Some(ref b) = a.licks.fav_chip_btn {
+        let Some(sw) = shell::ui_widgets() else {
+            return;
+        };
+        let w = sw.licks.borrow();
+        if let Some(ref b) = w.fav_chip_btn {
             kit::set_state(b, kit::UiState::Active, fav_on);
         }
-        if let Some(ref ic) = a.licks.fav_chip_icon {
+        if let Some(ref ic) = w.fav_chip_icon {
             ic.set_icon(crate::icons::UiIcon::Star { filled: fav_on });
             ic.set_active(fav_on);
         }
-        if let Some(ref b) = a.licks.sort_btn {
+        if let Some(ref b) = w.sort_btn {
             kit::set_button_label(b, sort_lbl);
         }
-        if let Some(ref seg) = a.licks.inst_seg
+        if let Some(ref seg) = w.inst_seg
             && seg.active() != inst
         {
             seg.set_active(inst);
         }
-        if let (Some(banner), Some(lbl)) = (&a.licks.unindexed_banner, &a.licks.unindexed_lbl) {
+        if let (Some(banner), Some(lbl)) = (&w.unindexed_banner, &w.unindexed_lbl) {
             if unindexed_count > 0 {
                 lbl.set_text(&format!(
                     "{unindexed_count} unindexed file(s) in licks/ — Import"
@@ -701,7 +705,7 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
                 banner.set_visible(false);
             }
         }
-        if let Some(ref lbl) = a.licks.error_lbl {
+        if let Some(ref lbl) = w.error_lbl {
             if let Some(m) = err_msg.as_deref() {
                 lbl.set_text(m);
                 lbl.set_visible(true);
@@ -709,7 +713,7 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
                 lbl.set_visible(false);
             }
         }
-        (a.licks.rows_box.clone(), a.licks.tag_chips_box.clone())
+        (w.rows_box.clone(), w.tag_chips_box.clone())
     };
 
     if let Some(tbox) = tag_chips_box {
@@ -1556,8 +1560,8 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         });
         let follow = apply_dirty_ui_borrowed(&mut a, &outcome);
         sync_timeline_waveform_borrowed(&mut a);
-        if let Some(ab) = a.shell.as_ref().map(|_s| &_s.drawers.edit.auto_btn) {
-            ab.set_sensitive(plan.auto_btn_sensitive);
+        if let Some(s) = shell::try_ui_shell() {
+            s.views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
         }
         refresh_edit_set_bar(&a);
         refresh_play_metronome_beats(&a);
@@ -1599,35 +1603,37 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     let in_lick = a.licks.in_lick_mode();
     let gate = song_only_action_gate(in_lick);
 
+    let ui_shell = shell::try_ui_shell();
     // Header center: swap [Song Title ▾] with [LICK badge + title + ← <Song>]
-    if let Some(sb) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
-        sb.set_visible(!in_lick);
+    if let Some(ref s) = ui_shell {
+        s.views.header.songs_btn.set_visible(!in_lick);
     }
-    if let Some(ref lbox) = a.licks.header_lick_box {
-        lbox.set_visible(in_lick);
-    }
-    let ctx = a.kit_ctx();
-    if let Some(ref lick) = a.licks.active_lick {
-        if let Some(ref lbl) = a.licks.header_lick_title {
-            lbl.set_text(&lick.title);
+    if let Some(sw) = shell::ui_widgets() {
+        let w = sw.licks.borrow();
+        if let Some(ref lbox) = w.header_lick_box {
+            lbox.set_visible(in_lick);
         }
-        if let Some(ref rbtn) = a.licks.header_return_btn {
-            if let Some(ctx_ret) = a.setup_session.lick_return_context() {
-                kit::set_button_label(rbtn, &ctx_ret.song_title);
-                rbtn.set_visible(true);
-            } else {
-                rbtn.set_visible(false);
+        if let Some(ref lick) = a.licks.active_lick {
+            if let Some(ref lbl) = w.header_lick_title {
+                lbl.set_text(&lick.title);
+            }
+            if let Some(ref rbtn) = w.header_return_btn {
+                if let Some(ctx_ret) = a.setup_session.lick_return_context() {
+                    kit::set_button_label(rbtn, &ctx_ret.song_title);
+                    rbtn.set_visible(true);
+                } else {
+                    rbtn.set_visible(false);
+                }
             }
         }
     }
 
     // Audio Mix button & Scene Picker <-> single-track Lick info strip (preserving A-B quick controls sibling box)
-    if let Some(btn) = a.shell.as_ref().map(|_s| &_s.transport.mix.btn) {
-        btn.set_visible(!in_lick);
+    if let Some(ref s) = ui_shell {
+        s.views.transport.mix_btn.set_visible(!in_lick);
+        s.views.transport.scene_semaphore_box.set_visible(!in_lick);
     }
-    if let Some(sb) = a.shell.as_ref().map(|_s| &_s.transport.scene_semaphore_box) {
-        sb.set_visible(!in_lick);
-    }
+    let ctx = a.kit_ctx();
     if let Some(ref meta) = a.licks.info_meta_box {
         clear_box(meta);
         if let Some(ref lick) = a.licks.active_lick {
@@ -1657,20 +1663,19 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
     refresh_lick_ab_controls(a);
 
     // Song-only actions gated while in Lick Mode (help registered via kit::HelpSpec)
-    for btn in [
-        &a.shell.as_ref().map(|_s| &_s.transport.edit_btn),
-        &a.shell.as_ref().map(|_s| &_s.transport.rec_btn),
-        &a.shell.as_ref().map(|_s| &_s.drawers.practice.rec_btn),
-        &a.shell.as_ref().map(|_s| &_s.drawers.practice.btn),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        btn.set_sensitive(gate.enabled);
-        if let Some(tip) = gate.tooltip {
-            btn.update_property(&[gtk4::accessible::Property::Description(tip)]);
-        } else {
-            btn.reset_property(gtk4::AccessibleProperty::Description);
+    if let Some(ref s) = ui_shell {
+        for btn in [
+            &s.views.transport.edit_btn,
+            &s.views.transport.rec_btn,
+            &s.views.practice.rec_btn,
+            &s.views.practice.btn,
+        ] {
+            btn.set_sensitive(gate.enabled);
+            if let Some(tip) = gate.tooltip {
+                btn.update_property(&[gtk4::accessible::Property::Description(tip)]);
+            } else {
+                btn.reset_property(gtk4::AccessibleProperty::Description);
+            }
         }
     }
 }
