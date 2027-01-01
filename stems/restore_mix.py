@@ -15,6 +15,7 @@ import signal as _stdlib_signal
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -1048,6 +1049,20 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def _validate_apollo_overrides(
+    apollo_config: Path | str | None,
+    apollo_ckpt: Path | str | None,
+) -> None:
+    if apollo_config is not None:
+        cfg_path = Path(apollo_config)
+        if not cfg_path.is_file():
+            raise FileNotFoundError(f"Apollo config override not found: {cfg_path}")
+    if apollo_ckpt is not None:
+        ckpt_path = Path(apollo_ckpt)
+        if not ckpt_path.is_file():
+            raise FileNotFoundError(f"Apollo checkpoint override not found: {ckpt_path}")
+
+
 def run_restoration(
     song_dir: Path | str,
     instruments: Sequence[str] | None = None,
@@ -1057,12 +1072,19 @@ def run_restoration(
     detection_config: DetectionConfig | None = None,
     restore_config: RestoreConfig | None = None,
     restorer: RestorerFn | None = None,
+    apollo_config: Path | str | None = None,
+    apollo_ckpt: Path | str | None = None,
+    apollo_model_dir: Path | str | None = None,
+    apollo_overlap: int | None = None,
+    apollo_device: str | None = None,
 ) -> dict[str, Any]:
     """Run spectral-hole detection and optional gated sidecar restoration."""
     if mode not in ("detect-only", "restore"):
         raise ValueError(
             f"Unsupported mode {mode!r}; expected 'detect-only' or 'restore'"
         )
+
+    _validate_apollo_overrides(apollo_config=apollo_config, apollo_ckpt=apollo_ckpt)
 
     root = Path(song_dir)
     dest_dir = root if output_dir is None else Path(output_dir)
@@ -1077,81 +1099,96 @@ def run_restoration(
             full, iso, no_iso, sr=dsp.SAMPLE_RATE, config=det_cfg
         )
 
+    any_flagged = any(bool(det.windows) for det in detections.values())
     inst_reports: dict[str, Any] = {}
     all_passed = True
-    for inst, (_, no_iso) in per_instrument.items():
-        det = detections[inst]
-        det_dict = det.to_dict()
+    with ExitStack() as stack:
+        active_restorer: RestorerFn | None = restorer
+        if mode == "restore" and any_flagged and active_restorer is None:
+            import apollo_restorer
 
-        if mode == "detect-only":
+            apollo = apollo_restorer.ApolloRestorer(
+                model_dir=(
+                    apollo_restorer.DEFAULT_MODEL_DIR
+                    if apollo_model_dir is None
+                    else apollo_model_dir
+                ),
+                config_path=apollo_config,
+                ckpt_path=apollo_ckpt,
+                num_overlap=apollo_overlap,
+                device=apollo_device,
+            )
+            active_restorer = stack.enter_context(apollo)
+
+        for inst, (_, no_iso) in per_instrument.items():
+            det = detections[inst]
+            det_dict = det.to_dict()
+
+            if mode == "detect-only":
+                inst_reports[inst] = {
+                    "status": "detected",
+                    "coverage_pct": det_dict["coverage_pct"],
+                    "window_count": det_dict["window_count"],
+                    "max_score": det_dict["max_score"],
+                    "windows": det_dict["windows"],
+                    "detection": det_dict,
+                }
+                continue
+
+            if not det.windows:
+                inst_reports[inst] = {
+                    "status": "no-op",
+                    "sidecar_path": None,
+                    "coverage_pct": 0.0,
+                    "window_count": 0,
+                    "max_score": det_dict["max_score"],
+                    "windows": [],
+                    "detection": det_dict,
+                    "restoration": None,
+                    "verification": None,
+                }
+                continue
+
+            assert active_restorer is not None
+            repaired, segment_stats = blend_restored_segments(
+                canonical_no=no_iso,
+                windows=det.windows,
+                restorer=active_restorer,
+                sr=dsp.SAMPLE_RATE,
+                config=res_cfg,
+            )
+            sidecar_path = dest_dir / f"no_{inst}.restored.flac"
+            finalize_meta = write_restored_sidecar_atomic(
+                dest_path=sidecar_path,
+                repaired_f32=repaired,
+                canonical_no_path=root / f"no_{inst}.flac",
+                windows=det.windows,
+                sr=dsp.SAMPLE_RATE,
+                target_tp_dbtp=res_cfg.target_tp_dbtp,
+            )
+            verification = verify_restored_sidecar(
+                sidecar_path=sidecar_path,
+                song_dir=root,
+                instrument=inst,
+                windows=det.windows,
+                global_gain=finalize_meta["global_gain"],
+            )
+            if not verification["passed"]:
+                all_passed = False
             inst_reports[inst] = {
-                "status": "detected",
+                "status": "restored",
+                "sidecar_path": str(sidecar_path),
                 "coverage_pct": det_dict["coverage_pct"],
                 "window_count": det_dict["window_count"],
                 "max_score": det_dict["max_score"],
                 "windows": det_dict["windows"],
                 "detection": det_dict,
+                "restoration": {
+                    **finalize_meta,
+                    "segments": segment_stats,
+                },
+                "verification": verification,
             }
-            continue
-
-        if not det.windows:
-            inst_reports[inst] = {
-                "status": "no-op",
-                "sidecar_path": None,
-                "coverage_pct": 0.0,
-                "window_count": 0,
-                "max_score": det_dict["max_score"],
-                "windows": [],
-                "detection": det_dict,
-                "restoration": None,
-                "verification": None,
-            }
-            continue
-
-        if restorer is None:
-            raise ValueError(
-                "A restorer callable is required when mode='restore' and anomalies are detected"
-            )
-
-        repaired, segment_stats = blend_restored_segments(
-            canonical_no=no_iso,
-            windows=det.windows,
-            restorer=restorer,
-            sr=dsp.SAMPLE_RATE,
-            config=res_cfg,
-        )
-        sidecar_path = dest_dir / f"no_{inst}.restored.flac"
-        finalize_meta = write_restored_sidecar_atomic(
-            dest_path=sidecar_path,
-            repaired_f32=repaired,
-            canonical_no_path=root / f"no_{inst}.flac",
-            windows=det.windows,
-            sr=dsp.SAMPLE_RATE,
-            target_tp_dbtp=res_cfg.target_tp_dbtp,
-        )
-        verification = verify_restored_sidecar(
-            sidecar_path=sidecar_path,
-            song_dir=root,
-            instrument=inst,
-            windows=det.windows,
-            global_gain=finalize_meta["global_gain"],
-        )
-        if not verification["passed"]:
-            all_passed = False
-        inst_reports[inst] = {
-            "status": "restored",
-            "sidecar_path": str(sidecar_path),
-            "coverage_pct": det_dict["coverage_pct"],
-            "window_count": det_dict["window_count"],
-            "max_score": det_dict["max_score"],
-            "windows": det_dict["windows"],
-            "detection": det_dict,
-            "restoration": {
-                **finalize_meta,
-                "segments": segment_stats,
-            },
-            "verification": verification,
-        }
 
     report: dict[str, Any] = {
         "song_dir": str(root),
@@ -1251,6 +1288,36 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=RestoreConfig.rms_neighbor_ms,
     )
+    ap.add_argument(
+        "--apollo-config",
+        type=Path,
+        default=None,
+        help="Optional local Apollo YAML config path override",
+    )
+    ap.add_argument(
+        "--apollo-ckpt",
+        type=Path,
+        default=None,
+        help="Optional local Apollo checkpoint path override",
+    )
+    ap.add_argument(
+        "--apollo-model-dir",
+        type=Path,
+        default=None,
+        help="Optional model cache directory for default Apollo files",
+    )
+    ap.add_argument(
+        "--apollo-overlap",
+        type=int,
+        default=None,
+        help="Optional overlap factor for Apollo MSST demix inference",
+    )
+    ap.add_argument(
+        "--apollo-device",
+        type=str,
+        default=None,
+        help="Optional PyTorch device override for Apollo (e.g. cuda:0, cpu)",
+    )
     return ap.parse_args(argv)
 
 
@@ -1281,6 +1348,11 @@ def main(argv: list[str] | None = None) -> int:
         report_path=args.report,
         detection_config=det_cfg,
         restore_config=res_cfg,
+        apollo_config=args.apollo_config,
+        apollo_ckpt=args.apollo_ckpt,
+        apollo_model_dir=args.apollo_model_dir,
+        apollo_overlap=args.apollo_overlap,
+        apollo_device=args.apollo_device,
     )
     print(json.dumps(report, indent=2, sort_keys=True), flush=True)
     return 0 if report.get("passed", True) else 1

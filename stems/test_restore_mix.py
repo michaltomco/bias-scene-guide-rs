@@ -1125,8 +1125,10 @@ class TestEndToEndRestoreMode(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
             self.assertEqual(proc.stdout.strip(), "OK")
 
-    def test_restore_mode_requires_restorer_when_anomalies_present(self) -> None:
+    def test_restore_mode_lazy_loads_apollo_when_anomalies_present(self) -> None:
+        import apollo_restorer
         import restore_mix
+        from unittest import mock
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1134,13 +1136,29 @@ class TestEndToEndRestoreMode(unittest.TestCase):
             s0, s1 = int(2.0 * 48000), int(3.5 * 48000)
             mixes["no_guitar"][s0:s1] *= 0.05
             song_dir = _write_song_dir(root / "song", mixes)
-            with self.assertRaises(ValueError):
-                restore_mix.run_restoration(
+
+            class FakeApollo:
+                def __init__(self, **kwargs) -> None:
+                    self.kwargs = kwargs
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb) -> None:
+                    return None
+
+                def __call__(self, audio: np.ndarray, sr: int) -> np.ndarray:
+                    return audio.copy()
+
+            with mock.patch.object(apollo_restorer, "ApolloRestorer", FakeApollo):
+                rep = restore_mix.run_restoration(
                     song_dir=song_dir,
                     instruments=["guitar"],
                     mode="restore",
                     restorer=None,
                 )
+            self.assertTrue(rep["passed"])
+            self.assertEqual(rep["results"]["guitar"]["status"], "restored")
 
 
 if __name__ == "__main__":
