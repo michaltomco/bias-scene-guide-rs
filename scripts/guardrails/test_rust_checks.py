@@ -799,6 +799,16 @@ mod tests {
         )
         self.assert_checks_pass(repo)
 
+    def test_is_fn_def_header(self) -> None:
+        from guardrails.rust_checks import _is_fn_def_header
+
+        src = "pub fn helper(app: &AppHandle) {}"
+        name_start = src.index("helper")
+        self.assertTrue(_is_fn_def_header(src, name_start))
+
+        self.assertFalse(_is_fn_def_header("refresh_ui(app);", 0))
+        self.assertFalse(_is_fn_def_header("let x = fn_like(app);", 8))
+
 
 if __name__ == "__main__":
     unittest.main()

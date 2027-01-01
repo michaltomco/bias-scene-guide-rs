@@ -129,8 +129,13 @@ sys.argv = ["unittest", *sys.argv[1:]]
 runpy.run_module("unittest", run_name="__main__")
 '
 
+stems_unittest_args() {
+  STEMS_UNITTEST_CMD=(env "PYTHONPATH=stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -c "$STEMS_ZERO_TORCH_BOOTSTRAP" "$@")
+}
+
 run_stems_unittest() {
-  PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -c "$STEMS_ZERO_TORCH_BOOTSTRAP" "$@"
+  stems_unittest_args "$@"
+  "${STEMS_UNITTEST_CMD[@]}"
 }
 
 STEMS_STDLIB_TESTS=(
@@ -169,10 +174,11 @@ if [[ "${1:-}" == "--stems-test" ]]; then
     exit 1
   fi
   if [[ $# -eq 0 ]]; then
-    exec env PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -c "$STEMS_ZERO_TORCH_BOOTSTRAP" discover -s stems -p 'test_*.py' -v
+    stems_unittest_args discover -s stems -p 'test_*.py' -v
   else
-    exec env PYTHONPATH="stems${PYTHONPATH:+:$PYTHONPATH}" "$STEMS_PYTHON" -c "$STEMS_ZERO_TORCH_BOOTSTRAP" -v "$@"
+    stems_unittest_args -v "$@"
   fi
+  exec "${STEMS_UNITTEST_CMD[@]}"
 fi
 
 if [[ "${1:-}" == "--test" ]]; then

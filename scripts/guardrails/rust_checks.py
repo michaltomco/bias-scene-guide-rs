@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from .rust_scan import (
     CFG_TEST_RE,
+    FN_DEF_PREFIX_RE,
     blank_spans,
     find_cfg_item_spans,
     find_impl_or_trait_spans,
@@ -96,9 +97,6 @@ FN_DEF_RE = re.compile(
 ALLOW_DEAD_CODE_ATTR_RE = re.compile(
     r"#\s*\[\s*(?:allow|cfg_attr)\s*\([^]]*\bdead_code\b[^]]*\)\s*\]"
 )
-
-
-FN_DEF_PREFIX_RE = re.compile(r"\bfn\s+$")
 
 
 class _FileScanInfo(NamedTuple):
@@ -547,8 +545,7 @@ def _arg_passes_handle(arg: str, handle: str) -> bool:
 
 
 def _is_fn_def_header(src: str, name_start: int) -> bool:
-    before = src[max(0, name_start - 32) : name_start].rstrip()
-    return bool(re.search(r"\bfn\s+$", before))
+    return bool(FN_DEF_PREFIX_RE.search(src[max(0, name_start - 32) : name_start]))
 
 
 def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:

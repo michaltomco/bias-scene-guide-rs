@@ -514,9 +514,12 @@ mod tests {
         });
         let tuner_sub = hub.subscribe().expect("tuner shares dry hub");
         // Single underlying DI stream shared between detector and tuner.
-        let _ = wait_until(Duration::from_secs(2), || {
-            hub.subscriber_count() == 2 && fake.open_capture_count() == 1
-        });
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                hub.subscriber_count() == 2 && fake.open_capture_count() == 1
+            }),
+            "timed out waiting for detector and tuner to share one DI stream"
+        );
         assert_eq!(fake.open_capture_count(), 1);
         assert_eq!(hub.subscriber_count(), 2);
 
@@ -543,7 +546,10 @@ mod tests {
 
         drop(tuner_sub);
         det.stop();
-        let _ = wait_until(Duration::from_secs(2), || hub.subscriber_count() == 0);
+        assert!(
+            wait_until(Duration::from_secs(2), || hub.subscriber_count() == 0),
+            "timed out waiting for dry DI hub subscribers to drain after stop"
+        );
         assert_eq!(hub.subscriber_count(), 0);
     }
 
@@ -560,9 +566,12 @@ mod tests {
         let _h_bad = det.start_calibration_take(move |ev| {
             let _ = tx_bad.send(ev);
         });
-        let _ = wait_until(Duration::from_secs(2), || {
-            hub.subscriber_count() == 1 && fake.open_capture_count() == 1
-        });
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                hub.subscriber_count() == 1 && fake.open_capture_count() == 1
+            }),
+            "timed out waiting for noisy calibration take to subscribe to dry DI hub"
+        );
         assert_eq!(hub.subscriber_count(), 1);
         assert_eq!(fake.open_capture_count(), 1);
         let mut loud = synth_guitar(CALIBRATION_SAMPLES, 9);
@@ -587,9 +596,12 @@ mod tests {
         let _h_ok = det.start_calibration_take(move |ev| {
             let _ = tx_ok.send(ev);
         });
-        let _ = wait_until(Duration::from_secs(2), || {
-            hub.subscriber_count() == 1 && fake.open_capture_count() == 2
-        });
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                hub.subscriber_count() == 1 && fake.open_capture_count() == 2
+            }),
+            "timed out waiting for quiet calibration take to subscribe to dry DI hub"
+        );
         assert_eq!(hub.subscriber_count(), 1);
         assert_eq!(fake.open_capture_count(), 2);
         let quiet = synth_bass(CALIBRATION_SAMPLES, 11);
