@@ -1715,6 +1715,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_real_drums_sync() {
         let mm_drums = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/drums.flac");

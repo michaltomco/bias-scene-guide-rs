@@ -613,7 +613,11 @@ mod tests {
 
     #[test]
     fn downloads_dir_resolves_env_user_dirs_and_fallback() {
-        let home = PathBuf::from("/tmp/maple_dl_home");
+        let base = std::env::temp_dir().join("maple_dl_home");
+        let home = base.clone();
+        let custom_dl = base.join("custom-dl");
+        let custom_dl_str = custom_dl.to_string_lossy().into_owned();
+        let mnt_dl = base.join("mnt-fast-downloads");
         let unique = format!(
             "maple_dl_cfg_{}_{}",
             std::process::id(),
@@ -627,8 +631,8 @@ mod tests {
 
         // Explicit XDG_DOWNLOAD_DIR env override (absolute and $HOME expansion).
         assert_eq!(
-            resolve_downloads_dir_with(&home, Some("/custom/dl"), Some(&cfg_home)),
-            PathBuf::from("/custom/dl")
+            resolve_downloads_dir_with(&home, Some(&custom_dl_str), Some(&cfg_home)),
+            custom_dl
         );
         assert_eq!(
             resolve_downloads_dir_with(&home, Some("$HOME/My Downloads"), Some(&cfg_home)),
@@ -647,10 +651,8 @@ mod tests {
         );
 
         // Absolute path in user-dirs.dirs.
-        assert_eq!(
-            parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"/mnt/fast/Downloads\"\n", &home),
-            Some(PathBuf::from("/mnt/fast/Downloads"))
-        );
+        let user_dirs_abs = format!("XDG_DOWNLOAD_DIR=\"{}\"\n", mnt_dl.display());
+        assert_eq!(parse_xdg_download_dir(&user_dirs_abs, &home), Some(mnt_dl));
 
         // Malformed values ignored -> fallback to $HOME/Downloads.
         assert_eq!(parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"\"", &home), None);

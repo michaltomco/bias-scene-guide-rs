@@ -1039,14 +1039,15 @@ mod tests {
 
     #[test]
     fn load_plan_caching_negative_cache_and_mtime_invalidation() {
+        let tab_path = std::env::temp_dir().join("maple_tabs_a.gp");
         let k1 = TabsScoreKey {
             song_slug: "s1".to_string(),
-            path: PathBuf::from("/tmp/a.gp"),
+            path: tab_path.clone(),
             mtime_secs: Some(10),
         };
         let k2 = TabsScoreKey {
             song_slug: "s1".to_string(),
-            path: PathBuf::from("/tmp/a.gp"),
+            path: tab_path,
             mtime_secs: Some(11),
         };
         assert_eq!(

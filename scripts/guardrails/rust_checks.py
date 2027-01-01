@@ -7,9 +7,13 @@ import re
 from typing import NamedTuple
 
 from .rust_scan import (
+    CFG_TEST_RE,
     blank_spans,
+    extract_single_string_literal,
     find_cfg_item_spans,
     find_matching_delimiter,
+    is_free_call,
+    parse_call_args,
     skip_rust_literal,
     strip_cfg_test_items,
     strip_rust_comments,
@@ -66,6 +70,13 @@ DETACHED_SPAWN_FILES = {
 SPAWN_CALL_RE = re.compile(r"\.\s*spawn\s*\(\s*\)")
 
 CFG_UNIX_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*unix\s*\)\s*\]")
+CFG_UNIX_ITEM_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*(?:unix|all\s*\([^)]*\bunix\b[^)]*\)|not\s*\(\s*windows\s*\))\s*\)\s*\]"
+)
+UNIX_TEST_PATH_CALL_RE = re.compile(
+    r"\b(?:(?:std::path::)?(?:PathBuf::from|Path::new)|(?:Option::)?Some)\s*\("
+)
+UNIX_ROOT_PATH_RE = re.compile(r"^/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._+@~ -]*)*$")
 CFG_WINDOWS_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*windows\s*\)\s*\]")
 LEADING_RETURN_RE = re.compile(r"\breturn\b")
 BLOCK_STMT_START_RE = re.compile(
@@ -477,3 +488,60 @@ def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]
                         f"{rel}:{line_no}: needless trailing return inside cfg(windows) block; "
                         f"remove 'return' and the trailing ';'"
                     )
+
+
+def _leading_outer_attrs_in_span(source: str, start: int, limit: int) -> str:
+    """Return contiguous outer `#[...]` attributes starting at `start`."""
+    i = start
+    parts: list[str] = []
+    while i < limit:
+        while i < limit and source[i].isspace():
+            i += 1
+        if source.startswith("#[", i):
+            end = find_matching_delimiter(source, i + 1, "[", "]")
+            parts.append(source[i:end])
+            i = end
+        else:
+            break
+    return "\n".join(parts)
+
+
+def check_ungated_unix_test_paths(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag un-gated Unix root-path literals passed to PathBuf::from/Path::new/Some in tests."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        stripped = strip_rust_comments(raw, mask_literals=False)
+        for span_start, span_end in find_cfg_item_spans(
+            stripped, CFG_TEST_RE, allow_field=True
+        ):
+            outer_attrs = (
+                _preceding_outer_attrs(stripped, span_start)
+                + "\n"
+                + _leading_outer_attrs_in_span(stripped, span_start, span_end)
+            )
+            if CFG_UNIX_ITEM_RE.search(outer_attrs):
+                continue
+            span_src = stripped[span_start:span_end]
+            unix_subspans = find_cfg_item_spans(
+                span_src, CFG_UNIX_ITEM_RE, allow_field=True
+            )
+            test_src = blank_spans(span_src, unix_subspans)
+            for match in UNIX_TEST_PATH_CALL_RE.finditer(test_src):
+                if not is_free_call(test_src, match.start()):
+                    continue
+                args = parse_call_args(test_src, match.end() - 1)
+                if len(args) != 1:
+                    continue
+                arg_offset, arg_text = args[0]
+                lit = extract_single_string_literal(arg_text)
+                if lit is None or not UNIX_ROOT_PATH_RE.match(lit):
+                    continue
+                line_no = stripped.count("\n", 0, span_start + arg_offset) + 1
+                out_errors.append(
+                    f"{rel}:{line_no}: un-gated Unix root-path literal '{lit}' in #[cfg(test)]; "
+                    f"derive platform-absolute paths from std::env::temp_dir() or gate the test with #[cfg(unix)]"
+                )

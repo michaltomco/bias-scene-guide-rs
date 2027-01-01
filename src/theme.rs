@@ -720,9 +720,7 @@ pub fn read_omarchy_live_theme() -> (String, String, Option<ThemePalette>) {
 /// falling back to `fallback_toml` when absent.
 #[cfg(test)]
 pub fn load_named_omarchy_theme(slug: &str, fallback_toml: &str) -> ThemePalette {
-    let path = Path::new("/usr/share/omarchy/themes")
-        .join(slug)
-        .join("colors.toml");
+    let path = _omarchy_themes_dir().join(slug).join("colors.toml");
     let raw = fs::read_to_string(path).unwrap_or_else(|_| fallback_toml.to_string());
     ThemePalette::from_colors_toml(&format!("Omarchy: {slug}"), &raw)
         .unwrap_or_else(ThemePalette::dark)
