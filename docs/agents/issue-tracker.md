@@ -39,6 +39,12 @@ Create a GitHub issue.
 
 Read it as in **Read an issue** above.
 
+## Multi-session & CI workflow conventions
+
+- **Resuming an existing integration branch**: Before committing, pushing, or closing issues on an already-active integration branch, check for active `in_progress` CI runs (`gh run list --branch <branch>`), recent commits (`git log`), and existing sibling worktrees (`git worktree list`) to avoid colliding with concurrent sessions or triggering duplicate CI runs.
+- **Watching CI runs quietly**: Watch multi-minute GitHub Actions runs with coarse polling and suppressed terminal redraws (`gh run watch <id> --interval 30 --exit-status >/dev/null`), then inspect structured results with `gh run view <id> --json ...`.
+- **Offline subagent context pointers**: When dispatching offline read-only research or review subagents, persist fetched issue specs once to a scratch markdown file and pass that path as a context pointer instead of duplicating issue bodies across prompts.
+
 ## Wayfinding operations
 
 Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
