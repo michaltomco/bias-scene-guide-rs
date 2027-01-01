@@ -5,12 +5,14 @@
 //! zero randomness, and reuses `crate::gp_parser` + `crate::audio_codec`.
 
 use crate::audio_codec::{AudioCodec, AudioDecodeSpec, SAMPLE_RATE};
+use crate::bias_library::{BiasLibrary, PresetInfo};
 use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabPart, TabScore};
-use crate::song_catalog::SongCatalog;
+use crate::song_catalog::{PresetPartSync, SongCatalog};
 use crate::util;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const ONSET_HZ: usize = 100;
@@ -1817,12 +1819,13 @@ fn report_to_json(report: &SyncReport) -> serde_json::Value {
     })
 }
 
-fn print_report_human(label: &str, report: &SyncReport) {
+fn print_report_human_to(out: &mut dyn Write, label: &str, report: &SyncReport) {
     let status = match report.verdict {
         SyncVerdict::Pass => "PASS".to_string(),
         SyncVerdict::Fail(r) => format!("FAIL ({})", r.label()),
     };
-    println!(
+    let _ = writeln!(
+        out,
         "{label}: {status} | offset={:+.2}s anchors={} | windows={}/{} confident | median|lag|={:.1}ms p90={:.1}ms signed={:+.1}ms max_jump={:.1}ms | chroma_z={:.2} (shift={:+})",
         report.offset,
         report.sync_anchors.len(),
@@ -1836,7 +1839,22 @@ fn print_report_human(label: &str, report: &SyncReport) {
         report.detected_semitone_shift,
     );
     for a in &report.sync_anchors {
-        println!("  anchor: bar {} pass {} -> {:.2}s", a.bar, a.pass, a.time);
+        let _ = writeln!(
+            out,
+            "  anchor: bar {} pass {} -> {:.2}s",
+            a.bar, a.pass, a.time
+        );
+    }
+}
+
+fn should_apply_calibration(apply: bool, force: bool, verdict: SyncVerdict) -> (bool, bool) {
+    if !apply {
+        return (false, false);
+    }
+    match verdict {
+        SyncVerdict::Pass => (true, false),
+        SyncVerdict::Fail(FailReason::StructuralMismatch) if force => (true, true),
+        SyncVerdict::Fail(_) => (false, false),
     }
 }
 
@@ -1846,6 +1864,7 @@ struct CliOpts {
     part_arg: Option<String>,
     calibrate: bool,
     apply: bool,
+    force: bool,
     json_out: bool,
     max_offset_s: f64,
     songs_dir: PathBuf,
@@ -1858,6 +1877,7 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
     let mut part_arg: Option<String> = None;
     let mut calibrate = false;
     let mut apply = false;
+    let mut force = false;
     let mut json_out = false;
     let mut max_offset_s = DEFAULT_MAX_OFFSET_S;
     let mut songs_dir: Option<PathBuf> = None;
@@ -1881,6 +1901,7 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
                 apply = true;
                 calibrate = true;
             }
+            "--force" => force = true,
             "--json" => json_out = true,
             "--max-offset" => {
                 i += 1;
@@ -1905,7 +1926,7 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "Usage: maple tab-sync <slug> [--tab <path>] [--part <idx|bass|guitar>] [--calibrate] [--apply] [--json] [--max-offset <sec>] [--songs-dir <dir>] [--songs-file <path>]"
+                    "Usage: maple tab-sync <slug> [--tab <path>] [--part <idx|bass|guitar>] [--calibrate] [--apply] [--force] [--json] [--max-offset <sec>] [--songs-dir <dir>] [--songs-file <path>]"
                         .to_string(),
                 );
             }
@@ -1923,6 +1944,9 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
         i += 1;
     }
 
+    if force && !apply {
+        return Err("--force requires --apply".to_string());
+    }
     let slug = slug.ok_or("Missing <slug> argument")?;
     let songs_dir = songs_dir.unwrap_or_else(util::songs_dir_path);
     let songs_file = songs_file.unwrap_or_else(util::songs_file_path);
@@ -1933,6 +1957,7 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
         part_arg,
         calibrate,
         apply,
+        force,
         json_out,
         max_offset_s,
         songs_dir,
@@ -1940,12 +1965,143 @@ fn parse_cli_opts(args: &[String]) -> Result<CliOpts, String> {
     })
 }
 
-/// CLI entrypoint for `maple tab-sync`. Returns exit code (`0` pass, `1` fail, `2` error).
-pub fn cmd_tab_sync(args: &[String]) -> i32 {
+struct CalibrationTarget<'a> {
+    tab_path: &'a Path,
+    score: &'a TabScore,
+    resolved_part: Option<usize>,
+    all_presets: &'a [PresetInfo],
+}
+
+fn finalize_calibration(
+    opts: &CliOpts,
+    catalog: &mut SongCatalog,
+    target: &CalibrationTarget<'_>,
+    cal: &CalibrationReport,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    let (should_apply, forced) =
+        should_apply_calibration(opts.apply, opts.force, cal.calibrated_report.verdict);
+
+    if should_apply {
+        if let Some(ref src_tab) = opts.tab_path
+            && let Err(e) = catalog.import_song_tab_file(&opts.slug, src_tab)
+        {
+            let _ = writeln!(stderr, "error: failed to import tab file: {e}");
+            return 2;
+        }
+        let preset_parts = target
+            .resolved_part
+            .and_then(|idx| target.score.parts.get(idx))
+            .and_then(|part| match classify_part_role(part) {
+                PartRole::Bass => Some("bass"),
+                PartRole::Guitar => Some("guitar"),
+                PartRole::Percussion => None,
+            })
+            .map(|instrument| PresetPartSync {
+                instrument,
+                all_presets: target.all_presets,
+            });
+        if let Err(e) = catalog.apply_tabs_calibration(
+            &opts.slug,
+            cal.calibrated_offset,
+            cal.calibrated_sync_anchors.clone(),
+            target.resolved_part,
+            preset_parts,
+        ) {
+            let _ = writeln!(
+                stderr,
+                "error: failed to save calibration to songs.json: {e}"
+            );
+            return 2;
+        }
+        if forced {
+            let _ = writeln!(
+                stderr,
+                "warning: applied calibration for '{}' with --force despite FAIL (structural_mismatch).",
+                opts.slug
+            );
+        }
+    }
+
+    if opts.json_out {
+        let out = json!({
+            "slug": opts.slug,
+            "tab_file": target.tab_path.display().to_string(),
+            "applied": should_apply,
+            "forced": forced,
+            "calibrated_offset": cal.calibrated_offset,
+            "calibrated_sync_anchors": cal.calibrated_sync_anchors.iter().map(|a| json!({
+                "bar": a.bar,
+                "pass": a.pass,
+                "time": a.time,
+            })).collect::<Vec<_>>(),
+            "initial": report_to_json(&cal.initial_report),
+            "calibrated": report_to_json(&cal.calibrated_report),
+        });
+        let _ = writeln!(stdout, "{}", serde_json::to_string_pretty(&out).unwrap());
+    } else {
+        print_report_human_to(
+            stdout,
+            &format!("{} [initial]", opts.slug),
+            &cal.initial_report,
+        );
+        print_report_human_to(
+            stdout,
+            &format!("{} [calibrated]", opts.slug),
+            &cal.calibrated_report,
+        );
+        if opts.apply {
+            if should_apply && forced {
+                let _ = writeln!(
+                    stdout,
+                    "Applied calibration to songs.json for '{}' (forced: structural_mismatch).",
+                    opts.slug
+                );
+            } else if should_apply {
+                let _ = writeln!(
+                    stdout,
+                    "Applied calibration to songs.json for '{}'.",
+                    opts.slug
+                );
+            } else if opts.force {
+                let reason = match cal.calibrated_report.verdict {
+                    SyncVerdict::Fail(r) => r.as_str(),
+                    SyncVerdict::Pass => "pass",
+                };
+                let _ = writeln!(
+                    stdout,
+                    "Did NOT apply calibration for '{}': calibrated verdict is FAIL ({reason}); --force only overrides structural_mismatch.",
+                    opts.slug
+                );
+            } else {
+                let _ = writeln!(
+                    stdout,
+                    "Did NOT apply calibration for '{}': calibrated verdict is FAIL.",
+                    opts.slug
+                );
+            }
+        }
+    }
+
+    if cal.calibrated_report.verdict == SyncVerdict::Pass || forced {
+        0
+    } else {
+        1
+    }
+}
+
+fn run_tab_sync_with_deps(
+    args: &[String],
+    codec: &dyn AudioCodec,
+    all_presets: &[PresetInfo],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
     let opts = match parse_cli_opts(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{e}");
+            let _ = writeln!(stderr, "{e}");
             return 2;
         }
     };
@@ -1953,7 +2109,11 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
     let mut catalog = SongCatalog::new(opts.songs_file.clone(), opts.songs_dir.clone());
     let tracks = catalog.song_track_paths(&opts.slug);
     if tracks.is_empty() {
-        eprintln!("error: no audio tracks found for song '{}'", opts.slug);
+        let _ = writeln!(
+            stderr,
+            "error: no audio tracks found for song '{}'",
+            opts.slug
+        );
         return 2;
     }
 
@@ -1967,7 +2127,8 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
             tabs_cfg.sync_anchors.clone(),
         )
     } else {
-        eprintln!(
+        let _ = writeln!(
+            stderr,
             "error: song '{}' has no attached Tabs file (pass --tab <path>)",
             opts.slug
         );
@@ -1977,7 +2138,11 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
     let score = match gp_parser::parse_tab_file(&tab_path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: failed to parse '{}': {e}", tab_path.display());
+            let _ = writeln!(
+                stderr,
+                "error: failed to parse '{}': {e}",
+                tab_path.display()
+            );
             return 2;
         }
     };
@@ -1985,7 +2150,7 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
         Some(raw) => match resolve_part_arg(&score, raw) {
             Ok(idx) => Some(idx),
             Err(e) => {
-                eprintln!("error: {e}");
+                let _ = writeln!(stderr, "error: {e}");
                 return 2;
             }
         },
@@ -1993,13 +2158,10 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
     };
 
     let base_slots = gp_parser::build_playback_slots(&score);
-    let audio = match extract_audio_features_from_tracks_with_codec(
-        &tracks,
-        &crate::ffmpeg_decoder::SystemAudioCodec,
-    ) {
+    let audio = match extract_audio_features_from_tracks_with_codec(&tracks, codec) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("error: {e}");
+            let _ = writeln!(stderr, "error: {e}");
             return 2;
         }
     };
@@ -2013,59 +2175,13 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
             &init_anchors,
             opts.max_offset_s,
         );
-        let passed = cal.calibrated_report.verdict == SyncVerdict::Pass;
-
-        if opts.apply && passed {
-            if let Some(ref src_tab) = opts.tab_path
-                && let Err(e) = catalog.import_song_tab_file(&opts.slug, src_tab)
-            {
-                eprintln!("error: failed to import tab file: {e}");
-                return 2;
-            }
-            if let Err(e) = catalog.apply_tabs_calibration(
-                &opts.slug,
-                cal.calibrated_offset,
-                cal.calibrated_sync_anchors.clone(),
-                resolved_part,
-            ) {
-                eprintln!("error: failed to save calibration to songs.json: {e}");
-                return 2;
-            }
-        }
-
-        if opts.json_out {
-            let out = json!({
-                "slug": opts.slug,
-                "tab_file": tab_path.display().to_string(),
-                "applied": opts.apply && passed,
-                "calibrated_offset": cal.calibrated_offset,
-                "calibrated_sync_anchors": cal.calibrated_sync_anchors.iter().map(|a| json!({
-                    "bar": a.bar,
-                    "pass": a.pass,
-                    "time": a.time,
-                })).collect::<Vec<_>>(),
-                "initial": report_to_json(&cal.initial_report),
-                "calibrated": report_to_json(&cal.calibrated_report),
-            });
-            println!("{}", serde_json::to_string_pretty(&out).unwrap());
-        } else {
-            print_report_human(&format!("{} [initial]", opts.slug), &cal.initial_report);
-            print_report_human(
-                &format!("{} [calibrated]", opts.slug),
-                &cal.calibrated_report,
-            );
-            if opts.apply {
-                if passed {
-                    println!("Applied calibration to songs.json for '{}'.", opts.slug);
-                } else {
-                    println!(
-                        "Did NOT apply calibration for '{}': calibrated verdict is FAIL.",
-                        opts.slug
-                    );
-                }
-            }
-        }
-        return if passed { 0 } else { 1 };
+        let target = CalibrationTarget {
+            tab_path: &tab_path,
+            score: &score,
+            resolved_part,
+            all_presets,
+        };
+        return finalize_calibration(&opts, &mut catalog, &target, &cal, stdout, stderr);
     }
 
     let report = verify_sync(&audio, &score, &base_slots, init_offset, &init_anchors);
@@ -2075,15 +2191,35 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
             "tab_file": tab_path.display().to_string(),
             "report": report_to_json(&report),
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        let _ = writeln!(stdout, "{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
-        print_report_human(&opts.slug, &report);
+        print_report_human_to(stdout, &opts.slug, &report);
     }
     if report.verdict == SyncVerdict::Pass {
         0
     } else {
         1
     }
+}
+
+/// CLI entrypoint for `maple tab-sync`. Returns exit code (`0` pass, `1` fail, `2` error).
+pub fn cmd_tab_sync(args: &[String]) -> i32 {
+    let all_presets = if args.iter().any(|a| a == "--apply") {
+        BiasLibrary::global().list_presets()
+    } else {
+        Vec::new()
+    };
+    let stdout = std::io::stdout();
+    let stderr = std::io::stderr();
+    let mut out_lock = stdout.lock();
+    let mut err_lock = stderr.lock();
+    run_tab_sync_with_deps(
+        args,
+        &crate::ffmpeg_decoder::SystemAudioCodec,
+        &all_presets,
+        &mut out_lock,
+        &mut err_lock,
+    )
 }
 
 #[cfg(test)]
@@ -2503,6 +2639,518 @@ mod tests {
             err.contains("Usage: maple tab-sync"),
             "expected maple usage, got: {err}"
         );
+        assert!(
+            err.contains("[--force]"),
+            "expected [--force] in usage, got: {err}"
+        );
+    }
+
+    #[test]
+    fn cli_force_requires_apply_and_parses_with_apply() {
+        let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+
+        for bad_args in [
+            vec!["schism", "--force"],
+            vec!["schism", "--calibrate", "--force"],
+        ] {
+            let err = parse_cli_opts(&s(&bad_args))
+                .err()
+                .expect("--force without --apply should fail");
+            assert!(
+                err.contains("--force") && err.contains("--apply"),
+                "unexpected error for {bad_args:?}: {err}"
+            );
+            let mut out = Vec::new();
+            let mut err_buf = Vec::new();
+            let rc = run_tab_sync_with_deps(
+                &s(&bad_args),
+                &crate::audio_codec::FakeAudioCodec::new(),
+                &[],
+                &mut out,
+                &mut err_buf,
+            );
+            assert_eq!(rc, 2);
+            assert!(
+                String::from_utf8(err_buf)
+                    .unwrap()
+                    .contains("--force requires --apply")
+            );
+        }
+
+        let opts = parse_cli_opts(&s(&["schism", "--apply", "--force"]))
+            .expect("--apply --force should parse");
+        assert!(opts.apply);
+        assert!(opts.calibrate);
+        assert!(opts.force);
+    }
+
+    fn mk_tab_sync_test_dir(label: &str) -> PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maple-tab-sync-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    fn write_minimal_gp_with_parts(path: &Path) {
+        use std::io::Write as _;
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<GPIF>
+  <Score><Title>Schism</Title><Artist>Tool</Artist></Score>
+  <MasterTrack><Tracks>0 1</Tracks></MasterTrack>
+  <MasterBars>
+    <MasterBar><Time>4/4</Time><Bars>0 1</Bars></MasterBar>
+  </MasterBars>
+  <Tracks>
+    <Track id="0">
+      <Name>Bass</Name>
+      <Staves>
+        <Staff>
+          <Properties>
+            <Property name="Tuning"><Pitches>28 33 38 43</Pitches></Property>
+          </Properties>
+        </Staff>
+      </Staves>
+    </Track>
+    <Track id="1">
+      <Name>Drums</Name>
+      <InstrumentSet><Type>drumKit</Type></InstrumentSet>
+    </Track>
+  </Tracks>
+  <Bars>
+    <Bar id="0"><Voices>0</Voices></Bar>
+    <Bar id="1"><Voices>1</Voices></Bar>
+  </Bars>
+  <Voices>
+    <Voice id="0"><Beats></Beats></Voice>
+    <Voice id="1"><Beats></Beats></Voice>
+  </Voices>
+  <Beats></Beats>
+  <Rhythms></Rhythms>
+</GPIF>"#;
+        let file = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("Content/score.gpif", opts).unwrap();
+        zw.write_all(xml.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    fn make_stub_report(verdict: SyncVerdict) -> SyncReport {
+        SyncReport {
+            verdict,
+            offset: 0.25,
+            sync_anchors: vec![SyncAnchor {
+                bar: 1,
+                pass: 1,
+                time: 0.25,
+            }],
+            has_pitched_parts: true,
+            global_chroma_cos: 0.85,
+            global_chroma_z: 9.9,
+            detected_semitone_shift: 0,
+            active_windows: 10,
+            confident_windows: 7,
+            confident_ratio: 0.7,
+            median_abs_lag_ms: 25.0,
+            median_signed_lag_ms: 0.0,
+            p90_abs_lag_ms: 120.0,
+            max_abs_lag_ms: 770.0,
+            max_adjacent_jump_ms: 770.0,
+            median_onset_snr: 4.5,
+            windows: Vec::new(),
+        }
+    }
+
+    fn seed_tab_sync_fixture(
+        label: &str,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        TabScore,
+        Vec<PresetInfo>,
+    ) {
+        let dir = mk_tab_sync_test_dir(label);
+        let songs_dir = dir.join("songs");
+        std::fs::create_dir_all(songs_dir.join("schism")).unwrap();
+        let songs_file = dir.join("songs.json");
+        std::fs::write(
+            &songs_file,
+            serde_json::to_string_pretty(&json!({
+                "preset_links": {
+                    "bass-standalone": ["schism"],
+                    "bass-m1": ["schism"],
+                    "bass-m2": ["schism"],
+                    "guitar-standalone": ["schism"]
+                },
+                "preset_tab_parts": {
+                    "legacy-top": 9,
+                    "pneuma": { "other": 4 },
+                    "schism": {
+                        "bass-standalone": 7,
+                        "guitar-standalone": 5
+                    }
+                },
+                "songs": [{
+                    "slug": "schism",
+                    "title": "Schism",
+                    "preset_sets": [{
+                        "id": "bass-set",
+                        "label": "Schism Bass Set",
+                        "instrument": "bass",
+                        "members": ["bass-m1", "bass-m2"],
+                        "origin": "manual"
+                    }],
+                    "tabs": { "file": "" }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let src_tab = dir.join("schism-src.gp");
+        write_minimal_gp_with_parts(&src_tab);
+        let score = gp_parser::parse_tab_file(&src_tab).expect("parse fixture gp");
+        let presets = vec![
+            PresetInfo {
+                uuid: "bass-standalone".to_string(),
+                name: "Schism Bass".to_string(),
+                bank: "My Bass".to_string(),
+            },
+            PresetInfo {
+                uuid: "bass-m1".to_string(),
+                name: "Schism Bass A".to_string(),
+                bank: "My Bass".to_string(),
+            },
+            PresetInfo {
+                uuid: "bass-m2".to_string(),
+                name: "Schism Bass B".to_string(),
+                bank: "My Bass".to_string(),
+            },
+            PresetInfo {
+                uuid: "guitar-standalone".to_string(),
+                name: "Schism Guitar".to_string(),
+                bank: "My Guitar".to_string(),
+            },
+        ];
+        (dir, songs_dir, songs_file, src_tab, score, presets)
+    }
+
+    #[test]
+    fn finalize_calibration_matrix_covers_force_verdicts_json_stderr_and_preset_parts() {
+        let cases = [
+            // (label, apply, force, json_out, verdict, expect_rc, expect_applied, expect_forced, expect_warn)
+            (
+                "no_force_structural",
+                true,
+                false,
+                true,
+                SyncVerdict::Fail(FailReason::StructuralMismatch),
+                1,
+                false,
+                false,
+                false,
+            ),
+            (
+                "force_structural_json",
+                true,
+                true,
+                true,
+                SyncVerdict::Fail(FailReason::StructuralMismatch),
+                0,
+                true,
+                true,
+                true,
+            ),
+            (
+                "force_structural_human",
+                true,
+                true,
+                false,
+                SyncVerdict::Fail(FailReason::StructuralMismatch),
+                0,
+                true,
+                true,
+                true,
+            ),
+            (
+                "force_pass_json",
+                true,
+                true,
+                true,
+                SyncVerdict::Pass,
+                0,
+                true,
+                false,
+                false,
+            ),
+            (
+                "force_pitch_human",
+                true,
+                true,
+                false,
+                SyncVerdict::Fail(FailReason::PitchMismatch),
+                1,
+                false,
+                false,
+                false,
+            ),
+            (
+                "force_needs_offset_json",
+                true,
+                true,
+                true,
+                SyncVerdict::Fail(FailReason::NeedsOffset),
+                1,
+                false,
+                false,
+                false,
+            ),
+            (
+                "force_needs_anchors_human",
+                true,
+                true,
+                false,
+                SyncVerdict::Fail(FailReason::NeedsAnchors),
+                1,
+                false,
+                false,
+                false,
+            ),
+        ];
+
+        for (
+            label,
+            apply,
+            force,
+            json_out,
+            verdict,
+            expect_rc,
+            expect_applied,
+            expect_forced,
+            expect_warn,
+        ) in cases
+        {
+            let (dir, songs_dir, songs_file, src_tab, score, presets) =
+                seed_tab_sync_fixture(label);
+            let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir.clone());
+            let opts = CliOpts {
+                slug: "schism".to_string(),
+                tab_path: Some(src_tab.clone()),
+                part_arg: Some("0".to_string()),
+                calibrate: true,
+                apply,
+                force,
+                json_out,
+                max_offset_s: DEFAULT_MAX_OFFSET_S,
+                songs_dir: songs_dir.clone(),
+                songs_file: songs_file.clone(),
+            };
+            let cal = CalibrationReport {
+                initial_report: make_stub_report(SyncVerdict::Fail(FailReason::NeedsOffset)),
+                calibrated_offset: 0.25,
+                calibrated_sync_anchors: vec![SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 0.25,
+                }],
+                calibrated_report: make_stub_report(verdict),
+            };
+            let target = CalibrationTarget {
+                tab_path: &src_tab,
+                score: &score,
+                resolved_part: Some(0),
+                all_presets: &presets,
+            };
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let rc = finalize_calibration(&opts, &mut catalog, &target, &cal, &mut out, &mut err);
+            let stdout = String::from_utf8(out).unwrap();
+            let stderr = String::from_utf8(err).unwrap();
+
+            assert_eq!(
+                rc, expect_rc,
+                "case {label}: stdout={stdout} stderr={stderr}"
+            );
+            assert_eq!(
+                stderr.contains("--force"),
+                expect_warn,
+                "case {label}: unexpected stderr={stderr:?}"
+            );
+
+            if json_out {
+                let parsed: serde_json::Value = serde_json::from_str(&stdout)
+                    .unwrap_or_else(|e| panic!("case {label}: invalid json stdout: {e}: {stdout}"));
+                assert_eq!(parsed["applied"], expect_applied, "case {label}");
+                assert_eq!(parsed["forced"], expect_forced, "case {label}");
+                match verdict {
+                    SyncVerdict::Pass => assert_eq!(parsed["calibrated"]["verdict"], "pass"),
+                    SyncVerdict::Fail(r) => {
+                        assert_eq!(parsed["calibrated"]["verdict"], "fail");
+                        assert_eq!(parsed["calibrated"]["reason"], r.as_str());
+                    }
+                }
+            } else if apply && !expect_applied && force {
+                assert!(
+                    stdout.contains("--force only overrides structural_mismatch"),
+                    "case {label}: expected explanation in stdout: {stdout}"
+                );
+            }
+
+            let imported_tab = songs_dir.join("schism/tab.gp");
+            let disk: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&songs_file).unwrap()).unwrap();
+            if expect_applied {
+                assert!(
+                    imported_tab.is_file(),
+                    "case {label}: tab.gp should be imported"
+                );
+                assert_eq!(disk["songs"][0]["tabs"]["default_part"], 0, "case {label}");
+                assert_eq!(disk["songs"][0]["tabs"]["offset"], 0.25, "case {label}");
+                assert_eq!(
+                    disk["preset_tab_parts"]["schism"]["bass-standalone"], 0,
+                    "case {label}"
+                );
+                assert_eq!(
+                    disk["preset_tab_parts"]["schism"]["bass-set"], 0,
+                    "case {label}"
+                );
+                assert_eq!(
+                    disk["preset_tab_parts"]["schism"]["guitar-standalone"], 5,
+                    "case {label}"
+                );
+                assert!(
+                    disk["preset_tab_parts"]["schism"].get("bass-m1").is_none(),
+                    "case {label}"
+                );
+                assert_eq!(disk["preset_tab_parts"]["legacy-top"], 9, "case {label}");
+                assert_eq!(
+                    disk["preset_tab_parts"]["pneuma"]["other"], 4,
+                    "case {label}"
+                );
+            } else {
+                assert!(
+                    !imported_tab.exists(),
+                    "case {label}: tab.gp must not be written"
+                );
+                assert_eq!(
+                    disk["preset_tab_parts"]["schism"]["bass-standalone"], 7,
+                    "case {label}"
+                );
+                assert!(
+                    disk["preset_tab_parts"]["schism"].get("bass-set").is_none(),
+                    "case {label}"
+                );
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn finalize_calibration_skips_preset_parts_for_percussion_and_supports_bias_fallback() {
+        // Percussion part updates default_part but leaves preset_tab_parts untouched.
+        let (dir_p, songs_dir_p, songs_file_p, src_tab_p, score_p, presets_p) =
+            seed_tab_sync_fixture("percussion_part");
+        let mut catalog_p = SongCatalog::new(songs_file_p.clone(), songs_dir_p.clone());
+        let opts_p = CliOpts {
+            slug: "schism".to_string(),
+            tab_path: Some(src_tab_p.clone()),
+            part_arg: Some("1".to_string()),
+            calibrate: true,
+            apply: true,
+            force: false,
+            json_out: true,
+            max_offset_s: DEFAULT_MAX_OFFSET_S,
+            songs_dir: songs_dir_p,
+            songs_file: songs_file_p.clone(),
+        };
+        let cal_p = CalibrationReport {
+            initial_report: make_stub_report(SyncVerdict::Pass),
+            calibrated_offset: 0.25,
+            calibrated_sync_anchors: vec![],
+            calibrated_report: make_stub_report(SyncVerdict::Pass),
+        };
+        let target_p = CalibrationTarget {
+            tab_path: &src_tab_p,
+            score: &score_p,
+            resolved_part: Some(1),
+            all_presets: &presets_p,
+        };
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let rc = finalize_calibration(
+            &opts_p,
+            &mut catalog_p,
+            &target_p,
+            &cal_p,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(rc, 0);
+        let disk_p: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&songs_file_p).unwrap()).unwrap();
+        assert_eq!(disk_p["songs"][0]["tabs"]["default_part"], 1);
+        assert_eq!(disk_p["preset_tab_parts"]["schism"]["bass-standalone"], 7);
+        assert!(
+            disk_p["preset_tab_parts"]["schism"]
+                .get("bass-set")
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir_p);
+
+        // Empty preset slice (BIAS absent) still updates matching-instrument preset_sets.
+        let (dir_f, songs_dir_f, songs_file_f, src_tab_f, score_f, _) =
+            seed_tab_sync_fixture("bias_absent_fallback");
+        let mut catalog_f = SongCatalog::new(songs_file_f.clone(), songs_dir_f.clone());
+        let opts_f = CliOpts {
+            slug: "schism".to_string(),
+            tab_path: Some(src_tab_f.clone()),
+            part_arg: Some("0".to_string()),
+            calibrate: true,
+            apply: true,
+            force: true,
+            json_out: true,
+            max_offset_s: DEFAULT_MAX_OFFSET_S,
+            songs_dir: songs_dir_f,
+            songs_file: songs_file_f.clone(),
+        };
+        let cal_f = CalibrationReport {
+            initial_report: make_stub_report(SyncVerdict::Fail(FailReason::StructuralMismatch)),
+            calibrated_offset: 0.25,
+            calibrated_sync_anchors: vec![],
+            calibrated_report: make_stub_report(SyncVerdict::Fail(FailReason::StructuralMismatch)),
+        };
+        let target_f = CalibrationTarget {
+            tab_path: &src_tab_f,
+            score: &score_f,
+            resolved_part: Some(0),
+            all_presets: &[],
+        };
+        let mut out_f = Vec::new();
+        let mut err_f = Vec::new();
+        let rc_f = finalize_calibration(
+            &opts_f,
+            &mut catalog_f,
+            &target_f,
+            &cal_f,
+            &mut out_f,
+            &mut err_f,
+        );
+        assert_eq!(rc_f, 0);
+        let disk_f: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&songs_file_f).unwrap()).unwrap();
+        assert_eq!(disk_f["preset_tab_parts"]["schism"]["bass-set"], 0);
+        assert_eq!(disk_f["preset_tab_parts"]["schism"]["bass-standalone"], 7);
+        let _ = std::fs::remove_dir_all(&dir_f);
     }
 
     #[test]
