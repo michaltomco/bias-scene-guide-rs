@@ -147,155 +147,100 @@ fn apply_rec_layout(
 }
 
 pub(super) fn refresh_rec_layout_app(app: &Rc<RefCell<App>>) {
-    let (is_compact, b1, b3) = {
-        let a = app.borrow();
-        let is_compact = matches!(
-            rec_layout_mode(a.shell.as_ref().is_some_and(|_s| _s.header.compact_mode)),
-            RecLayoutMode::Compact
-        );
-        if a.shell.as_ref().and_then(|_s| _s.recording.compact_applied) == Some(is_compact) {
-            return;
-        }
-        let b1 = a.shell.as_ref().map(|_s| {
-            (
-                _s.recording.band1_row1.clone(),
-                _s.recording.band1_row2.clone(),
-                _s.recording.band1_window_box.clone(),
-                _s.recording.tabs_toggle_btn.clone(),
-            )
-        });
-        let b3 = a.shell.as_ref().map(|_s| {
-            (
-                _s.recording.band3_row1.clone(),
-                _s.recording.band3_row2.clone(),
-                _s.recording.band3_status_row.clone(),
-                _s.recording.band3_bpm_reset_box.clone(),
-                _s.recording.band3_di_box.clone(),
-            )
-        });
-        (is_compact, b1, b3)
+    let _ = app;
+    let Some(views) = shell::current_views() else {
+        return;
     };
-    apply_rec_layout(
-        is_compact,
-        b1.as_ref().map(|(r1, r2, w, t)| (r1, r2, w, t)),
-        b3.as_ref().map(|(r1, r2, s, b, d)| (r1, r2, s, b, d)),
-    );
-}
-
-pub(super) fn refresh_rec_layout(a: &App) {
     let is_compact = matches!(
-        rec_layout_mode(a.shell.as_ref().is_some_and(|_s| _s.header.compact_mode)),
+        rec_layout_mode(views.header.compact_mode.get()),
         RecLayoutMode::Compact
     );
-    if a.shell.as_ref().and_then(|_s| _s.recording.compact_applied) == Some(is_compact) {
+    if views.recording_compact_applied.get() == Some(is_compact) {
         return;
     }
-    let b1 = a.shell.as_ref().map(|_s| {
-        (
-            &_s.recording.band1_row1,
-            &_s.recording.band1_row2,
-            &_s.recording.band1_window_box,
-            &_s.recording.tabs_toggle_btn,
-        )
-    });
-    let b3 = a.shell.as_ref().map(|_s| {
-        (
-            &_s.recording.band3_row1,
-            &_s.recording.band3_row2,
-            &_s.recording.band3_status_row,
-            &_s.recording.band3_bpm_reset_box,
-            &_s.recording.band3_di_box,
-        )
-    });
-    apply_rec_layout(is_compact, b1, b3);
-    // `compact_applied` is cached only by value through callers that hold `&mut App`;
-    // here we check the current parent container so repeated calls remain cheap and exact.
+    let r = &views.recording;
+    apply_rec_layout(
+        is_compact,
+        Some((
+            &r.band1_row1,
+            &r.band1_row2,
+            &r.band1_window_box,
+            &r.tabs_toggle_btn,
+        )),
+        Some((
+            &r.band3_row1,
+            &r.band3_row2,
+            &r.band3_status_row,
+            &r.band3_bpm_reset_box,
+            &r.band3_di_box,
+        )),
+    );
+    views.recording_compact_applied.set(Some(is_compact));
 }
 
-pub(super) fn set_rec_status_app(app: &Rc<RefCell<App>>, msg: impl Into<String>) {
+pub(super) fn refresh_rec_layout(_a: &App) {
+    let Some(views) = shell::current_views() else {
+        return;
+    };
+    let is_compact = matches!(
+        rec_layout_mode(views.header.compact_mode.get()),
+        RecLayoutMode::Compact
+    );
+    if views.recording_compact_applied.get() == Some(is_compact) {
+        return;
+    }
+    let r = &views.recording;
+    apply_rec_layout(
+        is_compact,
+        Some((
+            &r.band1_row1,
+            &r.band1_row2,
+            &r.band1_window_box,
+            &r.tabs_toggle_btn,
+        )),
+        Some((
+            &r.band3_row1,
+            &r.band3_row2,
+            &r.band3_status_row,
+            &r.band3_bpm_reset_box,
+            &r.band3_di_box,
+        )),
+    );
+    views.recording_compact_applied.set(Some(is_compact));
+}
+
+pub(super) fn set_rec_status_app(_app: &Rc<RefCell<App>>, msg: impl Into<String>) {
     let s = msg.into();
-    let lbl = app
-        .borrow()
-        .shell
-        .as_ref()
-        .map(|_s| _s.recording.status_lbl.clone());
-    if let Some(lbl) = lbl {
-        lbl.set_text(&s);
+    if let Some(views) = shell::current_views() {
+        views.recording.status_lbl.set_text(&s);
     }
 }
 
-pub(super) fn set_rec_status(a: &mut App, msg: impl Into<String>) {
+pub(super) fn set_rec_status(_a: &mut App, msg: impl Into<String>) {
     let s = msg.into();
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.recording.status_lbl) {
-        lbl.set_text(&s);
+    if let Some(views) = shell::current_views() {
+        views.recording.status_lbl.set_text(&s);
     }
 }
 
 pub(super) fn refresh_rec_btn_app(app: &Rc<RefCell<App>>) {
-    let (is_live, is_open, btn, icon) = {
+    let (is_live, is_open) = {
         let a = app.borrow();
-        (
-            a.rec_running(),
-            a.rec_open(),
-            a.shell.as_ref().map(|_s| _s.transport.rec_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.transport.rec_icon.clone()),
-        )
+        (a.rec_running(), a.rec_open())
     };
-    if let Some(b) = btn {
-        kit::set_state(&b, kit::UiState::RecLive, is_live);
-        kit::set_state(&b, kit::UiState::Active, !is_live && is_open);
-    }
-    if let Some(ic) = icon {
-        ic.queue_draw();
+    if let Some(views) = shell::current_views() {
+        let b = &views.transport.rec_btn;
+        kit::set_state(b, kit::UiState::RecLive, is_live);
+        kit::set_state(b, kit::UiState::Active, !is_live && is_open);
+        views.transport.rec_icon.queue_draw();
     }
 }
 
 pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
-    struct RecControlsWidgets {
-        record_btn: Button,
-        record_lbl: Label,
-        record_icon: kit::IconView,
-        backing_btn: Button,
-        backing_lbl: Label,
-        backing_icon: kit::IconView,
-        countin_switch: kit::SwitchRow,
-        bpm_spin: SpinButton,
-        reset_btn: Button,
-        start_entry: Entry,
-        end_entry: Entry,
-        nudge_btns: Vec<Button>,
-        scene_picker_btn: Button,
-        scene_picker_lbl: Label,
-        scene_picker_dot: DrawingArea,
-        waveform: WaveformWidget,
-        status_lbl: Label,
-        songs_btn: Button,
-    }
-    let (snap, widgets) = {
+    let snap = {
         let a = app.borrow();
         super::instrument_detection::sync_detector_session_busy(&a);
-        let snap = a.rec_controller().snapshot();
-        let widgets = a.shell.as_ref().map(|s| RecControlsWidgets {
-            record_btn: s.recording.record_btn.clone(),
-            record_lbl: s.recording.record_lbl.clone(),
-            record_icon: s.recording.record_icon.clone(),
-            backing_btn: s.recording.backing_btn.clone(),
-            backing_lbl: s.recording.backing_lbl.clone(),
-            backing_icon: s.recording.backing_icon.clone(),
-            countin_switch: s.recording.countin_switch.clone(),
-            bpm_spin: s.recording.bpm_spin.clone(),
-            reset_btn: s.recording.reset_btn.clone(),
-            start_entry: s.recording.start_entry.clone(),
-            end_entry: s.recording.end_entry.clone(),
-            nudge_btns: s.recording.nudge_btns.clone(),
-            scene_picker_btn: s.recording.scene_picker_btn.clone(),
-            scene_picker_lbl: s.recording.scene_picker_lbl.clone(),
-            scene_picker_dot: s.recording.scene_picker_dot.clone(),
-            waveform: s.recording.waveform.clone(),
-            status_lbl: s.recording.status_lbl.clone(),
-            songs_btn: s.header.songs_btn.clone(),
-        });
-        (snap, widgets)
+        a.rec_controller().snapshot()
     };
     let is_live = snap.is_capturing;
     let is_backing_prev = snap.playing_preview_id.as_deref() == Some("__backing__");
@@ -303,7 +248,8 @@ pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
     let has_slot = snap.selected_loop.is_some();
     let has_layout = snap.layout.is_some();
 
-    if let Some(w) = widgets {
+    if let Some(views) = shell::current_views() {
+        let w = &views.recording;
         w.record_btn.set_sensitive(has_slot && has_layout);
         kit::set_class(&w.record_btn, kit::UiClass::BtnDanger, is_live);
         kit::set_state(&w.record_btn, kit::UiState::Confirming, is_live);
@@ -345,24 +291,18 @@ pub(super) fn refresh_rec_controls_app(app: &Rc<RefCell<App>>) {
         w.scene_picker_dot.queue_draw();
         w.waveform
             .set_flags(snap.riff_click_enabled, snap.count_in_enabled, is_live);
-        w.songs_btn.set_sensitive(!is_live);
+        views.header.songs_btn.set_sensitive(!is_live);
         w.status_lbl.set_text(&snap.status_text);
     }
     refresh_recall_btn(&app.borrow());
     refresh_rec_btn_app(app);
 }
 
-pub(super) fn update_rec_meter_app(app: &Rc<RefCell<App>>, peak_dbfs: f64) {
+pub(super) fn update_rec_meter_app(_app: &Rc<RefCell<App>>, peak_dbfs: f64) {
     let (frac, _zone) = rec_meter_level(peak_dbfs);
-    let meter = app.borrow().shell.as_ref().map(|s| {
-        (
-            s.recording.meter_state.clone(),
-            s.recording.meter_da.clone(),
-        )
-    });
-    if let Some((state, da)) = meter {
-        *state.borrow_mut() = (frac, peak_dbfs);
-        da.queue_draw();
+    if let Some(views) = shell::current_views() {
+        *views.recording.meter_state.borrow_mut() = (frac, peak_dbfs);
+        views.recording.meter_da.queue_draw();
     }
 }
 
@@ -443,9 +383,12 @@ pub(super) fn build_rec_pill_meta(
     }
 }
 
-fn set_reset_btn_label(a: &App, secs: f64) {
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.recording.reset_lbl) {
-        lbl.set_text(&format!("Start {secs:.2}s"));
+fn set_reset_btn_label(_a: &App, secs: f64) {
+    if let Some(views) = shell::current_views() {
+        views
+            .recording
+            .reset_lbl
+            .set_text(&format!("Start {secs:.2}s"));
     }
 }
 
@@ -453,19 +396,14 @@ fn apply_snapshot_waveform_app(
     app: &Rc<RefCell<App>>,
     snap: &crate::rec_controller::RecordingSnapshot,
 ) {
-    let (wf_opt, reset_lbl_opt) = {
-        let mut a = app.borrow_mut();
-        if let Some(layout) = snap.layout.as_ref() {
-            a.rec_play_total_s = layout.total_s;
-        }
-        (
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.reset_lbl.clone()),
-        )
+    if let Some(layout) = snap.layout.as_ref() {
+        app.borrow_mut().rec_play_total_s = layout.total_s;
+    }
+    let Some(views) = shell::current_views() else {
+        return;
     };
-    if let (Some(wf), Some(layout), Some(peaks)) =
-        (wf_opt, snap.layout.as_ref(), snap.padded_peaks.as_ref())
-    {
+    let wf = &views.recording.waveform;
+    if let (Some(layout), Some(peaks)) = (snap.layout.as_ref(), snap.padded_peaks.as_ref()) {
         wf.set_scene(
             snap.selected_loop
                 .as_ref()
@@ -486,8 +424,11 @@ fn apply_snapshot_waveform_app(
             layout.riff_beat_times.clone(),
         );
     }
-    if let (Some(lp), Some(lbl)) = (snap.selected_loop.as_ref(), reset_lbl_opt) {
-        lbl.set_text(&format!("Start {:.2}s", lp.recording_start_s));
+    if let Some(lp) = snap.selected_loop.as_ref() {
+        views
+            .recording
+            .reset_lbl
+            .set_text(&format!("Start {:.2}s", lp.recording_start_s));
     }
 }
 
@@ -509,9 +450,7 @@ pub(super) fn set_rec_scene_picker_open(app: &Rc<RefCell<App>>, open: bool) {
         };
         (
             Some(plan),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.scene_picker_list.clone()),
+            shell::current_views().map(|v| v.recording.scene_picker_list.clone()),
             snap,
             a.kit_ctx(),
         )
@@ -616,12 +555,10 @@ pub(super) fn group_rec_slots(app: &Rc<RefCell<App>>, dragged_idx: usize, target
         if !changed {
             (false, None, None, None, false)
         } else {
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
+            let tl_opt = shell::current_views().map(|v| v.transport.timeline.clone());
             let snap = a.rec_controller().snapshot();
-            let wf_scene = a
-                .shell
-                .as_ref()
-                .map(|_s| _s.recording.waveform.clone())
+            let wf_scene = shell::current_views()
+                .map(|v| v.recording.waveform.clone())
                 .zip(snap.selected_loop.as_ref().map(|lp| lp.target_scene));
             let (send_sc, refresh_scenes) = if snap.selected_loop_idx == dragged_idx
                 && a.setup_session.auto_switch()
@@ -674,12 +611,10 @@ pub(super) fn ungroup_rec_slot(app: &Rc<RefCell<App>>, dragged_idx: usize) {
         if !changed {
             (false, None, None, None, false)
         } else {
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
+            let tl_opt = shell::current_views().map(|v| v.transport.timeline.clone());
             let snap = a.rec_controller().snapshot();
-            let wf_scene = a
-                .shell
-                .as_ref()
-                .map(|_s| _s.recording.waveform.clone())
+            let wf_scene = shell::current_views()
+                .map(|v| v.recording.waveform.clone())
                 .zip(snap.selected_loop.as_ref().map(|lp| lp.target_scene));
             let (send_sc, refresh_scenes) = if snap.selected_loop_idx == dragged_idx
                 && a.setup_session.auto_switch()
@@ -732,12 +667,8 @@ fn rebuild_rec_slot_pills_inner(app: &Rc<RefCell<App>>) {
             && snap.loops.len() < (song_catalog::MAX_SCENES as usize)
             && a.setup_session.song().is_some();
         (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.slot_pills_box.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.slot_drop_zone.clone()),
+            shell::current_views().map(|v| v.recording.slot_pills_box.clone()),
+            shell::current_views().map(|v| v.recording.slot_drop_zone.clone()),
             snap,
             can_add,
             a.kit_ctx(),
@@ -935,11 +866,7 @@ pub(super) fn add_rec_slot(app: &Rc<RefCell<App>>) {
         a.rec_controller().add_loop(start, dur, slots).is_ok()
     };
     if added {
-        let tl_opt = app
-            .borrow()
-            .shell
-            .as_ref()
-            .map(|_s| _s.transport.timeline.clone());
+        let tl_opt = shell::current_views().map(|v| v.transport.timeline.clone());
         if let Some(tl) = tl_opt {
             tl.queue_draw();
         }
@@ -969,13 +896,11 @@ fn sync_rec_slot_entries_inner(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         a.syncing_rec_controls = true;
         (
-            a.shell.as_ref().map(|_s| _s.recording.start_entry.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.end_entry.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.bpm_spin.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.countin_switch.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.reset_lbl.clone()),
+            shell::current_views().map(|v| v.recording.start_entry.clone()),
+            shell::current_views().map(|v| v.recording.end_entry.clone()),
+            shell::current_views().map(|v| v.recording.bpm_spin.clone()),
+            shell::current_views().map(|v| v.recording.countin_switch.clone()),
+            shell::current_views().map(|v| v.recording.reset_lbl.clone()),
             a.active_rec_loop(),
         )
     };
@@ -1058,7 +983,8 @@ pub(super) fn refresh_rec_tabs_borrowed(a: &App) {
         .or_else(|| a.tabs_session.active_part().cloned());
     let sliced_slots = slice_opt.map(|sl| sl.slots).unwrap_or_default();
     let retune_state = rec_retune_visual_state(a);
-    if let Some(rtc) = a.shell.as_ref().map(|_s| &_s.recording.tab_canvas) {
+    if let Some(views) = shell::current_views() {
+        let rtc = &views.recording.tab_canvas;
         rtc.set_transpose(0);
         rtc.set_retune_state(retune_state);
         if show_strip {
@@ -1126,21 +1052,13 @@ fn refresh_rec_tabs_inner(app: &Rc<RefCell<App>>) {
             part_opt,
             sliced_slots,
             a.dropdowns.is_open(OverlayId::RecTabParts),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tab_parts_list.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tab_parts_box.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tabs_toggle_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tabs_toggle_icon.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.tabs_box.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.tab_part_lbl.clone()),
-            a.shell.as_ref().map(|_s| _s.recording.tab_canvas.clone()),
+            shell::current_views().map(|v| v.recording.tab_parts_list.clone()),
+            shell::current_views().map(|v| v.recording.tab_parts_box.clone()),
+            shell::current_views().map(|v| v.recording.tabs_toggle_btn.clone()),
+            shell::current_views().map(|v| v.recording.tabs_toggle_icon.clone()),
+            shell::current_views().map(|v| v.recording.tabs_box.clone()),
+            shell::current_views().map(|v| v.recording.tab_part_lbl.clone()),
+            shell::current_views().map(|v| v.recording.tab_canvas.clone()),
             a.tabs_session.part_idx(),
             all_parts,
             retune_state,
@@ -1254,7 +1172,7 @@ pub(super) fn load_rec_slots_for_song(app: &Rc<RefCell<App>>, explicit_dir: Opti
             mix_mode,
         });
         if res.is_err() {
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+            shell::current_views().map(|v| v.recording.waveform.clone())
         } else {
             None
         }
@@ -1312,8 +1230,8 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         } else {
             (None, false)
         };
-        let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
-        let wf_opt = a.shell.as_ref().map(|_s| _s.recording.waveform.clone());
+        let tl_opt = shell::current_views().map(|v| v.transport.timeline.clone());
+        let wf_opt = shell::current_views().map(|v| v.recording.waveform.clone());
         let wf_scene = snap.selected_loop.as_ref().map(|lp| lp.target_scene);
         (deferred, send_sc, refresh_scenes, tl_opt, wf_opt, wf_scene)
     };
@@ -1354,7 +1272,7 @@ pub(super) fn apply_rec_slot_window(app: &Rc<RefCell<App>>, new_start: f64, new_
             Ok(true)
         );
         let tl_opt = if ok {
-            a.shell.as_ref().map(|_s| _s.transport.timeline.clone())
+            shell::current_views().map(|v| v.transport.timeline.clone())
         } else {
             None
         };
@@ -1381,7 +1299,7 @@ fn rebuild_rec_takes_inner(app: &Rc<RefCell<App>>) {
     let (box_opt, snap, ctx) = {
         let a = app.borrow();
         (
-            a.shell.as_ref().map(|_s| _s.recording.takes_box.clone()),
+            shell::current_views().map(|v| v.recording.takes_box.clone()),
             a.rec_controller().snapshot(),
             a.kit_ctx(),
         )
@@ -1585,7 +1503,7 @@ pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRec
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
             a.rec_anim_active = false;
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+            shell::current_views().map(|v| v.recording.waveform.clone())
         };
         if let Some(wf) = wf_opt {
             wf.set_playhead(None, WaveformPlayMode::Idle);
@@ -1661,7 +1579,7 @@ pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
             a.rec_anim_active = false;
-            a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+            shell::current_views().map(|v| v.recording.waveform.clone())
         };
         if let Some(wf) = wf_opt {
             wf.set_playhead(None, WaveformPlayMode::Idle);
@@ -1734,10 +1652,7 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
             return;
         }
         a.rec_anim_active = true;
-        a.shell
-            .as_ref()
-            .map(|_s| &_s.recording.waveform)
-            .map(|w| w.widget())
+        shell::current_views().map(|v| v.recording.waveform.widget())
     };
     if let Some(widget) = widget_opt {
         let app_c = app.clone();
@@ -1757,19 +1672,17 @@ pub(super) fn ensure_rec_anim(app: &Rc<RefCell<App>>) {
                         pos = pos.clamp(0.0, a.rec_play_total_s);
                     }
                     let mode = a.rec_play_mode;
-                    let wf_update = a
-                        .shell
-                        .as_ref()
-                        .map(|_s| (_s.recording.waveform.clone(), pos, mode));
+                    let wf_update =
+                        shell::current_views().map(|v| (v.recording.waveform.clone(), pos, mode));
                     // Drive compact Recording Tabs playhead if loop has a song_start_s
-                    let tab_update = if let (Some(lp), Some(layout), Some(rtc)) = (
+                    let tab_update = if let (Some(lp), Some(layout), Some(views)) = (
                         snap.selected_loop.as_ref(),
                         snap.layout.as_ref(),
-                        a.shell.as_ref().map(|_s| &_s.recording.tab_canvas),
+                        shell::current_views(),
                     ) && let Some(ss) = lp.song_start_s
                     {
                         let song_pos = map_record_playhead(ss, pos, layout.prefix_s);
-                        Some((rtc.clone(), song_pos))
+                        Some((views.recording.tab_canvas.clone(), song_pos))
                     } else {
                         None
                     };
@@ -1865,7 +1778,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                 a.rec_play_pos_s = None;
                 a.rec_play_mode = WaveformPlayMode::Idle;
                 a.rec_anim_active = false;
-                let wf_opt = a.shell.as_ref().map(|_s| _s.recording.waveform.clone());
+                let wf_opt = shell::current_views().map(|v| v.recording.waveform.clone());
                 let outcome =
                     dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingCaptureEnded);
                 let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
@@ -1887,7 +1800,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
                     a.rec_play_pos_s = None;
                     a.rec_play_mode = WaveformPlayMode::Idle;
                     a.rec_anim_active = false;
-                    a.shell.as_ref().map(|_s| _s.recording.waveform.clone())
+                    shell::current_views().map(|v| v.recording.waveform.clone())
                 } else {
                     None
                 };
@@ -1925,7 +1838,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         let (drawer_opt, deferred) = {
             let mut a = app.borrow_mut();
             let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
-            let drawer_opt = a.shell.as_ref().map(|_s| _s.recording.drawer.clone());
+            let drawer_opt = shell::current_views().map(|v| v.recording.drawer.clone());
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             (drawer_opt, deferred)
         };
@@ -1939,7 +1852,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         load_rec_slots_for_song(app, None);
         let (tl_opt, send_sc, refresh_scenes) = {
             let mut a = app.borrow_mut();
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
+            let tl_opt = shell::current_views().map(|v| v.transport.timeline.clone());
             let (send_sc, refresh_scenes) = if a.setup_session.auto_switch()
                 && !matches!(a.setup_session.active_setup(), ActiveSetup::NoPreset)
             {
@@ -1975,8 +1888,8 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
             a.rec_explicit_dir = None;
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
-            let drawer_opt = a.shell.as_ref().map(|_s| _s.recording.drawer.clone());
-            let tl_opt = a.shell.as_ref().map(|_s| _s.transport.timeline.clone());
+            let drawer_opt = shell::current_views().map(|v| v.recording.drawer.clone());
+            let tl_opt = shell::current_views().map(|v| v.transport.timeline.clone());
             let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
             (drawer_opt, tl_opt, deferred, close_plan)
         };
@@ -2206,6 +2119,7 @@ fn build_icon_label_btn(
     (button, iv, lbl)
 }
 
+#[derive(Clone)]
 pub(super) struct RecordingView {
     pub(super) drawer: gtk4::Box,
     pub(super) slot_pills_box: gtk4::Box,
@@ -3323,8 +3237,8 @@ mod tests {
 
             let reentrant_hits = Rc::new(Cell::new(0usize));
             {
-                let a = app.borrow();
-                let rec = &a.shell.as_ref().expect("shell").recording;
+                let views = shell::current_views().expect("shell");
+                let rec = &views.recording;
 
                 // Attach synchronous GTK signal handlers that mutably borrow `App` and trigger
                 // Recording Mode UI rebuilds whenever visibility / sensitivity / text changes.
@@ -3376,10 +3290,7 @@ mod tests {
             );
 
             // 3. Mark a non-main Take as Main Take via the rendered "Use" button.
-            let takes_box = app
-                .borrow()
-                .shell
-                .as_ref()
+            let takes_box = shell::current_views()
                 .expect("shell")
                 .recording
                 .takes_box
