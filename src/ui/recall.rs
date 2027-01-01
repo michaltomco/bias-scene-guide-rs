@@ -861,26 +861,19 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
         None,
         &ctx,
         move |on| {
-            let (should_close, follow) = {
+            let should_close = {
                 let mut a = app_ec.borrow_mut();
                 if a.recall.syncing_settings || a.recall.enabled == on {
                     return;
                 }
                 a.recall.enabled = on;
                 a.recall.engine.set_enabled(on);
-                let deferred = if !on {
-                    let outcome =
-                        dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
-                    a.recall.snapshot = None;
-                    apply_dirty_ui_borrowed(&mut a, &outcome)
-                } else {
-                    DeferredUiActions::default()
-                };
-                (!on && a.core.dropdowns.is_open(OverlayId::Recall), deferred)
+                !on && a.core.dropdowns.is_open(OverlayId::Recall)
             };
-            run_deferred_ui_actions(&app_ec, follow);
             if should_close {
                 set_toolbar_dropdown_open(&app_ec, OverlayId::Recall, false);
+            } else if !on {
+                on_recall_close(&app_ec);
             }
             refresh_recall_ui(&app_ec.borrow());
             schedule_prefs_save(&app_ec, true);
@@ -1266,26 +1259,22 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn on_recall_close(app: &Rc<RefCell<App>>) {
-    let deferred = {
+    {
         let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
         a.recall.cancel_clear_confirm();
         a.recall.snapshot = None;
-        apply_dirty_ui_borrowed(&mut a, &outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
+    }
+    dispatch_playback(app, PlaybackIntent::StopRecallAudition);
 }
 
 fn refresh_recall_snapshot(app: &Rc<RefCell<App>>) {
-    let deferred = {
+    dispatch_playback(app, PlaybackIntent::StopRecallAudition);
+    {
         let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
         let snap = a.recall.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
         a.recall.snapshot = Some(snap);
         a.recall.sync_audition_bounds();
-        apply_dirty_ui_borrowed(&mut a, &outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
+    }
     refresh_recall_ui(&app.borrow());
 }
 
@@ -1302,32 +1291,29 @@ fn set_recall_export_format(app: &Rc<RefCell<App>>, fmt: RecallExportFormat) {
 }
 
 fn on_recall_clear_confirmed(app: &Rc<RefCell<App>>) {
-    let deferred = {
+    dispatch_playback(app, PlaybackIntent::StopRecallAudition);
+    {
         let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopRecallAudition);
         a.recall.engine.clear();
         a.recall.snapshot = Some(RecallSnapshot::from_samples(
             Vec::new(),
             DEFAULT_WAVEFORM_BINS,
         ));
         a.recall.sync_audition_bounds();
-        apply_dirty_ui_borrowed(&mut a, &outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
+    }
     refresh_recall_ui(&app.borrow());
 }
 
 pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
     let was_playing = app.borrow().recall_audition().is_playing();
     if was_playing {
-        let _ = dispatch_playback(app, PlaybackIntent::StopRecallAudition);
-        refresh_recall_ui(&app.borrow());
+        dispatch_playback(app, PlaybackIntent::StopRecallAudition);
         return;
     }
 
     // Arbitrate exclusively through PlaybackRuntime (stops Mpv, Count-In,
     // metronome, Practice, Recording, and Lick preview).
-    let (deferred, err) = {
+    {
         let mut a = app.borrow_mut();
         let has_frames = a
             .recall
@@ -1342,22 +1328,22 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
         {
             snap.playhead_s = snap.trim_start_s;
         }
-        let Some(req) = build_audition_request(&a) else {
-            return;
-        };
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition(req));
-        if let Some(seq) = outcome.recall_seq {
-            a.recall.audition_active_seq = Some(seq);
-        }
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-        (deferred, outcome.error)
+    }
+    start_recall_audition(app);
+}
+
+fn start_recall_audition(app: &Rc<RefCell<App>>) {
+    let Some(req) = build_audition_request(&app.borrow()) else {
+        return;
     };
-    run_deferred_ui_actions(app, deferred);
-    if let Some(msg) = err {
+    let outcome = dispatch_playback(app, PlaybackIntent::StartRecallAudition(req));
+    if let Some(seq) = outcome.recall_seq {
+        app.borrow_mut().recall.audition_active_seq = Some(seq);
+    }
+    if let Some(msg) = outcome.error {
         eprintln!("recall audition failed: {msg}");
         set_recall_toast(app, format!("Audition failed: {msg}"), true);
     }
-    refresh_recall_ui(&app.borrow());
 }
 
 fn build_audition_request(a: &App) -> Option<crate::playback_coordinator::RecallAuditionRequest> {
@@ -1528,14 +1514,12 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
         exit_lick_mode_to_return_song(app);
     }
 
-    let (res, deferred) = {
+    let (res, stopped_preview) = {
         let mut a = app.borrow_mut();
-        let deferred = if a.lick_preview().active_lick_id() == Some(id.as_str()) {
-            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StopLickPreview);
-            apply_dirty_ui_borrowed(&mut a, &outcome)
-        } else {
-            DeferredUiActions::default()
-        };
+        let stopped_preview = a.lick_preview().active_lick_id() == Some(id.as_str());
+        if stopped_preview {
+            a.dispatch_playback(PlaybackIntent::StopLickPreview);
+        }
         let dir = a.licks.licks_dir.clone();
         let json = a.licks.licks_json_path.clone();
         let r = undo_saved_lick(&dir, &json, &mut a.core.lick_catalog, &id);
@@ -1546,12 +1530,13 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
             }
             a.licks.set_error(None);
         }
-        (r, deferred)
+        (r, stopped_preview)
     };
-    run_deferred_ui_actions(app, deferred);
     match res {
         Ok(removed) => {
-            rebuild_lick_rows(app);
+            if !stopped_preview {
+                rebuild_lick_rows(app);
+            }
             set_recall_toast(app, format!("Undid \"{}\"", removed.title), false);
         }
         Err(err) => {
@@ -1625,7 +1610,7 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                 }
             }
             RecallAuditionEvent::Finished { seq } => {
-                let deferred = {
+                {
                     let mut a = app.borrow_mut();
                     a.core
                         .playback
@@ -1638,16 +1623,12 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                             snap.playhead_s = snap.trim_start_s;
                         }
                     }
-                    let outcome =
-                        dispatch_playback_borrowed(&mut a, PlaybackIntent::RecallAuditionEnded);
-                    apply_dirty_ui_borrowed(&mut a, &outcome)
-                };
-                run_deferred_ui_actions(app, deferred);
-                refresh_recall_ui(&app.borrow());
+                }
+                dispatch_playback(app, PlaybackIntent::RecallAuditionEnded);
             }
             RecallAuditionEvent::Error { seq, message } => {
                 eprintln!("recall audition error: {message}");
-                let deferred = {
+                {
                     let mut a = app.borrow_mut();
                     a.core
                         .playback
@@ -1657,11 +1638,8 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                     if a.recall.audition_active_seq == Some(seq) {
                         a.recall.audition_active_seq = None;
                     }
-                    let outcome =
-                        dispatch_playback_borrowed(&mut a, PlaybackIntent::RecallAuditionEnded);
-                    apply_dirty_ui_borrowed(&mut a, &outcome)
-                };
-                run_deferred_ui_actions(app, deferred);
+                }
+                dispatch_playback(app, PlaybackIntent::RecallAuditionEnded);
                 set_recall_toast(app, format!("Audition error: {message}"), true);
             }
         },
@@ -1813,24 +1791,7 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
             }
         };
         if restart_seek {
-            let (deferred, err) = {
-                let mut a = app_e.borrow_mut();
-                let Some(req) = build_audition_request(&a) else {
-                    return;
-                };
-                let outcome =
-                    dispatch_playback_borrowed(&mut a, PlaybackIntent::StartRecallAudition(req));
-                if let Some(seq) = outcome.recall_seq {
-                    a.recall.audition_active_seq = Some(seq);
-                }
-                let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-                (deferred, outcome.error)
-            };
-            run_deferred_ui_actions(&app_e, deferred);
-            if let Some(msg) = err {
-                eprintln!("recall audition seek failed: {msg}");
-                set_recall_toast(&app_e, format!("Audition failed: {msg}"), true);
-            }
+            start_recall_audition(&app_e);
         }
     });
 
@@ -1982,6 +1943,30 @@ fn draw_recall_waveform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_audition_finishes_pending_drawer_close_before_returning() {
+        recording::tests::with_test_rec_app(|app, _| {
+            let views = shell::try_ui_shell().unwrap();
+            let drawer = &views.recording.drawer;
+            let audition = views.widgets.recall.borrow().audition_btn.clone().unwrap();
+            drawer.set_visible(true);
+            {
+                let mut a = app.borrow_mut();
+                a.recall.snapshot = Some(RecallSnapshot::from_samples(
+                    vec![0; 4800],
+                    DEFAULT_WAVEFORM_BINS,
+                ));
+                a.dispatch_playback(PlaybackIntent::CloseRecordingDrawer);
+            }
+            assert!(drawer.get_visible());
+            toggle_recall_audition(&app);
+            assert!(!drawer.get_visible());
+            assert!(audition.button.has_css_class(kit::UiState::Active.as_str()));
+            toggle_recall_audition(&app);
+            assert!(!audition.button.has_css_class(kit::UiState::Active.as_str()));
+        });
+    }
 
     #[test]
     fn recall_pill_and_frozen_badge_labels_match_spec() {

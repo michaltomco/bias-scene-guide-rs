@@ -1219,16 +1219,14 @@ pub(super) fn select_rec_slot(app: &Rc<RefCell<App>>, idx: usize) {
 }
 
 pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve_status: bool) {
-    let (deferred, send_sc, refresh_scenes, tl_opt, wf_opt, wf_scene) = {
+    let (send_sc, refresh_scenes, tl_opt, wf_opt, wf_scene) = {
         let mut a = app.borrow_mut();
         if a.rec_running() {
             return;
         }
         let outcome = a.core.stop_take_preview();
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
+        a.apply_playback_outcome(&outcome);
         let Ok(snap) = a.rec_controller().select_loop(idx, preserve_status) else {
-            drop(a);
-            run_deferred_ui_actions(app, deferred);
             return;
         };
         a.rec_play_pos_s = None;
@@ -1250,9 +1248,8 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
         let wf_opt = shell::try_ui_shell().map(|v| v.recording.waveform.clone());
         let wf_scene = snap.selected_loop.as_ref().map(|lp| lp.target_scene);
-        (deferred, send_sc, refresh_scenes, tl_opt, wf_opt, wf_scene)
+        (send_sc, refresh_scenes, tl_opt, wf_opt, wf_scene)
     };
-    run_deferred_ui_actions(app, deferred);
     if refresh_scenes {
         refresh_scene_btns(&app.borrow());
     }
@@ -1479,188 +1476,132 @@ fn rebuild_rec_takes_inner(app: &Rc<RefCell<App>>) {
     }
 }
 
-pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRecord) {
-    let (already, deferred) = {
+fn start_rec_playhead(app: &Rc<RefCell<App>>, mode: WaveformPlayMode, total_s: f64) {
+    let mut a = app.borrow_mut();
+    a.rec_play_pos_s = Some(0.0);
+    a.rec_play_pos_mono = Some(Instant::now());
+    a.rec_play_total_s = total_s;
+    a.rec_play_mode = mode;
+}
+
+fn reset_rec_playhead(app: &Rc<RefCell<App>>) {
+    {
         let mut a = app.borrow_mut();
-        let snap = a.rec_controller().snapshot();
-        if snap.is_capturing {
-            return;
-        }
-        let already = snap.playing_preview_id.as_deref() == Some(take.id.as_str());
-        if already {
-            let outcome = a.core.stop_take_preview();
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            (true, deferred)
-        } else {
-            let outcome = dispatch_playback_borrowed(
-                &mut a,
-                PlaybackIntent::StartRecordingPreview {
-                    target: crate::playback_coordinator::RecordingPreviewTarget::Take(
-                        take.id.clone(),
-                    ),
-                    has_layout: true,
-                },
-            );
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            if outcome.rejected_reason.is_some() || outcome.error.is_some() {
-                drop(a);
-                run_deferred_ui_actions(app, deferred);
-                return;
-            }
-            a.rec_play_pos_s = Some(0.0);
-            a.rec_play_pos_mono = Some(Instant::now());
-            a.rec_play_total_s = snap
-                .layout
-                .as_ref()
-                .map(|l| l.total_s)
-                .unwrap_or(take.duration);
-            a.rec_play_mode = WaveformPlayMode::Preview;
-            (false, deferred)
-        }
-    };
-    run_deferred_ui_actions(app, deferred);
-    if already {
-        let wf_opt = {
-            let mut a = app.borrow_mut();
-            a.rec_play_pos_s = None;
-            a.rec_play_mode = WaveformPlayMode::Idle;
-            a.rec_anim_active = false;
-            shell::try_ui_shell().map(|v| v.recording.waveform.clone())
-        };
-        if let Some(wf) = wf_opt {
-            wf.set_playhead(None, WaveformPlayMode::Idle);
-        }
+        a.rec_play_pos_s = None;
+        a.rec_play_mode = WaveformPlayMode::Idle;
+        a.rec_anim_active = false;
+    }
+    if let Some(views) = shell::try_ui_shell() {
+        views
+            .recording
+            .waveform
+            .set_playhead(None, WaveformPlayMode::Idle);
+    }
+}
+
+fn stop_rec_preview(app: &Rc<RefCell<App>>) {
+    let outcome = app.borrow_mut().core.stop_take_preview();
+    apply_playback_outcome(app, &outcome);
+    reset_rec_playhead(app);
+}
+
+pub(super) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRecord) {
+    let snap = app.borrow().rec_controller().snapshot();
+    if snap.is_capturing {
+        return;
+    }
+    if snap.playing_preview_id.as_deref() == Some(take.id.as_str()) {
+        stop_rec_preview(app);
         rebuild_rec_takes(app);
         return;
     }
+    let outcome = dispatch_playback(
+        app,
+        PlaybackIntent::StartRecordingPreview {
+            target: crate::playback_coordinator::RecordingPreviewTarget::Take(take.id.clone()),
+            has_layout: true,
+        },
+    );
+    if outcome.rejected_reason.is_some() || outcome.error.is_some() {
+        return;
+    }
+    let total_s = snap
+        .layout
+        .as_ref()
+        .map(|l| l.total_s)
+        .unwrap_or(take.duration);
+    start_rec_playhead(app, WaveformPlayMode::Preview, total_s);
     rebuild_rec_takes(app);
     ensure_rec_anim(app);
 }
 
 pub(super) fn start_rec_backing_live(app: &Rc<RefCell<App>>) {
-    let (ok, deferred) = {
-        let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(
-            &mut a,
-            PlaybackIntent::StartRecordingPreview {
-                target: crate::playback_coordinator::RecordingPreviewTarget::Backing,
-                has_layout: true,
-            },
-        );
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-        if outcome.rejected_reason.is_some() || outcome.error.is_some() {
-            (false, deferred)
-        } else {
-            let total_s = a
-                .rec_controller()
-                .snapshot()
-                .layout
-                .as_ref()
-                .map(|l| l.total_s)
-                .unwrap_or(1.0);
-            a.rec_play_pos_s = Some(0.0);
-            a.rec_play_pos_mono = Some(Instant::now());
-            a.rec_play_total_s = total_s;
-            a.rec_play_mode = WaveformPlayMode::Preview;
-            (true, deferred)
-        }
-    };
-    run_deferred_ui_actions(app, deferred);
-    if ok {
-        refresh_rec_controls_app(app);
-        ensure_rec_anim(app);
+    let outcome = dispatch_playback(
+        app,
+        PlaybackIntent::StartRecordingPreview {
+            target: crate::playback_coordinator::RecordingPreviewTarget::Backing,
+            has_layout: true,
+        },
+    );
+    if outcome.rejected_reason.is_some() || outcome.error.is_some() {
+        return;
     }
+    let total_s = app
+        .borrow()
+        .rec_controller()
+        .snapshot()
+        .layout
+        .as_ref()
+        .map(|l| l.total_s)
+        .unwrap_or(1.0);
+    start_rec_playhead(app, WaveformPlayMode::Preview, total_s);
+    ensure_rec_anim(app);
 }
 
 pub(super) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
-    let (already, has_layout, deferred) = {
-        let mut a = app.borrow_mut();
-        let snap = a.rec_controller().snapshot();
-        if snap.is_capturing {
-            return;
-        }
-        let already = snap.playing_preview_id.as_deref() == Some("__backing__");
-        let has_layout = snap.layout.is_some();
-        if already {
-            let outcome = a.core.stop_take_preview();
-            (
-                true,
-                has_layout,
-                Some(apply_dirty_ui_borrowed(&mut a, &outcome)),
-            )
-        } else {
-            (false, has_layout, None)
-        }
-    };
-    if let Some(d) = deferred {
-        run_deferred_ui_actions(app, d);
-    }
-    if already {
-        let wf_opt = {
-            let mut a = app.borrow_mut();
-            a.rec_play_pos_s = None;
-            a.rec_play_mode = WaveformPlayMode::Idle;
-            a.rec_anim_active = false;
-            shell::try_ui_shell().map(|v| v.recording.waveform.clone())
-        };
-        if let Some(wf) = wf_opt {
-            wf.set_playhead(None, WaveformPlayMode::Idle);
-        }
-        refresh_rec_controls_app(app);
+    let snap = app.borrow().rec_controller().snapshot();
+    if snap.is_capturing {
         return;
     }
-    if !has_layout {
-        return;
+    if snap.playing_preview_id.as_deref() == Some("__backing__") {
+        stop_rec_preview(app);
+    } else if snap.layout.is_some() {
+        start_rec_backing_live(app);
     }
-    start_rec_backing_live(app);
 }
 
 pub(super) fn start_rec_capture_live(app: &Rc<RefCell<App>>) {
-    let (started, deferred) = {
-        let mut a = app.borrow_mut();
+    let intent = {
+        let a = app.borrow();
         let snap = a.rec_controller().snapshot();
-        let has_layout = snap.layout.is_some();
-        let has_loop = snap.selected_loop.is_some();
-        let port = a.rec_input_port.clone();
-        let outcome = dispatch_playback_borrowed(
-            &mut a,
-            PlaybackIntent::StartRecordingCapture {
-                input_port: port,
-                has_layout,
-                has_loop,
-            },
-        );
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-        if outcome.rejected_reason.is_some() || outcome.error.is_some() {
-            (false, deferred)
-        } else {
-            let total_s = a
-                .rec_controller()
-                .snapshot()
-                .layout
-                .as_ref()
-                .map(|l| l.total_s)
-                .unwrap_or(1.0);
-            a.rec_play_pos_s = Some(0.0);
-            a.rec_play_pos_mono = Some(Instant::now());
-            a.rec_play_total_s = total_s;
-            a.rec_play_mode = WaveformPlayMode::Recording;
-            (true, deferred)
+        PlaybackIntent::StartRecordingCapture {
+            input_port: a.rec_input_port.clone(),
+            has_layout: snap.layout.is_some(),
+            has_loop: snap.selected_loop.is_some(),
         }
     };
-    run_deferred_ui_actions(app, deferred);
-    if started {
-        refresh_rec_controls_app(app);
-        let close_plan = app.borrow_mut().core.dropdowns.on_recording_started();
-        execute_dropdown_plan(app, close_plan);
-        ensure_rec_anim(app);
+    let outcome = dispatch_playback(app, intent);
+    if outcome.rejected_reason.is_some() || outcome.error.is_some() {
+        return;
     }
+    let total_s = app
+        .borrow()
+        .rec_controller()
+        .snapshot()
+        .layout
+        .as_ref()
+        .map(|l| l.total_s)
+        .unwrap_or(1.0);
+    start_rec_playhead(app, WaveformPlayMode::Recording, total_s);
+    let close_plan = app.borrow_mut().core.dropdowns.on_recording_started();
+    execute_dropdown_plan(app, close_plan);
+    ensure_rec_anim(app);
 }
 
 pub(super) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
     let running = app.borrow().rec_running();
     if running {
-        let _ = dispatch_playback(app, PlaybackIntent::StopRecordingCapture);
+        dispatch_playback(app, PlaybackIntent::StopRecordingCapture);
         set_rec_status_app("Stopping… (discarding partial loop)");
         return;
     }
@@ -1735,13 +1676,7 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
             refresh_rec_controls_app(app);
         }
         RecordingControllerEvent::CaptureStarted { total_s } => {
-            {
-                let mut a = app.borrow_mut();
-                a.rec_play_pos_s = Some(0.0);
-                a.rec_play_pos_mono = Some(Instant::now());
-                a.rec_play_total_s = total_s;
-                a.rec_play_mode = WaveformPlayMode::Recording;
-            }
+            start_rec_playhead(app, WaveformPlayMode::Recording, total_s);
             refresh_rec_controls_app(app);
             set_rec_scene_picker_open(app, false);
             rebuild_rec_slot_pills(app);
@@ -1795,46 +1730,23 @@ pub(super) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingControllerEv
             refresh_rec_controls_app(app);
         }
         RecordingControllerEvent::CaptureStopped => {
-            let (wf_opt, deferred) = {
-                let mut a = app.borrow_mut();
-                a.rec_play_pos_s = None;
-                a.rec_play_mode = WaveformPlayMode::Idle;
-                a.rec_anim_active = false;
-                let wf_opt = shell::try_ui_shell().map(|v| v.recording.waveform.clone());
-                let outcome =
-                    dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingCaptureEnded);
-                let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-                (wf_opt, deferred)
-            };
             update_rec_meter_app(-99.0);
-            if let Some(wf) = wf_opt {
-                wf.set_playhead(None, WaveformPlayMode::Idle);
-            }
-            run_deferred_ui_actions(app, deferred);
+            reset_rec_playhead(app);
+            dispatch_playback(app, PlaybackIntent::RecordingCaptureEnded);
             rebuild_rec_slot_pills(app);
             rebuild_rec_takes(app);
         }
         RecordingControllerEvent::PreviewStopped => {
-            let (wf_opt, deferred) = {
-                let mut a = app.borrow_mut();
-                let snap = a.rec_controller().snapshot();
-                let wf_opt = if snap.playing_preview_id.is_none() {
-                    a.rec_play_pos_s = None;
-                    a.rec_play_mode = WaveformPlayMode::Idle;
-                    a.rec_anim_active = false;
-                    shell::try_ui_shell().map(|v| v.recording.waveform.clone())
-                } else {
-                    None
-                };
-                let outcome =
-                    dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingPreviewEnded);
-                let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-                (wf_opt, deferred)
-            };
-            if let Some(wf) = wf_opt {
-                wf.set_playhead(None, WaveformPlayMode::Idle);
+            if app
+                .borrow()
+                .rec_controller()
+                .snapshot()
+                .playing_preview_id
+                .is_none()
+            {
+                reset_rec_playhead(app);
             }
-            run_deferred_ui_actions(app, deferred);
+            dispatch_playback(app, PlaybackIntent::RecordingPreviewEnded);
             rebuild_rec_takes(app);
         }
     }
@@ -1988,20 +1900,12 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().core.dropdowns.is_tabs_open() {
             set_tabs_open(app, false);
         }
-        let (drawer_opt, deferred) = {
-            let mut a = app.borrow_mut();
-            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
-            let drawer_opt = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            (drawer_opt, deferred)
-        };
-        if let Some(d) = drawer_opt {
-            d.set_visible(true);
+        dispatch_playback(app, PlaybackIntent::OpenRecordingDrawer);
+        if let Some(views) = shell::try_ui_shell() {
+            views.recording.drawer.set_visible(true);
         }
-        refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
         refresh_rec_layout_app();
-        run_deferred_ui_actions(app, deferred);
         load_rec_slots_for_song(app, None);
         if let Some(tl) = shell::try_ui_shell().map(|v| v.transport.timeline.clone()) {
             tl.queue_draw();
@@ -2017,37 +1921,22 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         update_window_geometry(app);
     } else {
         stop_nudge_repeat();
-        set_rec_scene_picker_open(app, false);
-        let (drawer_opt, tl_opt, deferred, close_plan) = {
+        {
             let mut a = app.borrow_mut();
-            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
-            a.rec_anim_active = false;
-            let close_plan = a.core.dropdowns.close_overlay(OverlayId::RecTabParts);
             a.rec_explicit_dir = None;
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
-            let drawer_opt = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
-            let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            (drawer_opt, tl_opt, deferred, close_plan)
-        };
-        execute_dropdown_plan(app, close_plan);
-        if let Some(d) = drawer_opt {
-            d.set_visible(false);
         }
-        if let Some(tl) = tl_opt {
-            tl.queue_draw();
+        dispatch_playback(app, PlaybackIntent::CloseRecordingDrawer);
+        if let Some(views) = shell::try_ui_shell() {
+            views.transport.timeline.queue_draw();
         }
         exit_rec_close_midi_with(app, |t| {
             send_target(t);
         });
-        refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
-        run_deferred_ui_actions(app, deferred);
         if !app.borrow().core.dropdowns.is_tabs_open() {
             set_tabs_open(app, true);
-        } else {
-            update_window_geometry(app);
         }
     }
 }
@@ -2068,25 +1957,16 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
         );
     }
     // Default Audio Mix to no_<instrument> when launched via --record
-    let deferred = {
-        let mut a = app.borrow_mut();
-        if let Some(s) = a.core.setup_session.song() {
-            let no_inst = format!("no_{}", a.core.setup_session.timeline_inst());
-            if s.tracks.contains_key(&no_inst) {
-                let outcome = dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::SetAudioMix { mix_mode: no_inst },
-                );
-                Some(apply_dirty_ui_borrowed(&mut a, &outcome))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+    let mix_mode = {
+        let a = app.borrow();
+        let setup = &a.core.setup_session;
+        setup.song().and_then(|song| {
+            let mode = format!("no_{}", setup.timeline_inst());
+            song.tracks.contains_key(&mode).then_some(mode)
+        })
     };
-    if let Some(d) = deferred {
-        run_deferred_ui_actions(app, d);
+    if let Some(mix_mode) = mix_mode {
+        dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode });
     }
     app.borrow_mut().rec_explicit_dir = req.explicit_dir.clone();
     set_rec_open(app, true);
@@ -3519,8 +3399,21 @@ pub(super) mod tests {
                 "expected loop 1 ungrouped back to its own scene"
             );
 
-            // 6. Toggle Recording Mode closed.
+            // 6. The picker close signal must already see Recording Mode closed.
+            let views = shell::try_ui_shell().unwrap();
+            let rec = &views.recording;
+            set_rec_scene_picker_open(&app, true);
+            assert!(rec.scene_picker_box.get_visible());
+            let open_at_picker_close = Rc::new(Cell::new(None));
+            rec.scene_picker_box.connect_visible_notify({
+                let app = app.clone();
+                let observed = open_at_picker_close.clone();
+                move |_| observed.set(Some(app.borrow().rec_open()))
+            });
             set_rec_open(&app, false);
+            assert_eq!(open_at_picker_close.get(), Some(false));
+            assert!(!rec.scene_picker_box.get_visible());
+            assert!(!rec.drawer.get_visible());
             pump_gtk();
             assert!(!app.borrow().rec_open());
             assert!(!app.borrow().core.setup_session.is_rec_dry_monitor_active());
@@ -3608,10 +3501,7 @@ pub(super) mod tests {
             };
 
             // 1. Open Recording Session with Plain DI enabled -> emits Plain Dry DI Scene 1.
-            {
-                let mut a = app.borrow_mut();
-                let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
-            }
+            dispatch_playback(&app, PlaybackIntent::OpenRecordingDrawer);
             enter_rec_open_midi_with(
                 &app,
                 || (all_with_dry.clone(), pc_with_dry.clone()),
