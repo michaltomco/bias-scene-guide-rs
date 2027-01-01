@@ -1,21 +1,31 @@
 //! Pure time mapping for Tabs, including repeats, Sync Anchors and audio offset.
 
 use crate::gp_parser::{TabMeasure, TabScore};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncAnchor {
     pub bar: i32,
+    #[serde(default = "default_pass")]
     pub pass: i32,
     pub time: f64,
+}
+
+fn default_pass() -> i32 {
+    1
+}
+
+pub fn normalize_anchor_pass(pass: i32) -> i32 {
+    pass.max(default_pass())
 }
 
 /// Keep the last finite time for each bar and pass, in catalog order.
 pub fn normalize_anchors(anchors: &[SyncAnchor]) -> Vec<SyncAnchor> {
     let mut by_bar = BTreeMap::new();
     for a in anchors.iter().filter(|a| a.time.is_finite()) {
-        let pass = a.pass.max(1);
+        let pass = normalize_anchor_pass(a.pass);
         let time = (a.time * 100.0).round() / 100.0;
         by_bar.insert(
             (a.bar, pass),

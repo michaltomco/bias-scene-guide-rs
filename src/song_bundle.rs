@@ -4,13 +4,13 @@
 //! Contains no `gtk4`, `libc`, or `std::process::Command` dependencies; audio
 //! transcoding is injected through [`BundleAudioTranscoder`].
 
-use crate::gp_parser::SyncAnchor;
 use crate::song_catalog::{
     ALL_TRACK_MODES, AUDIO_MIX_EXT_PRIORITY, LoopCoord, MIX_INST_KEYS, Marker, MasteryState,
     PortableSongImport, SUPPORTED_TAB_EXTS, SavedLoop, SongCatalog, TabsCfg, Timelines,
     track_title,
 };
 use crate::stems;
+use crate::tab_timing::{SyncAnchor, normalize_anchors};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -270,19 +270,7 @@ struct BundleTabsJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     songsterr_url: Option<String>,
     #[serde(default)]
-    sync_anchors: Vec<BundleSyncAnchorJson>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-struct BundleSyncAnchorJson {
-    bar: i32,
-    #[serde(default = "default_pass")]
-    pass: i32,
-    time: f64,
-}
-
-fn default_pass() -> i32 {
-    1
+    sync_anchors: Vec<SyncAnchor>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -621,15 +609,7 @@ fn build_bundle_song_json(
             let trimmed = tcfg.songsterr_url.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         },
-        sync_anchors: tcfg
-            .sync_anchors
-            .iter()
-            .map(|a| BundleSyncAnchorJson {
-                bar: a.bar,
-                pass: a.pass.max(1),
-                time: round_cs(a.time),
-            })
-            .collect(),
+        sync_anchors: normalize_anchors(&tcfg.sync_anchors),
     });
 
     // Explicitly strip personal Loop stats (mastery, best_clean_speed_pct,
@@ -1392,15 +1372,7 @@ fn build_portable_import(parsed: &ParsedBundle) -> PortableSongImport {
                 default_part: meta.default_part,
                 offset: round_cs(meta.offset),
                 unroll_repeats: meta.unroll_repeats,
-                sync_anchors: meta
-                    .sync_anchors
-                    .into_iter()
-                    .map(|a| SyncAnchor {
-                        bar: a.bar,
-                        pass: a.pass.max(1),
-                        time: round_cs(a.time),
-                    })
-                    .collect(),
+                sync_anchors: normalize_anchors(&meta.sync_anchors),
                 songsterr_url: meta.songsterr_url.unwrap_or_default(),
             })
         }
@@ -2042,6 +2014,10 @@ mod tests {
             assert_eq!(parsed["slug"], "pneuma");
             assert_eq!(parsed["tabs"]["file"], format!("tab.{ext}"));
             assert_eq!(
+                parsed["tabs"]["sync_anchors"],
+                json!([{"bar": 4, "pass": 2, "time": 12.34}])
+            );
+            assert_eq!(
                 parsed["tabs"]["songsterr_url"],
                 "https://www.songsterr.com/a/wsa/tool-pneuma"
             );
@@ -2126,7 +2102,49 @@ mod tests {
         assert!(dst_songs.join("pneuma/full.opus").is_file());
         assert!(dst_songs.join("pneuma/tab.gp5").is_file());
         assert_eq!(dst_catalog.song_loops("pneuma").len(), 1);
+        assert_eq!(
+            dst_catalog.song_tabs_cfg("pneuma").sync_anchors,
+            [SyncAnchor {
+                bar: 4,
+                pass: 2,
+                time: 12.34
+            }]
+        );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_bundle_saves_one_sync_anchor_per_bar_and_pass() {
+        let dir = mk_tmp("import_anchors");
+        let source = dir.join("pneuma");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("full.opus"), b"audio").unwrap();
+        fs::write(source.join("tab.gp5"), b"GP-TAB-DATA").unwrap();
+        let metadata = json!({
+            "schema_version": 1,
+            "slug": "pneuma",
+            "tabs": {"file": "tab.gp5", "sync_anchors": [
+                {"bar": 4, "pass": 2, "time": 12.344},
+                {"bar": 4, "time": 6.0},
+                {"bar": 4, "pass": -1, "time": 6.127}
+            ]}
+        });
+        atomic_write_json(&source.join("song.json"), &metadata).unwrap();
+
+        let songs = dir.join("songs");
+        fs::create_dir_all(&songs).unwrap();
+        let file = songs.join("songs.json");
+        let mut catalog = SongCatalog::new(file.clone(), songs.clone());
+        import_bundle(&source, &songs, &mut catalog, false).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            saved["songs"][0]["tabs"]["sync_anchors"],
+            json!([
+                {"bar": 4, "pass": 1, "time": 6.13},
+                {"bar": 4, "pass": 2, "time": 12.34}
+            ])
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
